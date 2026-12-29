@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect, useReducer } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UnreadFailedScheduleBanner } from '@/components/chat/UnreadFailedScheduleBanner';
+import * as automationAiResolve from '@/features/scheduler/lib/automationAiResolve';
 import { useReadFailedScheduleRuns } from '@/features/scheduler/hooks/useReadFailedScheduleRuns';
 import { subscribeScheduleRunReadSync } from '@/features/scheduler/lib/scheduleRunReadSync';
 
@@ -93,6 +95,21 @@ describe('historical failed schedule notice', () => {
     }));
     expect(markRunRead).not.toHaveBeenCalled();
   });
+  it('identifies a blocked automation before expansion and includes its context in diagnosis', () => {
+    const onDiagnose = vi.fn();
+    render(<UnreadFailedScheduleBanner dataOwnerId="owner" sessionId="session" remote
+      latestFailedRun={{ runId: 'blocked', firedAt: 1, failureKind: 'precheck', preRunBlocked: true,
+        scheduleName: 'Release monitor', precheckContext: { script: 'watch.mjs', failures: 4, code: 'HTTP 404' },
+        errorMsg: 'pre-run hook failed: private stderr' }} onDiagnose={onDiagnose} />);
+    const notice = screen.getByTestId('unread-failed-schedule-banner');
+    expect(notice.textContent).toContain('Release monitor');
+    expect(notice.textContent).toContain('watch.mjs');
+    expect(notice.textContent).toContain('HTTP 404');
+    expect(notice.textContent).not.toContain('private stderr');
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnose.mock.calls[0][0].details).toMatch(/Release monitor[\s\S]*watch.mjs[\s\S]*4[\s\S]*HTTP 404/);
+  });
   it('distinguishes precheck failures while preserving the warning', () => {
     render(<UnreadFailedScheduleBanner dataOwnerId="owner" sessionId="session"
       latestFailedRun={{ runId: 'failed', firedAt: 1, failureKind: 'rate-limit', scheduleId: 'schedule' }} />);
@@ -180,6 +197,16 @@ describe('historical failed schedule notice', () => {
     );
     expect(screen.getByText('chat.unreadFailedScheduleBanner.pluginMissing')).toBeTruthy();
     expect(screen.queryByText('chat.unreadFailedScheduleBanner.installPlugin')).toBeNull();
+  });
+
+  it('shows Codex model access denial on a failed auto-resume', () => {
+    const resolve = vi.spyOn(automationAiResolve, 'openAutomationAiResolve').mockReturnValue(true);
+    render(<MemoryRouter><UnreadFailedScheduleBanner dataOwnerId="owner" sessionId="session" allowAiResolve
+      latestFailedRun={{ runId: 'failed', firedAt: 1, failureKind: 'execution',
+        errorMsg: 'scheduled task auto-resume failed: ' + CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)' }} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi' }));
+    expect(resolve.mock.calls[0][0].failures[0].reasonCategory).toBe('model-access-denied');
+    expect(screen.getByText('chat.errorBanner.modelAccessDenied')).toBeTruthy();
   });
 
   it('surfaces localized subscription limit guidance and prefills /cc-agent/new on AI resolve click', () => {

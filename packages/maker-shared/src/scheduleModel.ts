@@ -1,3 +1,4 @@
+import { isCodexModelAccessDeniedMessage } from './modelAccessError.js';
 import type {
   RemoteSchedule,
   RemoteScheduleRun,
@@ -9,10 +10,10 @@ import {
   formatSubscriptionResetTime,
   isAcpSignInRequiredStartupError,
   isAmbiguousLegacySubscriptionError,
-  localizeSubscriptionAccountError,
   parseAgentErrorCode,
   parseSubscriptionResetAtMs,
 } from './errorRedaction.js';
+import { localizeSubscriptionSelectionError, piSubscriptionCatalogMissModel } from './subscriptionSelection.js';
 import {
   presentationDate,
   presentationText,
@@ -63,12 +64,20 @@ export interface SchedulePauseConfirmation {
   title: string;
 }
 
-const STATUS_RANK: Record<RemoteScheduleStatus, number> = {
+export const SCHEDULE_STATUS_RANK: Readonly<Record<RemoteScheduleStatus, number>> = {
   active: 0,
-  expired: 0,
   paused: 1,
+  expired: 2,
 };
 const LEGACY_SESSION_RUN_ID_PREFIX = 'legacy-session:';
+
+export function showsExpiredScheduleRetention(schedule: {
+  status: RemoteScheduleStatus;
+  source?: RemoteSchedule['source'] | 'bot';
+  projectConfigId?: string;
+}): boolean {
+  return schedule.status === 'expired' && (schedule.source ?? 'user') === 'user' && schedule.projectConfigId == null;
+}
 
 export function normalizeScheduleList(value: unknown): RemoteSchedule[] {
   if (!Array.isArray(value)) return [];
@@ -107,7 +116,7 @@ export function normalizeScheduleRuns(value: unknown): RemoteScheduleRun[] {
 
 export function sortSchedulesForMobile(list: readonly RemoteSchedule[]): RemoteSchedule[] {
   return [...list].sort((a, b) => {
-    const rank = STATUS_RANK[a.status] - STATUS_RANK[b.status];
+    const rank = SCHEDULE_STATUS_RANK[a.status] - SCHEDULE_STATUS_RANK[b.status];
     if (rank !== 0) return rank;
     const last = toMillis(b.lastFiredAt) - toMillis(a.lastFiredAt);
     if (last !== 0) return last;
@@ -247,7 +256,9 @@ export function summarizeRun(
         ? presentationText(localizer, 'session.failedScheduleNotice.modelRebuildRetry', '指令未发送。请在电脑端打开自动化，选择「立即运行」重试。')
         : run.status === 'failed' && isScheduleModelOverloaded(error)
           ? presentationText(localizer, 'session.failedScheduleNotice.modelOverloaded', '所选模型服务暂时满载，自动运行未能完成。')
-          : error || previewText(result) || null,
+          : run.status === 'failed' && isScheduleModelAccessDenied({ failureKind: classifyScheduleFailure(run), errorMsg: error })
+            ? presentationText(localizer, 'session.tail.modelAccessDenied', '当前模型供应商账号无权访问此模型。请切换模型，或向供应商确认模型访问权限')
+            : error || previewText(result) || null,
     markReadLabel: canMarkRead
       ? presentationText(localizer, 'devices.automations.presentation.run.markRead', '已读')
       : null,
@@ -369,14 +380,14 @@ function describeScheduleTiming(
     }
     return presentationText(localizer, 'devices.automations.presentation.schedule.manual', '手动触发');
   }
+  if (schedule.recurring === false) {
+    return presentationText(localizer, 'devices.automations.presentation.schedule.once', '单次任务');
+  }
   if (typeof schedule.intervalMs === 'number' && schedule.intervalMs > 0) {
-    const duration = formatDuration(schedule.intervalMs, localizer);
+    const duration = formatScheduleInterval(schedule.intervalMs, localizer);
     return presentationText(localizer, 'devices.automations.presentation.schedule.every', `每 ${duration}`, {
       duration,
     });
-  }
-  if (schedule.recurring === false) {
-    return presentationText(localizer, 'devices.automations.presentation.schedule.once', '单次任务');
   }
   return schedule.cronExpr
     ? `cron ${schedule.cronExpr}`
@@ -575,6 +586,23 @@ function formatDuration(ms: number, localizer?: PresentationLocalizer): string {
   });
 }
 
+function formatScheduleInterval(ms: number, localizer?: PresentationLocalizer): string {
+  if (ms % 86_400_000 === 0) {
+    const count = ms / 86_400_000;
+    return presentationText(localizer, 'devices.automations.presentation.duration.days', `${count} 天`, { count });
+  }
+  if (ms % 3_600_000 === 0) {
+    const count = ms / 3_600_000;
+    return presentationText(localizer, 'devices.automations.presentation.duration.hours', `${count} 小时`, { count });
+  }
+  if (ms >= 60_000 && ms % 30_000 === 0) {
+    const count = ms / 60_000;
+    return presentationText(localizer, 'devices.automations.presentation.duration.minutes', `${count} 分钟`, { count });
+  }
+  const count = ms / 1000;
+  return presentationText(localizer, 'devices.automations.presentation.duration.seconds', `${count} 秒`, { count });
+}
+
 function formatTimestamp(value: RemoteTimestamp, localizer?: PresentationLocalizer): string {
   const ts = toMillis(value);
   if (!ts) {
@@ -634,9 +662,48 @@ export interface FailedScheduleRunSnapshot {
   scheduleStatus?: RemoteScheduleStatus;
   failureKind?: ScheduleFailureKind;
   preRunBlocked?: true;
+  scheduleName?: string;
+  precheckContext?: PrecheckContext;
   errorMsg?: string;
   missingPlugin?: ScheduleMissingPlugin;
   prCheckDiagnosis?: PrCheckDiagnosis;
+}
+
+export interface PrecheckContext {
+  script?: string;
+  failures?: number;
+  code?: string;
+}
+
+export function readPrecheckContext(value: unknown): PrecheckContext | undefined {
+  if (!isRecord(value)) return;
+  const { script, failures, code } = value;
+  const result: PrecheckContext = {};
+  if (typeof script === 'string' && /^[\p{L}\p{N}_. -]{1,128}$/u.test(script)) result.script = script;
+  if (typeof failures === 'number' && Number.isSafeInteger(failures) && failures > 0) result.failures = failures;
+  if (typeof code === 'string' && /^(?:HTTP [45]\d{2}|exit -?\d{1,10}|[a-zA-Z_]{2,32})$/.test(code)) result.code = code;
+  return Object.keys(result).length ? result : undefined;
+}
+
+export function precheckDescription(run: FailedScheduleRunSnapshot, streak: (failures: number) => string) {
+  if (!run.preRunBlocked) return;
+  const context = run.precheckContext;
+  const failures = context?.failures;
+  const source = [run.scheduleName, context?.script].filter(Boolean).join(' · ');
+  const reason = [
+    !run.missingPlugin && !run.prCheckDiagnosis && context?.code,
+    !run.prCheckDiagnosis && failures && failures > 1 && streak(failures),
+  ].filter(Boolean).join(' · ');
+  return [source, reason].filter(Boolean).join('\n') || undefined;
+}
+
+export function precheckDetails(context: PrecheckContext | undefined): string[] {
+  if (!context) return [];
+  return [
+    ...(context.script ? [`checkScript: ${context.script}`] : []),
+    ...(context.failures ? [`consecutiveCheckFailures: ${context.failures}`] : []),
+    ...(context.code ? [`checkError: ${context.code}`] : []),
+  ];
 }
 
 export interface PrCheckDiagnosis {
@@ -777,6 +844,7 @@ export function isPersistentScheduleExecutionBlocker(message?: string): boolean 
   if (SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return true;
   if (BOUND_PLUGIN_ENGINE_REFUSAL_RE.test(detail)) return true;
   if (isAcpSignInRequiredStartupError(detail)) return true;
+  if (isCodexModelAccessDeniedMessage(detail)) return false;
   const code = parseAgentErrorCode(detail)?.code;
   return Boolean(code && PERSISTENT_SCHEDULE_EXECUTION_ERROR_CODES.has(code));
 }
@@ -818,6 +886,8 @@ export const isAutoResumeFailureSupersededBySession = isScheduleFailureSupersede
 export function scheduleFailureDetails(run: FailedScheduleRunSnapshot): string {
   const date = new Date(run.firedAt);
   return [
+    run.preRunBlocked && run.scheduleName && `scheduleName: ${run.scheduleName}`,
+    ...(run.preRunBlocked ? precheckDetails(run.precheckContext) : []),
     run.scheduleId && `scheduleId: ${run.scheduleId}`,
     `runId: ${run.runId}`,
     Number.isFinite(date.getTime()) && `firedAt: ${date.toISOString()}`,
@@ -834,6 +904,7 @@ export type ScheduleFailureReasonCategory =
   | 'precheck'
   | 'session-rebuild'
   | 'plugin-engine'
+  | 'model-access-denied'
   | 'model-unavailable'
   | 'auth-expired'
   | 'execution';
@@ -848,6 +919,13 @@ export { formatSubscriptionResetTime };
 
 export function stripScheduleAutoResumePrefix(message?: string): string {
   return message?.replace(/^scheduled task auto-resume failed:\s*/, '').trim() ?? '';
+}
+
+export function isScheduleModelAccessDenied(
+  run: Pick<FailedScheduleRunSnapshot, 'failureKind' | 'preRunBlocked' | 'errorMsg'>,
+): boolean {
+  return !run.preRunBlocked && (!run.failureKind || run.failureKind === 'execution') &&
+    isCodexModelAccessDeniedMessage(stripScheduleAutoResumePrefix(run.errorMsg));
 }
 
 export function classifyScheduleFailureReason(
@@ -893,6 +971,9 @@ export function classifyScheduleFailureReason(
   ) {
     return { category: 'subscription-auth', errorCode: code };
   }
+  if (code === 'MODEL_SELECTION_UNAVAILABLE' && isScheduleModelAccessDenied(run)) {
+    return { category: 'model-access-denied', errorCode: code };
+  }
   if (
     code === 'MODEL_CATALOG_UNCONFIRMED' ||
     code === 'MODEL_SELECTION_UNAVAILABLE' ||
@@ -902,7 +983,8 @@ export function classifyScheduleFailureReason(
   ) {
     return { category: 'model-unavailable', errorCode: code };
   }
-  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(detail)) {
+  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(detail)
+    || piSubscriptionCatalogMissModel(detail)) {
     return { category: 'subscription-auth' };
   }
   if (isAmbiguousLegacySubscriptionError(detail)) {
@@ -920,10 +1002,11 @@ export function localizeScheduleSubscriptionError(
   if (run.failureKind && run.failureKind !== 'execution') return null;
   const detail = stripScheduleAutoResumePrefix(run.errorMsg);
   if (!detail || /^pre-run hook\b/i.test(detail)) return null;
-  return localizeSubscriptionAccountError(detail, translate, locale);
+  return localizeSubscriptionSelectionError(detail, translate, locale);
 }
 
 export function scheduleFailureMessageKey(run: FailedScheduleRunSnapshot): string {
+  if (isScheduleModelAccessDenied(run)) return 'modelAccessDenied';
   if ((!run.failureKind || run.failureKind === 'execution') && isOneTimeModelRebuildFailure(run.errorMsg)) {
     return 'modelRebuildRetry';
   }
@@ -959,13 +1042,16 @@ export function classifyScheduleFailure(run: RemoteScheduleRun): ScheduleFailure
 export const PR_MERGED_FOLLOW_END_PREFIX = 'PR merged; follow-up ended: ';
 export const ALL_PRS_MERGED_FOLLOW_END_PREFIX = 'All followed PRs merged; follow-up ended: ';
 
+function isVerifiedHostOnlyPrecheck(hook: RemoteScheduleRun['preRunHookResult']): boolean {
+  return hook?.automationHost?.hostOnly === true && hook.decision === 'run';
+}
+
 export function isMergedPrFollowEndedRun(
   run: Pick<RemoteScheduleRun, 'status' | 'preRunHookResult' | 'resultText'>,
 ): boolean {
   if (run.status !== 'skipped') return false;
   const hook = run.preRunHookResult;
-  const noHookOrVerifiedHostOnly =
-    hook == null || (hook.automationHost?.hostOnly === true && hook.decision === 'run');
+  const noHookOrVerifiedHostOnly = hook == null || isVerifiedHostOnlyPrecheck(hook);
   if (!noHookOrVerifiedHostOnly) return false;
   const text = run.resultText;
   return typeof text === 'string' && (
@@ -974,40 +1060,60 @@ export function isMergedPrFollowEndedRun(
   );
 }
 
-function isHealthyCheckRecoveryRun(run: RemoteScheduleRun): boolean {
-  return (
-    (['success', 'failed', 'skipped'].includes(run.status) && run.preRunHookResult?.checkSucceeded === true)
-    || isMergedPrFollowEndedRun(run)
-  );
+type CheckRecoverySource = 'script' | 'plugin' | 'pr-status' | 'ended';
+
+function healthyCheckSource(run: RemoteScheduleRun): CheckRecoverySource | undefined {
+  if (isMergedPrFollowEndedRun(run)) return 'ended';
+  if (['success', 'failed', 'skipped'].includes(run.status) && run.preRunHookResult?.checkSucceeded === true) {
+    return run.preRunHookResult.checkSource ?? 'script';
+  }
+  return undefined;
 }
 
-function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
-  if (classifyScheduleFailure(run) !== 'execution') return true;
-  return run.status === 'interrupted' && run.errorMsg === 'app restarted'
-    && !run.sessionId?.trim() && !run.preRunHookResult
-    && run.costAttribution === 'unavailable';
+function failedCheckSource(run: RemoteScheduleRun): Exclude<CheckRecoverySource, 'ended'> | 'any' | undefined {
+  if (classifyScheduleFailure(run) !== 'execution') return run.preRunHookResult?.checkSource ?? 'script';
+  if (run.status === 'failed' && (run.preRunHookResult == null || isVerifiedHostOnlyPrecheck(run.preRunHookResult))) {
+    const msg = run.errorMsg ?? '';
+    if (/^Stopped by plugin "[^"]+"(?:: |$)/.test(msg)
+      || /^Plugin "[^"]+" was unavailable or did not answer; handled by this task's failure setting$/.test(msg)) {
+      return 'plugin';
+    }
+    if (msg === 'PR status lookup is unavailable on this host' || msg === 'PR_VERIFICATION_FAILED'
+      || msg.startsWith('PR_VERIFICATION_FAILED: ')) return 'pr-status';
+  }
+  if (run.status === 'interrupted' && run.errorMsg === 'app restarted'
+    && !run.sessionId?.trim() && (run.preRunHookResult == null || isVerifiedHostOnlyPrecheck(run.preRunHookResult))
+    && run.costAttribution === 'unavailable') return 'any';
+  return undefined;
 }
 
 export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<string> {
-  const successes = new Map<string, FailedScheduleRunSnapshot>();
-  const checks = new Map<string, FailedScheduleRunSnapshot>();
+  const recoveries = new Map<string, Map<CheckRecoverySource | 'success', FailedScheduleRunSnapshot>>();
   for (const run of runs) {
-    const candidate = { runId: run.id, firedAt: toMillis(run.firedAt) };
-    const targets = [
-      ...(run.status === 'success' ? [successes] : []),
-      ...(isHealthyCheckRecoveryRun(run) ? [checks] : []),
-    ];
-    for (const target of targets) {
-      const previous = target.get(run.scheduleId);
-      if (!previous || compareFailedScheduleRuns(candidate, previous) > 0) target.set(run.scheduleId, candidate);
+    const source = run.status === 'success' ? 'success' : healthyCheckSource(run);
+    if (!source) continue;
+    let scheduleRecoveries = recoveries.get(run.scheduleId);
+    if (!scheduleRecoveries) {
+      scheduleRecoveries = new Map();
+      recoveries.set(run.scheduleId, scheduleRecoveries);
     }
+    const candidate = { runId: run.id, firedAt: toMillis(run.firedAt) };
+    const previous = scheduleRecoveries.get(source);
+    if (!previous || compareFailedScheduleRuns(candidate, previous) > 0) scheduleRecoveries.set(source, candidate);
   }
   return new Set(runs.filter((run) => {
     if (!isFailedScheduleRun(run) || run.failureRecovered === true) return false;
-    const success = successes.get(run.scheduleId);
-    const check = canRecoverByHealthyCheck(run) ? checks.get(run.scheduleId) : undefined;
-    return ![success, check].some((recovered) => recovered
-      && compareFailedScheduleRuns(recovered, { runId: run.id, firedAt: toMillis(run.firedAt) }) > 0);
+    if (run.status === 'failed' && (run.preRunTransientQuiet === true || run.preRunHookResult?.transientQuiet === true)) return false;
+    const scheduleRecoveries = recoveries.get(run.scheduleId);
+    if (!scheduleRecoveries) return true;
+    const failedSource = failedCheckSource(run);
+    const failure = { runId: run.id, firedAt: toMillis(run.firedAt) };
+    for (const [source, recovered] of scheduleRecoveries) {
+      if ((source === 'success' || failedSource === 'any'
+        || (failedSource && (source === 'ended' || source === failedSource)))
+        && compareFailedScheduleRuns(recovered, failure) > 0) return false;
+    }
+    return true;
   }).map((run) => run.id));
 }
 export function compareFailedScheduleRuns(a: FailedScheduleRunSnapshot, b: FailedScheduleRunSnapshot): number {

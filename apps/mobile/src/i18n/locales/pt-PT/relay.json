@@ -10,7 +10,13 @@
     "refused": "O Agent-Net recusou este telemóvel; por agora, liga-se sem Agent-Net. Reintegre-o para voltar a ligar-se pelo Agent-Net.",
     "rejoin": "Reintegrar no Agent-Net",
     "rejoining": "A reintegrar no Agent-Net…",
-    "rejoinFailed": "Não foi possível reintegrar no Agent-Net. Verifique a rede e tente novamente."
+    "rejoinFailed": "Não foi possível reintegrar no Agent-Net. Verifique a rede e tente novamente.",
+    "refusedNeedsApproval": "A identidade Agent-Net deste telemóvel não corresponde ao registo na nuvem e voltou ao Device Link, impedindo outros dispositivos Agent-Net de se ligarem. Tente voltar a aderir abaixo ou remova primeiro este telemóvel em Os meus dispositivos noutro dispositivo.",
+    "refusedRejoinRequiresRemoval": "Uma identidade Agent-Net anterior deste telemóvel ainda está ativa. Remova este telemóvel em Os meus dispositivos noutro dispositivo primeiro e depois toque em Reintegrar no Agent-Net aqui.",
+    "bannerTitle": "Falha na verificação Agent-Net",
+    "bannerHint": "Outros dispositivos podem recusar a ligação. Abra as definições para reintegrar no Agent-Net.",
+    "bannerNeedsApprovalHint": "Identidade diferente da nuvem. Abra as definições para voltar a aderir.",
+    "openSettings": "Definições"
   },
   "settings": {
     "sectionTitle": "Serviço de relay",

@@ -1,6 +1,6 @@
-import { useHeaderProjectMenu, useProjectSettings } from '@/state/headerProjectMenu';
+import { invalidateProjectFolderPick, useHeaderProjectMenu, useProjectFolderRegistration, useProjectSettings } from '@/state/headerProjectMenu';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -10,11 +10,15 @@ import { useMacFullscreen } from '@/hooks/useMacFullscreen';
 import { useSidebarMaterial } from '@/hooks/useSidebarMaterial';
 import { useFeatureSidebarUpper, useOwnsTopNavScrollableRows } from '@/features/feature-context';
 import { ConversationSearchProvider } from '@/features/cc-agent/sidebar/conversationSearchContext';
-import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import {
+  settleUnfulfilledSidebarProjectRestoreRequests,
+  usePendingSidebarProjectRestore,
+} from '@/features/cc-agent/lib/sidebarProjectRestore';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
 import { SidebarTopNav } from './SidebarTopNav';
 import { InboxUnreadReporter } from '@/hooks/useTaskListMode';
 import { TaskListModeToggle } from './TaskListModeToggle';
+import { PeerInboxBell } from '@/features/peer-inbox/PeerInboxBell';
 import { PluginUiSidebarSections, type PluginUiEntry } from '@/cindy-brain/PluginUiContributions';
 import { UpdateBanner } from './UpdateBanner';
 import { DatabaseSizeWarningBanner } from './DatabaseSizeWarningBanner';
@@ -76,8 +80,23 @@ export function Sidebar({
   const isPeek = peekState != null;
   const headerProjectMenu = useHeaderProjectMenu();
   const projectSettings = useProjectSettings();
+  const projectFolderRegistration = useProjectFolderRegistration();
+  const pendingProjectRestoreSeq = usePendingSidebarProjectRestore();
+  useLayoutEffect(() => invalidateProjectFolderPick, []);
   const shouldMountFeatureContent =
-    forceMountFeatureContent || !!headerProjectMenu || !!projectSettings || !isSecondaryWindow() || !isCollapsed || isPeek;
+    forceMountFeatureContent ||
+    !!headerProjectMenu ||
+    !!projectSettings ||
+    !!projectFolderRegistration ||
+    pendingProjectRestoreSeq > 0 ||
+    !isCollapsed ||
+    isPeek;
+
+  useEffect(() => {
+    if (pendingProjectRestoreSeq > 0 && shouldMountFeatureContent) {
+      settleUnfulfilledSidebarProjectRestoreRequests();
+    }
+  }, [pendingProjectRestoreSeq, shouldMountFeatureContent]);
 
   const prevIsPeekRef = useRef(isPeek);
   const justLeftPeek = prevIsPeekRef.current && !isPeek;
@@ -167,6 +186,7 @@ export function Sidebar({
               className="ml-auto flex min-h-8 shrink-0 items-center pr-2"
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
             >
+              <PeerInboxBell />
               <TaskListModeToggle hasUnread={inboxUnread} />
             </div>
           )}

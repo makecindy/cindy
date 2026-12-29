@@ -1,7 +1,13 @@
-export const TEAMMATE_AVATAR = { strip: 36, stripTarget: 48, row: 44, dot: 10, border: 2, gap: 8 } as const;
+export const TEAMMATE_AVATAR = { strip: 36, stripTarget: 48, row: 44, dot: 10, mutedDot: 7, mutedDotWithBorder: 10, border: 2, badgeBorder: 1.5, gap: 8 } as const;
 export type TeammateStatus = 'awaiting' | 'error' | 'running' | 'done' | 'unread' | 'idle';
 export interface TeammateActivity { phase: string }
 export const TEAMMATE_STATUS_ORDER: readonly TeammateStatus[] = ['awaiting', 'error', 'running', 'done', 'unread', 'idle'];
+
+export function formatTeammateUnreadBadgeCount(count: number, max = 99): string | null {
+  if (!Number.isFinite(count) || count <= 0) return null;
+  const whole = Math.floor(count);
+  return whole > max ? `${max}+` : String(whole);
+}
 
 export function isOwnBotGroupWork(
   member: { assistant?: boolean; isOwned?: boolean } | undefined,
@@ -68,6 +74,29 @@ export function aggregateTeammateStatus(states: readonly TeammateStatus[]): Team
   return TEAMMATE_STATUS_ORDER.find(state => states.includes(state)) ?? 'idle';
 }
 
+export interface MergeTeammateTaskStatusOptions {
+  taskDoneAck?: PartnerTaskDoneAck;
+}
+
+export interface PartnerTaskDoneAck {
+  partnerKey: string;
+  acknowledgements: Readonly<Record<string, number>>;
+}
+
+export function partnerTaskDoneAckKey(partnerKey: string, completionKey: string): string {
+  return JSON.stringify([partnerKey, completionKey]);
+}
+
+export function hasUnacknowledgedPartnerTaskDone(
+  summary: { unreadDoneCount: number; unreadDoneKeys?: readonly string[] } | null | undefined,
+  taskDoneAck?: PartnerTaskDoneAck,
+): boolean {
+  if (!summary || summary.unreadDoneCount <= 0) return false;
+  if (!taskDoneAck || !summary.unreadDoneKeys?.length) return true;
+  return summary.unreadDoneKeys.some(key =>
+    !taskDoneAck.acknowledgements[partnerTaskDoneAckKey(taskDoneAck.partnerKey, key)]);
+}
+
 export function mergeTeammateTaskStatus(
   base: TeammateStatus,
   summary?: {
@@ -76,15 +105,20 @@ export function mergeTeammateTaskStatus(
     awaitingCount: number;
     workingCount: number;
     unreadDoneCount: number;
+    unreadDoneKeys?: readonly string[];
   },
   kind: 'bot' | 'group' = 'bot',
+  options?: MergeTeammateTaskStatusOptions,
 ): TeammateStatus {
   if (!summary?.sidebarTasks.length) return base;
+  if (kind === 'group') return base;
   const statuses: TeammateStatus[] = [base];
-  if (kind === 'bot' && summary.errorCount > 0) statuses.push('error');
+  if (summary.errorCount > 0) statuses.push('error');
   if (summary.awaitingCount > 0) statuses.push('awaiting');
   if (summary.workingCount > 0) statuses.push('running');
-  if (summary.unreadDoneCount > 0) statuses.push('done');
+  if (hasUnacknowledgedPartnerTaskDone(summary, options?.taskDoneAck)) {
+    statuses.push('done');
+  }
   return aggregateTeammateStatus(statuses);
 }
 

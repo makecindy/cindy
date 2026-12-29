@@ -25,6 +25,19 @@ function fixture() {
 }
 
 describe('durable quota waiting', () => {
+  it.each(['quota-exceeded', 'model-unavailable', null, 'invalid'] as const)(
+    'normalizes the saved child task failure kind %s without dropping the wait',
+    (kind) => {
+      const h = fixture();
+      writeFileSync(h.filePath(), JSON.stringify({ waits: {
+        [h.record.sessionId]: { ...h.record, childTaskFailureKind: kind },
+      } }));
+      const [record] = h.create().readAllStrict();
+      expect(record?.id).toBe(h.record.id);
+      expect(record?.childTaskFailureKind).toBe(kind === 'invalid' ? undefined : kind);
+    },
+  );
+
   it('distinguishes missing and unreadable quota ledgers without overwriting them', async () => {
     const h = fixture(), store = h.create();
     expect(store.readAllStrict()).toEqual([]);
@@ -63,6 +76,15 @@ describe('durable quota waiting', () => {
     const results = await Promise.all([restarted.take('session-1', 'wait-1'), h.create().take('session-1', 'wait-1')]);
     expect(results.sort()).toEqual([false, true]);
     expect(h.create().readAll()).toEqual([]);
+  });
+
+  it('preserves the account-switch marker across restart and leaves older waits unchanged', async () => {
+    const h = fixture(), store = h.create();
+    await store.save({ ...h.record, accountSwitch: true });
+    expect(h.create().readAllStrict()).toEqual([{ ...h.record, accountSwitch: true }]);
+    expect(await store.take(h.record.sessionId, h.record.id)).toBe(true);
+    await store.save(h.record);
+    expect(h.create().readAllStrict()).toEqual([h.record]);
   });
 
   it('persists cancellation without deleting a newer wait or crossing accounts', async () => {

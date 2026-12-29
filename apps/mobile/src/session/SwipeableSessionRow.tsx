@@ -1,8 +1,10 @@
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { fullSwipeDistance, useTaskRowSwipeWidth } from './useTaskRowSwipeWidth';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
+import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import {
   ClassicSwipeable as Swipeable,
   type ClassicSwipeableMethods,
@@ -88,7 +90,8 @@ function SwipeableSessionRowInner({
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
-  const completeAction = !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
+  const handledIm = inboxMode && isHandledCompletedTask(session);
+  const completeAction = !handledIm && !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
   const instanceId = useId();
   const rowKey = `${instanceId}:${session.id}`;
@@ -243,7 +246,7 @@ function SwipeableSessionRowInner({
     onTogglePin(session);
   }, [close, onTogglePin, session]);
 
-  const snoozeAction = !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
+  const snoozeAction = !handledIm && !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
   const secondaryLabel = snoozeAction
     ? t(taskSnoozeUntil(session) > Date.now() ? 'devices.list.menu.inbox.wake' : 'devices.list.menu.inbox.snooze')
     : t('session.row.moreOptions');
@@ -299,7 +302,7 @@ function SwipeableSessionRowInner({
     ],
   );
 
-  const statusToggle = statusToggleAction(session.status);
+  const statusToggle = statusToggleAction(handledIm ? 'archived' : session.status);
 
   const renderRightActions = useCallback(
     (_progress: SwipeTranslation, translation: SwipeTranslation) => {
@@ -309,14 +312,14 @@ function SwipeableSessionRowInner({
           {actionsMounted ? (
             <RightActionsContent
               armedProgress={armedProgress}
-              archiveLabel={completeAction ? t('devices.list.menu.inbox.complete') : statusToggle.label}
+              archiveLabel={handledIm ? t('devices.list.menu.inbox.wake') : completeAction ? t('devices.list.menu.inbox.complete') : statusToggle.label}
               complete={completeAction}
               archived={statusToggle.action === 'restore'}
               onArchive={handleArchivePress}
               onOptions={handleOptionsPress}
               secondaryLabel={secondaryLabel}
               snoozeAction={snoozeAction}
-              showSecondary={!inboxMode || session.status !== 'archived'}
+              showSecondary={!inboxMode || (!handledIm && session.status !== 'archived')}
               onTranslationValue={handleTranslationValue}
               styles={styles}
               testID={testID}
@@ -331,7 +334,7 @@ function SwipeableSessionRowInner({
       armedProgress,
       handleArchivePress,
       handleOptionsPress,
-      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, t,
+      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, handledIm, t,
       handleTranslationValue,
       actionsMounted,
       statusToggle,
@@ -446,7 +449,7 @@ function LeftActionsContent({
           accessibilityRole="button"
           onPress={onPin}
           onPressIn={() => prepareDisclosure(true)}
-          style={styles.actionPressable}
+          style={({ pressed }) => actionPressableStyle(styles, pressed)}
           testID={testID ? `${testID}.pinAction` : undefined}
         >
           <View style={styles.actionIconWrap}>
@@ -473,7 +476,7 @@ function LeftActionsContent({
             accessibilityLabel={readLabel}
             accessibilityRole="button"
             onPress={onRead}
-            style={styles.actionPressable}
+            style={({ pressed }) => actionPressableStyle(styles, pressed)}
             testID={testID ? `${testID}.readAction` : undefined}
           >
             <View style={styles.actionIconWrap}>
@@ -578,7 +581,7 @@ function RightActionsContent({
           accessibilityLabel={secondaryLabel}
           accessibilityRole="button"
           onPress={onOptions}
-          style={styles.actionPressable}
+          style={({ pressed }) => actionPressableStyle(styles, pressed)}
           testID={testID ? `${testID}.optionsAction` : undefined}
         >
           <View style={styles.actionIconWrap}>
@@ -606,7 +609,7 @@ function RightActionsContent({
             accessibilityRole="button"
             onPress={onArchive}
             onPressIn={() => prepareDisclosure(true)}
-            style={styles.actionPressable}
+            style={({ pressed }) => actionPressableStyle(styles, pressed)}
             testID={testID ? `${testID}.archiveAction` : undefined}
           >
             <View style={styles.actionIconWrap}>
@@ -634,6 +637,10 @@ function TranslationObserver({
 }
 
 type SwipeStyles = ReturnType<typeof makeStyles>;
+
+function actionPressableStyle(styles: SwipeStyles, pressed: boolean) {
+  return [styles.actionPressable, pressed && styles.actionPressed, pressed && mobileInteractionStyles.pressed];
+}
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   pinShell: {
@@ -716,6 +723,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   actionPressable: {
     flex: 1,
+  },
+  actionPressed: {
+    backgroundColor: colors.overlay,
+    borderRadius: radius.pill,
   },
   leadingActionLabelWrap: {
     bottom: 0,

@@ -1,0 +1,1 @@
+export const SESSION_ROW_LONG_PRESS_MS = 400;

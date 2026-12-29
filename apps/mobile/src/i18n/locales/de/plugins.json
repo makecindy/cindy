@@ -102,6 +102,7 @@
   "computerAuthorization": "Callback auf dem Computer erforderlich",
   "oauthUpdateRequired": "Aktualisiere Cindy auf diesem Handy, um die Browser-Autorisierung abzuschließen.",
   "computerAuthorizationHint": "Diese Anmeldemethode verwendet einen Callback auf dem Computer. Schließe sie über den Computereintrag auf dieser Karte ab und kehre dann zurück, um den Status zu prüfen.",
+  "authorizationDisconnected": "Die Verbindung zum Computer wurde getrennt. Die Autorisierung konnte nicht bestätigt werden. Verbinde dich erneut und versuche es noch einmal.",
   "authorizationCheckHint": "Prüfe den Status dieses Einrichtungsschritts. Unbestätigte Aktionen werden nicht automatisch erneut ausgeführt.",
   "connectionHost": "Verbindungshost (HTTPS-Domain)",
   "connectionToken": "Verbindungstoken",
@@ -127,6 +128,9 @@
   "automationBoundModelSelectionUnsupported": "Dieses Gerät kann Modell, Anbieter oder Denkeinstellungen einer geplanten Aufgabe, die mit einer bestehenden Aufgabe verknüpft ist, noch nicht überschreiben.",
   "automationUnconfirmed": "Das Speicherergebnis ist unbestätigt. Prüfe die Automatisierungsliste auf deinem Computer. Dieses Formular erstellt die Automatisierung nicht erneut.",
   "returnToPlugin": "Zurück zum Plugin",
+  "minimizePlay": "Minimieren und zum Chat zurückkehren",
+  "resumePlay": "Weiterspielen · {{title}}",
+  "endPlay": "Probespiel beenden",
   "computerPreview": "Webvorschau von deinem Computer",
   "previewFailed": "Die Vorschau konnte nicht geladen werden. Prüfe die Computerverbindung und den Webdienst.",
   "unsupportedOperation": "Diese Version unterstützt diese Aktion nicht. Verfügbare Aktionen findest du in den Plugin-Details auf deinem Computer.",
@@ -148,6 +152,10 @@
     "computerSettings": "Öffne zum Konfigurieren dieses Plugins seine Details unter Cindy → Plugins auf deinem Computer.",
     "computerSettingsTitle": "Einrichtung am Computer abschließen",
     "runtimeIssue": "Das Plugin wurde unerwartet beendet. Versuche, es erneut zu öffnen oder in einer Aufgabe zu verwenden.",
+    "accountReconnect": {
+      "here": "Öffne dieses Plugin in Cindy auf {{device}}, um das Konto erneut zu verbinden, oder versuche es später noch einmal.",
+      "source": "Dieses Konto wird von einem anderen Plugin bereitgestellt. Verbinde es in Cindy auf {{device}} in jenem Plugin erneut oder versuche es später noch einmal."
+    },
     "runtimeFused": "Das Plugin wurde nach wiederholten Fehlern gestoppt. Deaktiviere und aktiviere es, um es erneut zu versuchen.",
     "status": {
       "offline": "Computer offline. Verbinde ihn erneut, um dieses Plugin zu verwenden.",
@@ -187,6 +195,8 @@
   "mailAttaching": "Anhang wird hinzugefügt…",
   "mailAttachFailed": "Der Anhang konnte nicht hinzugefügt werden. Prüfe deine Verbindung und versuche es erneut.",
   "mailAttachTooLarge": "Jeder E-Mail-Anhang darf höchstens 16 MB groß sein.",
+  "mailBodyTooLong": "Die Nachricht überschreitet das Längenlimit. Kürze sie vor dem Senden.",
+  "mailBodyInvalidCharacter": "Die Nachricht enthält nicht unterstützte Steuerzeichen. Entferne sie vor dem Senden.",
   "mailRemoveAttachment": "{{name}} entfernen",
   "management": {
     "checkResult": "Ergebnis prüfen",
@@ -293,6 +303,7 @@
       "networkSecretGhCliDetail": "Der Host liest das lokale gh-Anmeldetoken nur bei Bedarf und fügt es nur in GitHub-API-Anfragen ein. Der Plugin-Code kann das Token weder lesen noch speichern. Falls gh nicht verfügbar ist, kannst du in den Plugin-Einstellungen ein Personal Access Token als Ersatz konfigurieren.",
       "networkSecretOrganizationIdentity": "Verwendet deine Cindy-Organisationsidentität als Zugangsdaten „{{name}}“",
       "networkSecretOrganizationIdentityDetail": "Cindy stellt bei Bedarf einen kurzlebigen Identitätsnachweis aus, und der Host sendet ihn nur an die ausdrücklich aufgeführten Diensthosts. Der Plugin-Code kann das Token weder lesen noch speichern.",
+      "networkSecretPublicIdentity": "Verwendet deine Cindy-Identität: übermittelt dem Plugin-Backend eine feste, nur für dieses Plugin geltende ID (ohne Kontaktdaten wie E-Mail-Adresse oder Telefonnummer)",
       "networkSecretOauth": "Führt dich durch die OAuth-Autorisierung bei {{host}} ({{name}})",
       "networkSecretOauthDetail": "Der Autorisierungsablauf und alle Tokens werden vom Host verwaltet und können vom Plugin-Code niemals gelesen werden. Die Client-Zugangsdaten gibst du auf der Plugin-Detailseite ein. Die angeforderten Berechtigungsbereiche sind unten unverändert aufgeführt – prüfe sie vor deiner Zustimmung.",
       "networkConnections": "Kann Verbindungen zu {{label}}-Adressen herstellen, die du hinzufügst",
@@ -364,6 +375,7 @@
       "resultUnknown": "Ergebnis unbestätigt",
       "writeFailed": "Einstellungsvorgang fehlgeschlagen",
       "readFailed": "Einstellungen konnten nicht geladen werden",
+      "accountReconnect": "Konto muss möglicherweise erneut verbunden werden",
       "managementFailed": "Vorgang fehlgeschlagen",
       "confirmation": "Plugin-Berechtigungen prüfen"
     },

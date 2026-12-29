@@ -44,14 +44,21 @@ interface CredentialsOperationFence {
   refusal(): Error;
 }
 
+export interface CredentialsRotationScope {
+  signal: AbortSignal;
+  assertBeforeCommit(): void;
+}
+
+type KeyWriter = (key: string, assertCommit?: () => void) => boolean | Promise<boolean>;
+
 export interface CredentialsSyncDeps {
   isProviderEnabled?(): boolean;
   captureOperationFence?(): CredentialsOperationFence;
   onSyncDeferred?(silent: boolean): void;
   fetchCredentials(): Promise<CredentialsPayload>;
-  rotateCredentials(): Promise<CredentialsPayload>;
+  rotateCredentials(signal?: AbortSignal): Promise<CredentialsPayload>;
   readXdKey(): string | null;
-  writeXdKey(key: string): Promise<boolean>;
+  writeXdKey: KeyWriter;
   store: ModelAccessCredentialsStore;
   onStatusChange(status: ModelAccessStatus): void;
   retryDelaysMs?: number[];
@@ -69,7 +76,7 @@ export interface CredentialsSync {
   resyncAfterKeyRejection(): Promise<ModelAccessStatus>;
   resumeDeferredSync(silent: boolean): Promise<ModelAccessStatus>;
   handleProviderAccessChange(): void;
-  rotate(): Promise<ModelAccessStatus>;
+  rotate(scope?: CredentialsRotationScope): Promise<ModelAccessStatus>;
   handleAuthChange(state: {
     isAuthenticated: boolean;
     userId?: string | null;
@@ -85,7 +92,11 @@ interface SyncMode {
   silent: boolean;
 }
 
-export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSync {
+type GuardedWriter = (key: string, assertCommit: () => void) => boolean | Promise<boolean>;
+
+export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSync & {
+  rotateWithWriter(scope: CredentialsRotationScope, write: GuardedWriter): Promise<ModelAccessStatus>;
+} {
   const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const retryDelays = deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
 
@@ -170,11 +181,13 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
     myEpoch: number,
     mode: SyncMode,
     isAdmitted: () => boolean,
+    scopedWrite?: { check(): void; write: GuardedWriter },
   ): Promise<ModelAccessStatus> {
     if (myEpoch !== epoch || !isAdmitted()) return status;
     const current = deps.readXdKey();
     if (current !== payload.apiKey) {
-      const ok = await deps.writeXdKey(payload.apiKey);
+      const written = scopedWrite ? scopedWrite.write(payload.apiKey, scopedWrite.check) : deps.writeXdKey(payload.apiKey);
+      const ok = scopedWrite && typeof written === 'boolean' ? written : await written;
       if (myEpoch !== epoch || !isAdmitted()) return status;
       if (!ok) {
         if (mode.silent) {
@@ -240,6 +253,47 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
     return run;
   }
 
+  async function rotate(scope?: CredentialsRotationScope, writeXdKey: GuardedWriter = deps.writeXdKey) {
+    const fence = deps.captureOperationFence?.();
+    const checkRequest = () => { scope?.signal.throwIfAborted(); scope?.assertBeforeCommit(); };
+    const assertAdmitted = () => {
+      checkRequest();
+      if (fence?.isCurrent() === false) throw fence.refusal();
+    };
+    assertAdmitted();
+    if (inflight) await inflight.catch(() => undefined);
+    assertAdmitted();
+    const myEpoch = epoch;
+    const admitAfterDispatch = () => {
+      checkRequest();
+      if (fence?.isCurrent() !== false) return true;
+      if (!scope && myEpoch === epoch) deps.onSyncDeferred?.(true);
+      throw fence.refusal();
+    };
+    let payload: CredentialsPayload;
+    try {
+      payload = scope ? await deps.rotateCredentials(scope.signal) : await deps.rotateCredentials();
+    } catch (error) {
+      admitAfterDispatch();
+      throw error;
+    }
+    admitAfterDispatch();
+    if (myEpoch !== epoch) {
+      throw Object.assign(new Error('rotate outcome discarded: account changed'), {
+        code: 'STALE_ACCOUNT',
+        statusCode: 0,
+      });
+    }
+    if (!isValidCredentialsPayload(payload)) {
+      throw Object.assign(new Error('rotate response invalid'), {
+        code: 'INVALID_RESPONSE',
+        statusCode: 0,
+      });
+    }
+    return applyPayload(payload, myEpoch, { silent: false }, admitAfterDispatch,
+      scope && { check: assertAdmitted, write: writeXdKey });
+  }
+
   return {
     getStatus() {
       return status;
@@ -275,42 +329,8 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
       }
     },
 
-    async rotate() {
-      const fence = deps.captureOperationFence?.();
-      const assertAdmitted = () => {
-        if (fence?.isCurrent() === false) throw fence.refusal();
-      };
-      assertAdmitted();
-      if (inflight) await inflight.catch(() => undefined);
-      assertAdmitted();
-      const myEpoch = epoch;
-      const admitAfterDispatch = () => {
-        if (fence?.isCurrent() !== false) return true;
-        if (myEpoch === epoch) deps.onSyncDeferred?.(true);
-        throw fence.refusal();
-      };
-      let payload: CredentialsPayload;
-      try {
-        payload = await deps.rotateCredentials();
-      } catch (error) {
-        admitAfterDispatch();
-        throw error;
-      }
-      admitAfterDispatch();
-      if (myEpoch !== epoch) {
-        throw Object.assign(new Error('rotate outcome discarded: account changed'), {
-          code: 'STALE_ACCOUNT',
-          statusCode: 0,
-        });
-      }
-      if (!isValidCredentialsPayload(payload)) {
-        throw Object.assign(new Error('rotate response invalid'), {
-          code: 'INVALID_RESPONSE',
-          statusCode: 0,
-        });
-      }
-      return applyPayload(payload, myEpoch, { silent: false }, admitAfterDispatch);
-    },
+    rotate: scope => rotate(scope),
+    rotateWithWriter: rotate,
 
     handleAuthChange(state) {
       if (state.isAuthenticated) {

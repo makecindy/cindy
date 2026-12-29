@@ -65,6 +65,8 @@ export interface ThemeColors {
   borderStrong: string;
   textPrimary: string;
   groupMentionText: string;
+  groupMentionSelfBackground: string;
+  groupMentionSelfForeground: string;
   textSecondary: string;
   textTertiary: string;
   textPlaceholder: string;
@@ -90,6 +92,8 @@ export interface ThemeColors {
   statusDone: string;
   permAutoAccent: string;
   botUnread: string;
+  botAvatarUnreadPillBg: string;
+  botAvatarUnreadPillFallback: string;
   prMerged: string;
   errorText: string;
   destructive: string;
@@ -316,6 +320,8 @@ export const lightColors: ThemeColors = {
   borderStrong: '#858581',
   textPrimary: '#0F0F0F',
   groupMentionText: '#1D4ED8',
+  groupMentionSelfBackground: '#3463B1',
+  groupMentionSelfForeground: '#FFFFFF',
   textSecondary: '#4D4D4A',
   textTertiary: '#686864',
   textPlaceholder: '#858581',
@@ -341,6 +347,8 @@ export const lightColors: ThemeColors = {
   statusDone: '#2AAE5B',
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
+  botAvatarUnreadPillBg: 'rgba(48, 48, 54, 0.52)',
+  botAvatarUnreadPillFallback: 'rgba(112, 106, 113, 0.93)',
   prMerged: '#417CDD',
   errorText: '#0F0F0F',
   destructive: '#f43d3f',
@@ -427,6 +435,8 @@ export const darkColors: ThemeColors = {
   borderStrong: '#8A8A8A',
   textPrimary: '#EDEDED',
   groupMentionText: '#93C5FD',
+  groupMentionSelfBackground: '#3463B1',
+  groupMentionSelfForeground: '#FFFFFF',
   textSecondary: '#BDBDBD',
   textTertiary: '#999999',
   textPlaceholder: '#757575',
@@ -452,6 +462,8 @@ export const darkColors: ThemeColors = {
   statusDone: '#2AAE5B',
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
+  botAvatarUnreadPillBg: 'rgba(66, 66, 72, 0.71)',
+  botAvatarUnreadPillFallback: 'rgba(55, 54, 60, 0.94)',
   prMerged: '#417CDD',
   errorText: '#EDEDED',
   destructive: '#f43d3f',
@@ -477,6 +489,11 @@ export const darkColors: ThemeColors = {
 export const palettes: Record<ThemeMode, ThemeColors> = {
   light: lightColors,
   dark: darkColors,
+};
+
+export const androidWallpaperBlurTint: Record<ThemeMode, string> = {
+  light: '#F9F9F9',
+  dark: '#191919',
 };
 
 const accessibleStatusInks = {
@@ -572,6 +589,7 @@ export const READING_SCALE_VALUES = { xs: 0.88, sm: 0.94, md: 1, lg: 1.12, xl: 1
 export type ReadingScale = keyof typeof READING_SCALE_VALUES;
 export const READING_SCALES = Object.keys(READING_SCALE_VALUES) as ReadingScale[];
 export const DEFAULT_READING_SCALE: ReadingScale = 'md';
+export const MAX_SYSTEM_FONT_SCALE = 1.2;
 
 export const retroKeyboardMaterials = {
   iceblue: {
@@ -729,7 +747,14 @@ export const textStyles = {
   hero: { fontSize: typeScale.hero, lineHeight: lineHeight.hero },
 } as const;
 
+export const teammateAvatarBadgeText = {
+  fontSize: 8,
+  lineHeight: 9,
+  fontWeight: fontWeight.semibold,
+} as const;
+
 export const iconSize = {
+  xxs: 10,
   xs: 12,
   sm: 14,
   md: 16,

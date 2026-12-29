@@ -2,6 +2,7 @@ import { validByokDownloadHosts } from './byokBridgeDownloadHosts.js';
 import {
   diffInstalledGhostPermissionItems,
   ghostInstallApprovalToken,
+  ghostMayStartUnrestrictedTask,
   ghostPermissionItems,
   isByokAcpBridgeManifest,
   ghostPermissionProjectionKey,
@@ -69,10 +70,6 @@ export interface GhostInstallConsentRisk {
   credentialNames?: string[];
 }
 
-function mayStartUnrestrictedTask(manifest: GhostManifest | undefined): boolean {
-  return manifest?.showTaskPreferences === false && manifest.agent?.tasks === true;
-}
-
 function consentRiskConsequence(item: GhostPermissionItem, unrestrictedDispatch: boolean): ConsentRiskConsequence | undefined {
   if (Object.hasOwn(consentRiskConsequences, item.key)) {
     return consentRiskConsequences[item.key as keyof typeof consentRiskConsequences];
@@ -89,7 +86,7 @@ function installConsentRisks(
   unchanged: readonly GhostPermissionItem[] = [],
   previous?: GhostManifest,
 ): GhostInstallConsentRisk[] {
-  const unrestrictedDispatch = mayStartUnrestrictedTask(manifest);
+  const unrestrictedDispatch = ghostMayStartUnrestrictedTask(manifest);
   const changedKeys = new Set(changed.map(item => item.key));
   const addedNativeCredentials = changed.some(item => item.key.startsWith('node:secret:'));
   const permissions = [...changed, ...unchanged];
@@ -102,7 +99,7 @@ function installConsentRisks(
     if (!consequence) return [];
     const nativeProgram = permission.key === 'node:execute';
     const scopeExpanded = (nativeProgram && addedNativeCredentials)
-      || (consequence === 'unrestrictedTasks' && !mayStartUnrestrictedTask(previous));
+      || (consequence === 'unrestrictedTasks' && !ghostMayStartUnrestrictedTask(previous));
     const retained = !changedKeys.has(permission.key) && !scopeExpanded;
     return [{
       permission,
@@ -142,6 +139,7 @@ export interface GhostInstallConsentRequest {
   purpose?: 'task-capability' | 'share-replace' | 'ui-capability';
   requestId: string;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
+  pluginScope?: 'public' | 'organization';
   trust?: GhostTrustLevel;
   initiator: GhostInstallConsentInitiator;
   origin: GhostInstallConsentOrigin;
@@ -152,6 +150,7 @@ export interface GhostInstallConsentRequest {
   target?: { namespace: string | null; sourceChanged: boolean; otherCopies: number; organizationIdentityUnavailable?: true };
   runningEngineTurnCount?: number;
   allowDeferAfterEngineTurns?: true;
+  allowAlwaysForForge?: true;
   facts: GhostInstallConsentFacts;
 }
 

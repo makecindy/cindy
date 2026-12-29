@@ -1,22 +1,112 @@
 import { VideoSitePreview } from '../VideoSitePreview';
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: Record<string, string>) =>
+  key === 'richAnswer.rejection.line' ? `Line ${values?.line}` :
+  key === 'richAnswer.rejection.missing' ? `Missing ${values?.field}` :
+  key === 'richAnswer.rejection.invalid' ? `Invalid ${values?.field}` :
   key === 'richAnswer.requestImageAgainMessage' ? `Show the existing image ${values?.name} (${values?.source}) again without generating a new image.` : key,
 }) }));
 import { RichAnswer } from '../RichAnswer';
 import type { RichNode } from '@cindy/maker-shared/rich-answer';
-afterEach(cleanup);
+const resizeCallbacks = new Map<Element, () => void>();
+afterEach(() => {
+  cleanup();
+  resizeCallbacks.clear();
+  vi.useRealTimers();
+});
 vi.stubGlobal(
   'ResizeObserver',
   class {
-    observe() {}
-    disconnect() {}
+    constructor(private readonly notify: () => void) {}
+    observe(element: Element) {
+      resizeCallbacks.set(element, this.notify);
+    }
+    unobserve(element: Element) {
+      if (resizeCallbacks.get(element) === this.notify) resizeCallbacks.delete(element);
+    }
+    disconnect() {
+      for (const [element, notify] of resizeCallbacks) {
+        if (notify === this.notify) resizeCallbacks.delete(element);
+      }
+    }
   },
 );
 const line = (seq: number, op: Record<string, unknown>) => JSON.stringify({ seq, ...op }) + '\n';
+it('locates a rejected create between readable components without enabling actions', () => {
+  const source =
+    line(1, { op: 'create', id: 'a', kind: 'text', props: { text: 'Visible first' } }) +
+    line(2, { op: 'create', id: 'bad', props: { text: 'Dropped' } }) +
+    line(3, { op: 'create', id: 'b', kind: 'text', props: { text: 'Visible last' } });
+  render(<RichAnswer source={source} stateKey="line-diagnostic" complete renderMarkdown={text => text} />);
+  expect(screen.getByText('Visible first')).toBeTruthy();
+  expect(screen.getByText('Visible last')).toBeTruthy();
+  expect(screen.queryByText('Dropped')).toBeNull();
+  expect(screen.getByRole('status').textContent).toContain('Line 2 · seq=2 · id=bad · Missing kind');
+  expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('locates an omitted table column while keeping the other columns and actions usable', () => {
+  const source =
+    line(1, { op: 'create', id: 'costs', kind: 'table', props: {
+      columns: [{ key: '金额(元)' }, { key: 'No.' }], rows: [{ '金额(元)': 12, 'No.': 1 }],
+    } }) +
+    line(2, { op: 'create', id: 'go', kind: 'button', props: { label: 'Continue', set: { picked: 1 } } });
+  render(<RichAnswer source={source} stateKey="omitted-column" complete renderMarkdown={text => text} />);
+  expect(screen.getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['金额(元)']);
+  expect(screen.getByRole('cell').textContent).toBe('12');
+  expect(screen.getByRole('status').textContent).toContain('Line 1 · seq=1 · id=costs · Invalid columns[1].key');
+  expect(screen.getByRole('button', { name: 'Continue' }).hasAttribute('disabled')).toBe(false);
+});
+
+it('renders CSS-wrapped choices once and still measures their folding previews', () => {
+  vi.useFakeTimers();
+  const source =
+    line(1, { op: 'create', id: 'intro', kind: 'markdown', props: { text: 'Weekend' } }) +
+    line(2, { op: 'create', id: 'options', kind: 'grid', props: { columns: 2 } }) +
+    line(3, { op: 'create', id: 'walk', parent: 'options', kind: 'button', props: {
+      label: '按街区安排两天的步行路线，并列出沿途可以休息的地方', send: '按街区安排步行路线。',
+    } }) +
+    line(4, { op: 'create', id: 'map', parent: 'options', kind: 'button', props: { label: '只看地图', send: '显示路线地图。' } });
+  const renderMarkdown = vi.fn((text: string) => <span>{text}</span>);
+  const { container } = render(<RichAnswer source={source} complete stateKey="choices" renderMarkdown={renderMarkdown} />);
+  expect(renderMarkdown).toHaveBeenCalledTimes(1);
+  expect(resizeCallbacks.has(container.querySelector('[data-rich-answer]')!)).toBe(false);
+  const preview = screen.getByText('按街区安排步行路线。');
+  Object.defineProperty(preview, 'scrollHeight', { value: 80 });
+  act(() => {
+    resizeCallbacks.get(preview)!();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(screen.getByRole('button', { name: 'richAnswer.showMore' })).toBeTruthy();
+  expect(renderMarkdown).toHaveBeenCalledTimes(1);
+});
+
+it.each(['$width', '\\u0024width'])('tracks %s when a stream adds a width expression', (ref) => {
+  vi.useFakeTimers();
+  const source = line(1, { op: 'create', id: 'size', kind: 'text', props: { text: 'Size' } });
+  const props = { stateKey: 'width', renderMarkdown: () => null };
+  const view = render(<RichAnswer {...props} source={source} complete={false} />);
+  const root = view.container.querySelector('[data-rich-answer]')!;
+  expect(resizeCallbacks.has(root)).toBe(false);
+  let width = 320;
+  Object.defineProperty(root, 'clientWidth', { get: () => width });
+  const patch = line(2, { op: 'patch', id: 'size', props: { value: { ref: '$width' } } });
+  view.rerender(<RichAnswer {...props} source={source + patch.replace('$width', ref)} complete />);
+  expect(screen.getByText('320')).toBeTruthy();
+  width = 720;
+  act(() => {
+    resizeCallbacks.get(root)!();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(screen.getByText('720')).toBeTruthy();
+  view.rerender(<RichAnswer {...props} source={source} complete />);
+  expect(screen.getByText('Size')).toBeTruthy();
+  expect(resizeCallbacks.has(root)).toBe(false);
+});
+
 it('preserves edited controls through patches, finalization and remount', () => {
   const source =
     line(1, {
@@ -261,6 +351,19 @@ it('renders model styling and vector geometry and applies a local visual patch',
   expect(screen.getByText('自由排版').style.color).toBe('var(--error-fg)');
 });
 
+it('keeps range styling and updates the displayed value and suffix with the keyboard', () => {
+  const source = line(1, {
+    op: 'create', id: 'volume', kind: 'range',
+    props: { label: 'Volume', min: 10, step: 5, suffix: '%', style: { fontSize: 18 } },
+  });
+  render(<RichAnswer source={source} complete stateKey="volume" renderMarkdown={(text) => <span>{text}</span>} />);
+
+  const slider = screen.getByRole('slider', { name: 'Volume' });
+  expect(screen.getByText('10%').closest<HTMLElement>('[style*="font-size"]')?.style.fontSize).toBe('18px');
+  fireEvent.keyDown(slider, { key: 'ArrowRight' });
+  expect(screen.getByText('15%')).toBeTruthy();
+});
+
 it('renders markdown with an empty style string without reporting incomplete content', () => {
   const source =
     line(1, { version: 1, op: 'create', id: 'stack', kind: 'stack' }) +
@@ -360,6 +463,88 @@ it('bounds fixed widths and leaves backgrounds and literal colors to the host', 
   expect(card.style.maxWidth).toBe('100%');
   expect(card.style.minWidth).toBe('min(480px, 100%)');
   expect(screen.getByText('Faint').style.color).toBe('');
+});
+
+it('lets a narrow fixed-height row grow when its columns stack, then restores it when widened', () => {
+  vi.useFakeTimers();
+  const source =
+    line(1, { op: 'create', id: 'header', kind: 'row', props: { weights: [4, 1], style: { height: 28, gap: 4 } } }) +
+    line(2, { op: 'create', id: 'title', parent: 'header', kind: 'text', props: { text: 'Request' } }) +
+    line(3, { op: 'create', id: 'status', parent: 'header', kind: 'badge', props: { text: 'Approved' } }) +
+    line(4, { op: 'create', id: 'amount', kind: 'heading', props: { text: '¥128,000' } });
+  const view = render(<RichAnswer stateKey="wrapped-header" source={source} complete renderMarkdown={(text) => <span>{text}</span>} />);
+  const root = view.container.querySelector('[data-rich-answer]')!;
+  const header = view.container.querySelector('[data-rich-node="header"]') as HTMLElement;
+  let width = 320;
+  Object.defineProperty(root, 'clientWidth', { configurable: true, get: () => width });
+  const resize = () => act(() => {
+    resizeCallbacks.get(root)?.();
+    vi.advanceTimersToNextFrame();
+  });
+  resize();
+  expect(header.style.height).toBe('auto');
+  expect(header.style.minHeight).toBe('28px');
+  width = 720;
+  resize();
+  expect(header.style.height).toBe('28px');
+  expect(header.style.minHeight).toBe('');
+});
+
+it.each([{ mobileColumns: 2 }, { columns: 1 }])(
+  'lets a narrow fixed-height plain row grow when it stacks without weights (%o)',
+  (props) => {
+    vi.useFakeTimers();
+    const source =
+      line(1, { op: 'create', id: 'header', kind: 'row', props: { ...props, style: { height: 28, gap: 4 } } }) +
+      line(2, { op: 'create', id: 'title', parent: 'header', kind: 'text', props: { text: 'Request' } }) +
+      line(3, { op: 'create', id: 'status', parent: 'header', kind: 'badge', props: { text: 'Approved' } }) +
+      line(4, { op: 'create', id: 'amount', kind: 'heading', props: { text: '¥128,000' } });
+    const view = render(<RichAnswer stateKey="wrapped-plain-row" source={source} complete renderMarkdown={(text) => <span>{text}</span>} />);
+    const root = view.container.querySelector('[data-rich-answer]')!;
+    const header = view.container.querySelector('[data-rich-node="header"]') as HTMLElement;
+    let width = 320;
+    Object.defineProperty(root, 'clientWidth', { configurable: true, get: () => width });
+    const resize = () => act(() => {
+      resizeCallbacks.get(root)?.();
+      vi.advanceTimersToNextFrame();
+    });
+    resize();
+    expect(header.style.height).toBe('auto');
+    expect(header.style.minHeight).toBe('28px');
+    width = 720;
+    resize();
+    expect(header.style.height).toBe('28px');
+    expect(header.style.minHeight).toBe('');
+  },
+);
+
+it('tracks width for a fixed-height row whose height comes from a dynamic style expression', () => {
+  vi.useFakeTimers();
+  const source =
+    line(1, { op: 'create', id: 'compact', kind: 'check', props: { label: 'Compact', bind: 'compact', default: true } }) +
+    line(2, { op: 'create', id: 'header', kind: 'row', props: { weights: [4, 1], style: { height: { op: 'if', args: [{ ref: 'compact' }, 28, 40] } } } }) +
+    line(3, { op: 'create', id: 'title', parent: 'header', kind: 'text', props: { text: 'Request' } }) +
+    line(4, { op: 'create', id: 'status', parent: 'header', kind: 'badge', props: { text: 'Approved' } }) +
+    line(5, { op: 'create', id: 'amount', kind: 'heading', props: { text: '¥128,000' } });
+  const view = render(<RichAnswer stateKey="wrapped-dynamic-height" source={source} complete renderMarkdown={(text) => <span>{text}</span>} />);
+  const root = view.container.querySelector('[data-rich-answer]')!;
+  const header = view.container.querySelector('[data-rich-node="header"]') as HTMLElement;
+  expect(resizeCallbacks.has(root)).toBe(true);
+  let width = 320;
+  Object.defineProperty(root, 'clientWidth', { configurable: true, get: () => width });
+  act(() => {
+    resizeCallbacks.get(root)?.();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(header.style.height).toBe('auto');
+  expect(header.style.minHeight).toBe('28px');
+  width = 720;
+  act(() => {
+    resizeCallbacks.get(root)?.();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(header.style.height).toBe('28px');
+  expect(header.style.minHeight).toBe('');
 });
 
 

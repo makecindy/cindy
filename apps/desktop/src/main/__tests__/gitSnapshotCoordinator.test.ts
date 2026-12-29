@@ -916,7 +916,7 @@ describe('GitSnapshotCoordinator', () => {
       createShadowSavepoint: vi.fn().mockImplementation(
         async (_repo: string, input: CreateShadowSavepointInput) => {
           if (typeof input.label === 'function') {
-            label = await input.label({ diffStat: ' a.ts | 1 +', diffText: '+x' });
+            label = await input.label(['a.ts']);
           }
           return savepointResult('hash');
         },
@@ -1066,10 +1066,7 @@ describe('GitSnapshotCoordinator', () => {
           if (typeof input.label !== 'function') {
             return savepointResult('hash-t1');
           }
-          label = input.label({
-            diffStat: ' src/a.ts | 1 +\n src/b.ts | 2 +-\n 2 files changed',
-            diffText: '+x',
-          });
+          label = input.label(['src/a.ts', 'src/b.ts']);
           return savepointResult('hash-after');
         }),
     });
@@ -1165,7 +1162,7 @@ describe('per-repo snapshot timeout backoff', () => {
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(4);
   });
 
-  it('escalates backoff exponentially up to 10 minutes and resets after a successful savepoint', async () => {
+  it('escalates backoff exponentially up to 15 minutes and resets after a successful savepoint', async () => {
     vi.useFakeTimers();
     let shouldTimeout = true;
     const deps = makeDeps({
@@ -1206,7 +1203,7 @@ describe('per-repo snapshot timeout backoff', () => {
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(5);
 
-    await vi.advanceTimersByTimeAsync(10 * 60_000 - 1_000);
+    await vi.advanceTimersByTimeAsync(15 * 60_000 - 1_000);
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(5);

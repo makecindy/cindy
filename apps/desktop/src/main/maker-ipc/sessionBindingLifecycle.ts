@@ -1,5 +1,18 @@
 import type { Session, SessionStatus } from '@cindy/maker-core';
 
+export function persistedLocalAcpSessionId(
+  session: Pick<Session, 'id' | 'agentKind' | 'agentDeviceId' | 'remoteHostId' | 'sdkSessionId'>,
+) {
+  if (session.agentKind !== 'acp' || session.agentDeviceId || session.remoteHostId) return null;
+  const id = session.sdkSessionId;
+  if (!id || id === '<pending>' || id === '<failed>' || id.length > 4096 || /[\r\n\0]/.test(id)) return null;
+  return {
+    sessionId: session.id,
+    event: { type: 'session_id', data: id },
+    sdkSessionIdPersisted: true,
+  };
+}
+
 type BindingSession = Pick<Session, 'id' | 'onStatusChange' | 'setInteractionListener'>;
 
 export interface SessionBindingRegistration<S extends BindingSession> {
@@ -15,7 +28,7 @@ export interface SessionBindingLifecycleDeps<S extends BindingSession, CloseCont
   broadcastStatus(session: S, status: SessionStatus): void;
   captureCloseContext(session: S): CloseContext;
   cleanupClosedSession(session: S, context: CloseContext): void;
-  beforeCloseTeardown(session: S): void;
+  beforeCloseTeardown(session: S, context: CloseContext): void;
   finalizeClosedSession(session: S, context: CloseContext): void;
 }
 
@@ -53,7 +66,7 @@ export function createSessionBindingLifecycle<S extends BindingSession, CloseCon
         error: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      deps.beforeCloseTeardown(session);
+      deps.beforeCloseTeardown(session, context);
       bindings.delete(session.id);
       for (const dispose of registration.disposers) {
         try {
@@ -132,13 +145,14 @@ export function createSessionCloseTeardown<S extends Pick<Session, 'id'>>(deps: 
     session: S,
     options: { preserveRecovery: boolean },
   ): void;
-}): (session: S) => void {
-  return session => {
+}): (session: S, context?: { preserveAutoResumeIntent: boolean } | null) => void {
+  return (session, context) => {
     deps.clearCompactRuntimeRefresh(session);
     deps.cancelDirectAbortReconciliation(session.id);
     deps.clearPendingFailedTurnPersist(session.id);
     deps.clearDeferredProductTurnFailure(session.id, session, {
-      preserveRecovery: (deps.isRehydrateCloseSuppressed(session.id) &&
+      preserveRecovery: context?.preserveAutoResumeIntent === true ||
+        (deps.isRehydrateCloseSuppressed(session.id) &&
         deps.getProviderGroupSwitchHoldId(session.id) != null) ||
         deps.hasPendingProviderGroupContinuation(session.id),
     });

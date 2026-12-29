@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { pendingSendSpins, type MobilePendingSendPhase } from '@/session/pendingSendItems';
 
 function readSource(relativePath: string): string {
   return readFileSync(resolve(process.cwd(), relativePath), 'utf8').replace(/\r\n/g, '\n');
@@ -10,8 +11,20 @@ const SCREEN = 'app/sessions/[sessionId].tsx';
 
 describe('mobile sending queue badge', () => {
   it('spins for every phase that has not been confirmed as queued', () => {
-    const items = readSource('src/session/pendingSendItems.ts');
-    expect(items).toContain("return phase === 'sending' || phase === 'settling' || phase === 'uploading';");
+    const expectedByPhase: Record<MobilePendingSendPhase, boolean> = {
+      saving: true,
+      sending: true,
+      settling: true,
+      uploading: true,
+      queued: false,
+      accepted: false,
+      waiting: false,
+      failed: false,
+      editing: false,
+    };
+    for (const phase of Object.keys(expectedByPhase) as MobilePendingSendPhase[]) {
+      expect(pendingSendSpins(phase), phase).toBe(expectedByPhase[phase]);
+    }
 
     const bubble = readSource('src/session/PendingSendBubble.tsx');
     expect(bubble).toContain('const spinning = pendingSendSpins(item.phase);');

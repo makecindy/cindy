@@ -41,11 +41,10 @@ import { schedulePluginCatalogPrewarm } from '@/features/plugin/lib/prewarmPlugi
 import { installGithubStarPrompt } from '@/lib/githubStarPrompt';
 import { createGithubStarPromptEnvironment } from '@/lib/githubStarPromptHost';
 import { ToastContainer } from '@/components/ui/toast';
-import { LegacyMigrationDialog } from '@/components/auth/LegacyMigrationDialog';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { FindInPageBar } from '@/components/find-in-page/FindInPageBar';
-import { VimiumHintOverlay } from '@/components/shortcuts/VimiumHintOverlay';
+import { useVimModeEnabled } from '@/lib/vimModePreference';
 import { ProjectAutomationNotifyBridge } from '@/features/scheduler/components/ProjectAutomationNotifyBridge';
 import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
 import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
@@ -55,9 +54,24 @@ import { MainConfirmationHost } from '@/components/MainConfirmationHost';
 import { RemoteControlConsentHost } from '@/components/RemoteControlConsentHost';
 import { ForgeOidcInstallConfirmHost } from '@/cindy-brain/ForgeOidcInstallConfirmHost';
 import { GhostInstallConsentHost } from '@/cindy-brain/GhostInstallConsentHost';
+const LegacyMigrationDialog = lazy(() =>
+  import('@/components/auth/LegacyMigrationDialog').then((module) => ({
+    default: module.LegacyMigrationDialog,
+  })),
+);
+const VimiumHintOverlay = lazy(() =>
+  import('@/components/shortcuts/VimiumHintOverlay').then((module) => ({
+    default: module.VimiumHintOverlay,
+  })),
+);
 const PluginUiHost = lazy(() => import('@/cindy-brain/PluginUiHost').then(module => ({ default: module.PluginUiHost })));
+import { CompanionPortraitMigration } from '@/features/bots/animated-avatar/companionPortraitMigration';
 import { PluginUiProvider } from '@/cindy-brain/PluginUiContributions';
-import { SetupMigrationHost } from '@/features/setup-migration/SetupMigrationHost';
+const SetupMigrationHost = lazy(() =>
+  import('@/features/setup-migration/SetupMigrationHost').then((module) => ({
+    default: module.SetupMigrationHost,
+  })),
+);
 import { PluginPublisherConfirmHost } from '@/features/plugin/PluginPublisherConfirmHost';
 import { GithubSetupRequestHost } from '@/features/cc-agent/GithubSetupRequestHost';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -81,6 +95,7 @@ import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSe
 import {
   getDraft,
   getDraftForOwnerPreferenceSync,
+  applyLocalBuiltinDraftRoute,
   applyPluginEngineDraftRoute,
   applyRemoteDraftModelGroupPreference,
   applyRemoteDraftPluginEnginePreference,
@@ -248,6 +263,16 @@ function OwnerScopedRouter() {
   );
 }
 
+function VimiumHintOverlayHost() {
+  const [vimModeEnabled] = useVimModeEnabled();
+  if (!vimModeEnabled) return null;
+  return (
+    <Suspense fallback={null}>
+      <VimiumHintOverlay />
+    </Suspense>
+  );
+}
+
 export function App() {
   useEffect(() => {
     const root = document.getElementById('root');
@@ -330,6 +355,7 @@ export function App() {
         thinking,
         markModelChoice,
         selectDraftAgent,
+        selectLocalRoute,
         taskProviderId,
         appDefaultSelection,
         modelGroup,
@@ -362,6 +388,7 @@ export function App() {
                 providerId: resolvedProviderId,
                 modelId: resolvedModelId,
                 effort,
+                ...(fast !== undefined ? { fastMode: fast } : {}),
                 ...(deviceId ? { deviceId } : {}),
               });
             } else {
@@ -369,7 +396,11 @@ export function App() {
                 providerId: resolvedProviderId,
                 modelId: resolvedModelId,
                 effort,
+                ...(fast !== undefined ? { fastMode: fast } : {}),
               });
+            }
+            if (modelGroup !== undefined) {
+              applyRemoteDraftModelGroupPreference(modelGroup);
             }
             if (permissionMode !== undefined) {
               setDraftPermissionMode(permissionMode);
@@ -389,6 +420,9 @@ export function App() {
             fast,
             markModelChoice: active && markModelChoice !== false,
           });
+          if (active && modelGroup !== undefined) {
+            applyRemoteDraftModelGroupPreference(modelGroup);
+          }
           if (active && permissionMode !== undefined) {
             setDraftPermissionMode(permissionMode);
           }
@@ -414,6 +448,12 @@ export function App() {
                 isModelEnabled,
               }),
           );
+        } else if (active && selectLocalRoute && !isSecondaryWindow() && !isSidebarWindow()) {
+          applyLocalBuiltinDraftRoute(vendor, {
+            model: resolvedModelId,
+            providerId: resolvedProviderId || null,
+            ...(effort !== undefined ? { effort: effort as Effort } : {}),
+          });
         } else if (active) {
           const patch =
             markModelChoice === false ? patchVendorPrefsPreservingModelChoice : patchVendorPrefs;
@@ -450,8 +490,8 @@ export function App() {
       },
     );
     const offSession = listenForSessionModelPreferences(window.electronAPI);
-    const offWorktree = window.electronAPI.onMakerWorktreePrefApply(({ worktreeEnabled }) => {
-      setWorktreePreference(worktreeEnabled === true);
+    const offWorktree = window.electronAPI.onMakerWorktreePrefApply(({ worktreeEnabled, worktreeMode }) => {
+      setWorktreePreference(worktreeEnabled === true, worktreeMode);
     });
     return () => {
       offDraft();
@@ -497,6 +537,7 @@ export function App() {
                             {!isSecondaryWindow() && !isSidebarWindow() && <SplashScreen />}
                             <EnvCheckGuard>
                               <MakerBootstrap />
+                              {!import.meta.env.DEV && !isSecondaryWindow() && !isSidebarWindow() && <CompanionPortraitMigration />}
                               <AppWindowSync />
                               {!isSecondaryWindow() && !isSidebarWindow() && <RemoteDesktopHost />}
                               <ProjectAutomationNotifyBridge />
@@ -508,7 +549,11 @@ export function App() {
                               <RemoteControlConsentHost />
                               <ForgeOidcInstallConfirmHost />
                               <GhostInstallConsentHost />
-                              {!isSecondaryWindow() && !isSidebarWindow() && <SetupMigrationHost />}
+                              {!isSecondaryWindow() && !isSidebarWindow() && (
+                                <Suspense fallback={null}>
+                                  <SetupMigrationHost />
+                                </Suspense>
+                              )}
                               <PluginPublisherConfirmHost />
                               <GithubSetupRequestHost />
                               <OwnerScopedRouter />
@@ -516,9 +561,13 @@ export function App() {
                             {!isSecondaryWindow() && !isSidebarWindow() && <StartupLogSupport />}
                           </LoginHandoffHost>
                           <FindInPageBar />
-                          <VimiumHintOverlay />
+                          <VimiumHintOverlayHost />
                           <ToastContainer />
-                          {!isSecondaryWindow() && !isSidebarWindow() && <LegacyMigrationDialog />}
+                          {!isSecondaryWindow() && !isSidebarWindow() && (
+                            <Suspense fallback={null}>
+                              <LegacyMigrationDialog />
+                            </Suspense>
+                          )}
                         </Tooltip.Provider>
                       </PrRefsProvider>
                     </WorktreeProvider>

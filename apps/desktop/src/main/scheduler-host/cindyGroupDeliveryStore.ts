@@ -119,7 +119,7 @@ interface Entry<T> {
 function ledger<T>(name: string, cap: number, valid: (value: unknown) => boolean) {
   return createOverrideSettingsFile<{ entries: Entry<T>[] }>({
     filePath: () => ownerScopedUserDataPath('scheduled-cindy-group-' + name + '.json'),
-    scopeKey: activeOwnerScopeKey,
+    scopeKey: () => activeOwnerScopeKey(),
     label: 'scheduled-cindy-group-' + name,
     defaults: { entries: [] },
     maxBytes: 512 * 1024,

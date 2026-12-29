@@ -1,14 +1,12 @@
-import { executeGlobalTidyPrompt } from './memoryTidyTurnCore.js';
-import { listLocalTeammatesForTidy, countHumanMessagesSince, hasConcurrentTeammateActivity } from './memoryTidyQueriesCore.js';
+import { createGlobalMemoryTidyRuntime } from './globalMemoryTidyRuntimeCore.js';
+import { listLocalTeammatesForTidy } from './memoryTidyQueriesCore.js';
 import path from 'node:path';
 
 import { app, BrowserWindow } from 'electron';
 import { and, eq, inArray, isNull, like, or } from 'drizzle-orm';
-import type { EngineKind } from '@cindy/maker-core';
 
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { companionHomes } from '../companion-cloud/homes.js';
-import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { scheduleToCamel } from '../localDb/mapper.js';
 import { readBotSettingsProfile } from '../localDb/ipc/bots.js';
@@ -20,6 +18,7 @@ import { createLogger } from '../logger.js';
 import { getMakerIfReady } from '../maker-host/index.js';
 import { getSelectedNewMakerRoute } from '../maker-host/newMakerDefaultsCache.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
+import { readSubscriptionPoolModelQuotaAvailability } from '../subscription-accounts/runtime.js';
 import { inspectAppDefaultModel } from './appDefaultModelControl.js';
 import {
   LEGACY_REVIEW_CONFIG_ID,
@@ -27,12 +26,11 @@ import {
   sameDir,
   type LegacyReviewRetirementSummary,
 } from './botMemoryTidyMigration.js';
-import { isTeammateProjectIgnoreReady } from './botProjectGitignore.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
 import {
-  createGlobalMemoryTidyCoordinator,
-  selectLocalTidyRoute,
+  resolveLocalTidyRoutes,
   type GlobalMemoryTidyCoordinator,
+  type LocalTidyRoute,
 } from './globalMemoryTidy.js';
 
 const log = createLogger('maker-ipc:global-memory-tidy');
@@ -205,9 +203,16 @@ export async function runLegacyTeammateMemoryReviewCleanup(
   });
 }
 
-async function resolveTidyRoute(): Promise<{ agentKind: EngineKind; model: string; providerId?: string } | null> {
+async function resolveTidyRoutes(scope: string): Promise<LocalTidyRoute[]> {
+  const assertScope = () => { if (activeOwnerScopeKey() !== scope) throw new Error('OWNER_CHANGED'); };
   const inspected = await inspectAppDefaultModel().catch(() => null);
-  return selectLocalTidyRoute(inspected, getSelectedNewMakerRoute(activeOwnerScopeKey()));
+  assertScope();
+  return resolveLocalTidyRoutes(
+    inspected,
+    getSelectedNewMakerRoute(scope),
+    (providerId, model) => readSubscriptionPoolModelQuotaAvailability(providerId, model),
+    assertScope,
+  );
 }
 
 async function hideTidySessionInDb(sessionId: string): Promise<void> {
@@ -253,30 +258,17 @@ export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
       throw new Error('OWNER_CHANGED');
     }
   };
-  const coordinator = createGlobalMemoryTidyCoordinator({
+  const coordinator = createGlobalMemoryTidyRuntime({
     readOwnerRoot: () => ownerScopedUserDataPath(),
     assertCurrent,
     listLocalTeammates: () => listLocalTeammatesForTidy(ownerScopedUserDataPath(), {
       demotedBotIds: () => companionHomes.snapshot().demotedBotIds, readProfile: readBotSettingsProfile,
     }),
-    countHumanMessages: countHumanMessagesSince,
-    executeTidyPrompt: input => {
-      const root = ownerScopedUserDataPath();
-      return executeGlobalTidyPrompt({
-        getMaker: getMakerIfReady, resolveRoute: resolveTidyRoute, hide: hideTidySessionInDb, archive: archiveSessionInDb,
-        warn: (message, fields) => log.warn(message, fields),
-        assertCleanupCurrent: () => assertCurrent(root),
-      }, input);
+    turn: {
+      getMaker: getMakerIfReady, resolveRoutes: () => resolveTidyRoutes(scope), hide: hideTidySessionInDb, archive: archiveSessionInDb,
+      warn: (message, fields) => log.warn(message, fields),
     },
-    hasConcurrentActivity: hasConcurrentTeammateActivity,
     globalSkillsDir: path.join(app.getPath('home'), '.agents', 'skills'),
-    async snapshotTeammate(botId: string, workspace: string, label: string): Promise<void> {
-      if (!await isTeammateProjectIgnoreReady(workspace)) return;
-      await createSnapshotDetailed(workspace, {
-        label,
-        meta: { sessionId: `bot-tidy-${botId}`, kind: 'manual' },
-      });
-    },
     log,
   });
   activeCoordinator = { scope, coordinator };

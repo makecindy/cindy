@@ -201,6 +201,7 @@ async function startRewindableSession(
     resolveModelEfforts?: AgentDeps['resolveModelEfforts'];
     needsClaudeMidConversationSystemFallback?: AgentDeps['runtimeConfig']['needsClaudeMidConversationSystemFallback'];
     resumeSessionId?: string;
+    vendorOptions?: StartSessionOptions['vendorOptions'];
     shouldHandoffAfterContextAssessment?: (tokens: number, window: number) => boolean;
     stream?: ReturnType<typeof createControlledStream>;
   } = {},
@@ -255,6 +256,7 @@ async function startRewindableSession(
     ...(options.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
     ...(options.fastModePolicy ? { fastModePolicy: options.fastModePolicy } : {}),
     ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
+    ...(options.vendorOptions ? { vendorOptions: options.vendorOptions } : {}),
     ...(options.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
   });
 
@@ -971,6 +973,52 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
+  it('checks the final rewind dispatch before the SDK and propagates a lost reply without arming a fork', async () => {
+    const { agent, handle, firstQuery, workingDir } = await startRewindableSession();
+    const session = new Session({ id: 'guarded', agentKind: 'claude-code', workDir: workingDir,
+      handle, capabilities: agent.capabilities, logger: createNoopLogger() });
+    try {
+      await expect(session.commitRewindFiles('user', 'prior', undefined, () => { throw Error('writer changed'); }))
+        .rejects.toThrow('writer changed');
+      expect(firstQuery.rewindFiles).not.toHaveBeenCalledWith('user', { dryRun: false });
+      expect(firstQuery.close).not.toHaveBeenCalled();
+      firstQuery.rewindFiles.mockClear();
+      firstQuery.rewindFiles.mockResolvedValueOnce({ canRewind: true }).mockRejectedValueOnce(Error('lost reply'));
+      const guard = vi.fn();
+      await expect(session.commitRewindFiles('user', 'prior', undefined, guard)).rejects.toThrow('lost reply');
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(firstQuery.rewindFiles.mock.calls).toEqual([['user', { dryRun: true }], ['user', { dryRun: false }]]);
+      expect(firstQuery.close).not.toHaveBeenCalled();
+    } finally { await session.close(); }
+  });
+
+  it('refuses a guarded rewind whose files could not be checked or restored', async () => {
+    const { handle, firstQuery } = await startRewindableSession();
+    const guard = vi.fn();
+    try {
+      firstQuery.rewindFiles.mockRejectedValueOnce(Error('control request failed'));
+      await expect(handle.commitRewindFiles?.('user', 'prior', undefined, guard)).rejects.toThrow('control request failed');
+      expect(guard).not.toHaveBeenCalled();
+      firstQuery.rewindFiles.mockResolvedValueOnce({ canRewind: true })
+        .mockResolvedValueOnce({ canRewind: false, error: 'Failed to rewind: EACCES' });
+      await expect(handle.commitRewindFiles?.('user', 'prior', undefined, guard)).rejects.toThrow('EACCES');
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(firstQuery.close).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
+  it('rewinds only the conversation when a guarded turn has no file checkpoint', async () => {
+    const { handle, firstQuery } = await startRewindableSession();
+    const guard = vi.fn();
+    try {
+      firstQuery.rewindFiles.mockResolvedValueOnce({ canRewind: false, error: 'No file checkpoint found for this message.' });
+      await handle.commitRewindFiles?.('user', 'prior', undefined, guard);
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(firstQuery.rewindFiles.mock.calls).toEqual([['user', { dryRun: true }]]);
+      expect(firstQuery.close).toHaveBeenCalledTimes(1);
+    } finally { await handle.close(); }
+  });
+
   it('rolls back files only when the host restarts the native session', async () => {
     const { handle, firstQuery } = await startRewindableSession();
 
@@ -1429,6 +1477,31 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
+  it.each([
+    ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001'],
+    ['00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001'],
+    [undefined, '00000000-0000-4000-8000-000000000001'],
+  ])(
+    'continues a restarted task from the rewind point saved for that conversation (resume %s)', async (resumeSessionId, sdkSessionId) => {
+      const { handle, firstQuery } = await startRewindableSession({
+        resumeSessionId, vendorOptions: { _cindyNativeRewindPoint: { sdkSessionId, uuid: 'assistant-uuid-1' } },
+      });
+      try {
+        expect(firstQuery.rewindFiles).not.toHaveBeenCalled();
+        const secondQuery = createFakeQuery();
+        sdkMock.query.mockReturnValue(secondQuery);
+        await handle.send({ type: 'user', content: 'continue' });
+        const calls = sdkMock.query.mock.calls.map(([args]) => args.options);
+        const continued = resumeSessionId === sdkSessionId;
+        expect(calls).toHaveLength(continued ? 2 : 1);
+        if (continued) expect(calls[1]).toMatchObject({
+          resume: resumeSessionId, resumeSessionAt: 'assistant-uuid-1', forkSession: true,
+        });
+        else expect(calls[0].resumeSessionAt).toBeUndefined();
+      } finally { await handle.close(); }
+    },
+  );
+
   it('setModel / setEffort / setFastMode / setPermissionMode skip the closed query and apply on rebuild', async () => {
     const { handle, firstQuery } = await startRewindableSession();
 
@@ -1764,7 +1837,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
-  it('latches rollover when idle host auto-compact returns an empty summary', async () => {
+  it.each([
+    'summarization produced empty response',
+    'no assistant message in summarization response',
+  ])('latches rollover when idle host auto-compact returns an empty summary: %s', async (failure) => {
     const { handle, firstQuery, infoCalls } = await startRewindableSession({
       model: 'claude-sonnet-5',
       autoCompactThresholdPct: 80,
@@ -1793,7 +1869,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     firstQuery.stream.emit({
       type: 'result',
       is_error: true,
-      result: 'Error during compaction: summarization produced empty response',
+      result: `Error during compaction: ${failure}`,
       stop_reason: 'end_turn',
       total_cost_usd: 0,
       usage: { input_tokens: 437_712, output_tokens: 0 },
@@ -1887,6 +1963,66 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       expect(infoCalls.filter((message) => message === 'auto-compact triggered')).toHaveLength(1);
     });
   }
+
+  it.each([undefined, 120_000, 420_000])(
+    'finishes idle host auto-compact once with post_tokens=%s and re-arms on fresh usage',
+    async (postTokens) => {
+      const { handle, firstQuery, infoCalls } = await startRewindableSession({
+        model: 'claude-sonnet-5',
+        autoCompactThresholdPct: 80,
+      });
+      try {
+        await waitForIdleHostAutoCompact(handle, firstQuery, infoCalls);
+        const { prompt } = sdkMock.query.mock.calls[0]?.[0] as {
+          prompt: AsyncIterable<{ message: { content: unknown } }> & { pending: number };
+        };
+        const inputs = prompt[Symbol.asyncIterator]();
+        expect((await inputs.next()).value.message.content).toBe('hi');
+        expect((await inputs.next()).value.message.content).toBe('/compact');
+
+        firstQuery.stream.emit({
+          type: 'system',
+          subtype: 'compact_boundary',
+          compact_metadata: {
+            trigger: 'manual',
+            pre_tokens: 437_712,
+            ...(postTokens === undefined ? {} : { post_tokens: postTokens }),
+          },
+        });
+        firstQuery.stream.emit({
+          type: 'result',
+          stop_reason: 'end_turn',
+          num_turns: 0,
+          usage: { input_tokens: 437_712, output_tokens: 20 },
+        });
+        await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+        expect(prompt.pending).toBe(0);
+        expect(handle.getUsageSnapshot().contextTokens).toBe(postTokens ?? 437_712);
+
+        if (postTokens === undefined) {
+          await handle.setModel?.('claude-opus-4-6');
+          await handle.setModel?.('claude-sonnet-5');
+          expect(prompt.pending).toBe(0);
+        }
+
+        await handle.send({ type: 'user', content: 'again' });
+        expect((await inputs.next()).value.message.content).toBe('again');
+        firstQuery.stream.emit({
+          type: 'stream_event',
+          event: { type: 'message_start', message: { usage: { input_tokens: 438_000 } } },
+        });
+        firstQuery.stream.emit({
+          type: 'result',
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 875_712, output_tokens: 40 },
+        });
+        await vi.waitFor(() => expect(prompt.pending).toBe(1));
+        expect((await inputs.next()).value.message.content).toBe('/compact');
+      } finally {
+        await handle.close();
+      }
+    },
+  );
 
   it('does not re-inject idle host auto-compact after abort until the next user turn', async () => {
     const { handle, firstQuery, infoCalls } = await startRewindableSession({
@@ -2820,7 +2956,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
 
     expect(secondQuery.close).toHaveBeenCalled();
     await vi.waitFor(() => {
-      expect(events.some((e) => e.type === 'done' && (e.data as { reason?: string }).reason === 'bridge_aborted')).toBe(true);
+      expect(events.find((e) => e.type === 'done')?.data).toMatchObject({ reason: 'bridge_aborted', replyInterrupted: true });
     });
     await new Promise((r) => setTimeout(r, 20));
     expect(

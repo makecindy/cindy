@@ -25,20 +25,23 @@ import { useHostTeammates } from './useHostTeammates';
 import { useCloudGroupCandidates } from './useBotGroupSettingsManagement';
 import { chatMemberAvatar } from '@/chat/chatServerClient';
 import { botGroupMemberAvatar } from './botGroupRemote';
+import { CompanionChoice } from './CompanionChoice';
 
 export function BotGroupCreateSheet(props: {
   visible: boolean;
   host: RemoteResourceHostTarget | null;
+  deviceOptions?: readonly RemoteResourceHostTarget[];
+  onDeviceChange?(deviceId: string): void;
   online: boolean;
   onClose(): void;
   onClosed?(): void;
   onCreated(groupId: string): void;
 }) {
   const { accountGeneration } = useAuth();
-  return <CreateSheetContent key={`${accountGeneration}:${props.host?.deviceId ?? ''}`} {...props} />;
+  return <CreateSheetContent key={String(accountGeneration)} {...props} />;
 }
 
-function CreateSheetContent({ visible, host, online, onClose, onClosed, onCreated }: Parameters<typeof BotGroupCreateSheet>[0]) {
+function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange, online, onClose, onClosed, onCreated }: Parameters<typeof BotGroupCreateSheet>[0]) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -74,6 +77,19 @@ function CreateSheetContent({ visible, host, online, onClose, onClosed, onCreate
   const cloudHomeIds = new Set(cloud.rows.filter(row => isCloudDeviceId(row.homeDeviceId)).map(row => row.externalId));
   const selectedCloudBuddy = candidates.some(row => selected.includes(row.id) && (cloudHomeIds.has(row.id) || isCloudDeviceId(row.deviceId)));
   const dirty = !!name.trim() || selected.length > 0;
+
+  const changeDevice = (nextDeviceId: string) => {
+    if (busyRef.current || !host || nextDeviceId === host.deviceId || !onDeviceChange) return;
+    const apply = () => {
+      if (busyRef.current) return;
+      setName(''); setSelected([]); setNameError(false); setSubmitError(null); onDeviceChange(nextDeviceId);
+    };
+    if (!dirty) { apply(); return; }
+    Alert.alert(t('devices.companions.automation.unsavedTitle'), t('devices.companions.automation.unsavedBody'), [
+      { text: t('devices.common.cancel'), style: 'cancel' },
+      { text: t('devices.companions.automation.discard'), style: 'destructive', onPress: apply },
+    ]);
+  };
 
   const toggle = (botId: string) => {
     setSubmitError(null);
@@ -127,6 +143,9 @@ function CreateSheetContent({ visible, host, online, onClose, onClosed, onCreate
       onPress: () => void submit(), testID: 'botGroup.create.submit' }}
     preventDismiss={dirty || busy} testID="botGroup.create">
     <View style={styles.content}>
+      {deviceOptions.length > 1 ? <CompanionChoice label={t('session.new.selectDevice')} value={host?.deviceId ?? ''}
+        options={deviceOptions.map(option => ({ value: option.deviceId, label: option.deviceName }))}
+        onChange={changeDevice} disabled={busy || !host} testID="botGroup.create.device" /> : null}
       {!online ? <Text accessibilityRole="alert" style={styles.note}>{t('devices.resources.hostOffline')}</Text> : null}
       <View style={styles.field}>
         <Text style={styles.label}>{t('groupChat.create.nameLabel')}</Text>

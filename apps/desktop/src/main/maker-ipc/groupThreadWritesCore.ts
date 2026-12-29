@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
-import { BOT_GROUP_ATTACHMENTS_MAX, buildBotGroupThreadShareCard, botGroupThreadShareOperationId, type BotGroupMention } from '../../shared/botGroupChat.js';
+import { BOT_GROUP_ATTACHMENTS_MAX, buildBotGroupQuoteCard, type BotGroupQuoteView, buildBotGroupThreadShareCard, botGroupThreadShareOperationId, type BotGroupMention } from '../../shared/botGroupChat.js';
 import type { BotGroupChatServiceDeps, BotGroupPreparedAttachments } from './botGroupChatService.js';
 import { chatId as id, chatOperationId as operationId, type Member, type Message, type Room, type Snapshot } from './chatServerGroupCore.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
@@ -27,7 +27,7 @@ export interface GroupThreadWritePorts {
   publicMemberName(member: Member, members: Member[]): string;
   attachmentName(block: Message['content'][number]): string;
   changed(room: string): void;
-  mentionIds(room: string, mentions: BotGroupMention, root: string, snapshot: Room | undefined): Promise<string[]>;
+  resolveReply(room: string, mentions: BotGroupMention, root: string, snapshot: Room | undefined, quoteId?: string, skipRootAuthorInference?: boolean): Promise<{ recipients: string[]; quote?: BotGroupQuoteView }>;
   namedBroadcastMentions: ReturnType<typeof createChatGroupSend>['namedBroadcastMentions'];
   caps(): { supportsMemberMentionAll: boolean; supportsMentionAudiences: boolean; independentReplies: boolean };
   prepareAttachments?: BotGroupChatServiceDeps['prepareAttachments'];
@@ -36,10 +36,10 @@ export interface GroupThreadWritePorts {
 
 export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?: GroupWriteAdmission) {
   const { groupRoom, resolveGroup, recentSnapshot, history, readMessage, publicMemberName, attachmentName,
-    publishMessages, api, changed, mentionIds, namedBroadcastMentions } = deps;
+    publishMessages, api, changed, resolveReply, namedBroadcastMentions } = deps;
   const { assertCurrent, canFinalize } = admission ?? {};
   interface ThreadPost {
-    body: { operationId: string; threadRootId: string; content: ChatContentBlock[]; mentions: string[]; mentionAudience?: Message['mentionAudience'] };
+    body: { operationId: string; threadRootId: string; replyToId?: string; content: ChatContentBlock[]; mentions: string[]; mentionAudience?: Message['mentionAudience'] };
     prepared?: BotGroupPreparedAttachments;
   }
   const postedThreads = new Map<string, ThreadPost>();
@@ -112,7 +112,9 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
     assertCurrent?.();
     const i = z.object({ groupId: id, rootId: id, text: z.string().trim().max(8000), clientId: operationId,
       mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()).max(100) }),
+      quote: z.object({ messageId: id }).strict().optional(),
       attachments: z.array(z.unknown()).max(BOT_GROUP_ATTACHMENTS_MAX).optional(),
+      skipRootAuthorInference: z.boolean().optional(),
     }).refine(value => value.text.length > 0 || !!value.attachments?.length).parse(input);
     i.groupId = await resolveGroup(i.groupId);
     const key = JSON.stringify(i);
@@ -126,7 +128,8 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
     if (!post && i.mentions.allBots
       && (!deps.caps().supportsMentionAudiences || !(await recentSnapshot(i.groupId)).room.allow_mention_all_bots)) throw new Error('ALL_BOTS_MENTION_DISABLED');
     assertCurrent?.();
-    const recipients = post?.body.mentions ?? await mentionIds(i.groupId, i.mentions, i.rootId, snapshot?.room);
+    const { recipients, quote } = post ? { recipients: post.body.mentions, quote: undefined }
+      : await resolveReply(i.groupId, i.mentions, i.rootId, snapshot?.room, i.quote?.messageId, i.skipRootAuthorInference);
     assertCurrent?.();
     const prepared = !post && i.attachments?.length
       ? await deps.prepareAttachments?.({ groupId: i.groupId, attachments: i.attachments, ...(assertCurrent && { assertCurrent }) }) : undefined;
@@ -141,7 +144,8 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
         assertCurrent?.();
         post = { body: { operationId: i.clientId, threadRootId: i.rootId,
           ...(deps.caps().independentReplies ? { independentReplies: true } : {}),
-          content: [...(i.text ? [{ type: 'text', text: i.text }] : []), ...uploaded], mentions: recipients,
+          ...(quote ? { replyToId: quote.messageId } : {}),
+          content: [...(quote ? [buildBotGroupQuoteCard(quote)] : []), ...(i.text ? [{ type: 'text', text: i.text }] : []), ...uploaded], mentions: recipients,
           ...namedBroadcastMentions(i.mentions, recipients),
           ...(deps.caps().supportsMentionAudiences && botGroupMentionAudience(i.mentions) ? { mentionAudience: botGroupMentionAudience(i.mentions) } : {}) },
           prepared: prepared?.ok ? prepared : undefined };

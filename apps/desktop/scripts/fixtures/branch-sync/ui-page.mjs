@@ -12,6 +12,9 @@ export default {
       about: 'Single capsule beside project pill, behind remote sync card, remote group and successful fetch',
     },
     worker: { about: 'Compact Worker branch-only capsule', viewport: { width: 420, height: 480 } },
+    'on-demand': {
+      about: 'Switch between on-demand, immediate and main workspace for a slow project',
+    },
     unchecked: {
       about: 'Unchecked worktree switch inside popover with remote selection and sync',
     },
@@ -28,9 +31,12 @@ export default {
       about: 'Inline 30-second visual guide for branches and worktrees',
     },
     'cleanup-branches': { about: '20 local branches and no linked worktrees, from the reminder to direct cleanup' },
+    'cleanup-retry': { about: 'A refused scan can be retried without reopening the direct cleanup pane' },
     'cleanup-urgent': {
       about: 'L2 severe clutter red dot on capsule, AI cleanup confirmation pane, and 7-day snooze',
     },
+    'cleanup-partial': { about: 'One progress label and a count badge for a partial worktree scan' },
+    'cleanup-unmeasured': { about: 'A registry with no measured worktrees shows zero progress' },
     'existing-worktree': {
       about: 'Existing worktree capsule and popover active banner with return-to-main action',
     },
@@ -47,6 +53,39 @@ export default {
     await trigger.waitFor();
     await ui.capture('capsule');
 
+    if (ui.case === 'on-demand') {
+      await trigger.click();
+      const lazy = page.getByTestId('worktree-on-demand');
+      const eager = page.getByTestId('worktree-immediate');
+      await lazy.waitFor();
+      assert.equal(await lazy.getAttribute('aria-checked'), 'true');
+      await ui.capture('on-demand');
+      await eager.click();
+      assert.equal(await eager.getAttribute('aria-checked'), 'true');
+      await ui.capture('immediate');
+      await page.getByTestId('create-agent-worktree-chip').click();
+      await lazy.waitFor({ state: 'hidden' });
+      await ui.capture('main');
+      await page.getByTestId('create-agent-worktree-chip').click();
+      await lazy.click();
+      assert.equal(await lazy.getAttribute('aria-checked'), 'true');
+      return;
+    }
+
+    if (ui.case === 'cleanup-retry') {
+      await trigger.click();
+      await page.getByTestId('workspace-cleanup-entry').click();
+      const pane = page.getByTestId('workspace-cleanup-pane');
+      await pane.getByText(await ui.t('ccAgent.worktreeStorage.shortUnavailable'), { exact: true }).waitFor();
+      assert.equal(await pane.getByTestId('run-direct-cleanup-btn').count(), 0);
+      await ui.capture('scan-unavailable');
+      await pane.getByRole('button', { name: await ui.t('settings.worktreeStorage.rescan'), exact: true }).click();
+      await pane.getByText(await ui.t('newChat.workspaceCleanup.noSafeItems'), { exact: true }).waitFor();
+      assert.equal(await pane.getByTestId('run-direct-cleanup-btn').isDisabled(), true);
+      await ui.capture('scan-empty');
+      return;
+    }
+
     if (ui.case === 'cleanup-branches') {
       await page.getByTestId('workspace-clutter-red-dot').waitFor();
       await trigger.click();
@@ -59,6 +98,26 @@ export default {
       await action.waitFor();
       assert.equal(await action.isDisabled(), true);
       await ui.capture('direct-empty');
+      return;
+    }
+
+    if (ui.case === 'cleanup-partial') {
+      await trigger.click();
+      const entry = page.getByTestId('workspace-cleanup-entry');
+      await entry.waitFor();
+      const progress = await ui.t('ccAgent.worktreeStorage.measurementProgress', { measured: 3, total: 4 });
+      assert.equal((await entry.innerText()).split(progress).length, 2);
+      await entry.getByText(await ui.t('newChat.workspaceCleanup.statCount', { count: 4 }), { exact: true }).waitFor();
+      await ui.capture('cleanup-entry');
+      return;
+    }
+
+    if (ui.case === 'cleanup-unmeasured') {
+      await trigger.click();
+      const entry = page.getByTestId('workspace-cleanup-entry');
+      await entry.getByText(await ui.t('ccAgent.worktreeStorage.notChecked'), { exact: true }).waitFor();
+      await entry.getByText('0/4', { exact: true }).waitFor();
+      await ui.capture('cleanup-entry');
       return;
     }
 

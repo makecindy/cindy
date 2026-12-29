@@ -1,15 +1,16 @@
 import { SocketEvents } from './socketEvents.js';
 import { concatBytes, decodeUtf8, keyHex, utf8 } from './portableBytes.js';
-import type { PeerRule, PortableSocketOptions, SocketClient, SocketDiscovery, SocketUplink } from './socketPorts.js';
+import type { PeerDialReport, PeerRule, PortableSocketOptions, SocketClient, SocketDiscovery, SocketUplink } from './socketPorts.js';
 import {
   CONTROL_KINDS, MAX_FRAME_BYTES, PROTOCOL_VERSION, ROUTED_KINDS, SERVER_CAPABILITY_NOTIFY,
   SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY,
   type Envelope, type HelloPayload, type PresenceSnapshot,
 } from '@cindy/device-link-protocol';
-import { computeDuplicateIdentityCooldownMs, LINK_OPEN_LOST, type WsLike, type WsWireGuard } from '@cindy/device-link';
+import { byteLength, computeDuplicateIdentityCooldownMs, LINK_OPEN_LOST, PEER_UNREACHABLE, type WsLike, type WsWireGuard } from '@cindy/device-link';
 import { CERT_LIFETIME_MS, delegationEndpointCertificate, delegationVisibleTo, type Delegation, type DeviceView } from '@cindy/agent-net-protocol';
 import { frameMatchesDelegation, scopedFrame, delegatedPeerKey, delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
-import { AGENT_NET_SESSION_V2, DRAIN_LOW_WATER_BYTES, MAX_CHANNEL_PENDING_BYTES, type PathPreference, type PeerChannel, type PeerChannelSendGuard, type RelayRoute, type RosterEntry, type SessionWire, type Transport } from './types.js';
+import { LONGEST_LADDER_TIMEOUT_MS, peerRecoveryWindowMs, relayDialBudget, type RelayDialBudget } from './relayDialBudget.js';
+import { AGENT_NET_SESSION_V2, DEFAULT_DIAL_TIMEOUT_MS, DRAIN_LOW_WATER_BYTES, MAX_CHANNEL_PENDING_BYTES, type NetworkChangedOptions, type PathPreference, type PeerChannel, type PeerChannelSendGuard, type RelayRoute, type RosterEntry, type SessionWire, type Transport } from './types.js';
 import { SessionPeer, type SessionConfig, type SessionRole } from './session/peer.js';
 export type { SessionHandlers } from './session/peer.js';
 
@@ -23,10 +24,8 @@ const RELAY_STABLE_MS = 10_000;
 const LATE_DIAL_MS = 1_000;
 const EARLY_DATAGRAMS = 32;
 const REMEMBERED_CANDIDATE_DIAL_MS = 350;
-const RELAY_DIAL_TIMEOUT_LADDER_MS = [3_000, 6_000, 10_000] as const;
-const RELAY_DIAL_HIGH_RTT_MS = 500;
-const RELAY_DIAL_SLOW_CONNECT_MS = 1_000;
-const INITIAL_ONLINE_DIAL_OFFLINE_AFTER_FAILURES = 2;
+const INITIAL_ONLINE_DIAL_RETRY_FAILURES = 2;
+const SLOW_DIAL_MS = 5_000;
 const SESSION_PRESENCE_FEATURE = 'presence-v1';
 const PRESENCE_DECLARATION_WAIT_MS = 1500;
 const NOTIFY_QUEUE_LIMIT = 32;
@@ -34,6 +33,16 @@ const NOTIFY_QUEUE_LIMIT = 32;
 function peerRuleOf(rule: PeerRule): { allowed: Set<string> | null; refused: Set<string> } {
   const ids = (list: readonly unknown[]) => new Set(list.filter((id): id is string => typeof id === 'string'));
   return { allowed: Array.isArray(rule.allowed) ? ids(rule.allowed) : null, refused: Array.isArray(rule.refused) ? ids(rule.refused) : new Set() };
+}
+
+function dialFailureReason(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{2,80}$/.test(code)) return code;
+  const message = error instanceof Error ? error.message : '';
+  if (/^[A-Z][A-Z0-9_]{2,80}$/.test(message)) return message;
+  if (message === 'handshake timed out') return 'HANDSHAKE_TIMEOUT';
+  if (message === 'connection closed') return 'CONNECTION_CLOSED';
+  return 'DIAL_FAILED';
 }
 
 function unrefTimer(timer: number | { unref?: () => void }): void {
@@ -112,7 +121,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private ownDelegation: Delegation | null = null;
   private knownV2 = new Set<string>();
   private peers = new Map<string, Peer>();
-  private drainingChannels = new Set<PeerChannel>();
+  private drainingChannels = new Map<PeerChannel, ReturnType<typeof setTimeout>>();
+  private openTimer?: ReturnType<typeof setTimeout>;
   private dialing = new Map<string, Promise<void>>();
   private readonly redials = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly redialSteps = new Map<string, number>();
@@ -120,13 +130,19 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private readonly pendingRecoveryPeers = new Set<string>();
   private readonly initialDialFailures = new Map<string, number>();
   private readonly pendingInitialRetryPeers = new Set<string>();
+  private readonly announcedPresence = new Map<string, boolean>();
+  private readonly dialFailures = new Map<string, number>();
+  private readonly longDials = new Map<string, () => void>();
+  private readonly slowDials = new Set<string>();
   private lastRelayConnectMs: number | null = null;
   private pending = new Map<string, { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard; handoffOnClose?: boolean }[]>();
   private pendingBytes = 0;
-  private sentRequests = new Map<string, { peer: string; at: number; frame: Envelope }>();
+  private sentRequests = new Map<string, { peer: string; at: number; dst?: string; sharedTask?: Envelope['sharedTask']; providerShare?: Envelope['providerShare'] }>();
   private lastLinkOpens = new Map<string, { id: string; via?: number }>();
   private connections = 0;
   private closed = false;
+  private recoveryCheck?: ReturnType<typeof setTimeout>;
+  private hadConnectedPeer = false;
   private ready = false;
   private arriving = true;
   private localHello: HelloPayload | null = null;
@@ -214,6 +230,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           socket.lan?.updatePort?.(port);
           options.onUdpRebound?.(reason);
         },
+        onFatal: () => socket.close(1006),
         onIncoming: (channel) => socket.adopt(channel, false),
       });
       if (socket.closed) {
@@ -227,6 +244,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       const dial = socket.transport.dial as { udp?: { port: number } };
       if (options.bindings.createDiscovery && options.lanDiscovery !== false && dial.udp && !options.client.delegation) {
         socket.lan = options.bindings.createDiscovery({ networkId: options.client.certificate.networkId, port: dial.udp.port,
+          peers: () => socket.discoveryPeers(),
           certificateFor: (id) => socket.authorized(id) ? socket.roster.get(id)?.certificate : undefined,
           onCandidate(id, address) {
             if (!socket.authorized(id)) return;
@@ -247,7 +265,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       socket.directoryRefresh = setInterval(() => { void socket.refreshDirectory().catch(() => undefined); }, 6 * 60 * 60_000);
       unrefTimer(socket.directoryRefresh);
-      setTimeout(() => { if (!socket.closed) socket.emit('open'); }, 0);
+      socket.openTimer = setTimeout(() => { if (!socket.closed) socket.emit('open'); }, 0);
       return socket;
     } catch (error) { socket.close(); throw error; }
   }
@@ -368,6 +386,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   async refreshDirectory(): Promise<void> {
     const client = this.options.client, revision = this.directoryRevision, generation = this.generation;
     if (this.closed || !this.uplink || this.refreshingDirectory || (!client.directorySnapshot && !client.directory)) return;
+    if (client.delegation && client.delegation.expiresAt <= Date.now()) {
+      this.close(1006);
+      return;
+    }
     this.refreshingDirectory = true;
     try {
       const snapshot = client.directorySnapshot
@@ -386,10 +408,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       || next.identity.deviceId !== previous.identity.deviceId || next.identity.signingKey !== previous.identity.signingKey
       || next.identity.transportKey !== previous.identity.transportKey) throw new Error('AGENT_NET_IDENTITY_CHANGED');
     this.options.client = next;
-    const old = this.uplink; this.uplink = null; this.lastRelayConnectMs = null; old?.close();
-    if (this.ready) this.acknowledgeHello();
+    const old = this.uplink; this.uplink = null; this.lastRelayConnectMs = null; this.clearRecoveryCheck(); old?.close();
+    if (this.ready) this.acknowledgeHello(false);
     if (this.reconnect) { clearTimeout(this.reconnect); this.reconnect = null; }
     try { await this.connectRelay(); } catch (error) { if (!this.closed) this.scheduleReconnect(); throw error; }
+    if (this.closed || this.options.client !== next) throw new Error('AGENT_NET_SOCKET_CLOSED');
   }
   supports(deviceId: string): boolean {
     return this.authorized(deviceId) && (this.peers.has(deviceId) || this.roster.get(deviceId)?.online === true);
@@ -444,18 +467,52 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     };
   }
   setPeerPathPreference(deviceId: string, preference: PathPreference): void {
+    const retryWebRtc = preference === 'direct' && this.peerPathPreferences.get(deviceId) !== 'direct';
     if (preference === 'auto') this.peerPathPreferences.delete(deviceId);
     else this.peerPathPreferences.set(deviceId, preference);
-    this.peers.get(deviceId)?.channel.setPathPreference?.(preference);
+    this.peers.get(deviceId)?.channel.setPathPreference?.(preference, retryWebRtc);
   }
-  private relayDialTimeoutMs(deviceId: string): number | undefined {
-    const step = this.redialSteps.get(deviceId) ?? 0;
-    const rtt = this.transport?.relayUdpRttMs?.() ?? this.transport?.relayRoute?.()?.rttMs ?? this.uplink?.relayRttMs;
-    const highRtt = typeof rtt === 'number'
-      ? rtt >= RELAY_DIAL_HIGH_RTT_MS
-      : this.lastRelayConnectMs !== null && this.lastRelayConnectMs >= RELAY_DIAL_SLOW_CONNECT_MS;
-    const tier = Math.min(RELAY_DIAL_TIMEOUT_LADDER_MS.length - 1, step + (highRtt ? 1 : 0));
-    return tier === 0 ? undefined : RELAY_DIAL_TIMEOUT_LADDER_MS[tier];
+  private relayDialBudget(deviceId: string): RelayDialBudget {
+    return relayDialBudget({
+      step: this.redialSteps.get(deviceId) ?? 0,
+      relayRttMs: this.transport?.relayUdpRttMs?.() ?? this.transport?.relayRoute?.()?.rttMs ?? this.uplink?.relayRttMs ?? null,
+      peerRttMs: this.fastestRelayedPeerRttMs(),
+      relayProbeAgeMs: this.uplink?.relayProbeAgeMs?.() ?? null,
+      relayConnectMs: this.lastRelayConnectMs,
+    });
+  }
+  private fastestRelayedPeerRttMs(): number | null {
+    let fastest: number | null = null;
+    for (const { channel } of this.peers.values()) {
+      if (channel.path?.() !== 'relay') continue;
+      const srttUs = channel.stats?.()?.srttUs;
+      const rttMs = channel.pathMetrics?.('passive')?.relayRttMs ?? (typeof srttUs === 'number' && srttUs > 0 ? srttUs / 1_000 : null);
+      if (rttMs !== null && (fastest === null || rttMs < fastest)) fastest = rttMs;
+    }
+    return fastest;
+  }
+  private listedOnline(deviceId: string): boolean {
+    return this.roster.get(deviceId)?.online === true && this.authorized(deviceId);
+  }
+  private offlineConfirmed(deviceId: string): boolean {
+    if (this.options.client.delegation || this.delegations.has(deviceId) || deviceId.startsWith('guest:')) return true;
+    return !this.authorized(deviceId) || (this.uplink !== null && this.roster.get(deviceId)?.online !== true);
+  }
+  private unavailableCode(deviceId: string): string {
+    return this.offlineConfirmed(deviceId) ? 'DEVICE_OFFLINE' : PEER_UNREACHABLE;
+  }
+  isRetryingPeer(deviceId: string): boolean {
+    return !this.peers.has(deviceId) && (this.dialFailures.has(deviceId) || this.slowDials.has(deviceId)) && !this.offlineConfirmed(deviceId);
+  }
+  private reportDial(deviceId: string, report: Omit<PeerDialReport, 'attempt' | 'listedOnline' | 'relayConnected'>): void {
+    if (report.outcome === 'connected') this.dialFailures.delete(deviceId);
+    else this.dialFailures.set(deviceId, (this.dialFailures.get(deviceId) ?? 0) + 1);
+    this.options.onPeerDial?.(deviceId, {
+      ...report,
+      attempt: report.outcome === 'connected' ? null : this.dialFailures.get(deviceId)!,
+      listedOnline: this.roster.get(deviceId)?.online === true,
+      relayConnected: this.uplink !== null,
+    });
   }
   async dial(deviceId: string): Promise<void> {
     if (this.closed || this.peers.has(deviceId)) return;
@@ -467,28 +524,47 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     const lan = this.lanCandidates.get(deviceId);
     const remembered = lan !== undefined && this.rememberedCandidates.has(deviceId);
-    const relayTimeoutMs = this.relayDialTimeoutMs(deviceId);
+    const startedAt = performance.now();
+    const budget = this.relayDialBudget(deviceId);
+    const relayTimeout = budget.timeoutMs === DEFAULT_DIAL_TIMEOUT_MS ? {} : { timeoutMs: budget.timeoutMs };
+    let route: PeerDialReport['route'] = lan ? 'lan' : 'relay';
+    let lanTried = lan !== undefined;
+    let lanTimeoutMs = remembered ? REMEMBERED_CANDIDATE_DIAL_MS : DEFAULT_DIAL_TIMEOUT_MS;
     const entry: RosterEntry = { id: keyHex(key), dial: { relayId: deviceId,
       ...(lan
         ? { udp: lan, preferUdp: true, ...(remembered ? { timeoutMs: REMEMBERED_CANDIDATE_DIAL_MS } : {}) }
-        : (relayTimeoutMs !== undefined ? { timeoutMs: relayTimeoutMs } : {})) } };
-    const connect = async () => {
-      try { return await this.transport.connect(entry); }
+        : relayTimeout) } };
+    const report = (outcome: PeerDialReport['outcome'], error?: unknown) => this.reportDial(deviceId, {
+      outcome, route, lanTried, elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      timeoutMs: route === 'relay' ? budget.timeoutMs : lanTimeoutMs,
+      timeoutBasis: route === 'relay' ? budget.basis : 'default', rttMs: budget.rttMs,
+      reason: outcome === 'connected' ? null : dialFailureReason(error),
+    });
+    const connect = async (attempt: RosterEntry = entry, candidate = lan, retry = true): Promise<PeerChannel> => {
+      try { return await this.transport.connect(attempt); }
       catch (error) {
-        if (lan && this.lanCandidates.get(deviceId) === lan) {
+        const latest = this.lanCandidates.get(deviceId);
+        if (latest && (latest.address !== candidate?.address || latest.port !== candidate?.port)) {
+          if (retry && !this.peers.has(deviceId) && this.authorized(deviceId) && this.transportKeyHex(deviceId) === entry.id) {
+            route = 'lan';
+            lanTried = true;
+            lanTimeoutMs = DEFAULT_DIAL_TIMEOUT_MS;
+            return connect({ id: entry.id, dial: { relayId: deviceId, udp: latest, preferUdp: true } }, latest, false);
+          }
+        } else if (candidate) {
           this.lanCandidates.delete(deviceId);
           this.rememberedCandidates.delete(deviceId);
         }
-        if (lan && !this.uplink && this.openingRelay) await this.openingRelay;
-        if (!lan || !this.uplink || !this.authorized(deviceId) || keyHex(this.transportKey(deviceId)!) !== entry.id) throw error;
-        return this.transport.connect({ id: entry.id, dial: { relayId: deviceId,
-          ...(relayTimeoutMs !== undefined ? { timeoutMs: relayTimeoutMs } : {}) } });
+        if (candidate && !this.uplink && this.openingRelay) await this.openingRelay;
+        if (!candidate || !this.uplink || this.peers.has(deviceId) || !this.authorized(deviceId) || this.transportKeyHex(deviceId) !== entry.id) throw error;
+        route = 'relay';
+        return this.transport.connect({ id: entry.id, dial: { relayId: deviceId, ...relayTimeout } });
       }
     };
     const uplink = this.uplink;
-    const dialing = connect()
+    const dialing = (budget.timeoutMs > LONGEST_LADDER_TIMEOUT_MS ? this.abandonable(deviceId, connect()) : connect())
       .then(
-        (channel) => this.adopt(channel, true),
+        (channel) => { this.adopt(channel, true); report('connected'); },
         (error) => {
           if (!this.closed && uplink === this.uplink && this.roster.get(deviceId)?.online && !this.peers.has(deviceId)) {
             if (this.transport?.relayRoute?.()?.via === 'udp') this.transport.relayStalled?.(deviceId);
@@ -498,27 +574,27 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         },
       )
       .catch((error) => {
-        if (!this.closed && !this.peers.has(deviceId)) {
-          const onlineInDirectory = this.uplink !== null && this.roster.get(deviceId)?.online === true && this.authorized(deviceId);
+        if (!this.closed && this.peers.has(deviceId)) report('superseded', error);
+        else if (!this.closed) {
+          const listedOnline = this.listedOnline(deviceId);
           const initialFailures = this.initialDialFailures.get(deviceId);
           let retryInitialOnlineDial = false;
-          if (initialFailures !== undefined && initialFailures < INITIAL_ONLINE_DIAL_OFFLINE_AFTER_FAILURES) {
-            if (!onlineInDirectory) {
-              this.initialDialFailures.delete(deviceId);
-              this.pendingInitialRetryPeers.delete(deviceId);
-              this.presence(deviceId, false);
+          if (initialFailures !== undefined && !listedOnline) {
+            this.initialDialFailures.delete(deviceId);
+            this.pendingInitialRetryPeers.delete(deviceId);
+            if (this.announcedPresence.get(deviceId) !== false) this.presence(deviceId, false);
+          } else if (initialFailures !== undefined && initialFailures < INITIAL_ONLINE_DIAL_RETRY_FAILURES) {
+            const nextFailures = initialFailures + 1;
+            this.initialDialFailures.set(deviceId, nextFailures);
+            if (nextFailures < INITIAL_ONLINE_DIAL_RETRY_FAILURES) {
+              retryInitialOnlineDial = true;
+              this.scheduleRedial(deviceId);
             } else {
-              const nextFailures = initialFailures + 1;
-              this.initialDialFailures.set(deviceId, nextFailures);
-              if (nextFailures < INITIAL_ONLINE_DIAL_OFFLINE_AFTER_FAILURES) {
-                retryInitialOnlineDial = true;
-                this.scheduleRedial(deviceId);
-              } else {
-                this.pendingInitialRetryPeers.delete(deviceId);
-                this.presence(deviceId, false);
-              }
+              this.pendingInitialRetryPeers.delete(deviceId);
+              if (this.announcedPresence.get(deviceId) === true) this.presence(deviceId, false);
             }
           }
+          report('failed', error);
           if (this.pending.has(deviceId)) {
             if (this.pendingRecoveryPeers.has(deviceId)) this.onPendingDialFailure(deviceId);
             else if (retryInitialOnlineDial) {
@@ -530,9 +606,35 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         throw error;
       });
     this.dialing.set(deviceId, dialing);
-    try { await dialing; } finally { if (this.dialing.get(deviceId) === dialing) this.dialing.delete(deviceId); }
+    const slow = setTimeout(() => {
+      if (this.closed || this.peers.has(deviceId)) return;
+      this.slowDials.add(deviceId);
+      this.options.onPeerDialSlow?.(deviceId);
+    }, SLOW_DIAL_MS);
+    unrefTimer(slow);
+    try { await dialing; } finally {
+      clearTimeout(slow);
+      this.slowDials.delete(deviceId);
+      if (this.dialing.get(deviceId) === dialing) this.dialing.delete(deviceId);
+    }
   }
-  private failPending(deviceId: string, code = 'DEVICE_OFFLINE'): void {
+  private abandonable(deviceId: string, connecting: Promise<PeerChannel>): Promise<PeerChannel> {
+    return new Promise((resolve, reject) => {
+      const abandon = () => {
+        this.longDials.delete(deviceId);
+        this.redialSteps.delete(deviceId);
+        reject(new Error('RELAY_REPLACED'));
+        void connecting.then((channel) => channel.close(), () => undefined);
+      };
+      this.longDials.set(deviceId, abandon);
+      const settle = () => { if (this.longDials.get(deviceId) === abandon) this.longDials.delete(deviceId); };
+      connecting.then((channel) => { settle(); resolve(channel); }, (error) => { settle(); reject(error); });
+    });
+  }
+  private abandonLongDials(): void {
+    for (const abandon of [...this.longDials.values()]) abandon();
+  }
+  private failPending(deviceId: string, code = this.unavailableCode(deviceId)): void {
     this.pendingRedialAttempts.delete(deviceId);
     this.pendingRecoveryPeers.delete(deviceId);
     this.pendingInitialRetryPeers.delete(deviceId);
@@ -588,6 +690,14 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const endpoint = delegationEndpointCertificate(grant, deviceId);
     const identity = this.options.client.identity;
     return !endpoint || endpoint.signingKey === identity.signingKey || endpoint.transportKey === identity.transportKey;
+  }
+  private discoveryPeers() {
+    const peers = new Map<string, 'direct' | 'online' | 'offline'>();
+    for (const [id, view] of this.roster) {
+      if (!this.authorized(id)) continue;
+      peers.set(id, this.peers.get(id)?.channel.path?.() === 'direct' ? 'direct' : view.online ? 'online' : 'offline');
+    }
+    return peers;
   }
   private authorized(deviceId: string): boolean {
     const delegate = this.delegations.get(deviceId);
@@ -698,6 +808,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         this.failPending(id);
       }
     }
+    for (const id of [...this.dialFailures.keys()]) if (!this.listedOnline(id)) this.dialFailures.delete(id);
     for (const id of [...this.initialDialFailures.keys()]) {
       if (!this.dialing.has(id) && (!this.roster.get(id)?.online || !this.authorized(id))) {
         this.initialDialFailures.delete(id);
@@ -706,6 +817,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     if (live) this.options.onDirectory?.([...next.values()]);
     this.dialRoster();
+    this.syncRecoveryCheck();
   }
   private supersedes(a: DeviceView['certificate'], b: DeviceView['certificate']): boolean {
     if (a.deviceId === this.deviceId || b.deviceId === this.deviceId) return a.deviceId === this.deviceId;
@@ -730,6 +842,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.initialDialFailures.delete(id);
       this.pendingInitialRetryPeers.delete(id);
     }
+    this.lan?.syncPeers?.();
   }
   private dialRoster(): void {
     if (!this.ready) return;
@@ -757,12 +870,66 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private memberAccepted(deviceId: string): boolean {
     return !this.peerRule.refused.has(deviceId) && (this.peerRule.allowed === null || this.peerRule.allowed.has(deviceId));
   }
-  networkChanged(): void {
+  private hasRecoverableOnlinePeer(): boolean {
+    for (const [id, view] of this.roster) {
+      if (view.online && !this.isSelfPeer(id) && this.authorized(id)) return true;
+    }
+    return false;
+  }
+  private clearRecoveryCheck(): void {
+    if (!this.recoveryCheck) return;
+    clearTimeout(this.recoveryCheck);
+    this.recoveryCheck = undefined;
+  }
+  private syncRecoveryCheck(): void {
+    if (this.closed || !this.ready || !this.uplink || !this.hadConnectedPeer || this.peers.size > 0 || !this.hasRecoverableOnlinePeer()) {
+      this.clearRecoveryCheck();
+      return;
+    }
+    if (this.recoveryCheck) return;
+    let waitedMs = 0;
+    const arm = (delayMs: number) => {
+      this.recoveryCheck = setTimeout(() => {
+        this.recoveryCheck = undefined;
+        if (this.closed || !this.ready || !this.uplink || !this.hadConnectedPeer || this.peers.size > 0 || !this.hasRecoverableOnlinePeer()) return;
+        waitedMs += delayMs;
+        const remainingMs = this.peerRecoveryWindowMs() - waitedMs;
+        if (remainingMs > 0) arm(remainingMs);
+        else this.close(1006);
+      }, delayMs);
+      unrefTimer(this.recoveryCheck);
+    };
+    arm(REDIAL_MAX_MS);
+  }
+  private peerRecoveryWindowMs(): number {
+    let longestDialMs = 0;
+    for (const id of this.roster.keys()) {
+      if (!this.isSelfPeer(id) && this.listedOnline(id)) longestDialMs = Math.max(longestDialMs, this.relayDialBudget(id).timeoutMs);
+    }
+    return peerRecoveryWindowMs(longestDialMs);
+  }
+  private recoverPeerPaths(): void {
+    if (!this.ready || !this.uplink || this.closed) return;
+    for (const [id, timer] of this.redials) {
+      if (this.peers.has(id) || this.dialing.has(id) || !this.roster.get(id)?.online || !this.authorized(id)) continue;
+      clearTimeout(timer);
+      this.redials.delete(id);
+      this.redialSteps.delete(id);
+      void this.dial(id).catch(() => this.scheduleRedial(id));
+    }
+    this.syncRecoveryCheck();
+  }
+  networkChanged(options?: NetworkChangedOptions): void {
     if (this.closed) return;
+    this.lan?.networkChanged?.();
     this.options.client.resetMediaRoutes?.();
-    this.transport?.networkChanged?.();
+    this.transport?.networkChanged?.(options);
     if (!this.uplink) this.reconnectRelayNow(false);
-    else this.uplink.probeRelay?.();
+    else {
+      this.uplink.probeRelay?.();
+      this.recoverPeerPaths();
+      void this.refreshDirectory().catch(() => undefined);
+    }
   }
   refreshLocalCandidates(): void {
     if (!this.closed) this.transport?.refreshLocalCandidates?.();
@@ -783,17 +950,37 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.transport?.relayStalled?.(peerId);
     if (this.transport?.relayRoute?.()?.via !== 'udp') this.uplink?.probeRelay?.();
   }
-  replaceRelayConnection(): void {
+  directStalled(deviceId?: string): void {
+    if (this.closed || !deviceId) return;
+    const resolvedId = this.sessionDevice(deviceId) ?? deviceId;
+    this.peers.get(resolvedId)?.channel.directStalled?.();
+  }
+  replaceRelayConnection(options?: NetworkChangedOptions): void {
     if (this.closed) return;
+    this.lan?.networkChanged?.();
     this.retryMs = 500;
     this.options.client.resetMediaRoutes?.();
-    this.transport?.networkChanged?.();
+    this.transport?.networkChanged?.(options);
     const old = this.uplink;
     if (old) {
-      this.uplink = null; this.lastRelayConnectMs = null; old.close();
-      if (this.ready) this.acknowledgeHello();
+      this.uplink = null; this.lastRelayConnectMs = null; this.clearRecoveryCheck(); old.close();
+      if (this.ready) this.acknowledgeHello(false);
     }
     this.reconnectRelayNow(!!old);
+  }
+  resetSessionsAfterSuspend(options?: NetworkChangedOptions): void {
+    if (this.closed) return;
+    for (const [id, peer] of [...this.peers]) {
+      const key = this.sessionKeys.get(id);
+      const attached = key === undefined ? undefined : this.sessions.get(key);
+      if (attached?.peer === peer) attached.session.dispose('DEVICE_OFFLINE');
+      this.peers.delete(id);
+      this.redialSteps.delete(id);
+      this.options.onPathChanged?.(id, null);
+      peer.channel.close({ drain: false });
+    }
+    this.replaceRelayConnection(options ?? { resetWebRtcBackoff: false });
+    this.dialRoster();
   }
   private resendWhenRelayBack = false;
   private reconnectRelayNow(force: boolean): void {
@@ -807,7 +994,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   restartRelay(): void {
     if (this.closed) return;
     const old = this.uplink;
-    if (old) { this.uplink = null; this.lastRelayConnectMs = null; old.close(); if (this.ready) this.acknowledgeHello(); }
+    if (old) { this.uplink = null; this.lastRelayConnectMs = null; this.clearRecoveryCheck(); old.close(); if (this.ready) this.acknowledgeHello(false); }
     if (this.reconnect) { clearTimeout(this.reconnect); this.reconnect = null; }
     this.generation++;
     this.resendWhenRelayBack = true;
@@ -832,6 +1019,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.transport?.admissionChanged?.();
     this.dropUnauthorizedPeers();
     this.dialRoster();
+    this.syncRecoveryCheck();
   }
   private sanitizeRelayError(error: unknown): string {
     const code = (error as { code?: unknown } | null)?.code;
@@ -840,7 +1028,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (/^[A-Z][A-Z0-9_]{2,80}$/.test(message)) return message;
     return 'RELAY_CONNECT_FAILED';
   }
+  protected connectUplink(client: SocketClient): Promise<SocketUplink> { return client.connect(); }
+  protected observeShutdown(_transport: Promise<void>, _dials: Iterable<Promise<void>>): void {}
   private async connectRelay(): Promise<void> {
+    if (this.closed) return;
     const generation = ++this.generation;
     const attempt = ++this.relayConnectAttempts;
     let finishConnecting!: () => void;
@@ -849,16 +1040,38 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const connectStartedAt = performance.now();
     let uplink: SocketUplink;
     try {
-      try { uplink = await this.options.client.connect(); }
+      const delegation = this.options.client.delegation;
+      if (delegation && delegation.expiresAt <= Date.now()) {
+        this.close(1006);
+        throw new Error('AGENT_NET_DELEGATION_EXPIRED');
+      }
+      try { uplink = await this.connectUplink(this.options.client); }
       catch (error) {
         if (this.closed || generation !== this.generation) return;
         const message = error instanceof Error ? error.message : '';
-        if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) {
+        const guestClosed = delegation ? /^AGENT_NET_CLOSED_(4401|4403|4408|4410)$/.exec(message) : null;
+        if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message) || guestClosed) {
           this.options.onRelayConnectFailed?.(message, attempt, 0);
+          if (delegation) {
+            const closedGrant = { id: delegation.id, expiresAt: delegation.expiresAt };
+            const closeCode = guestClosed ? Number(guestClosed[1]) : (message.endsWith('403') ? 4403 : 4401);
+            this.options.onRelayClosed?.(closeCode, undefined, message, closedGrant);
+            this.close(closeCode === 4410 ? 4410 : 1006);
+            throw error;
+          }
           if (this.options.verifyUpgradeRefusal) {
-            const revoked = this.confirmRevocation();
-            this.closeWithCode(revoked.then(confirmed => confirmed ? this.identityRefusalCode('AGENT_NET_CLOSED_4410') : 1006));
-            if (await revoked) throw Object.assign(new Error('DEVICE_REVOKED'), { code: 'DEVICE_REVOKED' });
+            const refusal = this.confirmRevocation();
+            this.closeWithCode(refusal.then(code => {
+              if (code === 'DEVICE_REVOKED') return this.identityRefusalCode('AGENT_NET_CLOSED_4410');
+              if (code !== null) {
+                this.options.onIdentityRefused?.(message);
+                return 1006;
+              }
+              return 1006;
+            }));
+            const confirmedCode = await refusal;
+            if (confirmedCode === 'DEVICE_REVOKED') throw Object.assign(new Error('DEVICE_REVOKED'), { code: 'DEVICE_REVOKED' });
+            if (confirmedCode !== null) throw Object.assign(new Error(confirmedCode), { code: confirmedCode });
             throw new Error('AGENT_NET_UPGRADE_UNCONFIRMED', { cause: error });
           }
           this.closeOnIdentityRefusal(message);
@@ -871,18 +1084,22 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (this.closed || generation !== this.generation) { uplink.close(); return; }
       this.openingRelay = null;
       this.uplink = uplink;
+      this.clearRecoveryCheck();
       this.lastRelayConnectMs = Math.max(0, Math.round(performance.now() - connectStartedAt));
+      this.abandonLongDials();
       this.initialDialFailures.clear();
       this.pendingInitialRetryPeers.clear();
       this.relayConnectAttempts = 0;
       this.replacedReconnectUntil = 0;
       const connectedAt = Date.now();
       this.options.onRelayConnected?.(attempt);
-      if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.(); }
+      if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.({ resetWebRtcBackoff: false }); }
       this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
       this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
-      uplink.onDatagram((id, data) => this.receive(id, data));
+      this.recoverPeerPaths();
+      uplink.onDatagram((id, data) => { if (this.uplink === uplink) this.receive(id, data); });
       uplink.on('directory', () => {
+        if (this.closed || this.uplink !== uplink) return;
         this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
         this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
       });
@@ -890,8 +1107,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         if (this.uplink !== uplink || this.closed) return;
         this.uplink = null;
         this.lastRelayConnectMs = null;
+        this.clearRecoveryCheck();
         if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
-        this.options.onRelayClosed?.(code, serverReason, localReason);
+        const closedGrant = delegation ? { id: delegation.id, expiresAt: delegation.expiresAt } : undefined;
+        this.options.onRelayClosed?.(code, serverReason, localReason, closedGrant);
+        if (delegation && (code === 4401 || code === 4403 || code === 4408)) { this.close(1006); return; }
         if ([4410, 4401, 4403].includes(code)) { this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code); return; }
         if (code === 4409) {
           this.options.onRelayReplaced?.();
@@ -902,23 +1122,28 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           }
         }
         if (code === 1006 && !localReason) this.resendWhenRelayBack = true;
-        this.acknowledgeHello();
+        if (this.ready) this.acknowledgeHello(false);
         this.scheduleReconnect();
       });
       if (this.localHello && !this.options.client.delegation) uplink.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
-      if (this.ready) this.acknowledgeHello();
+      if (this.ready) this.acknowledgeHello(false);
     } finally {
       if (this.connectingRelay === pending) this.connectingRelay = null;
       finishConnecting();
     }
   }
-  private acknowledgeHello(): void {
+  private lastAckCapabilitiesKey: string | null = null;
+  private acknowledgeHello(force = true): void {
+    const capabilities = [
+      ...(this.uplink?.notifications && this.options.bindings.notify ? [SERVER_CAPABILITY_NOTIFY] : []),
+      ...(this.options.scoped || this.options.client.delegation?.scope ? [SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY] : []),
+    ];
+    const key = capabilities.join(',');
+    if (!force && this.lastAckCapabilitiesKey === key) return;
+    this.lastAckCapabilitiesKey = key;
     this.deliver({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: {
       serverProtocolVersion: PROTOCOL_VERSION, deviceId: this.deviceId, userId: this.options.userId,
-      capabilities: [
-        ...(this.uplink?.notifications && this.options.bindings.notify ? [SERVER_CAPABILITY_NOTIFY] : []),
-        ...(this.options.scoped || this.options.client.delegation?.scope ? [SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY] : []),
-      ],
+      capabilities,
     } });
   }
   private scheduleReconnect(): void {
@@ -962,9 +1187,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (queue.length === 0) this.pending.delete(id);
     }
     for (const peer of this.peers.values()) peer.channel.scrubPendingGuarded?.();
-    for (const channel of [...this.drainingChannels]) {
+    for (const [channel, timer] of this.drainingChannels) {
       channel.scrubPendingGuarded?.();
-      if ((channel.bufferedAmount ?? 0) === 0) this.drainingChannels.delete(channel);
+      if ((channel.bufferedAmount ?? 0) === 0) { clearTimeout(timer); this.drainingChannels.delete(channel); }
     }
   }
   private sendFrame(text: string, wireGuard?: WsWireGuard, handoffOnClose = false): void {
@@ -975,7 +1200,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       wireGuard = undefined;
       handoffOnClose = true;
     }
-    if (utf8(text).length > MAX_FRAME_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
+    if (byteLength(text) > MAX_FRAME_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
     const frame = JSON.parse(text) as Envelope;
     if (frame.v !== PROTOCOL_VERSION) throw new Error('VERSION_MISMATCH');
     if (!this.ready) {
@@ -997,6 +1222,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       for (const id of this.lanCandidates.keys()) if (!this.peers.has(id)) {
         void this.dial(id).catch(() => { if (!this.openingRelay && !this.peers.has(id) && !this.roster.get(id)?.online) this.presence(id, false); });
       }
+      this.syncRecoveryCheck();
       return;
     }
     if (frame.kind === 'ping') { this.deliver({ v: PROTOCOL_VERSION, kind: 'pong' }); return; }
@@ -1065,17 +1291,28 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (!id || !this.authorized(id)) { this.reject(frame, 'DEVICE_OFFLINE'); return; }
     const resend = frame.kind === 'link-open' && !!frame.id && this.sentRequests.has(frame.id);
     if (frame.id && ['invoke', 'link-open'].includes(frame.kind)) {
-      for (const [request, item] of this.sentRequests) if (performance.now() - item.at > 15 * 60_000) this.sentRequests.delete(request);
+      const now = performance.now();
+      for (const [request, item] of this.sentRequests) {
+        if (now - item.at <= 15 * 60_000) break;
+        this.sentRequests.delete(request);
+      }
       for (const [peer, last] of this.lastLinkOpens) if (!this.sentRequests.has(last.id)) this.lastLinkOpens.delete(peer);
       if (!resend) {
-        if (this.sentRequests.size >= 10_000) { this.reject(frame, 'BACKPRESSURE'); return; }
-        this.sentRequests.set(frame.id, { peer: id, at: performance.now(), frame });
+        const existed = this.sentRequests.delete(frame.id);
+        if (!existed && this.sentRequests.size >= 10_000) { this.reject(frame, 'BACKPRESSURE'); return; }
+        this.sentRequests.set(frame.id, {
+          peer: id,
+          at: now,
+          ...(frame.dst !== undefined ? { dst: frame.dst } : {}),
+          ...(frame.sharedTask !== undefined ? { sharedTask: frame.sharedTask } : {}),
+          ...(frame.providerShare !== undefined ? { providerShare: frame.providerShare } : {}),
+        });
       }
       if (frame.kind === 'link-open' && unscoped) this.lastLinkOpens.set(id, { id: frame.id });
     }
     const peer = this.peers.get(id);
     if (peer) { this.noteLinkOpenWrite(frame, peer); this.write(peer, frame, resend, wireGuard, handoffOnClose); return; }
-    const bytes = utf8(JSON.stringify(frame)).length;
+    const bytes = byteLength(JSON.stringify(frame));
     const queue = this.pending.get(id) ?? [];
     if (queue.length >= 64 || this.bufferedAmount + bytes > MAX_CHANNEL_PENDING_BYTES) { if (!resend) this.reject(frame, 'BACKPRESSURE'); return; }
     queue.push({ frame, bytes, resend, ...(wireGuard ? { wireGuard } : {}), ...(handoffOnClose ? { handoffOnClose: true } : {}) }); this.pending.set(id, queue); this.pendingBytes += bytes;
@@ -1090,8 +1327,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   }
   private trackDrainingChannel(channel: PeerChannel): void {
     if (this.closed || (channel.bufferedAmount ?? 0) === 0 || this.drainingChannels.has(channel)) return;
-    this.drainingChannels.add(channel);
     const dropDraining = setTimeout(() => { this.drainingChannels.delete(channel); }, 2_500);
+    this.drainingChannels.set(channel, dropDraining);
     unrefTimer(dropDraining);
   }
   private adopt(channel: PeerChannel, outbound: boolean): void {
@@ -1124,7 +1361,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       if (this.peers.get(deviceId) === peer) {
         this.peers.delete(deviceId);
-        this.initialDialFailures.set(deviceId, INITIAL_ONLINE_DIAL_OFFLINE_AFTER_FAILURES);
+        this.lan?.syncPeers?.();
+        this.syncRecoveryCheck();
+        this.initialDialFailures.set(deviceId, INITIAL_ONLINE_DIAL_RETRY_FAILURES);
         this.pendingInitialRetryPeers.delete(deviceId);
         this.presence(deviceId, false);
         this.options.onPathChanged?.(deviceId, null);
@@ -1140,7 +1379,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             this.pendingRecoveryPeers.add(deviceId);
           } else {
             for (const entry of recovered) {
-              if (!entry.resend) this.reject(entry.frame, 'DEVICE_OFFLINE');
+              if (!entry.resend) this.reject(entry.frame, this.unavailableCode(deviceId));
             }
           }
         }
@@ -1188,7 +1427,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             }
           } else {
             for (const entry of recovered) {
-              if (!entry.resend) this.reject(entry.frame, 'DEVICE_OFFLINE');
+              if (!entry.resend) this.reject(entry.frame, this.unavailableCode(deviceId));
             }
           }
         }
@@ -1202,14 +1441,18 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (attached?.peer === peer) attached.session.dispose(replaced ? 'SESSION_REPLACED' : 'DEVICE_OFFLINE');
       if (this.peers.get(deviceId) !== peer) return;
       this.peers.delete(deviceId);
-      this.initialDialFailures.set(deviceId, INITIAL_ONLINE_DIAL_OFFLINE_AFTER_FAILURES);
+      this.lan?.syncPeers?.();
+      this.initialDialFailures.set(deviceId, INITIAL_ONLINE_DIAL_RETRY_FAILURES);
       this.pendingInitialRetryPeers.delete(deviceId);
       this.presence(deviceId, false); this.options.onPathChanged?.(deviceId, null);
       if (performance.now() - peer.since >= REDIAL_MAX_MS) this.redialSteps.delete(deviceId);
       this.scheduleRedial(deviceId);
+      this.syncRecoveryCheck();
     });
     if (!retired && !closed) {
       this.peers.set(deviceId, peer);
+      this.hadConnectedPeer = true;
+      this.clearRecoveryCheck();
       if (previous) {
         previous.channel.close();
         this.trackDrainingChannel(previous.channel);
@@ -1254,6 +1497,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.pendingRecoveryPeers.delete(deviceId);
     this.initialDialFailures.delete(deviceId);
     this.pendingInitialRetryPeers.delete(deviceId);
+    this.dialFailures.delete(deviceId);
     this.attachSession(deviceId, peer);
     this.sendPresence(peer);
     for (const item of this.pending.get(deviceId) ?? []) {
@@ -1270,8 +1514,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const direct = channel.directAddress?.();
     if (direct) this.options.onDirectAddress?.(deviceId, direct);
     this.options.onPathChanged?.(deviceId, channel.path?.() ?? null);
+    this.lan?.syncPeers?.();
     channel.onPathChange?.((path) => {
       if (this.peers.get(deviceId) !== peer) return;
+      this.lan?.syncPeers?.();
       const updated = channel.directAddress?.();
       if (updated) this.options.onDirectAddress?.(deviceId, updated);
       this.options.onPathChanged?.(deviceId, path);
@@ -1408,10 +1654,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       return;
     }
     if (frame.kind === 'relay-error') {
-      const request = frame.id && this.sentRequests.get(frame.id);
-      if (!request || request.peer !== peer.deviceId) return;
-      this.deliver({ ...frame, sharedTask: request.frame.sharedTask, providerShare: request.frame.providerShare,
-        src: peer.deviceId, payload: { ...(frame.payload as object), dst: request.frame.dst } }); return;
+      const request = frame.id ? this.sentRequests.get(frame.id) : undefined;
+      if (!frame.id || !request || request.peer !== peer.deviceId) return;
+      this.sentRequests.delete(frame.id);
+      this.deliver({ ...frame, sharedTask: request.sharedTask, providerShare: request.providerShare,
+        src: peer.deviceId, payload: { ...(frame.payload as object), dst: request.dst } }); return;
     }
     if (d) {
       const projected = scopedFrame(d, frame, this.options.client.delegation ? 'host' : 'guest', this.options.client.delegation ? peer.deviceId : this.deviceId);
@@ -1430,7 +1677,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.deliver({ ...frame, src: peer.deviceId });
   }
   private deliver(frame: Envelope): void {
-    if (!this.closed && this.ready) this.emit('message', { toString: () => JSON.stringify(frame) });
+    if (this.closed || !this.ready) return;
+    if (frame.kind === 'presence-changed') {
+      const { deviceId, online } = frame.payload as PresenceSnapshot;
+      this.announcedPresence.set(deviceId, online);
+    }
+    this.emit('message', { toString: () => JSON.stringify(frame) });
   }
   private closeOnIdentityRefusal(reason: string): void {
     this.close(this.identityRefusalCode(reason));
@@ -1438,15 +1690,24 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private identityRefusalCode(reason: string): number {
     return this.options.onIdentityRefused?.(reason) === true ? 1006 : 4410;
   }
-  private async confirmRevocation(): Promise<boolean> {
+  private async confirmRevocation(): Promise<'DEVICE_REVOKED' | 'PROOF_INVALID' | 'CERTIFICATE_INVALID' | 'DEVICE_UNKNOWN' | null> {
     try { await this.options.client.directory?.(AbortSignal.timeout(3_000)); }
-    catch (error) { return (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED'; }
-    return false;
+    catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code === 'DEVICE_REVOKED' || code === 'PROOF_INVALID' || code === 'CERTIFICATE_INVALID' || code === 'DEVICE_UNKNOWN') {
+        return code;
+      }
+      return null;
+    }
+    return null;
   }
   close(code = 1000): void { this.closeWithCode(code); }
   private closeWithCode(code: number | Promise<number>): void {
     if (this.closed) return;
     this.closed = true; this.generation++;
+    this.clearRecoveryCheck();
+    clearTimeout(this.openTimer);
+    for (const timer of this.drainingChannels.values()) clearTimeout(timer);
     this.notificationAbort.abort(); this.notifyQueue = [];
     for (const timer of this.redials.values()) clearTimeout(timer);
     this.redials.clear();
@@ -1456,8 +1717,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.reconnect = null; this.relayConnectAttempts = 0; this.lastRelayConnectMs = null; this.uplink?.close(); this.uplink = null;
     for (const peer of this.peers.values()) { if (peer.presenceWait) clearTimeout(peer.presenceWait); peer.channel.close(); }
     this.peers.clear(); this.drainingChannels.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.initialDialFailures.clear(); this.pendingInitialRetryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear();
-    const transportClosed = this.transport?.close().catch(() => undefined) ?? Promise.resolve();
-    void Promise.all([transportClosed, code]).then(([, status]) => this.emit('close', status, ''));
+    const transportClosed = this.transport?.close() ?? Promise.resolve();
+    this.observeShutdown(transportClosed, this.dialing.values());
+    void Promise.all([transportClosed.catch(() => undefined), code]).then(([, status]) => this.emit('close', status, ''));
   }
   terminate(): void { this.close(1006); }
 }

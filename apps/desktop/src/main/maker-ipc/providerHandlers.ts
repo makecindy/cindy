@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { createProviderOAuthOwners, runProviderQuotaAction, type ProviderOAuthRendererSender } from './providerCredentialCommandsCore.js';
 import { captureProviderDiscovery } from '../maker-host/providerProbeCommandsCore.js';
 import { isGlmApiBase, isGlmPresetRoute } from '../../shared/glmRealtimeDiscovery.js';
@@ -11,6 +12,7 @@ import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { withoutProviderHeaderCredentials } from '../maker-host/provider-public-view.js';
 import { withAvailabilityPolicyMutation } from '../device-link/providerShareAvailabilityPolicy.js';
+import { createModelDisableAvailabilityGate, type ModelDisableWriteKind } from './modelDisableAvailabilityCore.js';
 import { bindModelSourceSnapshot, modelSourceRequestSignature, issueModelSourceSnapshot } from '../maker-host/model-source-snapshots.js';
 import { buildModelsFetchRequest } from '../maker-host/provider-model-fetch.js';
 import { getProviderRouteCredentialRevision } from '../maker-host/provider-route.js';
@@ -20,7 +22,9 @@ import { isProviderConnectionIcon, isProviderConnectionImage } from '@cindy/mode
 import { readProviderConnectionIcons, readProviderPresentation, setProviderConnectionIcon, setProviderPresentation, retainProviderPresentationAfterAuthChange } from '../maker-host/provider-presentation-store.js';
 import type { DeploymentDetectionResult } from '../../shared/providerDetection.js';
 import { pruneProviderGroupBindings } from '../provider-group/bindings.desktop.js';
+import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { writeProviderGroup } from '../provider-group/store.js';
+import { detachRemovedProviders } from '../subscription-accounts/placement.js';
 
 import type { CodexContextWindowInfo } from '@cindy/maker-core';
 import {
@@ -31,14 +35,19 @@ import {
   runtimeCustomProviderId,
   storedCustomProviderId,
   type AgentKind,
+  type AuthMethod,
   type CustomProviderConfig,
   type ProviderView,
 } from '@cindy/model-providers';
 
+import { PI_GOOGLE_AI_ULTRA_PROVIDER, supportsRemoteProviderInvocation } from '../../shared/piGoogleAiUltra.js';
+import { canWriteReasoningOverride, isReasoningOverride, type ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import type { LocalCliDetection } from '../../shared/localCliDetect.js';
-import type {
-  CustomProviderUpdateOptions,
-  CustomProviderUpdateResult,
+import {
+  MODEL_DISCOVERY_CONTEXT_CHANGED,
+  isCompleteModelListing,
+  type CustomProviderUpdateOptions,
+  type CustomProviderUpdateResult,
 } from '../../shared/customProviderUpdate.js';
 import { notifyManagedOllamaRemoved } from '../local-model-runtime/ipc.js';
 import { stopManagedLlamaCppService } from '../local-model-runtime/llamaCppService.js';
@@ -80,6 +89,11 @@ import type {
   ProviderTestInput,
   ProviderTestResult,
 } from '../maker-host/provider-diagnostics.js';
+import {
+  createProbeDiagnosticThrottle,
+  mergeStoredProbeHeaders,
+  probeSavedKeyReadDiagnosticCode,
+} from '../../shared/providerConnectionTest.js';
 import {
   beginProviderImportConfirm,
   assertProviderImportModels,
@@ -146,15 +160,15 @@ function requireProviderOAuthOwnerId(value: unknown, required = false): string |
 
 function requireProviderOAuthLoginOptions(value: unknown): {
   ownerId?: string;
-  method?: 'browser' | 'device';
+  method?: 'browser' | 'device' | 'local';
 } {
   if (value === undefined) return {};
   const options = providerOAuthOptions(value);
-  if (options.method !== undefined && options.method !== 'browser' && options.method !== 'device')
-    throwIpcError('INVALID_PARAMS', 'method must be browser or device');
+  if (options.method !== undefined && options.method !== 'browser' && options.method !== 'device' && options.method !== 'local')
+    throwIpcError('INVALID_PARAMS', 'method must be browser, device or local');
   return {
     ownerId: requireProviderOAuthOwnerId(options.ownerId),
-    method: options.method as 'browser' | 'device' | undefined,
+    method: options.method as 'browser' | 'device' | 'local' | undefined,
   };
 }
 
@@ -205,6 +219,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   detectProvider?(spec: ProviderModelsFetchSpec, signal: AbortSignal): Promise<DeploymentDetectionResult>;
   refreshBuiltinModels: ProviderModelRefreshPorts['refreshBuiltinModels'];
   requestModelsAutoRefresh: ProviderModelRefreshPorts['requestModelsAutoRefresh'];
+  requestByokPickerRefresh?(): void;
   rediscoverModels: ProviderModelRefreshPorts['rediscoverModels'];
   assertTrustedSender?(event: unknown): void;
   isTrustedSender?(event: unknown): boolean;
@@ -213,7 +228,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
     providerId: string,
     isCurrent: () => boolean,
     onBrowserUrl?: (url: string | null) => void,
-    method?: 'browser' | 'device',
+    method?: 'browser' | 'device' | 'local',
     onDeviceCode?: (code: { userCode: string; verificationUrl: string; expiresAt: number }) => void,
   ): Promise<{
     ok: boolean;
@@ -227,8 +242,8 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   readSavedProviderRoute(
     providerId: string,
     agent: AgentKind,
-  ): { baseUrl: string; modelsUrl: string | null; catalogPresetId?: string } | null;
-  scanLocalCli(): Promise<LocalCliDetection[]>;
+  ): { baseUrl: string; modelsUrl: string | null; catalogPresetId?: string; authMethod?: AuthMethod } | null;
+  scanLocalCli(includeLocalPi?: boolean): Promise<LocalCliDetection[]>;
   setModelsDisabled(providerId: string, modelIds: readonly string[], disabled: boolean): void;
   setProviderDisabled(providerId: string, disabled: boolean): void;
   getDisabledProviders?(): Record<string, boolean>;
@@ -250,13 +265,14 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   clearModelPriceOverride(target: ModelPriceOverrideTarget): void;
   readCodexContextWindowInfo?(target: ModelPriceOverrideTarget, sessionId?: string): Promise<CodexContextWindowInfo | null>;
   readModelContextLimits?(): Record<string, number>;
-  readModelContextLimit?(target: ModelPriceOverrideTarget): ModelContextLimitView;
+  readModelContextLimit?(target: ModelPriceOverrideTarget & { agentDeviceId?: string }): ModelContextLimitView;
   readModelImageInputOverride?(target: ModelPriceOverrideTarget): boolean | null;
+  writeModelReasoningOverride?(targets: readonly ModelPriceOverrideTarget[], value: ReasoningOverride | null, assertWritable: () => void): Promise<void>;
   writeModelImageInputOverride?(targets: readonly ModelPriceOverrideTarget[], value: boolean | null): Promise<void>;
-  validateModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number): Promise<void>;
-  writeModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number | null): void | Promise<void>;
-  readModelCompaction?(target: ModelPriceOverrideTarget): { pct: number; isCustomized: boolean };
-  writeModelCompaction?(targets: readonly ModelPriceOverrideTarget[], pct: number | null): Promise<void>;
+  validateModelContextLimit?(targets: readonly (ModelPriceOverrideTarget & { agentDeviceId?: string })[], limit: number): Promise<void>;
+  writeModelContextLimit?(targets: readonly (ModelPriceOverrideTarget & { agentDeviceId?: string })[], limit: number | null): void | Promise<void>;
+  readModelCompaction?(target: ModelPriceOverrideTarget & { agentDeviceId?: string }): { pct: number; isCustomized: boolean };
+  writeModelCompaction?(targets: readonly (ModelPriceOverrideTarget & { agentDeviceId?: string })[], pct: number | null): Promise<void>;
 }
 
 export interface ModelContextLimitView {
@@ -299,6 +315,11 @@ function parseTestInput(input: unknown): ProviderTestInput | null {
   if (i.kind === 'adhoc') {
     const s = i.spec;
     if (!s || typeof s !== 'object') return null;
+    if (i.savedProviderId !== undefined) {
+      if (typeof i.savedProviderId !== 'string' || !/^[a-z0-9_-]+$/.test(i.savedProviderId))
+        return null;
+    }
+    if (i.savedModelsUrl !== undefined && (typeof i.savedModelsUrl !== 'string' || i.savedModelsUrl.length > 4096)) return null;
     const spec = s as Record<string, unknown>;
     if (typeof spec.agent !== 'string' || !VALID_AGENTS.includes(spec.agent)) return null;
     if (typeof spec.authMethod !== 'string' || !VALID_ADHOC_AUTH_METHODS.includes(spec.authMethod))
@@ -335,6 +356,8 @@ function parseTestInput(input: unknown): ProviderTestInput | null {
     if (i.strategy === 'auto' && (spec.agent !== 'pi' || spec.catalogPresetId || spec.api || spec.requestPath || spec.authMethod === 'oauth')) return null;
     return {
       kind: 'adhoc', ...options,
+      ...(typeof i.savedProviderId === 'string' ? { savedProviderId: i.savedProviderId } : {}),
+      ...(typeof i.savedModelsUrl === 'string' ? { savedModelsUrl: i.savedModelsUrl } : {}),
       spec: {
         agent: spec.agent as AgentKind,
         baseUrl: spec.baseUrl,
@@ -458,6 +481,7 @@ export function registerProviderHandlers(
     setProviderPresentation: (...args) => setProviderPresentation(...args),
     writeProviderGroup: (...args) => writeProviderGroup(...args),
     pruneProviderGroupBindings: (...args) => pruneProviderGroupBindings(...args),
+    detachRemovedProviders: (...args) => detachRemovedProviders(...args),
   });
   const {
     providerConfigMutationCounts,
@@ -593,8 +617,12 @@ export function registerProviderHandlers(
     return modelRefresh.refresh(providerId);
   });
   registry.handle(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, async (event, trigger: unknown) => {
-    assertTrustedProviderMutationSender(event);
-    return modelRefresh.autoRefresh(trigger);
+    const remote = deps.isRemoteContextRead?.() === true;
+    if (!remote) {
+      assertTrustedProviderMutationSender(event);
+      if (trigger === 'model-selector-open' && deps.isTrustedSender?.(event)) deps.requestByokPickerRefresh?.();
+    }
+    return modelRefresh.autoRefresh(trigger, { remote });
   });
 
   const providerImportScope = (): { dataOwnerId: string | null; generation: number } =>
@@ -984,6 +1012,7 @@ export function registerProviderHandlers(
 
   const MAX_DISABLE_ID_LENGTH = 256;
   const MAX_DISABLE_MODEL_IDS = 512;
+  const modelDisableAvailabilityGate = createModelDisableAvailabilityGate();
   let modelDisableMutationTail: Promise<unknown> = Promise.resolve();
   const enqueueDisableWrite = <T>(run: () => T | Promise<T>): Promise<T> => {
     const previous = modelDisableMutationTail;
@@ -1063,20 +1092,27 @@ export function registerProviderHandlers(
         throwIpcError('INTERNAL', 'failed to persist model disable override');
       }
     };
+    const assertManagementScope = captureProviderManagementScope();
     const ownerAtIngress = captureProviderOwnerSession();
     const assertSameOwner = (): void => {
+      assertManagementScope();
       assertProviderMutationOwner(
         ownerAtIngress,
         'active account changed before persisting model disable override',
       );
     };
-    const run = async () => {
+    const run = async (context: {
+      activeModelIds: readonly string[];
+      isSuperseded(): boolean;
+      commitSupersede(): void;
+    }) => {
       if (i.kind === 'reset') {
         if (!deps.clearProviderDisableOverrides) {
           throwIpcError('INTERNAL', 'disable override reset is not wired');
         }
         assertSameOwner();
         persist(() => deps.clearProviderDisableOverrides?.(i.providerId as string));
+        context.commitSupersede();
         deps.broadcastChanged();
         return { ok: true };
       }
@@ -1097,6 +1133,7 @@ export function registerProviderHandlers(
             for (const m of list ?? []) known.add(m.id);
           }
           for (const m of provider.byokPluginModels ?? []) known.add(m.id);
+          for (const m of provider.byokMediaModels ?? []) known.add(m.id);
           for (const m of provider.imageModels ?? []) known.add(m.id);
           for (const m of provider.videoModels ?? []) known.add(m.id);
           for (const m of provider.audioModels ?? []) known.add(m.id);
@@ -1111,19 +1148,35 @@ export function registerProviderHandlers(
           }
         }
         assertSameOwner();
+        if (context.isSuperseded()) return { ok: true };
+        const targetModelIds = i.disabled ? context.activeModelIds : modelIds;
         persist(() =>
-          deps.setModelsDisabled(i.providerId as string, modelIds, i.disabled as boolean),
+          deps.setModelsDisabled(i.providerId as string, targetModelIds, i.disabled as boolean),
         );
+        context.commitSupersede();
       } else {
         if (i.disabled) await requireCatalogProviderOrRemotePlugin(i.providerId as string);
         assertSameOwner();
+        if (context.isSuperseded()) return { ok: true };
         persist(() => deps.setProviderDisabled(disableKey, i.disabled as boolean));
+        context.commitSupersede();
       }
       deps.broadcastChanged();
       return { ok: true };
     };
-    if (i.kind === 'provider-hidden') return enqueueDisableWrite(run);
-    return withAvailabilityPolicyMutation(disableKey, () => enqueueDisableWrite(run));
+    return modelDisableAvailabilityGate.run({
+      request: {
+        kind: i.kind as ModelDisableWriteKind,
+        providerId: i.providerId as string,
+        disableKey,
+        ...(typeof i.disabled === 'boolean' ? { disabled: i.disabled } : {}),
+        ...(Array.isArray(i.modelIds) ? { modelIds: i.modelIds as string[] } : {}),
+        ...(typeof i.remoteDeviceId === 'string' ? { remoteDeviceId: i.remoteDeviceId } : {}),
+      },
+      enqueue: enqueueDisableWrite,
+      withAvailabilityPolicyMutation,
+      execute: run,
+    });
   };
   registry.handle(MAKER_INVOKE.MODEL_DISABLE_SET, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
@@ -1149,6 +1202,9 @@ export function registerProviderHandlers(
     const provider = providers.find((item) => item.id === value.providerId);
     if (!provider) throwIpcError('INVALID_PARAMS', `unknown providerId "${value.providerId}"`);
     if (provider.subscriptionPoolAlias) throwIpcError('PRECONDITION_FAILED', 'provider is merged into an account pool');
+    if (value.enabled && !supportsRemoteProviderInvocation(provider.id)) {
+      throwIpcError('PRECONDITION_FAILED', 'provider does not support remote access');
+    }
     assertProviderMutationOwner(ownerAtIngress, 'active account changed before persisting remote provider access');
     try {
       await deps.setRemoteProviderInvocationEnabled(value.providerId, value.enabled);
@@ -1221,6 +1277,46 @@ export function registerProviderHandlers(
     ) {
       throwIpcError('INVALID_PARAMS', 'invalid price override quote');
     }
+    let timeOfUse: ModelPriceOverrideDesiredQuote['timeOfUse'];
+    if (quote.timeOfUse === null) {
+      timeOfUse = null;
+    } else if (quote.timeOfUse !== undefined) {
+      if (!quote.timeOfUse || typeof quote.timeOfUse !== 'object' || Array.isArray(quote.timeOfUse)) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      const rawTimeOfUse = quote.timeOfUse as Record<string, unknown>;
+      const rawOffPeak = rawTimeOfUse.offPeak;
+      if (
+        rawTimeOfUse.schedule !== 'deepseek-official' ||
+        !rawOffPeak ||
+        typeof rawOffPeak !== 'object' ||
+        Array.isArray(rawOffPeak)
+      ) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      const offPeak = rawOffPeak as Record<string, unknown>;
+      if (
+        !validNumber(offPeak.inputPerMtok) ||
+        !validNumber(offPeak.outputPerMtok) ||
+        !validNullableNumber(offPeak.cacheReadPerMtok) ||
+        !validNullableNumber(offPeak.cacheCreatePerMtok)
+      ) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      timeOfUse = {
+        schedule: 'deepseek-official',
+        offPeak: {
+          inputPerMtok: offPeak.inputPerMtok,
+          outputPerMtok: offPeak.outputPerMtok,
+          ...(offPeak.cacheReadPerMtok === null || validNumber(offPeak.cacheReadPerMtok)
+            ? { cacheReadPerMtok: offPeak.cacheReadPerMtok }
+            : {}),
+          ...(offPeak.cacheCreatePerMtok === null || validNumber(offPeak.cacheCreatePerMtok)
+            ? { cacheCreatePerMtok: offPeak.cacheCreatePerMtok }
+            : {}),
+        },
+      };
+    }
     return {
       currency: quote.currency,
       inputPerMtok: quote.inputPerMtok,
@@ -1231,6 +1327,7 @@ export function registerProviderHandlers(
       ...(quote.cacheCreatePerMtok === null || validNumber(quote.cacheCreatePerMtok)
         ? { cacheCreatePerMtok: quote.cacheCreatePerMtok }
         : {}),
+      ...(timeOfUse !== undefined ? { timeOfUse } : {}),
     };
   };
   const requirePriceTargetModel = async (
@@ -1288,6 +1385,9 @@ export function registerProviderHandlers(
           try {
             deps.writeModelPriceOverride(target, desired);
           } catch (err) {
+            if (err instanceof Error && err.name === 'ModelPriceTimeOfUseUnsupportedError') {
+              throwIpcError('INVALID_PARAMS', err.message);
+            }
             log.warn('model price override persist failed', {
               providerId: target.providerId,
               agent: target.agent,
@@ -1339,14 +1439,24 @@ export function registerProviderHandlers(
     return modelSettingsResetPrice(input);
   });
 
-  const parseContextTargets = (input: unknown): ModelPriceOverrideTarget[] => {
+  const parseOptionalAgentDeviceId = (value: unknown): string | undefined => {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', 'invalid context agentDeviceId');
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.length > 256) throwIpcError('INVALID_PARAMS', 'invalid context agentDeviceId');
+    return trimmed;
+  };
+  const parseContextTargets = (input: unknown): Array<ModelPriceOverrideTarget & { agentDeviceId?: string }> => {
     const target = parsePriceTarget(input);
+    const agentDeviceId = parseOptionalAgentDeviceId((input as { agentDeviceId?: unknown }).agentDeviceId);
+    const scope = agentDeviceId ? { agentDeviceId } : {};
     const related = (input as { relatedTargets?: unknown }).relatedTargets;
-    if (related === undefined) return [target];
+    if (related === undefined) return [{ ...target, ...scope }];
     if (!Array.isArray(related) || related.length > 2) {
       throwIpcError('INVALID_PARAMS', 'invalid related context targets');
     }
-    const targets = [target, ...related.map(parsePriceTarget)];
+    const targets = [target, ...related.map(parsePriceTarget)].map((entry) => ({ ...entry, ...scope }));
     if (targets.some((t) => t.providerId !== target.providerId) ||
         new Set(targets.map((t) => t.agent)).size !== targets.length) {
       throwIpcError('INVALID_PARAMS', 'context targets must name distinct harnesses of one provider');
@@ -1361,7 +1471,7 @@ export function registerProviderHandlers(
     }
     assertRequestedProviderOwner(owner.dataOwnerId as string | null, owner.ownerGeneration as number);
   };
-  const readContextTargets = (targets: ModelPriceOverrideTarget[]): ModelContextLimitView => {
+  const readContextTargets = (targets: Array<ModelPriceOverrideTarget & { agentDeviceId?: string }>): ModelContextLimitView => {
     const { read } = requireContextLimitDeps();
     const views = targets.map(read);
     const policy = deps.readModelCompaction?.(targets[0]!);
@@ -1381,6 +1491,37 @@ export function registerProviderHandlers(
     }
     return { read: deps.readModelContextLimit, write: deps.writeModelContextLimit };
   };
+
+  const modelSettingsSetReasoning = async (input: unknown, value: unknown, ownerInput: unknown) => {
+    assertContextOwner(ownerInput);
+    const targets = parseContextTargets(input);
+    if (value !== null && !isReasoningOverride(value)) throwIpcError('INVALID_PARAMS', 'Invalid reasoning levels');
+    const write = deps.writeModelReasoningOverride;
+    if (!write) throwIpcError('INTERNAL', 'Model reasoning override unavailable');
+    const owner = captureProviderOwnerSession();
+    const assertWritable = () => {
+      assertProviderMutationOwner(owner, 'active account changed while setting reasoning');
+      if (deps.isOrganizationManagedProviderId(targets[0]!.providerId)) {
+        throwIpcError('PERMISSION_DENIED', 'Model capabilities are managed by your organization');
+      }
+    };
+    return enqueuePriceMutation(async () => {
+      assertWritable();
+      const provider = await requirePriceTargetModel(targets[0]!);
+      assertWritable();
+      if (!targets.every(target => canWriteReasoningOverride(provider, target, value))) {
+        throwIpcError('INVALID_PARAMS', 'Reasoning override unavailable for this model');
+      }
+      await write(targets, value, assertWritable);
+      assertWritable();
+      deps.broadcastChanged();
+      return { ok: true as const };
+    });
+  };
+  registry.handle(MAKER_INVOKE.MODEL_REASONING_SET, async (event, input: unknown, value: unknown, ownerInput: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    return modelSettingsSetReasoning(input, value, ownerInput);
+  });
 
   const readImageInputTargets = (targets: ModelPriceOverrideTarget[]) => {
     if (!deps.readModelImageInputOverride) throwIpcError('INTERNAL', 'model image input override unavailable');
@@ -1421,7 +1562,7 @@ export function registerProviderHandlers(
     const owner = captureProviderOwnerSession();
     const targets = parseContextTargets(input);
     const view = readContextTargets(targets);
-    if (targets.length === 1 && targets[0]!.agent === 'codex') {
+    if (!targets[0]?.agentDeviceId && targets.length === 1 && targets[0]!.agent === 'codex') {
       const sessionId = (input as { sessionId?: unknown }).sessionId;
       if (sessionId !== undefined && (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 200)) {
         throwIpcError('INVALID_PARAMS', 'invalid context session id');
@@ -1440,6 +1581,7 @@ export function registerProviderHandlers(
   const modelSettingsSetCompaction = async (input: unknown, pctInput: unknown, ownerInput: unknown) => {
       assertContextOwner(ownerInput);
       const targets = parseContextTargets(input);
+      const isRemoteScope = Boolean(targets[0]?.agentDeviceId);
       if (
         pctInput !== null &&
         (typeof pctInput !== 'number' ||
@@ -1455,7 +1597,7 @@ export function registerProviderHandlers(
       if (!deps.writeModelCompaction) throwIpcError('INTERNAL', 'model compaction settings unavailable');
       const ownerAtIngress = captureProviderOwnerSession();
       return withProviderConfigMutation(targets[0]!.providerId, () => enqueuePriceMutation(async () => {
-        if (pctInput !== null) for (const target of targets) await requirePriceTargetModel(target);
+        if (pctInput !== null && !isRemoteScope) for (const target of targets) await requirePriceTargetModel(target);
         assertProviderMutationOwner(ownerAtIngress, 'active account changed before setting compaction');
         await deps.writeModelCompaction!(targets, pctInput as number | null);
         assertProviderMutationOwner(ownerAtIngress, 'active account changed after setting compaction');
@@ -1472,6 +1614,7 @@ export function registerProviderHandlers(
       assertContextOwner(ownerInput);
       const targets = parseContextTargets(targetInput);
       const target = targets[0]!;
+      const isRemoteScope = Boolean(target.agentDeviceId);
       const { write } = requireContextLimitDeps();
       if (
         limitInput !== null &&
@@ -1483,8 +1626,8 @@ export function registerProviderHandlers(
       const ownerAtIngress = captureProviderOwnerSession();
       return withProviderConfigMutation(target.providerId, () =>
         enqueuePriceMutation(async () => {
-          if (limit !== null) for (const t of targets) await requirePriceTargetModel(t);
-          if (limit !== null) await deps.validateModelContextLimit?.(targets, limit);
+          if (limit !== null && !isRemoteScope) for (const t of targets) await requirePriceTargetModel(t);
+          if (limit !== null && !isRemoteScope) await deps.validateModelContextLimit?.(targets, limit);
           assertProviderMutationOwner(
             ownerAtIngress,
             'active account changed before persisting context limit override',
@@ -1650,6 +1793,18 @@ export function registerProviderHandlers(
   });
 
   const connectionTests = new Map<ProviderOAuthRendererSender, { id: string; controller: AbortController }>();
+  const shouldWarnProbeKeyRead = createProbeDiagnosticThrottle();
+  const warnProbeKeyReadFailure = (agent: AgentKind, code: string) => {
+    const decision = shouldWarnProbeKeyRead(`probe-saved-key-check:${agent}:${code}`);
+    if (!decision.emit) return;
+    log.warn('read saved custom provider key for connection probe failed', {
+      operation: 'provider-connection-probe',
+      stage: 'probe-saved-key-check',
+      agent,
+      code,
+      ...(decision.suppressed ? { suppressed: decision.suppressed } : {}),
+    });
+  };
   registry.handle(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
     const sender = providerOAuthRendererSender(event);
@@ -1663,6 +1818,46 @@ export function registerProviderHandlers(
     const parsed = parseTestInput(input);
     if (!parsed) throwIpcError('INVALID_PARAMS', 'invalid test-connection input');
     if (parsed.kind === 'saved') assertProviderConfigStable(parsed.providerId);
+    if (parsed.kind === 'adhoc' && parsed.savedProviderId) {
+      assertProviderConfigStable(parsed.savedProviderId);
+      let storedHeaders: Record<string, string> | null = null;
+      try {
+        const route = deps.readSavedProviderRoute(runtimeCustomProviderId(parsed.savedProviderId), parsed.spec.agent);
+        if (route?.authMethod === 'apiKey' && parsed.spec.authMethod === 'apiKey'
+            && route.baseUrl.trim() === parsed.spec.baseUrl.trim()
+            && (route.modelsUrl?.trim() || '') === (parsed.savedModelsUrl ?? '')) {
+          const snapshot = deps.readCustomProviderHeadersForMutation(
+            storedCustomProviderId(parsed.savedProviderId),
+            parsed.spec.agent,
+          );
+          storedHeaders = typeof snapshot === 'symbol' ? null : snapshot;
+        }
+      } catch {
+        storedHeaders = null;
+      }
+      if (storedHeaders && typeof storedHeaders === 'object' && Object.keys(storedHeaders).length > 0) {
+        let retainCredentialHeaders = false;
+        if (!parsed.spec.apiKey?.trim()) {
+          try {
+            const savedKey = deps.readCustomProviderKeyForMutation(
+              storedCustomProviderId(parsed.savedProviderId),
+              parsed.spec.agent,
+            );
+            retainCredentialHeaders =
+              savedKey === null || (typeof savedKey === 'string' && !savedKey.trim());
+          } catch (error) {
+            if (!(error instanceof Error && error.message === 'existing provider credential is unreadable')) {
+              warnProbeKeyReadFailure(parsed.spec.agent, probeSavedKeyReadDiagnosticCode(error));
+            }
+            retainCredentialHeaders = false;
+          }
+        }
+        const merged = mergeStoredProbeHeaders(storedHeaders, parsed.spec.headers, {
+          retainCredentialHeaders,
+        });
+        if (merged) parsed.spec.headers = merged;
+      }
+    }
     if (!parsed.requestId) {
       const owner = captureProviderOwnerSession();
       try {
@@ -1679,7 +1874,7 @@ export function registerProviderHandlers(
     connectionTests.set(sender, operation);
     const owner = captureProviderOwnerSession();
     const abort = () => controller.abort();
-    sender.once?.('destroyed', abort);
+    const offDestroyed = onceWebContentsEvent(sender, 'destroyed', abort);
     try {
       const result = await deps.testConnection(parsed, controller.signal);
       if (controller.signal.aborted || !providerMutationOwnerMatches(owner)) return { ok: false, latencyMs: 0, decision: 'cancelled' };
@@ -1689,7 +1884,7 @@ export function registerProviderHandlers(
       throwIpcError('INVALID_PARAMS', 'invalid provider connection test');
     }
     finally {
-      sender.removeListener?.('destroyed', abort);
+      offDestroyed();
       if (connectionTests.get(sender) === operation) connectionTests.delete(sender);
     }
   });
@@ -1716,13 +1911,13 @@ export function registerProviderHandlers(
     detections.set(sender, operation);
     const owner = captureProviderOwnerSession();
     const abort = () => controller.abort();
-    sender.once?.('destroyed', abort);
+    const offDestroyed = onceWebContentsEvent(sender, 'destroyed', abort);
     try {
       const result = await deps.detectProvider?.(parsed, controller.signal);
       if (controller.signal.aborted || !providerMutationOwnerMatches(owner)) return { candidates: [], reason: 'insufficient_evidence' };
       return result ?? { candidates: [], reason: 'insufficient_evidence' };
     } finally {
-      sender.removeListener?.('destroyed', abort);
+      offDestroyed();
       if (detections.get(sender) === operation) detections.delete(sender);
     }
   });
@@ -1772,8 +1967,9 @@ export function registerProviderHandlers(
       const batch = parsed.refreshBatch ? JSON.stringify([owner, id, revision, parsed.refreshBatch]) : undefined;
       parsed.probeGlmFlash = () => current() ? probeGlmFlash(headers, current, batch) : Promise.resolve('unknown');
     }
+    if (id) providerMutations.invalidateListing(id, parsed.agent);
     let result = await deps.fetchModels(parsed);
-    if (!current()) return { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
+    if (!current()) return { ok: false, code: 'UNKNOWN', detail: MODEL_DISCOVERY_CONTEXT_CHANGED };
     const knownGateway = id && (deps.getModelCatalog().providers ?? []).some(provider =>
       provider.id === runtimeCustomProviderId(id) && Object.values(provider.models).some(models =>
         models?.some(model => model.opaqueModelId || model.discoveredSource)));
@@ -1783,7 +1979,7 @@ export function registerProviderHandlers(
         result.models.map(model => ({ ...model, opaqueModelId: true as const })), parsed.agent,
         modelSourceRequestSignature(request.url, request.init), true) };
     }
-    if (!current() || (id && providerConfigMutationCounts.has(id))) return { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
+    if (!current() || (id && providerConfigMutationCounts.has(id))) return { ok: false, code: 'UNKNOWN', detail: MODEL_DISCOVERY_CONTEXT_CHANGED };
     if (id && !result.ok) {
       log.warn('saved provider model refresh failed', {
         agent: parsed.agent,
@@ -1793,14 +1989,16 @@ export function registerProviderHandlers(
     }
     bindModelSourceSnapshot(result.models, id ?? undefined, current);
     return id && result.ok
-      ? { ...result, listingReceipt: issueListingReceipt(id, parsed.agent, revision, configGeneration) }
+      ? { ...result, listingReceipt: issueListingReceipt(id, parsed.agent, revision, configGeneration, {
+        complete: isCompleteModelListing(result), ids: new Set(result.models?.map(model => model.id)),
+      }) }
       : result;
   };
   registry.handle(MAKER_INVOKE.PROVIDER_MODELS_FETCH, fetchModelsFromInput);
 
-  registry.handle(MAKER_INVOKE.PROVIDER_LOCAL_CLI_SCAN, async () => {
+  registry.handle(MAKER_INVOKE.PROVIDER_LOCAL_CLI_SCAN, async event => {
     try {
-      return { detections: await deps.scanLocalCli() };
+      return { detections: await deps.scanLocalCli(deps.isTrustedSender?.(event) === true) };
     } catch {
       return { detections: [] as LocalCliDetection[] };
     }
@@ -1828,6 +2026,8 @@ export function registerProviderHandlers(
       const { ownerId, method } = requireProviderOAuthLoginOptions(rawOptions);
       const sender = providerOAuthRendererSender(event);
       const management = cloudManagementExecution();
+      if (method === 'local' && (id !== PI_GOOGLE_AI_ULTRA_PROVIDER || !ownerId || !sender || management))
+        throwIpcError('PERMISSION_DENIED', 'Local Pi sign-in requires its initiating window');
       if (method === 'device' && !ownerId && !management)
         throwIpcError('INVALID_PARAMS', 'device login requires an initiating window');
       if (ownerId && !sender) {
@@ -2009,7 +2209,7 @@ export function registerProviderHandlers(
       }
     },
   );
-  return { readContextLimits: deps.readModelContextLimits ?? (() => ({})), list: modelSettingsList, presentation: modelSettingsPresentation, order: modelSettingsOrder, visibility: modelSettingsVisibility, getPrice: modelSettingsGetPrice, setPrice: modelSettingsSetPrice, resetPrice: modelSettingsResetPrice, getImageInput: modelSettingsGetImageInput, setImageInput: modelSettingsSetImageInput, getContext: modelSettingsGetContext, setCompaction: modelSettingsSetCompaction, setContext: modelSettingsSetContext, resetContext: modelSettingsResetContext, rediscover: modelRefresh.rediscover,
+  return { readContextLimits: deps.readModelContextLimits ?? (() => ({})), list: modelSettingsList, presentation: modelSettingsPresentation, order: modelSettingsOrder, visibility: modelSettingsVisibility, getPrice: modelSettingsGetPrice, setPrice: modelSettingsSetPrice, resetPrice: modelSettingsResetPrice, getImageInput: modelSettingsGetImageInput, setImageInput: modelSettingsSetImageInput, setReasoning: modelSettingsSetReasoning, getContext: modelSettingsGetContext, setCompaction: modelSettingsSetCompaction, setContext: modelSettingsSetContext, resetContext: modelSettingsResetContext, rediscover: modelRefresh.rediscover,
     broadcastChanged: () => deps.broadcastChanged(),
     owner: () => { const owner = captureProviderOwnerSession(); return { dataOwnerId: owner?.dataOwnerId ?? null, ownerGeneration: owner?.generation ?? 0 }; },
     connections: {

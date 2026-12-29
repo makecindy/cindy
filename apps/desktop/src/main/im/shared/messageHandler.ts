@@ -1,7 +1,7 @@
 import { findImQuestionReply, imQuestionRespondent } from './questionPresentation';
 
 import type { IMMessageEvent, InteractiveCardSpec, TextChannelIM } from '@cindy/im';
-import { buildInboundMessageFacts } from '@cindy/im';
+import { buildInboundMessageFacts, reactToMessageAutomatically } from '@cindy/im';
 import { decodeDingTalkLaneUserId, decodeWecomLane } from '@cindy/im';
 import { receivedHistoryScope, recordReceivedImageMessage } from './receivedImageHistory';
 
@@ -20,6 +20,7 @@ import { looksLikeSlashCommand } from './slashCommands';
 import { tokenizeBotCommand } from './botCommands';
 import type { ImRunAgentTurnArgs, ImTurnRunner } from './turnRunner';
 import type { ImChannelAdapter } from './types';
+import type { ImRuntimePorts } from './runtimePorts.js';
 import type { PersonalGuestGate } from './guestGate';
 import { describeInteractionSource } from './interactionSource';
 import { buildImReplyContextBlock } from './replyContext';
@@ -47,9 +48,11 @@ export function createMessageHandler(
   turnRunner: ImTurnRunner,
   options: {
     guestGate?: PersonalGuestGate;
+    runInbound?: ImRuntimePorts['runInbound'];
   } = {},
 ): (im: TextChannelIM) => () => void {
   const { ui, channel, threadScoped } = adapter;
+  const runInbound: NonNullable<ImRuntimePorts['runInbound']> = options.runInbound ?? ((_, operation) => operation());
   const richIm = adapter.output?.kind === 'rich-card' ? adapter.output.im : null;
 
   async function consumeOpenerWithText(userId: string, text: string): Promise<boolean> {
@@ -66,13 +69,15 @@ export function createMessageHandler(
   const log = createLogger(`im:${channel}:msg`);
 
   const userLocks = new Map<string, Promise<void>>();
+  const isPrivateRoot = (event: IMMessageEvent) =>
+    channel === 'feishu' && event.scopeKey?.startsWith('feishu-root:');
 
   async function ackProcessingEarly(
     im: TextChannelIM,
     messageId: string,
   ): Promise<string | null> {
     try {
-      return (await im.reactToMessage?.(messageId, adapter.processingEmoji)) ?? null;
+      return await reactToMessageAutomatically(im, messageId, adapter.processingEmoji);
     } catch {
       return null;
     }
@@ -102,9 +107,9 @@ export function createMessageHandler(
       return;
     }
 
-    if (options.guestGate && event.speaker && !turnRunner.companionBotIdFor?.(event.contextId)) {
+    if (options.guestGate && event.speaker) {
       if (event.speaker.isOwner === true) {
-        options.guestGate.ownerSpoke(event);
+        await options.guestGate.ownerSpoke(event);
       } else if (!(await options.guestGate.admit(event, async (text) => {
         await im.sendMarkdownText(event.senderId, text, { threadTs: event.scopeKey });
       }))) {
@@ -116,13 +121,18 @@ export function createMessageHandler(
       }
     }
 
+    const privateRoot = isPrivateRoot(event);
     if (event.replyThread) {
-      event = { ...event, scopeKey: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.replyThread.rootMessageId };
+      event = { ...event, scopeKey: event.scopeKey?.startsWith('feishu-topic:') || privateRoot ? event.scopeKey : event.replyThread.rootMessageId };
     }
     let notificationSessionId: string | undefined;
     if (event.replyThread && adapter.resolveNotificationReply) {
       try {
         notificationSessionId = (await adapter.resolveNotificationReply(event)) ?? undefined;
+        if (notificationSessionId && privateRoot) {
+          const { rootMessageId, threadId } = event.replyThread;
+          event = { ...event, scopeKey: ['feishu-topic', rootMessageId, threadId, event.chatId].join(':') };
+        }
       } catch (error) {
         if (isImAccountScopeClosedError(error)) throw error;
         log.warn('notification reply route unavailable');
@@ -137,6 +147,7 @@ export function createMessageHandler(
       }
     }
 
+    const turnScope = event.replyThread || privateRoot || threadScoped ? event.scopeKey : undefined;
     const blockedByControl = threadScoped
       ? isInControl(event.contextId, event.senderId) &&
         (!event.threadTs || event.threadTs === getControlScope(event.contextId, event.senderId))
@@ -180,7 +191,7 @@ export function createMessageHandler(
         const result = await turnRunner.stopActiveTurn({
           botContextId: event.contextId,
           userId: event.senderId,
-          scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
+          scopeKey: turnScope,
           ...(notificationSessionId ? { notificationSessionId } : {}),
         });
         reply = result.stopped || droppedExternal > 0
@@ -239,7 +250,7 @@ export function createMessageHandler(
         await slash.handleSlashCommand(event.text, {
           botContextId: event.contextId,
           userId: event.senderId,
-          ...(event.replyThread && event.scopeKey ? { scopeKey: event.scopeKey } : {}),
+          ...((event.replyThread || privateRoot) && event.scopeKey ? { scopeKey: event.scopeKey } : {}),
           ...(directChat ? { directChat: { chatId: event.chatId, generation: accountGeneration } } : {}),
           consumePendingOpener: sink,
         });
@@ -384,7 +395,7 @@ export function createMessageHandler(
             (await turnRunner.persistInboundUserMessageEarly?.({
               botContextId: event.contextId,
               userId: event.senderId,
-              scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
+              scopeKey: turnScope,
               text: event.text,
               attachments: event.attachments,
               requesterIsOwner,
@@ -410,24 +421,42 @@ export function createMessageHandler(
     const messageOrigin = imMessageOriginFor(event, channelNoteSource);
     try {
       event.assertCurrent?.();
-      const channelToolScope: ChannelToolScope | undefined =
-        adapter.channelToolScopeFor?.(event) ??
-        (isLaneTurnScopeChannel(channel) && turnRunner.companionBotIdFor?.(event.contextId)
+      const isCompanionTurn = Boolean(turnRunner.companionBotIdFor?.(event.contextId));
+      const fallbackRequesterIsOwner = turnPermissionPolicy?.autoReviewContext
+        ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
+        : event.speaker?.isOwner === true;
+      const fallbackChatId = event.chatId?.trim() || event.senderId?.trim() || '';
+      const channelToolScope: ChannelToolScope | undefined = adapter.channelToolScopeFor
+        ? adapter.channelToolScopeFor(event)
+        : isLaneTurnScopeChannel(channel) && fallbackChatId
           ? {
               channel,
               botId: event.contextId,
               laneUserId: event.senderId,
-              chatId: event.chatId?.trim() || event.senderId,
+              chatId: fallbackChatId,
               chatKind: channelNoteSource?.chatKind ?? (event.speaker ? 'group' : 'direct'),
-              requesterIsOwner,
-              companion: true,
+              requesterIsOwner: fallbackRequesterIsOwner,
+              companion: isCompanionTurn,
+              assertCurrent: () => {
+                event.assertCurrent?.();
+                if (event.delivery?.isCancelled?.() === true) {
+                  throw new Error('IM_INPUT_CANCELLED');
+                }
+                if (Boolean(turnRunner.companionBotIdFor?.(event.contextId)) !== isCompanionTurn) {
+                  throw new Error('IM_SCOPE_COMPANION_CHANGED');
+                }
+              },
             }
-          : undefined);
+          : undefined;
       const fallbackReplyPrefix = !adapter.prepareAgentTurnText && event.replyContext
         ? buildImReplyContextBlock(event.replyContext, event.text)
         : '';
       const deliveredReply = prepared?.replyContext ??
         (!adapter.prepareAgentTurnText ? event.replyContext : undefined);
+      const resolvedRequesterIsOwner =
+        adapter.channelToolScopeFor && channelToolScope
+          ? channelToolScope.requesterIsOwner && requesterIsOwner
+          : requesterIsOwner;
       const turnArgs: ImRunAgentTurnArgs = {
         ...(event.assertCurrent ? { beforeProviderStart: async () => { event.assertCurrent?.(); } } : {}),
         isInputCurrent: () => {
@@ -450,7 +479,7 @@ export function createMessageHandler(
         userId: event.senderId,
         userMessageId: event.messageId,
         sourceDescription: describeInteractionSource(event),
-        requesterIsOwner,
+        requesterIsOwner: resolvedRequesterIsOwner,
         questionRespondentId: imQuestionRespondent(event),
         ...(channelNoteSource ? { channelNoteSource } : {}),
         ...(messageOrigin ? { messageOrigin } : {}),
@@ -494,16 +523,22 @@ export function createMessageHandler(
           : {}),
         attachments: event.attachments,
         ...(deliveredReply ? { replyContext: deliveredReply } : {}),
-        scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
+        scopeKey: turnScope,
         trackBackgroundTask: (operation) => {
-          void runInImAccountGeneration(accountGeneration, operation).catch((err) => {
+          void runInbound(channel, check => runInImAccountGeneration(accountGeneration, () => {
+            if (check) {
+              check();
+              event.assertCurrent?.();
+            }
+            return operation();
+          }).catch((err) => {
             if (isImAccountScopeClosedError(err)) {
               log.info(`drop background task from stale account generation channel=${channel}`);
               return;
             }
             const msg = err instanceof Error ? err.message : String(err);
             log.warn(`account-scoped background task failed (non-fatal): ${msg}`);
-          });
+          }));
         },
       };
       if (event.delivery) {
@@ -571,18 +606,25 @@ export function createMessageHandler(
   }
 
   return function attachMessageHandler(im: TextChannelIM): () => void {
-    return im.onMessage((event) => {
+    return im.onMessage(source => runInbound(channel, check => {
+      const event = check ? { ...source, assertCurrent() { check(); source.assertCurrent?.(); } } : source;
       const accountGeneration = captureImAccountGeneration();
       if (accountGeneration === null) {
         log.info(`drop inbound message after account boundary closed channel=${channel}`);
         return;
       }
-      const answer = findImQuestionReply(im, event);
+      const answer = findImQuestionReply(im, event, () => {
+        const policyAuthority = adapter.turnPermissionPolicyFor?.(event)?.autoReviewContext?.requesterAuthority;
+        if (policyAuthority) return policyAuthority;
+        const scope = adapter.channelToolScopeFor?.(event);
+        if (scope) return scope.requesterIsOwner ? 'owner' : 'guest';
+        return undefined;
+      });
       if (answer) {
         event.delivery?.accept();
         return answer().catch(() => log.warn('IM question reply failed'));
       }
-      const key = `${event.contextId}:${event.senderId}:${threadScoped ? (event.scopeKey ?? '') : ''}`;
+      const key = `${event.contextId}:${event.senderId}:${(threadScoped || isPrivateRoot(event)) ? (event.scopeKey ?? '') : ''}`;
       const prev = userLocks.get(key) ?? Promise.resolve();
       const process = () => prev
         .catch(() => {
@@ -605,6 +647,6 @@ export function createMessageHandler(
         if (userLocks.get(key) === work) userLocks.delete(key);
       });
       return work;
-    });
+    }));
   };
 }

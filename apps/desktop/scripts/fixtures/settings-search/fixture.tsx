@@ -1,6 +1,7 @@
 import { SETTINGS_SEARCH_ENTRIES } from '../../../src/renderer/components/settings/settingsSearchCatalog';
 import { SettingsView } from '../../../src/renderer/components/settings/SettingsView';
-import { ctx, mountPage, subscription, forbid } from '../../ui-page/harness';
+import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
+import { ctx, mountPage, registerHost, subscription, forbid } from '../../ui-page/harness';
 import { WallpaperSettingsProvider } from '../../../src/renderer/hooks/useWallpaperSettings';
 import { SUBAGENT_MODEL_SETTINGS_DEFAULTS } from '../../../src/shared/subagentModelSettings';
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
@@ -24,6 +25,22 @@ const analyticsState = {
 const emptyDirectory = { bytes: 0, fileCount: 0 };
 const visibilityWrites: unknown[] = [];
 Object.assign(window, { visibilityWrites });
+
+if (ctx.data.customAuxiliary) {
+  const refresh = beginProvidersRefresh();
+  commitProvidersSnapshot(refresh, {
+    dataOwnerId: refresh.owner.dataOwnerId, ownerGeneration: refresh.owner.generation, providers: [], providerOrder: [],
+  });
+  registerHost({
+    modelGroups: { get: read({ routes: [] }), decisions: read([]) },
+    maker: {
+      auth: { getState: read({ authenticated: false }), onStateChanged: subscription('auth-state'), onLoginProgress: subscription('login-progress') },
+      requestProviderModelsAutoRefresh: read(undefined),
+      auxiliaryModelHealthGet: read({ status: 'ok' }),
+      auxiliaryModelRouteHealthGet: read([]),
+    },
+  });
+}
 
 void mountPage({
   route: `/settings?tab=${ctx.data.routeTab ?? ctx.data.tab}`,
@@ -83,7 +100,7 @@ void mountPage({
       listPiPackages: read({ available: true, packages: [] }), onPiPackagesChanged: subscription('pi-packages'),
       piKernel: { getState: read({ currentVersion: '0.0.0', restartRequired: false, operation: null, official: { release: null, checkedAt: null, error: false }, upstream: { release: null, checkedAt: null, error: false } }) },
       getCapabilities: read({ availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] }), listAvailableAgents: read([]), onAgentsChanged: subscription('agents'),
-      agentResourceSettingsGet: read(state({ maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false })),
+      agentResourceSettingsGet: read(state({ maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false, maxDelegationDepth: 4 })),
       gitSafetyGet: read(state({ enabled: true })),
       memoryGet: read({ enabled: true }), memoryGetSettingsState: read(state({ maker: true })),
       subagentModelSettingsGet: read(state(SUBAGENT_MODEL_SETTINGS_DEFAULTS)),

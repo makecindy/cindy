@@ -72,7 +72,9 @@ export async function uploadPeerAttachment(
   check: () => void,
   onProgress?: (bytes: number) => void,
   stream = false,
+  assertDeliveryCurrent?: () => void,
 ): Promise<string> {
+  let committed = false;
   check();
   const { ticket } = (await invoke({ op: "begin", ...metadata })) as {
     ticket: string;
@@ -95,6 +97,7 @@ export async function uploadPeerAttachment(
       check();
       while (inFlight.length >= window || (failed && inFlight.length))
         await settleOldest();
+      if (assertDeliveryCurrent) check();
       const write = (
         stream
           ? invoke({ op: "write", ticket, offset }, writeTimeoutMs, data)
@@ -111,10 +114,12 @@ export async function uploadPeerAttachment(
       { op: "finish", ticket },
       peerAttachmentFinishTimeoutMs(metadata.size),
     );
-    check();
+    committed = true;
+    (assertDeliveryCurrent ?? check)();
     return buildPeerAttachmentRef({ ...metadata, ticket });
   } catch (error) {
-    void invoke({ op: "cancel", ticket }).catch(() => {});
+    if (!committed || !assertDeliveryCurrent)
+      void invoke({ op: "cancel", ticket }).catch(() => {});
     throw error;
   }
 }

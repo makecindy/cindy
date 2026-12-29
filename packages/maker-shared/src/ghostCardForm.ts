@@ -191,18 +191,23 @@ export function mergeGhostCardFormValues(
     ]),
   );
 }
-const deliveries = new Map<string, Map<string, Promise<boolean>>>();
+interface TrackedFormDelivery {
+  settled: Promise<boolean>;
+  isRetired?: () => boolean;
+}
+const deliveries = new Map<string, Map<string, TrackedFormDelivery>>();
 export function trackGhostCardFormDelivery(
   scope: string,
   key: string,
   delivery: Promise<boolean>,
+  isRetired?: () => boolean,
 ): void {
   let entries = deliveries.get(scope);
   if (!entries) deliveries.set(scope, (entries = new Map()));
   const settled = delivery.catch(() => false);
-  entries.set(key, settled);
+  entries.set(key, { settled, isRetired });
   void settled.then((ok) => {
-    if (ok && entries!.get(key) === settled) entries!.delete(key);
+    if (ok && entries!.get(key)?.settled === settled) entries!.delete(key);
     if (!entries!.size && deliveries.get(scope) === entries) deliveries.delete(scope);
   });
 }
@@ -212,7 +217,7 @@ export function releaseGhostCardFormDelivery(
   expected?: Promise<boolean>,
 ): void {
   const entries = deliveries.get(scope);
-  const delivery = entries?.get(key);
+  const delivery = entries?.get(key)?.settled;
   if (!delivery || (expected && delivery !== expected)) return;
   if (expected) {
     entries!.delete(key);
@@ -220,7 +225,7 @@ export function releaseGhostCardFormDelivery(
     return;
   }
   void delivery.then(() => {
-    if (entries!.get(key) === delivery) entries!.delete(key);
+    if (entries!.get(key)?.settled === delivery) entries!.delete(key);
     if (!entries!.size && deliveries.get(scope) === entries) deliveries.delete(scope);
   });
 }
@@ -228,15 +233,23 @@ export function pendingGhostCardFormDelivery(
   scope: string,
   excludeKey?: string,
 ): Promise<boolean> | undefined {
+  const retired = new Set([...(deliveries.get(scope)?.values() ?? [])].filter((entry) => entry.isRetired?.()));
+  return waitForFormDeliveries(scope, excludeKey, retired);
+}
+function waitForFormDeliveries(
+  scope: string,
+  excludeKey: string | undefined,
+  retired: ReadonlySet<TrackedFormDelivery>,
+): Promise<boolean> | undefined {
   const entries = deliveries.get(scope);
   if (!entries?.size) return undefined;
-  const snapshot = excludeKey
-    ? [...entries].filter(([key]) => key !== excludeKey).map(([, delivery]) => delivery)
-    : [...entries.values()];
+  const snapshot = [...entries].filter(([key]) => !excludeKey || key !== excludeKey);
   if (!snapshot.length) return undefined;
-  return Promise.all(snapshot).then(async (results) => {
-    if (results.some((ok) => !ok)) return false;
-    return (await pendingGhostCardFormDelivery(scope, excludeKey)) ?? true;
+  return Promise.all(snapshot.map(([, entry]) => entry.settled)).then(async (results) => {
+    for (const [key, entry] of snapshot) if (retired.has(entry) && entries.get(key) === entry) entries.delete(key);
+    if (!entries.size && deliveries.get(scope) === entries) deliveries.delete(scope);
+    if (results.some((ok, index) => !ok && !retired.has(snapshot[index][1]))) return false;
+    return (await waitForFormDeliveries(scope, excludeKey, retired)) ?? true;
   });
 }
 export function parseGhostCardForm(
@@ -289,47 +302,75 @@ export function parseGhostCardForm(
   return result;
 }
 
-export function ghostCardRecipients(
-  value: string,
-): { address: string; label: string }[] {
-  const parts: string[] = [];
-  let start = 0,
-    quoted = false,
-    escaped = false,
-    angle = 0,
-    comment = 0;
-  for (let i = 0; i < value.length; i++) {
-    const char = value[i];
+type CardRecipient = { address: string; label: string; unresolved?: boolean };
+
+function summarizeRecipient(raw: string, syntax: string, invalid: boolean): CardRecipient {
+  const address = raw.trim();
+  const original = { address, label: address, unresolved: true };
+  if (invalid) return original;
+  const open = syntax.indexOf("<"), close = syntax.indexOf(">");
+  const angled = open >= 0;
+  if (angled && (close < open || syntax.slice(close + 1).trim())) return original;
+  const mailbox = angled ? raw.slice(open + 1, close).trim() : syntax.trim();
+  if (!/^[^\s@<>(),;:"\\\u200c\u200d\ufffd＠﹫]+@[^\s@<>(),;:"\\\u200c\u200d\ufffd＠﹫]+$/.test(mailbox))
+    return original;
+  if (!angled) return { address, label: mailbox };
+
+  const name = raw.slice(0, open).trim()
+    .replace(/^"(.*)"$/, "$1")
+    .replace(/\\(["\\])/g, "$1");
+  const sameAddress = /^[\x21-\x7e]+$/.test(name + mailbox) &&
+    name.toLowerCase() === mailbox.toLowerCase();
+  const showMailbox = /[@＠﹫]/.test(name + raw.slice(close + 1)) && !sameAddress;
+  return { address, label: showMailbox ? mailbox : name || address };
+}
+
+export function ghostCardRecipients(value: string): CardRecipient[] {
+  const entries: CardRecipient[] = [];
+  let start = 0, syntax = "", quoted = false, escaped = false,
+    angle = 0, comment = 0, invalid = false;
+  const finish = (end: number) => {
+    const raw = header.slice(start, end);
+    if (raw.trim()) entries.push(summarizeRecipient(raw, syntax, invalid || quoted || comment > 0 || angle > 0));
+    start = end + 1;
+    syntax = "";
+    invalid = false;
+  };
+  const header = value.replace(/[\r\n\t]/g, " ")
+    .replace(/[\x00-\x1f\x7f-\x9f\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, "\ufffd");
+  for (let i = 0; i < header.length; i++) {
+    const char = header[i];
     if (escaped) {
       escaped = false;
+      syntax += comment ? " " : '"';
       continue;
     }
-    if (char === "\\" && (quoted || comment)) {
-      escaped = true;
-      continue;
-    }
+    if (char === "\\" && (quoted || comment)) escaped = true;
     if (char === '"' && !comment) quoted = !quoted;
-    if (quoted) continue;
+    if (quoted) {
+      syntax += '"';
+      continue;
+    }
     if (char === "(") comment++;
-    if (char === ")") comment = Math.max(0, comment - 1);
-    if (comment) continue;
+    if (comment) {
+      if (char === ")") comment--;
+      syntax += " ";
+      continue;
+    }
+    if (char === ")" || (char === ">" && !angle)) invalid = true;
     if (char === "<") angle++;
     if (char === ">") angle = Math.max(0, angle - 1);
-    if ((char === "," || char === ";") && !angle) {
-      parts.push(value.slice(start, i));
-      start = i + 1;
-    }
+    if ((char === "," || char === ";") && !angle) finish(i);
+    else syntax += char;
   }
-  parts.push(value.slice(start));
-  return parts
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((address) => ({
-      address,
-      label: (/^(.+)\s*<[^<>]+>$/.exec(address)?.[1]?.trim() || address)
-        .replace(/^"(.*)"$/, "$1")
-        .replace(/\\(["\\])/g, "$1"),
-    }));
+  finish(header.length);
+  return entries;
+}
+
+export function ghostCardSummaryRecipients(fields: GhostCardFormField[]) {
+  return fields
+    .filter(field => field.value.trim() || (field.name !== "bcc" && !field.collapsed))
+    .map(field => ({ field, entries: ghostCardRecipients(field.value) }));
 }
 
 export function fitGhostCardRecipients(
@@ -434,6 +475,24 @@ export function omitGhostCardFormPreview(html: string): string {
   return removed ? serialize(doc) : html;
 }
 
+export const PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE = 'plugin-card-remote-session-links';
+
+export interface GhostCardSessionLink {
+  sessionId: string;
+  deviceId?: string;
+}
+
+const GHOST_CARD_SESSION_LINK_RE = /^cindy:\/\/session\/([A-Za-z0-9_-]{1,128})(?:\?device=([A-Za-z0-9_-]{1,128}))?$/;
+
+export function parseGhostCardSessionLink(url: string): GhostCardSessionLink | null {
+  if (typeof url !== 'string') return null;
+  const match = GHOST_CARD_SESSION_LINK_RE.exec(url);
+  if (!match) return null;
+  const [, sessionId, deviceId] = match;
+  if (deviceId === 'local') return null;
+  return deviceId ? { sessionId, deviceId } : { sessionId };
+}
+
 export function ghostCardSessionLinkId(url: string): string | null {
-  return typeof url === 'string' ? /^cindy:\/\/session\/([A-Za-z0-9_-]{1,128})$/.exec(url)?.[1] ?? null : null;
+  return parseGhostCardSessionLink(url)?.sessionId ?? null;
 }

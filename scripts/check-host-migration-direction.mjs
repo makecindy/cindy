@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
+import { historicalDebt, readInventoryAt } from './host-channel-shards.mjs';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -679,8 +680,7 @@ export function analyze({ repo, base, head, root, coverage, coverageError }) {
   }
   const headChannels = new Set(hostWorkRows(coverage).map((row) => row.channel));
   const baseChannels = new Set(headChannels);
-  const debt = gitShow(repo, base, 'docs/host/channel-debt-baseline.json');
-  for (const key of debt ? JSON.parse(debt).channels ?? [] : []) baseChannels.add(key.slice(key.indexOf(':') + 1));
+  for (const key of historicalDebt(readInventoryAt(repo, base))) baseChannels.add(key.slice(key.indexOf(':') + 1));
   const registrations = (sf, names) => {
     const out = [];
     const visit = (node) => {
@@ -806,7 +806,7 @@ if (isMain) {
     if (!coveragePath) {
       tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-migration-direction-'));
       coveragePath = path.join(tempDir, 'coverage.json');
-      const run = spawnSync(process.execPath, [path.join(repo, 'scripts/host-channel-coverage.mjs'), '--check', '--json', coveragePath], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+      const run = spawnSync(process.execPath, [path.join(repo, 'scripts/host-channel-coverage.mjs'), '--check', '--base', base, '--json', coveragePath], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
       if (run.error || run.signal || run.status !== 0) {
         coverageError = `覆盖清单脚本${run.error ? `没能启动（${run.error.message}）` : run.signal ? `被信号 ${run.signal} 终止` : `退出码 ${run.status}`}，先修 pnpm check:host-channels 报出的问题`;
       }

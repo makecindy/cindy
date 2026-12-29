@@ -50,7 +50,8 @@
       "high": "高",
       "xhigh": "超高",
       "max": "最高",
-      "ultra": "究極"
+      "ultra": "究極",
+      "persistent": "持続"
     }
   },
   "contextWindowSwitch": {
@@ -94,7 +95,7 @@
     "favoriteChanged": "このお気に入りは変更または削除されました。編集をキャンセルし、開き直してお試しください。",
     "favoriteExists": "同じ設定がすでにお気に入りにあります。編集をキャンセルして使用できます。",
     "favorites": "お気に入り",
-    "favoritesEmpty": "お気に入りはまだありません。モデルの行末から「その他の設定」を開き、よく使う設定を保存すると、ここに表示されます。",
+    "favoritesEmpty": "お気に入りはまだありません。モデルの右側のボタンをタップして、よく使う設定を追加すると、ここに表示されます。",
     "all": "すべてのモデル",
     "recommended": "おすすめ",
     "source": "接続元",
@@ -106,6 +107,7 @@
     "harness": "Harness",
     "restoreRecommended": "推奨設定に戻す",
     "saveFailed": "保存できませんでした。再試行してください。",
+    "computerUnresponsive": "「{{device}}」から応答がないため、設定は変更されていません。オンラインか確認して、もう一度お試しください。",
     "configure": "設定",
     "syncFailed": "お気に入りを同期できません。選択画面を開き直してください。リモートのパソコンの Cindy を更新する必要がある場合があります。",
     "timeUnit": {
@@ -174,6 +176,9 @@
       "off": "このルートではオフ",
       "unavailable": "未接続、またはこのモデルは今選べません",
       "limited": "クォータを使い切りました",
+      "limitedUntil": "クォータを使い切りました。{{reset}} に回復",
+      "belowReserve": "最低保留クォータに達しました",
+      "belowReservePercent": "最低保留クォータ（{{percent}}%）に達しました",
       "tight": "5 時間のクォータがほぼ上限のため、今は使いません",
       "noVision": "メッセージに画像があり、このソースは画像を扱えません",
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",
@@ -196,13 +201,13 @@
       "exceptionImageFallback": "メッセージに画像がありますが、画像を扱えるソースがないため通常どおり選択",
       "exceptionHours": "この時間帯は「{{name}}」を使用",
       "separator": "、",
-      "usageHabit": "普段の利用傾向から優先して選択",
-      "usageHabitQuota": "普段の利用傾向から優先して選択（残り {{left}}%）",
-      "autoBalance": "他のソースの余裕が少ないため負荷分散で選択",
-      "autoBalanceQuota": "クォータの余裕と負荷を考慮して優先（残り {{left}}%）",
+      "usageHabit": "条件が近いため、以前手動で選んだソースを優先",
+      "usageHabitQuota": "条件が近いため、以前手動で選んだソースを優先（残り {{left}}%）",
+      "autoBalance": "タスクの要件、クォータ、負荷、直近の実績から選択",
+      "autoBalanceQuota": "タスクの要件、クォータ、負荷、直近の実績から選択（残り {{left}}%）",
       "lessBusy": "他のソースが実行中のため空いているこちらを先に使用",
       "paygFallback": "主力と予備が利用できないため、従量課金のフォールバックを使用",
-      "secondaryFallback": "主力ソースが利用不可または逼迫しているため、予備ソースを使用",
+      "secondaryFallback": "すべての主力ソースが利用できないため、予備ソースを使用",
       "tierFallback": "主力と予備ソースが利用できないため、フォールバックを使用"
     },
     "picker": {

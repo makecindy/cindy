@@ -15,13 +15,15 @@ vi.mock('../../../maker-ipc/botReadStateStore.js', () => ({
   readBotReadPosition: (key: string) => readState.positions[key] ?? null,
 }));
 
-const db = vi.hoisted(() => ({ get: vi.fn(), list: vi.fn(), current: true, client: null as any }));
+const db = vi.hoisted(() => ({ resolveTopicRead: vi.fn(async (_id: string, at: number) => Math.min(at, 400)), get: vi.fn(), list: vi.fn(), update: vi.fn(), current: true, client: null as any }));
 vi.mock('../../client/current.js', () => ({ getDbClient: () => db.client }));
 vi.mock('../../../maker-ipc/workingStatus.js', () => ({ getWorkingStatusCopy: activity.copy }));
 vi.mock('../../../device-link/broadcast-tap.js', () => ({ captureDataOwnerBroadcastScope: () => ({}), isDataOwnerBroadcastScopeCurrent: () => db.current }));
 vi.mock('../bots.js', () => ({
   getBotRemoteResourceSource: db.get,
   listBotRemoteResourceSources: db.list,
+  resolveBotTopicReadAt: db.resolveTopicRead,
+  updateBotProfile: db.update,
 }));
 
 import { remoteResourceRegistry } from '../../../device-link/remoteResourceRegistry.js';
@@ -66,6 +68,12 @@ it('rejects a previously discovered hidden companion and allows it again after r
     expect((await list()).items[0].display.generation).toEqual({ phase: workingPhase, startedAt: 123 });
     expect(activity.invalidate).toHaveBeenCalledWith('session-1');
   }
+  source.hasPendingChoice = true;
+  for (const phase of ['running', 'completed', 'idle']) {
+    activity.snapshot.mockReturnValue({ phase });
+    expect((await list()).items[0].display.teammateActivity?.hasPendingChoice).toBe(true);
+  }
+  source.hasPendingChoice = false;
   for (const phase of ['needs-interaction', 'error', 'completed']) {
     activity.snapshot.mockReturnValue({ phase });
     expect((await list()).items[0].display.teammateActivity).toEqual({ phase });
@@ -189,10 +197,64 @@ it('reads a private-chat topic on its own position, only for the teammate\'s own
     resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' }, input,
   });
   await expect(read({ at: 300, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 300 });
-  const future = await read({ at: Date.now() + 86_400_000, threadSessionId: 'topic-1' }) as unknown as { lastReadAt: number };
-  expect(future.lastReadAt).toBeLessThanOrEqual(Date.now());
+  await expect(read({ at: Date.now() + 86_400_000, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 400 });
+  await expect(read({ at: 200, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 400 });
+  db.resolveTopicRead.mockResolvedValueOnce(0);
+  await expect(read({ at: 900, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 400 });
   for (const threadSessionId of ['topic-gone', 'topic-2', 'session-9', 'missing'])
     await expect(read({ at: 300, threadSessionId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
   await expect(read({ at: 300, threadSessionId: 'bad id' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   expect(readState.positions['bot-1']).toBe(mainBefore);
+});
+
+it('writes host buddy pin state idempotently and rejects invalid params, hidden rows, or account switches', async () => {
+  const source: BotRemoteResourceSource = {
+    id: 'bot-1', name: 'Sora', description: '', avatar: '', avatarColor: 'teal', status: 'active',
+    canonicalSessionId: 'session-1', lastMessagePreview: null, lastMessageAt: 500, lastMessageRole: 'user', lastReplyAt: 400,
+    needsAttention: false, hiddenAt: null, pinnedAt: null, activityAt: 500, currentVersion: 1, updatedAt: 1,
+  };
+  db.get.mockImplementation(async () => ({ ...source }));
+  db.update.mockReset().mockImplementation(async ({ pinned }: { pinned?: boolean }) => {
+    source.pinnedAt = pinned ? 1_725_000_009_000 : null;
+    return { ...source };
+  });
+  registerBotRemoteResourceProvider();
+  const pin = (input: Record<string, unknown>, id = 'bot-1') => remoteResourceRegistry.invoke({ controllerDeviceId: 'phone' }, {
+    client: { protocolVersion: 1, primitives: [] }, collectionId: 'teammates', actionId: 'pin',
+    resourceRef: { collectionId: 'teammates', kind: 'bot', id }, input,
+  });
+
+  await expect(pin({ pinned: true })).resolves.toEqual({
+    effects: [{ kind: 'refresh-collection', collectionId: 'teammates' }],
+    pinned: true,
+    pinnedAt: 1_725_000_009_000,
+  });
+  expect(db.update).toHaveBeenCalledTimes(1);
+  await expect(pin({ pinned: true })).resolves.toEqual({
+    effects: [{ kind: 'refresh-collection', collectionId: 'teammates' }],
+    pinned: true,
+    pinnedAt: 1_725_000_009_000,
+  });
+  expect(db.update).toHaveBeenCalledTimes(1);
+
+  await expect(pin({ pinned: false })).resolves.toEqual({
+    effects: [{ kind: 'refresh-collection', collectionId: 'teammates' }],
+    pinned: false,
+    pinnedAt: null,
+  });
+  expect(db.update).toHaveBeenCalledTimes(2);
+
+  await expect(pin({ pinned: 'yes' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  await expect(pin({ pinned: true }, 'bad id')).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+  source.hiddenAt = 123;
+  await expect(pin({ pinned: true })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  source.hiddenAt = null;
+
+  db.current = false;
+  try {
+    await expect(pin({ pinned: true })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  } finally {
+    db.current = true;
+  }
 });

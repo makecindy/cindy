@@ -19,6 +19,7 @@ import {
   applyModelMetadata,
   pickModelMetadata,
   findBaseModel,
+  catalogModelIdentity,
 } from '@cindy/model-providers';
 
 import { isDeepStrictEqual } from 'node:util';
@@ -92,6 +93,7 @@ import {
 
 let base: Catalog | null = null;
 let piGatewayAuthorityCatalog: Catalog | null = null;
+let publishedProviderPresets: Catalog['presets'];
 let baseCapabilityEvidence: CatalogCapabilityEvidence = 'fallback';
 let baseUnverifiedXdMediaKinds: ReadonlySet<CatalogXdMediaKind> = new Set([
   'image',
@@ -1005,6 +1007,19 @@ function projectXdGatewayMediaModels(
   };
 }
 
+function withoutCodexOnlyCapabilities(model: CatalogModel): CatalogModel {
+  if (!model.supportsUltrafastMode && !model.efforts.includes('persistent') &&
+      !model.displayEfforts?.includes('persistent') && model.defaultEffort !== 'persistent') return model;
+  const efforts = model.efforts.filter(effort => effort !== 'persistent');
+  return {
+    ...model,
+    efforts,
+    ...(model.displayEfforts ? { displayEfforts: model.displayEfforts.filter(effort => effort !== 'persistent') } : {}),
+    defaultEffort: model.defaultEffort === 'persistent' ? defaultEffortForCapabilities(efforts) : model.defaultEffort,
+    ...(model.supportsUltrafastMode ? { supportsUltrafastMode: false } : {}),
+  };
+}
+
 function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, claudeModels?: readonly CatalogModel[]): Catalog {
   const source = base ?? BUNDLED_CATALOG;
   const b =
@@ -1631,6 +1646,7 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
       }),
     ])) };
   });
+  const recognizedFamily = catalogModelIdentity(b).recognizedFamily;
   const OPENAI_DEFAULT_CONTEXT_WINDOW = 272_000;
   const CLAUDE_DEFAULT_CONTEXT_WINDOW = 400_000;
   providers = providers.map(provider => ({
@@ -1649,11 +1665,11 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
         const identity = matched?.entry.modelRef ?? findBaseModel(b.modelRegistry, rootId)?.id;
         const openAiModel = identity !== undefined
           ? identity.startsWith('openai/')
-          : /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?(?:gpt-|codex-|o\d+(?:[.-]|$))/.test(model.id);
+          : recognizedFamily(model.id) === 'openai';
         const claudeModel = !openAiModel && (
           identity !== undefined
             ? identity.startsWith('anthropic/')
-            : /^(?:anthropic\/)?claude-/.test(model.id)
+            : recognizedFamily(model.id) === 'anthropic'
         );
         const defaultLimit = openAiModel
           ? OPENAI_DEFAULT_CONTEXT_WINDOW
@@ -1682,8 +1698,7 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
   }));
   providers = providers.map(provider => ({ ...provider, models: Object.fromEntries(
     Object.entries(provider.models).map(([agent, models]) => [agent,
-      agent === 'codex' ? models : models?.map(model => model.supportsUltrafastMode
-        ? { ...model, supportsUltrafastMode: false } : model),
+      agent === 'codex' ? models : models?.map(withoutCodexOnlyCapabilities),
     ]),
   ) }));
   providers = providers.map(provider => {
@@ -1763,6 +1778,10 @@ export function getBaseOfficialCatalog(): Catalog {
   return base ?? BUNDLED_CATALOG;
 }
 
+export function getPublishedProviderPresets(): Catalog['presets'] {
+  return publishedProviderPresets;
+}
+
 export function getMagpieDiscoveredProviderIds(
   providerId?: string | null,
 ): ReadonlyMap<string, readonly string[]> {
@@ -1834,6 +1853,7 @@ export function getCatalogModelContextWindow(
 function installActiveCatalog(
   catalog: Catalog,
   authorityCatalog: Catalog | null,
+  publishedPresets: Catalog['presets'],
   capabilityEvidence: CatalogCapabilityEvidence,
   unverifiedXdMediaKinds: readonly CatalogXdMediaKind[],
   force: boolean,
@@ -1846,6 +1866,7 @@ function installActiveCatalog(
     baseCapabilityEvidence === capabilityEvidence &&
     isDeepStrictEqual(baseUnverifiedXdMediaKinds, nextUnverifiedXdMediaKinds) &&
     isDeepStrictEqual(piGatewayAuthorityCatalog, authorityCatalog) &&
+    isDeepStrictEqual(publishedProviderPresets, publishedPresets) &&
     isDeepStrictEqual(base, catalog)
   ) {
     return false;
@@ -1855,11 +1876,17 @@ function installActiveCatalog(
   trustedCustomProviderRegistry = projectionRegistry;
   base = catalog;
   piGatewayAuthorityCatalog = authorityCatalog;
+  publishedProviderPresets = publishedPresets;
   baseCapabilityEvidence = capabilityEvidence;
   baseUnverifiedXdMediaKinds = nextUnverifiedXdMediaKinds;
   if (customConfigs) {
     custom = customConfigs.map((config) =>
-      buildUserProvider(config, { modelRegistry: projectionRegistry, presets: catalog.presets, getDiscoveredModelMetadata }),
+      buildUserProvider(config, {
+        modelRegistry: projectionRegistry,
+        presets: catalog.presets,
+        publishedPresets,
+        getDiscoveredModelMetadata,
+      }),
     );
   }
   markChanged();
@@ -1870,6 +1897,7 @@ export function setActiveCatalog(
   catalog: Catalog,
   options: {
     authorityCatalog?: Catalog | null;
+    publishedPresets?: Catalog['presets'];
     capabilityEvidence?: CatalogCapabilityEvidence;
     unverifiedXdMediaKinds?: readonly CatalogXdMediaKind[];
   } = {},
@@ -1878,6 +1906,7 @@ export function setActiveCatalog(
   installActiveCatalog(
     catalog,
     options.authorityCatalog ?? null,
+    options.publishedPresets ?? options.authorityCatalog?.presets,
     capabilityEvidence,
     options.unverifiedXdMediaKinds ??
       (capabilityEvidence === 'fallback' ? ['image', 'video', 'embedding'] : []),
@@ -1889,6 +1918,7 @@ export function commitActiveCatalogSnapshot(
   catalog: Catalog,
   options: {
     authorityCatalog?: Catalog | null;
+    publishedPresets?: Catalog['presets'];
     capabilityEvidence?: CatalogCapabilityEvidence;
     unverifiedXdMediaKinds?: readonly CatalogXdMediaKind[];
   } = {},
@@ -1897,6 +1927,7 @@ export function commitActiveCatalogSnapshot(
   return installActiveCatalog(
     catalog,
     options.authorityCatalog ?? null,
+    options.publishedPresets ?? options.authorityCatalog?.presets,
     capabilityEvidence,
     options.unverifiedXdMediaKinds ??
       (capabilityEvidence === 'fallback' ? ['image', 'video', 'embedding'] : []),
@@ -1934,6 +1965,7 @@ export function commitModelPlaneFromCatalog(
       buildUserProvider(config, {
         modelRegistry: trustedCustomProviderRegistry,
         presets: (base ?? BUNDLED_CATALOG).presets,
+        publishedPresets: publishedProviderPresets,
         getDiscoveredModelMetadata,
       }),
     );
@@ -1979,6 +2011,7 @@ export function setCustomProviderConfigs(configs: CustomProviderConfig[]): void 
     buildUserProvider(config, {
       modelRegistry: trustedCustomProviderRegistry,
       presets: (base ?? BUNDLED_CATALOG).presets,
+      publishedPresets: publishedProviderPresets,
       getDiscoveredModelMetadata,
     }),
   );
@@ -2006,34 +2039,34 @@ export function setDiscoveredCodexModels(
   const previous = new Map(discoveredCodex.map((model) => [model.id, model]));
   discoveredCodex =
     options.source === 'list'
-      ? models.map((model) => {
-          const known = previous.get(model.id);
-          if (!known) return model;
-          return {
-            ...model,
-            discoveredMetadata: {
-              ...(model.discoveredMetadata ?? catalogModelMetadata(model)),
+        ? models.map((model) => {
+            const known = previous.get(model.id);
+            if (!known) return model;
+            const supportsImageInput = model.supportsImageInput ?? known.supportsImageInput;
+            const supportsAudioInput = model.supportsAudioInput ?? known.supportsAudioInput;
+            return {
+              ...model,
+              discoveredMetadata: {
+                ...(model.discoveredMetadata ?? catalogModelMetadata(model)),
+                ...(known.contextWindowVerified === true
+                  ? { contextWindow: known.contextWindow }
+                  : {}),
+                ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
+                ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
+              },
               ...(known.contextWindowVerified === true
-                ? { contextWindow: known.contextWindow }
+                ? {
+                    contextWindow: known.contextWindow,
+                    contextWindowVerified: true,
+                  }
                 : {}),
-              ...(known.supportsImageInput !== undefined
-                ? { supportsImageInput: known.supportsImageInput }
+              ...(known.contextWindowMax !== undefined
+                ? { contextWindowMax: known.contextWindowMax }
                 : {}),
-            },
-            ...(known.contextWindowVerified === true
-              ? {
-                  contextWindow: known.contextWindow,
-                  contextWindowVerified: true,
-                }
-              : {}),
-            ...(known.contextWindowMax !== undefined
-              ? { contextWindowMax: known.contextWindowMax }
-              : {}),
-            ...(known.supportsImageInput !== undefined
-              ? { supportsImageInput: known.supportsImageInput }
-              : {}),
-          };
-        })
+              ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
+              ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
+            };
+          })
       : [...models];
   markChanged();
 }

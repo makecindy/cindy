@@ -11,7 +11,10 @@ import {
   type ProviderModelMemorySnapshot,
 } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { normalizeBotModelChain } from '../../../desktop/src/shared/botModelChain.js';
-import { sanitizeLocalCustomModelGroupSelection } from '../../../desktop/src/shared/modelGroups.js';
+import {
+  isExpandedModelGroupId,
+  sanitizeLocalDraftModelGroupSelection,
+} from '../../../desktop/src/shared/modelGroups.js';
 import {
   isPluginEngineEffort,
   isPluginEnginePermissionModeId,
@@ -27,6 +30,8 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
 
 const emptySnapshot = (): NewMakerDraftSnapshot => ({
+  worktreeEnabled: true,
+  worktreeMode: 'on-demand',
   lastByVendor: {},
   fastModeByModel: {},
   effortByModel: {},
@@ -81,6 +86,7 @@ function applyPermissionModeToSnapshot(next: NewMakerDraftSnapshot, mode: Shared
       modelId: next.selectedPluginEngine.modelId,
       ...(pluginPermission ? { permissionMode: pluginPermission } : {}),
       ...(next.selectedPluginEngine.effort ? { effort: next.selectedPluginEngine.effort } : {}),
+      ...(next.selectedPluginEngine.fastMode ? { fastMode: next.selectedPluginEngine.fastMode } : {}),
       ...(next.selectedPluginEngine.deviceId ? { deviceId: next.selectedPluginEngine.deviceId } : {}),
     };
   }
@@ -124,7 +130,7 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
     }
   }
   const selectedRoute = normalizeBuiltInRoute(raw.selectedRoute);
-  const selectedModelGroup = sanitizeLocalCustomModelGroupSelection(raw.selectedModelGroup);
+  const selectedModelGroup = sanitizeLocalDraftModelGroupSelection(raw.selectedModelGroup);
   const selectedPluginEngine = sanitizeRemoteSelectedPluginEngine(raw.selectedPluginEngine);
   const permissionMode = isPersistableDraftPermissionMode(raw.permissionMode) ? raw.permissionMode : undefined;
   return {
@@ -137,7 +143,9 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
     fastModeByModel: isFastRecord(raw.fastModeByModel) ? raw.fastModeByModel : {},
     effortByModel: isStringRecord(raw.effortByModel) ? raw.effortByModel : {},
     providerModelMemory,
-    worktreeEnabled: raw.worktreeEnabled === true,
+    worktreeEnabled: raw.worktreeEnabled === undefined || raw.worktreeEnabled === true,
+    ...(raw.worktreeEnabled === undefined || (raw.worktreeEnabled === true && raw.worktreeMode === 'on-demand')
+      ? { worktreeMode: 'on-demand' as const } : {}),
   };
 }
 
@@ -189,8 +197,45 @@ export async function getHostNewTaskDraftSelection(agent: 'claude-code' | 'codex
   return getNewTaskDraftSelection(currentScope(), agent);
 }
 
-async function mutate(change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
+let updates = Promise.resolve();
+function serializeDraftUpdate(work: () => Promise<void>): Promise<void> {
+  const run = updates.then(work);
+  updates = run.catch(() => {});
+  return run;
+}
+
+export function syncHostProviderModelMemory(raw: unknown, assertWrite: () => void, assertReply: () => void,
+  publish: (defaults: ReturnType<typeof getRemoteNewMakerDefaultsByVendor>) => void): Promise<void> {
+  assertWrite();
   const scope = currentScope();
+  if (!isRecord(raw) || Object.values(raw).some(entry => !isRecord(entry) ||
+      !isStringRecord(entry.effortByModel) || !isFastRecord(entry.fastByModel) ||
+      (entry.thinkingByModel !== undefined && !isBooleanRecord(entry.thinkingByModel)))) {
+    throwIpcError('INVALID_PARAMS', 'Invalid provider model memory');
+  }
+  const memory = structuredClone(raw) as ProviderModelMemorySnapshot;
+  return serializeDraftUpdate(async () => {
+    assertWrite();
+    assertScope(scope);
+    await loadSnapshot();
+    assertWrite();
+    assertScope(scope);
+    if (loaded?.scope !== scope) throwIpcError('OWNER_CHANGED', 'Draft owner changed');
+    adopt(scope, { ...loaded.snapshot, providerModelMemory: memory });
+    assertReply();
+    publish(getRemoteNewMakerDefaultsByVendor());
+  });
+}
+
+function mutate(change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
+  const scope = currentScope();
+  return serializeDraftUpdate(async () => {
+    assertScope(scope);
+    await updateStoredDraft(scope, change);
+  });
+}
+
+async function updateStoredDraft(scope: string, change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
   const next = await store.update(current => {
     assertScope(scope);
     const base = loaded?.scope === scope ? loaded.snapshot : current;
@@ -224,9 +269,9 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
     if (pref.modelGroup === null) {
       modelGroup = null;
     } else {
-      const valid = sanitizeLocalCustomModelGroupSelection(pref.modelGroup);
+      const valid = sanitizeLocalDraftModelGroupSelection(pref.modelGroup);
       if (!valid) {
-        throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local custom route selection');
+        throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local route selection');
       }
       modelGroup = valid;
     }
@@ -246,9 +291,9 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
     await mutate(next => {
       if (hasModelGroup) {
         if (modelGroup === null) delete next.selectedModelGroup;
-        else {
+        else if (modelGroup) {
           next.selectedModelGroup = modelGroup;
-          delete next.selectedPluginEngine;
+          if (!isExpandedModelGroupId(modelGroup.id)) delete next.selectedPluginEngine;
         }
       }
       if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
@@ -273,6 +318,10 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
       }
       effort = rawEffort;
     }
+    if (pref.fast !== undefined && typeof pref.fast !== 'boolean' && pref.fast !== 'ultrafast') {
+      throwIpcError('INVALID_PARAMS', 'fast must be boolean or ultrafast');
+    }
+    const fast: boolean | 'ultrafast' | undefined = pref.fast;
     let deviceId: string | undefined;
     if (pref.deviceId !== undefined) {
       const rawDeviceId = requireString(pref.deviceId, 'deviceId').trim();
@@ -288,6 +337,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         previous.modelId === modelId &&
         (previous.deviceId ?? undefined) === deviceId;
       const resolvedEffort = effort ?? (sameEngineModel ? previous?.effort : undefined);
+      const resolvedFast = fast ?? (sameEngineModel ? previous?.fastMode : undefined);
       const carriedPermission = permissionMode ?? previous?.permissionMode ?? next.permissionMode;
       next.selectedPluginEngine = {
         providerId,
@@ -296,9 +346,14 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
           ? { permissionMode: carriedPermission }
           : {}),
         ...(isPluginEngineEffort(resolvedEffort) ? { effort: resolvedEffort } : {}),
+        ...(resolvedFast ? { fastMode: resolvedFast } : {}),
         ...(deviceId ? { deviceId } : {}),
       };
-      delete next.selectedModelGroup;
+      if (hasModelGroup && modelGroup && isExpandedModelGroupId(modelGroup.id)) {
+        next.selectedModelGroup = modelGroup;
+      } else {
+        delete next.selectedModelGroup;
+      }
       if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
     });
     return getHostNewMakerDefaults('claude-code');
@@ -381,6 +436,14 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         fastMode: pref.fast,
       });
       delete next.selectedPluginEngine;
+    } else if (pref.active === true && !taskProviderId && (effort !== undefined || pref.fast !== undefined)
+      && next.selectedRoute?.harness === (agent === 'claude-code' ? 'claude' : agent)
+      && next.selectedRoute.model === modelId) {
+      next.selectedRoute = normalizeBuiltInRoute({
+        ...next.selectedRoute,
+        ...(effort !== undefined ? { effort } : {}),
+        ...(pref.fast !== undefined ? { fastMode: pref.fast } : {}),
+      });
     }
     if (hasModelGroup) {
       if (modelGroup === null) delete next.selectedModelGroup;
@@ -408,6 +471,10 @@ export async function applyHostNewMakerWorktreePref(raw: unknown) {
     throwIpcError('INVALID_PARAMS', 'worktreeEnabled must be boolean');
   }
   const worktreeEnabled = pref.worktreeEnabled;
-  await mutate(next => { next.worktreeEnabled = worktreeEnabled; });
+  await mutate(next => {
+    next.worktreeEnabled = worktreeEnabled;
+    if (worktreeEnabled && pref.worktreeMode === 'on-demand') next.worktreeMode = 'on-demand';
+    else delete next.worktreeMode;
+  });
   return getHostNewMakerDefaultsByVendor();
 }

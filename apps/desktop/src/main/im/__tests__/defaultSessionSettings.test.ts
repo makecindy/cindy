@@ -149,6 +149,7 @@ describe('resolveImSessionDefaults', () => {
     const bridge = {
       prepare: vi.fn().mockResolvedValue({ token: 'fixture', unavailable }),
       resolve: vi.fn().mockResolvedValue(unavailable),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -173,6 +174,39 @@ describe('resolveImSessionDefaults', () => {
       });
       await expect(resolveImSessionDefaults(config, undefined, 'telegram', undefined, { newTask: true }))
         .resolves.toMatchObject({ providerId: 'openai', modelGroupStart: 'routed' });
+    } finally {
+      registerModelGroupStartBridge(null);
+    }
+  });
+
+  it('hard-stops new IM task creation when the selected smart route is unavailable due to belowReserve', async () => {
+    mocks.listProviders.mockResolvedValue(providers);
+    mocks.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      agentKind: 'codex',
+      modelGroup: 'fixture',
+      agents: { ...IM_DEFAULT_SETTINGS.agents, codex: { model: 'codex/gpt-5.5', providerId: 'xd', effort: 'high' } },
+    });
+    const unavailable = {
+      outcome: 'unavailable',
+      groupName: 'Fixture',
+      trace: [{
+        agentKind: 'codex', providerId: 'openai', accountId: 'main', model: 'gpt-5.5',
+        modelName: 'GPT-5.5', sourceName: 'Main', state: 'skipped', why: 'belowReserve', reservePercent: 10, quota: null,
+      }],
+    };
+    const bridge = {
+      prepare: vi.fn().mockResolvedValue({ token: 'fixture', unavailable }),
+      resolve: vi.fn().mockResolvedValue(unavailable),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
+      attach: vi.fn(), dispatched: vi.fn(),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram', undefined, { newTask: true }))
+        .rejects.toThrow('no available chat model');
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram'))
+        .resolves.toMatchObject({ providerId: 'xd' });
     } finally {
       registerModelGroupStartBridge(null);
     }
@@ -239,6 +273,20 @@ describe('resolveImSessionDefaults', () => {
       availableModels: [], turnPermissionPolicy: { supported: { supported: agent === 'codex' } },
     }));
     await expect(resolveImSessionDefaults(config, undefined, 'wechat')).resolves.toMatchObject({ agentKind: 'codex' });
+  });
+
+  it('does not filter automatic engines by turn policy capability on wechat bypassPermissions', async () => {
+    mocks.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      permissionMode: 'bypassPermissions',
+    });
+    mocks.getCapabilities.mockImplementation((agent: string) => ({
+      availableModels: [], turnPermissionPolicy: { supported: { supported: agent === 'codex' } },
+    }));
+    await expect(resolveImSessionDefaults(config, undefined, 'wechat')).resolves.toMatchObject({
+      agentKind: 'claude-code',
+      permissionMode: 'bypassPermissions',
+    });
   });
   it.each(['claude-code', 'codex', 'pi'] as const)('resolves a shared %s model only against its own catalog', async (agentKind) => {
     mocks.readImDefaultSettings.mockReturnValue({ agentKind, permissionMode: 'auto', agents: {

@@ -25,6 +25,12 @@ test('draft preferences update the shared defaults reader and preserve later cho
   await resetHostDraftPreferencesForTest();
   t.after(async () => { await resetHostDraftPreferencesForTest(); fs.rmSync(profile, { recursive: true, force: true }); });
 
+  assert.equal((await getHostNewMakerDefaults('pi')).worktreeMode, 'on-demand');
+  await applyHostNewMakerWorktreePref({ worktreeEnabled: false });
+  assert.equal((await getHostNewMakerDefaults('pi')).worktreeEnabled, false);
+  assert.equal((await getHostNewMakerDefaults('pi')).worktreeMode, undefined);
+  await applyHostNewMakerWorktreePref({ worktreeEnabled: true, worktreeMode: 'on-demand' });
+  assert.equal((await getHostNewMakerDefaults('pi')).worktreeMode, 'on-demand');
   const selected = await applyHostNewMakerDraftPref({
     agent: 'pi', providerId: 'inferx', modelId: 'kimi-k3.1-pro', active: true,
     markModelChoice: true, selectDraftAgent: true, effort: 'max', fast: true, thinking: false,
@@ -43,6 +49,7 @@ test('draft preferences update the shared defaults reader and preserve later cho
 
   const worktree = await applyHostNewMakerWorktreePref({ worktreeEnabled: true });
   assert.equal(worktree.pi.worktreeEnabled, true);
+  assert.equal(worktree.pi.worktreeMode, undefined);
 
   const later = await applyHostNewMakerDraftPref({
     agent: 'pi', providerId: 'inferx', modelId: 'deepseek-flash', active: false, effort: 'low',
@@ -179,10 +186,36 @@ test('persists and clears local custom modelGroup defaults across restarts and r
     }),
     /INVALID_PARAMS/,
   );
-  await assert.rejects(
-    applyHostNewMakerDraftPref({ active: true, modelGroup: { type: 'route', id: 'src:merged:opus' } }),
-    /INVALID_PARAMS/,
+  const expandedAttached = await applyHostNewMakerDraftPref({
+    active: true,
+    modelGroup: { type: 'route', id: 'src:merged:opus' },
+  });
+  assert.deepEqual(expandedAttached.selectedModelGroup, { type: 'route', id: 'src:merged:opus' });
+  resetHostDraftPreferencesReadCacheForTest();
+  assert.deepEqual(
+    (await getHostNewMakerDefaults('claude-code')).selectedModelGroup,
+    { type: 'route', id: 'src:merged:opus' },
   );
+
+  const acpWithExpanded = await applyHostNewMakerDraftPref({
+    agent: 'acp',
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-4-neon',
+    active: true,
+    modelGroup: { type: 'route', id: 'src:merged:neon' },
+  });
+  assert.deepEqual(acpWithExpanded.selectedModelGroup, { type: 'route', id: 'src:merged:neon' });
+  assert.equal(acpWithExpanded.selectedPluginEngine?.modelId, 'gemini-4-neon');
+
+  await applyHostNewMakerDraftPref({
+    active: true,
+    modelGroup: { type: 'route', id: 'src:merged:neon' },
+  });
+  resetHostDraftPreferencesReadCacheForTest();
+  const reloadedAcpWithExpanded = await getHostNewMakerDefaults('claude-code');
+  assert.deepEqual(reloadedAcpWithExpanded.selectedModelGroup, { type: 'route', id: 'src:merged:neon' });
+  assert.equal(reloadedAcpWithExpanded.selectedPluginEngine?.modelId, 'gemini-4-neon');
+
   await assert.rejects(
     applyHostNewMakerDraftPref({ active: true, modelGroup: { type: 'route', id: 'auto:openai' } }),
     /INVALID_PARAMS/,
@@ -226,6 +259,19 @@ test('persists selectedPluginEngine across restarts, clears on mutually exclusiv
     effort: 'high',
     deviceId: 'studio-mac',
   });
+
+  const speedPref = { agent: 'acp', providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', deviceId: 'studio-mac', active: true };
+  await applyHostNewMakerDraftPref({ ...speedPref, fast: 'ultrafast' });
+  await applyHostNewMakerDraftPref({ ...speedPref, effort: 'low' });
+  await applyHostNewMakerDraftPref({ active: true, permissionMode: 'auto' });
+  resetHostDraftPreferencesReadCacheForTest();
+  const speedReloaded = await getHostNewMakerDefaults('codex');
+  assert.deepEqual(speedReloaded.selectedPluginEngine, {
+    providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', permissionMode: 'auto', effort: 'low', fastMode: 'ultrafast', deviceId: 'studio-mac',
+  });
+  const speedReset = await applyHostNewMakerDraftPref({ ...speedPref, fast: false });
+  assert.equal(speedReset.selectedPluginEngine.fastMode, undefined);
+  await assert.rejects(applyHostNewMakerDraftPref({ ...speedPref, fast: 'turbo' }), /INVALID_PARAMS/);
 
   const builtIn = await applyHostNewMakerDraftPref({
     agent: 'claude-code',
@@ -369,4 +415,15 @@ test('persists standalone and combined permissionMode across restarts and applie
   assert.equal((await getHostNewMakerDefaults('claude-code')).selectedPluginEngine?.permissionMode, undefined);
   assert.equal((await getHostNewMakerDefaults('codex')).permissionMode, 'ask');
   assert.equal((await getHostNewMakerDefaults('pi')).permissionMode, undefined);
+});
+
+test('worktree branch preferences keep trailing-space POSIX repositories apart', async () => {
+  const plain = '/srv/draft-preferences-space';
+  const spaced = `${plain} `;
+  await applyNewMakerWorktreeBranchPreference({ baseRepo: plain, sourceBranch: 'main' }, () => {});
+  assert.equal(await getNewMakerWorktreeBranchPreference(spaced), null);
+  const applied = await applyNewMakerWorktreeBranchPreference({ baseRepo: spaced, sourceBranch: 'release/space' }, () => {});
+  assert.equal(applied.baseRepo, path.resolve(spaced));
+  assert.equal((await getNewMakerWorktreeBranchPreference(plain)).sourceBranch, 'main');
+  assert.equal((await getNewMakerWorktreeBranchPreference(spaced)).sourceBranch, 'release/space');
 });

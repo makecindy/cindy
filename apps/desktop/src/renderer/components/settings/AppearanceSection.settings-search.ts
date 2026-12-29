@@ -53,6 +53,15 @@ export const appearanceSettings = defineSettings({
     sectionKey: 'settings.tabs.appearance',
     aliases: ['general.appearance', 'settings-search-target-general-appearance'],
   },
+  userBubble: {
+    id: 'appearance.userBubble',
+    tab: 'appearance',
+    targetId: 'settings-search-target-appearance-user-bubble',
+    titleKey: 'settings.appearance.userBubble.title',
+    sectionKey: 'settings.tabs.appearance',
+    descriptionKey: 'settings.appearance.userBubble.hint',
+    aliases: ['chat bubble', 'message color', '聊天气泡', '消息颜色'],
+  },
   fonts: {
     id: 'appearance.fonts',
     tab: 'appearance',
@@ -66,6 +75,16 @@ export const appearanceSettings = defineSettings({
     targetId: 'settings-search-target-appearance-sidebar',
     titleKey: 'settings.appearance.sidebarAndPanels',
     sectionKey: 'settings.appearance.sidebarAndPanels',
+  },
+  liveView: {
+    id: 'appearance.liveView',
+    tab: 'appearance',
+    targetId: 'settings-search-target-appearance-live-view',
+    fallbackTargetId: 'settings-search-target-appearance-sidebar',
+    titleKey: 'settings.appearance.liveView.label',
+    descriptionKey: 'settings.appearance.liveView.hint',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    aliases: ['Cindy Live', 'OBS'],
   },
   chatLayout: {
     id: 'appearance.chatLayout',
@@ -86,6 +105,39 @@ export const appearanceSettings = defineSettings({
     titleKey: 'settings.appearance.chatLayout.width',
     descriptionKey: 'settings.appearance.chatLayout.hint',
     sectionKey: 'settings.appearance.sidebarAndPanels',
+  },
+  draftInputPosition: {
+    id: 'appearance.draftInputPosition',
+    tab: 'appearance',
+    targetId: 'settings-draft-input-position',
+    titleKey: 'settings.appearance.draftInputPosition.label',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    options: [
+      { value: 'center', labelKey: 'settings.appearance.draftInputPosition.center' },
+      { value: 'bottom', labelKey: 'settings.appearance.draftInputPosition.bottom' },
+    ],
+  },
+  workerReports: {
+    id: 'appearance.workerReports',
+    tab: 'appearance',
+    targetId: 'settings-worker-reports',
+    titleKey: 'settings.appearance.workerReports.title',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    options: [
+      { value: 'preview', labelKey: 'settings.appearance.workerReports.preview' },
+      { value: 'oneLine', labelKey: 'settings.appearance.workerReports.oneLine' },
+    ],
+  },
+  selectionMenuPlacement: {
+    id: 'appearance.selectionMenuPlacement',
+    tab: 'appearance',
+    targetId: 'settings-selection-menu-placement',
+    titleKey: 'settings.appearance.selectionMenuPlacement.label',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    options: [
+      { value: 'auto', labelKey: 'settings.appearance.selectionMenuPlacement.auto' },
+      { value: 'below', labelKey: 'settings.appearance.selectionMenuPlacement.below' },
+    ],
   },
   playlist: {
     id: 'appearance.playlist',

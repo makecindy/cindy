@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -17,6 +18,12 @@ import {
 } from './transport';
 import { continuation } from './onboarding';
 import { parseCloud, parseOwnedInstances, type CloudOwnedInstance } from './ownedInstances';
+
+const loginSend = new AsyncLocalStorage<() => void>();
+
+export function assertLoginSendCurrent(): void {
+  loginSend.getStore()?.();
+}
 
 export interface CloudLoginAuth {
   client: Pick<CindyAuthClient, 'getProviders' | 'discover' | 'discoverSsoOrg' | 'requestCode'>;
@@ -371,7 +378,7 @@ export function createCloudInstanceLogin(deps: CloudLoginDependencies) {
         if (!target?.status.loginRequired || !target.status.ownership)
           throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
         const auth = deps.loginAuth(deviceId),
-          providers = await auth.client.getProviders();
+          providers = await loginSend.run(current, () => auth.client.getProviders());
         current();
         const view: CloudInstanceLoginView = {
           handle: randomUUID(),
@@ -403,7 +410,8 @@ export function createCloudInstanceLogin(deps: CloudLoginDependencies) {
       delete s.view.errorCode;
       delete s.view.retryAt;
       try {
-        await run(caller, s, action);
+        const epoch = s.epoch;
+        await loginSend.run(() => check(caller, s, epoch), () => run(caller, s, action));
         check(caller, s);
       } catch (error) {
         check(caller, s);

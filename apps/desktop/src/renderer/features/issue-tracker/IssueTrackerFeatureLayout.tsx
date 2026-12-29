@@ -8,7 +8,8 @@ import { useTranslation } from 'react-i18next';
 
 import type { MyIssuesResult } from '@/../shared/myIssues';
 import { cn } from '@/lib/utils';
-import { InvisibleWindowDragStrip } from '@/components/layout/windowDrag';
+import { useIsContentHeaderHidden } from '@/components/layout/ContentHeader';
+import { InvisibleWindowDragStrip, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { useRegisterCCAgentSidebar } from '@/features/cc-agent/useRegisterCCAgentSidebar';
 
 import { MyIssueList } from './MyIssueList';
@@ -21,6 +22,7 @@ const GITHUB_ISSUES_URL = 'https://github.com/makecindy/cindy/issues';
 export function IssueTrackerFeatureLayout() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const isContentHeaderHidden = useIsContentHeaderHidden();
   useRegisterCCAgentSidebar();
   const { data, hasFreshData, loading, refreshing, error, refresh } = useMyIssues();
 
@@ -34,29 +36,31 @@ export function IssueTrackerFeatureLayout() {
 
   return (
     <div className="relative flex h-full w-full flex-col bg-content-area">
-      <InvisibleWindowDragStrip />
+      {isContentHeaderHidden && <InvisibleWindowDragStrip />}
 
       <header className="flex shrink-0 items-center gap-3 px-6 pb-3 pt-8">
         <h1 className="text-15 font-medium text-foreground">{t('issueTracker.list.header')}</h1>
         {data ? <ViewerLine data={data} /> : null}
         <div className="flex-1" />
-        <GithubConnectButton visible={!loading && !data?.githubEnhancement} />
-        <button
-          type="button"
-          onClick={refresh}
-          disabled={loading || refreshing}
-          title={t('issueTracker.mine.refresh')}
-          aria-label={t('issueTracker.mine.refresh')}
-          className={cn(
-            'flex size-7 items-center justify-center rounded-full text-sidebar-muted',
-            'transition-colors hover:bg-sidebar-item-hover hover:text-foreground',
-            'disabled:pointer-events-none disabled:opacity-50',
-          )}
-        >
-          <span className={cn('inline-flex', (loading || refreshing) && 'animate-spinner')}>
-            <RefreshCw size={14} />
-          </span>
-        </button>
+        <div className="relative z-page-float flex shrink-0 items-center gap-3" style={WINDOW_NO_DRAG_STYLE}>
+          <GithubConnectButton visible={!loading && !data?.githubEnhancement} />
+          <button
+            type="button"
+            onClick={refresh}
+            disabled={loading || refreshing}
+            title={t('issueTracker.mine.refresh')}
+            aria-label={t('issueTracker.mine.refresh')}
+            className={cn(
+              'flex size-7 items-center justify-center rounded-full text-sidebar-muted',
+              'transition-colors hover:bg-sidebar-item-hover hover:text-foreground',
+              'disabled:pointer-events-none disabled:opacity-50',
+            )}
+          >
+            <span className={cn('inline-flex', (loading || refreshing) && 'animate-spinner')}>
+              <RefreshCw size={14} />
+            </span>
+          </button>
+        </div>
       </header>
 
       {hasItems ? <SubmitHintBar onStartIssueChat={startIssueChat} /> : null}

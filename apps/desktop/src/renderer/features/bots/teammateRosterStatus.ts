@@ -1,8 +1,105 @@
-import { resolveTeammateStatus, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
+import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
+import {
+  getRemoteLiveGeneration,
+  getRemoteSessionLifecycle,
+  type RemoteSessionActivity,
+} from '@/features/device-link/remoteSessionActivityStore';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
+import { readWorkingPhase } from '../../../shared/workingStatus';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
+import { liveCompanionActivity, type CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
+import { isBotGroupLaneSession, withoutBotHiddenLanes } from './botGroupLane';
 import { canonicalBotSessionId, type BotProfile } from './botStore';
 import type { RemoteBot } from './remoteBotRoster';
+
+export function localBotActivitySessionIds(bots: readonly BotProfile[]): string[] {
+  const ids: string[] = [];
+  for (const bot of bots) {
+    const canonical = canonicalBotSessionId(bot);
+    if (canonical) ids.push(canonical);
+    for (const session of bot.sessions) ids.push(session.id);
+  }
+  return ids;
+}
+
+export function groupActivitySessionIds(groupId: string, bots: readonly BotProfile[]): string[] {
+  const ids: string[] = [];
+  for (const bot of bots) {
+    for (const session of bot.sessions) {
+      if (session.groupId === groupId || (!session.groupId && isBotGroupLaneSession(session))) ids.push(session.id);
+    }
+  }
+  return ids;
+}
+
+export function localCompanionAvatarActivity(
+  bot: BotProfile,
+  activities: ReadonlyMap<string, AgentIslandSessionActivity>,
+): AgentIslandSessionActivity | null {
+  return liveCompanionActivity([
+    activities.get(canonicalBotSessionId(bot) ?? ''),
+    ...withoutBotHiddenLanes(bot.sessions).map((session) => activities.get(session.id)),
+  ]);
+}
+
+export interface RemoteCompanionAvatarIdentity {
+  deviceId: string;
+  sessionId: string | null;
+  ownerId: string;
+}
+
+function liveCompanionAvatarActivity(
+  entry: RemoteSessionActivity,
+  identity: RemoteCompanionAvatarIdentity,
+): CompanionAvatarActivity | null {
+  const liveGeneration = getRemoteLiveGeneration(identity.deviceId);
+  if (entry.phase === 'running') {
+    const workingPhase = readWorkingPhase(entry.workingPhase);
+    return { ...identity, stream: 'live', liveGeneration, phase: 'running', ...(workingPhase ? { workingPhase } : {}) };
+  }
+  if (entry.phase === 'completed' || entry.phase === 'error') {
+    return { ...identity, stream: 'live', liveGeneration, phase: entry.phase, eventId: entry.completionToken ?? null };
+  }
+  return null;
+}
+
+export function resolveRemoteCompanionAvatarActivity(
+  identity: RemoteCompanionAvatarIdentity,
+  snapshot: CompanionAvatarActivity | null,
+): CompanionAvatarActivity | null {
+  if (identity.sessionId) {
+    const live = getRemoteSessionLifecycle(identity.sessionId, identity.deviceId);
+    if (live) return liveCompanionAvatarActivity(live, identity);
+  }
+  return snapshot && snapshot.sessionId === identity.sessionId ? snapshot : null;
+}
+
+export function remoteCompanionAvatarActivity(bot: RemoteBot): CompanionAvatarActivity | null {
+  return resolveRemoteCompanionAvatarActivity(
+    { deviceId: bot.deviceId, sessionId: bot.sessionId, ownerId: bot.id },
+    remoteCompanionSnapshotActivity(bot),
+  );
+}
+
+export function remoteCompanionSnapshotActivity(bot: RemoteBot): CompanionAvatarActivity | null {
+  const identity = { deviceId: bot.deviceId, sessionId: bot.sessionId, ownerId: bot.id, stream: 'snapshot' as const };
+  if (bot.generation) return { ...identity, phase: 'running', workingPhase: bot.generation.phase };
+  const phase = bot.teammateActivity?.phase;
+  if (phase === 'running') return { ...identity, phase: 'running' };
+  if (phase !== 'completed' && phase !== 'error') return null;
+  const lastActivityAtMs = remoteActivityAtMs(bot);
+  const lastReplyAt = typeof bot.lastReplyAt === 'number' && Number.isFinite(bot.lastReplyAt) && bot.lastReplyAt > 0
+    ? bot.lastReplyAt
+    : null;
+  const terminal = lastActivityAtMs === null ? { ...identity, phase } : { ...identity, phase, lastActivityAtMs };
+  return lastReplyAt === null ? terminal : { ...terminal, eventId: `r${lastReplyAt}` };
+}
+
+function remoteActivityAtMs(bot: RemoteBot): number | null {
+  const candidates = [bot.activityAt, bot.lastReplyAt]
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0);
+  return candidates.length > 0 ? Math.max(...candidates) : null;
+}
 
 export function localTeammateStatus(bot: BotProfile, activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
   const canonical = activities.get(canonicalBotSessionId(bot) ?? '');
@@ -17,10 +114,7 @@ export function remoteTeammateStatus(bot: RemoteBot, unread: boolean, quietOffli
     working: !!bot.generation, failed: bot.needsAttention, activities: [bot.teammateActivity] });
 }
 
-export function groupTeammateStatus(group: BotGroupSummary, bots: readonly BotProfile[],
-  activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
-  return resolveTeammateStatus({ unread, activities: [teammateGroupActivity(group),
-    ...(!group.archived ? bots.flatMap(bot => bot.sessions.filter(session => session.groupId === group.id)
-      .map(session => activities.get(session.id))
-      .filter(activity => activity?.phase === 'needs-interaction')) : [])] });
+export function groupTeammateStatus(group: BotGroupSummary, _bots: readonly BotProfile[],
+  _activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
+  return resolveTeammateStatus({ unread: !group.archived && unread });
 }

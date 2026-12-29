@@ -198,7 +198,7 @@ afterEach(() => {
 it('renders UnifiedModelPanel with local, Cindy AI, extra options, and streams remote models in place', async () => {
   render(<PluginModelPickerHost />);
   act(() => push(baseDecisionRequest));
-  expect(screen.getByTestId('unified-decision-panel')).toBeTruthy();
+  expect(await screen.findByTestId('unified-decision-panel', {}, { timeout: 5000 })).toBeTruthy();
   expect(screen.getByText('OpenAI / GPT-6 Luna')).toBeTruthy();
   expect(screen.getByText('Cindy AI / Jev 1.14')).toBeTruthy();
   expect(screen.getByText('jev · 自己的 TypeSafe Key')).toBeTruthy();

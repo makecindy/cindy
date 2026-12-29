@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:set-extra-dirs",
+  "row": "| `maker:set-extra-dirs` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

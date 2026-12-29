@@ -72,7 +72,7 @@ export interface BotGroupProcessMessage {
   createdAt?: string;
   toolUseId?: string | null;
   agentMeta?: { assistantPhase?: unknown; botPrivateReply?: unknown; botGroupLane?: unknown; replyToClientId?: unknown; failedSamplingAttempt?: unknown;
-    turnCompleted?: unknown; isSyntheticTrigger?: unknown } | null;
+    turnCompleted?: unknown; isSyntheticTrigger?: unknown; toolResultIsError?: unknown } | null;
 }
 export function isBotGroupProcessMessageVisible(row: BotGroupProcessMessage): boolean {
   const meta = row.agentMeta;
@@ -130,16 +130,24 @@ export function projectBotGroupProcess(messages: readonly BotGroupProcessMessage
   const visible = messages.filter(isBotGroupProcessMessageVisible);
   const pairing = buildMessageToolResultPairing(visible);
   const items: BotGroupProcessChild[] = [];
-  const lastWork = visible.findLastIndex(row => ['assistant', 'thinking', 'tool_use', 'tool_result'].includes(row.role));
+  let lastWork = -1;
+  for (let index = visible.length - 1; index >= 0; index--) {
+    if (['assistant', 'thinking', 'tool_use', 'tool_result'].includes(visible[index]!.role)) {
+      lastWork = index;
+      break;
+    }
+  }
   for (const [index, row] of visible.entries()) {
     const key = row.clientId;
     if (row.role === 'thinking') items.push({ kind: 'thinking', key, message: { clientId: key, content: '' } });
     else if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
       const result = pairing.resultContentFor(row, tool);
+      const resultIsError = result === undefined ? undefined : pairing.resultIsErrorFor(row, tool);
       const message: WorkActivityMessageLike = { clientId: key, content: '', toolName: tool.mcpToolName ?? tool.toolName, toolInput: tool.input, acp: tool.acp };
       items.push({ kind: 'tools', key, toolCalls: [message],
         resultMap: result === undefined ? new Map() : new Map([[key, result]]),
+        ...(resultIsError === undefined ? {} : { resultIsErrorMap: new Map([[key, resultIsError]]) }),
         settledIds: pairing.hasResultFor(row, tool) ? new Set([key]) : new Set() });
     } else if (row.role === 'assistant' && (row.agentMeta?.assistantPhase === 'commentary'
       || !row.agentMeta?.assistantPhase && row.agentMeta?.turnCompleted !== true && (running || index < lastWork))) {

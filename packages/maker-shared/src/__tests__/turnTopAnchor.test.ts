@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_TURN_TOP_PADDING_PX,
+  MIN_VISIBLE_REPLY_OPENING_PX,
   computePinnedScrollTop,
   evaluateMobileTurnTopAnchor,
+  findLatestTurnAnchor,
   findLatestTurnReplyKey,
+  shouldAnchorTurnToQuestion,
   shouldResetTurnTopOverride,
   type TurnReplyCandidate,
 } from '../turnTopAnchor.js';
@@ -430,6 +433,56 @@ describe('turnTopAnchor', () => {
       });
     });
 
+    it('anchors to anchorIndex when provided while tracking replyKey identity', () => {
+      const decision = evaluateMobileTurnTopAnchor({
+        ...baseInput,
+        anchorIndex: 1,
+      });
+      expect(decision).toEqual({
+        action: 'anchor-reply-top',
+        targetIndex: 1,
+        nextAnchoredReplyKey: 'reply-1',
+      });
+
+      const held = evaluateMobileTurnTopAnchor({
+        ...baseInput,
+        anchorIndex: 1,
+        anchoredTargetIndex: 1,
+        anchoredReplyKey: 'reply-1',
+      });
+      expect(held).toEqual({
+        action: 'hold-reply-top',
+        targetIndex: 1,
+        nextAnchoredReplyKey: 'reply-1',
+      });
+
+      const reanchored = evaluateMobileTurnTopAnchor({
+        ...baseInput,
+        anchorIndex: 3,
+        anchoredTargetIndex: 1,
+        anchoredReplyKey: 'reply-1',
+      });
+      expect(reanchored).toEqual({
+        action: 'anchor-reply-top',
+        targetIndex: 3,
+        nextAnchoredReplyKey: 'reply-1',
+      });
+
+      const restoredBottomFollow = evaluateMobileTurnTopAnchor({
+        ...baseInput,
+        replyHeight: 200,
+        isOverflowingViewport: false,
+        anchorIndex: 3,
+        anchoredTargetIndex: 1,
+        anchoredReplyKey: 'reply-1',
+      });
+      expect(restoredBottomFollow).toEqual({
+        action: 'follow-bottom',
+        targetIndex: null,
+        nextAnchoredReplyKey: null,
+      });
+    });
+
     it('follows bottom when contentHeight does not exceed viewportHeight', () => {
       const decision = evaluateMobileTurnTopAnchor({
         ...baseInput,
@@ -443,6 +496,91 @@ describe('turnTopAnchor', () => {
         targetIndex: null,
         nextAnchoredReplyKey: null,
       });
+    });
+  });
+
+  describe('findLatestTurnAnchor', () => {
+    it('returns both replyKey and questionKey for a standard user turn', () => {
+      const items: TurnReplyCandidate[] = [
+        { key: 'u1', kind: 'user', hasContent: true },
+        { key: 'w1', kind: 'work' },
+        { key: 'a1', kind: 'assistant', hasContent: true },
+      ];
+      expect(findLatestTurnAnchor(items)).toEqual({
+        replyKey: 'a1',
+        questionKey: 'u1',
+      });
+    });
+
+    it('returns questionKey: null when latest turn boundary is a synthetic invisible user item', () => {
+      const items: TurnReplyCandidate[] = [
+        { key: 'u1', kind: 'user', hasContent: true },
+        { key: 'a1', kind: 'assistant', hasContent: true },
+        { key: 'synthetic-turn-boundary-a2', kind: 'user', hasContent: false },
+        { key: 'a2', kind: 'assistant', hasContent: true },
+      ];
+      expect(findLatestTurnAnchor(items)).toEqual({
+        replyKey: 'a2',
+        questionKey: null,
+      });
+    });
+
+    it('returns questionKey: null when no user item precedes the assistant reply', () => {
+      const items: TurnReplyCandidate[] = [
+        { key: 'a0', kind: 'assistant', hasContent: true },
+      ];
+      expect(findLatestTurnAnchor(items)).toEqual({
+        replyKey: 'a0',
+        questionKey: null,
+      });
+    });
+  });
+
+  describe('shouldAnchorTurnToQuestion', () => {
+    it('returns true when question and lead items leave at least MIN_VISIBLE_REPLY_OPENING_PX for reply opening', () => {
+      expect(MIN_VISIBLE_REPLY_OPENING_PX).toBe(120);
+      expect(
+        shouldAnchorTurnToQuestion({
+          leadHeightPx: 90,
+          readableViewportHeightPx: 700,
+        }),
+      ).toBe(true);
+      expect(
+        shouldAnchorTurnToQuestion({
+          leadHeightPx: 564,
+          readableViewportHeightPx: 700,
+        }),
+      ).toBe(true);
+    });
+
+    it('returns false when question or expanded work pushes reply opening below minimum visibility', () => {
+      expect(
+        shouldAnchorTurnToQuestion({
+          leadHeightPx: 565,
+          readableViewportHeightPx: 700,
+        }),
+      ).toBe(false);
+    });
+
+    it('returns false for invalid or negative geometry', () => {
+      expect(
+        shouldAnchorTurnToQuestion({
+          leadHeightPx: -10,
+          readableViewportHeightPx: 700,
+        }),
+      ).toBe(false);
+      expect(
+        shouldAnchorTurnToQuestion({
+          leadHeightPx: 80,
+          readableViewportHeightPx: 100,
+        }),
+      ).toBe(false);
+      expect(
+        shouldAnchorTurnToQuestion({
+          leadHeightPx: Number.NaN,
+          readableViewportHeightPx: 700,
+        }),
+      ).toBe(false);
     });
   });
 

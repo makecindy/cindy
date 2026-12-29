@@ -15,6 +15,10 @@
     "recovered": "已復",
     "syncingHint": "方更電腦上之內容。"
   },
+  "slow": {
+    "title": "連接遲緩，方重試",
+    "hint": "今網路遲緩，既通則自行同步。"
+  },
   "syncFailed": "同步未成",
   "resync": "重同步",
   "resyncing": "方重同步",

@@ -6,11 +6,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ reduceMotion: true, heightMotions: [] as number[] }));
 vi.mock('react-native', () => ({
-  View: ({ children, onLayout }: { children: ReactNode; onLayout?: (event: any) => void }) => {
+  View: ({ children, onLayout, style }: { children: ReactNode; onLayout?: (event: any) => void; style?: unknown }) => {
     useLayoutEffect(() => { onLayout?.({ nativeEvent: { layout: { height: 300 } } }); }, []);
-    return el('div', null, children);
+    const { flexDirection, flexWrap, maxWidth, flexShrink } = Object.assign({}, ...[style].flat());
+    return el('div', { style: { flexDirection, flexWrap, maxWidth, flexShrink } }, children);
   },
-  Pressable: ({ children, onPress, accessibilityState, accessibilityLabel }: any) => el('button', {
+  Pressable: ({ children, onPress, accessibilityState, accessibilityLabel, style }: any) => el('button', {
+    style: { alignSelf: Object.assign({}, ...[style].flat()).alignSelf },
     onClick: onPress, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded,
   }, children),
   ActivityIndicator: () => null,
@@ -27,8 +29,16 @@ vi.mock('react-native', () => ({
     }, stop() {} }) },
 }));
 vi.mock('lucide-react-native', () => ({ ChevronRight: () => null, Layers: () => null, Sparkles: () => null, Terminal: () => null }));
-vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => el('span', null, children) }));
-vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
+vi.mock('@/components/AppText', () => ({
+  Text: ({ children, style, numberOfLines, ellipsizeMode }: any) => {
+    const { flex, flexGrow, flexShrink, maxWidth } = Object.assign({}, ...[style].flat());
+    return el('span', {
+      style: { flexGrow: flexGrow ?? flex ?? 0, flexShrink, maxWidth },
+      'data-lines': numberOfLines, 'data-ellipsis': ellipsizeMode,
+    }, children);
+  },
+}));
+vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: (factory: (colors: object) => unknown) => factory({}) }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => h.reduceMotion }));
 const history = vi.hoisted(() => ({ invoke: vi.fn(), generation: 1, getSubscriptionIdentity: vi.fn((_deviceId: string, _topics: readonly Topic[]) => null as number | null), subscribe: vi.fn(async () => undefined), unsubscribe: vi.fn(async () => undefined), toolActions: undefined as any, resolveMedia: vi.fn(async (media: any) => ({ url: 'https://media.invalid/resolved', mimeType: media.kind === 'video' ? 'video/mp4' : 'image/png' })), mediaDevice: '' }));
 vi.mock('expo-router', () => ({ useFocusEffect: (effect: () => void) => useEffect(effect, [effect]) }));
@@ -81,6 +91,28 @@ async function show(running: boolean) {
     children: [el('p', { key: 'note' }, 'Found the cause'), el(TeammateProcess, { key: 'records', id: 'records', secondary: true, title: 'Activity log', children: 'First tool details' })],
   })));
 }
+it('keeps the requester next to progress and lets the status wrap on narrow screens', async () => {
+  await act(async () => root.render(el(TeammateProcess, {
+    id: 'request', title: 'Cindy · Lin · Working', titleContent: 'Cindy · Lin',
+    titleAccessory: el('span', null, 'Working'), children: 'Live note',
+  })));
+  const name = header().querySelector<HTMLElement>('[data-lines]')!;
+  expect(name.textContent).toBe('Cindy · Lin');
+  const status = name.nextElementSibling as HTMLElement;
+  expect(status.textContent).toBe('Working');
+  expect(header().style.alignSelf).toBe('stretch');
+  expect(name.parentElement?.style.flexDirection).toBe('row');
+  expect(name.parentElement?.style.flexWrap).toBe('wrap');
+  expect(status.style.maxWidth).toBe('100%');
+  expect(status.style.flexShrink).toBe('0');
+  expect(name.style.flexGrow).toBe('0');
+  expect(name.style.flexShrink).toBe('1');
+  expect(name.style.maxWidth).toBe('100%');
+  expect(name.dataset.lines).toBe('1');
+  expect(name.dataset.ellipsis).toBe('tail');
+  await act(async () => header().click());
+  expect(node.textContent).toContain('Live note');
+});
 it('shows live notes, collapses uninspected work on completion, and can restore every note', async () => {
   await show(true); expect(node.textContent).toContain('Found the cause');
   await show(false); expect(header().getAttribute('aria-expanded')).toBe('false');

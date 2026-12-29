@@ -160,6 +160,15 @@ private struct StoredUsageState: Decodable {
 }
 
 private struct StoredUsageSnapshot: Decodable {
+  struct Routing: Decodable {
+    struct Scope: Decodable {
+      let id: String
+      let sources: [StoredUsageSource]
+    }
+    let defaultScope: String
+    let scopes: [Scope]
+  }
+  let routing: Routing?
   let sources: [StoredUsageSource]
   let usage: StoredUsageDaily?
 }
@@ -308,7 +317,10 @@ public enum CindyShortcutsStore {
       )
     }
     guard state.kind == "snapshot", let snapshot = state.snapshot else { return nil }
-    let items = snapshot.sources.map {
+    let overview = snapshot.routing.flatMap { routing in
+      routing.scopes.first(where: { $0.id == routing.defaultScope && !$0.sources.isEmpty })?.sources
+    }
+    let items = (overview ?? snapshot.sources).map {
       CindyShortcutQuotaItem(
         name: $0.name,
         kind: $0.kind,

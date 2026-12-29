@@ -13,13 +13,15 @@ import {
   visualPickerSetPendingRouteEffort,
   visualPickerUnbindRoute,
 } from './modelPickerVisualFixture';
+import type { ConversationSearchRequest } from '@cindy/maker-shared/conversation-search';
+import { searchCachedDeviceSessions } from '@/session/conversationSearch';
 import { findRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { pluginPreviewFixture } from './pluginPreviewFixture';
 import { groupExecutionVisualFixture } from './groupExecutionVisualFixture';
 import { attachmentPreviewFixture } from "./attachmentPreviewFixture";
 import { AUDIO_ATTACHMENT_FIXTURE, audioAttachmentFixture, audioFixtureTracks } from "./audioAttachmentFixture";
 import { githubPrVisualFixture } from './githubPrVisualFixture';
-import { groupMaskVisualFixture } from './groupMaskVisualFixture';
+import { groupMaskVisualFixture, personalMentionQaVisualFixture, subscribeMentionQaChanges } from './groupMaskVisualFixture';
 import { groupSettingsVisualFixture } from './groupSettingsVisualFixture';
 import { groupMentionVisualFixture } from './groupMentionVisualFixture';
 import { groupLinkVisualFixture } from './groupLinkVisualFixture';
@@ -245,8 +247,41 @@ const mockConnectionRoutes = new Map<string, DeviceConnectionReading>([
   ...managementSamples.map(({ deviceId, route }) => [deviceId, route] as const),
 ]);
 
+const mockPeerUpdatePolicies = new Map<string, {
+  autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: { startHour: number; durationHours: number } | null;
+}>();
 const mockUpdatedVersions = new Map<string, string>();
 const mockPeerUpdateProgress = new Map<string, { targetVersion: string; startedAt: number }>();
+const peerReconnectScenario = process.env.EXPO_PUBLIC_CINDY_MOBILE_PEER_UPDATE_RECONNECT;
+const peerReconnectListeners = new Set<() => void>();
+let mockTargetOffline = false;
+let mockPhoneOffline = false;
+let mockPeerEpoch = 1;
+let mockPhoneEpoch = 1;
+
+export function subscribeVisualPeerReconnect(listener: () => void): () => void {
+  peerReconnectListeners.add(listener);
+  return () => { peerReconnectListeners.delete(listener); };
+}
+
+function scheduleVisualPeerReconnect(): void {
+  if (peerReconnectScenario !== 'target' && peerReconnectScenario !== 'phone') return;
+  const setOffline = (offline: boolean) => {
+    if (peerReconnectScenario === 'target') {
+      mockTargetOffline = offline;
+      mockPeerEpoch += 1;
+    } else {
+      mockPhoneOffline = offline;
+      mockPhoneEpoch += 1;
+    }
+    console.info('[visual-peer-update]', peerReconnectScenario, offline ? 'offline' : 'online', Date.now());
+    for (const listener of peerReconnectListeners) listener();
+  };
+  setTimeout(() => setOffline(true), 7_000);
+  setTimeout(() => setOffline(false), 17_000);
+}
+
 
 const GB = 1024 ** 3;
 
@@ -613,6 +648,25 @@ function handleVisualForkRequest(req: Partial<ForkRequest>): ForkReceipt<RemoteS
   return receipt;
 }
 
+function visualProjectFolder(repositoryUrl: string | undefined, name: string | undefined): string {
+  let slug = typeof name === 'string' ? name.trim() : '';
+  if (repositoryUrl) {
+    const url = repositoryUrl.trim();
+    let end = url.length;
+    while (end > 0 && url[end - 1] === '/') end -= 1;
+    const path = url.slice(0, end);
+    const start = Math.max(path.lastIndexOf('/'), path.lastIndexOf(':')) + 1;
+    slug = path.slice(start).replace(/\.git$/i, '');
+  }
+
+  const folder = slug.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  let start = 0;
+  let end = folder.length;
+  while (start < end && folder[start] === '-') start += 1;
+  while (end > start && folder[end - 1] === '-') end -= 1;
+  return folder.slice(start, end) || `project-${++visualProjectCreateSeq}`;
+}
+
 function visualProjectInfo() {
   return {
     aliases: Array.from(visualProjectNames, ([projectKey, alias]) => ({ projectKey, alias })),
@@ -652,6 +706,14 @@ export function seedVisualMockStore(): void {
     { sessionId: 'visual-automation-running', isTurnRunning: true, activityPhase: 'running', activityAttention: false },
     { sessionId: 'visual-pending', isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true },
   ]);
+  remoteSessionStore.applyMakerEvent('visual-running', {
+    type: 'status',
+    data: {
+      isRunning: true, status: 'Generating', tokenUsage: 1176,
+      outputTokens: 648, generationDurationMs: 18000, generationReliable: true, generationActive: true,
+      tokenSpeed: { tokens: 648, elapsedMs: 18000, rate: 42, average: 36, streaming: true, totalOutputTokens: 648 },
+    },
+  }, undefined, VISUAL_MOCK_DEVICE_ID);
   void loadVisualRealDataSnapshot().then((snapshot) => {
     seedRealDataStore(snapshot);
   });
@@ -673,7 +735,7 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
   const deviceName = realData?.device.name
     ?? (awaitingRealData ? VISUAL_MOCK_REALDATA_DEVICE_NAME : VISUAL_MOCK_DEVICE_NAME);
   return {
-    status: 'online',
+    status: mockPhoneOffline ? 'connecting' : 'online',
     sharedTaskAvailable: true,
     recoveringDeviceIds: new Set(),
     readDeviceList: async () => ({ devices: visualMockDevices() }),
@@ -688,7 +750,8 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
     },
     connectionIssue: null,
     presenceVersion: 1,
-    connectionEpoch: 1,
+    connectionEpoch: mockPhoneEpoch,
+    getDevicePresenceEpoch: (candidate) => candidate === VISUAL_MOCK_DEVICE_ID ? mockPeerEpoch : 1,
     rosterVersion: 0,
     getSubscriptionIdentity: () => 1,
     lastPresenceSnapshot: {
@@ -702,7 +765,7 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
       lastSeenAt: NOW,
     },
     getPresenceAvailability: (candidateDeviceId: string) =>
-      candidateDeviceId === deviceId ? true
+      candidateDeviceId === deviceId ? !mockTargetOffline
         : visualMockDevices().find(device => device.deviceId === candidateDeviceId)?.online === true ? true : null,
     openLink: async (targetDeviceId: string): Promise<LinkAcceptPayload> => {
       const sharedPeer = parseSharedTaskPeer(targetDeviceId);
@@ -729,7 +792,7 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
     subscribe: async () => undefined,
     unsubscribe: async () => undefined,
     onAgentsChanged: () => () => undefined,
-    onRemoteResourceChanged: () => () => undefined,
+    onRemoteResourceChanged: subscribeMentionQaChanges,
   };
 }
 
@@ -766,10 +829,43 @@ async function visualMockInvoke<T = unknown>(
     return visualMockMachineStatus(_deviceId) as T;
   }
   if (channel === PEER_APP_UPDATE_CHANNEL) {
-    const request = args[0] as { action?: string; expectedVersion?: string } | undefined;
+    const request = args[0] as import('@cindy/device-link').PeerAppUpdateRequest | undefined;
+    if (_deviceId === VISUAL_MOCK_DEVICE_ID) {
+      if (peerReconnectScenario === 'target' || peerReconnectScenario === 'phone') {
+        console.info('[visual-peer-update]', Date.now(), JSON.stringify(request));
+        if (mockPhoneOffline) throw new DeviceLinkError('NOT_CONNECTED', 'Visual phone link is reconnecting');
+        if (mockTargetOffline) throw new DeviceLinkError('DEVICE_OFFLINE', 'Visual target is restarting');
+      }
+      const stored = mockPeerUpdatePolicies.get(_deviceId) ?? { autoRelaunchOnIdle: false, autoUpdateWindow: null };
+      if (request?.action === 'set-policy') {
+        const { action, ...patch } = request;
+        mockPeerUpdatePolicies.set(_deviceId, { ...stored, ...patch });
+      }
+      if (request?.action !== 'install') {
+        const progress = mockPeerUpdateProgress.get(_deviceId);
+        const elapsed = progress ? Date.now() - progress.startedAt : 0;
+        if (elapsed >= 7_000 && elapsed < 17_000) {
+          throw new DeviceLinkError('DEVICE_OFFLINE', 'Restarting the visual mock device');
+        }
+        const status = visualMockPeerUpdateStatus(_deviceId);
+        const live = request?.action === 'status' && request.forceRefresh && status.currentVersion === '2.4.0'
+          ? { ...status, state: 'available', targetVersion: '2.5.0' }
+          : status;
+        return {
+          ...live,
+          ...(_deviceId === VISUAL_MOCK_DEVICE_ID && request?.action === 'status' && request.forceRefresh
+            && live.state !== 'downloading' && live.state !== 'relaunching' ? { channelChecked: true } : {}),
+          ...(mockPeerUpdatePolicies.get(_deviceId) ?? stored),
+          canManageAutoUpdate: true,
+          unattendedInstallSupported: true,
+          timeZone: 'Asia/Shanghai',
+        } as T;
+      }
+    }
     if (request?.action === 'install') {
       const targetVersion = request.expectedVersion ?? '2.4.0';
       mockPeerUpdateProgress.set(_deviceId, { targetVersion, startedAt: Date.now() });
+      if (_deviceId === VISUAL_MOCK_DEVICE_ID && targetVersion === '2.4.0') scheduleVisualPeerReconnect();
       return {
         version: PEER_APP_UPDATE_VERSION,
         accepted: true,
@@ -782,6 +878,19 @@ async function visualMockInvoke<T = unknown>(
   if (channel === 'provider-group:remote') {
     const reply = providerShareVisualInvoke(_deviceId, args[0]);
     if (reply !== undefined) return reply as T;
+  }
+  if (channel === 'maker:usage:device-rows') {
+    const { gzip } = await import('pako');
+    const now = new Date();
+    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const modelRows = Array.from({length: _deviceId === VISUAL_MOCK_DEVICE_ID ? 75 : 3}, (_, i) => {
+      const day = new Date(today-i*86400000).toISOString().slice(0,10);
+      return ['gpt-5.4','claude-opus-4-6','gemini-2.5-pro','gpt-5.3-codex','deepseek-chat'].map((model,j) => ({
+        day,model,agentKind:['codex','claude-code','pi','codex','pi'][j],
+        inputTokens:Math.round(81000*(1.2+Math.sin(i/7+j*2))**2/(j+1)),outputTokens:2300,cacheReadTokens:47090,cacheCreateTokens:0,
+      }));
+    }).flat();
+    return {format:'usage-device-rows-v1',sinceDay:null,todayKey:modelRows[0].day,rowsGz:btoa(String.fromCharCode(...gzip(JSON.stringify({modelRows}))))} as T;
   }
   if (channel === DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL && _deviceId === VISUAL_MOCK_DEVICE_ID) {
     const now = new Date();
@@ -841,6 +950,8 @@ async function visualMockInvoke<T = unknown>(
   if (execution !== undefined) return execution as T;
   const github = githubPrVisualFixture(channel, args[0]);
   if (github !== undefined) return github as T;
+  const personalMention = personalMentionQaVisualFixture(channel, args[0]);
+  if (personalMention !== undefined) return personalMention as T;
   const mask = groupMaskVisualFixture(channel, args[0]);
   if (mask !== undefined) return mask as T;
   const groupSettings = groupSettingsVisualFixture(channel, args[0]);
@@ -876,15 +987,29 @@ async function visualMockInvoke<T = unknown>(
       '| B | | 进行中 | 末列第二行 |',
       '', '~~~text', 'code | unchanged', '~~~',
       '', '表格后正文：上下滚动仍可阅读。',
+      '', '| 城市 | 一月 | 二月 | 三月 | 四月 | 五月 | 六月 | 合计 |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| 北城 | 12 | 15 | 18 | 21 | 24 | 27 | 117 |', '| 南港 | 9 | 11 | 13 | 15 | 17 | 19 | 84 |',
+      '', '$$', 'f(x)=a_0+a_1x+a_2x^2+a_3x^3+a_4x^4+a_5x^5+a_6x^6+a_7x^7+a_8x^8+a_9x^9+a_{10}x^{10}', '$$',
+      '', '宽表下方的正文：在这里左滑引用。',
+    ].join('\n');
+    const richContent = [
+      '富文本消息里的宽表：',
+      '', '| 编号 | 名称 | 颜色 | 尺寸 | 产地 | 库存 | 单价 | 备注 |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| A1 | [样品甲](https://example.com/a) | 蓝 | 中 | 东岸 | 40 | 12 | 无 |', '| B2 | 样品乙 | 绿 | 大 | 西岸 | 25 | 18 | 无 |',
+      '', '```cindy-ui',
+      JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'note', kind: 'markdown', props: { text: '富文本块：这里左滑引用。' } }),
+      '```',
     ].join('\n');
     return {
       ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: 'table-qa' }, revision: '1',
       display: { title: 'Table QA · Synthetic data' }, actions: [], links: [],
       blocks: [{ id: 'chat', primitive: BOT_GROUP_CHAT_PRIMITIVE, fallbackMarkdown: content, data: {
-        id: 'table-qa', name: 'Table QA · Synthetic data',
+        id: 'table-qa', name: 'Table QA · Synthetic data', serverBacked: true,
         members: [{ botId: 'table-bot', name: 'QA Partner', status: 'active' }],
         messages: [{ id: 'table-message', sequence: 1, kind: 'message', authorKind: 'bot',
-          authorBotId: 'table-bot', authorName: 'QA Partner', content, createdAt: NOW }],
+          authorBotId: 'table-bot', authorName: 'QA Partner', content, createdAt: NOW },
+        { id: 'rich-table-message', sequence: 2, kind: 'message', authorKind: 'bot',
+          authorBotId: 'table-bot', authorName: 'QA Partner', content: richContent, createdAt: NOW + 60_000 }],
         plans: [], createdAt: NOW, updatedAt: NOW,
       } }],
     } as T;
@@ -925,6 +1050,15 @@ async function visualMockInvoke<T = unknown>(
   const teammateResult = realData ? undefined : teammateVisualFixture(channel, args);
   if (teammateResult !== undefined)
     return (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL ? withPluginManagementManifest(teammateResult) : teammateResult) as T;
+  if (channel === 'local-db:conversations:search') {
+    const deviceId = realData?.device.deviceId ?? VISUAL_MOCK_DEVICE_ID;
+    const sessions = _deviceId === deviceId ? realData?.sessions ?? visualMockSessions('all') : [];
+    return searchCachedDeviceSessions(
+      { deviceId: _deviceId, deviceName: realData?.device.name ?? VISUAL_MOCK_DEVICE_NAME, reachable: true },
+      args[0] as ConversationSearchRequest,
+      sessions.map(session => ({ ...session, deviceLinkDeviceId: deviceId })),
+    ) as T;
+  }
   if (channel === 'local-db:task-tags:execute') {
     const request = args[0] as TaskTagRequest;
     if (request.action !== 'list' && request.action !== 'get') {
@@ -1055,10 +1189,7 @@ async function visualMockInvoke<T = unknown>(
         : request.field === 'name' ? { name: request.value as string } : { icon: request.value as string | null };
       let projectKey = request.projectKey;
       if (request.create && (projectKey === 'local:' || request.repositoryUrl)) {
-        const rawSlug = request.repositoryUrl
-          ? request.repositoryUrl.trim().replace(/\/+$/, '').split(/[/:]/).at(-1)?.replace(/\.git$/i, '') ?? ''
-          : (typeof changes.name === 'string' ? changes.name.trim() : '');
-        const folder = rawSlug.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || `project-${++visualProjectCreateSeq}`;
+        const folder = visualProjectFolder(request.repositoryUrl, changes.name);
         const baseDir = projectKey === 'local:' ? `${VISUAL_PROJECT_CREATION_ROOT}/${folder}` : projectKey.slice(6);
         projectKey = `local:${baseDir}`;
         recordVisualCreatedDir(baseDir);
@@ -1618,8 +1749,13 @@ async function visualMockInvoke<T = unknown>(
       return { success: true, commands: [{ kind: 'agent-builtin', name: 'status', description: 'Show status' }] } as T;
     case 'maker:list-agent-skills':
       return { success: true, skills: [{ kind: 'agent-skill', name: 'visual-check', source: 'skill' }] } as T;
-    case 'maker:scan-at-resources':
+    case 'maker:scan-at-resources': {
+      const { workingDir } = (args[1] ?? {}) as { workingDir?: string };
+      if (workingDir === '/Users/demo/Library/Application Support/Cindy/dialogues/visual-prompt-recommendation') {
+        return { success: false, error: 'Register this project directory to scan resources', items: [], truncated: false } as T;
+      }
       return { success: true, items: [{ type: 'file', name: 'README.md', relPath: 'README.md' }] } as T;
+    }
     case 'maker:goal:get-status':
       return null as T;
     case 'maker:plugins:get-state':
@@ -1975,6 +2111,10 @@ function visualMockSharedTaskSnapshots() {
 }
 
 export async function visualMockApiFetch<T>(path: string, options?: Omit<ApiFetchOptions, 'token'>, includeManagementSamples = false): Promise<T> {
+  if (process.env.EXPO_PUBLIC_CINDY_THREAD_QUOTE_DEMO === '1' && path.startsWith('/v1/')) {
+    const { groupThreadVisualFixture } = await import('./groupThreadVisualFixture');
+    return groupThreadVisualFixture(path, options?.body) as T;
+  }
   await loadVisualRealDataSnapshot();
   if (path === '/api/device-link/shared-tasks' && (!options?.method || options.method === 'GET')) {
     return { sharedTasks: visualMockSharedTaskSnapshots() } as T;

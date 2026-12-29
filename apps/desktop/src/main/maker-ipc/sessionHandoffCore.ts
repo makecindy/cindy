@@ -10,7 +10,8 @@ import { DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import { sanitizeSourceMessageClientId, sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
-import type { AgentInputQueuedMessage, QuietTurnArchiveInput } from '../../shared/agentInputQueue.js';
+import { isOrcaPeerDeliveryItem, type AgentInputQueuedMessage, type QuietTurnArchiveInput } from '../../shared/agentInputQueue.js';
+import type { ControlSteerDetailOutcome } from './agent-input-coordinator.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { hasRemoteBotSessionLookup } from '../device-link/remoteBotSessionBoundary.js';
 import { requireObject, throwIpcError } from '../utils/ipcValidate.js';
@@ -63,7 +64,7 @@ export type HandoffSteerOutcome =
   | { kind: 'steered' }
   | { kind: 'queued'; steerFallbackReason: 'STEER_UNCERTAIN' }
   | { kind: 'rejected'; message: string }
-  | { kind: 'fallback'; steerFallbackReason?: 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY' };
+  | { kind: 'fallback'; steerFallbackReason?: 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY'; steerNotInserted?: true };
 
 export async function attemptHandoffSteer(params: {
   delivery?: SessionHandoffDelivery;
@@ -78,6 +79,10 @@ export async function attemptHandoffSteer(params: {
     item: AgentInputQueuedMessage,
     expectedTurn: { session: object; turnGeneration: number; beforeMutation?: () => Promise<void> },
   ) => Promise<'steered' | 'queued' | 'rejected' | 'not-attempted'>;
+  steerControlInputWithOutcome?: (
+    item: AgentInputQueuedMessage,
+    expectedTurn: { session: object; turnGeneration: number; beforeMutation?: () => Promise<void> },
+  ) => Promise<ControlSteerDetailOutcome>;
 }): Promise<HandoffSteerOutcome> {
   if (params.delivery !== 'steer') return { kind: 'fallback' };
   const live = params.getLiveSession();
@@ -103,6 +108,29 @@ export async function attemptHandoffSteer(params: {
   if (current !== live || current.getTurnGeneration?.() !== turnGeneration) {
     return { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' };
   }
+  if (isOrcaPeerDeliveryItem(item) && params.steerControlInputWithOutcome) {
+    const detail = await params.steerControlInputWithOutcome(item, {
+      session: live,
+      turnGeneration,
+      beforeMutation: params.beforeSteer,
+    });
+    if (detail.kind === 'steered') return { kind: 'steered' };
+    if (detail.kind === 'uncertain') return { kind: 'queued', steerFallbackReason: 'STEER_UNCERTAIN' };
+    if (detail.kind === 'rejected') return { kind: 'rejected', message: detail.message };
+    if (detail.kind === 'gone') {
+      return { kind: 'rejected', message: 'Steer target is no longer available.' };
+    }
+    if (detail.reason === 'NO_ACTIVE_TURN') return { kind: 'fallback' };
+    if (detail.reason === 'STEER_UNSUPPORTED') {
+      return { kind: 'fallback', steerFallbackReason: 'STEER_UNSUPPORTED' };
+    }
+    if (detail.reason === 'STEER_NOT_INSERTED') {
+      return { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY', steerNotInserted: true };
+    }
+    return params.getLiveSession()?.isTurnRunning?.() === true
+      ? { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' }
+      : { kind: 'fallback' };
+  }
   const outcome = await params.steerControlInput(item, {
     session: live,
     turnGeneration,
@@ -118,7 +146,11 @@ export async function attemptHandoffSteer(params: {
     : { kind: 'fallback' };
 }
 
+export const AUTHORIZED_QUIET_SESSION_HANDOFF = Symbol('authorized-quiet-session-handoff');
+
 export interface SessionHandoffSendParams {
+  handoffFirstInput?: true;
+  [AUTHORIZED_QUIET_SESSION_HANDOFF]?: true;
   assertDispatchCurrent?: () => void;
   autoReviewUserText: AgentRequestReceipt | string;
   clientId?: string;
@@ -171,7 +203,7 @@ export interface SessionHandoffControlDeps {
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
     patch: {
-      harness?: AgentKind;
+      harness?: EngineKind;
       agentDeviceId?: string | null;
       model?: string;
       modelGroup?: string | null;
@@ -270,11 +302,11 @@ const SESSION_CONTROL_ACTIONS = new Set([
   'queue-hold',
 ]);
 
-const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 const PERMISSION_MODES = ['ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as const;
 
 const sessionControlRuntimePatchSchema = z.object({
-  harness: z.enum(['claude-code', 'codex', 'pi']).optional(),
+  harness: z.enum(['claude-code', 'codex', 'pi', 'acp']).optional(),
   agentDeviceId: z.string().min(1).max(256).nullable().optional(),
   model: z.string().min(1).max(256).optional(),
   modelGroup: z.string().trim().min(1).max(64).nullable().optional(),
@@ -314,7 +346,7 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
   const senderBotId = plugin ? undefined : optionalBoundedId(sender.botId, 128);
   const senderBotName = senderBotId ? sanitizeSourceName(sender.botName) : undefined;
   const senderGroupId = plugin || senderBotId ? undefined : optionalBoundedId(sender.groupId, 128);
-  const senderGroupName = senderGroupId ? sanitizeSourceName(sender.groupName) : undefined;
+  const senderGroupName = senderGroupId || senderBotId ? sanitizeSourceName(sender.groupName) : undefined;
   return {
     plugin,
     senderPluginId,
@@ -327,6 +359,7 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
     senderMessageClientId: plugin ? undefined : sanitizeSourceMessageClientId(sender.messageClientId),
     senderPluginName: plugin ? sanitizeSourceName(sender.name) : undefined,
     senderReplyUnavailable: !plugin && typeof sender.replyUnavailable === 'boolean' ? sender.replyUnavailable : undefined,
+    senderGroupReplyUnavailable: !plugin && sender.groupReplyUnavailable === true ? true : undefined,
     actor: plugin ? { pluginId: senderPluginId! } : { sessionId: senderSessionId! },
   };
 }
@@ -423,6 +456,7 @@ export function createSessionHandoffHandler(deps: {
       senderMessageClientId,
       senderPluginName,
       senderReplyUnavailable,
+      senderGroupReplyUnavailable,
       actor,
     } = parseHandoffSender(request.sender, request.requestSource !== undefined);
     const leaseMode = request.taskActionLease === TASK_ACTION_LEASE_VERSION;
@@ -521,11 +555,13 @@ export function createSessionHandoffHandler(deps: {
         ...(senderSessionTitle ? { senderSessionTitle } : {}),
         ...(senderBotId ? { senderBotId, ...(senderBotName ? { senderBotName } : {}) } : {}),
         ...(senderReplyUnavailable ? { replyUnavailable: true } : {}),
+        ...(senderGroupReplyUnavailable ? { groupReplyUnavailable: true } : {}),
       } as NonNullable<AgentInputQueuedMessage['origin']> }),
       resumeWithStoredPermissionMode: true,
       ...(silent
         ? {
             silent: true,
+            ...(!plugin && !senderBotId && !senderGroupId ? { [AUTHORIZED_QUIET_SESSION_HANDOFF]: true } : {}),
             ...(creation
               ? {
                   quietArchiveOnSilentComplete: {
@@ -726,12 +762,17 @@ async function handleRemoteSessionControlAction(
     ) {
       throwIpcError('INVALID_PARAMS', 'modelGroup cannot be combined with harness, model, providerId, or agentDeviceId');
     }
-    if (parsedPatch.data.harness !== undefined && !parsedPatch.data.model?.trim()) {
+    if (parsedPatch.data.harness === 'acp') {
+      if (!parsedPatch.data.providerId?.trim().startsWith('acp-plugin:')) {
+        throwIpcError('INVALID_PARAMS', 'harness "acp" requires a plugin engine providerId (acp-plugin:...)');
+      }
+    } else if (parsedPatch.data.harness !== undefined && !parsedPatch.data.model?.trim()) {
       throwIpcError('INVALID_PARAMS', 'harness requires a target model');
     }
     const rawAgentDeviceId = parsedPatch.data.agentDeviceId;
     const normalizedPatch = {
       ...parsedPatch.data,
+      ...(parsedPatch.data.harness === 'acp' && !parsedPatch.data.model?.trim() ? { model: 'default' } : {}),
       ...(rawAgentDeviceId !== undefined
         ? {
             agentDeviceId:
@@ -863,6 +904,7 @@ async function handleRemoteSessionControlAction(
           ...(parsed.senderSessionTitle ? { senderSessionTitle: parsed.senderSessionTitle } : {}),
           ...(parsed.senderMessageClientId ? { senderMessageClientId: parsed.senderMessageClientId } : {}),
           ...(parsed.senderReplyUnavailable ? { replyUnavailable: true } : {}),
+          ...(parsed.senderGroupReplyUnavailable ? { groupReplyUnavailable: true } : {}),
           autoReviewUserText: { kind: 'agent-request', request: requestSource ?? { userText: null } },
         };
     try {

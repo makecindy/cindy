@@ -51,7 +51,7 @@ describe('Pi xAI catalog corrections', () => {
       thinkingLevelMap: model.thinkingLevelMap, cost: model.cost,
     });
     expect(applyGrok47CatalogAddition(providers)).toEqual(providers);
-    expect(toCindyProviderModel({ ...model, defaultEffort: 'max' }).defaultEffort).toBe('medium');
+    expect(toCindyProviderModel({ ...model, defaultEffort: 'max' }).defaultEffort).toBe('high');
     const future = { ...model, contextWindow: 600_000 };
     expect(applyGrok47CatalogAddition({ xai: [future] }).xai).toEqual([future]);
     const { defaultEffort: _default, ...upstream } = future;

@@ -7,6 +7,10 @@ import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../shared/pluginAccountReuse.j
 
 import { sniffMediaMime, additionalMp3BytesNeeded } from '../cindy-media/sniffMediaMime.js';
 import { classifyFetchNetworkFailure, fetchTimeoutFailure } from './fetchFailure.js';
+import { formatOauthReconnectSuggestion } from './ghostOauthReconnectHints.js';
+import { connectionAudienceRejectionMessage, connectionTokenFailureMessage } from './connectionIdentityMessages.js';
+import type { ConnectionAudienceRejection } from './connectionAudienceResolver.js';
+import { ConnectionTokenError, type ConnectionTokenKind } from './connectionTokenProvider.js';
 import { canUseGithubHostCredentials, canUseGitlabHostCredentials } from './GhostManager.js';
 import {
   applyMcpAppsManualHeaders,
@@ -42,6 +46,8 @@ import {
   GHOST_MEDIA_HASH_RE,
   GHOST_SECRET_EXCHANGE_TTL_DEFAULT_S,
   ghostNetworkTargetMatches,
+  ghostSecretInjections,
+  ghostSecretInjectionScope,
   type GhostConnectionDecl,
   type GhostFetchMethod,
   type GhostSecretOauthDecl,
@@ -157,18 +163,21 @@ export interface NetworkSlotDeps {
             | 'NETWORK'
             | 'BROKER_FORBIDDEN';
           detail?: string;
+          accountId?: string;
+          accountLabel?: string | null;
+          isDefault?: boolean;
+          otherConnectedCount?: number;
+          reauthorizationSuggested?: true;
+          reused?: true;
         }
     >;
     invalidateAccessToken(instanceKey: string, secretKey: string, accountId: string): void;
   };
   connectionTokens?: {
-    resolve(instanceKey: string): {
-      membershipId: string;
-      audience: string;
-      allowedHosts: readonly string[];
-    } | null;
-    getToken(input: { membershipId: string; audience: string }): Promise<string>;
-    invalidate(input: { membershipId: string; audience: string }): void;
+    resolve(instanceKey: string): ConnectionTokenResolution | null;
+    explain?(instanceKey: string): ConnectionAudienceRejection | null;
+    getToken(input: ConnectionTokenInput): Promise<string>;
+    invalidate(input: ConnectionTokenInput): void;
   };
   connections?: {
     hostsFor(instanceKey: string): string[] | Promise<string[]>;
@@ -195,6 +204,35 @@ const MAX_REDIRECTS = 3;
 
 const CONNECTION_RETRYABLE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+interface ConnectionTokenResolution {
+  kind?: ConnectionTokenKind;
+  releaseId?: string;
+  revision?: string;
+  membershipId: string;
+  audience: string;
+  allowedHosts: readonly string[];
+}
+
+interface ConnectionTokenInput {
+  membershipId: string;
+  audience: string;
+  kind?: ConnectionTokenKind;
+  hostname?: string;
+  releaseId?: string;
+  revision?: string;
+}
+
+interface ConnectionInjectedKey extends ConnectionTokenInput {
+  hostname: string;
+}
+
+function connectionInvalidationInput(input: ConnectionInjectedKey): ConnectionTokenInput {
+  if (input.kind === undefined || input.kind === 'organization') {
+    return { membershipId: input.membershipId, audience: input.audience };
+  }
+  return input;
+}
+
 const STRIPPED_REQUEST_HEADERS = new Set([
   'host', 'connection', 'content-length', 'transfer-encoding', 'upgrade',
   'cookie', 'set-cookie', 'origin', 'referer', 'authorization',
@@ -216,6 +254,38 @@ function parseRequestHeaders(raw: unknown): { headers: Record<string, string> } 
     headers[name] = value;
   }
   return { headers };
+}
+
+function formatOauthExpiredMessage(
+  secretLabel: string,
+  info: {
+    accountId?: string;
+    accountLabel?: string | null;
+    isDefault?: boolean;
+    otherConnectedCount?: number;
+  },
+  explicitAccount = false,
+): string {
+  if (!info.accountId) {
+    return `凭证「${secretLabel}」的账号授权已失效——请到主界面侧边栏「插件」的本插件详情页重新连接该账号`;
+  }
+  const rolePrefix = info.isDefault ? '默认账号' : '账号';
+  const trimmedLabel =
+    typeof info.accountLabel === 'string' && info.accountLabel.trim().length > 0
+      ? info.accountLabel.trim()
+      : null;
+  const accountDesc = trimmedLabel
+    ? `${rolePrefix}「${trimmedLabel}」`
+    : `${rolePrefix}（记录 ${info.accountId.slice(0, 8)}）`;
+  const otherConnected = info.otherConnectedCount ?? 0;
+  if (otherConnected > 0) {
+    const actionHint =
+      info.isDefault && !explicitAccount
+        ? '请到主界面侧边栏「插件」的本插件详情页切换默认账号或重新连接该账号'
+        : '请改用已连接账号，或到主界面侧边栏「插件」的本插件详情页重新连接该账号';
+    return `凭证「${secretLabel}」的${accountDesc}授权已失效（当前仍有 ${otherConnected} 条已连接账号）——${actionHint}`;
+  }
+  return `凭证「${secretLabel}」的${accountDesc}授权已失效——请到主界面侧边栏「插件」的本插件详情页重新连接该账号`;
 }
 
 const RESPONSE_HEADER_WHITELIST = [
@@ -296,7 +366,7 @@ function stripDeclaredSecretHeaders(
   connectionDecls: readonly GhostConnectionDecl[],
 ): void {
   for (const secret of secrets) {
-    deleteHeaderVariants(headers, secret.inject.header);
+    for (const inject of ghostSecretInjections(secret.inject)) deleteHeaderVariants(headers, inject.header);
   }
   for (const decl of connectionDecls) {
     deleteHeaderVariants(headers, decl.inject.header);
@@ -676,6 +746,12 @@ export class GhostNetworkSlot {
 
   hasInFlightRequests(instanceKey: string): boolean {
     return (this.inflight.get(instanceKey) ?? 0) > 0 || this.connections.count(instanceKey) > 0;
+  }
+
+  inFlightCount(): number {
+    let count = this.connections.activeExchangeCount() + this.mediaReadsInflight + this.exchangeInflight.size;
+    for (const active of this.inflight.values()) count += active;
+    return count;
   }
 
   disposeGhost(instanceKey: string): void {
@@ -1205,7 +1281,7 @@ export class GhostNetworkSlot {
               error: null,
               usedExchange: false,
               oauthInjected: new Map<string, string>(),
-              connectionInjected: new Map<string, { membershipId: string; audience: string; hostname: string }>(),
+              connectionInjected: new Map<string, ConnectionInjectedKey>(),
               ghCliToken: null,
             };
           })()
@@ -1276,10 +1352,7 @@ export class GhostNetworkSlot {
             this.deps.oauthTokens?.invalidateAccessToken(instanceKey, secretKey, accountId);
           }
           for (const input of connectionInjected.values()) {
-            this.deps.connectionTokens?.invalidate({
-              membershipId: input.membershipId,
-              audience: input.audience,
-            });
+            this.deps.connectionTokens?.invalidate(connectionInvalidationInput(input));
           }
           const reInject = await this.injectSecrets(
             instanceKey,
@@ -1291,6 +1364,7 @@ export class GhostNetworkSlot {
             authAccount,
             credentialGuards,
             asMode === 'stream',
+            oauthInjected,
           );
           assertStillValid();
           if (reInject.error) return { ok: false, message: reInject.error };
@@ -1333,6 +1407,7 @@ export class GhostNetworkSlot {
                 authAccount,
                 credentialGuards,
                 asMode === 'stream',
+                oauthInjected,
               );
               assertStillValid();
               if (hopInject.error) return { ok: false, message: hopInject.error };
@@ -1344,11 +1419,7 @@ export class GhostNetworkSlot {
             }
           }
           if (currentConnectionInjected.size > 0) {
-            let current: {
-              membershipId: string;
-              audience: string;
-              allowedHosts: readonly string[];
-            } | null = null;
+            let current: ConnectionTokenResolution | null = null;
             try {
               current = this.deps.connectionTokens?.resolve(instanceKey) ?? null;
             } catch {
@@ -1360,13 +1431,20 @@ export class GhostNetworkSlot {
                 (input) =>
                   input.membershipId === current.membershipId
                   && input.audience === current.audience
+                  && (input.kind ?? 'organization') === (current.kind ?? 'organization')
+                  && input.releaseId === current.releaseId
+                  && input.revision === current.revision
                   && input.hostname === currentUrl.hostname
                   && current.allowedHosts.includes(input.hostname),
               );
             if (!stillCurrent) {
+              const organizationOnly = [...currentConnectionInjected.values()]
+                .every((input) => (input.kind ?? 'organization') === 'organization');
               return {
                 ok: false,
-                message: 'Cindy 企业账号已切换，本次请求已取消，请重试',
+                message: organizationOnly
+                  ? 'Cindy 企业账号已切换，本次请求已取消，请重试'
+                  : 'Cindy 账号或插件版本已变化，本次请求已取消，请重试',
               };
             }
           }
@@ -1474,10 +1552,7 @@ export class GhostNetworkSlot {
           )
         ) {
           for (const input of responseConnectionInjected.values()) {
-            this.deps.connectionTokens?.invalidate({
-              membershipId: input.membershipId,
-              audience: input.audience,
-            });
+            this.deps.connectionTokens?.invalidate(connectionInvalidationInput(input));
           }
           this.deps.log?.info('ghost fetch-request Connection 401 cache invalidated without replay', { ghostId: instanceKey, callId, method: responseMethod, host: url.hostname,
           });
@@ -1790,14 +1865,12 @@ export class GhostNetworkSlot {
     authAccount?: string,
     credentialGuards: Array<() => void> = [],
     retainDirectCredential = false,
+    pinnedOauthAccounts?: ReadonlyMap<string, string>,
   ): Promise<{
     error: string | null;
     usedExchange: boolean;
     oauthInjected: Map<string, string>;
-    connectionInjected: Map<
-      string,
-      { membershipId: string; audience: string; hostname: string }
-    >;
+    connectionInjected: Map<string, ConnectionInjectedKey>;
     ghCliToken: string | null;
   }> {
     const hostname = target.hostname;
@@ -1806,18 +1879,23 @@ export class GhostNetworkSlot {
     let usedExchange = false;
     let ghCliToken: string | null = null;
     const oauthInjected = new Map<string, string>();
-    const connectionInjected = new Map<
-      string,
-      { membershipId: string; audience: string; hostname: string }
-    >();
+    const connectionInjected = new Map<string, ConnectionInjectedKey>();
     for (const secret of secrets) {
-      const scope = secret.inject.hosts ?? allHosts.filter(pattern => !pattern.includes('://'));
-      if (!scope.some(pattern => ghostNetworkTargetMatches(pattern, target))) continue;
+      const injections = ghostSecretInjections(secret.inject).filter(inject =>
+        ghostSecretInjectionScope(inject, allHosts).some(pattern => ghostNetworkTargetMatches(pattern, target)));
+      if (injections.length === 0) continue;
       if (!defaultTls && secret.source !== undefined && secret.source !== 'user') continue;
       if (target.protocol !== 'https:' && target.protocol !== 'wss:') {
         return { error: '凭证仅允许通过 HTTPS/WSS 注入，明文来源不提供托管凭证', usedExchange, oauthInjected, connectionInjected, ghCliToken };
       }
-      const resolved = await this.resolveSecretValue(instanceKey, secret, hostname, authAccount, retainDirectCredential);
+      const resolved = await this.resolveSecretValue(
+        instanceKey,
+        secret,
+        hostname,
+        authAccount,
+        retainDirectCredential,
+        pinnedOauthAccounts?.get(secret.key),
+      );
       if ('error' in resolved) {
         return { error: resolved.error, usedExchange, oauthInjected, connectionInjected, ghCliToken };
       }
@@ -1828,7 +1906,7 @@ export class GhostNetworkSlot {
       if (resolved.connectionTokenKey !== undefined) {
         connectionInjected.set(secret.key, resolved.connectionTokenKey);
       }
-      headers[secret.inject.header] = secret.inject.format.replace('{value}', () => resolved.value);
+      for (const inject of injections) headers[inject.header] = inject.format.replace('{value}', () => resolved.value);
     }
     const connections = this.deps.connections;
     if (defaultTls && connectionDecls.length > 0 && connections) {
@@ -1865,12 +1943,13 @@ export class GhostNetworkSlot {
     hostname: string,
     authAccount?: string,
     retainDirectCredential = false,
+    pinnedOauthAccount?: string,
   ): Promise<
     | {
         value: string;
         oauthAccountId?: string;
         assertCurrent?(): void;
-        connectionTokenKey?: { membershipId: string; audience: string; hostname: string };
+        connectionTokenKey?: ConnectionInjectedKey;
         ghCliToken?: string;
       }
     | { error: string }
@@ -1913,11 +1992,7 @@ export class GhostNetworkSlot {
       if (!manager) {
         return { error: 'Cindy 企业身份通道未就绪，请升级应用或反馈' };
       }
-      let resolution: {
-        membershipId: string;
-        audience: string;
-        allowedHosts: readonly string[];
-      } | null;
+      let resolution: ConnectionTokenResolution | null;
       try {
         resolution = manager.resolve(instanceKey);
       } catch {
@@ -1928,17 +2003,32 @@ export class GhostNetworkSlot {
         this.deps.log?.warn('ghost Connection audience resolution returned no result', { ghostId: instanceKey,
           host: hostname,
         });
-        return { error: '当前 Cindy 企业身份不可用于此插件，请确认已登录正确的企业账号' };
+        let rejection: ConnectionAudienceRejection = 'organization';
+        try {
+          rejection = manager.explain?.(instanceKey) ?? 'organization';
+        } catch {
+          rejection = 'organization';
+        }
+        return { error: connectionAudienceRejectionMessage(rejection) };
       }
+      const tokenKind = resolution.kind ?? 'organization';
       if (!resolution.allowedHosts.includes(hostname)) {
         this.deps.log?.warn('ghost Connection audience host rejected', { ghostId: instanceKey,
           host: hostname,
         });
-        return { error: '当前 Cindy 企业身份不可用于此服务地址' };
+        return { error: tokenKind === 'organization' ? '当前 Cindy 企业身份不可用于此服务地址' : '当前 Cindy 身份不可用于此服务地址' };
       }
-      const tokenInput = {
+      const tokenInput: ConnectionTokenInput = {
         membershipId: resolution.membershipId,
         audience: resolution.audience,
+        ...(tokenKind !== 'organization'
+          ? {
+              kind: tokenKind,
+              hostname,
+              ...(resolution.releaseId !== undefined ? { releaseId: resolution.releaseId } : {}),
+              ...(resolution.revision !== undefined ? { revision: resolution.revision } : {}),
+            }
+          : {}),
       };
       try {
         const token = await manager.getToken(tokenInput);
@@ -1948,15 +2038,19 @@ export class GhostNetworkSlot {
           assertCurrent: retainDirectCredential ? () => {
             const current = manager.resolve(instanceKey);
             if (!current || current.membershipId !== tokenInput.membershipId || current.audience !== tokenInput.audience ||
+                (current.kind ?? 'organization') !== tokenKind || current.releaseId !== resolution.releaseId || current.revision !== resolution.revision ||
                 !current.allowedHosts.includes(hostname)) throw new Error('CREDENTIAL_CHANGED');
           } : undefined,
         };
       } catch (error) {
-        this.deps.log?.warn('ghost Connection token issuance failed', { ghostId: instanceKey,
-          host: hostname,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return { error: '暂时无法获取 Cindy 企业身份，请检查网络后重试' };
+        if (!(error instanceof ConnectionTokenError && error.cached)) {
+          this.deps.log?.warn('ghost Connection token issuance failed', { ghostId: instanceKey,
+            host: hostname,
+            kind: tokenKind,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return { error: connectionTokenFailureMessage(tokenKind, error) };
       }
     }
     if (secret.source === 'oauth') {
@@ -1967,7 +2061,12 @@ export class GhostNetworkSlot {
       if (!mgr) {
         return { error: 'OAuth 凭证通道未就绪(主机未接线),请升级应用或反馈' };
       }
-      const result = await mgr.getFreshAccessToken(instanceKey, secret.key, secret.oauth, authAccount);
+      const result = await mgr.getFreshAccessToken(
+        instanceKey,
+        secret.key,
+        secret.oauth,
+        authAccount ?? pinnedOauthAccount,
+      );
       if (!result.ok) {
         switch (result.error) {
           case 'NO_CLIENT_CONFIG':
@@ -1975,12 +2074,15 @@ export class GhostNetworkSlot {
           case 'NO_ACCOUNT':
             return { error: `凭证「${secret.label}」尚未连接账号(或指定的账号不存在)——请到主界面侧边栏「插件」的本插件详情页点「连接账号」完成授权` };
           case 'AUTH_EXPIRED':
-            return { error: `凭证「${secret.label}」的账号授权已失效——请到主界面侧边栏「插件」的本插件详情页重新连接该账号` };
+            return { error: formatOauthExpiredMessage(secret.label, result, authAccount !== undefined) };
           case 'BROKER_FORBIDDEN':
             return { error: `凭证「${secret.label}」当前身份无权使用授权 broker` };
           case 'NETWORK':
             return { error: `凭证「${secret.label}」刷新令牌时网络失败,请稍后重试` };
           default:
+            if (result.reauthorizationSuggested) {
+              return { error: `凭证「${secret.label}」：${formatOauthReconnectSuggestion(result.reused === true)}` };
+            }
             return { error: `凭证「${secret.label}」刷新令牌失败${result.detail ? `:${result.detail}` : ''},请稍后重试` };
         }
       }

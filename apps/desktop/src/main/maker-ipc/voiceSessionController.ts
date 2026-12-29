@@ -22,6 +22,7 @@ import {
   type TaskInboxRow,
   type TaskInboxViewItem,
 } from '../localDb/taskInboxViewCore.js';
+import type { AutoRunTiming } from '@cindy/maker-shared/live-task-priority';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import {
@@ -29,6 +30,7 @@ import {
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
 import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility.js';
+import { nonTerminalBoundaryMessageSql } from '../localDb/sessionTerminal.js';
 import type { ControlSteerOutcome } from './agent-input-coordinator.desktop.js';
 import type { PersistedSessionActivityFacts } from './sessionActivityProjection.js';
 import type { SessionQueueInspectionEntry } from './sessionQueueInspection.js';
@@ -66,6 +68,11 @@ export const VOICE_VISIBLE_SESSIONS_SQL = `SELECT
   s.user_send_at AS userSendAt,
   s.last_activity_at AS lastActivityAt,
   s.inbox_handled_at AS inboxHandledAt,
+  s.im_channel AS imChannel,
+  s.im_bot_context_id AS imBotContextId,
+  s.im_user_id AS imUserId,
+  s.feishu_bot_app_id AS feishuBotAppId,
+  s.feishu_open_id AS feishuOpenId,
   s.active_turn_started_at AS activeTurnStartedAt,
   s.last_turn_ended_at AS lastTurnEndedAt,
   s.cleared_at AS clearedAt,
@@ -80,12 +87,13 @@ LEFT JOIN messages tail ON tail.rowid = (
   SELECT m.rowid FROM messages m
   WHERE m.session_id = s.id AND m.rewind_at IS NULL
     AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+    AND ${nonTerminalBoundaryMessageSql('m')}
   ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1
 )
 WHERE s.status = 'active'
   AND s.hidden_at IS NULL
   AND ${remoteVisibleSessionSql('s')}
-  AND s.source IN ('desktop', 'feishu', 'slack', 'telegram', 'x', 'discord', 'discord-hook', 'wechat', 'dingtalk', 'wecom', 'imessage', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
+  AND s.source IN ('desktop', 'feishu', 'slack', 'telegram', 'x', 'discord', 'discord-hook', 'wechat', 'dingtalk', 'wecom', 'wecom-hook', 'dingtalk-hook', 'imessage', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
   AND (s.orca_role IS NULL OR s.orca_role != 'worker')`;
 
 export const VOICE_OPEN_TASK_SQL = `SELECT id, title FROM sessions
@@ -183,6 +191,7 @@ export interface VoiceSessionControllerDeps {
   ): number | null | 'locked';
   queryVisibleSessions?(): Promise<VoiceVisibleSessionRow[]>;
   queryFollowingSessionIds?(): Promise<ReadonlySet<string>>;
+  queryAutoRunTimings?(): Promise<ReadonlyMap<string, readonly AutoRunTiming[]>>;
   isProjectMuted?(row: VoiceVisibleSessionRow): boolean;
   createBatchActivityReader?(
     persisted: ReadonlyMap<string, PersistedSessionActivityFacts>,
@@ -771,9 +780,10 @@ export function createVoiceSessionController(
           reason: 'TASK_LIST_UNAVAILABLE',
         };
       }
-      const [rows, followingSessionIds] = await Promise.all([
+      const [rows, followingSessionIds, autoRunTimings] = await Promise.all([
         deps.queryVisibleSessions(),
         deps.queryFollowingSessionIds ? deps.queryFollowingSessionIds() : Promise.resolve(undefined),
+        deps.queryAutoRunTimings?.(),
       ]);
       const persisted = buildPersistedActivityFactsMap(rows);
       const readActivity =
@@ -793,6 +803,7 @@ export function createVoiceSessionController(
           readActivity,
           getLiveSession: deps.getLiveSession,
           followingSessionIds,
+          autoRunTimings,
           isProjectMuted: deps.isProjectMuted,
           now: deps.now,
         },

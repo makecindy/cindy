@@ -23,6 +23,7 @@ interface WindowControlsProps {
   onMinimize?: () => void | Promise<void>;
   showMinimize?: boolean;
   onClose?: () => void | Promise<void>;
+  hideClose?: boolean;
 }
 
 const DEFAULT_ICON_CLASS = 'text-titlebar-icon';
@@ -58,6 +59,7 @@ export function WindowControls({
   onMinimize,
   showMinimize = true,
   onClose,
+  hideClose = false,
 }: WindowControlsProps = {}) {
   const [showCloseDialog, setShowCloseDialog] = useState(false);
   const [showCloseBehaviorDialog, setShowCloseBehaviorDialog] = useState(false);
@@ -276,7 +278,7 @@ export function WindowControls({
         >
           {isMaximized ? <WindowRestoreIcon size={14} /> : <Square size={14} />}
         </button>
-        {closing ? (
+        {!hideClose && (closing ? (
           <span
             role="button"
             aria-disabled="true"
@@ -302,7 +304,7 @@ export function WindowControls({
           >
             <X size={14} />
           </button>
-        )}
+        ))}
       </div>
       <ConfirmDialog
         open={showCloseBehaviorDialog}

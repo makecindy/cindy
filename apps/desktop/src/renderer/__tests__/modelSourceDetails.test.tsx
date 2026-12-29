@@ -147,6 +147,26 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  it('follows a group member with the same provider ID and clears its account when unassigned', () => {
+    const owner = provider('anthropic', 'claude');
+    const member: ProviderView = { ...owner, subscriptionAccount: { source: 'oauth', identity: 'member@example.test' } };
+    reads.remoteClaude.mockReturnValue({ subscriptionType: 'pro', sevenDay: { utilization: 60 } });
+    const tree = (running: boolean) => (
+      <ModelSourceUsageProvider providers={[owner]} scope={{ deviceId: 'studio' }}
+        groupUsageOf={() => running
+          ? { kind: 'running', deviceName: 'Laptop', usage: { provider: member, scope: { deviceId: 'laptop' } } }
+          : { kind: 'unassigned' }}>
+        <ModelSourceDetails providerId={owner.id} label="Claude" modelId="opus" accountIdentity="studio@example.test" />
+      </ModelSourceUsageProvider>
+    );
+    const view = render(tree(true));
+    expect(view.container.textContent).toContain('member@example.test');
+    expect(view.container.textContent).toContain('40%');
+    expect(reads.remoteClaude).toHaveBeenCalledWith('laptop', 'anthropic');
+    view.rerender(tree(false));
+    expect(view.container.textContent).toBe('Claude');
+  });
+
   it('reads official balances by local runtime and hides stale or rejected snapshots without percentages', async () => {
     const connection: ProviderView = {
       ...provider('deepseek-with-relay'), auth: { method: 'apiKey' }, access: { kind: 'api' },
@@ -915,7 +935,7 @@ describe('model source second line', () => {
     }
   });
 
-  it('renders bound Coding Plan quota in local model details and never reads it for a remote directory', async () => {
+  it('labels each local Bailian Coding Plan window in the title and skips remote directories', async () => {
     const coding: ProviderView = {
       ...provider('bailian-coding'),
       auth: { method: 'apiKey' },
@@ -928,7 +948,11 @@ describe('model source second line', () => {
       stale: false,
       snapshot: {
         kind: 'bailian-coding-quota', level: 'pro', fetchedAt: now,
-        windows: [{ id: 'perWeek', remaining: 62, total: 100, resetsAt: now + 60_000 }],
+        windows: [
+          { id: 'per5Hour', remaining: 80, total: 100, resetsAt: now + 2 * 3_600_000 },
+          { id: 'perWeek', remaining: 60, total: 100, resetsAt: now + 2 * 86_400_000 },
+          { id: 'perBillMonth', remaining: 25, total: 100, resetsAt: now + 10 * 86_400_000 },
+        ],
       },
     }));
     vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
@@ -937,13 +961,19 @@ describe('model source second line', () => {
       await act(async () => {});
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
       expect(view.container.textContent).toContain('pro');
-      expect(view.container.textContent).toContain('62%');
+      const row = view.container.querySelector('[data-model-source-details]');
+      expect(row?.textContent).toContain('10天 25%');
+      expect(row?.textContent).not.toContain('limit_month_total');
+      const title = row?.getAttribute('title');
+      expect(title).toContain('providerAccountUsage.kimi.limit_5h · 2小时 · 剩余 80%');
+      expect(title).toContain('providerAccountUsage.kimi.limit_7d · 2天 · 剩余 60%');
+      expect(title).toContain('providerAccountUsage.kimi.limit_month_total · 10天 · 剩余 25%');
       view.unmount();
       const remote = render(
         <ModelSourceUsageProvider providers={[coding]} scope={{ deviceId: 'remote-peer' }}>{details(coding.id, 'qwen3')}</ModelSourceUsageProvider>,
       );
       await act(async () => {});
-      expect(remote.container.textContent).not.toContain('62%');
+      expect(remote.container.textContent).not.toContain('25%');
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
     } finally {
       cleanup();
@@ -1143,7 +1173,7 @@ describe('model source second line', () => {
         expect(view.container.querySelector('[data-model-source-details]')?.getAttribute('title')).toContain('34');
         expect(view.container.textContent).not.toContain('a@example.test');
       }
-      expect(reads.claude).not.toHaveBeenCalledWith(true, 'anthropic');
+      expect(reads.claude.mock.calls.some(([enabled, id]) => enabled && id === 'anthropic')).toBe(false);
     },
   );
 
@@ -1633,7 +1663,7 @@ describe('model source for an existing task on a subscription account pool', () 
     expect(view.container.textContent).toContain('b@example.test · Max');
     expect(view.container.textContent).toContain('80%');
     expect(view.container.textContent).not.toMatch(/a@example|Pro|7%/);
-    expect(reads.claude).not.toHaveBeenCalledWith(true, 'anthropic');
+    expect(reads.claude.mock.calls.some(([enabled, id]) => enabled && id === 'anthropic')).toBe(false);
     expect(reads.remoteClaude).not.toHaveBeenCalledWith('group-member', 'anthropic');
     const query = { action: 'session', providerId: 'anthropic', sessionId: taskId, nativeSessionId: 'sdk-1' };
     if (deviceId) expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:subscription-accounts', [query]);
@@ -1794,7 +1824,7 @@ describe('synthetic source-route providers never query per-provider usage or poo
           </ModelSourceUsageProvider>,
         );
         await act(async () => {});
-        expect(reads.codex).not.toHaveBeenCalledWith(true, expect.stringMatching(/^sroute:/));
+        expect(reads.codex.mock.calls.some(([enabled, id]) => enabled && /^sroute:/.test(id))).toBe(false);
         expect(reads.web).not.toHaveBeenCalledWith(
           undefined,
           'codex',

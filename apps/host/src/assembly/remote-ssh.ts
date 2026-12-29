@@ -9,6 +9,7 @@ declare module './family-ports.js' {
 export const remoteSshAssembly = {
   ports: { remoteSsh: s => ({ getSshRuntime: () => s.remoteSsh?.getSshRuntime() ?? null }) },
   ...REMOTE_SSH_REPLY_SCOPE,
+  nativeOwnerPushChannels: ['maker:remote-ssh:status-changed', 'maker:remote-ssh:cc-mgr-upgrade-available'],
   resultFields: REMOTE_SSH_RESULT_FIELDS,
   bind: ctx => remoteSshIpcBindings(ctx.remoteSsh),
 } satisfies HostFamilyAssembly;

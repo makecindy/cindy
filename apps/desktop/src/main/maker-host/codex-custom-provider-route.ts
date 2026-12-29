@@ -136,8 +136,16 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
     ),
     responseRoutingByModel: Object.fromEntries(
       responseModels.map((model) => {
-        if (!model.route) return [model.id, { ...frozenRouting }];
         const inherited = { ...frozenRouting };
+        if (
+          provider.source === 'user'
+          && effectiveModelWireProtocol(model, routing) === 'openai-responses'
+          && frozenRouting.authStrategy !== 'oauth-passthrough'
+          && inherited.supportsResponsesCustomTools === undefined
+        ) {
+          inherited.supportsResponsesCustomTools = false;
+        }
+        if (!model.route) return [model.id, inherited];
         delete inherited.requestPath;
         return [
           model.id,
@@ -154,6 +162,7 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
 }
 
 export function codexCustomProviderConfigSignature(config: CustomProviderConfig): string {
+  if (config.runtimes.codex?.supportsImageGeneration !== true) return '';
   const route = routeForProvider(buildUserProvider(config));
   if (!route) return '';
   return createHash('sha256')
@@ -277,7 +286,8 @@ export function crossesCodexAppliedCustomProviderIdentity(
 
 export function isAppliedCodexCustomProviderIdentity(providerId: string | null | undefined): boolean {
   const actual = providerId?.trim() || null;
-  return actual !== null && appliedCustomProviderRoutes.some(
+  if (actual === null) return false;
+  return [...appliedCustomProviderRoutes, ...Array.from(scopedAppliedCustomProviderRoutes.values()).flat()].some(
     (route) => route.modelProviderId === actual,
   );
 }

@@ -41,6 +41,7 @@ function pageCleanup(page: string, recording: boolean, starting: boolean) {
   const abort = vi.fn();
   const retryAbort = vi.fn();
   const discardPendingPrewarm = vi.fn();
+  const cancelHoldToTalk = vi.fn();
   const audio = { category: "playback", active: true };
   const setAudioModeAsync = vi.fn(async () => {
     audio.category = "ambient";
@@ -65,6 +66,8 @@ function pageCleanup(page: string, recording: boolean, starting: boolean) {
     setComposerVoiceHoldArmed: vi.fn(),
     voiceCaretPlacementSeqRef: { current: 0 },
     setVoiceCaretPlacementPending: vi.fn(),
+    holdToTalkHybridDriverRef: { current: { cancel: cancelHoldToTalk } },
+    holdToTalkDraftSnapshotRef: { current: {} },
     discardPendingPrewarm,
     setAudioModeAsync,
   };
@@ -82,6 +85,7 @@ function pageCleanup(page: string, recording: boolean, starting: boolean) {
     abort,
     retryAbort,
     discardPendingPrewarm,
+    cancelHoldToTalk,
     audio,
     setAudioModeAsync,
     bindings,
@@ -107,6 +111,8 @@ describe.each(["new.tsx", "[sessionId].tsx"])("%s audio cleanup", (page) => {
       expect(run.bindings.voiceControllerSessionRef).toEqual({ current: null });
       expect(run.bindings.voiceStartupSeqRef).toEqual({ current: 2 });
       if (page === "[sessionId].tsx") {
+        expect(run.cancelHoldToTalk).toHaveBeenCalledOnce();
+        expect(run.bindings.holdToTalkDraftSnapshotRef).toEqual({ current: null });
         expect(run.bindings.setVoiceState).toHaveBeenCalledWith("idle");
         expect(run.bindings.setVoiceCaretPlacementPending).toHaveBeenCalledWith(false);
         expect(run.bindings.voiceCaretPlacementSeqRef).toEqual({ current: 1 });

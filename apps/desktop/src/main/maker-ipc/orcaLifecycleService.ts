@@ -3,6 +3,7 @@ import type { OrcaWorkerCreateRequest } from './orcaWorkerDefaults';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
+import { createLogger } from '../logger.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
 import { buildUiAssignmentInitialTask } from './orcaUiAssignment.js';
 import type { DispatchWorkerTaskResult, OrcaWorkerEffort } from './orcaTeamService.js';
@@ -18,6 +19,8 @@ import {
   resolveOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
+
+const log = createLogger('orca-lifecycle');
 
 export const ORCA_WORKER_READY_MESSAGE =
   '[系统] Orca Worker 已就绪，当前没有待执行任务。不要调用任何工具来等待、观察或轮询 Lead。只回复一句简短确认并立即结束本轮；Lead 后续会主动发送任务。';
@@ -38,8 +41,10 @@ export interface OrcaEnableTeamParams {
   label?: string;
   model?: string;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
   effort?: OrcaWorkerEffort;
   fast?: boolean | 'ultrafast';
+  carriedFast?: boolean | 'ultrafast';
   providerId?: string | null;
   delegateTask?: string;
   deferDelegateTask?: boolean;
@@ -58,6 +63,8 @@ export interface OrcaStartTeamParams {
   admittedLeadAgentKind?: EngineKind;
   workerPermissionMode?: OrcaWorkerPermissionMode;
   persistWorkerPermissionMode?: boolean;
+  confirmedWorkerPermissionUpgrade?: boolean;
+  requireNewTeam?: true;
 }
 
 type OrcaInternalFailure = {
@@ -73,7 +80,8 @@ export type OrcaStartTeamResult =
       workerPermissionMode: OrcaWorkerPermissionMode;
       reused?: boolean;
     }
-  | OrcaInternalFailure;
+  | OrcaInternalFailure
+  | { ok: false; errorCode: 'ALREADY_ENABLED'; message: string };
 
 export type OrcaEnableTeamResult =
   | {
@@ -87,6 +95,7 @@ export type OrcaEnableTeamResult =
       dispatchOutcome?: DispatchWorkerTaskResult['dispatchOutcome'];
     }
   | Extract<OrcaWorkerCreationResult, { ok: false }>
+  | (OrcaInternalFailure & { teamEnableRolledBack: true })
   | {
       ok: false;
       errorCode: 'ALREADY_EXISTS' | 'INTERNAL' | 'INVALID_PARAMS';
@@ -95,6 +104,7 @@ export type OrcaEnableTeamResult =
 
 export interface OrcaLifecycleDeps {
   getActiveTeamByLead(leadSessionId: string): Promise<OrcaTeamSnapshot | null>;
+  getTeamByLeadSession(leadSessionId: string): Promise<(OrcaTeamSnapshot & { status: string }) | null>;
   createActiveTeam(leadSessionId: string): Promise<OrcaTeamSnapshot>;
   setTeamWorkerPermissionMode?(teamId: string, mode: OrcaWorkerPermissionMode | null): Promise<void>;
   isOrphanedTeamInit(teamId: string): Promise<boolean>;
@@ -104,7 +114,7 @@ export interface OrcaLifecycleDeps {
     permissionMode?: OrcaWorkerPermissionMode;
     assertCurrent: () => Promise<void>;
   }>;
-  setWorkerPermissionMode(workerPermissionMode: OrcaWorkerPermissionMode): void | Promise<void>;
+  setWorkerPermissionMode(workerPermissionMode: OrcaWorkerPermissionMode, confirmedUpgrade?: boolean): void | Promise<void>;
   createWorkerInTeam(params: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & OrcaWorkerCreateRequest, assertCurrent?: () => Promise<void>,
     onCreated?: OrcaWorkerCreatedCallback): Promise<OrcaWorkerCreationResult>;
   notifyBotJoinedCollab?(params: { botId: string; leadSessionId: string; workerSessionId: string }, check?: () => void): Promise<void>;
@@ -140,7 +150,7 @@ export interface OrcaLifecycleDeps {
     workerId: string;
     workerSessionId: string;
     releaseCreatedSession?: () => Promise<void>;
-  }, check?: () => void): Promise<void>;
+  }, check?: () => void): Promise<boolean>;
   promoteSideChatLead?(leadSessionId: string, teamId: string, workerId: string,
     assertCurrent?: () => Promise<void>, assertCommit?: () => void): Promise<void>;
   broadcastSessionCreated(sessionId: string): void;
@@ -150,7 +160,7 @@ export interface OrcaLifecycleDeps {
 export interface OrcaLifecycleService {
   getLeadPermissionMode?(leadSessionId: string): Promise<string | null | undefined> | string | null | undefined;
   startTeam(params: OrcaStartTeamParams, assertCurrent?: () => Promise<void>): Promise<OrcaStartTeamResult>;
-  createWorker(params: OrcaWorkerCreateRequest, check?: () => void): Promise<OrcaWorkerCreationResult>;
+  createWorker(params: OrcaWorkerCreateRequest & { savedTeamId?: string }, check?: () => void): Promise<OrcaWorkerCreationResult>;
   enableTeam(params: OrcaEnableTeamParams, check?: () => void): Promise<OrcaEnableTeamResult>;
 }
 
@@ -182,8 +192,10 @@ function normalizeEnableParams(params: OrcaEnableTeamParams): OrcaWorkerCreatePa
     agent: params.workerAgent,
     model: params.model?.trim() || undefined,
     modelGroup: params.modelGroup,
+    routeTaskEffort: params.routeTaskEffort,
     effort: params.effort,
     fast: params.fast,
+    ...(params.carriedFast ? { carriedFast: params.carriedFast } : {}),
     providerId: params.providerId,
     initialTask: delegateTask,
     ...(params.executionDeviceId
@@ -235,6 +247,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       teamId?: string;
       teamWorkerPermissionMode?: OrcaWorkerPermissionMode | null;
       persistPreference?: boolean;
+      confirmedUpgrade?: boolean;
     },
   ): Promise<{ workerPermissionMode: OrcaWorkerPermissionMode; assertCurrent?: () => Promise<void> }> {
     if (override?.permissionMode !== undefined) return { workerPermissionMode: override.permissionMode, assertCurrent: override.assertCurrent };
@@ -255,7 +268,8 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     const resolved = resolveOrcaWorkerPermissionMode(explicitMode);
     await override?.assertCurrent();
     if (options?.persistPreference !== false) {
-      await deps.setWorkerPermissionMode(resolved);
+      if (options?.confirmedUpgrade === undefined) await deps.setWorkerPermissionMode(resolved);
+      else await deps.setWorkerPermissionMode(resolved, options.confirmedUpgrade);
     }
     return { workerPermissionMode: resolved, assertCurrent: override?.assertCurrent };
   }
@@ -331,11 +345,11 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     return check ? { ...original, assertCurrent: async () => { await original?.assertCurrent(); check(); } } : original;
   }
 
-  async function createWorker(params: OrcaWorkerCreateRequest, check?: () => void): Promise<OrcaWorkerCreationResult> {
+  async function createWorker(params: OrcaWorkerCreateRequest & { savedTeamId?: string }, check?: () => void): Promise<OrcaWorkerCreationResult> {
     const override = await creationAuthority(params.leadSessionId, check);
     const team = await deps.getActiveTeamByLead(params.leadSessionId);
     await override?.assertCurrent();
-    if (!team) {
+    if (!team || (params.savedTeamId && params.savedTeamId !== team.id)) {
       return { ok: false, errorCode: 'NOT_FOUND', message: 'no active team for this lead' };
     }
     const { workerPermissionMode, assertCurrent } = await workerPermissionModeForCreate(
@@ -347,6 +361,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         teamWorkerPermissionMode: params.followsWorkerPermissionDefault
           ? null
           : (team.workerPermissionMode ?? null),
+        persistPreference: params.followsWorkerPermissionDefault !== true && !params.savedTeamId,
       },
     );
     const initialTask = hasNonEmptyInitialTask(params.initialTask) ? params.initialTask : undefined;
@@ -358,7 +373,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       assertLease: check,
       workerPermissionMode,
     }, assertCurrent, (guard, release) => { assertCreatedCurrent = guard; releaseCreatedSession = release; });
-    if (!created.ok) return created;
+    if (!created.ok || created.recovered) return created;
     const abandonCreatedWorker = async (err: unknown) => {
       await rollbackWorkerUnderLease({
         workerId: created.workerId,
@@ -419,14 +434,15 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     workerId: string;
     workerSessionId: string;
     releaseCreatedSession?: () => Promise<void>;
-  }, check?: () => void): Promise<void> {
+  }, check?: () => void): Promise<boolean> {
     const lost = leaseRejection(check);
     if (lost) {
       await worker.releaseCreatedSession?.().catch(() => undefined);
       throw lost.error;
     }
-    await deps.rollbackCreatedWorker(worker, check).catch(() => undefined);
+    const removed = await deps.rollbackCreatedWorker(worker, check).catch(() => false);
     check?.();
+    return removed;
   }
 
   async function failCreatedTeam(params: {
@@ -436,24 +452,33 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     workerSessionId?: string;
     releaseCreatedSession?: () => Promise<void>;
     clearLeadVendorOptions?: boolean;
+    confirmReadyRollback?: () => Promise<boolean>;
     err?: unknown;
     failure?: Extract<OrcaEnableTeamResult, { ok: false }>;
     check?: () => void;
   }): Promise<Extract<OrcaEnableTeamResult, { ok: false }>> {
+    let removed = false;
     if (params.workerId && params.workerSessionId) {
-      await rollbackWorkerUnderLease({
+      removed = await rollbackWorkerUnderLease({
         workerId: params.workerId,
         workerSessionId: params.workerSessionId,
         releaseCreatedSession: params.releaseCreatedSession,
       }, params.check);
     }
     params.check?.();
-    await deps.markTeamEnded(params.teamId, 'failed').catch(() => undefined);
+    const ended = await deps.markTeamEnded(params.teamId, 'failed').then(() => true, () => false);
     params.check?.();
-    await deps.setSessionOrcaRole(params.leadSessionId, null).catch(() => undefined);
+    const cleared = await deps.setSessionOrcaRole(params.leadSessionId, null).then(() => true, () => false);
     if (params.clearLeadVendorOptions) {
       params.check?.();
-      await deps.clearLeadVendorOptions(params.leadSessionId).catch(() => undefined);
+      const reset = await deps.clearLeadVendorOptions(params.leadSessionId).then(() => true, () => false);
+      params.check?.();
+      if (params.confirmReadyRollback) {
+        const confirmed = removed && ended && cleared && reset && await params.confirmReadyRollback().catch(() => false);
+        params.check?.();
+        log.warn('First Worker ready turn failed', { removed, ended, cleared, reset, confirmed });
+        if (confirmed) return { ...internalFailure(params.err), teamEnableRolledBack: true };
+      }
     }
     params.check?.();
     return params.failure ?? internalFailure(params.err);
@@ -487,6 +512,8 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     const existing = await deps.getActiveTeamByLead(params.leadSessionId);
     await assertCurrent?.();
     await override?.assertCurrent();
+    if (existing && params.requireNewTeam)
+      return { ok: false, errorCode: 'ALREADY_ENABLED', message: '当前协同已开启，请使用 create_workers。' };
     const admission = await workerPermissionModeForCreate(
       params.leadSessionId,
       params.workerPermissionMode,
@@ -495,6 +522,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         teamId: existing?.id,
         teamWorkerPermissionMode: existing?.workerPermissionMode ?? null,
         persistPreference: params.persistWorkerPermissionMode,
+        confirmedUpgrade: params.confirmedWorkerPermissionUpgrade,
       },
     );
     const { workerPermissionMode } = admission;
@@ -645,6 +673,12 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         workerSessionId: created.workerSessionId,
         releaseCreatedSession,
         clearLeadVendorOptions: true,
+        confirmReadyRollback: normalized.initialTask || created.executionDeviceId ? undefined : async () => {
+          await assertCreatedCurrent?.();
+          const latest = await deps.getTeamByLeadSession(params.leadSessionId);
+          await assertCreatedCurrent?.();
+          return latest?.id === team.id && latest.leadSessionId === params.leadSessionId && latest.status === 'failed';
+        },
         err,
       });
     }

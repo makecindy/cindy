@@ -7,6 +7,7 @@ import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue.js';
 import { commitStagedChanges, GitReviewCommitError } from './commitOps.js';
 import { GitReviewPushError, pushBranch } from './pushOps.js';
 import { applyFileBatch, applyHunkSelection, GitReviewStageError } from './stageOps.js';
+import { sameRepoRoot } from './worktreeFingerprint.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { readReviewData, parseTarget } from './readCore.js';
 import type {
@@ -14,6 +15,7 @@ import type {
   GitReviewDeps,
   ReviewCommitResult,
   ReviewDiffReadOptions,
+  ReviewFileOperationOptions,
   ReviewFileTarget,
   ReviewPushConfirmForce,
   ReviewPushResult,
@@ -122,14 +124,24 @@ export function createReviewWriteCommands(
     action: ReviewStageAction,
     targets: ReviewFileTarget[],
     deps: GitReviewDeps = defaults,
+    options: ReviewFileOperationOptions = {},
   ): Promise<ReviewStageOperationResult> {
     if (targets.length === 0) throwIpcError('INVALID_PARAMS', 'targets are required');
     try {
       return await runQueuedWrite(acquire, sessionId, deps, async () => {
         const scope = await deps.resolveScope(sessionId);
+        if (action === 'discard' && options.expectedRepoRoot) {
+          if (!scope.repoRoot || !(await sameRepoRoot(scope.repoRoot, options.expectedRepoRoot))) {
+            throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+          }
+        }
         const status = await deps.readStatus(scope);
-        const operation = await applyFileBatch(status.scope, status, action, targets);
-        const data = await readReviewData(sessionId, {}, deps);
+        const operation = await applyFileBatch(status.scope, status, action, targets, options);
+        const data = await readReviewData(
+          sessionId,
+          options.ignoreWhitespace ? { ignoreWhitespace: true } : {},
+          deps,
+        );
         return { data, operation };
       });
     } catch (err) {
@@ -220,13 +232,42 @@ export function createReviewWriteCommands(
   return { runReviewFileStageOperation, runReviewHunkStageOperation, runReviewCommit, runReviewPush };
 }
 
-export function parseTargets(payload: unknown): { sessionId: string; targets: ReviewFileTarget[] } {
+export function parseTargets(payload: unknown): {
+  sessionId: string;
+  targets: ReviewFileTarget[];
+  expectedRepoRoot?: string | null;
+  ignoreWhitespace?: boolean;
+} {
   const obj = requireObject(payload);
   const rawTargets = obj.targets;
   if (!Array.isArray(rawTargets)) throwIpcError('INVALID_PARAMS', 'targets must be an array');
+  let expectedRepoRoot: string | null | undefined;
+  if (obj.expectedRepoRoot !== undefined) {
+    if (obj.expectedRepoRoot === null) {
+      expectedRepoRoot = null;
+    } else if (
+      typeof obj.expectedRepoRoot === 'string' &&
+      obj.expectedRepoRoot.length > 0 &&
+      obj.expectedRepoRoot.length <= 4096 &&
+      !obj.expectedRepoRoot.includes('\0')
+    ) {
+      expectedRepoRoot = obj.expectedRepoRoot;
+    } else {
+      throwIpcError('INVALID_PARAMS', 'expectedRepoRoot must be a non-empty string or null');
+    }
+  }
+  let ignoreWhitespace: boolean | undefined;
+  if (obj.ignoreWhitespace !== undefined) {
+    if (typeof obj.ignoreWhitespace !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'ignoreWhitespace must be a boolean');
+    }
+    ignoreWhitespace = obj.ignoreWhitespace;
+  }
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     targets: rawTargets.map(parseTarget),
+    ...(expectedRepoRoot !== undefined ? { expectedRepoRoot } : {}),
+    ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
   };
 }
 export function parseCommitPayload(payload: unknown): { sessionId: string; message: string; includeUnstaged: boolean } {
@@ -277,6 +318,8 @@ export type GitReviewRemoteOpResult =
   | { ok: false; code: 'OVERSIZE' }
   | { ok: false; message: string };
 
+export const SSH_REVIEW_UNAVAILABLE = 'SSH workspace review is unavailable on the controlled device';
+
 function bad(message: string): GitReviewRemoteOpResult {
   return { ok: false, message };
 }
@@ -306,6 +349,10 @@ const READ_OPS = new Set([
   'markdown-preview',
 ]);
 
+export function isGitReviewReadOp(op: unknown): op is string {
+  return typeof op === 'string' && READ_OPS.has(op);
+}
+
 export async function handleGitReviewRemoteOp(
   args: GitReviewRemoteOpArgs,
   dispatchRemoteOp: (op: string, payload: unknown) => Promise<unknown>,
@@ -313,7 +360,7 @@ export async function handleGitReviewRemoteOp(
   if (!args || typeof args.op !== 'string') {
     return bad('invalid remote-op args');
   }
-  if (!READ_OPS.has(args.op)) {
+  if (!isGitReviewReadOp(args.op)) {
     return bad(`unknown op: ${args.op}`);
   }
   try {
@@ -324,7 +371,7 @@ export async function handleGitReviewRemoteOp(
     const message = err instanceof Error ? err.message : String(err);
     if (/\[SSH_[A-Z_]+\]/.test(message)) {
       log.warn('git-review remote-op SSH backend unavailable', { op: args.op });
-      return bad('SSH workspace review is unavailable on the controlled device');
+      return bad(SSH_REVIEW_UNAVAILABLE);
     }
     log.warn('git-review remote-op failed', { op: args.op, message });
     return bad(message);

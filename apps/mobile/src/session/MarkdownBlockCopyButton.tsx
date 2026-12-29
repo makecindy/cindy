@@ -25,9 +25,11 @@ export function MarkdownBlockCopyButton({ text, kind = 'code' }: { text: string;
   const styles = useThemedStyles(makeStyles);
   const [state, setState] = useState<CopyState>('idle');
   const operationRef = useRef(0);
+  const copyInFlightRef = useRef(false);
 
   useEffect(() => {
     operationRef.current += 1;
+    copyInFlightRef.current = false;
     setState('idle');
   }, [text]);
 
@@ -42,15 +44,17 @@ export function MarkdownBlockCopyButton({ text, kind = 'code' }: { text: string;
   }, [state]);
 
   const copyBlock = useCallback(() => {
-    if (!text.trim() || state === 'copying') return;
+    if (!text.trim() || state === 'copying' || copyInFlightRef.current) return;
+    copyInFlightRef.current = true;
     playHaptic('selection');
     const operation = ++operationRef.current;
     setState('copying');
-    void writeClipboardText(text).then(() => {
-      if (operationRef.current === operation) setState('copied');
-    }).catch(() => {
-      if (operationRef.current === operation) setState('failed');
-    });
+    const finish = (result: 'copied' | 'failed') => {
+      if (operationRef.current !== operation) return;
+      copyInFlightRef.current = false;
+      setState(result);
+    };
+    void writeClipboardText(text).then(() => finish('copied'), () => finish('failed'));
   }, [state, text]);
 
   if (!text.trim()) return null;

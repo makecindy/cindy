@@ -1,6 +1,6 @@
 export default {
   name: 'webhook-detail', entry: './detail-fixture.tsx', viewport: { width: 780, height: 620 },
-  real: 'RunHistoryPane, WebhookTriggerPanel, RunHistoryCard, account manager, buttons, translations and theme',
+  real: 'TaskListPane, RunHistoryPane, WebhookTriggerPanel, RunHistoryCard, account manager, buttons, translations and theme',
   notCovered: 'Fixture account/status/run data. No real authentication, receiving, model execution or server mutations.',
   stubs: {
     'src/renderer/contexts/AuthContext': 'export const useOptionalDataOwnerGeneration = () => 0;',
@@ -12,8 +12,14 @@ export default {
     'src/renderer/lib/errorDiagnosisPrompt': { partial: 'export const buildErrorDiagnosisPrompt = () => ""; export const prefillErrorDiagnosisDraft = () => {};' },
   },
   cases: {
+    'cron-full': { about: '完整工作日列表显示本地化摘要', data: { cronExpr: '0 9 * * 1,2,3,4,5', weekdays: true } },
+    'cron-range': { about: '工作日范围显示相同的本地化摘要', data: { cronExpr: '0 9 * * 1-5', weekdays: true } },
+    'cron-partial': { about: '部分工作日保留原 Cron', data: { cronExpr: '0 9 * * 1,3,5' } },
+    'expired-order': { about: '全部列表的同组已到期项排在近期暂停和活跃项之后', viewport: { width: 960, height: 640 }, data: {} },
+    expired: { about: '已到期的一次性自动化显示保留期限与未读失败保护', data: {} },
     'feishu-delivery': { about: '官方飞书旧计划只在详情显示一个具名确认按钮', data: {} },
     'single-pr': { about: '特定 PR 的合并触发条件与运行记录', data: {} },
+    'pr-polling': { about: '未配置脚本时，连续两次 PR 定时检查只显示跳过状态', data: {} },
     'app-editing': { about: '编辑时背景详情停止账号读取：返回窗口仅一次读取', data: {} },
     'app-source': { about: 'GitHub App 仓库和事件选择：无需独立地址或密钥', data: {} },
     'app-connected': { about: 'GitHub App 已连接的自动任务', data: {} },
@@ -29,6 +35,37 @@ export default {
     await page.locator('[role="status"], textarea, h2').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.data.cronExpr) {
+      const summary = ui.data.weekdays
+        ? await ui.t('scheduler.presentation.summary.weekdays', { time: '09:00' })
+        : ui.data.cronExpr;
+      const metadata = page.locator('header p[title]');
+      await metadata.waitFor();
+      const text = await metadata.innerText();
+      const title = await metadata.getAttribute('title');
+      if (!text.startsWith(`${summary} · `) || !title?.startsWith(`${summary} · `)) {
+        throw new Error(`Expected run history summary "${summary}", got text "${text}" and title "${title}"`);
+      }
+      return;
+    }
+    if (ui.case === 'expired-order') {
+      const rows = page.locator('aside [data-schedule-key]');
+      await rows.nth(2).waitFor();
+      await page.getByRole('tab', { name: await ui.t('scheduler.list.status.active'), exact: true }).click();
+      await rows.nth(1).waitFor({ state: 'detached' });
+      await page.getByRole('tab', { name: await ui.t('scheduler.list.status.all'), exact: true }).click();
+      await rows.nth(2).waitFor();
+      await ui.capture('dialogue-order');
+      const keys = await rows.evaluateAll(nodes => nodes.map(node => node.dataset.scheduleKey));
+      if (ui.role === 'after' && keys.join(',') !== 'local:paused,local:active,local:expired')
+        throw new Error(`Unexpected dialogue order: ${keys.join(',')}`);
+      return;
+    }
+    if (ui.case === 'expired') {
+      await page.locator('aside').getByText(await ui.t('scheduler.deadline.expired'), { exact: false }).waitFor();
+      await page.getByText(await ui.t('scheduler.deadline.retention'), { exact: true }).waitFor();
+      return;
+    }
     if (ui.case === 'feishu-delivery') {
       const confirm = page.getByRole('button', { name: /测试项目群/ });
       await confirm.first().waitFor();
@@ -37,6 +74,21 @@ export default {
       await confirm.focus();
       const ring = await confirm.evaluate(node => node.matches(':focus-visible') && getComputedStyle(node).boxShadow !== 'none');
       if (!ring) throw new Error('Missing keyboard focus ring');
+      return;
+    }
+    if (ui.case === 'pr-polling') {
+      const group = page.getByRole('button').filter({ hasText: await ui.t('scheduler.runs.expandSkippedGroup') });
+      await group.waitFor();
+      const summary = await group.innerText();
+      await group.click();
+      const skipped = page.getByText(await ui.t('scheduler.runs.status.skipped'), { exact: true });
+      await skipped.nth(1).waitFor();
+      await ui.capture('poll-history');
+      if (ui.role !== 'before') {
+        if (/条件不满足|條件不符/.test(summary)) throw new Error('Group assumes a script condition');
+        const reason = await ui.t('scheduler.runs.preRun.status.skipped');
+        if (await page.getByText(reason, { exact: false }).count()) throw new Error('Unexpected script decision');
+      }
       return;
     }
     if (ui.case === 'single-pr') {

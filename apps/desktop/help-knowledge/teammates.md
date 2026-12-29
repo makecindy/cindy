@@ -47,11 +47,12 @@ A **buddy** is a long-lived AI companion with its own name, avatar, personality,
 
 **What a buddy can do for you:**
 
-- **Sessions:** for bigger work, a buddy opens an ordinary Cindy session. It shows in your session list with the buddy's avatar, and when the buddy asks for the result, its final reply comes back to the buddy's chat once. **Background task** cards from earlier versions stay in the chat history and still open their session; they no longer offer **Stop task** or adding a note.
-- **At a glance** (grid button in the chat header) has up to three blocks:
-  - **Computers**: where it runs and other computers it can move to.
-  - **Todos**: open todos, due ones first. Click one to quote it in the message box and tell the buddy what to change. Right-click → **Delete**. **Check for me** asks it to look through your connected mail and chats for new todos; **Check every day** does that on weekdays at 9:00 and stays quiet when nothing is new.
-  - **Outputs**: finished files from its sessions.
+- A buddy can open a regular Cindy session for a larger task. When the session appears in your list, look for the buddy's avatar. If the buddy asks for the result, the final reply comes back to the buddy's chat once. Older **Background task** cards still open their sessions. They no longer offer **Stop task** or let you add a note.
+- Click the grid button (**… at a glance**) in the buddy's chat header to find **Recent sessions**.
+  - In the main window's right sidebar, click a session to preview it alongside your chat. When several sessions are available, use **Prev** and **Next** at the bottom to switch between them. The main chat stays open.
+  - To continue in the main view, hover over the session row and click ↗ (**Open in main view**). The same arrow appears at the top of the preview. Check the session title before replying.
+  - If the grid button opens a pop-up, clicking a session there takes you straight to it.
+- **Computers** shows where the buddy runs and where you can move it. **Outputs** lists files and pull requests from its sessions.
 - **Automations:** recurring or triggered work is an ordinary automation of the buddy's own project (see Scheduling automations). Ask the buddy to set one up, or create it yourself. Routines from earlier versions become automations of that project, keeping their schedule and paused or running state.
 - Buddies can message each other; those exchanges appear as cards in the chat.
 
@@ -79,7 +80,7 @@ A **buddy** is a long-lived AI companion with its own name, avatar, personality,
 - **+ → New Group Chat**: give it a name and choose buddies (up to 6). Group chats live in the same Buddies section.
 - **@** a buddy to have only them reply, or **@Everyone**. **Group Settings** has **When No One Is @Mentioned** (**Anyone Can Reply** / **Only @Mentioned Reply**). A round runs up to 3 passes and 10 messages, then waits for **Continue Discussion**.
 - For real work, the **Organizer** can split it into steps. Review the plan card, then **Start Plan** or **Skip Plan**. Each step waits for **Start Next Step** unless **Step handoffs** is on. Set a **Project Folder** for the group; with a git project, each work split gets its own worktree and branch.
-- Invite people with **Invite to group** / **Invitation link**; they can bring their own buddies (**Invite my buddy**). **Access for other members** controls what others may use from your buddy: **Owner only**, **Group conversation only**, or **Owner authorized tools and information**.
+- Invite people with **Invite to group** / **Invitation link**; they can bring their own buddies (**Invite my buddy**). **Access for other members** controls what others may use from your buddy: **Owner only**, **Group conversation only**, or **Owner authorized tools and information**. Even with tool access, your buddy cannot send messages to other sessions when responding to another member. Approval cannot override this restriction. If you own the buddy, ask it yourself.
 - Group messages are separate from the buddy's private chat; memories it saves in a group are still its own. Groups can be archived, left (**Leave group**), or dissolved by the owner (**Dissolve group**).
 
 **Main computer and other devices:**

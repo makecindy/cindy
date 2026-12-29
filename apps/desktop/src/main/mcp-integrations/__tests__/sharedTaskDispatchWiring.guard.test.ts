@@ -10,7 +10,7 @@ describe('shared session dispatch wiring', () => {
     expect(providers).toContain('sendToSession: guardSharedTaskDispatch(params => params.dispatcherSessionId,');
     expect(providers).toContain('sendToRemoteSession: guardSharedTaskDispatch(params => params.dispatcherSessionId,');
     expect(providers).toContain('sendToSharedTask: runAgentDispatchAsOwner(params => params.context.sessionId,');
-    expect(providers).toContain('accountScoped: !isSharedGuestTurnActive(sessionId) && (lane ? lane.requesterIsOwner : isActiveInputAccountScoped(sessionId)),');
+    expect(providers).toContain('accountScoped: hasAccountScopedInput(sessionId, lane),');
   });
 
   it('starts Agent runtimes without the identity of the shared session guest whose message caused the start', () => {

@@ -3,13 +3,14 @@ import { execFileSync } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { RemoteDaemonBridgeClient, waitForBridgeConnect, type RemoteDaemonBridgeClientOptions } from '../../../../remote-daemon/src/bridgeClient.js';
+import { discoverRemoteDaemon, RemoteDaemonBridgeClient, waitForBridgeConnect, type RemoteDaemonBridgeClientOptions } from '../../../../remote-daemon/src/bridgeClient.js';
 import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../../../remote-daemon/src/protocol.js';
 import {
   assertDaemonRootOutsideAppInstall,
+  contentTaggedVersion,
   isPathInsideDirectory,
-  isSafeVersionString,
   resolveRemoteDaemonRoot,
+  versionDirectoryFor,
 } from '../../../../remote-daemon/src/paths.js';
 import {
   DeviceLinkError,
@@ -32,17 +33,26 @@ import type {
 } from '../../../../remote-daemon/src/protocol.js';
 import {
   compareSemver,
+  computeDirectorySha256,
   VersionedDaemonStore,
 } from '../../../../remote-daemon/src/upgrade/versionedStore.js';
 import { readDaemonRelease, type DaemonRelease } from '../../../../remote-daemon/src/service/release.js';
 import {
+  describeWindowsTaskMigrationFailure,
+  type InstallServiceOptions,
   installDaemonSupervisor,
   installPlatformService,
+  installSupervisorRuntime,
+  migrateWindowsDaemonTask,
+  restartPlatformService,
+  wasWindowsTaskMigrationFailureLogged,
   spawnDetachedCurrentDaemon,
 } from '../../../../remote-daemon/src/service/serviceManager.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
+import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
+import { developmentReleaseCandidates } from './developmentRelease.js';
 import {
   consumeViewerUpgradeResumeHint,
   saveViewerUpgradeResumeHint,
@@ -74,7 +84,7 @@ export function isIndependentRemoteDaemonOptIn(): boolean {
 }
 
 export function isRemoteDesktopDelegatedToDaemon(): boolean {
-  return activeClient?.isConnected === true;
+  return activeClient?.isConnected === true && !activeClient.isDesktopStandby;
 }
 
 export function getActiveRemoteDaemonBridge(): RemoteDaemonBridgeClient | null {
@@ -188,23 +198,13 @@ export async function resolveBundledRemoteDaemonRelease(options: {
     ).catch(() => null);
   }
 
-  const candidates: string[] = [];
-  if (options.devDir) {
-    candidates.push(options.devDir);
-  } else {
-    const devReleaseBase = path.resolve(app.getAppPath(), '../remote-daemon/dist/release');
-    try {
-      const entries = await fs.readdir(devReleaseBase, { withFileTypes: true });
-      const versions = entries
-        .filter((e) => e.isDirectory() && isSafeVersionString(e.name))
-        .map((e) => e.name)
-        .sort((a, b) => compareSemver(b, a));
-      for (const ver of versions) {
-        candidates.push(path.join(devReleaseBase, ver));
-      }
-    } catch {
-    }
-  }
+  const candidates = options.devDir
+    ? [options.devDir]
+    : await developmentReleaseCandidates(
+        path.resolve(app.getAppPath(), '../remote-daemon/dist/release'),
+        target,
+        CURRENT_CINDY_REGION,
+      );
 
   for (const dir of candidates) {
     const manifest = path.join(path.dirname(dir), path.basename(dir) + '.manifest.json');
@@ -215,6 +215,9 @@ export async function resolveBundledRemoteDaemonRelease(options: {
 }
 
 interface DesktopBridgeOptions {
+  desktopStandby?: boolean;
+  serviceName?: string;
+  authorized?: () => boolean;
   rootDir?: string;
   capabilities?: string[];
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
@@ -260,6 +263,7 @@ async function connectDesktopBridge(
   const client = new RemoteDaemonBridgeClient({
     rootDir,
     kind: 'desktop',
+    desktopStandby: options.desktopStandby,
     appVersion: app.getVersion(),
     capabilities: options.capabilities,
     onInvoke: options.onInvoke,
@@ -299,7 +303,7 @@ async function connectDesktopBridge(
       syncActiveSettings = null;
       options.onRemoteDesktopChanged?.(null);
       log.info('detached from independent remote daemon', { reason });
-      if (reason === 'daemon-shutdown') {
+      if (reason === 'daemon-shutdown' && !options.desktopStandby) {
         void waitForBridgeConnect(() => connectDesktopBridge(options, rootDir, client)).then((next) => {
           if (!next && activeClient === client) {
             activeClient = null;
@@ -330,6 +334,10 @@ async function connectDesktopBridge(
     lastSentSettings = fingerprint;
   };
   const info = await client.connect();
+  if (options.authorized && !options.authorized()) {
+    await client.revokeEdgeAndWait('disabled').finally(() => client.disconnect());
+    return null;
+  }
   if (restartingClient && activeClient !== restartingClient) {
     client.disconnect();
     return null;
@@ -396,6 +404,7 @@ async function connectDesktopBridge(
 export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBridgeOptions & {
   autoStart?: boolean;
   registerService?: boolean;
+  macStandby?: InstallServiceOptions['macStandby'];
   nodeExecutable?: string;
 }): Promise<boolean> {
   if (!options.rootDir && !isIndependentRemoteDaemonOptIn()) {
@@ -409,21 +418,25 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
       : await resolveBundledRemoteDaemonRelease();
 
   const bridgeOptions = { ...options, rootDir, bundledRelease: bundled };
-  if (await attachToIndependentRemoteDaemon(bridgeOptions)) {
+  const attachExisting = async () => {
+    if (!await attachToIndependentRemoteDaemon(bridgeOptions)) return false;
+    if (process.platform === 'win32' && options.registerService && bundled && options.authorized) {
+      await migrateWindowsDaemonTask({
+        daemonRoot: rootDir, brandSlug: options.serviceName, release: bundled, authorized: options.authorized,
+      }).catch(error => {
+        if (wasWindowsTaskMigrationFailureLogged(error)) return;
+        log.warn('could not update the Windows remote desktop task action', describeWindowsTaskMigrationFailure(error));
+      });
+    }
     return true;
-  }
+  };
+  if (await attachExisting()) return true;
 
   if (options.autoStart === false || !bundled) {
     return false;
   }
 
-  const nodeExecutable = resolveIndependentNodeExecutable(options.nodeExecutable);
-  if (!nodeExecutable) {
-    log.warn(
-      'no independent Node.js runtime found outside Cindy install directory; refusing to spawn Electron as daemon',
-    );
-    return false;
-  }
+  const nodeExecutable = app.isPackaged ? undefined : resolveIndependentNodeExecutable(options.nodeExecutable) ?? undefined;
 
   try {
     const store = new VersionedDaemonStore(rootDir);
@@ -435,9 +448,14 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
       { label: 'remote-daemon desktop bootstrap', waitMs: 0 },
       async (status) => {
         if (!status.held) return status.reason === 'busy' ? attachAfterStart() : false;
-        if (await attachToIndependentRemoteDaemon(bridgeOptions)) return true;
+        if (await attachExisting()) return true;
 
-        await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options.registerService);
+        if (options.authorized && !options.authorized()) return false;
+        const replacement = await replaceUnverifiableDaemon(store, bundled, options);
+        if (replacement === 'deferred') return false;
+        if (replacement === 'restarted') return attachAfterStart();
+        const ready = await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options);
+        if (!ready) return false;
         return attachAfterStart();
       },
     );
@@ -449,14 +467,69 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
   }
 }
 
+const DAEMON_REPLACEMENT_RETRY_MS = 2 * 60_000;
+const nextDaemonReplacement = new Map<string, number>();
+
+function isProcessRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function replaceUnverifiableDaemon(
+  store: VersionedDaemonStore,
+  bundled: BundledRemoteDaemonRelease,
+  options: { registerService?: boolean; serviceName?: string; authorized?: () => boolean },
+): Promise<'not-needed' | 'restarted' | 'deferred'> {
+  const endpoint = (await discoverRemoteDaemon(store.paths.root))?.endpoint;
+  if (!endpoint || endpoint.mutualAuth === true) return 'not-needed';
+  const now = performance.now();
+  if (now < (nextDaemonReplacement.get(store.paths.root) ?? 0)) return 'deferred';
+  nextDaemonReplacement.set(store.paths.root, now + DAEMON_REPLACEMENT_RETRY_MS);
+
+  const activeVersion = await store.readActiveVersion();
+  const activeSha256 = activeVersion
+    ? await computeDirectorySha256(versionDirectoryFor(store.paths, activeVersion)).catch(() => null)
+    : null;
+  let version = bundled.version;
+  if (activeSha256 === bundled.sha256) {
+    version = activeVersion!;
+  } else {
+    const runningVersion = activeVersion ?? endpoint.daemonVersion;
+    if (version === activeVersion || version === endpoint.daemonVersion) {
+      version = contentTaggedVersion(version, bundled.sha256);
+    }
+    await store.stageVersion({
+      version,
+      sourceDir: bundled.sourceDir,
+      expectedSha256: bundled.sha256,
+      runningVersion,
+      allowSameOrOlder: true,
+    });
+    await store.activateStagedVersion(runningVersion);
+  }
+  if (options.authorized && !options.authorized()) return 'deferred';
+  if (options.registerService) {
+    const restarted = await restartPlatformService({ daemonRoot: store.paths.root, brandSlug: options.serviceName });
+    log.info('replaced a remote daemon that cannot confirm its identity', { version, restarted });
+    return restarted ? 'restarted' : 'not-needed';
+  }
+  if (!isProcessRunning(endpoint.pid)) return 'not-needed';
+  log.warn('remote daemon must be restarted before the desktop can attach', { version });
+  return 'deferred';
+}
+
 async function bootstrapIndependentRemoteDaemon(
   store: VersionedDaemonStore,
   bundled: BundledRemoteDaemonRelease,
-  nodeExecutable: string,
-  registerService?: boolean,
-): Promise<void> {
-  if (registerService) {
-    await installPlatformService({
+  nodeExecutable: string | undefined,
+  options: { registerService?: boolean; serviceName?: string; macStandby?: InstallServiceOptions['macStandby'] },
+): Promise<boolean> {
+  if (options.registerService) {
+    const result = await installPlatformService({
       daemonRoot: store.paths.root,
       nodeExecutable,
       release: {
@@ -465,8 +538,13 @@ async function bootstrapIndependentRemoteDaemon(
         sha256: bundled.sha256,
       },
       registerWithOs: true,
+      brandSlug: options.serviceName,
+      macStandby: options.macStandby,
+      ...(process.platform === 'darwin' ? {
+        appBundleExecutable: path.join(store.paths.currentLink, 'CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon'),
+      } : {}),
     });
-    return;
+    return !result.deferred;
   }
 
   await store.ensureLayout();
@@ -480,7 +558,8 @@ async function bootstrapIndependentRemoteDaemon(
     await store.activateStagedVersion('0.0.0');
   }
   await installDaemonSupervisor(store);
-  spawnDetachedCurrentDaemon({ daemonRoot: store.paths.root, nodeExecutable });
+  spawnDetachedCurrentDaemon({ daemonRoot: store.paths.root, nodeExecutable: nodeExecutable ?? await installSupervisorRuntime(store) });
+  return true;
 }
 
 export function syncSettingsToRemoteDaemon(): void {
@@ -493,13 +572,18 @@ export function syncEdgeConfigToRemoteDaemon(config: RemoteDaemonEdgeConfig | nu
 }
 
 export async function revokeRemoteDaemonEdge(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
-  if (!activeClient) return;
+  const client = activeClient;
+  if (!client) return;
   try {
-    await activeClient.revokeEdgeAndWait(reason);
+    const receipt = await client.revokeEdgeAndWait(reason, { receipt: true });
+    if (receipt.status !== 'confirmed') {
+      log.warn('remote daemon edge revocation not confirmed', { trigger: reason, ...receipt });
+      return;
+    }
+    if (activeClient === client) activeEdgeState = null;
   } catch {
-    activeClient.revokeEdge(reason);
+    log.warn('remote daemon edge revocation failed', { reason });
   }
-  activeEdgeState = null;
 }
 
 export function sendPushViaRemoteDaemon(

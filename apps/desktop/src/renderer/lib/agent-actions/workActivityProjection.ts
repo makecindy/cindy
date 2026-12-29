@@ -1,5 +1,6 @@
 import {
   projectLiveWorkPreview as projectSharedLiveWorkPreview,
+  projectRunningToolActivities as projectSharedRunningToolActivities,
   projectWorkActivities as projectSharedWorkActivities,
   type ExplorationActivity,
   type ExplorationActivityKind,
@@ -27,6 +28,12 @@ export function projectLiveWorkPreview(
   return projectSharedLiveWorkPreview(childItems, isStreaming);
 }
 
+export function projectRunningToolActivities(
+  childItems: readonly ProjectableWorkChild<ChatMessage>[],
+): ProjectedToolActivity[] {
+  return projectSharedRunningToolActivities(childItems);
+}
+
 export function projectWorkActivities(
   childItems: readonly ProjectableWorkChild<ChatMessage>[],
   isStreaming: boolean,
@@ -43,6 +50,7 @@ export function projectWorkActivities(
           message,
           child.resultMap?.has(message.clientId),
           child.resultMap?.get(message.clientId),
+          child.resultIsErrorMap?.get(message.clientId),
           child.settledIds?.has(message.clientId),
         );
       }

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import group from '../group-control/ui-page.mjs';
+import group, { setDeviceActivity } from '../group-control/ui-page.mjs';
+
+const thread = { ...group.cases['long-thread'].data, sidebar: false, controlled: false };
 
 export default {
   ...group,
@@ -13,9 +15,15 @@ export default {
   notCovered: 'PDF/Drawio previews and real network; actual group layout and native input use synthetic host data. Short-main read checks supply a focused-host signal to the hidden Electron window.',
   cases: {
     'unread-backlog': { about: 'Open at message 201 of 1200, continue reading, then skip directly to the latest',
-      data: { ...group.cases['long-thread'].data, sidebar: false, messages: 1200, entryReadSequence: '200', unreadBacklog: true } },
+      data: { ...thread, messages: 1200, entryReadSequence: '200', unreadBacklog: true } },
+    'read-elsewhere': { about: 'Keep the same page when another client reads the whole backlog while away',
+      data: { ...thread, messages: 1200, entryReadSequence: '200', unreadBacklog: true } },
+    'expanded-topic': { about: 'Return to the same line deep inside an expanded topic',
+      data: { ...group.cases['topic-mode'].data, entryReadSequence: '0' } },
+    'virtual-topic': { about: 'Keep a restored topic expanded when a long timeline recycles its row',
+      data: { ...group.cases['topic-mode'].data, entryReadSequence: '1', messages: 48 } },
     'unread-entry': { about: 'Open a multi-screen group directly at its first unread message',
-      data: { ...group.cases['long-thread'].data, sidebar: false, messages: 64, entryReadSequence: '16' } },
+      data: { ...thread, messages: 64, entryReadSequence: '16' } },
     'short-main-follow': { about: 'Upward input in a fitting main chat preserves follow when content grows',
       data: { ...group.cases['process-history'].data, processDisclosure: true, shortUpGrowth: true } },
     'short-topic-follow': { about: 'Upward input in a fitting topic preserves follow when content grows',
@@ -29,19 +37,16 @@ export default {
     'history-process': { about: 'Historical process disclosure keeps the reading position and allows returning to live follow',
       data: { ...group.cases['process-history'].data, processDisclosure: true } },
     'short-growth': { about: 'A located short chat keeps its reading position and reveals unread navigation when content grows',
-      data: { ...group.cases['long-thread'].data, messages: 2, sidebar: false, shortGrowth: true, controlled: true } },
+      data: { ...thread, messages: 2, shortGrowth: true, controlled: true } },
     default: { about: 'History navigation temporarily replaces topic hints without changing scroll geometry',
-      data: { ...group.cases['long-thread'].data, sidebar: false, threadUnread: true } },
-    'with-control': { about: 'Navigation replaces both topic and connection bubbles; idle/return restores them unchanged',
-      data: { ...group.cases['long-thread'].data, sidebar: false, threadUnread: true, controlled: true } },
+      data: { ...thread, threadUnread: true } },
+    'with-control': { about: 'Navigation replaces the topic hint while the header device indicator stays available',
+      data: { ...thread, threadUnread: true, controlled: true } },
   },
   async ready(page) {
     await group.ready(page);
     if (await page.evaluate(() => window.__uiPage.ctx.data.controlled)) {
-      await page.evaluate(() => window.__uiPage.emit('controlledState', {
-        controllers: [{ deviceId: 'fixture', name: 'Mac Studio' }],
-      }));
-      await page.locator('[data-controlled-banner-chip]').waitFor();
+      await setDeviceActivity(page, 'viewing');
     }
   },
   async check(page, ui) {
@@ -51,7 +56,44 @@ export default {
     const composer = page.locator('[data-chat-composer-stack]');
     const bubbles = page.locator('[data-group-bottom-bubbles]');
     const hint = page.locator('[data-thread-hint]');
-    const banner = page.locator('[data-controlled-banner-chip]');
+    const indicator = page.getByTestId('device-connection-indicator-header');
+    const initialIndicator = ui.data.controlled ? await indicator.boundingBox() : null;
+    const checkDeviceStatus = async () => {
+      if (!ui.data.controlled) return;
+      assert.ok(await indicator.isVisible(), 'group navigation keeps device status visible');
+      assert.equal(await indicator.textContent(), '1');
+      assert.ok((await indicator.getAttribute('aria-label')).includes('Mac Studio'));
+      assert.deepEqual(await indicator.boundingBox(), initialIndicator, 'device status stays in the header');
+      assert.equal(await page.locator('[data-controlled-banner-chip], [data-controlled-banner]').count(), 0);
+    };
+    if (ui.case === 'expanded-topic' || ui.case === 'virtual-topic') {
+      await page.getByTestId('bot-group-topic-expand').click();
+      await page.getByTestId('bot-group-topic-collapse').waitFor();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await timeline.evaluate(el => { el.scrollTop = 900; });
+      await checkReadingPosition(page, timeline, ui);
+      assert.equal(await page.getByTestId('bot-group-topic-collapse').count(), 1);
+      if (ui.case === 'virtual-topic') {
+        const topic = page.locator('[data-bot-group-message-id="t1"]');
+        const height = await topic.evaluate(el => el.offsetHeight);
+        const scrollAway = () => page.locator('[data-render-item-key="t24"]').evaluate(el => el.scrollIntoView({ block: 'center' }));
+        await scrollAway();
+        await page.locator('[data-render-item-key="t1"][data-message-placeholder]').waitFor({ state: 'attached' });
+        await timeline.evaluate(el => { el.scrollTop = 0; });
+        await topic.waitFor({ state: 'attached' });
+        await ui.capture('after-remount');
+        assert.equal(await topic.evaluate(el => el.offsetHeight), height, 'remount must preserve expanded topic height');
+        await topic.getByTestId('bot-group-topic-collapse').click();
+        await scrollAway();
+        await page.locator('[data-bot-group-message-id="t24"]').waitFor({ state: 'attached' });
+        await timeline.evaluate(el => { el.scrollTop = 0; });
+        await topic.getByTestId('bot-group-topic-expand').waitFor();
+        await page.getByTestId('leave-group').evaluate(el => el.click());
+        await page.getByTestId('return-group').click();
+        await topic.getByTestId('bot-group-topic-expand').waitFor();
+      }
+      return;
+    }
     if (ui.data.unreadBacklog) {
       const divider = page.getByTestId('bot-group-new-messages');
       await divider.waitFor();
@@ -60,7 +102,10 @@ export default {
       await page.locator('[data-bot-group-message-id="m200"]').waitFor();
       assert.equal(await page.locator('[data-bot-group-message-id="m1199"]').count(), 0);
       await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await page.locator('[data-render-item-key="m299"]').scrollIntoViewIfNeeded();
       await page.locator('[data-bot-group-message-id="m299"]').waitFor({ state: 'attached' });
+      await timeline.evaluate(el => { el.scrollTop -= 617; });
+      await checkReadingPosition(page, timeline, ui);
       await page.getByRole('button', { name: await ui.t('chat.jumpToBottom'), exact: true }).click();
       await page.locator('[data-bot-group-message-id="m1199"]').waitFor();
       assert.ok(await timeline.evaluate(el => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) < 2));
@@ -77,6 +122,8 @@ export default {
       assert.ok(position.at > 0 && position.remaining > 800, 'unread position should be between pages of older and newer messages');
       assert.ok(Math.abs(position.top) <= 2, 'NEW should be at the top of the first viewport');
       await ui.capture('unread-entry');
+      await timeline.evaluate(el => { el.scrollTop += 813; });
+      await checkReadingPosition(page, timeline, ui);
       return;
     }
     if (ui.data.shortGrowth) {
@@ -90,6 +137,7 @@ export default {
         window.__uiPage.emit('botGroupChanged', { groupId: group.id, change: 'messages' });
       });
       await page.getByTestId('bot-group-quote').click();
+      await page.waitForFunction(() => document.activeElement?.getAttribute('data-bot-group-message-id') === 'm0');
       assert.equal(await timeline.evaluate(el => el.scrollHeight - el.clientHeight), 0, 'located chat initially fits');
       await page.evaluate(async () => {
         const { group } = await window.electronAPI.maker.getBotGroup('fixture-group');
@@ -104,6 +152,7 @@ export default {
       assert.equal(await timeline.evaluate(el => el.scrollTop), 0, 'content growth must preserve the historical position');
       const unread = page.getByRole('button', { name: await ui.t('chat.newMessageIndicator.aria', { count: 1 }), exact: true });
       assert.equal(await unread.evaluate(el => el.parentElement.classList.contains('opacity-100')), true);
+      await checkDeviceStatus();
       await ui.capture('short-group-unread');
       await unread.click();
       await page.waitForFunction(() => {
@@ -111,6 +160,7 @@ export default {
         return el.scrollHeight - el.scrollTop - el.clientHeight < 2;
       });
       await page.waitForFunction(() => !document.querySelector('[data-group-bottom-bubbles]').hasAttribute('inert'));
+      await checkDeviceStatus();
       await ui.capture('short-group-returned');
       return;
     }
@@ -123,6 +173,7 @@ export default {
     const sameGeometry = async () => {
       assert.deepEqual(await timeline.boundingBox(), initialTimeline, 'navigation must not resize the timeline');
       assert.deepEqual(await composer.boundingBox(), initialComposer, 'navigation must not move the composer');
+      await checkDeviceStatus();
     };
     await page.mouse.move(initialTimeline.x + 24, initialTimeline.y + initialTimeline.height / 2);
     await page.mouse.wheel(0, -1000);
@@ -131,32 +182,38 @@ export default {
       return el.scrollHeight - el.scrollTop - el.clientHeight > 500;
     });
     await page.getByTestId('group-attention-hint').click();
-    await page.getByRole('dialog').waitFor();
+    const topics = page.getByTestId('bot-group-thread-list-panel');
+    await topics.getByRole('tab', { name: await ui.t('bots.groupChat.server.thread.filterMine'), selected: true, exact: true }).waitFor();
+    await topics.locator('[data-thread-index-row="a1"]').waitFor();
+    await checkDeviceStatus();
+    await page.keyboard.press('Escape');
+    await topics.waitFor({ state: 'detached' });
+    await sameGeometry();
     await page.mouse.move(initialTimeline.x + 24, initialTimeline.y + initialTimeline.height / 2);
     await page.mouse.wheel(0, 150);
     const jump = page.getByRole('button', { name: await ui.t('chat.jumpToBottom'), exact: true });
     await page.waitForFunction(() => document.querySelector('[data-group-bottom-bubbles]').hasAttribute('inert'));
-    assert.equal(await page.getByRole('dialog').count(), 0, 'open topic portal also yields to navigation');
+    assert.equal(await topics.count(), 0, 'scrolling keeps the dismissed topic list closed');
     assert.equal(await hint.isVisible(), false, 'topic yields to navigation');
-    if (ui.data.controlled) assert.equal(await banner.isVisible(), false, 'connection bubble also yields');
     assert.equal(await bubbles.getAttribute('inert'), '', 'hidden bubble actions cannot receive input');
     await sameGeometry();
     await ui.capture('navigation-replaces-bubbles');
     await hint.waitFor({ state: 'visible', timeout: 3500 });
-    if (ui.data.controlled) assert.equal(await banner.isVisible(), true, 'connection bubble returns on idle');
     await sameGeometry();
     await ui.capture('bubbles-restored-after-idle');
     await page.mouse.wheel(0, 80);
     await page.waitForFunction(() => document.querySelector('[data-group-bottom-bubbles]').hasAttribute('inert'));
     await jump.click();
-    await timeline.evaluate(el => { el.querySelector('article:last-of-type').style.minHeight = '500px'; });
-    await page.waitForFunction(() => {
+    const last = timeline.locator(`[data-bot-group-message-id="m${ui.data.messages - 1}"]`);
+    await last.waitFor();
+    const height = await timeline.evaluate(el => el.scrollHeight);
+    await last.evaluate(el => { el.style.minHeight = '500px'; });
+    await page.waitForFunction(before => {
       const el = document.querySelector('[data-testid="bot-group-timeline"]');
-      return el.scrollHeight - el.scrollTop - el.clientHeight < 2;
-    });
+      return el.scrollHeight > before && Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) <= 1;
+    }, height);
     await hint.waitFor({ state: 'visible' });
-    if (ui.data.controlled) assert.equal(await banner.isVisible(), true, 'connection bubble returns at the tail');
-    await timeline.evaluate(el => { el.querySelector('article:last-of-type').style.minHeight = ''; });
+    await last.evaluate(el => { el.style.minHeight = ''; });
     await sameGeometry();
     await ui.capture('returned-to-bottom');
   },
@@ -550,4 +607,26 @@ async function checkShortUpGrowth(page, ui, timeline, heading) {
   await page.evaluate(async () => { for (let i = 0; i < 24; i++) await new Promise(requestAnimationFrame); });
   assert.equal(await timeline.evaluate(el => el.scrollTop), 0, 'explicit short-list process inspection must still suppress following');
   await ui.capture('short-inspection-preserved');
+}
+
+async function checkReadingPosition(page, timeline, ui) {
+  const position = () => timeline.evaluate(el => {
+    const top = el.getBoundingClientRect().top;
+    const row = [...el.querySelectorAll('[data-bot-group-message-id]')].find(item => item.getBoundingClientRect().bottom > top);
+    return { id: row.dataset.botGroupMessageId, offset: Math.round(row.getBoundingClientRect().top - top) };
+  });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const before = await position();
+  if (ui.data.topicMode) assert.ok(before.id === 't1' && before.offset < -600 && before.offset > -1100);
+  await ui.capture('before-session');
+  await page.getByTestId('leave-group').evaluate(el => el.click());
+  if (ui.case === 'read-elsewhere') {
+    await page.evaluate(() => { window.__uiPage.ctx.data.entryReadSequence = '1200'; });
+  }
+  await page.getByTestId('return-group').click();
+  await timeline.waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const after = await position();
+  await ui.capture('after-session');
+  assert.deepEqual(after, before, 'returning to a partially read group should restore the same message and offset');
 }

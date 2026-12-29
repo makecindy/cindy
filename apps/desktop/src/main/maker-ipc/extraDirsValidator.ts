@@ -202,3 +202,25 @@ export async function excludeDirectoryGrantConflicts(
   const additional = taskRoots.filter(task => !projectRoots.some(project => isSelfOrSubdir(task.key, project.key)));
   return [...additional, ...projectRoots].map(dir => dir.path);
 }
+
+export async function validateSessionDirectoryGrants(
+  axis: 'extraDirs' | 'writableDirs', requested: string[], workDir: string | null | undefined,
+): Promise<ValidateResult> {
+  if (axis !== 'extraDirs') {
+    return validateExtraDirs(requested, workDir);
+  }
+  const { user, library } = splitExtraDirSlots(requested);
+  const userResult = await validateExtraDirs(user, workDir);
+  const libraryValid: string[] = [];
+  const libraryRejected: ValidateResult['rejected'] = [];
+  for (const slot of library) {
+    const root = libraryRootFromSlot(slot);
+    const checked = await validateExtraDirs([root], workDir);
+    if (checked.valid.length === 1) libraryValid.push(libraryExtraDirSlot(checked.valid[0]));
+    else libraryRejected.push(...checked.rejected);
+  }
+  return {
+    valid: [...userResult.valid, ...libraryValid],
+    rejected: [...userResult.rejected, ...libraryRejected],
+  };
+}

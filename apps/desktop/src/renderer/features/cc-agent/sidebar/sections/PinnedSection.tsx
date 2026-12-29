@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   AlignJustify,
   ChevronDown,
@@ -45,9 +45,16 @@ import {
   isRemoteSessionActivityActive,
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
-import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
-import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
-import { useSessionAttentionKinds } from '@/lib/sessionAttentionStore';
+import {
+  getSessionDeviceId,
+  useRemoteUnreadScheduleRows,
+} from '@/features/device-link/remoteProjectsStore';
+import { useActionableAgentIslandActivities } from '@/state/agentIslandActivity';
+import {
+  useSessionAttentionKinds,
+} from '@/lib/sessionAttentionStore';
+import { sessionRowKey } from '../sessionRowKey';
+import { SidebarSessionLocationContext } from '../useSidebarSessionLocator';
 import { remoteLampOf } from '../../lib/sessionLampAggregation';
 import { useRemoteSessionActivityRevision } from '@/features/device-link/remoteSessionActivityStore';
 import { absorbSessionStarting } from '@/lib/sessionStartingStore';
@@ -212,13 +219,16 @@ export function PinnedSection({
     setCollapsed(!collapsed);
   }, [collapsed]);
 
-  const activities = useAgentIslandActivityMap();
+  const activities = useActionableAgentIslandActivities();
   const attentionKinds = useSessionAttentionKinds();
-  useRemoteSessionActivityRevision();
+  const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
+  useRemoteSessionActivityRevision('phase');
   const needsAttention = (session: Session) => hasPendingSessionInterruption(session)
-    || notifications.has(session.id)
-    || attentionKinds.has(session.id)
-    || activities.get(session.id)?.phase === 'needs-interaction'
+    || (session.deviceLinkDeviceId
+      ? remoteUnreadScheduleRows.has(sessionRowKey(session))
+      : notifications.has(session.id)
+        || attentionKinds.has(session.id)
+        || activities.get(session.id)?.phase === 'needs-interaction')
     || remoteLampOf(session.id, session.deviceLinkDeviceId)?.tone != null;
   const visibleEntries: PinnedSidebarEntry[] = collapsed ? entries.flatMap((entry): PinnedSidebarEntry[] => {
     if (entry.kind === 'session') return needsAttention(entry.session) ? [entry] : [];
@@ -226,6 +236,11 @@ export function PinnedSection({
     return displaySessions.map(session => ({ kind: 'session' as const, id: session.id, session }));
   }) : entries;
   const pendingFocus = usePendingProjectFocus();
+  const locating = useContext(SidebarSessionLocationContext);
+  if (collapsed && locating?.pinned) {
+    setInstantReveal(true);
+    setCollapsed(false);
+  }
   const selfDeviceId = useOptionalAuthDeviceId();
   const [revealNonce, setRevealNonce] = useState<number | null>(null);
   if (collapsed && pendingFocus && pendingFocus.nonce !== revealNonce) {

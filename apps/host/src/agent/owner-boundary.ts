@@ -51,6 +51,7 @@ export async function serializeLocalTransition<T>(boundary: OwnerBoundaryStop, w
 }
 
 export async function runOwnerBoundary<T = undefined>(boundary: OwnerBoundaryStop, steps: {
+  shouldRun?(): boolean;
   beforeDispose?(): Promise<unknown> | unknown;
   dispose(): Promise<void>;
   afterDispose?(): Promise<T>;
@@ -59,6 +60,7 @@ export async function runOwnerBoundary<T = undefined>(boundary: OwnerBoundarySto
   try {
     const local = localTransitions.get(boundary);
     if (local) await local;
+    if (steps.shouldRun && !steps.shouldRun()) return { result: undefined, errors: [] };
     if (steps.afterDispose && recoveryRequired.has(boundary))
       throw createIpcError('PRECONDITION_FAILED', 'Owner recovery is required');
     const release = boundary.begin();

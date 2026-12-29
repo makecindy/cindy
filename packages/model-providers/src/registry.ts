@@ -105,6 +105,8 @@ export function buildRegistry(
       models,
       ...(p.byokPluginModels ? { byokPluginModels: p.byokPluginModels.map(model =>
         isModelDisabled(access, p.id, model.id) ? { ...model, disabled: true } : model) } : {}),
+      ...(p.byokMediaModels ? { byokMediaModels: p.byokMediaModels.map(model =>
+        isModelDisabled(access, p.id, model.id) ? { ...model, disabled: true } : model) } : {}),
       ...mediaOverrides,
       connected: connected[p.id] ?? false,
       ...(suspended ? { suspended: true } : {}),
@@ -137,8 +139,17 @@ export function connectedProvidersForAgent(
   );
 }
 
+const selectionIndex = Symbol('selectionIndex');
+type SelectionIndex = Map<AgentKind, Map<string, CatalogModel>>;
+
+export function providerForSelectionPass(provider: ProviderView): ProviderView {
+  const index: SelectionIndex = new Map();
+  const indexed = { ...provider, [selectionIndex]: index };
+  return indexed;
+}
+
 export function providerOffersModel(provider: Provider, modelId: string, agent: AgentKind): boolean {
-  return (provider.models[agent] ?? []).some((m) => m.id === modelId);
+  return getModel(provider, modelId, agent) !== undefined;
 }
 
 export function getModel(
@@ -146,7 +157,19 @@ export function getModel(
   modelId: string,
   agent: AgentKind,
 ): CatalogModel | undefined {
-  return (provider.models[agent] ?? []).find((m) => m.id === modelId);
+  const indexed: Provider & { [selectionIndex]?: SelectionIndex } = provider;
+  const index = indexed[selectionIndex];
+  if (!index) return (provider.models[agent] ?? []).find((m) => m.id === modelId);
+  let models = index.get(agent);
+  if (!models) {
+    models = new Map<string, CatalogModel>();
+    for (const model of provider.models[agent] ?? []) {
+      const id = model.id;
+      if (!models.has(id)) models.set(id, model);
+    }
+    index.set(agent, models);
+  }
+  return models.get(modelId);
 }
 
 export function sourcesForModel(

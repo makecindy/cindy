@@ -1,3 +1,5 @@
+import { throwIpcError } from '../utils/ipcValidate.js';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import type { ProviderView } from '@cindy/model-providers';
 import {
   ghostControlPointActive,
@@ -81,22 +83,31 @@ export function createGhostNewTaskRouter(ports: RoutePorts) {
     const readScope = scope && { signal: scope.signal, isCurrent: resolutionCurrent };
     if (readScope?.isCurrent() === false) return kept('failed');
     local = await (readScope ? ports.localViews(readScope) : ports.localViews());
-    const { views, agents } = await readPluginModelRouteCatalog(result.action === 'route' ? result.route : {}, {
+    const catalog = await readPluginModelRouteCatalog(result.action === 'route' ? result.route : {}, {
       local: async () => local,
       remote: id => {
         if (!readScope) return ports.remoteViews(id);
         return readScope.isCurrent() ? ports.remoteViews(id, readScope) : Promise.resolve([]);
       },
       localAgents: () => readScope?.isCurrent() === false ? [] : ports.localAgents(),
-    }).catch(() => ({ views: [], agents: [] }));
-    if (!resolutionCurrent() || result.action === 'block') return kept('failed');
+    }).catch((error: unknown) => ({
+      views: [], agents: [],
+      failureCode: extractSafeTransportErrorCode(error, { aborted: error instanceof Error && error.name === 'AbortError' }),
+    }));
+    if (!resolutionCurrent()) return kept('failed');
+    const { views, agents } = catalog;
+    const catalogFailure = 'failureCode' in catalog ? catalog.failureCode : undefined;
+    if (catalogFailure && catalogFailure !== 'ABORTED') {
+      ports.warn('plugin task route model catalog lookup failed', { code: catalogFailure });
+    }
+    if (result.action === 'block') return kept('failed');
     if (result.action !== 'route') return kept('no-opinion');
     const base = { ...result.route, fastMode: false as const };
     const agentKind = agentOf(base);
     const installed = await (readScope ? ports.harnessInstalled(agentKind, base.agentDeviceId, readScope)
       : ports.harnessInstalled(agentKind, base.agentDeviceId));
     if (!installed && readScope?.isCurrent() !== false) {
-      ports.warn('plugin chose a Harness that is not installed', { pluginId, agentKind: base.agentKind });
+      if (!catalogFailure) ports.warn('plugin chose a Harness that is not installed', { pluginId, agentKind: base.agentKind });
       return kept('unavailable-route');
     }
     if (!resolutionCurrent()) return kept('failed');
@@ -115,7 +126,33 @@ export function createGhostNewTaskRouter(ports: RoutePorts) {
       const { effort: _dropped, ...route } = result.route;
       return routed(route);
     }
-    ports.warn('plugin chose an unavailable model route', { pluginId, agentKind: base.agentKind, model: base.model });
+    if (!catalogFailure) ports.warn('plugin chose an unavailable model route', { pluginId, agentKind: base.agentKind, model: base.model });
     return kept('unavailable-route');
+  };
+}
+
+export function createScopedGhostNewTaskRoute(router: ReturnType<typeof createGhostNewTaskRouter>) {
+  return async (pluginId: unknown, data: unknown, scope: RequestScope) => {
+    scope.assertWritable();
+    if (typeof pluginId !== 'string' || !pluginId.trim()) throwIpcError('INVALID_PARAMS', 'pluginId must be a non-empty string');
+    const d = (data ?? {}) as Record<string, unknown>;
+    const route = d.route as Record<string, unknown> | undefined;
+    if (typeof d.modelId !== 'string' || !d.modelId || typeof d.text !== 'string' || !route || typeof route.model !== 'string' || typeof route.providerId !== 'string'
+      || (route.agentKind !== 'cc' && route.agentKind !== 'codex' && route.agentKind !== 'pi')) {
+      throwIpcError('INVALID_PARAMS', 'invalid new task data');
+    }
+    const result = await router(pluginId, {
+      modelId: d.modelId,
+      text: d.text.slice(0, 20_000),
+      attachmentCount: typeof d.attachmentCount === 'number' && d.attachmentCount >= 0 ? Math.floor(d.attachmentCount) : 0,
+      route: {
+        agentKind: route.agentKind,
+        model: route.model,
+        providerId: route.providerId,
+        ...(typeof route.effort === 'string' && route.effort ? { effort: route.effort } : {}),
+      },
+    }, scope);
+    scope.assertWritable();
+    return result;
   };
 }

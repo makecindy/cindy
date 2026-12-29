@@ -4,6 +4,8 @@ import { Folder, LayoutGrid, List } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { toast } from '@/lib/toast';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { FileFilterInput } from '@/features/cc-agent/workdir-browse/FileFilterInput';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -11,17 +13,36 @@ import { pickFileIcon } from '@/components/ui/file-type-icon';
 import type { DirEntry } from '@/features/cc-agent/workdir-browse/hooks/useFileTree';
 import { basename, formatBytes, toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 
+const thumbnailCache = createOwnerScopedLruCache<string, string | null>(256);
+
 function EntryIcon({ entry, localPath }: { entry: DirEntry; localPath?: string }) {
-  const [src, setSrc] = useState<string | null>(null);
+  const thumbKey = localPath ? `${localPath}:${entry.size ?? 0}:${entry.mtimeMs ?? 0}` : null;
+  const ownerForCache = getDataOwnerGeneration();
+  const [srcState, setSrcState] = useState<{ key: string | null; src: string | null }>(() => ({
+    key: thumbKey,
+    src: (thumbKey ? thumbnailCache.get(thumbKey, ownerForCache) : undefined) ?? null,
+  }));
   useEffect(() => {
-    setSrc(null);
-    if (!localPath || typeof window.electronAPI.getFileThumbnail !== 'function') return;
+    if (!localPath || !thumbKey || typeof window.electronAPI.getFileThumbnail !== 'function') {
+      setSrcState({ key: thumbKey, src: null });
+      return;
+    }
+    const owner = getDataOwnerGeneration();
+    const cached = thumbnailCache.getEntry(thumbKey, owner);
+    if (cached !== undefined) {
+      setSrcState({ key: thumbKey, src: cached.value });
+      return;
+    }
+    setSrcState({ key: thumbKey, src: null });
     let current = true;
     const timer = window.setTimeout(() => {
       void window.electronAPI
         .getFileThumbnail({ path: localPath, size: 128 })
         .then((result) => {
-          if (current) setSrc(result?.dataUrl ?? null);
+          if (!current || !isDataOwnerGenerationCurrent(owner)) return;
+          const next = result?.dataUrl ?? null;
+          thumbnailCache.set(thumbKey, next, owner);
+          setSrcState({ key: thumbKey, src: next });
         })
         .catch(() => {});
     }, 120);
@@ -29,7 +50,10 @@ function EntryIcon({ entry, localPath }: { entry: DirEntry; localPath?: string }
       current = false;
       window.clearTimeout(timer);
     };
-  }, [localPath, entry.size, entry.mtimeMs]);
+  }, [localPath, thumbKey]);
+  const src = srcState.key === thumbKey
+    ? srcState.src
+    : ((thumbKey ? thumbnailCache.get(thumbKey, ownerForCache) : undefined) ?? null);
   const Icon = entry.type === 'directory' ? Folder : pickFileIcon(entry.name);
   return src ? (
     <img src={src} alt="" className="h-full max-w-full object-contain" />
@@ -84,9 +108,9 @@ export function DirectoryContents({
     [entries],
   );
   const sorted = useMemo(() => {
-    const query = filter.trim().toLocaleLowerCase();
+    const query = filter.trim().toLocaleLowerCase().normalize('NFC');
     return query
-      ? ordered.filter((entry) => entry.name.toLocaleLowerCase().includes(query))
+      ? ordered.filter((entry) => entry.name.toLocaleLowerCase().normalize('NFC').includes(query))
       : ordered;
   }, [ordered, filter]);
   const columns = grid ? Math.max(1, Math.floor(width / 148)) : 1;

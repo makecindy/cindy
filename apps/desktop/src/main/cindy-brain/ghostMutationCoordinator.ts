@@ -23,6 +23,10 @@ export class GhostMutationCoordinator {
     };
   }
 
+  activeCount(): number {
+    return this.active;
+  }
+
   async waitForIdle(): Promise<void> {
     while (this.active > 0) {
       await this.drainPromise;

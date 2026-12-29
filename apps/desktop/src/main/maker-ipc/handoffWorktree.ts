@@ -1,8 +1,10 @@
 import path from 'node:path';
 
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
+import type { WorktreeBaseStaleInfo } from '../../shared/worktreeBaseRefresh.js';
 import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
+import { formatWorktreeError } from '../worktree/errorClassifier.js';
 
 import type {
   CreateWorktreeReq,
@@ -31,18 +33,18 @@ export interface HandoffWorktreeDeps {
   resolveFreshSource?: (
     baseRepo: string,
     fallback: string,
-  ) => Promise<{ sourceBranch: string; fetched?: boolean; reason?: string }>;
+  ) => Promise<{ sourceBranch: string; fetched?: boolean; reason?: string; staleBase?: WorktreeBaseStaleInfo }>;
   resolveExplicitSource?: (
     baseRepo: string,
     ref: string,
-  ) => Promise<{ sourceBranch: string; fetched?: boolean; reason?: string }>;
+  ) => Promise<{ sourceBranch: string; fetched?: boolean; reason?: string; staleBase?: WorktreeBaseStaleInfo }>;
   getPreferredSourceBranch?: (
     baseRepo: string,
   ) => Promise<string | null | undefined> | string | null | undefined;
   resolvePreferredSource?: (
     baseRepo: string,
     preferred: string,
-  ) => Promise<{ sourceBranch: string; fetched?: boolean; reason?: string } | null>;
+  ) => Promise<{ sourceBranch: string; fetched?: boolean; reason?: string; staleBase?: WorktreeBaseStaleInfo } | null>;
 }
 
 export type HandoffSourceResolvers = Required<
@@ -55,7 +57,7 @@ export type HandoffSourceResolvers = Required<
 async function resolvePreferredHandoffSource(
   deps: HandoffWorktreeDeps,
   baseRepo: string,
-): Promise<{ sourceBranch: string; fetched?: boolean; reason?: string } | null> {
+): Promise<{ sourceBranch: string; fetched?: boolean; reason?: string; staleBase?: WorktreeBaseStaleInfo } | null> {
   if (!deps.getPreferredSourceBranch || !deps.resolvePreferredSource) return null;
   let preferred: string | null | undefined;
   try {
@@ -80,6 +82,7 @@ export type PrepareHandoffWorktreeResult =
       sessionId: string;
       meta: WorktreeMeta;
       staleBaseReason?: string;
+      staleBase?: WorktreeBaseStaleInfo;
     }
   | { ok: false; message: string; reason?: HandoffBaseRepoFailure };
 
@@ -171,11 +174,48 @@ async function raceWithAbort<T>(
   });
 }
 
+export async function runCancellableHandoffWorktree<
+  T extends { ok: true } | { ok: false },
+>(
+  prepare: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  discardOrphan: (result: Extract<T, { ok: true }>) => Promise<unknown>,
+): Promise<{ aborted: true } | { aborted: false; result: T }> {
+  if (signal?.aborted) {
+    return { aborted: true };
+  }
+  const task = prepare();
+  if (!signal) {
+    return { aborted: false, result: await task };
+  }
+  const raced = await raceWithAbort(task, signal);
+  if (raced.aborted) {
+    void task
+      .then((late) => {
+        if (late.ok) {
+          return discardOrphan(late as Extract<T, { ok: true }>).catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
+    return { aborted: true };
+  }
+  if (signal.aborted) {
+    if (raced.value.ok) {
+      await discardOrphan(raced.value as Extract<T, { ok: true }>).catch(() => undefined);
+    }
+    return { aborted: true };
+  }
+  return { aborted: false, result: raced.value };
+}
+
 async function resolveDefaultHandoffSource(
   deps: HandoffWorktreeDeps,
   baseRepo: string,
   signal: AbortSignal | undefined,
-): Promise<{ aborted: true } | { aborted: false; sourceBranch: string; staleBaseReason?: string }> {
+): Promise<
+  | { aborted: true }
+  | { aborted: false; sourceBranch: string; staleBaseReason?: string; staleBase?: WorktreeBaseStaleInfo }
+> {
   const branchStep = await raceWithAbort(deps.listBranches(baseRepo), signal);
   if (branchStep.aborted) return { aborted: true };
   const fallback = branchStep.value.current || 'HEAD';
@@ -183,12 +223,15 @@ async function resolveDefaultHandoffSource(
   const freshStep = await raceWithAbort(deps.resolveFreshSource(baseRepo, fallback), signal);
   if (freshStep.aborted) return { aborted: true };
   const fresh = freshStep.value;
+  const staleBaseReason =
+    fresh.fetched === false && fresh.reason !== 'no-remote'
+      ? fresh.reason ?? 'fetch-failed'
+      : undefined;
   return {
     aborted: false,
     sourceBranch: fresh.sourceBranch,
-    ...(fresh.fetched === false && fresh.reason !== 'no-remote'
-      ? { staleBaseReason: fresh.reason ?? 'fetch-failed' }
-      : {}),
+    ...(staleBaseReason ? { staleBaseReason } : {}),
+    ...(fresh.staleBase ? { staleBase: fresh.staleBase } : {}),
   };
 }
 
@@ -198,6 +241,9 @@ export async function prepareHandoffWorktree(
   workingDir: string,
   options?: {
     sourceRef?: string;
+    onDemand?: true;
+    agentKind?: string;
+    sparseProfile?: string;
     signal?: AbortSignal;
     onStageChange?: (stage: 'queued' | 'creating') => void;
     onProgress?: (progress: WorktreeProvisioningProgress) => void;
@@ -231,6 +277,7 @@ export async function prepareHandoffWorktree(
     !!dispatcherWorktree && isSamePathOrUnder(workingDir, dispatcherWorktree.path);
   let sourceBranch: string;
   let staleBaseReason: string | undefined;
+  let staleBase: WorktreeBaseStaleInfo | undefined;
   if (options?.sourceRef) {
     sourceBranch = options.sourceRef;
     if (deps.resolveExplicitSource) {
@@ -242,6 +289,7 @@ export async function prepareHandoffWorktree(
       const explicit = explicitStep.value;
       sourceBranch = explicit.sourceBranch;
       if (explicit.fetched === false) staleBaseReason = explicit.reason ?? 'fetch-failed';
+      if (explicit.staleBase) staleBase = explicit.staleBase;
     }
   } else if (continuingDispatcherWork) {
     const branchStep = await raceWithAbort(deps.listBranches(dispatcherWorktree.path), options?.signal);
@@ -266,11 +314,13 @@ export async function prepareHandoffWorktree(
     if (preferred) {
       sourceBranch = preferred.sourceBranch;
       if (preferred.fetched === false) staleBaseReason = preferred.reason ?? 'fetch-failed';
+      if (preferred.staleBase) staleBase = preferred.staleBase;
     } else {
       const fresh = await resolveDefaultHandoffSource(deps, baseRepo, options?.signal);
       if (fresh.aborted) return { ok: false, message: 'Worktree creation aborted' };
       sourceBranch = fresh.sourceBranch;
       staleBaseReason = fresh.staleBaseReason;
+      staleBase = fresh.staleBase;
     }
   }
   if (options?.signal?.aborted) {
@@ -285,22 +335,35 @@ export async function prepareHandoffWorktree(
           ...(options.onProgress ? { onProgress: options.onProgress } : {}),
         }
       : undefined;
+  const request = {
+    sessionId, baseRepo, name, sourceBranch,
+    ...(options?.onDemand ? { onDemand: true as const, agentKind: options.agentKind } : {}),
+    ...(options?.sparseProfile ? { sparseProfile: options.sparseProfile } : {}),
+    ...(staleBase ? { baseStale: staleBase } : {}),
+  };
   const resp = createOpts
-    ? await deps.createWorktree({ sessionId, baseRepo, name, sourceBranch }, createOpts)
-    : await deps.createWorktree({ sessionId, baseRepo, name, sourceBranch });
+    ? await deps.createWorktree(request, createOpts)
+    : await deps.createWorktree(request);
   if (!resp.ok) {
     let hint = '';
     if (options?.sourceRef && (await deps.resolveCommit?.(baseRepo, sourceBranch)) === null) {
       hint = explicitSourceFailureHint(staleBaseReason)
         || ' If the branch only exists on the remote, pass it as "origin/<branch>".';
     }
-    return { ok: false, message: (resp.error.message || resp.error.kind) + hint };
+    return { ok: false, message: formatWorktreeError(resp.error) + hint };
   }
-  return { ok: true, sessionId, meta: resp.meta, ...(staleBaseReason ? { staleBaseReason } : {}) };
+  const effectiveStaleBase = resp.meta.baseStale ?? staleBase;
+  return {
+    ok: true,
+    sessionId,
+    meta: resp.meta,
+    ...(staleBaseReason ? { staleBaseReason } : {}),
+    ...(effectiveStaleBase ? { staleBase: effectiveStaleBase } : {}),
+  };
 }
 
 export type PrepareTaskWorktreeResult =
-  | { ok: true; meta: WorktreeMeta; created: boolean; staleBaseReason?: string }
+  | { ok: true; meta: WorktreeMeta; created: boolean; staleBaseReason?: string; staleBase?: WorktreeBaseStaleInfo }
   | { ok: false; errorCode: 'PRECONDITION_FAILED' | 'INVALID_ARGS' | 'WORKTREE_UNAVAILABLE'; message: string };
 
 export async function prepareTaskWorktree(
@@ -356,5 +419,6 @@ export async function prepareTaskWorktree(
     meta: prepared.meta,
     created: true,
     ...(prepared.staleBaseReason ? { staleBaseReason: prepared.staleBaseReason } : {}),
+    ...(prepared.staleBase ? { staleBase: prepared.staleBase } : {}),
   };
 }

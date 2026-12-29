@@ -10,15 +10,22 @@ import {
   PLATFORM_ARCHS,
   VERSIONLESS_VERSION,
   assertPageManualCommitted,
+  assertPublishable,
   buildBuildInfo,
   createWindowsHotfixZip,
   debianArch,
+  extractWindowsHotfixZip,
   pageManualBuildInfo,
   parsePackageArgs,
   packageNodeOptions,
   resolveWindowsSystemTar,
   signedBuildInfo,
+  startupHostSupport,
+  startupPayload,
+  startupSubject,
+  startupVerifiedBuildInfo,
 } from '../../apps/desktop/scripts/ci/package-lib.mjs';
+import { linuxStartupCommand, startupEnv } from '../../apps/desktop/scripts/ci/startup-host.mjs';
 
 test('package Node options add headroom and preserve explicit limits and unrelated options', () => {
   const clean = { NODE_OPTIONS: '--trace-warnings' };
@@ -43,7 +50,9 @@ test('package Node options add headroom and preserve explicit limits and unrelat
 test('Desktop package and build launch Node with the expected heap, arguments and exit status', (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-forge-heap-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const desktop = path.join(temp, 'desktop with spaces');
+  const desktop = path.join(temp, 'apps', 'desktop with spaces');
+  fs.mkdirSync(path.join(temp, 'scripts/shared'), { recursive: true });
+  fs.copyFileSync(new URL('../shared/local-work-budget.mjs', import.meta.url), path.join(temp, 'scripts/shared/local-work-budget.mjs'));
   for (const rel of ['scripts/forge-cli.mjs', 'scripts/ci/package-lib.mjs']) {
     const dest = path.join(desktop, rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -168,7 +177,9 @@ test('--stage build 只用于 macOS 有版本打包,签名机按 pending build-i
   const pending = buildBuildInfo({ version: '1.2.3', versionless: false, region: 'global', platform: 'darwin', arch: 'arm64', files: [unsigned], signing: { mode: 'pending', webAuthnAppleTeamId: 'ABCDE12345' }, vendors });
   const files = [{ role: 'installer', name: 'cindy-1.2.3-arm64.dmg', sha256: 'b'.repeat(64), size: 2 }];
   const signed = signedBuildInfo(pending, { files, teamId: 'ABCDE12345' });
-  assert.deepEqual(signed.files, files);
+  assert.deepEqual(signed.files, []);
+  assert.deepEqual(signed.unverifiedFiles, files);
+  assert.deepEqual(signed.startup, { status: 'pending' });
   assert.equal(signed.signing.mode, 'developer-id+notarized');
   assert.deepEqual(signed.signing.signedFrom, unsigned);
   assert.deepEqual(signed.vendors, vendors);
@@ -394,6 +405,38 @@ test('createWindowsHotfixZip 优先使用原生 System32 tar.exe，失败或缺�
   );
 });
 
+test('extractWindowsHotfixZip 与制作端一致：优先 System32 tar.exe，失败或缺失时回退 PowerShell', () => {
+  const extract = (overrides) => {
+    const calls = [];
+    const warnings = [];
+    const result = extractWindowsHotfixZip({
+      zipPath: "C:\\Cindy's Out\\hotfix.zip",
+      destination: "C:\\Temp\\it's here",
+      env: { SystemRoot: 'C:\\Windows' },
+      existsSync: () => true,
+      execFileSyncImpl: (cmd, args) => {
+        calls.push({ cmd, args });
+        if (overrides.tarFails && cmd.endsWith('tar.exe')) throw new Error('tar exit 1');
+      },
+      warn: (message) => warnings.push(message),
+      ...overrides,
+    });
+    return { result, calls, warnings };
+  };
+
+  const native = extract({});
+  assert.deepEqual(native.result, { method: 'tar', executable: 'C:\\Windows\\System32\\tar.exe' });
+  assert.deepEqual(native.calls.map((call) => call.args), [['-xf', "C:\\Cindy's Out\\hotfix.zip", '-C', "C:\\Temp\\it's here"]]);
+
+  const failed = extract({ tarFails: true });
+  assert.equal(failed.result.method, 'powershell');
+  assert.match(failed.warnings[0], /falling back to PowerShell Expand-Archive/);
+
+  const absent = extract({ existsSync: () => false });
+  assert.deepEqual(absent.calls.map((call) => call.cmd), ['powershell']);
+  assert.match(absent.calls[0].args[2], /-LiteralPath 'C:\\Cindy''s Out\\hotfix\.zip' -DestinationPath 'C:\\Temp\\it''s here' -Force/);
+});
+
 test('createWindowsHotfixZip 在 Windows 上用系统 tar.exe 生成无 ./ 前缀的标准 ZIP', { skip: process.platform !== 'win32' }, (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-hotfix-zip-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -444,4 +487,104 @@ test('build-info 记录安装包内手册,打包拒绝未提交的手册', () =>
   assert.doesNotThrow(() => assertPageManualCommitted({ porcelain: '', versionless: false, manualPath }));
   assert.throws(() => assertPageManualCommitted({ porcelain: ' M x/PAGE-GENERATION.md\n', versionless: false, manualPath }), /未提交改动/);
   assert.doesNotThrow(() => assertPageManualCommitted({ porcelain: ' M x/PAGE-GENERATION.md\n', versionless: true, manualPath }));
+});
+
+test('正式版本不能跳过启动检查,报错写明怎么改;本地无版本包和 CI 功能包不受影响', () => {
+  const host = { platform: 'darwin', arch: 'arm64' };
+  for (const region of ['cn', 'global', 'dev']) {
+    for (const extra of [[], ['--no-sign'], ['--allow-unsigned'], ['--stage', 'build']]) {
+      assert.throws(
+        () => parsePackageArgs(['--version', '1.2.3', '--region', region, '--skip-smoke', ...extra], host),
+        (error) => /去掉 --skip-smoke/.test(error.message) && /install-rosetta/.test(error.message) && /apt-get install -y xvfb/.test(error.message),
+      );
+    }
+  }
+  assert.throws(() => parsePackageArgs(['--version', 'patch', '--region', 'cn', '--skip-smoke'], host), /去掉 --skip-smoke/);
+  assert.equal(parsePackageArgs(['--skip-smoke'], host).skipSmoke, true);
+  assert.equal(parsePackageArgs(['--version', '1.2.3', '--region', 'global'], host).skipSmoke, false);
+  assert.equal(parsePackageArgs(['--version', '1.2.3', '--region', 'global', '--arch', 'arm64', '--skip-smoke', '--no-sign', '--ci-artifact'], host).ciArtifact, true);
+});
+
+test('只有真正能启动目标包的机器才算数,不能启动时说明换什么机器或装什么', () => {
+  const host = (platform, arch, extra = {}) => ({ platform, arch, rosetta: false, missingTools: [], fixedAppData: false, ...extra });
+  const support = (target, on) => startupHostSupport({ platform: target.split('-')[0], arch: target.split('-')[1] }, on);
+  for (const key of ['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64']) {
+    assert.deepEqual(support(key, host(...key.split('-'))), { ok: true, translated: false }, key);
+  }
+  assert.deepEqual(support('darwin-x64', host('darwin', 'arm64', { rosetta: true })), { ok: true, translated: true });
+  assert.match(support('win32-x64', host('win32', 'x64', { fixedAppData: true })).reason, /重定向.*真实的 Cindy 数据/);
+  assert.match(support('darwin-x64', host('darwin', 'arm64')).reason, /install-rosetta.*Intel Mac/);
+  assert.match(support('darwin-arm64', host('darwin', 'x64', { rosetta: true })).reason, /换到 arm64 机器/);
+  assert.match(support('linux-x64', host('linux', 'x64', { missingTools: ['xvfb-run'] })).reason, /缺少 xvfb-run.*apt-get install -y xvfb/);
+  assert.match(support('win32-x64', host('darwin', 'arm64')).reason, /换到 win32 机器/);
+});
+
+test('正式包启动通过前没有可发布文件,通过后文件被替换也不能发布', () => {
+  const files = [
+    { role: 'installer', name: 'cindy-1.2.3-Setup.exe', sha256: 'a'.repeat(64), size: 1 },
+    { role: 'hotfix', name: 'cindy-1.2.3-hotfix.zip', sha256: 'b'.repeat(64), size: 2 },
+  ];
+  const context = { version: '1.2.3', versionless: false, region: 'cn', platform: 'win32', arch: 'x64', files, signing: { installerSigned: true } };
+  const pending = buildBuildInfo({ ...context, awaitingStartup: true });
+  const onDisk = (name) => files.find((file) => file.name === name);
+  assert.deepEqual(pending.files, []);
+  assert.deepEqual(pending.unverifiedFiles, files);
+  assert.throws(() => assertPublishable(pending, onDisk), /还没通过启动检查/);
+  assert.equal(startupPayload(startupSubject(pending)).name, 'cindy-1.2.3-hotfix.zip');
+
+  const passed = startupVerifiedBuildInfo(pending, { checkedAt: 'now', host: 'win32-x64', firstLaunchMs: 1, relaunchMs: 2 });
+  assert.deepEqual(passed.files, files);
+  assert.deepEqual(passed.unverifiedFiles, []);
+  assert.equal(passed.startup.status, 'passed');
+  assertPublishable(passed, onDisk);
+  assert.throws(() => assertPublishable(passed, (name) => ({ ...onDisk(name), sha256: 'c'.repeat(64) })), /不一致/);
+  const swapped = files.map((file) => ({ ...file, sha256: 'c'.repeat(64) }));
+  assert.throws(() => assertPublishable({ ...passed, files: swapped }, (name) => swapped.find((file) => file.name === name)), /不一致/);
+  assert.throws(() => startupVerifiedBuildInfo(passed, {}), /已经通过/);
+
+  for (const [bad, reason] of [
+    [buildBuildInfo(context), /没有启动检查状态/],
+    [{ ...pending, startup: { status: 'passed' } }, /不符/],
+    [{ ...pending, files }, /不符/],
+    [{ ...pending, region: '../cn' }, /region 非法/],
+    [{ ...pending, arch: 'x64;id' }, /平台非法/],
+    [{ ...pending, purpose: 'ci-functional' }, /只有正式版本/],
+    [{ ...pending, signing: { mode: 'pending' } }, /先在签名机/],
+    [{ ...pending, unverifiedFiles: [{ ...files[0], name: '../evil.exe' }] }, /文件记录非法/],
+  ]) assert.throws(() => assertPublishable(bad, onDisk), reason);
+});
+
+test('分机签名后仍要在另一台机器启动,签名结果不能直接发布', () => {
+  const unsigned = { role: 'unsigned-app', name: 'cindy-1.2.3-x64-unsigned.zip', sha256: 'a'.repeat(64), size: 1 };
+  const files = [{ role: 'installer', name: 'cindy-1.2.3-x64.dmg', sha256: 'b'.repeat(64), size: 2 }];
+  const built = buildBuildInfo({ version: '1.2.3', versionless: false, region: 'global', platform: 'darwin', arch: 'x64', files: [unsigned], signing: { mode: 'pending', webAuthnAppleTeamId: null } });
+  const signed = signedBuildInfo({ ...built, startup: { status: 'passed' } }, { files, teamId: 'ABCDE12345' });
+  assert.throws(() => assertPublishable(signed, () => files[0]), /还没通过启动检查/);
+  assert.equal(startupPayload(startupSubject(signed)).name, 'cindy-1.2.3-x64.dmg');
+  assertPublishable(startupVerifiedBuildInfo(signed, {}), () => files[0]);
+});
+
+test('Linux 用虚拟显示启动,并由 timeout 结束整组进程', () => {
+  const command = linuxStartupCommand(['node', 'check'], 330, true);
+  assert.deepEqual(command.slice(0, 3), ['timeout', '--signal=KILL', '330']);
+  assert.ok(command.indexOf('dbus-run-session') < command.indexOf('xvfb-run') && command.indexOf('xvfb-run') < command.indexOf('node'));
+  assert.equal(command.includes('--disable-sandbox'), false);
+  assert.equal(linuxStartupCommand(['node', 'check'], 330, false).at(-1), '--disable-sandbox');
+});
+
+test('启动检查的环境不指向打包机真实的用户目录，也不带发布凭证', () => {
+  const home = path.join(os.tmpdir(), 'isolated-home');
+  const inherited = {
+    PATH: '/bin', HOME: home, XDG_RUNTIME_DIR: '/run/user/1', XDG_CONFIG_HOME: '/real/.config', XDG_DATA_HOME: '/real/share',
+    APPDATA: '/real/Roaming', LOCALAPPDATA: '/real/Local', APPLE_APP_PASSWORD: 'x', CINDY_WIN_SIGN_CMD: 'x', XDT_USER_DATA_DIR: '/real',
+  };
+  const kept = { PATH: '/bin', HOME: home, XDG_RUNTIME_DIR: '/run/user/1' };
+  const { APPDATA, LOCALAPPDATA } = inherited;
+  assert.deepEqual(startupEnv(inherited, { home, platform: 'darwin' }), { ...kept, APPDATA, LOCALAPPDATA, CFFIXED_USER_HOME: home });
+  assert.deepEqual(startupEnv(inherited, { home, platform: 'linux', disableSandbox: true }), {
+    ...kept, APPDATA, LOCALAPPDATA, ELECTRON_DISABLE_SANDBOX: '1',
+  });
+  assert.deepEqual(startupEnv(inherited, { home, platform: 'win32' }), {
+    ...kept, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+  });
 });

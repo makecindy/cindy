@@ -45,6 +45,13 @@ cindy.onHostMessage(async function (msg) {
   声明,点击链路由主机独占,你写不了 onclick、也伪造不了点击。动作 id 限
   `[A-Za-z0-9_:-]` ≤128 字符(含 `:`,可直接用第三方 customId);不合法的值主机只丢该属性
   (按钮还在但点不动)。发交互卡时把 `card-update` 的 `v` 标 `2`(可选,声明意图);
+- **手机任务快捷入口**：给当前任务可重复打开的预览按钮加上
+  `<button data-ghost-action="open_phone" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="星际旅行">试玩</button>`。
+  图标可选 `gamepad`、`globe` 或 `panel`，可选标题最多 80 字，默认沿用按钮文字。每张卡只取第一个有效入口，
+  由手机按使用情况放在任务右上角或「更多」里。只标记普通的打开操作，保留卡片原按钮供旧版使用。
+  点击仍走同一条 `card-action` 回调，使用当次 `mobilePageId` 打开预览，不保存临时网址。
+  停止预览时更新原卡移除标记。禁用、表单、输入、链接、开关和模型选择等按钮不能作为快捷入口。
+  不要把发送、发布、删除等有副作用的操作标成入口。
 - **点击后的「处理中」反馈**(新版 Cindy):要等网络或交给 Agent 的按钮再加
   `data-ghost-pending-label="正在发…"`(纯文字 ≤32 字)。用户点击后,主机让这颗按钮转圈并显示这段文字、
   其他按钮锁定,一直保持到你答复——不要自己在卡里画「发送中」去掩盖,也不必靠快速重画卡片来顶住状态。
@@ -55,6 +62,10 @@ cindy.onHostMessage(async function (msg) {
   - 不执行这次点击时回 `status:'rejected'`,可带 `note`(纯文字 ≤200 字)说明原因,主机立即解锁并显示它。
   约 4 秒无答复主机提示「网络较慢」,约 45 秒无答复(已回 accepted 则最多 5 分钟)解锁并提示未确认。
   用户的点击应排在尚未开始的后台刷新之前处理。旧版主机不带 `clickId`、忽略这个属性,按钮沿用短暂锁定;
+- **需要任务工作区的按钮**(新版 Cindy):任务闲置后,Cindy 可能把它的工作区收起,旧卡片上的按钮就找不到文件。
+  点击后要读写任务工作区的 `<button>`(如打开本地预览)再加 `data-ghost-restore-workspace`。工作区不在时,主机先恢复它,
+  按钮显示「恢复中…」并保持锁定,恢复后照常投递 `card-action`;工作区还在时没有任何额外步骤。恢复失败也会投递,
+  所以仍要自己检查文件是否存在,并告诉用户怎么办。只打开网页、只调用远端服务的按钮不要加。旧版主机忽略这个属性;
 - **需要用户输入文字的动作**(如"按提示词改写这张图"):按钮上再加
   `data-ghost-prompt="占位文案"`(≤128 字,可空串)。用户点击时主机弹标准输入框
   收集文字(textarea,回车发送/Esc 取消),card-action 事件多带 `prompt` 字段
@@ -92,14 +103,18 @@ cindy.onHostMessage(async function (msg) {
   所以仍要给旧卡一段指向新位置的简短文字（如「最新状态在下方」）。
   表单动作活动归原 callId，完成后原地更新；不用额外画空的 spawnCallId 卡片。
 - **卡片内打开已有任务**：声明 `card.externalLinks` 后可写
-  `<a href="cindy://session/<任务ID>">打开原任务</a>`。仅接受 1–128 位字母、数字、
-  下划线或连字符组成的任务 ID，不接受 query、hash、路径穿越或其它 Cindy 命令。
+  `<a href="cindy://session/<任务ID>">打开原任务</a>`，或跨电脑时写
+  `<a href="cindy://session/<任务ID>?device=<设备ID>">打开原任务</a>`。任务 ID 与可选的 `device`
+  参数仅接受 1–128 位字母、数字、下划线或连字符（`device` 不接受保留值 `local`），不接受其它
+  query、hash、路径穿越或其它 Cindy 命令。
   宿主将它变成任务导航，鼠标点击、Enter 和空格均可打开；不会交给插件或 Agent，
-  也不会用系统浏览器打开。手机版沿当前任务的原有任务链接导航入口处理。
+  也不会用系统浏览器打开。跨电脑打开远端卡片时，未带 `device` 的任务链接会自动回退到该卡片所属电脑；
+  手机版沿当前任务的原有任务链接导航入口处理。
   旧版本会保留文字但不能点击。需要兼容旧客户端时，使用带降级动作的按钮：
-  `<button data-ghost-action="open-task" data-ghost-session-link="cindy://session/<任务ID>">打开原任务</button>`。
-  新版 Desktop 和声明 `plugin-card-session-links` 的手机走原生导航，不派发插件动作；
-  旧 Desktop 会忽略新属性，旧手机由宿主投影为原来的 `open-task` 动作。
+  `<button data-ghost-action="open-task" data-ghost-session-link="cindy://session/<任务ID>">打开原任务</button>`
+  （跨电脑时附带 `?device=<设备ID>`）。
+  新版 Desktop 和声明 `plugin-card-session-links`（跨电脑链接还需 `plugin-card-remote-session-links`）的手机走原生导航，不派发插件动作；
+  旧 Desktop 会忽略不认识的属性，旧手机由宿主投影为原来的 `open-task` 动作。
   插件收到降级动作后，可通过已有的用户点击 Agent 入口仅请求显示正文 Markdown 任务链接；
   不要将导航理解为开始任务或跟进。旧端因此会多一步点击，但入口保持可用。
   新属性仅用于合法动作的 button，不与 prompt、submit 或模型选择器混用；

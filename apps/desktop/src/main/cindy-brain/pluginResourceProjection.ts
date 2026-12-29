@@ -2,13 +2,18 @@ import { createHash } from 'node:crypto';
 import { parsePluginInstallationSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_COLLECTION, parsePluginMobileDeclaration, type PluginConfigurationSummary, type RemoteCollectionItem, type RemoteCollectionDescriptor } from '@cindy/device-link';
 import { ghostContentKeys, ghostFallbackDisplayAuthor, ghostPermissionItems, ghostTrustLabelKey, type GhostSetupAssessment, type InstalledGhost } from '../../shared/ghost.js';
-import { pageBrowserFeatureLines } from '../../shared/ghostPermissionDetail.js';
+import {
+  installedPluginIdentitySource,
+  pageBrowserFeatureLines,
+  permissionItemTitle,
+} from '../../shared/ghostPermissionDetail.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { resolvePreferredSystemLocale } from '../../shared/locale.js';
 import { RemoteResourceRegistryError, type RemoteResourceProvider } from '../device-link/remoteResourceRegistry.js';
 import { compactIconDataUrlForRemote, compactIconDataUrlForRemoteList } from './ghostIconCompaction.js';
 import { mobilePluginConfiguration } from './mobilePluginConfiguration.js';
 import { mobilePluginUsage } from './mobilePluginUsage.js';
+import { remoteAccountReconnect, type ReconnectSuggestionLookup } from './remoteAccountReconnect.js';
 
 interface PluginResourceProjection {
   list(): InstalledGhost[] | Promise<InstalledGhost[]>;
@@ -19,6 +24,7 @@ interface PluginResourceProjection {
   setupAssessment?(id: string): GhostSetupAssessment;
   configuration?(id: string, assessment?: GhostSetupAssessment): PluginConfigurationSummary;
   runtimeState?(id: string): string;
+  reconnectSuggestion?: ReconnectSuggestionLookup;
   translate(key: string, locale: ReturnType<typeof resolvePreferredSystemLocale>): string;
   pages: boolean;
   showLocation: boolean;
@@ -128,7 +134,11 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
         .map((permission) => ({
           kind: permission.kind,
           labelKey: permission.labelKey,
-          title: permissionText(permission.labelKey, permission.labelArgs),
+          title: permissionItemTitle(
+            permission,
+            (key, args) => localizedText(key, args as Record<string, string> | undefined),
+            installedPluginIdentitySource(ghost),
+          ),
           description: [
             permission.detailKey
               ? permissionText(permission.detailKey, permission.detailArgs)
@@ -241,6 +251,7 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
                 assessment,
                 deps.runtimeState?.(installedGhostStoragePart(ghost)),
                 configuration,
+                remoteAccountReconnect(ghost, deps.reconnectSuggestion),
               ),
             },
           },

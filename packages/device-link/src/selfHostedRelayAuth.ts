@@ -51,20 +51,36 @@ export interface RelayFrameAuth {
 }
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const ALPHABET_CODES = Uint8Array.from(ALPHABET, (ch) => ch.charCodeAt(0));
 const ALPHABET_INDEX = new Int16Array(128).fill(-1);
 for (let i = 0; i < ALPHABET.length; i++) ALPHABET_INDEX[ALPHABET.charCodeAt(i)] = i;
+const SHARED_TEXT_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+const BASE64_CHUNK_BYTES = 12_288;
 
 export function encodeBase64Url(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i];
-    const b = bytes[i + 1];
-    const c = bytes[i + 2];
-    out += ALPHABET[a >> 2] + ALPHABET[((a & 3) << 4) | ((b ?? 0) >> 4)];
-    if (b !== undefined) out += ALPHABET[((b & 15) << 2) | ((c ?? 0) >> 6)];
-    if (c !== undefined) out += ALPHABET[c & 63];
+  const len = bytes.length;
+  if (len === 0) return '';
+  const parts: string[] = [];
+  const codes: number[] = [];
+  for (let start = 0; start < len; start += BASE64_CHUNK_BYTES) {
+    const end = Math.min(len, start + BASE64_CHUNK_BYTES);
+    codes.length = 0;
+    for (let i = start; i < end; i += 3) {
+      const a = bytes[i];
+      const hasB = i + 1 < end;
+      const hasC = i + 2 < end;
+      const b = hasB ? bytes[i + 1] : 0;
+      const c = hasC ? bytes[i + 2] : 0;
+      codes.push(
+        ALPHABET_CODES[a >> 2],
+        ALPHABET_CODES[((a & 3) << 4) | (b >> 4)],
+      );
+      if (hasB) codes.push(ALPHABET_CODES[((b & 15) << 2) | (c >> 6)]);
+      if (hasC) codes.push(ALPHABET_CODES[c & 63]);
+    }
+    parts.push(String.fromCharCode(...codes));
   }
-  return out;
+  return parts.length === 1 ? parts[0] : parts.join('');
 }
 
 export function decodeBase64Url(value: string): Uint8Array | null {
@@ -89,6 +105,7 @@ export function decodeBase64Url(value: string): Uint8Array | null {
 }
 
 export function utf8Bytes(text: string): Uint8Array {
+  if (SHARED_TEXT_ENCODER) return SHARED_TEXT_ENCODER.encode(text);
   const out: number[] = [];
   for (let i = 0; i < text.length; i++) {
     let code = text.charCodeAt(i);

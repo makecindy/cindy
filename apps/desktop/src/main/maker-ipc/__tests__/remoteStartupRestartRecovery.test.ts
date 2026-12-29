@@ -35,6 +35,7 @@ function createHarness(opts: HarnessOptions = {}) {
   const sendToAgent = opts.sendToAgent ?? defaultSend;
   const emitProjection = opts.emitProjection ?? vi.fn();
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent,
     steerToAgent: vi.fn(async () => {}),
     abortSession: vi.fn(async () => {}),
@@ -148,6 +149,7 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     });
     expect(firstProj.autoResumePending?.providerRestarting).toBeUndefined();
     expect(firstProj.error).toBeNull();
+    expect(firstProj.pendingQueue[0]?.waitingForRemoteAccount).toBe(true);
     expect(wakeCb).toBeTypeOf('function');
 
     wakeCb!();
@@ -163,6 +165,7 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     }
     expect(coordinator.getProjection('sess-1').autoResumePending).toBeUndefined();
     expect(coordinator.getProjection('sess-1').error).toContain('still offline');
+    expect(coordinator.getProjection('sess-1').pendingQueue[0]?.waitingForRemoteAccount).toBeUndefined();
     expect(unsubSpy).toHaveBeenCalledTimes(REMOTE_STARTUP_DEFAULT_MAX_ATTEMPTS);
     coordinator.disposeRemoteStartupRecoveries();
   });
@@ -233,6 +236,7 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     await vi.advanceTimersByTimeAsync(0);
     expect(coordinator.getProjection('sess-term').autoResumePending).toBeUndefined();
     expect(coordinator.getProjection('sess-term').error).toContain(errorText);
+    expect(coordinator.getProjection('sess-term').pendingQueue[0]?.waitingForRemoteAccount).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
     coordinator.disposeRemoteStartupRecoveries();
   });
@@ -481,6 +485,8 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     coordinator.wakeSession('sess-move', 'idle');
     await vi.advanceTimersByTimeAsync(0);
     expect(coordinator.getProjection('sess-move').autoResumePending).toMatchObject({ attempt: 1 });
+    expect(coordinator.getProjection('sess-move').pendingQueue.map(item => [item.clientId, item.waitingForRemoteAccount]))
+      .toEqual([['c-head', true], ['c-second', undefined]]);
     expect(unsubs).toHaveLength(2);
     expect(unsubs[1]).not.toHaveBeenCalled();
     shouldSucceed = true;
@@ -489,6 +495,7 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     await vi.advanceTimersByTimeAsync(0);
     expect(coordinator.getProjection('sess-move').autoResumePending).toBeUndefined();
     expect(coordinator.getProjection('sess-move').pendingQueue.map((item) => item.clientId)).toEqual(['c-head']);
+    expect(coordinator.getProjection('sess-move').pendingQueue[0]?.waitingForRemoteAccount).toBeUndefined();
     coordinator.clearSession('sess-move');
 
     shouldSucceed = false;
@@ -501,6 +508,138 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(coordinator.getProjection('sess-ok').autoResumePending).toBeUndefined();
     expect(coordinator.getProjection('sess-ok').error).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
+    coordinator.disposeRemoteStartupRecoveries();
+  });
+
+  it('cancels remote startup lease and dispatches the next message when hold or releaseHold displaces the leased head', async () => {
+    vi.useFakeTimers();
+    const unsubs: Array<ReturnType<typeof vi.fn>> = [];
+    let shouldSucceed = false;
+    let running = true;
+    const sentClientIds: string[] = [];
+
+    const { coordinator } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
+      isTurnRunning: () => running,
+      delayMs: () => 5_000,
+      onPeerRecovered: () => {
+        const unsub = vi.fn();
+        unsubs.push(unsub);
+        return unsub;
+      },
+      sendToAgent: async (_sid, _msg, _create, opts) => {
+        if (shouldSucceed) {
+          sentClientIds.push(opts.persistUserMessage?.clientId ?? '');
+          return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        }
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] transient', { remoteAgentDeviceId: 'share:s1' });
+      },
+    });
+
+    coordinator.enqueue('sess-release', remoteItem('c-held', 'share:s1'));
+    coordinator.enqueue('sess-release', remoteItem('c-head', 'share:s1'));
+    coordinator.hold('sess-release', 'c-held');
+    running = false;
+    coordinator.wakeSession('sess-release', 'idle');
+    await vi.advanceTimersByTimeAsync(0);
+    coordinator.move('sess-release', 'c-held', 0);
+    const waiting = coordinator.getProjection('sess-release');
+    expect(waiting.autoResumePending).toMatchObject({ attempt: 1 });
+    expect(waiting.pendingQueue.map(item => [item.clientId, item.waitingForRemoteAccount]))
+      .toEqual([['c-held', undefined], ['c-head', true]]);
+    expect(unsubs).toHaveLength(1);
+    shouldSucceed = true;
+    coordinator.releaseHold('sess-release', 'c-held');
+    expect(unsubs[0]).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(0);
+    const released = coordinator.getProjection('sess-release');
+    expect(released.autoResumePending).toBeUndefined();
+    expect(released.recovery).toBeNull();
+    expect(released.pendingQueue.map(item => [item.clientId, item.waitingForRemoteAccount]))
+      .toEqual([['c-head', undefined]]);
+    expect(sentClientIds).toEqual(['c-held']);
+    coordinator.clearSession('sess-release');
+
+    shouldSucceed = false;
+    running = true;
+    coordinator.enqueue('sess-hold-next', remoteItem('c-lease', 'share:s1'));
+    coordinator.enqueue('sess-hold-next', remoteItem('c-next', 'share:s1'));
+    running = false;
+    coordinator.wakeSession('sess-hold-next', 'idle');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-hold-next').autoResumePending).toMatchObject({ attempt: 1 });
+    expect(unsubs).toHaveLength(2);
+    shouldSucceed = true;
+    coordinator.hold('sess-hold-next', 'c-lease');
+    expect(unsubs[1]).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-hold-next').autoResumePending).toBeUndefined();
+    expect(coordinator.getProjection('sess-hold-next').recovery).toBeNull();
+    expect(sentClientIds).toEqual(['c-held', 'c-next']);
+    coordinator.clearSession('sess-hold-next');
+
+    shouldSucceed = false;
+    coordinator.enqueue('sess-hold-only', remoteItem('c-only', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-hold-only').autoResumePending).toMatchObject({ attempt: 1 });
+    expect(unsubs).toHaveLength(3);
+    coordinator.hold('sess-hold-only', 'c-only');
+    expect(unsubs[2]).toHaveBeenCalledOnce();
+    expect(coordinator.getProjection('sess-hold-only').autoResumePending).toBeUndefined();
+    expect(coordinator.getProjection('sess-hold-only').recovery).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    coordinator.disposeRemoteStartupRecoveries();
+  });
+
+  it('keeps an in-flight remote startup lease intact when holding or releasing another queued message', async () => {
+    vi.useFakeTimers();
+    const unsubs: Array<ReturnType<typeof vi.fn>> = [];
+    let attempt = 0;
+    let releaseRetrySend!: () => void;
+    let running = true;
+
+    const { coordinator } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
+      isTurnRunning: () => running,
+      delayMs: () => 5_000,
+      onPeerRecovered: () => {
+        const unsub = vi.fn();
+        unsubs.push(unsub);
+        return unsub;
+      },
+      sendToAgent: async () => {
+        attempt += 1;
+        if (attempt === 2) {
+          await new Promise<void>((resolve) => {
+            releaseRetrySend = resolve;
+          });
+        }
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] transient', { remoteAgentDeviceId: 'share:s1' });
+      },
+    });
+
+    coordinator.enqueue('sess-inflight', remoteItem('c-lease', 'share:s1'));
+    coordinator.enqueue('sess-inflight', remoteItem('c-tail', 'share:s1'));
+    running = false;
+    coordinator.wakeSession('sess-inflight', 'idle');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-inflight').autoResumePending).toMatchObject({ attempt: 1 });
+    expect(unsubs).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(attempt).toBe(2);
+    expect(unsubs[0]).toHaveBeenCalledOnce();
+    const inFlightToken = coordinator.getAutoResumeAttemptToken('sess-inflight');
+    expect(inFlightToken).not.toBeNull();
+
+    coordinator.hold('sess-inflight', 'c-tail');
+    coordinator.releaseHold('sess-inflight', 'c-tail');
+    expect(unsubs[0]).toHaveBeenCalledOnce();
+    expect(coordinator.getAutoResumeAttemptToken('sess-inflight')).toBe(inFlightToken);
+
+    releaseRetrySend();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-inflight').autoResumePending).toMatchObject({ attempt: 2 });
     coordinator.disposeRemoteStartupRecoveries();
   });
 

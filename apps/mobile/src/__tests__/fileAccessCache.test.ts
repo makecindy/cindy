@@ -40,7 +40,8 @@ describe("file cache identity", () => {
     expect(
       getCachedPreviewText("account-b/device-a", "/same", "a", 1, "device-a"),
     ).toBeNull();
-    expect(getCachedPreviewText("account-a/device-a", "/same", "a", 2, "device-a")?.lines).toEqual(['private']);
+    expect(getCachedPreviewText("account-a/device-a", "/same", "a", 2, "device-a")).toBeNull();
+    expect(getCachedPreviewText("account-a/device-a", "/same", "a", 1, "device-a")?.lines).toEqual(['private']);
   });
   it("does not serve or retain shared-task preview bodies across opens", () => {
     const guest = sharedTaskHostPeer("shared-task", "host");

@@ -4,7 +4,7 @@ import type { PluginPromptDisplay } from './pluginPromptReads';
 import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { PluginOperationHold, PluginSlotEntry, PluginSlotHolder } from './pluginManagementSlot';
 import { PluginManagementRequestError, pluginManagementErrorCode,
-  type PluginManagementBegin, type PluginManagementClient } from './pluginManagementClient';
+  type MobileMarketInstallEntry, type PluginManagementBegin, type PluginManagementClient } from './pluginManagementClient';
 import { marketItemMatchesPlugin, pluginApprovalToken, samePluginMarketSourceIdentity, type ManagedMarketDetail, type ManagedPlugin,
   type PluginManagementReceipt, type PluginManagementSnapshot, type PluginMarketSourceIdentity, type PluginUiConsentItem, type PluginUiConsentSnapshot } from './pluginManagementTypes';
 
@@ -513,7 +513,8 @@ export function createPluginManagementController(client: PluginManagementClient,
     currentMissingReceiptFacts,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     refresh,
-    install: (detail: ManagedMarketDetail, installed?: ManagedPlugin, slotHold?: PluginOperationHold) => start({ kind: 'install', detail, installed }, slotHold),
+    install: (detail: ManagedMarketDetail, installed?: ManagedPlugin, slotHold?: PluginOperationHold, installSource?: MobileMarketInstallEntry) =>
+      start({ kind: 'install', detail, installed, installSource }, slotHold),
     uninstall: (installed: ManagedPlugin, slotHold?: PluginOperationHold) => start({ kind: 'uninstall', installed }, slotHold),
     setEnabled: (installed: ManagedPlugin, enabled: boolean) => start({ kind: enabled ? 'enable' : 'disable', installed }),
     approveUi: (installed: ManagedPlugin, slotHold?: PluginOperationHold) => start({ kind: 'approve-ui', installed }, slotHold),

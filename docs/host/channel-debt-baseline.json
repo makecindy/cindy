@@ -292,8 +292,6 @@
     "invoke:maker:collaboration-settings:set",
     "invoke:maker:compact-session",
     "invoke:maker:companion-avatar:resolve",
-    "invoke:maker:companion-cloud:merge",
-    "invoke:maker:companion-cloud:merge-cindy",
     "invoke:maker:companion-cloud:set-sync",
     "invoke:maker:companion-live:read",
     "invoke:maker:companion-payload-plugins",

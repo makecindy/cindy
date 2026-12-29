@@ -8,8 +8,10 @@ import {
   type OrcaBoundSessionRef,
   type OrcaRetainedWorkerProjection,
 } from '@cindy/maker-shared/orca-team';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import type { TFunction } from 'i18next';
 
+import { isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { listRetainedWorkerProjections } from '@/features/cc-agent/hooks/workerProjectionStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
@@ -20,6 +22,12 @@ import {
   parseScheduleBindings,
   type ScheduleBinding,
 } from './scheduleBindingIndex';
+import {
+  deleteScheduleOnDevice,
+  getScheduleOnDevice,
+  pauseScheduleOnDevice,
+  resumeScheduleOnDevice,
+} from './schedulerTransport';
 import { schedulesStore } from './schedulesStore';
 
 export interface ArchiveTarget {
@@ -32,6 +40,7 @@ export interface ActiveBoundSchedule {
   id: string;
   name: string;
   deviceId: string | null;
+  targetSessionId?: string;
   deletable: boolean;
 }
 
@@ -51,6 +60,7 @@ async function readLocalSchedules(strict = false) {
 async function readRemoteBindingsOnce(
   deviceId: string,
 ): Promise<readonly ScheduleBinding[] | null> {
+  if (isSharedTaskPeer(deviceId)) return null;
   const timeout = new Promise<null>((resolve) =>
     setTimeout(() => resolve(null), COLD_SCHEDULE_LOAD_WAIT_MS),
   );
@@ -118,7 +128,7 @@ export async function readRemoteLeadWorkersOnce(
   selfDeviceId: string | null,
 ): Promise<{ workers: OrcaBoundSessionRef[]; ok: boolean }> {
   const invoke = typeof window !== 'undefined' ? window.electronAPI?.deviceLink?.invoke : undefined;
-  if (!invoke) return { workers: [], ok: false };
+  if (!invoke || isSharedTaskPeer(deviceId)) return { workers: [], ok: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const raw = await Promise.race([
@@ -274,6 +284,7 @@ async function resolveActiveBoundSchedules(
           id: schedule.id,
           name: schedule.name,
           deviceId: deviceId ?? null,
+          targetSessionId: ref.sessionId,
           deletable: schedule.source === 'user',
         });
       }
@@ -317,34 +328,81 @@ function isScheduleNotFoundError(err: unknown): boolean {
   return /schedule not found/i.test(message);
 }
 
-export async function deleteBoundSchedules(
+function matchesBinding(item: ActiveBoundSchedule, current: Schedule): boolean {
+  return current.id === item.id && current.source === 'user' && current.name === item.name
+    && !!item.targetSessionId && current.targetSessionId === item.targetSessionId;
+}
+
+function requireCurrentOwner(owner: DataOwnerGeneration): void {
+  if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Archive account changed');
+}
+
+export class ArchiveScheduleStateError extends Error {}
+
+export async function archiveWithBoundSchedules<Result>(
   schedules: readonly ActiveBoundSchedule[],
-): Promise<{ deleted: ActiveBoundSchedule[]; failed: ActiveBoundSchedule[] }> {
-  const deleted: ActiveBoundSchedule[] = [];
-  const failed: ActiveBoundSchedule[] = [];
+  owner: DataOwnerGeneration,
+  archive: () => Promise<Result>,
+): Promise<{ value: Result; failed: ActiveBoundSchedule[] }> {
+  const held: { item: ActiveBoundSchedule; paused: Schedule }[] = [];
   const seen = new Set<string>();
-  for (const schedule of schedules) {
-    if (!schedule.deletable) continue;
-    const key = `${schedule.deviceId ?? ''}\0${schedule.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    try {
-      if (schedule.deviceId) {
-        await window.electronAPI.deviceLink.invoke(
-          schedule.deviceId,
-          'maker:schedule:delete',
-          [schedule.id],
-        );
-      } else {
-        await window.electronAPI.maker.schedule.delete(schedule.id);
+  let prepared = false;
+  let value: Result;
+  try {
+    for (const item of schedules) {
+      if (!item.deletable) continue;
+      const key = `${item.deviceId ?? ''}\0${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      requireCurrentOwner(owner);
+      const current = await getScheduleOnDevice(item.deviceId, item.id);
+      if (!current) continue;
+      if (!matchesBinding(item, current) || current.status !== 'active') {
+        throw new ArchiveScheduleStateError('Schedule changed before archive');
       }
-      deleted.push(schedule);
+      requireCurrentOwner(owner);
+      const paused = await pauseScheduleOnDevice(item.deviceId, item.id);
+      if (!paused || paused.status !== 'paused' || !matchesBinding(item, paused)
+        || paused.createdAt !== current.createdAt || !Number.isFinite(paused.updatedAt)) {
+        throw new ArchiveScheduleStateError('Schedule pause unconfirmed');
+      }
+      held.push({ item, paused });
+    }
+    requireCurrentOwner(owner);
+    prepared = true;
+    value = await archive();
+  } catch (error) {
+    let rollbackFailed = false;
+    for (const { item, paused } of held) {
+      try {
+        requireCurrentOwner(owner);
+        await resumeScheduleOnDevice(item.deviceId, item.id, paused);
+      } catch (err) {
+        if (!isScheduleNotFoundError(err)) rollbackFailed = true;
+      }
+    }
+    if (!prepared || rollbackFailed) throw new ArchiveScheduleStateError('Schedule state unconfirmed', { cause: error });
+    throw error;
+  }
+
+  const failed: ActiveBoundSchedule[] = [];
+  for (const { item, paused } of held) {
+    try {
+      requireCurrentOwner(owner);
+      const latest = await getScheduleOnDevice(item.deviceId, item.id);
+      if (!latest) continue;
+      if (!matchesBinding(item, latest) || latest.status !== 'paused' || latest.createdAt !== paused.createdAt
+        || latest.updatedAt !== paused.updatedAt || latest.scheduleRevision !== paused.scheduleRevision) {
+        failed.push(item);
+        continue;
+      }
+      requireCurrentOwner(owner);
+      await deleteScheduleOnDevice(item.deviceId, item.id);
     } catch (err) {
-      if (isScheduleNotFoundError(err)) deleted.push(schedule);
-      else failed.push(schedule);
+      if (!isScheduleNotFoundError(err)) failed.push(item);
     }
   }
-  return { deleted, failed };
+  return { value, failed };
 }
 
 export function archiveScheduleWarning(t: TFunction, names: readonly string[]): string {

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { MakerMemoryManager, USER_MEMORY_SCOPE_KEY, type Logger } from '@cindy/maker-core';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { isOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
 import { createAsyncJsonSettings } from '../agent/async-json-settings.js';
@@ -26,6 +28,7 @@ async function fixture(t: TestContext) {
   let owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
   let hold = 0;
   let held = false;
+  let lease = 0;
   const counts = { model: 0, reset: 0, setExpanded: 0 };
   const published: { channel: string; payload: unknown }[] = [];
   const permissions = createAsyncJsonSettings<OrcaWorkerPermissionMode | null>({
@@ -44,6 +47,12 @@ async function fixture(t: TestContext) {
     },
     ownerDir: () => ownerDir,
     profileDir: () => root,
+    profileLease() {
+      const captured = lease;
+      return () => {
+        if (lease !== captured) throw Object.assign(new Error('profile released'), { code: 'HANDOVER_UNVERIFIED' });
+      };
+    },
     publish: (channel, payload) => { published.push({ channel, payload }); },
     async setQueueExpanded(sessionId, expanded) { counts.setExpanded += 1; return { sessionId, expanded }; },
     branchPreferences: { get: getNewMakerWorktreeBranchPreference, apply: applyNewMakerWorktreeBranchPreference },
@@ -79,6 +88,7 @@ async function fixture(t: TestContext) {
     root, ownerDir, project, tools, ports, counts, published, permissions, call,
     switchOwner() { owner = { dataOwnerId: 'owner-b', ownerGeneration: owner.ownerGeneration + 1 }; },
     setHeld(value: boolean) { held = value; hold += 1; },
+    releaseProfile() { lease += 1; },
   };
 }
 
@@ -191,14 +201,12 @@ test('branch preference writes recheck write admission after queuing and before 
 test('branch preference rejects a stale reply and push after the preference was committed', async context => {
   const state = await fixture(context);
   const baseRepo = path.join(state.root, 'repo');
-  const file = path.join(state.root, 'new-maker-worktree-branch-preferences.json');
-  const rename = fs.rename;
-  context.mock.method(fs, 'rename', async (...args: Parameters<typeof fs.rename>) => {
-    await rename(...args);
-    if (args[1] === file) {
-      state.setHeld(true);
-      state.setHeld(false);
-    }
+  const { apply } = state.ports.branchPreferences;
+  context.mock.method(state.ports.branchPreferences, 'apply', async (...args: Parameters<typeof apply>) => {
+    const committed = await apply(...args);
+    state.setHeld(true);
+    state.setHeld(false);
+    return committed;
   });
   await assert.rejects(async () => state.tools['maker:apply-new-maker-worktree-branch-pref'](state.call(), {
     baseRepo, sourceBranch: 'committed',
@@ -266,6 +274,107 @@ test('read paths recheck the account and hold generation and never rewrite a sna
     { code: 'PRECONDITION_FAILED' });
   assert.equal(await readFile(snapshotFile, 'utf8'), '{"snapshot":');
   assert.deepEqual((await readdir(f.ownerDir)).sort(), ['my-issues-snapshot.json']);
-  const slow = (globalThis as Record<symbol, { first: number[] } | undefined>)[SLOW_FS];
-  if (process.env.CINDY_TEST_SLOW_FS === '1') assert.ok(slow?.first.some(delay => delay > 0));
+  const slow = (globalThis as Record<symbol, { seed: number; first: number[] } | undefined>)[SLOW_FS];
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    assert.ok(slow?.first.some(delay => delay > 0));
+    t.diagnostic(`slow fs seed=${slow?.seed} first delays ms=${slow?.first.slice(0, 8).join(',')}`);
+  }
+});
+
+const silentLogger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => silentLogger };
+const feedbackDraft = { question: 'q', answer: '', title: 'feedback', body: 'details', locale: 'en' };
+
+async function afterFeedbackCommit(context: TestContext, state: Awaited<ReturnType<typeof fixture>>, after: () => void) {
+  const file = path.join(state.root, 'help-feedback-drafts.json');
+  const rename = fs.rename;
+  context.mock.method(fs, 'rename', async (...args: Parameters<typeof fs.rename>) => {
+    await rename(...args);
+    if (args[1] === file) after();
+  });
+  return file;
+}
+
+test('a committed feedback draft is still delivered when only the hold generation moves after the rename', async context => {
+  const state = await fixture(context);
+  const file = await afterFeedbackCommit(context, state, () => { state.setHeld(true); state.setHeld(false); });
+  const delivered = await state.tools['maker:help:feedback:create'](state.call(), feedbackDraft) as { id: string; title: string };
+  assert.equal(delivered.title, feedbackDraft.title);
+  const stored = JSON.parse(await readFile(file, 'utf8')) as { id: string }[];
+  assert.deepEqual(stored.map(draft => draft.id), [delivered.id]);
+});
+
+test('a committed feedback draft is not delivered after the profile lease is released', async context => {
+  const state = await fixture(context);
+  const file = await afterFeedbackCommit(context, state, () => state.releaseProfile());
+  await assert.rejects(async () => state.tools['maker:help:feedback:create'](state.call(), feedbackDraft), { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal((JSON.parse(await readFile(file, 'utf8')) as unknown[]).length, 1);
+});
+
+test('a hold or profile release before the rename leaves no draft and no staged file', async context => {
+  for (const revoke of ['hold', 'release'] as const) {
+    const state = await fixture(context);
+    const stage = fs.writeFile;
+    const mock = context.mock.method(fs, 'writeFile', async (...args: Parameters<typeof fs.writeFile>) => {
+      await stage(...args);
+      if (String(args[0]).endsWith('.tmp')) {
+        if (revoke === 'hold') state.setHeld(true);
+        else state.releaseProfile();
+      }
+    });
+    await assert.rejects(async () => state.tools['maker:help:feedback:create'](state.call(), feedbackDraft),
+      { code: revoke === 'hold' ? 'PRECONDITION_FAILED' : 'HANDOVER_UNVERIFIED' });
+    mock.mock.restore();
+    assert.deepEqual((await readdir(state.root)).sort(), ['owner', 'project'], revoke);
+  }
+});
+
+async function realMemory(context: TestContext, state: Awaited<ReturnType<typeof fixture>>) {
+  const basePath = path.join(state.root, 'memory-owner');
+  const manager = new MakerMemoryManager({
+    basePath, agents: {}, initialEnabled: true, logger: silentLogger, sqliteFactory: file => new Database(file),
+  });
+  context.after(() => manager.dispose());
+  const note = (type: 'user' | 'project', name: string) => ({ type, name, title: name, description: name, body: name });
+  await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).write(note('user', 'tone'));
+  for (const project of ['alpha', 'beta']) await (await manager.getStore(path.join(state.project, project))).write(note('project', 'arch'));
+  const present = () => ({
+    user: existsSync(path.join(basePath, 'user-memory')),
+    projects: existsSync(path.join(basePath, 'maker-memory')) ? (readdirSync(path.join(basePath, 'maker-memory'))).length : 0,
+  });
+  return { manager, present };
+}
+
+test('a memory reset stops before the next directory when the writer is held midway and does not report success', async context => {
+  const state = await fixture(context);
+  const { manager, present } = await realMemory(context, state);
+  let checks = 0;
+  state.ports.memory = () => ({
+    resetAll: (assertWritable?: () => void) => manager.resetAll(() => {
+      if (++checks === 2) state.setHeld(true);
+      assertWritable?.();
+    }),
+  });
+  await assert.rejects(async () => createHostSessionTools(state.ports)['maker:maker-memory:reset'](state.call()), { code: 'PRECONDITION_FAILED' });
+  assert.equal(checks, 2);
+  assert.deepEqual(present(), { user: false, projects: 2 });
+});
+
+test('a finished memory reset is delivered across a same-account hold change but not across an account switch or profile release', async context => {
+  for (const after of ['hold', 'owner', 'release'] as const) {
+    const state = await fixture(context);
+    const { manager, present } = await realMemory(context, state);
+    state.ports.memory = () => ({
+      async resetAll(assertWritable?: () => void) {
+        const result = await manager.resetAll(assertWritable);
+        if (after === 'hold') { state.setHeld(true); state.setHeld(false); }
+        else if (after === 'owner') state.switchOwner();
+        else state.releaseProfile();
+        return result;
+      },
+    });
+    const reset = createHostSessionTools(state.ports)['maker:maker-memory:reset'](state.call());
+    if (after === 'hold') assert.deepEqual(await reset, { removedCount: 3 });
+    else await assert.rejects(async () => reset, { code: after === 'owner' ? 'OWNER_CHANGED' : 'HANDOVER_UNVERIFIED' });
+    assert.deepEqual(present(), { user: false, projects: 0 }, after);
+  }
 });

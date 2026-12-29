@@ -1,5 +1,5 @@
 import { pinHookDirectory } from './hookScriptFiles.js';
-import { readdir, realpath } from 'node:fs/promises';
+import { access, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pluginSkillProjectionRoot, matchSkillProjection, shellQuotePath } from './hookCommandCore.js';
 export {
@@ -12,12 +12,14 @@ export {
 import type { AgentKind, Maker } from '@cindy/maker-core';
 import type { PreRunHookRunResult } from '@cindy/maker-scheduler';
 import type { UtilityTextFailure, UtilityTextResult } from '../../shared/utilityTextResult.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 export interface GenerateHookScriptInput {
   description: string;
   scheduleName?: string;
   workingDir?: string;
   currentCommand?: string;
+  keepCurrentLocation?: boolean;
   providerId?: string;
   agentKind?: AgentKind;
   model?: string;
@@ -213,22 +215,40 @@ async function stabilizeHookScriptContent(script: string): Promise<string> {
   return content;
 }
 
+function isMissing(file: string): Promise<boolean> {
+  return access(file).then(() => false, error => error.code === 'ENOENT' || error.code === 'ENOTDIR');
+}
+
+function rejectRelocation(script: string, directory: string): never {
+  const project = path.resolve(path.dirname(script), '..', '..');
+  const managed = path.relative(path.join(project, 'scripts', 'schedule-checks'), path.dirname(script)) === '';
+  throwIpcError('INVALID_PARAMS', [
+    `This schedule already runs ${script}, which is not in ${directory}. Nothing was written and the schedule is unchanged.`,
+    managed
+      ? `To update that script in place, call again with workingDir "${project}".`
+      : 'To keep that script, edit the file directly.',
+    'To install a new script instead, call again with the workingDir that should hold it.',
+  ].join(' '));
+}
+
 async function withHookScript(
   deps: HookScriptGeneratorDeps,
   input: InstallHookScriptInput,
   produce: (previous?: string) => Promise<string>,
 ): Promise<GenerateHookScriptResult> {
   const workspace = input.workingDir?.trim();
-  const root = path.resolve(workspace || deps.fallbackDir);
-  const generatedDir = workspace ? path.join(root, 'scripts', 'schedule-checks') : root;
   const previous = parseGeneratedScriptPath(input.currentCommand);
-  const previousTarget = previous && (workspace || path.isAbsolute(previous)) ? path.resolve(root, previous) : null;
+  const previousTarget = previous && (workspace || path.isAbsolute(previous))
+    ? path.resolve(workspace || deps.fallbackDir, previous)
+    : null;
+  const staysInFallback = input.keepCurrentLocation && previousTarget !== null &&
+    path.relative(deps.fallbackDir, path.dirname(previousTarget)) === '' && !(await isMissing(previousTarget));
+  const project = staysInFallback ? undefined : workspace;
+  const root = path.resolve(project || deps.fallbackDir);
+  const generatedDir = project ? path.join(root, 'scripts', 'schedule-checks') : root;
   const relative = previousTarget && path.relative(root, previousTarget);
   const outside = !!relative && (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative));
   const authored = !!input.script?.trim();
-  if (outside && !(authored && previous && path.isAbsolute(previous))) {
-    throw Error('Hook script is outside the approved directory');
-  }
   const target = outside ? null : previousTarget;
   const targetDir = target ? path.dirname(target) : null;
 
@@ -239,7 +259,11 @@ async function withHookScript(
     existing = targetDir ? pinHookDirectory(targetDir) : undefined;
     const reusable = targetDir !== null && path.relative(generatedDir, targetDir) === '' &&
       generated.directoryIdentity !== null && generated.directoryIdentity === existing?.directoryIdentity;
-    const old = existing && target ? existing.access(path.basename(target), 'read') : null;
+    const old = existing && target ? await existing.access(path.basename(target), 'read') : null;
+    if (input.keepCurrentLocation && previousTarget && !(reusable && old !== null) && !(await isMissing(previousTarget))) {
+      rejectRelocation(previousTarget, generatedDir);
+    }
+    deps.assertCurrent?.();
     const startedAt = Date.now();
     const content = await stabilizeHookScriptContent(await produce(old?.slice(0, CURRENT_SCRIPT_CAP)));
     const bytes = content.endsWith('\n') ? content : content + '\n';
@@ -247,18 +271,19 @@ async function withHookScript(
     deps.assertCurrent?.();
     let replaced = false;
     if (reusable && existing && old !== null && target) {
-      existing.access(path.basename(target), 'replace', bytes);
+      await existing.access(path.basename(target), 'replace', bytes);
       filePath = target;
       replaced = true;
     } else {
       const slug = hookScriptSlug(input.scheduleName, input.description);
       let name = slug + '.mjs';
-      for (let n = 2; generated.access(name, 'create', bytes) === null; n++) {
+      for (let n = 2; await generated.access(name, 'create', bytes) === null; n++) {
         name = slug + '-' + n + '.mjs';
         deps.assertCurrent?.();
       }
       filePath = path.join(generatedDir, name);
     }
+    deps.assertCurrent?.();
     const command = buildHookCommand(filePath);
     deps.logger?.info?.(authored ? '[hook-script-generator] agent-authored script installed' : '[hook-script-generator] script written', {
       filePath, command, modified: replaced, ...(!authored && { elapsedMs: Date.now() - startedAt }),
@@ -329,9 +354,8 @@ export async function generateHookScript(
 }
 
 async function requestHookContent(deps: HookScriptGeneratorDeps, input: GenerateHookScriptInput, currentScript?: string) {
-  const requestText =
-    deps.requestText ??
-    (await import('../utility-model/oneShotCandidates.js')).requestUtilityText;
+  const { requestText } = deps;
+  if (!requestText) throw new Error('hook script generation failed: utility model unavailable');
 
   deps.assertCurrent?.();
   const prompt = buildHookScriptPrompt({

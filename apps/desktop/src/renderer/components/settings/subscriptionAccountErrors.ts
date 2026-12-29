@@ -1,11 +1,17 @@
 import { extractIpcError } from '@/utils/ipcError';
-import { pluginLoginErrorKeys } from '../../../shared/subscriptionAccounts';
+import { codexAccountErrorKeys, pluginLoginErrorKeys } from '../../../shared/subscriptionAccounts';
 
 export function subscriptionAccountErrorKey(error: unknown): string | null {
   const ipc = extractIpcError(error);
   switch (ipc?.code) {
-    case 'SUBSCRIPTION_ACCOUNT_FAILED':
-      return pluginLoginErrorKeys.get(ipc.message.replace(/^\[SUBSCRIPTION_ACCOUNT_FAILED\] /, '')) ?? 'subscriptionAccounts.failed';
+    case 'SUBSCRIPTION_ACCOUNT_FAILED': {
+      const detail = ipc.message.replace(/^\[SUBSCRIPTION_ACCOUNT_FAILED\] /, '');
+      if (detail === 'codex_login_unconfirmed') return 'subscriptionAccounts.codexLoginUnconfirmed';
+      if (detail === 'codex_login_failed') return 'settings.connections.codex.toast.loginFailed';
+      if (detail === 'plugin_login_failed') return 'subscriptionAccounts.pluginLoginFailed';
+      if (detail === 'plugin_login_unconfirmed') return 'subscriptionAccounts.pluginLoginUnconfirmed';
+      return codexAccountErrorKeys.get(detail) ?? pluginLoginErrorKeys.get(detail) ?? 'subscriptionAccounts.failed';
+    }
     case 'SUBSCRIPTION_LOGIN_CANCELLED': return null;
     case 'UNSUPPORTED_CAPABILITY': return 'subscriptionAccounts.managementUnavailable';
     case 'NOT_FOUND': return 'subscriptionAccounts.boundUnavailable';

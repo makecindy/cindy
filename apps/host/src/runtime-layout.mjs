@@ -21,9 +21,26 @@ const release = typeof __CINDY_HOST_RELEASE__ === 'undefined' ? null : __CINDY_H
 const root = release
   ? fileURLToPath(new URL('..', import.meta.url))
   : fileURLToPath(new URL('../../..', import.meta.url));
+let cachedSourceDesktopVersion;
+
+function readSourceDesktopVersion(desktop) {
+  if (cachedSourceDesktopVersion === undefined) {
+    cachedSourceDesktopVersion = JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version;
+  }
+  return cachedSourceDesktopVersion;
+}
 
 export function hostReleaseRegion() {
   return release?.region ?? null;
+}
+
+export function hostPackagedReleaseIdentity() {
+  if (!release || typeof release.version !== 'string' || typeof release.commit !== 'string') return null;
+  return {
+    version: release.version,
+    commit: release.commit,
+    ...(typeof release.region === 'string' ? { region: release.region } : {}),
+  };
 }
 
 export function resolveSourceElectronBinary() {
@@ -38,6 +55,10 @@ export function resolveSourceElectronBinary() {
   }
 }
 
+export function hostSavedTeamsToolsEnabled(layout, teamMode) {
+  return !layout.packaged && teamMode === '1';
+}
+
 export function hostRuntimeLayout() {
   if (release && (release.platform !== process.platform || release.arch !== process.arch
       || release.modules !== process.versions.modules)) {
@@ -48,16 +69,30 @@ export function hostRuntimeLayout() {
   const vec = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'darwin' ? 'vec0.dylib' : 'vec0.so';
   return {
     packaged: Boolean(release),
-    version: release?.version ?? JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version,
+    commit: typeof release?.commit === 'string' ? release.commit : undefined,
+    region: typeof release?.region === 'string' ? release.region : undefined,
+    sshManagerBundles: {
+      cc: release ? resource('ssh-managers', 'cc-mgr.mjs') : path.join(root, 'packages/maker-cc-manager/dist/cc-mgr.mjs'),
+      pi: release ? resource('ssh-managers', 'pi-manager.mjs') : path.join(root, 'packages/maker-pi-manager/dist/pi-manager.mjs'),
+    },
+    version: release?.version ?? readSourceDesktopVersion(desktop),
     configDir: release ? resource('config') : path.join(root, 'config'),
     drizzleDir: release ? resource('drizzle') : path.join(desktop, 'drizzle'),
     systemSkillsDir: release ? resource('system-skills') : path.join(desktop, 'resources', 'system-skills'),
+    botPackagesDir: release ? resource('bot-packages') : path.join(desktop, 'resources', 'bot-packages'),
     builtinGhostsDir: release ? resource(builtinGhostsResource) : path.join(desktop, 'resources', builtinGhostsResource),
     sqliteVecPath: release ? resource('native', vec) : path.join(desktop, 'native', 'sqlite-vec', `${process.platform}-${process.arch}`, vec),
     webDir: release ? resource('web') : path.join(desktop, '.vite', 'renderer', 'main_window'),
     shimPath: release ? resource('web', 'shim.js') : path.join(root, 'apps', 'web', 'shim.js'),
+    sessionImportProbe: release ? path.join(root, 'bin', 'session-import-probe.cjs') : path.join(desktop, 'src/main/session-import/importDirectoryProcess.ts'),
+    svgPreview: release ? path.join(root, 'bin', 'svg-preview.cjs') : path.join(desktop, 'src/main/cindy-media/svgPreviewProcess.ts'),
     snapshotWorker: release ? path.join(root, 'bin', 'snapshot-worker.cjs') : path.join(desktop, 'src', 'main', 'cindy-brain', 'ghostSnapshotWorkerProcess.ts'),
+    wechatSilkWorker: release ? path.join(root, 'bin', 'silk-worker.mjs') : path.join(desktop, 'src', 'main', 'im', 'wechat', 'silkWorker.ts'),
+    openclawCronWorker: release ? path.join(root, 'bin', 'openclaw-cron-worker.mjs')
+      : path.join(desktop, 'src', 'main', 'bot-import', 'openclawCronWorker.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
+    dbSlimmingWorker: release ? path.join(root, 'bin', 'db-slimming-worker.mjs')
+      : path.join(root, 'apps', 'host', 'src', 'agent', 'wave4', 'databaseSlimmingWorkerEntry.ts'),
     directoryPinBinary: release ? resource('tools', 'windows-directory-pin', 'directory_pin.node')
       : path.join(desktop, 'resources/tools/windows-directory-pin/directory_pin.node'),
     atomicRenameBinary: release ? resource('tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : null,
@@ -76,4 +111,8 @@ export function hostRuntimeLayout() {
       ? { inventory: path.join(root, 'SHA256SUMS.json'), entry: release.chromiumExecutable } : undefined,
     harnessRoot: release ? resource('harnesses') : path.join(root, 'apps'),
   };
+}
+
+export function hasAgentNetRuntimeAssets(layout, fileExists = fs.existsSync) {
+  return Boolean(layout.packaged) || (fileExists(layout.agentNetWorker) && fileExists(layout.agentNetCore));
 }

@@ -8,12 +8,13 @@ import { findInstalledGhostByInstanceId, LOCAL_PLUGIN_NAMESPACE } from '../../sh
 import type { LocalPluginShareBinding, SharePreparation, ShareOptions } from '../../shared/share.js';
 import { inspectInstalledGhostPackageContent, snapshotInstalledGhostPackage } from '../cindy-brain/exportGhostPackage.js';
 import type { GhostManager } from '../cindy-brain/GhostManager.js';
+import { groupPluginSharePath, publicGroupPlugin } from '@cindy/maker-shared/botGroupChat';
 import { isValidPluginResourceId, parsePublicPluginPresentation } from '@cindy/plugin-protocol';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import type { ShareContent } from '../../shared/share.js';
 import { ServerApiError, type ApiFetchOptions } from '../serverApiClient.js';
-import { marketOperation, refreshMarketCredential } from './stage5MarketCatalogCore.js';
+import { marketOperation, marketRequestOptions, refreshMarketCredential } from './stage5MarketCatalogCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
@@ -88,6 +89,23 @@ export interface MarketSharePorts {
   allowClipboard(url: string): void;
 }
 
+export async function readMarketSharePreview(ports: Pick<MarketSharePorts, 'baseUrl' | 'request'>, url: string) {
+  const baseUrl = ports.baseUrl();
+  const path = groupPluginSharePath(url, baseUrl);
+  if (!path) return null;
+  const check = marketOperation()?.check ?? (() => {});
+  const value = await ports.request<unknown>(path, {
+    baseUrl, token: null, redirect: 'error', timeoutMs: 8000, cache: 'no-store',
+    beforeHop: check, beforeDispatch: check,
+    skipAutoRefresh: true, skipSessionInvalidation: true, redactErrorDetails: true, logLabel: '/api/shares/:id',
+  });
+  check();
+  const plugin = publicGroupPlugin(value, url, parsePublicPluginPresentation);
+  if (!plugin) return null;
+  const { pluginId, name, description, icon } = plugin;
+  return { pluginId, name, description, ...(icon !== undefined ? { icon } : {}) };
+}
+
 export async function prepareMarketShare(
   ports: MarketSharePorts,
   pluginId: unknown,
@@ -110,8 +128,9 @@ export async function prepareMarketShare(
   const session = ports.session();
   const realm = ports.realm();
   const original = marketOperation();
-  const isCurrent = () => {
-    original?.check();
+  const isCurrent = (delivery = false) => {
+    if (delivery && original?.reply) original.reply();
+    else original?.check();
     const current = ports.session();
     return (
       current.ownerGeneration === session.ownerGeneration &&
@@ -158,6 +177,13 @@ export async function prepareMarketShare(
     if (row.schemaVersion !== 1 || row.kind !== 'plugin')
       throw new Error('Unsupported share response');
     const plugin = parsePublicPluginPresentation(row.plugin);
+    if (original?.reply && plugin.pluginId !== pluginId) {
+      const current = parsePublicPluginPresentation(await ports.request('/api/public/plugins/' + pluginId, {
+        ...marketRequestOptions(), baseUrl: original.original.serverRoot, token: null, redirect: 'error',
+        timeoutMs: 8000, cache: 'no-store', redactErrorDetails: true, logLabel: '/api/public/plugins/:id',
+      }));
+      if (current.pluginId !== plugin.pluginId) throw new Error('Share target changed');
+    }
     if (typeof row.shareId !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(row.shareId) || row.includeAttribution !== signed)
       throw new Error('Invalid share binding');
     const url = `${baseUrl}/s/${row.shareId}`;
@@ -174,7 +200,7 @@ export async function prepareMarketShare(
       if (typeof name === 'string' && name.trim() && name.length <= 256)
         attribution = { displayName: name.trim() };
     }
-    if (!isCurrent()) throw new Error('Share owner changed');
+    if (!isCurrent(true)) throw new Error('Share owner changed');
     ports.allowClipboard(url);
     return {
       title: plugin.name,
@@ -183,7 +209,7 @@ export async function prepareMarketShare(
       ...(attribution ? { attribution } : {}),
     };
   } catch (error) {
-    original?.check();
+    if (original) (original.reply ?? original.check)();
     if (isIpcError(error)) throw error;
     if (error instanceof ports.serverError && error.statusCode === 404) {
       throwIpcError('SHARE_UNAVAILABLE', 'Public plugin is unavailable');
@@ -414,11 +440,17 @@ export function createLocalMarketSharing(ports: LocalMarketSharePorts) {
     const key = keyFor(caller, id);
     let operation = operations.get(key);
     const original = marketOperation();
-    const access = ports.access(() => {
-      original?.check();
+    const checkSelection = () => {
       if (operations.get(key) !== operation) throwIpcError('PRECONDITION_FAILED', 'Local share expired');
       clickedInstallation(instanceId, expected);
-    });
+    };
+    const admission = original?.reply ? () => marketOperation()!.check() : original?.check;
+    const access = ports.access(() => { admission?.(); checkSelection(); });
+    const checkResult = () => {
+      if (!original?.reply) return operation!.access.assertCurrent();
+      original.reply();
+      checkSelection();
+    };
     if (!access.shareBaseUrl) throwIpcError('SHARE_NOT_CONFIGURED', 'Local plugin sharing is not configured');
     if (operation && (operation.access.owner !== access.owner || operation.instanceId !== instanceId))
       throwIpcError('OWNER_CHANGED', 'Local share belongs to another owner or instance');
@@ -472,7 +504,7 @@ export function createLocalMarketSharing(ports: LocalMarketSharePorts) {
           row.url !== `${operation.access.shareBaseUrl}/s/${row.shareId}` || typeof row.imageSvg !== 'string' ||
           !row.imageSvg.startsWith('<svg ') || row.imageSvg.length > 1024 * 1024)
         throw new Error('Invalid local share binding');
-      operation.access.assertCurrent();
+      checkResult();
       ports.allowClipboard(row.url as string);
       const attribution = row.attribution && typeof row.attribution === 'object' ? (row.attribution as Record<string, unknown>).displayName : null;
       return { title: snapshot.name, url: row.url as string, imageSvg: row.imageSvg,
@@ -483,7 +515,7 @@ export function createLocalMarketSharing(ports: LocalMarketSharePorts) {
         operation.invalidated = true;
         throwIpcError('PRECONDITION_FAILED', 'Local plugin content changed; reopen sharing to check it again');
       }
-      operation.access.assertCurrent();
+      checkResult();
       if (isIpcError(error) && error.code === 'ACCOUNT_REAUTH_REQUIRED') throw error;
       throwIpcError('SHARE_READ_FAILED', 'Could not prepare this local plugin share');
     }
@@ -494,7 +526,9 @@ export function createLocalMarketSharing(ports: LocalMarketSharePorts) {
     const access = ports.access(marketOperation()?.check);
     access.assertCurrent();
     const snapshot = parseLocalPluginShareSnapshot(await access.request('plugin', `/api/local-plugin-shares/${snapshotId}`));
-    access.assertCurrent();
+    const reply = marketOperation()?.reply;
+    if (reply) reply();
+    else access.assertCurrent();
     if (snapshot.snapshotId !== snapshotId) throwIpcError('PRECONDITION_FAILED', 'Local share identity changed');
     return snapshot;
   }

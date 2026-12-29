@@ -81,8 +81,26 @@ function PlayingWallpaper({
   const [failed, setFailed] = useState(false);
   const playingRef = useRef(playing);
   playingRef.current = playing;
+  const occludedRef = useRef(false);
   const syncPlaybackRef = useRef<() => void>(() => {});
   const syncCanvasPumpRef = useRef<() => void>(() => {});
+
+  const hidden = useCallback(
+    () =>
+      occludedRef.current ||
+      document.hidden ||
+      document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR),
+    [],
+  );
+
+  useLayoutEffect(() => {
+    if (!renderOnCanvas || failed) return;
+    return window.electronAPI?.onWallpaperOcclusionChange?.((occluded) => {
+      if (occludedRef.current === occluded) return;
+      occludedRef.current = occluded;
+      if (playingRef.current) syncPlaybackRef.current();
+    });
+  }, [renderOnCanvas, failed]);
 
   useEffect(() => {
     if (active) return;
@@ -98,11 +116,14 @@ function PlayingWallpaper({
 
   useLayoutEffect(() => {
     if (!ready || failed) return;
-    document.documentElement.dataset.wallpaperMotion = 'dynamic';
+    const root = document.documentElement;
+    root.dataset.wallpaperMotion = 'dynamic';
+    if (playing) root.dataset.wallpaperPlaying = 'true';
     return () => {
-      delete document.documentElement.dataset.wallpaperMotion;
+      delete root.dataset.wallpaperMotion;
+      delete root.dataset.wallpaperPlaying;
     };
-  }, [ready, failed]);
+  }, [ready, failed, playing]);
 
   useEffect(() => {
     syncPlaybackRef.current();
@@ -124,11 +145,15 @@ function PlayingWallpaper({
 
     let frameRequest: number | undefined;
     let lastPresentedFrames: number | undefined;
-    const isHidden = () =>
-      document.hidden || document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR);
-    const shouldPump = () => playingRef.current && !isHidden();
+    let deferredPaint = false;
+    const shouldPump = () => playingRef.current && !hidden();
 
     const paintFrame = () => {
+      if (playingRef.current && hidden()) {
+        deferredPaint = true;
+        return;
+      }
+      deferredPaint = false;
       const { videoWidth, videoHeight } = video;
       if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !videoWidth || !videoHeight)
         return;
@@ -155,6 +180,7 @@ function PlayingWallpaper({
       }
     };
     const syncPump = () => {
+      if (deferredPaint && !playingRef.current) paintFrame();
       if (shouldPump()) {
         if (frameRequest === undefined) {
           frameRequest = video.requestVideoFrameCallback(onFrame);
@@ -187,7 +213,7 @@ function PlayingWallpaper({
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('pause', onPause);
     };
-  }, [failed]);
+  }, [failed, hidden]);
 
   useEffect(() => {
     const video = ref.current;
@@ -198,8 +224,6 @@ function PlayingWallpaper({
     let waitingTimer: ReturnType<typeof setTimeout> | undefined;
     let recoveryAttempts = 0;
     let interrupted = false;
-    const hidden = () =>
-      document.hidden || document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR);
     const cancelWaiting = () => {
       clearTimeout(waitingTimer);
       waitingTimer = undefined;
@@ -251,11 +275,7 @@ function PlayingWallpaper({
     };
     const sync = () => {
       const current = ++generation;
-      if (
-        !playingRef.current ||
-        document.hidden ||
-        document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR)
-      ) {
+      if (!playingRef.current || hidden()) {
         cancelWaiting();
         cancelRecovery();
         if (!playingRef.current && video.readyState >= 2) interrupted = false;
@@ -298,7 +318,7 @@ function PlayingWallpaper({
       video.removeAttribute('src');
       video.load();
     };
-  }, [failed, src]);
+  }, [failed, src, hidden]);
 
   if (failed) return null;
   return createPortal(

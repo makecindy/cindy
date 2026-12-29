@@ -2,7 +2,24 @@ import type { PreRunHookRunResult, RunStatus, Schedule, ScheduleWebhookEvent, Sc
 
 export class ScheduleQueueInterruptedError extends Error {}
 
+const REMOTE_SOURCE_LABEL = '\nSource: ';
+
+export class ScheduleRemoteSourceError extends Error {
+  constructor(readonly reason: string, sourceName: string, options?: ErrorOptions) {
+    super(`${reason}${REMOTE_SOURCE_LABEL}${sourceName.replace(/\s+/g, ' ').trim()}`, options);
+    this.name = 'ScheduleRemoteSourceError';
+  }
+}
+
+export function omitScheduleRemoteSource(errorMsg: string): string {
+  const at = errorMsg.lastIndexOf(REMOTE_SOURCE_LABEL);
+  if (at < 0 || errorMsg.indexOf('\n', at + 1) >= 0) return errorMsg;
+  const head = errorMsg.slice(0, at);
+  return head.includes('[REMOTE_AGENT_') ? head : errorMsg;
+}
+
 export interface PreRunHookCompletionOutcome {
+  precheckFailures?: number;
   quietFailure?: boolean;
   persistentBackoffMs?: number;
   consecutivePersistentFailures?: number;
@@ -19,6 +36,7 @@ export interface ChildRunInput {
 export interface FireContext {
   runId: string;
   firedAt: number;
+  sleepCatchUpPlannedAt?: number;
   timed?: boolean;
   assertFireContext?: () => void;
   resumeSessionId?: string;
@@ -31,6 +49,7 @@ export interface FireContext {
   signal: AbortSignal;
   onSessionBound?: (sessionId: string) => Promise<void> | void;
   onTurnActive?: (sessionId: string) => void;
+  onTargetRestoredFromArchive?: (sessionId: string, archivedAt: number | null) => void;
   createChildRun?: (input: ChildRunInput) => Promise<string>;
   onPreRunHookCompleted?: (
     result: PreRunHookRunResult,
@@ -38,6 +57,7 @@ export interface FireContext {
   acquireExecutionSlot?: () => boolean;
   onQueueWaitStart?: () => void;
   endQueueWait?: (reclaimSlot: boolean) => boolean;
+  tryQuietRecheckDispatchFailure?: (sessionId: string, error: string) => Promise<boolean>;
   onRunnerNotified?: (kind: 'success' | 'failure') => void;
   onProgress?: () => void;
 }
@@ -53,6 +73,7 @@ export interface FireResult {
   skipped?: boolean;
   nextCheckAt?: number;
   preRunCheckSucceeded?: boolean;
+  permissionBlocked?: { count: number; tools: string[] };
 }
 
 export interface ScheduleRunner {

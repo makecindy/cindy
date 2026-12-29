@@ -1,6 +1,16 @@
+import { EventEmitter } from 'node:events';
+import { stripTypeScriptTypes } from 'node:module';
+import {
+  broadcastWindowHiddenState,
+  installWindowHiddenBroadcast,
+  resetSystemDisplayInactiveForTests,
+} from '../windowHiddenBroadcast';
+import { setAwayCoverActive } from '../remote-desktop/privacyScreenPresence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../../shared/mcpAppRetentionFlag';
 import {
   hasAnySessionInTurn,
   isTerminalTurnErrorEvent,
@@ -25,28 +35,89 @@ describe('主 BrowserWindow 后台节流', () => {
     vi.useRealTimers();
   });
 
-  it('主 renderer 窗口创建时默认允许后台节流', () => {
-    const createWindowMatch = source.match(
+  function mainWindowWebPreferencesSource(): string {
+    const match = source.match(
       /const mainWindow = new BrowserWindow\(\{[\s\S]*?webPreferences:\s*\{([\s\S]*?)\n\s*\},\n\s*\}\);/,
     );
-    expect(createWindowMatch).not.toBeNull();
-    const webPreferencesSource = createWindowMatch?.[1];
-    if (!webPreferencesSource) {
-      throw new Error('mainWindow webPreferences block not found');
-    }
+    if (!match) throw new Error('mainWindow webPreferences block not found');
+    return match[1];
+  }
+
+  it('主 renderer 窗口创建时默认允许后台节流', () => {
+    const webPreferencesSource = mainWindowWebPreferencesSource();
     expect(webPreferencesSource).toMatch(/backgroundThrottling:\s*true/);
     expect(webPreferencesSource).not.toMatch(/backgroundThrottling:\s*false/);
   });
 
+  it.each([false, true])('passes retention v2 to the main window preload when enabled (%s)', mcpAppRetentionV2Enabled => {
+    const preferences = runInNewContext('({' + mainWindowWebPreferencesSource() + '})', {
+      __dirname,
+      path: { join },
+      process: { platform: 'linux', env: {} },
+      winBackdropConfig: {},
+      createWindowBackdropMaterialArgument: () => '--backdrop=none',
+      createVoiceGlobalShortcutSupportedArgument: () => '--voice-shortcut=false',
+      supportsGlobalVoiceShortcut: () => false,
+      gpuFallback: false,
+      cloudWindowArguments: () => [],
+      hostClientMode: false,
+      persistedTheme: undefined,
+      serviceSetupAvailable: false,
+      mcpAppRetentionV2Enabled,
+      MCP_APP_RETENTION_V2_ARGUMENT,
+      LOCKED_SECURE_WEB_PREFERENCES: {},
+    }) as { preload: string; additionalArguments: string[] };
+    expect(preferences.preload).toBe(join(__dirname, 'preload.js'));
+    expect(preferences.additionalArguments.filter(arg => arg === MCP_APP_RETENTION_V2_ARGUMENT))
+      .toEqual(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []);
+  });
+
   it('active turn 期间通过 webContents 运行态切换后台节流', () => {
     expect(source).toContain('function setMainWindowBackgroundThrottlingForActiveTurn(hasRunningTurn: boolean): void');
-    expect(source).toContain('const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall;');
+    expect(source).toContain('const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall && !mainWindowHasLiveProjection;');
     expect(source).toMatch(/setBackgroundThrottling\(\s*mainWindowBackgroundThrottlingAllowed,?\s*\)/);
     expect(source).not.toContain('isRemoteDesktopVideoActive');
     expect(source).toMatch(/registerRemoteDesktopIpc\(\s*isGlobalVoiceInputOverlaySender,\s*\{/);
     expect(source).toContain('onAnySessionTurnKeepaliveChange: (isRunning) => {');
     expect(source).toContain('setMainWindowBackgroundThrottlingForActiveTurn(isRunning);');
     expect(source).toContain('notifyUpdateAutoRelaunchBusyStateChanged();');
+  });
+
+  it.each(['turn', 'voice'] as const)('restores a hidden main window after the last %s keepalive', (last) => {
+    let allowed = true;
+    const setBackgroundThrottling = vi.fn((value: boolean) => { allowed = value; });
+    const mainWindowRef = {
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, getBackgroundThrottling: () => allowed, setBackgroundThrottling },
+    };
+    const restoreHiddenWindowVisibility = vi.fn(() => { expect(allowed).toBe(true); });
+    const start = source.indexOf('function applyMainWindowBackgroundThrottling');
+    const end = source.indexOf('function focusMainWindow', start);
+    const policy = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + `
+      ({ apply: applyMainWindowBackgroundThrottling,
+         turn: setMainWindowBackgroundThrottlingForActiveTurn,
+         voice: setMainWindowBackgroundThrottlingForVoiceCall })
+    `, {
+      mainWindowRef,
+      mainWindowBackgroundThrottlingAllowed: true,
+      mainWindowHasRunningTurn: false,
+      mainWindowHasVoiceCall: false,
+      mainWindowHasLiveProjection: false,
+      restoreHiddenWindowVisibility,
+    }) as { apply(): void; turn(active: boolean): void; voice(active: boolean): void };
+
+    policy.apply();
+    policy.turn(true);
+    policy.voice(true);
+    policy[last === 'turn' ? 'voice' : 'turn'](false);
+    expect(allowed).toBe(false);
+    expect(restoreHiddenWindowVisibility).not.toHaveBeenCalled();
+
+    policy[last](false);
+    policy[last](false);
+    policy.apply();
+    expect(setBackgroundThrottling.mock.calls).toEqual([[true], [false], [true], [true]]);
+    expect(restoreHiddenWindowVisibility).toHaveBeenCalledExactlyOnceWith(mainWindowRef);
   });
 
   it('逻辑 turn 在 terminal broadcast 后立即 idle，但后台节流 keepalive 保留 grace', () => {
@@ -146,11 +217,100 @@ describe('窗口可见性广播（装饰动画闸门的兜底信号）', () => {
     }
   });
 
+  it('仅离开遮罩单独触发隐藏时补充窗口实际可见的标记', () => {
+    const send = vi.fn();
+    const isMinimized = vi.fn(() => false);
+    const win = {
+      isDestroyed: () => false, isVisible: () => true, isMinimized,
+      webContents: { isDestroyed: () => false, send },
+    } as unknown as Parameters<typeof broadcastWindowHiddenState>[0];
+    const owner = {};
+    try {
+      broadcastWindowHiddenState(win);
+      setAwayCoverActive(owner, true);
+      broadcastWindowHiddenState(win);
+      isMinimized.mockReturnValue(true);
+      broadcastWindowHiddenState(win);
+    } finally {
+      setAwayCoverActive(owner, false);
+    }
+    expect(send.mock.calls).toEqual([
+      ['window-hidden-change', false],
+      ['window-hidden-change', true, false],
+      ['window-hidden-change', true],
+    ]);
+  });
+
+  it('锁屏或系统休眠时冻结动画，解锁和唤醒后恢复并在关窗时清理监听', () => {
+    const winEmitter = new EventEmitter();
+    const wcEmitter = new EventEmitter();
+    const powerMonitor = new EventEmitter();
+    const send = vi.fn();
+    const win = Object.assign(winEmitter, {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      webContents: Object.assign(wcEmitter, {
+        isDestroyed: () => false,
+        send,
+      }),
+    }) as unknown as Parameters<typeof installWindowHiddenBroadcast>[0];
+
+    try {
+      installWindowHiddenBroadcast(win, { powerMonitorSource: powerMonitor });
+
+      powerMonitor.emit('lock-screen');
+      powerMonitor.emit('suspend');
+      powerMonitor.emit('resume');
+      powerMonitor.emit('unlock-screen');
+
+      expect(send.mock.calls).toEqual([
+        ['window-hidden-change', true, false],
+        ['window-hidden-change', true, false],
+        ['window-hidden-change', true, false],
+        ['window-hidden-change', false],
+      ]);
+
+      send.mockClear();
+      winEmitter.emit('closed');
+      powerMonitor.emit('lock-screen');
+      expect(send).not.toHaveBeenCalled();
+      expect(powerMonitor.listenerCount('lock-screen')).toBe(0);
+      expect(powerMonitor.listenerCount('unlock-screen')).toBe(0);
+      expect(powerMonitor.listenerCount('suspend')).toBe(0);
+      expect(powerMonitor.listenerCount('resume')).toBe(0);
+
+      const secondEmitter = new EventEmitter();
+      const secondSend = vi.fn();
+      const secondWin = Object.assign(secondEmitter, {
+        isDestroyed: () => false,
+        isVisible: () => true,
+        isMinimized: () => false,
+        webContents: Object.assign(new EventEmitter(), {
+          isDestroyed: () => false,
+          send: secondSend,
+        }),
+      }) as unknown as Parameters<typeof installWindowHiddenBroadcast>[0];
+      installWindowHiddenBroadcast(secondWin, { powerMonitorSource: powerMonitor });
+      powerMonitor.emit('lock-screen');
+      secondEmitter.emit('closed');
+      secondSend.mockClear();
+      broadcastWindowHiddenState(secondWin);
+      expect(secondSend.mock.calls).toEqual([['window-hidden-change', false]]);
+    } finally {
+      resetSystemDisplayInactiveForTests();
+    }
+  });
+
   it('页面加载完成后补发基线，避免 Renderer 惰性订阅错过隐藏态', () => {
     expect(broadcastSource).toContain("win.webContents.on('did-finish-load', emit);");
   });
 
   const BROADCAST_EXEMPT = new Map<string, string>([
+    [
+      'live-projection-window.ts',
+      '直播投影由主窗口同步，沙箱内不运行脚本，无法接收可见性广播。被遮挡时仍需持续绘制供直播软件采集，关闭后销毁',
+    ],
     [
       'region-screenshot/pageWindow.ts',
       '截图与贴图使用独立轻量入口，无常驻装饰动画；隐藏预热需要及时绘制首帧',
@@ -164,8 +324,8 @@ describe('窗口可见性广播（装饰动画闸门的兜底信号）', () => {
       '权限引导窗与 backdrop 视图无常驻装饰动画',
     ],
     [
-      'doc-tools/htmlPdfRenderer.ts',
-      '离屏 PDF 排版窗从不显示、不加载 Cindy Renderer，装饰动画闸门不适用',
+      'doc-tools/offscreenHtmlWindow.ts',
+      '离屏截图和 PDF 窗从不显示、不加载 Cindy Renderer，装饰动画闸门不适用',
     ],
   ]);
 

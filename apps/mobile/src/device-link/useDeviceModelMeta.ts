@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
 
-import { useDeviceLink } from './DeviceLinkContext';
+import { subscribeColdStart } from '@/session/mobileColdStartCache';
+import { useDeviceLinkPeerConnection } from './deviceLinkStateStore';
 import type { MobileModelPricingMap } from './mobileMakerTransport';
 import {
   fetchDeviceApiKeyStatus,
   fetchDeviceModelPricing,
   getCachedDeviceApiKeyStatus,
   getCachedDeviceModelPricing,
+  hasLiveDeviceApiKeyStatus,
+  hasLiveDeviceModelPricing,
   subscribeDeviceApiKeyStatus,
   subscribeDeviceModelPricing,
   type DeviceApiKeyStatus,
@@ -18,7 +21,7 @@ export type { DeviceApiKeyStatus } from './deviceModelMetaCache';
 
 export function useDeviceModelPricing(deviceId?: string, enabled = true): MobileModelPricingMap | null {
   const maker = useMobileMakerTransport(deviceId ?? '');
-  const { status, connectionEpoch } = useDeviceLink(deviceId);
+  const { status, connectionEpoch } = useDeviceLinkPeerConnection(deviceId);
   const revokedDevices = useRevokedDevices();
   const revoked = !!deviceId && revokedDevices.has(deviceId);
   const [evictRevision, setEvictRevision] = useState(0);
@@ -28,12 +31,21 @@ export function useDeviceModelPricing(deviceId?: string, enabled = true): Mobile
 
   useEffect(() => {
     if (!deviceId) return;
-    return subscribeDeviceModelPricing(deviceId, (reason) => {
+    const offMeta = subscribeDeviceModelPricing(deviceId, (reason) => {
       setPricing(getCachedDeviceModelPricing(deviceId) ?? null);
       if (reason === 'evict' && !revokedDevicesStore.has(deviceId)) {
         setEvictRevision((rev) => rev + 1);
       }
     });
+    const offColdStart = subscribeColdStart(() => {
+      if (!revokedDevicesStore.has(deviceId) && !hasLiveDeviceModelPricing(deviceId)) {
+        setPricing(getCachedDeviceModelPricing(deviceId) ?? null);
+      }
+    });
+    return () => {
+      offMeta();
+      offColdStart();
+    };
   }, [deviceId]);
 
   useEffect(() => {
@@ -42,11 +54,11 @@ export function useDeviceModelPricing(deviceId?: string, enabled = true): Mobile
       return;
     }
     const cached = getCachedDeviceModelPricing(deviceId);
-    if (cached !== undefined) {
-      setPricing(cached);
+    if (hasLiveDeviceModelPricing(deviceId)) {
+      setPricing(cached ?? null);
       return;
     }
-    setPricing(null);
+    setPricing(cached ?? null);
     if (!enabled || status !== 'online') return;
     let cancelled = false;
     void fetchDeviceModelPricing(deviceId, () => maker.getModelPricing()).then((res) => {
@@ -62,7 +74,7 @@ export function useDeviceModelPricing(deviceId?: string, enabled = true): Mobile
 
 export function useDeviceApiKeyStatus(deviceId?: string, enabled = true): DeviceApiKeyStatus {
   const maker = useMobileMakerTransport(deviceId ?? '');
-  const { status: linkStatus, connectionEpoch } = useDeviceLink(deviceId);
+  const { status: linkStatus, connectionEpoch } = useDeviceLinkPeerConnection(deviceId);
   const revokedDevices = useRevokedDevices();
   const revoked = !!deviceId && revokedDevices.has(deviceId);
   const [evictRevision, setEvictRevision] = useState(0);
@@ -72,12 +84,21 @@ export function useDeviceApiKeyStatus(deviceId?: string, enabled = true): Device
 
   useEffect(() => {
     if (!deviceId) return;
-    return subscribeDeviceApiKeyStatus(deviceId, (reason) => {
+    const offMeta = subscribeDeviceApiKeyStatus(deviceId, (reason) => {
       setStatus(getCachedDeviceApiKeyStatus(deviceId) ?? 'unknown');
       if (reason === 'evict' && !revokedDevicesStore.has(deviceId)) {
         setEvictRevision((rev) => rev + 1);
       }
     });
+    const offColdStart = subscribeColdStart(() => {
+      if (!revokedDevicesStore.has(deviceId) && !hasLiveDeviceApiKeyStatus(deviceId)) {
+        setStatus(getCachedDeviceApiKeyStatus(deviceId) ?? 'unknown');
+      }
+    });
+    return () => {
+      offMeta();
+      offColdStart();
+    };
   }, [deviceId]);
 
   useEffect(() => {
@@ -86,11 +107,11 @@ export function useDeviceApiKeyStatus(deviceId?: string, enabled = true): Device
       return;
     }
     const cached = getCachedDeviceApiKeyStatus(deviceId);
-    if (cached !== undefined) {
-      setStatus(cached);
+    if (hasLiveDeviceApiKeyStatus(deviceId)) {
+      setStatus(cached ?? 'unknown');
       return;
     }
-    setStatus('unknown');
+    setStatus(cached ?? 'unknown');
     if (!enabled || linkStatus !== 'online') return;
     let cancelled = false;
     void fetchDeviceApiKeyStatus(deviceId, () => maker.getApiKeyPresent()).then((res) => {

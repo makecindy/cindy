@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -32,6 +33,26 @@ afterEach(() => act(() => root.unmount()));
 async function show(source = 'owner/host/task', value = run) {
   await act(async () => root.render(<FailedScheduleNotice key={source} source={source} run={value} />));
 }
+it('names the automation and check on a blocked run without expanding its output', async () => {
+  await act(async () => root.render(<FailedScheduleNotice source="owner/device/task"
+    run={{ ...run, failureKind: 'precheck', preRunBlocked: true, scheduleName: 'Release monitor',
+      precheckContext: { script: 'watch.mjs', failures: 4, code: 'HTTP 404' }, errorMsg: 'private output' }} />));
+  expect(host.textContent).toContain('session.failedScheduleNotice.preRunBlocked');
+  expect(host.textContent).toMatch(/Release monitor.*watch.mjs[\s\S]*HTTP 404.*checkStreak/);
+  expect(host.textContent).not.toContain('private output');
+});
+it('opens only the failed automation and keeps the diagnostic collapsed', async () => {
+  const open = vi.fn();
+  await act(async () => root.render(<FailedScheduleNotice source="owner/device/task" onOpenAutomation={open}
+    run={{ ...run, failureKind: 'execution', scheduleId: 'schedule-2', scheduleName: 'Daily', errorMsg: 'private output' }} />));
+  expect(host.textContent).toContain('Daily');
+  expect(host.textContent).not.toContain('private output');
+  expect(open).not.toHaveBeenCalled();
+  const action = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'session.recovery.reviewAutomation');
+  await act(async () => action!.click());
+  expect(open).toHaveBeenCalledExactlyOnceWith('schedule-2');
+});
+
 it('shows a rate-limit explanation', async () => {
   await act(async () => root.render(<FailedScheduleNotice source="owner/device/task"
     run={{ ...run, failureKind: 'rate-limit', scheduleId: 'schedule' }} />));
@@ -83,6 +104,13 @@ it('discloses the recorded error and keeps it out of dismissal preferences', asy
   expect(onDiagnose).toHaveBeenCalledWith(expect.objectContaining({ details: expect.stringContaining(`runId: ${run.runId}\nfiredAt: ${new Date(run.firedAt).toISOString()}\nprovider mismatch`) }));
   await act(async () => host.querySelector('button')!.click());
   expect(storage.get('scheduleFailureDismissal:owner/device/task')).toBe(JSON.stringify(run));
+});
+
+it('shows Codex model access denial in the failed schedule notice', async () => {
+  await act(async () => root.render(<FailedScheduleNotice source="owner/device/task"
+    run={{ ...run, failureKind: 'execution', errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)' }} />));
+  expect(host.textContent).toContain('session.tail.modelAccessDenied');
+  expect(host.textContent).not.toContain('MODEL_SELECTION_UNAVAILABLE');
 });
 
 it('surfaces localized subscription quota guidance instead of generic failed text', async () => {

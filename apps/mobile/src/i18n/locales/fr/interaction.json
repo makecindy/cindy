@@ -43,8 +43,12 @@
     "deny": "Refuser",
     "denyAccessibility": "Refuser la demande d'autorisation",
     "alwaysAllow": "Autoriser pour la tâche",
+    "sessionAllowScope": "L’autorisation permanente couvre : {{scope}}",
+    "sessionAllowScopeSeparator": ", ",
     "alwaysAllowAccessibility": "Toujours autoriser les demandes d'autorisation pour cette tâche",
     "alwaysAllowConfirm": "Confirmer l'autorisation pour cette tâche",
+    "alwaysAllowForgePlugin": "Toujours autoriser",
+    "alwaysAllowForgePluginAccessibility": "Toujours autoriser l'installation et la mise à jour de ce plugin développé localement",
     "allowOnce": "Autoriser une fois",
     "allowOnceAccessibility": "Autoriser la demande d'autorisation une fois",
     "allowOnceConfirm": "Confirmer l'autorisation unique",
@@ -168,7 +172,23 @@
     "jumpToSourceContext": "Aller à la question d'origine",
     "followedUpBelow": "Complété plus bas",
     "followUpSending": "Envoi du complément…",
-    "addFollowUp": "Compléter encore"
+    "addFollowUp": "Compléter encore",
+    "restoredTitle": "Questions d’avant le redémarrage · {{count}}",
+    "restoredAskedAt": "Posée {{time}}",
+    "restoredStale": "Cette question a déjà été traitée ou n’est plus disponible",
+    "restoredVerifyFailed": "Impossible de vérifier cette question pour le moment. Réessayez.",
+    "restoredSendFailed": "La réponse n'a pas été envoyée. Réessayez.",
+    "restoredSendUnconfirmed": "Aucune confirmation reçue. Vous pouvez réessayer.",
+    "restoredExpand": "Afficher les questions d’avant le redémarrage",
+    "restoredCollapse": "Masquer les questions d’avant le redémarrage",
+    "restoredDismiss": "Ne plus rappeler",
+    "restoredDismissHint": "Aucun message n’est envoyé à la tâche ; les cartes restent dans l’historique",
+    "restoredFollowUpDisclaimer": "Question d’avant le redémarrage. La tâche vérifiera si ta réponse s’applique encore.",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "Précédente",
+    "restoredNext": "Suivante",
+    "restoredLoadFailed": "Impossible de charger cette question pour le moment",
+    "restoredRetry": "Réessayer"
   },
   "kinds": {
     "permission": {
@@ -210,6 +230,10 @@
     "input_handoff": {
       "title": "Saisie déléguée requise",
       "label": "Saisie déléguée"
+    },
+    "plugin_publish_confirm": {
+      "title": "Choisir la visibilité",
+      "label": "Publier"
     }
   },
   "rewind": {
@@ -364,7 +388,7 @@
       "expired": "Transfert de saisie terminé après une attente trop longue."
     },
     "failure": {
-      "permission": "Cindy ne peut pas lire l’interface de ce Mac. Vérifiez l’autorisation de contrôle de la copie de Cindy en cours d’exécution. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « System & App Protection Override ». Sur les versions antérieures, ouvrez Accessibilité. Si Cindy ne peut contrôler que certaines apps, ajoutez aussi celle-ci.",
+      "permission": "Cindy ne peut pas lire l’interface de ce Mac. Vérifiez l’autorisation de contrôle de la copie de Cindy en cours d’exécution. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « Ignorer les protections du système et des apps ». Sur les versions antérieures, ouvrez Accessibilité. Si Cindy ne peut contrôler que certaines apps, ajoutez aussi celle-ci.",
       "target_gone": "La fenêtre cible a été fermée.",
       "unreadable": "Cet écran ne peut pas être lu. Vous pouvez terminer sur l'ordinateur hôte, puis rendre la main à l'Agent.",
       "action_failed": "Cette action n'a pas eu d'effet. Vérifiez l'écran et réessayez.",
@@ -479,11 +503,19 @@
       "submitting": "Envoi en cours"
     },
     "permission": {
+      "fileCount": "Fichiers : {{total}}",
+      "fileAdd": "Ajouter",
+      "fileUpdate": "Modifier",
+      "fileDelete": "Supprimer",
+      "hiddenFiles": "Fichiers non listés : {{hidden}}",
+      "hiddenCharacters": "Caractères non affichés : {{hidden}}",
       "titleStdin": "Autoriser la saisie dans ce terminal ?",
       "titleMcpUrl": "Terminer la demande de {{server}}",
       "highRiskTitle": "Autorisation à haut risque à confirmer",
       "highRiskDetail": "Vérifiez la commande, puis confirmez à nouveau pour l'autoriser. Refusez-la en cas de doute.",
       "sessionAllowTitle": "Autoriser une fois ou toujours pour cette tâche",
+      "scopeEditFolder": "la modification des fichiers dans « {{path}} »",
+      "scopeAccessFolder": "l’accès aux fichiers dans « {{path}} » (modifications selon les autorisations actuelles)",
       "allowTitle": "L'ordinateur continuera une fois que vous aurez autorisé cette action",
       "tool": "Outil : {{tool}}",
       "title": "Autoriser {{tool}} ?",
@@ -569,5 +601,41 @@
     "attribution": "Par {{name}}",
     "environment": "Environnement inclus",
     "identitySettings": "Nom et compte"
+  },
+  "pluginPublish": {
+    "confirmTitle": "Publier {{name}}",
+    "cancel": "Annuler",
+    "confirm": "Publier",
+    "denied": {
+      "title": "Impossible de publier ce plugin",
+      "forbidden": "La publication par les membres est désactivée dans votre organisation, ou vous n'avez pas l'autorisation de publier. Contactez un administrateur.",
+      "archived": "Ce plugin est archivé et ne peut plus recevoir de nouvelles versions.",
+      "commonManaged": "Ce plugin est géré par vos administrateurs et ne peut pas être publié ni modifié ici.",
+      "repositoryManaged": "Ce plugin est publié depuis son dépôt de code. Publiez les nouvelles versions depuis ce dépôt."
+    },
+    "all": "Tous les membres",
+    "specified": "Services et membres précis",
+    "keepCurrent": "Conserver la visibilité actuelle",
+    "blockedLocked": "Vous ne pouvez pas modifier la visibilité de ce plugin, ou elle n'a pas pu être lue pour le moment. Annulez et publiez sans la définir, ou demandez à l'auteur du plugin de la modifier.",
+    "blockedLegacyRoles": "La visibilité actuelle de ce plugin comporte d'anciennes conditions de rôle et ne peut pas être modifiée lors de la publication. Annulez et publiez sans la définir, puis modifiez-la dans les détails du plugin.",
+    "notFound": "Introuvable",
+    "ambiguous": "Plusieurs personnes portent ce nom. Choisissez dans le sélecteur.",
+    "roleLabels": {
+      "owner": "Propriétaire",
+      "admin": "Administrateur",
+      "finance": "Finance",
+      "department_manager": "Administrateur de service",
+      "member": "Membre"
+    },
+    "tooMany": "{{kind}} : {{max}} au maximum, {{count}} sélectionnés. Retirez-en d’abord.",
+    "search": "Rechercher un service, un nom de membre ou un e-mail",
+    "remove": "Retirer {{name}}",
+    "addEmail": "Ajouter par e-mail {{email}}",
+    "loadMore": "Charger plus",
+    "selected": "{{count}} sélectionné(s)",
+    "retry": "Réessayer",
+    "members": "Membres",
+    "departments": "Services",
+    "loadFailed": "Échec du chargement"
   }
 }

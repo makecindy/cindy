@@ -7,7 +7,12 @@ import {
 import { forbid, mountPage, type UiPageContext } from '../../ui-page/harness';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../src/shared/worktreeBranchSync';
 import type { LinkedWorktreeInfo } from '../../../src/shared/worktreeCheckout';
-import type { WorkspaceClutterSummary } from '../../../src/shared/worktreeWorkspaceClutter';
+import type { WorkspaceClutterRequest, WorkspaceClutterSummary } from '../../../src/shared/worktreeWorkspaceClutter';
+
+if (!crypto.randomUUID) {
+  let sequence = 0;
+  crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
+}
 
 const branches = ['main', 'feature/search', 'origin/main'];
 
@@ -23,6 +28,7 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
   const [branch, setBranch] = useState(
     ctx.case === 'existing-worktree' || ctx.case === 'oneoff-worktree' ? 'feat/pay' : 'main',
   );
+  const [onDemand, setOnDemand] = useState(true);
   const [checked, setChecked] = useState(
     ctx.case !== 'unchecked' &&
       ctx.case !== 'existing-worktree' &&
@@ -75,6 +81,9 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
           branchesFailed={false}
           onRetryBranches={() => {}}
           checked={checked}
+          onDemand={onDemand}
+          onIsolationChange={ctx.case === 'on-demand' ? setOnDemand : undefined}
+          recommendOnDemand={ctx.case === 'on-demand'}
           isOneOff={isOneOff}
           existingWorktree={existingWorktree}
           linkedWorktrees={
@@ -179,7 +188,7 @@ mountPage({
     });
 
     const clutterSummary: WorkspaceClutterSummary =
-      ctx.case === 'cleanup-urgent'
+      ctx.case === 'cleanup-urgent' || ctx.case === 'cleanup-retry'
         ? {
             localBranchCount: 24,
             cindyBranchCount: 16,
@@ -229,12 +238,41 @@ mountPage({
         updated: ctx.case === 'ahead' ? 0 : ctx.case === 'worker' ? 1 : 3,
         ...(req.strategy === 'rebase' ? { syncedMode: 'rebase' as const } : {}),
       }),
-      worktreeWorkspaceClutterSummary: async () => clutterSummary,
+      worktreeWorkspaceClutterSummaryV3: async () => clutterSummary,
+      ...(ctx.case === 'cleanup-retry' && {
+        worktreeCleanupCandidates: forbid('worktreeCleanupCandidates'),
+        worktreeCleanupCandidatesV3: async ({ forceRefresh, cacheOnly }: { forceRefresh?: boolean; cacheOnly?: boolean }) => {
+          if (!forceRefresh && !cacheOnly) throw new Error('Worktree scan cooling down after Git timeout');
+          return {
+            baseRepo: '/projects/cindy', items: [], measuredCount: 0, candidateCount: 0,
+            totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false,
+          };
+        },
+        worktreeCleanupIdle: forbid('worktreeCleanupIdle'),
+      }),
       ...(ctx.case === 'cleanup-branches' && {
         worktreeCleanupCandidates: async () => ({
           baseRepo: '/projects/cindy', items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: true,
         }),
         worktreeCleanupIdle: forbid('worktreeCleanupIdle'),
+      }),
+      ...(ctx.case.startsWith('cleanup-') && {
+        worktreeWorkspaceClutterSummaryV3: async ({ baseRepo }: WorkspaceClutterRequest): Promise<WorkspaceClutterSummary> => {
+          if (baseRepo !== '/projects/cindy') throw new Error('Unexpected cleanup repository');
+          if (ctx.case !== 'cleanup-partial' && ctx.case !== 'cleanup-unmeasured') return clutterSummary;
+          return {
+            localBranchCount: 0,
+            cindyBranchCount: 0,
+            worktreeCount: 4,
+            idleWorktreeCount: 4,
+            activeWorktreeCount: 0,
+            failedCleanupCount: 0,
+            protectedWorktreePaths: [],
+            tier: 'suggest',
+            countsPartial: true,
+            ...(ctx.case === 'cleanup-partial' && { measuredCount: 3, estimatedIdleBytes: 36 * 1024 }),
+          };
+        },
       }),
     };
   },

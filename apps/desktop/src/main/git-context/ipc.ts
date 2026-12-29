@@ -1,3 +1,4 @@
+import { captureLocalSshDocument, readDocumentSshDraft } from '../remote-ssh/sshConnectedPathCore.js';
 import { blockingArchiveStatus, optedInArchiveStatus, MAX_TASK_ARCHIVE_PRS, PR_STATUS_BATCH } from './taskArchivePrStatusCore.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
@@ -23,12 +24,10 @@ import { manageSessionPrs } from './manageSessionPrs';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { isScopedPeer } from '@cindy/device-link';
 import { getDeviceId } from '../authManager';
-import { schedulePrTriggers, type Schedule } from '@cindy/maker-scheduler';
 import { GithubClient } from '@cindy/github-client';
 import { prStatusKey, isPrHost, parseSessionPrUrl, sessionPrUrl } from '@cindy/maker-shared';
 import { getScheduleWebhookHost } from '../scheduler-host/webhook/runtime';
-import { GITHUB_EVENT_CACHE_TTL_MS, type GithubPrRefresh } from '../scheduler-host/webhook/github';
-import { cachedGithubPrHeads, refreshGithubPrEvents } from './githubPrEvents';
+import { GITHUB_EVENT_CACHE_TTL_MS } from '../scheduler-host/webhook/github';
 import { eq, inArray } from 'drizzle-orm';
 import path from 'node:path';
 import { realpath } from 'node:fs/promises';
@@ -58,13 +57,13 @@ import {
   resolveSessionGitDirLive,
 } from './sessionDirResolver.js';
 import {
-  readSshDraftGitHead,
   resolveAuthoritativeSessionGitTarget,
   resolveReadyRemoteGitHost,
   resolveRemoteSessionGitDir,
 } from './remoteSessionDirResolver.js';
 import { findSshDraftProjectRows } from './sshDraftProjectLookup.js';
 import { ensureRemoteHostReady, getRemoteSshPool } from '../remote-ssh/index.js';
+import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import * as worktreeStore from '../worktree/worktreeStore.js';
@@ -93,12 +92,12 @@ import {
   fetchPrRemoteRest,
   fetchPrRemoteWithFallback,
 } from './prSummary';
-import { changesBetween, PrFollowWatch } from './prFollowWatch';
+import { createPrFollowRuntime } from './prFollowRuntimeCore';
 import { PrMergedAutoSync } from './prMergedAutoSync.js';
 import { tryFastForwardDefaultBranchAfterMerge } from '../worktree/branchSync.js';
 import { isExistingDirectory } from '../worktree/existingDirectory.js';
 import { gitExec } from '../worktree/gitExec.js';
-import { getSchedulerIfInitialized, getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
+import { canPrecheckBusyPrWatch, getSchedulerIfInitialized, getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
 import {
   isSessionInTurn,
   isSessionTurnPendingCompletion,
@@ -182,63 +181,17 @@ let prStatusService: PrStatusService | null = null;
 let githubReadService: GithubReadService | null = null;
 const isPrWatchTargetInTurn = (sessionId: string) =>
   isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId);
-const prWatchAutoRunAllowed = () => {
-  const scheduler = getSchedulerIfInitialized();
-  return scheduler?.isPassive() === false && !scheduler.isStopping();
-};
-const prFollowWatch = new PrFollowWatch({
-  autoRunAllowed: prWatchAutoRunAllowed,
-  listActive: async () => (await getSchedulerIfInitialized()?.list({ status: 'active' })) ?? [],
-  hasSuccessfulPrRunSince: async (id, since) => (await getScheduleStorageIfInitialized()?.hasSuccessfulPrRunSince(id, since)) ?? false,
-  lastSuccessfulMrObservation: async id => (await getScheduleStorageIfInitialized()?.lastSuccessfulMrObservation(id)) ?? null,
-  inflight: (id) => getSchedulerIfInitialized()?.getInflightCount(id) ?? 0,
-  hasCapacity: (schedule) => {
-    const scheduler = getSchedulerIfInitialized();
-    if (!scheduler) return false;
-    return schedule?.preRunHook?.command?.trim()
-      ? scheduler.hasFreePrecheckSlot()
-      : scheduler.hasFreeSlot();
-  },
+const prFollow = createPrFollowRuntime({
+  scheduler: getSchedulerIfInitialized,
+  storage: getScheduleStorageIfInitialized,
+  statuses: () => prStatusService,
+  scope: githubReadScope,
   isSessionBusy: isPrWatchTargetInTurn,
-  refreshSiblingOpenPrs: async ({ owner, repo, mergedNumber }) => {
-    const service = prStatusService;
-    if (!service) return;
-    const scope = await githubReadScope();
-    const active = (await getSchedulerIfInitialized()?.list({ status: 'active' })) ?? [];
-    const ownerLower = owner.toLowerCase();
-    const repoLower = repo.toLowerCase();
-    const seen = new Set<number>();
-    const queries: PrStatusQuery[] = [];
-    for (const s of active) {
-      for (const rule of schedulePrTriggers(s)) {
-        const ref = parseSessionPrUrl(rule.url);
-        if (!ref || ref.provider !== 'github') continue;
-        if (ref.owner.toLowerCase() !== ownerLower || ref.repo.toLowerCase() !== repoLower) continue;
-        if (ref.prNumber === mergedNumber || seen.has(ref.prNumber)) continue;
-        seen.add(ref.prNumber);
-        queries.push({ provider: 'github', owner: ref.owner, repo: ref.repo, prNumber: ref.prNumber });
-      }
-    }
-    if (queries.length === 0) return;
-    log.info('pr follow watch: refreshing sibling open PRs after base merge', {
-      repo: `${owner}/${repo}`,
-      mergedNumber,
-      siblingCount: queries.length,
-    });
-    for (let offset = 0; offset < queries.length; offset += PR_STATUS_BATCH) {
-      if (scope !== await githubReadScope() || prStatusService !== service || !prWatchAutoRunAllowed()) return;
-      await service.getStatuses(queries.slice(offset, offset + PR_STATUS_BATCH), {
-        waitForFresh: true, refresh: true,
-      });
-    }
-  },
-  runNow: async (id, trigger, expectedSchedule, mrObservation) => {
-    const scheduler = getSchedulerIfInitialized();
-    if (!scheduler) return null;
-    return scheduler.runNow(id, { trigger, mrObservation, expectedSchedule, deferToCaller: true });
-  },
+  canPrecheckBusyPrWatch,
   log,
 });
+const prFollowWatch = prFollow.watch;
+export const { refreshSchedulePr, readPrMergedAt, readCachedPrMergedAt, githubPrHeads, notifyGithubPrEvents } = prFollow;
 
 async function findLocalBaseReposForPr(query: PrStatusQuery): Promise<string[]> {
   if (getCurrentDbClientUserId() === null) return [];
@@ -305,67 +258,6 @@ const prMergedAutoSync = new PrMergedAutoSync({
   }),
   log,
 });
-export async function refreshSchedulePr(url: string, schedule?: Schedule): Promise<number | null> {
-  if (!prStatusService) throw new Error('HOST_NOT_READY');
-  const ref = parseSessionPrUrl(url);
-  if (!ref) throw new Error('INVALID_PR_URL');
-  const before = prFollowWatch.observedSignature(ref);
-  const { url: link, ...query } = ref;
-  void link;
-  const [result] = await prStatusService.getStatuses([query], { waitForFresh: true, refresh: true });
-  if (!result?.ok) {
-    const reason = (result as { reason?: unknown } | undefined)?.reason;
-    const host = query.host ?? 'this GitLab instance';
-    const hint = reason === 'glab-missing'
-      ? `no GitLab account for ${host}: glab is not installed and the GitLab plugin has no connection for it`
-      : reason === 'glab-not-logged-in'
-        ? `no GitLab account for ${host}: glab is not signed in and the GitLab plugin has no connection for it`
-        : typeof reason === 'string' ? reason : undefined;
-    throw new Error(hint ? `PR_VERIFICATION_FAILED: ${hint}` : 'PR_VERIFICATION_FAILED');
-  }
-  if (schedule && ref.provider === 'gitlab' && !changesBetween(before, prFollowWatch.observedSignature(ref), ref.provider).length) {
-    await prFollowWatch.reconcileInitialMrWork(schedule, result);
-  }
-  return prMergedAt(result);
-}
-
-export async function readPrMergedAt(url: string): Promise<number | null> {
-  if (!prStatusService) return null;
-  const ref = parseSessionPrUrl(url);
-  if (!ref) return null;
-  const { url: link, ...query } = ref;
-  void link;
-  const [result] = await prStatusService.getStatuses([query]);
-  return prMergedAt(result);
-}
-
-export async function readCachedPrMergedAt(url: string): Promise<number | null> {
-  if (!prStatusService) return null;
-  const ref = parseSessionPrUrl(url);
-  if (!ref) return null;
-  const { url: link, ...query } = ref;
-  void link;
-  const [result] = await prStatusService.cachedStatuses([query]);
-  return prMergedAt(result);
-}
-
-function prMergedAt(result: PrStatusResult | undefined): number | null {
-  if (!result?.ok || result.status !== 'merged') return null;
-  const mergedAt = Date.parse(String(result.metadata?.merged_at ?? ''));
-  return Number.isFinite(mergedAt) ? mergedAt : null;
-}
-
-export async function githubPrHeads(urls: readonly string[]): Promise<Record<string, string>> {
-  if (!prStatusService) throw new Error('HOST_NOT_READY');
-  return cachedGithubPrHeads(prStatusService, urls);
-}
-
-export async function notifyGithubPrEvents(urls: readonly string[], isCurrent: () => boolean, refresh: GithubPrRefresh): Promise<void> {
-  if (!prStatusService) throw new Error('HOST_NOT_READY');
-  await refreshGithubPrEvents(prStatusService, prFollowWatch, urls, isCurrent, refresh);
-  if (isCurrent()) log.info('github app: refreshed PR statuses', { reason: refresh.reason, count: urls.length, gates: refresh.notify.length });
-}
-
 export async function manageGithubPrs(
   sessionId: string,
   args: Record<string, unknown>,
@@ -406,18 +298,18 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     const ownerStamp = getActiveDataOwnerPushStamp();
     if (ownerStamp.dataOwnerId === null) return;
     broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_STATUS_CHANGED, status, ownerStamp);
+    tapWindowBroadcast(GIT_CONTEXT_PUSH.PR_STATUS_CHANGED, status, ownerStamp);
   });
   prStatusService = new PrStatusService({
     readToken: readGithubToken,
     invalidateGithubTokenCache: () => getSharedGhCliTokenSource().invalidate(),
     readGitlabToken: (host) => gitlabTokens.readTokenDetailed(host),
-    fetchGitlab: (token, query) => fetchGitlabMrStatus(token, query, outboundFetch),
+    fetchGitlab: (token, query, _signal, authHeader) => fetchGitlabMrStatus(token, query, outboundFetch, authHeader),
     rejectGitlabToken: (host) => gitlabTokens.rejectToken(host),
     invalidateGitlabTokenFailures: () => gitlabTokens.invalidateNegativeCache(),
     scope: githubReadScope,
     fetchPr: fetchPrRemote,
     fetchPrBatch: fetchPrRemoteBatch,
-    staleTtlMs: 0,
     eventCacheTtlMs: query => query.provider !== 'gitlab' && getScheduleWebhookHost()?.githubEventsHealthy(sessionPrUrl(query))
       ? GITHUB_EVENT_CACHE_TTL_MS : undefined,
     adaptiveCacheTtlMs: (query, scope) => {
@@ -492,8 +384,13 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
         throwIpcError('PERMISSION_DENIED', 'Account changed');
     }, remote?.assertGithubPluginWriteAccess);
   });
-  setPrRefsChangedListener((sessionId) => {
+  setPrRefsChangedListener((sessionId, client) => {
     broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId });
+    if (isAppSessionBoundaryPending()) return;
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const current = getCurrentDbClientSnapshot();
+    if (ownerStamp.dataOwnerId === null || current?.client !== client || current.userId !== ownerStamp.dataOwnerId) return;
+    tapWindowBroadcast(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId }, ownerStamp);
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.GET, async (_e, workdir: unknown) => {
@@ -586,7 +483,13 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     if (!owner) return null;
 
     try {
-      return await readSshDraftGitHead(payload, {
+      const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+      return await readDocumentSshDraft(document, payload, () => true, {
+        captureReady: async id => {
+          const host = getRemoteSshPool().get(id);
+          if (!host) throw new Error('SSH_NOT_CONNECTED');
+          return (await host.captureReadyHostKey()).assertCurrent;
+        },
         isCurrentOwner: () =>
           !isAppSessionBoundaryPending() && owner === getCurrentDbClientSnapshot(),
         findProjects: (hostId, workingDir) =>

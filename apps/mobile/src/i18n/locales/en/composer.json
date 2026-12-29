@@ -15,7 +15,10 @@
     "removeFailed": "Remove failed attachment {{name}}",
     "cancelUpload": "Cancel uploading {{name}}",
     "uploadFailed": "{{name}} · Upload failed",
-    "uploadInProgressHint": "Uploading. Leaving this conversation, switching apps, or locking the screen will stop the upload.",
+    "preparing": "Preparing…",
+    "uploadingPercent": "Uploading {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "Processing…",
     "collapsedBadge": "{{count}} attachments, tap to expand",
     "imageNotAnnotatable": "This image can't be annotated or forwarded.",
     "downloadOriginalFailed": "Couldn't download the original image. Try again later (HTTP {{status}}).",
@@ -45,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "Couldn't finish receiving the shared content. Reopen this screen to try again.",
+    "shareReceiveBusy": "The shared content is temporarily busy. Wait a moment, then reopen this screen to try again.",
+    "shareReceiveDataLost": "The shared content is damaged or no longer available. Share it again from the source app.",
+    "shareReceiveSystemCancelled": "The system cancelled receiving the shared content. Reopen this screen to try again.",
     "emptyFile": "This file is empty and can't be sent as an attachment.",
     "fileTooLarge": "The file exceeds {{limit}}, so it can only be sent over a direct connection to the computer, which isn't available right now. Make sure the computer's Cindy is up to date, keep this app open, and try again.",
     "cancelled": "Attachment upload cancelled.",
@@ -72,7 +78,8 @@
     "simulatorNoCamera": "The simulator has no camera. Use “Photos and videos” to pick from the library.",
     "cameraPermission": "Camera access is off. Allow {{appName}} to use the camera in system settings.",
     "photoPermission": "Photo access is off. Allow {{appName}} to access photos in system settings.",
-    "noFileRead": "No uploadable file was read."
+    "noFileRead": "No uploadable file was read.",
+    "copyFailed": "Couldn't copy the attachment. Choose the file again and try again."
   },
   "voice": {
     "cancelled": "Voice input cancelled.",
@@ -126,15 +133,18 @@
     "retry": "Could not load everything. Tap to retry.",
     "noMatches": "No matching destinations",
     "clearSearch": "Clear search",
-    "loadingDevices": "Loading computers…"
+    "loadingDevices": "Loading computers…",
+    "openFailedTitle": "Couldn’t receive this share",
+    "openFailedMessage": "Try sharing again from the original app."
   },
   "holdToTalk": {
     "releaseToSend": "Release to send",
     "releaseToCancel": "Release to cancel",
     "releaseToEdit": "Release to edit",
-    "secondsLeft": "{{seconds}}s left",
     "tapToSend": "Tap Send when you’re done",
-    "tapLimitReached": "{{seconds}}s limit reached. Tap Send",
+    "minimize": "Collapse",
+    "expand": "Expand",
+    "listeningInComposer": "Listening…",
     "cancel": "Cancel",
     "edit": "Edit",
     "send": "Send",
@@ -142,7 +152,6 @@
     "preparing": "Preparing speech recognition…",
     "accessibilityAction": "Hold to talk",
     "notice": {
-      "notHeard": "Didn’t catch that. Try again",
       "micDenied": "Allow microphone access first",
       "unsupported": "On-device speech recognition isn’t available on this device",
       "failed": "Couldn’t start listening. Hold to try again"

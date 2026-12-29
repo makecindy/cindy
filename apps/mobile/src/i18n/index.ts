@@ -1,20 +1,20 @@
-import esCommon from "./locales/es";
-import frCommon from "./locales/fr";
-import deCommon from "./locales/de";
-import ptPTCommon from "./locales/pt-PT";
-import ptBRCommon from "./locales/pt-BR";
-import idCommon from "./locales/id";
-import lzhCommon from "./locales/zh-Hant-x-lzh";
-import lzhHansCommon from "./locales/zh-Hans-x-lzh";
+import { common as esCommon } from "./locales/es";
+import { common as frCommon } from "./locales/fr";
+import { common as deCommon } from "./locales/de";
+import { common as ptPTCommon } from "./locales/pt-PT";
+import { common as ptBRCommon } from "./locales/pt-BR";
+import { common as idCommon } from "./locales/id";
+import { common as lzhCommon } from "./locales/zh-Hant-x-lzh";
+import { common as lzhHansCommon } from "./locales/zh-Hans-x-lzh";
 import i18n, { type Resource } from "i18next";
 import { initReactI18next } from "react-i18next";
 import { BRAND_NAME } from "@cindy/maker-shared/branding";
 
-import enCommon from "./locales/en";
-import zhCNCommon from "./locales/zh-CN";
-import zhTWCommon from "./locales/zh-TW";
-import jaCommon from "./locales/ja";
-import koCommon from "./locales/ko";
+import { common as enCommon } from "./locales/en";
+import { common as zhCNCommon } from "./locales/zh-CN";
+import { common as zhTWCommon } from "./locales/zh-TW";
+import { common as jaCommon } from "./locales/ja";
+import { common as koCommon } from "./locales/ko";
 import {
   DEFAULT_LOCALE,
   isSupportedLocale,
@@ -136,25 +136,74 @@ i18n.changeLanguage = ((lng, callback) => {
   return originalChangeLanguage(lng, callback);
 }) as typeof i18n.changeLanguage;
 
-const originalGetFixedT = i18n.getFixedT.bind(i18n);
-i18n.getFixedT = ((lng: string | readonly string[] | null, ns?: unknown, keyPrefix?: unknown) => {
+const MAX_LABELS = 4000;
+const MAX_LABEL_VALUE_CHARS = 200;
+const labels = new Map<string, string>();
+let labelsLanguage: string | undefined;
+let labelsResolvedLanguage: string | undefined;
+
+function clearLabels(): void {
+  labels.clear();
+}
+i18n.store.on("added", clearLabels);
+i18n.store.on("removed", clearLabels);
+
+function labelId(scope: string, key: unknown, options: unknown): string | null {
+  if (typeof key !== "string") return null;
+  let id = `${scope}\u0000${key}`;
+  if (options === undefined) return id;
+  if (options === null || typeof options !== "object" || Array.isArray(options)) return null;
+  for (const name of Object.keys(options)) {
+    const value = (options as Record<string, unknown>)[name];
+    if (typeof value === "string") {
+      if (value.length > MAX_LABEL_VALUE_CHARS) return null;
+      id += `\u0000${name}\u0000s${value.length}:${value}`;
+    } else if (value == null || typeof value === "number" || typeof value === "boolean") {
+      id += `\u0000${name}\u0000${String(value)}`;
+    } else {
+      return null;
+    }
+  }
+  return id;
+}
+
+function cachedLabel(id: string | null, translate: () => unknown): unknown {
+  if (id === null) return translate();
+  if (labelsLanguage !== i18n.language || labelsResolvedLanguage !== i18n.resolvedLanguage) {
+    labels.clear();
+    labelsLanguage = i18n.language;
+    labelsResolvedLanguage = i18n.resolvedLanguage;
+  }
+  const known = labels.get(id);
+  if (known !== undefined) return known;
+  const label = translate();
+  if (typeof label === "string") {
+    if (labels.size >= MAX_LABELS) labels.clear();
+    labels.set(id, label);
+  }
+  return label;
+}
+
+const originalGetFixedT = i18n.getFixedT.bind(i18n) as unknown as (...args: unknown[]) => (...params: unknown[]) => unknown;
+i18n.getFixedT = (((lng: string | readonly string[] | null, ns?: unknown, keyPrefix?: unknown) => {
   ensureLocaleResources(lng);
-  return (originalGetFixedT as (...args: unknown[]) => ReturnType<typeof i18n.getFixedT>)(
-    lng,
-    ns,
-    keyPrefix,
-  );
-}) as typeof i18n.getFixedT;
+  const fixedT = originalGetFixedT(lng, ns, keyPrefix);
+  const scope = `fixed:${JSON.stringify([lng, ns, keyPrefix])}`;
+  return Object.assign((...args: unknown[]) => cachedLabel(
+    args.length <= 2 && typeof keyPrefix !== "function" ? labelId(scope, args[0], args[1]) : null,
+    () => fixedT(...args),
+  ), fixedT);
+}) as unknown) as typeof i18n.getFixedT;
 
 const originalT = i18n.t.bind(i18n) as unknown as (...params: unknown[]) => unknown;
-i18n.t = (((...args: unknown[]) => {
+i18n.t = (((...args: unknown[]) => cachedLabel(args.length <= 2 ? labelId("", args[0], args[1]) : null, () => {
   const options = typeof args[1] === "string" ? args[2] : args[1];
   if (options && typeof options === "object" && "lng" in options) {
     const lng = (options as { lng?: string }).lng;
     if (lng) ensureLocaleResources(lng);
   }
   return originalT(...args);
-}) as unknown) as typeof i18n.t;
+})) as unknown) as typeof i18n.t;
 
 const originalExists = i18n.exists.bind(i18n);
 i18n.exists = ((key: unknown, options?: unknown) => {

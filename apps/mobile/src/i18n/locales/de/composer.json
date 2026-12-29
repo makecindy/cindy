@@ -15,7 +15,10 @@
     "removeFailed": "Fehlgeschlagenen Anhang {{name}} entfernen",
     "cancelUpload": "Hochladen von {{name}} abbrechen",
     "uploadFailed": "{{name}} · Hochladen fehlgeschlagen",
-    "uploadInProgressHint": "Hochladen läuft. Wenn du diese Unterhaltung verlässt, die App wechselst oder den Bildschirm sperrst, wird das Hochladen unterbrochen.",
+    "preparing": "Wird vorbereitet…",
+    "uploadingPercent": "Wird hochgeladen {{percent}} %",
+    "uploadPercent": "{{percent}} %",
+    "processing": "Wird verarbeitet…",
     "collapsedBadge": "{{count}} Anhänge, zum Aufklappen tippen",
     "imageNotAnnotatable": "Dieses Bild kann nicht mit Anmerkungen versehen oder weitergeleitet werden.",
     "downloadOriginalFailed": "Das Originalbild konnte nicht heruntergeladen werden. Versuch es später erneut (HTTP {{status}}).",
@@ -45,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "Der geteilte Inhalt konnte nicht vollständig empfangen werden. Öffne diese Ansicht erneut, um es noch einmal zu versuchen.",
+    "shareReceiveBusy": "Der geteilte Inhalt ist vorübergehend belegt. Warte einen Moment und öffne diese Ansicht dann erneut, um es noch einmal zu versuchen.",
+    "shareReceiveDataLost": "Der geteilte Inhalt ist beschädigt oder nicht mehr verfügbar. Teile ihn erneut in der ursprünglichen App.",
+    "shareReceiveSystemCancelled": "Das System hat den Empfang des geteilten Inhalts abgebrochen. Öffne diese Ansicht erneut, um es noch einmal zu versuchen.",
     "emptyFile": "Diese Datei ist leer und kann nicht als Anhang gesendet werden.",
     "fileTooLarge": "Die Datei überschreitet {{limit}} und kann daher nur über eine direkte Verbindung zum Computer gesendet werden. Diese ist gerade nicht verfügbar. Stelle sicher, dass Cindy auf dem Computer aktuell ist, lass diese App geöffnet und versuch es erneut.",
     "cancelled": "Hochladen des Anhangs abgebrochen.",
@@ -72,7 +78,8 @@
     "simulatorNoCamera": "Der Simulator hat keine Kamera. Verwende „Fotos und Videos“, um Medien aus der Mediathek auszuwählen.",
     "cameraPermission": "Der Kamerazugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf die Kamera.",
     "photoPermission": "Der Fotozugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf Fotos.",
-    "noFileRead": "Keine hochladbare Datei gelesen."
+    "noFileRead": "Keine hochladbare Datei gelesen.",
+    "copyFailed": "Der Anhang konnte nicht kopiert werden. Wähle die Datei erneut aus und versuche es noch einmal."
   },
   "voice": {
     "cancelled": "Spracheingabe abgebrochen.",
@@ -126,15 +133,18 @@
     "retry": "Nicht alles konnte geladen werden. Tippe, um es erneut zu versuchen.",
     "noMatches": "Keine passenden Ziele",
     "clearSearch": "Suche löschen",
-    "loadingDevices": "Computer werden geladen…"
+    "loadingDevices": "Computer werden geladen…",
+    "openFailedTitle": "Geteilter Inhalt konnte nicht empfangen werden",
+    "openFailedMessage": "Teile den Inhalt erneut aus der ursprünglichen App."
   },
   "holdToTalk": {
     "releaseToSend": "Loslassen zum Senden",
     "releaseToCancel": "Loslassen zum Abbrechen",
     "releaseToEdit": "Loslassen zum Bearbeiten",
-    "secondsLeft": "Noch {{seconds}} s",
     "tapToSend": "Wenn du fertig bist, tippe auf „Senden“",
-    "tapLimitReached": "{{seconds}} s erreicht. Tippe auf „Senden“",
+    "minimize": "Einklappen",
+    "expand": "Ausklappen",
+    "listeningInComposer": "Höre zu …",
     "cancel": "Abbrechen",
     "edit": "Bearbeiten",
     "send": "Senden",
@@ -142,7 +152,6 @@
     "preparing": "Spracherkennung wird vorbereitet…",
     "accessibilityAction": "Zum Sprechen gedrückt halten",
     "notice": {
-      "notHeard": "Nicht verstanden. Bitte noch einmal",
       "micDenied": "Erlaube zuerst den Mikrofonzugriff",
       "unsupported": "Spracherkennung auf dem Gerät ist hier nicht verfügbar",
       "failed": "Zuhören konnte nicht starten. Halte erneut gedrückt"

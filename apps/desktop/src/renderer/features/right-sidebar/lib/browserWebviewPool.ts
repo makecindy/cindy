@@ -1,6 +1,7 @@
 import type { WebviewTag } from 'electron';
 
 import { BROWSER_PARTITION } from './browserPartition';
+import { releaseBrowserAudio } from './browserWebviewAudio';
 
 export type BrowserWebviewGuestFailure =
   | { kind: 'render-process-gone'; reason: string }
@@ -54,6 +55,7 @@ function formatClipPath(clipInset: BrowserWebviewSlotClipInset | null | undefine
 
 class BrowserWebviewPoolImpl {
   private entries = new Map<string, PoolEntry>();
+  private lifecycleCleanups = new Map<string, () => void>();
   private accessCounter = 0;
   private container: HTMLDivElement | null = null;
   private pinned = new Set<string>();
@@ -132,7 +134,7 @@ class BrowserWebviewPoolImpl {
       presentationKey: '',
     };
     this.applyParkedPresentation(entry);
-    this.observeGuestLifecycle(entry);
+    this.lifecycleCleanups.set(tabId, this.observeGuestLifecycle(entry));
     container.appendChild(wrapper);
     this.entries.set(tabId, entry);
     this.fireEntryCreated(tabId);
@@ -195,6 +197,13 @@ class BrowserWebviewPoolImpl {
   release(tabId: string): void {
     const e = this.entries.get(tabId);
     if (!e) return;
+    const cleanup = this.lifecycleCleanups.get(tabId);
+    if (cleanup) {
+      cleanup();
+      this.lifecycleCleanups.delete(tabId);
+    }
+    e.activeOwner = null;
+    releaseBrowserAudio(e.webview);
     e.wrapper.remove();
     this.entries.delete(tabId);
     if (this.pinned.delete(tabId)) {
@@ -248,7 +257,7 @@ class BrowserWebviewPoolImpl {
     };
   }
 
-  private observeGuestLifecycle(entry: PoolEntry): void {
+  private observeGuestLifecycle(entry: PoolEntry): () => void {
     const onRenderProcessGone = (event: Electron.RenderProcessGoneEvent) => {
       entry.guestFailure = {
         kind: 'render-process-gone',
@@ -273,6 +282,13 @@ class BrowserWebviewPoolImpl {
     entry.webview.addEventListener('responsive', onResponsive);
     entry.webview.addEventListener('did-start-loading', onStartLoading);
     entry.webview.addEventListener('close', onGuestClose);
+    return () => {
+      entry.webview.removeEventListener('render-process-gone', onRenderProcessGone);
+      entry.webview.removeEventListener('unresponsive', onUnresponsive);
+      entry.webview.removeEventListener('responsive', onResponsive);
+      entry.webview.removeEventListener('did-start-loading', onStartLoading);
+      entry.webview.removeEventListener('close', onGuestClose);
+    };
   }
 
   private evictLRU(): void {

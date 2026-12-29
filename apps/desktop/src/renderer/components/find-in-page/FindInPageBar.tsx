@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 import { isLightboxCovered } from '@/lib/lightboxLayer';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { BOT_GROUP_MENTION_FORMATTING_TAGS } from '@/components/chat/rehypeBotGroupMentions';
 import { getTextPreviewSearchHost, isFindInPageClaimed, isPreviewPopupKeyEvent } from './findInPageOwnership';
 import { acquirePageTextAccess, requestPageTextNavigation } from '@/lib/pageTextAccess';
 
@@ -292,6 +293,40 @@ function getCachedComputedStyle(
   return style;
 }
 
+function isElementExcluded(
+  element: HTMLElement,
+  excludedRoot: HTMLElement | null,
+  visibilityCache: WeakMap<HTMLElement, boolean>,
+  styleCache: WeakMap<HTMLElement, CSSStyleDeclaration>,
+): boolean {
+  if (element === excludedRoot || element.hidden) return true;
+  const tagName = element.tagName.toLowerCase();
+  if (
+    tagName === 'script' ||
+    tagName === 'style' ||
+    tagName === 'noscript' ||
+    tagName === 'template'
+  ) {
+    return true;
+  }
+  if (tagName === 'option') {
+    const select = element.closest('select');
+    const option = element as HTMLOptionElement;
+    if (select && !select.multiple && select.size <= 1 && !option.selected) return true;
+  }
+  const cachedHidden = visibilityCache.get(element);
+  if (cachedHidden !== undefined) return cachedHidden;
+  const style = getCachedComputedStyle(element, styleCache);
+  const hiddenByStyle =
+    style.display === 'none' ||
+    style.visibility === 'hidden' ||
+    style.visibility === 'collapse' ||
+    style.opacity === '0' ||
+    isVisuallyClipped(style);
+  visibilityCache.set(element, hiddenByStyle);
+  return hiddenByStyle;
+}
+
 function isExcludedTextNode(
   node: Text,
   excludedRoot: HTMLElement | null,
@@ -300,45 +335,122 @@ function isExcludedTextNode(
 ): boolean {
   let element = node.parentElement;
   while (element) {
-    if (element === excludedRoot) return true;
-    const tagName = element.tagName.toLowerCase();
-    if (
-      tagName === 'script' ||
-      tagName === 'style' ||
-      tagName === 'noscript' ||
-      tagName === 'template'
-    ) {
-      return true;
-    }
-    if (tagName === 'option') {
-      const select = element.closest('select');
-      const option = element as HTMLOptionElement;
-      if (select && !select.multiple && select.size <= 1 && !option.selected) return true;
-    }
-    if (tagName === 'details' && !element.hasAttribute('open')) {
+    if (isElementExcluded(element, excludedRoot, visibilityCache, styleCache)) return true;
+    if (element.tagName.toLowerCase() === 'details' && !element.hasAttribute('open')) {
       const summary = Array.from(element.children).find(
         (child) => child.tagName.toLowerCase() === 'summary',
       );
       if (!summary || !summary.contains(node)) return true;
     }
-    if (element.hidden) return true;
-    const cachedHidden = visibilityCache.get(element);
-    if (cachedHidden !== undefined) {
-      if (cachedHidden) return true;
-    } else {
-      const style = getCachedComputedStyle(element, styleCache);
-      const hiddenByStyle =
-        style.display === 'none' ||
-        style.visibility === 'hidden' ||
-        style.visibility === 'collapse' ||
-        style.opacity === '0' ||
-        isVisuallyClipped(style);
-      visibilityCache.set(element, hiddenByStyle);
-      if (hiddenByStyle) return true;
-    }
     element = element.parentElement;
   }
   return false;
+}
+
+const GROUP_MENTION_SELECTOR = '[data-bot-group-mention]';
+const GROUP_MENTION_BARRIER_SELECTOR = '[data-math-block], .katex, .katex-display';
+
+function isMentionSpan(element: HTMLElement): boolean {
+  return element.matches(GROUP_MENTION_SELECTOR);
+}
+
+function isInlineFormattingWrapper(
+  element: HTMLElement,
+  styleCache: WeakMap<HTMLElement, CSSStyleDeclaration>,
+): boolean {
+  if (
+    !BOT_GROUP_MENTION_FORMATTING_TAGS.has(element.tagName.toLowerCase()) ||
+    element.matches(GROUP_MENTION_BARRIER_SELECTOR)
+  ) {
+    return false;
+  }
+  const display = getCachedComputedStyle(element, styleCache).display;
+  return display === '' || display === 'inline';
+}
+
+function isMentionRunElement(
+  element: HTMLElement,
+  excludedRoot: HTMLElement | null,
+  visibilityCache: WeakMap<HTMLElement, boolean>,
+  styleCache: WeakMap<HTMLElement, CSSStyleDeclaration>,
+): boolean {
+  if (isElementExcluded(element, excludedRoot, visibilityCache, styleCache)) return false;
+  return isMentionSpan(element) || isInlineFormattingWrapper(element, styleCache);
+}
+
+function findMentionRunContainer(
+  node: Text,
+  searchRoot: Node,
+  excludedRoot: HTMLElement | null,
+  visibilityCache: WeakMap<HTMLElement, boolean>,
+  styleCache: WeakMap<HTMLElement, CSSStyleDeclaration>,
+): HTMLElement | null {
+  let container = node.parentElement;
+  while (
+    container &&
+    container !== searchRoot &&
+    container.parentElement &&
+    isMentionRunElement(container, excludedRoot, visibilityCache, styleCache)
+  ) {
+    container = container.parentElement;
+  }
+  return container;
+}
+
+function indexContainerMentionRuns(
+  container: HTMLElement,
+  excludedRoot: HTMLElement | null,
+  visibilityCache: WeakMap<HTMLElement, boolean>,
+  styleCache: WeakMap<HTMLElement, CSSStyleDeclaration>,
+  runsByNode: WeakMap<Text, Text[]>,
+): void {
+  const containerIsMention = isMentionSpan(container);
+  if (!containerIsMention && !container.querySelector(GROUP_MENTION_SELECTOR)) return;
+  let current: Text[] = [];
+  let hasMention = containerIsMention;
+  const flush = () => {
+    if (hasMention && current.length > 0) {
+      for (const text of current) runsByNode.set(text, current);
+    }
+    current = [];
+    hasMention = containerIsMention;
+  };
+  const visit = (parent: Node) => {
+    for (let child = parent.firstChild; child; child = child.nextSibling) {
+      if (child instanceof Text) {
+        current.push(child);
+      } else if (
+        child instanceof HTMLElement &&
+        isMentionRunElement(child, excludedRoot, visibilityCache, styleCache)
+      ) {
+        const before = current.length;
+        visit(child);
+        if (isMentionSpan(child) && current.length > before) hasMention = true;
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        flush();
+      }
+    }
+  };
+  visit(container);
+  flush();
+}
+
+function appendTextRunMatches(matches: TextMatch[], run: readonly Text[], query: string, whiteSpace: string): void {
+  let offset = 0;
+  const parts = run.map(node => {
+    const start = offset;
+    offset += node.length;
+    return { node, start, end: offset };
+  });
+  for (const [start, end] of findMatchOffsets(run.map(node => node.data).join(''), query, whiteSpace)) {
+    const first = parts.find(part => part.end > start);
+    const last = parts.find(part => part.end >= end);
+    if (!first || !last) continue;
+    const range = document.createRange();
+    range.setStart(first.node, start - first.start);
+    range.setEnd(last.node, end - last.start);
+    matches.push({ range });
+  }
 }
 
 function collectTextMatches(query: string, excludedRoot: HTMLElement | null): TextMatch[] {
@@ -347,6 +459,9 @@ function collectTextMatches(query: string, excludedRoot: HTMLElement | null): Te
   const matches: TextMatch[] = [];
   const visibilityCache = new WeakMap<HTMLElement, boolean>();
   const styleCache = new WeakMap<HTMLElement, CSSStyleDeclaration>();
+  const matchedRunNodes = new WeakSet<Text>();
+  const scannedContainers = new WeakSet<HTMLElement>();
+  const mentionRunsByNode = new WeakMap<Text, Text[]>();
   const preview = getTextPreviewSearchHost();
   const searchRoot = preview
     ? preview.querySelector('[data-text-lightbox-search-root]')
@@ -356,15 +471,26 @@ function collectTextMatches(query: string, excludedRoot: HTMLElement | null): Te
   let node = walker.nextNode();
   while (node) {
     const textNode = node as Text;
-    if (!isExcludedTextNode(textNode, excludedRoot, visibilityCache, styleCache)) {
-      const parentElement = textNode.parentElement;
+    if (!matchedRunNodes.has(textNode) && !isExcludedTextNode(textNode, excludedRoot, visibilityCache, styleCache)) {
+      const container = findMentionRunContainer(textNode, searchRoot, excludedRoot, visibilityCache, styleCache);
+      if (container && !scannedContainers.has(container)) {
+        scannedContainers.add(container);
+        indexContainerMentionRuns(container, excludedRoot, visibilityCache, styleCache, mentionRunsByNode);
+      }
+      const run = mentionRunsByNode.get(textNode);
+      const parentElement = run ? container : textNode.parentElement;
       const parentStyle = parentElement ? getCachedComputedStyle(parentElement, styleCache) : null;
       const whiteSpace = parentStyle?.whiteSpace || 'normal';
-      for (const [start, end] of findMatchOffsets(textNode.data, query, whiteSpace)) {
-        const range = document.createRange();
-        range.setStart(textNode, start);
-        range.setEnd(textNode, end);
-        matches.push({ range });
+      if (run) {
+        run.forEach(part => matchedRunNodes.add(part));
+        appendTextRunMatches(matches, run, query, whiteSpace);
+      } else {
+        for (const [start, end] of findMatchOffsets(textNode.data, query, whiteSpace)) {
+          const range = document.createRange();
+          range.setStart(textNode, start);
+          range.setEnd(textNode, end);
+          matches.push({ range });
+        }
       }
     }
     node = walker.nextNode();
@@ -664,6 +790,14 @@ export function FindInPageBar() {
     const preview = getTextPreviewSearchHost();
     if (preview && (isLightboxCovered(preview) || preview.contains(document.fullscreenElement))) return false;
     if (!preview && isFindInPageClaimed()) return false;
+    const sessionSearch = !preview && Array.from(document.querySelectorAll<HTMLElement>('[data-session-history-search]')).find(
+      (host) => !host.closest('[data-split-pane-owner="false"]') && host.getClientRects().length > 0,
+    );
+    if (sessionSearch && !isLightboxCovered(sessionSearch) && !document.querySelector('[aria-modal="true"]')) {
+      if (open) close();
+      sessionSearch.dispatchEvent(new Event('open-session-history-search'));
+      return true;
+    }
     if (!open || previewHost !== preview) rememberPreviewOpener(preview);
     setPreviewHost(preview);
     setOpen(true);

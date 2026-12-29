@@ -8,7 +8,7 @@ export interface WorkerTurnStartSequencer {
 }
 
 export function createWorkerTurnStartSequencer(log: LogLike): WorkerTurnStartSequencer {
-  const inFlightBySession = new Map<string, Promise<void>>();
+  const inFlightBySession = new Map<string, Set<Promise<void>>>();
 
   return {
     start(sessionId, run) {
@@ -18,15 +18,20 @@ export function createWorkerTurnStartSequencer(log: LogLike): WorkerTurnStartSeq
           err: err instanceof Error ? err.message : String(err),
         });
       });
-      inFlightBySession.set(sessionId, promise);
+      let starts = inFlightBySession.get(sessionId);
+      if (!starts) {
+        starts = new Set();
+        inFlightBySession.set(sessionId, starts);
+      }
+      starts.add(promise);
       void promise.finally(() => {
-        if (inFlightBySession.get(sessionId) === promise) {
-          inFlightBySession.delete(sessionId);
-        }
+        starts.delete(promise);
+        if (starts.size === 0) inFlightBySession.delete(sessionId);
       });
     },
     async waitForStart(sessionId) {
-      await inFlightBySession.get(sessionId);
+      const starts = inFlightBySession.get(sessionId);
+      if (starts) await Promise.all(starts);
     },
   };
 }

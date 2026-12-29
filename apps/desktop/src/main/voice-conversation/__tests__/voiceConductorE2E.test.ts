@@ -98,17 +98,6 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: () => undefined,
   tapWindowBroadcast: h.broadcast,
 }));
-vi.mock('../semanticExit.js', () => ({
-  readVoiceCompanionRoute: async () => ({
-    providerId: 'xd',
-    agentKind: 'codex' as const,
-    model: 'gpt-5',
-  }),
-  isVoiceCompanionBindingValid: async () => true,
-  readVoiceSessionRoute: async () => null,
-  isVoiceSessionBindingValid: async () => true,
-}));
-
 import * as messageStore from '../../localDb/ipc/messages.js';
 import { CompanionCallDialogue } from '../dialogue.js';
 import { RealtimeVoiceSession } from '../realtimeSession.js';
@@ -191,6 +180,12 @@ beforeEach(() => {
       list_preview_role TEXT,
       list_message_count INTEGER,
       orca_role TEXT,
+      orca_remote_lead TEXT,
+      provider_id TEXT,
+      agent_kind TEXT,
+      model TEXT,
+      remote_host_id TEXT,
+      agent_device_id TEXT,
       pinned_at INTEGER,
       snoozed_until INTEGER,
       snoozed_at INTEGER,
@@ -199,8 +194,14 @@ beforeEach(() => {
       user_send_at INTEGER,
       last_activity_at INTEGER,
       inbox_handled_at INTEGER,
+      im_channel TEXT,
+      im_bot_context_id TEXT,
+      im_user_id TEXT,
+      feishu_bot_app_id TEXT,
+      feishu_open_id TEXT,
       active_turn_started_at INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       created_at INTEGER NOT NULL DEFAULT 1700000000000,
       updated_at INTEGER NOT NULL DEFAULT 1700000000000
     );
@@ -235,7 +236,8 @@ beforeEach(() => {
       id TEXT PRIMARY KEY,
       bot_id TEXT NOT NULL,
       session_id TEXT NOT NULL,
-      role TEXT NOT NULL
+      role TEXT NOT NULL,
+      archived_at INTEGER
     );
   `);
 
@@ -352,6 +354,7 @@ beforeEach(() => {
     now - 5_000,
   );
 
+  sqlite.prepare("UPDATE sessions SET provider_id = 'xd', agent_kind = 'codex', model = 'gpt-5' WHERE id = 'bot-main'").run();
   sqlite
     .prepare(`INSERT INTO bot_profiles (id, display_name, canonical_session_id, current_version)
               VALUES ('bot-cindy', 'Cindy', 'bot-main', 1)`)
@@ -360,7 +363,7 @@ beforeEach(() => {
     .prepare(`INSERT INTO bot_profile_versions VALUES ('bot-cindy', 1, '你是 Cindy', '{}')`)
     .run();
   sqlite
-    .prepare(`INSERT INTO bot_session_links VALUES ('link-1', 'bot-cindy', 'bot-main', 'canonical')`)
+    .prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role) VALUES ('link-1', 'bot-cindy', 'bot-main', 'canonical')`)
     .run();
 
   const insertMsg = sqlite.prepare(`
@@ -427,7 +430,7 @@ afterEach(async () => {
   h.sqlite = null;
 });
 
-async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
+async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime', taskSessionId?: string) {
   const sqlite = h.sqlite!;
   const pendingBySession = new Map<string, AgentInputQueuedMessage[]>();
   const desktopCmd = stampTrustedDesktopQueuedOrigin(
@@ -609,8 +612,7 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
   const realtimeRef: { current?: RealtimeVoiceSession } = {};
   const dialogue = new CompanionCallDialogue({
     callId: 'call-e2e',
-    botId: 'bot-cindy',
-    sessionId: 'bot-main',
+    ...(taskSessionId ? { sessionId: taskSessionId, allowProviderShare: true } : { botId: 'bot-cindy', sessionId: 'bot-main' }),
     mode: 'realtime',
     getLocale: () => 'zh-CN',
     emit: () => {},
@@ -689,6 +691,53 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
 }
 
 describe('Voice Conductor full-stack E2E', () => {
+  it('queues realtime work in the canonical companion session when its model is on another computer', async () => {
+    h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'bot-main'").run();
+    const env = await bootConductor('openai-realtime');
+    const request = '核对本轮测试结果';
+    env.send({ type: 'input_audio_buffer.committed', item_id: 'remote-turn' });
+    env.send({ type: 'response.created', response: { id: 'remote-response' } });
+    env.send({
+      type: 'response.function_call_arguments.done',
+      call_id: 'remote-handoff',
+      response_id: 'remote-response',
+      name: 'handoff_task',
+      arguments: JSON.stringify({ request, delivery: 'queue' }),
+    });
+    env.send({ type: 'response.done', response: { id: 'remote-response', status: 'completed' } });
+    await vi.waitFor(() => expect(env.findOutput('remote-handoff')).toMatchObject({
+      status: 'accepted', delivery: 'queued',
+    }));
+    expect(env.pendingBySession.get('bot-main')).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining(request) }),
+    );
+  });
+
+  it('hands off a local realtime turn to a provider-share task and reads back its saved reply', async () => {
+    const sessionId = 'task-pr-voice';
+    h.sqlite!.prepare('UPDATE sessions SET provider_id = ?, agent_kind = ?, model = ?, agent_device_id = ? WHERE id = ?')
+      .run('openai', 'codex', 'test-model', 'share:received-model', sessionId);
+    const env = await bootConductor('openai-realtime', sessionId);
+    const request = '核对测试结果';
+    const receipt = await env.dialogue.nativeHandoffWithReceipt('shared-input', '', request, 'queue');
+    expect(receipt).toMatchObject({ accepted: true, delivery: 'queued' });
+    expect(env.pendingBySession.get(sessionId)).toEqual([
+      expect.objectContaining({ clientId: receipt.taskId, text: expect.stringContaining(request) }),
+    ]);
+
+    const clientId = receipt.taskId!;
+    await messageStore.createMessage(sessionId, { clientId, role: 'user', content: request });
+    await messageStore.createMessage(sessionId, {
+      clientId: 'shared-reply', role: 'assistant', content: '共享模型任务已完成核对。',
+      agentMeta: { replyToClientId: clientId, turnCompleted: true },
+    });
+    await vi.waitFor(() =>
+      expect(env.received.some(frame =>
+        (frame.item as { content?: Array<{ text?: string }> } | undefined)?.content?.[0]?.text?.includes('共享模型任务已完成核对'),
+      )).toBe(true),
+    );
+  });
+
   it('preserves the originating text turn through a GLM chat read and queue action', async () => {
     const env = await bootConductor('glm-realtime');
     expect(env.realtime.sendTextTurn('检查队列，把第一条排队消息取消')).toBeTruthy();
@@ -849,7 +898,7 @@ describe('Voice Conductor full-stack E2E', () => {
         VALUES ('bot-peer', 'Voice peer', 'bot', 'Companion summary');
       INSERT INTO bot_profiles (id, display_name, canonical_session_id, current_version)
         VALUES ('peer', 'Voice peer', 'bot-peer', 1);
-      INSERT INTO bot_session_links VALUES ('peer-link', 'peer', 'bot-peer', 'canonical');
+      INSERT INTO bot_session_links (id, bot_id, session_id, role) VALUES ('peer-link', 'peer', 'bot-peer', 'canonical');
     `);
     const { dialogue, openedWindows } = await bootConductor('openai-realtime');
     const query = 'Voice peer';

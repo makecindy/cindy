@@ -76,6 +76,17 @@ describe('remote project response boundaries', () => {
     expect(parsePluginManagementSnapshot({ ...snapshot, localShares: true }).localShares).toBe(true);
     expect(() => parsePluginManagementSnapshot({ ...snapshot, localShares: 'true' })).toThrow('INVALID_RESPONSE');
   });
+  it('keeps a recognized reconnect location and drops anything else without rejecting the snapshot', () => {
+    const ghost = { instanceKey: 'jira', enabled: true, approval: { state: 'approved', revision: 'r1' }, manifest: {
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'jira', name: 'Jira', version: '1.0.0', kind: 'chip', entry: 'main.js' } };
+    const read = (fields: object) => parsePluginManagementSnapshot({ ...snapshot, ghosts: [{ ...ghost, ...fields }] }).ghosts;
+    expect(read({ accountReconnect: 'here' })).toEqual([{ ...ghost, accountReconnect: 'here' }]);
+    expect(read({ accountReconnect: 'source' })).toEqual([{ ...ghost, accountReconnect: 'source' }]);
+    expect(read({})).toEqual([ghost]);
+    for (const accountReconnect of [null, 'elsewhere', { sourcePluginName: 'Private source' }]) {
+      expect(read({ accountReconnect })).toEqual([ghost]);
+    }
+  });
   it('distinguishes old Host capability absence from a supported empty project catalogue', () => {
     expect(parsePluginManagementSnapshot(snapshot).projects).toBeUndefined();
     expect(parsePluginManagementSnapshot({ ...snapshot, projects: [] }).projects).toEqual([]);

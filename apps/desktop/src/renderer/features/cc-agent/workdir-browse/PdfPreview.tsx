@@ -35,6 +35,8 @@ export interface PdfPreviewProps {
   relPath: string;
   size: number;
   mtimeMs: number;
+  cached?: boolean;
+  onRenderStateChange?: (state: 'rendered' | 'error') => void;
 }
 
 type RenderState =
@@ -173,15 +175,19 @@ function PdfPage({
         if (cancelled || renderTaskRef.current !== task) return;
         renderTaskRef.current = null;
         setRenderState('rendered');
-        const container = textRef.current;
-        if (container) {
-          container.replaceChildren();
-          container.style.setProperty('--scale-factor', String(viewport.scale));
-          container.style.setProperty('--total-scale-factor', String(viewport.scale));
+        const textHost = textRef.current;
+        if (textHost) {
+          textHost.replaceChildren();
           const textContentSource = await page.getTextContent();
           if (cancelled) return;
+          const container = document.createElement('div');
+          container.className = 'textLayer';
+          container.style.setProperty('--scale-factor', String(viewport.scale));
+          container.style.setProperty('--total-scale-factor', String(viewport.scale));
           textTask = new pdfjs.TextLayer({ textContentSource, container, viewport });
           await textTask.render();
+          if (cancelled) return;
+          textHost.replaceChildren(container);
         }
       } catch (error) {
         if (
@@ -235,7 +241,7 @@ function PdfPage({
           }}
         />
       )}
-      <div ref={textRef} className="textLayer" />
+      <div ref={textRef} />
       {renderState !== 'rendered' && (
         <div
           className="absolute inset-0 border border-[var(--border-default)] bg-white"
@@ -246,7 +252,17 @@ function PdfPage({
   );
 }
 
-export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps) {
+export function PdfPreview({
+  workdir,
+  relPath,
+  size,
+  mtimeMs,
+  cached,
+  onRenderStateChange,
+}: PdfPreviewProps) {
+  const localVersion = cached ? null : `${size}:${mtimeMs}`;
+  const onRenderStateChangeRef = useRef(onRenderStateChange);
+  onRenderStateChangeRef.current = onRenderStateChange;
   const { t } = useTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pagesHostRef = useRef<HTMLDivElement>(null);
@@ -330,7 +346,18 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
     const found: number[] = [];
     const needle = query.toLocaleLowerCase();
     for (let page = 1; needle && page <= pdfDoc.numPages; page++) {
-      const content = await (await pdfDoc.getPage(page)).getTextContent();
+      let content: Awaited<ReturnType<pdfjs.PDFPageProxy['getTextContent']>>;
+      try {
+        const pdfPage = await pdfDoc.getPage(page);
+        if (generation !== searchGeneration.current) return;
+        content = await pdfPage.getTextContent();
+      } catch (err) {
+        if (generation === searchGeneration.current) {
+          setMatches(null);
+          log.warn('pdf search page read failed', { page, error: String(err) });
+        }
+        return;
+      }
       if (generation !== searchGeneration.current) return;
       if (
         content.items
@@ -404,6 +431,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
         error: String(error),
       });
       setState({ kind: 'error', message: String(error) });
+      onRenderStateChangeRef.current?.('error');
     },
     [relPath],
   );
@@ -440,9 +468,9 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
         if (cancelled) return;
         loadingTask = pdfjs.getDocument({
           data: bytes,
-          cMapUrl: '/pdfjs/cmaps/',
+          cMapUrl: new URL('./pdfjs/cmaps/', document.baseURI).href,
           cMapPacked: true,
-          standardFontDataUrl: '/pdfjs/standard_fonts/',
+          standardFontDataUrl: new URL('./pdfjs/standard_fonts/', document.baseURI).href,
         });
         loadingTask.onPassword = (update: (password: string) => void) => {
           if (!cancelled) {
@@ -459,12 +487,14 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
         setPdfDoc(pdf);
         setPageCount(pdf.numPages);
         setState({ kind: 'rendered', pageCount: pdf.numPages });
+        onRenderStateChangeRef.current?.('rendered');
       } catch (err) {
         if (cancelled) return;
         log.warn('pdf render failed', { relPath, error: String(err) });
         setPdfDoc(null);
         setPageCount(0);
         setState({ kind: 'error', message: String(err) });
+        onRenderStateChangeRef.current?.('error');
       }
     })();
 
@@ -474,7 +504,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
       passwordReply.current = null;
       void loadingTask?.destroy();
     };
-  }, [workdir, relPath, size, mtimeMs, retry]);
+  }, [workdir, relPath, localVersion, retry]);
 
   useEffect(() => {
     const host = pagesHostRef.current;
@@ -560,11 +590,18 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
             setCurrentPage(pageCount);
             return;
           }
-          const edge = root.getBoundingClientRect().top;
-          const page = Array.from(
-            pagesHostRef.current?.querySelectorAll<HTMLElement>('[data-pdf-page]') ?? [],
-          ).find((element) => element.getBoundingClientRect().bottom > edge + 24);
-          if (page) setCurrentPage(Number(page.dataset.pdfPage));
+          const pages = pagesHostRef.current?.children;
+          if (!pages || !pageCount) return;
+          const edge = root.getBoundingClientRect().top + 24;
+          const count = Math.min(pageCount, pages.length);
+          let low = 0;
+          let high = count;
+          while (low < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (pages[mid].getBoundingClientRect().bottom > edge) high = mid;
+            else low = mid + 1;
+          }
+          if (low < count) setCurrentPage(low + 1);
         }}
         className="relative min-h-0 w-full flex-1 overflow-auto bg-[var(--surface)]"
         style={{ scrollbarGutter: 'stable', overflowAnchor: 'none' }}

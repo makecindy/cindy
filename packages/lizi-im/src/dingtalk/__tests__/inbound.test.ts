@@ -73,4 +73,32 @@ describe("dingtalk inbound normalization", () => {
       downloadCodes: ["image-1"],
     });
   });
+
+  it("downloads video and file messages only in direct chats", () => {
+    const video = parseInboundEnvelope(envelope({
+      msgtype: "video",
+      content: { downloadCode: "video-code", videoType: "mov", duration: "3" },
+    }));
+    expect(video && parseInboundContent(video)).toMatchObject({
+      text: "",
+      files: [{ downloadCode: "video-code", fileName: "dingtalk-video.mov", video: true }],
+      unsupported: [],
+    });
+    const file = parseInboundEnvelope(envelope({
+      msgtype: "file",
+      content: { downloadCode: "file-code", fileName: "report.pdf" },
+    }));
+    expect(file && parseInboundContent(file).files).toEqual([
+      { downloadCode: "file-code", fileName: "report.pdf", video: false },
+    ]);
+    const group = parseInboundEnvelope(envelope({
+      conversationType: "2",
+      msgtype: "file",
+      content: { downloadCode: "file-code", fileName: "report.pdf" },
+    }));
+    expect(group && parseInboundContent(group)).toMatchObject({
+      files: [],
+      unsupported: [{ type: "file", label: "文件" }],
+    });
+  });
 });

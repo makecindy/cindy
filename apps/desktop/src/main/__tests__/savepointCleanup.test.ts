@@ -135,6 +135,18 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
     expect(deleteRefMock).not.toHaveBeenCalled();
   });
 
+  it('avoids the macOS Apple Git install prompt for every startup probe', async () => {
+    selectQueue.push([{ id: 's1', status: 'deleted', workingDir: '/work/dir' }]);
+    repoByCwd.set('/work/dir', { repoRoot: '/repo/root' });
+
+    await reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true });
+
+    expect(gitExecMock).toHaveBeenCalled();
+    for (const call of gitExecMock.mock.calls) {
+      expect(call[2]).toEqual(expect.objectContaining({ avoidMacGitInstallPrompt: true }));
+    }
+  });
+
   it('skips non-git workdirs and dedupes repeated repo roots', async () => {
     selectQueue.push([
       { id: 's1', status: 'deleted', workingDir: '/repo/sub-a' },
@@ -179,6 +191,16 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
 
     expect(deleteRefMock).toHaveBeenCalledTimes(1);
     expect(deleteRefMock).toHaveBeenCalledWith('/ok/repo', 's2');
+  });
+
+  it('stops a stalled background scan without treating unknown directories as deleted', async () => {
+    selectQueue.push(Array.from({ length: 20 }, (_, i) => ({ id: String(i), workingDir: '/dir-' + i })));
+    const timeout = new GitExecError({ args: ['rev-parse'], exitCode: null, timedOut: true, stderr: '', stdout: '' });
+    gitExecMock.mockRejectedValue(timeout);
+    await reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true });
+    expect(gitExecMock).toHaveBeenCalledTimes(3);
+    expect(listRefsMock).not.toHaveBeenCalled();
+    expect(deleteRefMock).not.toHaveBeenCalled();
   });
 
   it('does not query owners when a repo has no savepoint refs', async () => {

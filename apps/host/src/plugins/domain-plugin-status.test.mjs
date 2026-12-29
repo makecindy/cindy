@@ -103,10 +103,24 @@ test('transfer IPC distinguishes executor loss at read or delivery from an accou
   } });
   const route = createHostIpcRoute({ entries: [entry], instanceId: 'fixture', readOwnerStamp: () => stamp,
     bindings: { [entry.channel]: bindings[entry.channel] } });
+  const documentStream = {
+    id: 'conn-fixture',
+    signal: new AbortController().signal,
+    registerDocument: () => ({ bindAuthenticatedRequest: () => true, retire() {} }),
+  };
+  const opened = await route.handle({
+    caller: 'local-api:window', trustedNativeClient: true, channel: 'internal:document-lifetime',
+    documentStream, assertCallerAuthorized: () => {},
+    headers: { 'x-cindy-host-instance': 'fixture', 'x-cindy-ipc-document': 'doc-fixture', 'x-cindy-model-connection': 'conn-fixture' },
+    body: { operation: 'open', born: Date.now(), owner },
+  });
+  assert.equal(opened.status, 200);
+  const documentTicket = opened.body.result;
   const read = (readPluginTransfer, trustedNativeClient = true) => route.handle({
     caller: 'local-api:window', trustedNativeClient, channel: entry.channel, platformClient: { readPluginTransfer },
-    headers: { 'x-cindy-host-instance': 'fixture', 'x-cindy-ipc-contract': hostIpcFingerprint(entry) },
-    body: { args: ['transfer'], owner },
+    documentStream, assertCallerAuthorized: () => {},
+    headers: { 'x-cindy-host-instance': 'fixture', 'x-cindy-ipc-contract': hostIpcFingerprint(entry), 'x-cindy-ipc-document': 'doc-fixture', 'x-cindy-model-connection': 'conn-fixture' },
+    body: { args: ['transfer'], owner, documentTicket },
   });
   let available = true;
   const readProgress = async () => ({ result: { progress }, isAvailable: () => available });

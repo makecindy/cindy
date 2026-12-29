@@ -394,6 +394,58 @@ it('cancels foreground retries and late replies in the background and resumes on
   expect(result.items.map(row => row.item.ref.id)).toEqual(['foreground-fresh', 'foreground-fresh']);
 });
 
+it('resumes list reads when effective foreground recovers while raw AppState stays background', async () => {
+  vi.useFakeTimers();
+  const { getEffectiveAppState, noteUserForegroundInteraction, resetAppForegroundStateForTests } = await import('@/platform/appForegroundState');
+  try {
+    h.list.mockResolvedValue({ items: [item('before')] });
+    await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.items.map(row => row.item.ref.id)).toEqual(['before', 'before']);
+    const readsBefore = h.list.mock.calls.length;
+    h.list.mockResolvedValue({ items: [item('after')] });
+    await act(async () => {
+      h.app.currentState = 'background';
+      for (const listener of [...h.app.listeners]) listener('background');
+      expect(getEffectiveAppState()).toBe('background');
+      vi.advanceTimersByTime(600);
+      expect(noteUserForegroundInteraction('touch')).toBe(true);
+    });
+    expect(h.app.currentState).toBe('background');
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(h.list.mock.calls.length).toBeGreaterThan(readsBefore);
+    expect(result.items.map(row => row.item.ref.id)).toEqual(['after', 'after']);
+  } finally {
+    h.app.currentState = 'active';
+    h.app.listeners.clear();
+    resetAppForegroundStateForTests();
+  }
+});
+
+it('resubscribes group topics when effective foreground recovers while raw AppState stays background', async () => {
+  vi.useFakeTimers();
+  const { getEffectiveAppState, noteUserForegroundInteraction, resetAppForegroundStateForTests } = await import('@/platform/appForegroundState');
+  const topic = botGroupViewTopic();
+  const groupSubscriptions = () => h.link.subscribe.mock.calls.filter(call => (call[2] as string[]).includes(topic));
+  try {
+    await render(true, 'bot-groups');
+    expect(groupSubscriptions()).toHaveLength(2);
+    await act(async () => {
+      h.app.currentState = 'background';
+      for (const listener of [...h.app.listeners]) listener('background');
+      expect(getEffectiveAppState()).toBe('background');
+      vi.advanceTimersByTime(600);
+      expect(noteUserForegroundInteraction('touch')).toBe(true);
+    });
+    expect(h.app.currentState).toBe('background');
+    expect(groupSubscriptions()).toHaveLength(4);
+  } finally {
+    h.app.currentState = 'active';
+    h.app.listeners.clear();
+    resetAppForegroundStateForTests();
+  }
+});
+
 it('does no roster RPC for 20 quick returns, but refreshes an expired hidden subscription gap', async () => {
   vi.useFakeTimers(); await render();
   for (let n = 0; n < 20; n++) { await render(false); await render(true); }
@@ -509,4 +561,105 @@ it('reuses focused topic subscriptions across brief drawer close and reopen, the
   await render(false, 'bot-groups');
   await act(async () => { h.app.currentState = 'background'; h.app.listeners.forEach(fn => fn('background')); });
   expect(h.link.unsubscribe).toHaveBeenCalledTimes(8);
+});
+
+it('marks a host pending during initial sync and reconnect, but not when explicitly offline or failed', async () => {
+  vi.useFakeTimers();
+  let resolveMac!: (value: unknown) => void;
+  h.list.mockImplementation((_invoke, host) => host.deviceId === 'mac'
+    ? new Promise(resolve => { resolveMac = resolve; })
+    : Promise.resolve({ items: [item('pc-live')] }));
+  await render();
+  expect(result.isOnline(targets[0])).toBe(false);
+  expect(result.isHostPending(targets[0])).toBe(true);
+  expect(result.isOnline(targets[1])).toBe(true);
+  expect(result.isHostPending(targets[1])).toBe(false);
+
+  await act(async () => resolveMac({ items: [item('mac-live')] }));
+  expect(result.isOnline(targets[0])).toBe(true);
+  expect(result.isHostPending(targets[0])).toBe(false);
+
+  h.link.connectionEpoch += 1;
+  let resolveMacReconnect!: (value: unknown) => void;
+  h.list.mockImplementation((_invoke, host) => host.deviceId === 'mac'
+    ? new Promise(resolve => { resolveMacReconnect = resolve; })
+    : Promise.reject(new Error('CHANNEL_NOT_ALLOWED')));
+  await render();
+  expect(result.isOnline(targets[0])).toBe(false);
+  expect(result.isHostPending(targets[0])).toBe(true);
+
+  await act(async () => resolveMacReconnect({ items: [item('mac-live-2')] }));
+  expect(result.isOnline(targets[0])).toBe(true);
+  expect(result.isHostPending(targets[0])).toBe(false);
+  expect(result.isOnline(targets[1])).toBe(false);
+  expect(result.isHostPending(targets[1])).toBe(false);
+
+  h.link.getPresenceAvailability.mockImplementation((deviceId) => deviceId !== 'mac');
+  h.link.presenceVersion += 1;
+  h.link.connectionEpoch += 1;
+  h.list.mockReturnValue(new Promise(() => {}));
+  await render();
+  expect(result.isHostPending(targets[0])).toBe(false);
+  expect(result.isHostPending(targets[1])).toBe(true);
+});
+
+it('keeps hosts pending while connecting until the startup timeout expires', async () => {
+  vi.useFakeTimers();
+  h.link.status = 'connecting';
+  await render();
+  expect(result.isOnline(targets[0])).toBe(false);
+  expect(result.isHostPending(targets[0])).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_STARTUP_TIMEOUT_MS));
+  expect(result.isHostPending(targets[0])).toBe(false);
+});
+
+
+it('skips host refresh attempts while link is connecting or stopped after roster is settled and refreshes once online', async () => {
+  h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-settled`)] }));
+  await render();
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-settled', 'pc-settled']);
+  const readsBefore = h.list.mock.calls.length;
+  const openBefore = h.link.openLink.mock.calls.length;
+
+  h.link.status = 'connecting';
+  await render();
+  h.app.currentState = 'background';
+  await act(async () => h.app.listeners.forEach(listener => listener('background')));
+  h.app.currentState = 'active';
+  await act(async () => h.app.listeners.forEach(listener => listener('active')));
+  await render();
+
+  expect(h.list).toHaveBeenCalledTimes(readsBefore);
+  expect(h.link.openLink).toHaveBeenCalledTimes(openBefore);
+  expect(result.error).toBeNull();
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-settled', 'pc-settled']);
+
+  h.link.status = 'stopped';
+  await render();
+  expect(h.list).toHaveBeenCalledTimes(readsBefore);
+  expect(result.error).toBeNull();
+
+  h.link.status = 'online';
+  h.link.connectionEpoch++;
+  h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-resumed`)] }));
+  await render();
+  expect(h.list.mock.calls.length).toBeGreaterThan(readsBefore);
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['mac-resumed', 'pc-resumed']);
+});
+
+it('reuses healthy online hosts across focus returns even when another host is offline without a subscription', async () => {
+  vi.useFakeTimers();
+  h.link.getPresenceAvailability.mockImplementation(id => id !== 'pc');
+  h.link.getSubscriptionIdentity.mockImplementation((id?: string) => (id === 'pc' ? null : 1));
+  h.list.mockImplementation(async (_invoke, host) => ({ items: [item(`${host.deviceId}-fresh`)] }));
+  await render();
+  expect(h.list.mock.calls.map(([, host]) => host.deviceId)).toEqual(['mac']);
+
+  for (let i = 0; i < 5; i += 1) {
+    h.focused = false;
+    await render();
+    h.focused = true;
+    await render();
+  }
+  expect(h.list).toHaveBeenCalledTimes(1);
 });

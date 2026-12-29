@@ -59,7 +59,7 @@ export function bindHostReview(ctx: HostAssemblyContext): HostIpcBinding {
     const directoryId = () => {
       const root = realpathSync(row.workingDir!);
       const stat = statSync(root, { bigint: true });
-      requireArtifact(stat.isDirectory() && stat.ino > 0n);
+      requireArtifact(stat.isDirectory() && stat.ino !== 0n);
       return createHash('sha256').update(JSON.stringify([identity, ctx.profileHoldGeneration(), root, String(stat.dev), String(stat.ino)])).digest('hex');
     };
     const databaseId = directoryId();

@@ -28,12 +28,54 @@ export function createDbTransportError(
   });
 }
 
+export class DbLateReply {
+  private readonly unregister: () => void;
+  private listener: (() => void) | undefined;
+  private settled = false;
+
+  constructor(unregister: () => void) {
+    this.unregister = unregister;
+  }
+
+  settle(): void {
+    const listener = this.listener;
+    this.settled = true;
+    this.listener = undefined;
+    listener?.();
+  }
+
+  listen(listener: () => void): void {
+    if (this.settled) listener();
+    else this.listener = listener;
+  }
+
+  release(): void {
+    this.listener = undefined;
+    this.unregister();
+  }
+}
+
+const lateReplies = new WeakMap<object, DbLateReply>();
+
+export function linkDbTransportLateReply(error: Error, lateReply: DbLateReply): void {
+  lateReplies.set(error, lateReply);
+}
+
+export function dbTransportLateReply(error: unknown): DbLateReply | undefined {
+  return typeof error === 'object' && error !== null ? lateReplies.get(error) : undefined;
+}
+
 export function isDbTransportOutcomeUnknown(error: unknown): boolean {
   return (
     typeof error === 'object' &&
     error !== null &&
     (error as { code?: unknown }).code === DB_TRANSPORT_OUTCOME_UNKNOWN
   );
+}
+
+export function isDbTransportFailure(error: unknown): boolean {
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  return code === DB_TRANSPORT_NOT_SENT || code === DB_TRANSPORT_OUTCOME_UNKNOWN || code === DB_RPC_CANCELLED;
 }
 
 export interface DbTransportTerminationInfo {
@@ -70,8 +112,16 @@ export type RpcResponse = (
   | { id: number; ok: true; result: unknown }
   | { id: number; ok: false; error: { code: string; message: string; stack?: string } }) & { timing?: RpcTiming };
 
+export type CorruptionEvent = {
+  code: string;
+  message: string;
+  stack?: string;
+};
+
 export type WorkerEvent =
-  { event: 'log'; payload: LogEvent } | { event: 'vec-status'; payload: VecStatusEvent };
+  | { event: 'log'; payload: LogEvent }
+  | { event: 'vec-status'; payload: VecStatusEvent }
+  | { event: 'corruption'; payload: CorruptionEvent };
 
 export type WorkerMessage = RpcResponse | WorkerEvent | { memberAdmission: number; committing?: boolean };
 

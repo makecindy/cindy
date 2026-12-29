@@ -140,7 +140,9 @@ struct LogoMark: View {
   var size: CGFloat = 12
 
   var body: some View {
-    if let logo = source.displayLogo {
+    if source.displayLogo == "route" {
+      Image(systemName: "sparkles").resizable().scaledToFit().frame(width: size, height: size)
+    } else if let logo = source.displayLogo {
       Image("logo-\(logo)")
         .renderingMode(.template)
         .resizable()

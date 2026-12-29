@@ -8,8 +8,9 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false): void {
+export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false, beforeRename?: () => void): void {
   for (let attempt = 0; ; attempt += 1) {
+    beforeRename?.();
     try {
       fs.renameSync(from, to);
       return;
@@ -57,18 +58,21 @@ export function isAtomicBackupUnrecoverable(error: unknown): boolean {
   return error instanceof AtomicBackupUnrecoverableError;
 }
 
-function restoreBackupIfMainMissing(filePath: string): 'restored' | 'not-needed' {
+function restoreBackupIfMainMissing(filePath: string, retryWindowsPermission: boolean): 'restored' | 'not-needed' {
   const backupPath = `${filePath}.bak`;
   if (fs.existsSync(filePath) || !fs.existsSync(backupPath)) return 'not-needed';
   try {
-    renameSyncWithRetry(backupPath, filePath);
+    renameSyncWithRetry(backupPath, filePath, retryWindowsPermission);
   } catch (error) {
     throw new AtomicBackupUnrecoverableError(filePath, error);
   }
   return 'restored';
 }
 
-export function readAtomicFileSync(filePath: string, { repair = true }: { repair?: boolean } = {}): string | null {
+export function readAtomicFileSync(
+  filePath: string,
+  { repair = true, retryWindowsPermission = false }: { repair?: boolean; retryWindowsPermission?: boolean } = {},
+): string | null {
   try {
     return fs.readFileSync(filePath, 'utf8');
   } catch (error) {
@@ -82,7 +86,7 @@ export function readAtomicFileSync(filePath: string, { repair = true }: { repair
       }
     }
     if (!fs.existsSync(`${filePath}.bak`)) return null;
-    restoreBackupIfMainMissing(filePath);
+    restoreBackupIfMainMissing(filePath, retryWindowsPermission);
     try {
       return fs.readFileSync(filePath, 'utf8');
     } catch (retryError) {
@@ -95,29 +99,32 @@ export function readAtomicFileSync(filePath: string, { repair = true }: { repair
 export function atomicWriteFileSync(
   filePath: string,
   contents: string,
-  { preserveExistingBackup = false, durable = false }: { preserveExistingBackup?: boolean; durable?: boolean } = {},
+  { preserveExistingBackup = false, durable = false, retryWindowsPermission = false, beforeWrite }:
+    { preserveExistingBackup?: boolean; durable?: boolean; retryWindowsPermission?: boolean; beforeWrite?: () => void } = {},
 ): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${crypto.randomUUID()}.tmp`;
   const backupPath = `${filePath}.bak`;
+  beforeWrite?.();
   if (preserveExistingBackup) {
-    fs.statSync(backupPath);
-  } else if (restoreBackupIfMainMissing(filePath) === 'not-needed') {
+    fs.statSync(backupPath, { bigint: true });
+  } else if (restoreBackupIfMainMissing(filePath, retryWindowsPermission) === 'not-needed') {
     rmSyncQuiet(backupPath);
   }
-  let created = false;
+  let created: fs.BigIntStats | null = null;
   try {
     const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
     const fd = fs.openSync(tempPath, flags, 0o600);
-    created = true;
     try {
+      created = fs.fstatSync(fd, { bigint: true });
+      beforeWrite?.();
       fs.writeFileSync(fd, contents);
       if (durable) fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
     try {
-      renameSyncWithRetry(tempPath, filePath);
+      renameSyncWithRetry(tempPath, filePath, retryWindowsPermission, beforeWrite);
       if (preserveExistingBackup) rmSyncQuiet(backupPath);
       return;
     } catch (error) {
@@ -129,15 +136,16 @@ export function atomicWriteFileSync(
         throw error;
       }
       if (preserveExistingBackup) {
+        beforeWrite?.();
         fs.rmSync(filePath, { force: true });
       } else {
-        renameSyncWithRetry(filePath, backupPath);
+        renameSyncWithRetry(filePath, backupPath, retryWindowsPermission, beforeWrite);
       }
       try {
-        renameSyncWithRetry(tempPath, filePath);
+        renameSyncWithRetry(tempPath, filePath, retryWindowsPermission && code === 'EEXIST', beforeWrite);
       } catch (swapError) {
         try {
-          renameSyncWithRetry(backupPath, filePath);
+          renameSyncWithRetry(backupPath, filePath, retryWindowsPermission);
         } catch {
         }
         throw swapError;
@@ -145,6 +153,15 @@ export function atomicWriteFileSync(
       rmSyncQuiet(backupPath);
     }
   } finally {
-    if (created) rmSyncQuiet(tempPath);
+    if (created && sameFile(tempPath, created)) rmSyncQuiet(tempPath);
+  }
+}
+
+function sameFile(target: string, identity: fs.BigIntStats): boolean {
+  try {
+    const current = fs.lstatSync(target, { bigint: true });
+    return current.dev === identity.dev && current.ino === identity.ino;
+  } catch {
+    return false;
   }
 }

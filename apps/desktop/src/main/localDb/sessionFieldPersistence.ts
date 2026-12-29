@@ -34,6 +34,9 @@ export const REMOTE_PERSIST_FIELDS = new Set([
 
 export interface PersistSessionFieldsOptions {
   allowEmptyEffort?: boolean;
+  beforeDirectoryCommit?: () => void;
+  assertCurrent?: () => void;
+  assertDeliveryCurrent?: () => void;
   modelChoiceCommit?: SessionModelChoiceCommit;
 }
 
@@ -43,6 +46,10 @@ export async function persistSessionFieldsWith(
   patch: Record<string, unknown>,
   options?: PersistSessionFieldsOptions,
 ): Promise<void> {
+  if (options?.beforeDirectoryCommit && (options.modelChoiceCommit ||
+      Object.keys(patch).some(key => key !== 'extraDirs' && key !== 'writableDirs'))) {
+    throw new Error('Expected only a directory grant update');
+  }
   const { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched } = ports;
   const registeredSessionIpcOpts = { get applyContextWindowBudget() { return ports.applyContextWindowBudget(); } };
   const ownerScope = captureOwnerScope();
@@ -70,7 +77,8 @@ export async function persistSessionFieldsWith(
     }
   }
   if (Object.keys(clean).length === 0) return;
-  const db = getDbClient().drizzle;
+  const client = getDbClient();
+  const db = client.drizzle;
   const hasBudgetChange = clean.contextWindowBudget !== undefined;
   const previousContextWindowBudget: number | null = hasBudgetChange
     ? readSessionContextWindowBudget(sessionId)
@@ -83,26 +91,39 @@ export async function persistSessionFieldsWith(
   });
   const commit = options?.modelChoiceCommit;
   if (commit) Object.assign(setObj, landedModelChoiceFields(commit));
-  if (Object.keys(setObj).length > 0) {
+  const sqlCommitted = Object.keys(setObj).length > 0;
+  if (sqlCommitted) {
     const update = db.update(sessions).set(setObj)
       .where(commit ? sessionChoiceCommitPredicate(sessionId, commit) : eq(sessions.id, sessionId));
-    if (commit) assertModelChoiceCurrent((await update.run()).changes === 1);
+    if (options?.beforeDirectoryCommit || options?.assertCurrent) {
+      const { sql, params } = update.toSQL();
+      const result = await client.exec(sql, params, () => {
+        options.assertCurrent?.();
+        options.beforeDirectoryCommit?.();
+      });
+      if (commit) assertModelChoiceCurrent(result.changes === 1);
+    } else if (commit) assertModelChoiceCurrent((await update.run()).changes === 1);
     else await update;
   } else if (!hasBudgetChange) {
     return;
   }
+  const assertDelivery = () => (options?.assertDeliveryCurrent ?? options?.assertCurrent)?.();
+  if (sqlCommitted) assertDelivery();
+  else options?.assertCurrent?.();
   const budgetOnlyPatch = Object.keys(rowPatch).length === 0;
   const budgetScopeCurrent = isOwnerScopeCurrent(ownerScope);
   let budgetWritten = false;
   let nextContextWindowBudget: number | null = null;
   if (hasBudgetChange && budgetScopeCurrent) {
     try {
+      options?.assertCurrent?.();
       nextContextWindowBudget = writeSessionContextWindowBudget(
         sessionId, (clean.contextWindowBudget as number | null) ?? null,
       );
       budgetWritten = true;
     } catch (error) {
       if (budgetOnlyPatch) throw error;
+      assertDelivery();
       console.warn('[sessions] write context window budget failed; other fields already saved', {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
@@ -125,6 +146,7 @@ export async function persistSessionFieldsWith(
       });
     }
   }
+  assertDelivery();
   if (isOwnerScopeCurrent(ownerScope)) broadcastSessionPatched(sessionId, {
     ...clean,
     ...(commit?.permissionMode !== undefined ? { permissionMode: commit.permissionMode } : {}),

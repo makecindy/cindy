@@ -53,6 +53,78 @@ describe('live screen framing', () => {
     const huge = Buffer.alloc(4);
     huge.writeUInt32BE(9 * 1024 * 1024);
     expect(() => new LiveScreenFramer().push(huge)).toThrow('DESKTOP_SCREEN_FRAME_INVALID');
+    const maxUint32 = Buffer.from([0xff, 0xff, 0xff, 0xff]);
+    expect(() => new LiveScreenFramer().push(maxUint32)).toThrow('DESKTOP_SCREEN_FRAME_INVALID');
+  });
+
+  it.each([1, 3, 7])('reassembles frames sliced into %d-byte chunks across headers and payloads', (step) => {
+    const framer = new LiveScreenFramer();
+    const expected = [
+      [0x10, 1, 2, 3, 4, 5],
+      [0x01, 9],
+      [0x02, 10, 20, 30, 40, 50, 60, 70, 80],
+    ];
+    const wire = Buffer.concat(expected.map(([type, ...rest]) => frame(type, ...rest)));
+    const out: Uint8Array[] = [];
+    for (let off = 0; off < wire.length; off += step) {
+      out.push(...framer.push(wire.subarray(off, Math.min(wire.length, off + step))));
+    }
+    expect(out.map((m) => [...m])).toEqual(expected);
+    for (let i = 0; i < out.length; i++) {
+      expect(out[i].buffer.byteLength).toBe(expected[i].length);
+    }
+  });
+
+  it('decodes multiple frames from a single chunk into independent owned buffers', () => {
+    const framer = new LiveScreenFramer();
+    const wire = Buffer.concat([frame(0x01, 11, 12), frame(0x02, 21, 22, 23), frame(0x03, 31)]);
+    expect(framer.push(Buffer.alloc(0))).toEqual([]);
+    const out = framer.push(wire);
+    wire.fill(0xaa);
+    expect(out.map((m) => [...m])).toEqual([
+      [0x01, 11, 12],
+      [0x02, 21, 22, 23],
+      [0x03, 31],
+    ]);
+    for (const msg of out) {
+      expect(msg.buffer.byteLength).toBe(msg.byteLength);
+    }
+  });
+
+  it('reassembles 2 MB frames split into 16 KB chunks across compaction thresholds', () => {
+    const framer = new LiveScreenFramer();
+    const payloadSize = 2 * 1024 * 1024;
+    const wire = Buffer.allocUnsafe(4 + payloadSize + 4 + 3);
+    wire.writeUInt32BE(payloadSize, 0);
+    for (let i = 0; i < payloadSize; i++) wire[4 + i] = (i * 7 + 3) & 0xff;
+    wire.writeUInt32BE(3, 4 + payloadSize);
+    wire[8 + payloadSize] = 0x04;
+    wire[9 + payloadSize] = 0xde;
+    wire[10 + payloadSize] = 0xad;
+
+    const out: Uint8Array[] = [];
+    const chunkSize = 16 * 1024;
+    for (let off = 0; off < wire.length; off += chunkSize) {
+      out.push(...framer.push(Buffer.from(wire.subarray(off, Math.min(wire.length, off + chunkSize)))));
+    }
+    expect(out).toHaveLength(2);
+    expect(out[0].byteLength).toBe(payloadSize);
+    expect(out[0].buffer.byteLength).toBe(payloadSize);
+    expect(Buffer.compare(Buffer.from(out[0]), wire.subarray(4, 4 + payloadSize))).toBe(0);
+    expect([...out[1]]).toEqual([0x04, 0xde, 0xad]);
+    expect(out[1].buffer.byteLength).toBe(3);
+  });
+
+  it('recovers cleanly after explicit reset or invalid frame rejection', () => {
+    const framer = new LiveScreenFramer();
+    const partial = frame(0x02, 1, 2, 3, 4);
+    expect(framer.push(partial.subarray(0, 5))).toEqual([]);
+    framer.reset();
+    expect(framer.push(frame(0x01, 9, 8)).map((m) => [...m])).toEqual([[0x01, 9, 8]]);
+
+    expect(framer.push(Buffer.from([0x00, 0x80]))).toEqual([]);
+    expect(() => framer.push(Buffer.from([0x00, 0x01]))).toThrow('DESKTOP_SCREEN_FRAME_INVALID');
+    expect(framer.push(frame(0x03, 7, 6, 5)).map((m) => [...m])).toEqual([[0x03, 7, 6, 5]]);
   });
 });
 

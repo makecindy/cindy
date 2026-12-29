@@ -5,6 +5,7 @@ import { ZoomIn, ZoomOut } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { Tip } from '@/components/ui/tooltip';
 import {
   createWheelSourceTracker,
@@ -262,6 +263,7 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
     const atMinZoom = zoom <= 1 + 1e-6;
     const atMaxZoom = zoom >= AVATAR_CROP_MAX_ZOOM - 1e-6;
     const zoomPercent = Math.round(zoom * 100);
+    const zoomLabel = t('settings.userProfile.edit.crop.zoomLabel');
 
     return (
       <div className="flex flex-col gap-3">
@@ -320,18 +322,20 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
               <ZoomOut size={16} aria-hidden />
             </Button>
           </Tip>
-          <Slider
-            className="mx-1 flex-1"
-            min={0}
-            max={AVATAR_ZOOM_SLIDER_MAX}
-            step={1}
-            value={[avatarZoomToSlider(zoom)]}
-            onValueChange={([value]) => {
-              if (value !== undefined) zoomTo(avatarSliderToZoom(value));
-            }}
-            aria-label={t('settings.userProfile.edit.crop.zoomLabel')}
-            aria-valuetext={t('settings.userProfile.edit.crop.zoomValue', { percent: zoomPercent })}
-          />
+          <TrackbarRow label={zoomLabel} value={`${zoomPercent}%`}>
+            <Slider
+              data-settings-search-action="Zoom the current avatar crop"
+              min={0}
+              max={AVATAR_ZOOM_SLIDER_MAX}
+              step={1}
+              value={[avatarZoomToSlider(zoom)]}
+              onValueChange={([value]) => {
+                if (value !== undefined) zoomTo(avatarSliderToZoom(value));
+              }}
+              aria-label={zoomLabel}
+              aria-valuetext={t('settings.userProfile.edit.crop.zoomValue', { percent: zoomPercent })}
+            />
+          </TrackbarRow>
           <Tip text={t('settings.userProfile.edit.crop.zoomIn')} contentClassName={tipClassName}>
             <Button
               type="button"

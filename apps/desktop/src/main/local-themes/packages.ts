@@ -1,14 +1,18 @@
+import { selectLocalFile, stageLocalFiles } from '../cindy-files/localFileActionsCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES } from '@cindy/plugin-protocol';
 import { CINDY_PACKAGE_MANIFEST, CindyFileError, isCindyPackagePath, parseCindyPackageManifest, type CindyThemePackageManifest } from '../../shared/cindyFile';
-import { parseLocalThemeDocument, type LocalThemeDocument } from '../../shared/local-themes';
+import { parseLocalThemeDocument, isLocalThemeId, LOCAL_THEME_SUFFIX, type LocalThemeDocument, type LocalThemeRemoveResult } from '../../shared/local-themes';
 import { appearanceResourceReferences, type AppearanceResourceDefinition } from '../../shared/appearanceDefinition';
 import { APPEARANCE_RESOURCE_MAX_BYTES, inspectAppearanceResource, prepareAppearanceResource } from '../appearance/resources';
 import { CINDY_MANIFEST_MAX_BYTES, readCindyZipEntry, type InspectedCindyFile } from '../cindy-files/cindyFilesCore';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { isRealPathWithinRoot, readBoundedFileNoFollow, readBoundedFileNoFollowSync } from '../utils/readBoundedFile';
+import { createLogger } from '../logger';
+
+const log = createLogger('local-themes/packages');
 
 const PACKAGES_DIR = '.packages';
 const INSTALL_INDEX = 'installed.json';
@@ -168,6 +172,7 @@ export async function installThemePackage(
   inspected: Extract<InspectedCindyFile, { type: 'theme' }>,
   themesDir: string,
   assertCurrent: () => void = () => {},
+  authorizePublish?: () => Promise<void>,
 ): Promise<string[]> {
   const files = new Map<string, Buffer>();
   let total = 0;
@@ -223,15 +228,18 @@ export async function installThemePackage(
   assertCurrent();
   await fs.promises.mkdir(themesDir, { recursive: true });
   const root = await fs.promises.realpath(themesDir);
+  assertCurrent();
   await fs.promises.mkdir(path.join(root, PACKAGES_DIR), { recursive: true, mode: 0o700 });
   const packages = packageDirectory(root, PACKAGES_DIR);
-  return withCrossProcessLock(path.join(packages, 'install.lock'), { label: 'theme-install' }, async (status) => {
+  return withCrossProcessLock(path.join(packages, 'install.lock'), { label: 'theme-install', beforeAttempt: assertCurrent }, async (status) => {
     if (!status.held) throw new Error('Theme installation is busy in another process');
     assertCurrent();
     const current = readInstalledReferences(packages);
     const target = path.join(packages, inspected.packageSha256);
     const names = [...new Set(themes.map(theme => theme.name))];
+    const checked = new Map<string, NonNullable<ReturnType<typeof selectLocalFile>>>();
     const commit = () => {
+      assertCurrent();
       const next = new Map(current.map(ref => [ref.id, ref]));
       themes.forEach((theme, i) => next.set(theme.id, {
         id: theme.id, packageSha256: inspected.packageSha256, themePath: inspected.manifest.themes[i],
@@ -240,37 +248,56 @@ export async function installThemePackage(
       if (Buffer.byteLength(content) > INDEX_MAX_BYTES) throw new CindyFileError('invalid');
       assertCurrent();
       packageDirectory(root, PACKAGES_DIR);
-      atomicWriteFileSync(path.join(packages, INSTALL_INDEX), content);
+      const index = path.join(packages, INSTALL_INDEX);
+      const matches = () => readBoundedFileNoFollowSync(index, INDEX_MAX_BYTES, { containWithin: packages })?.equals(Buffer.from(content));
+      const beforeWrite = () => {
+        assertCurrent();
+        if (packageDirectory(root, PACKAGES_DIR) !== packages) throw new CindyFileError('invalid');
+        for (const entry of checked.values()) if (!entry.current()) throw new CindyFileError('invalid');
+      };
+      beforeWrite();
+      if (!fs.existsSync(index) || !matches()) {
+        atomicWriteFileSync(index, content, { beforeWrite, durable: true });
+        if (!matches()) throw new CindyFileError('invalid');
+      }
       return names;
     };
     const verifyExisting = async () => {
       const dir = packageDirectory(packages, inspected.packageSha256);
       for (const [relative, bytes] of files) {
-        const existing = await readBoundedFileNoFollow(packageFilePath(dir, relative), bytes.length, { containWithin: dir });
-        if (!existing?.equals(bytes)) throw new CindyFileError('invalid');
+        assertCurrent();
+        const file = packageFilePath(dir, relative);
+        const selection = selectLocalFile(file);
+        const existing = await readBoundedFileNoFollow(file, bytes.length, { containWithin: dir });
+        if (!existing?.equals(bytes) || !selection?.current()) throw new CindyFileError('invalid');
+        checked.set(relative, selection);
       }
     };
     if (fs.existsSync(target)) {
       await verifyExisting();
+      await authorizePublish?.();
       return commit();
     }
-    const staging = await fs.promises.mkdtemp(path.join(packages, '.staging-'));
+    assertCurrent();
+    const stage = stageLocalFiles(packages, '.staging-');
     try {
       for (const [relative, bytes] of files) {
-        const destination = path.join(staging, relative);
-        await fs.promises.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-        await fs.promises.writeFile(destination, bytes, { flag: 'wx', mode: 0o600 });
+        assertCurrent();
+        stage.write(relative, bytes, 0o600);
       }
       assertCurrent();
       packageDirectory(root, PACKAGES_DIR);
-      try { fs.renameSync(staging, target); }
+      await authorizePublish?.();
+      stage.verifyContents();
+      assertCurrent();
+      try { fs.renameSync(stage.root, target); }
       catch (error) {
         if (!fs.existsSync(target)) throw error;
-        await verifyExisting();
       }
+      await verifyExisting();
       return commit();
     } finally {
-      await fs.promises.rm(staging, { recursive: true, force: true });
+      stage.cleanup();
     }
   });
 }
@@ -292,4 +319,65 @@ export async function readThemePackageResource(themesDir: string, id: string, re
   if (!bytes) throw new CindyFileError('invalid');
   const { hash } = inspectAppearanceResource(bytes, resource.kind);
   return { bytes, resource, packageSha256: ref.packageSha256, hash };
+}
+
+export async function removeInstalledTheme(themeId: string, themesDir: string): Promise<LocalThemeRemoveResult> {
+  if (typeof themeId !== 'string' || themeId.length > 256 || !isLocalThemeId(themeId)) {
+    return { success: false, code: 'THEME_REMOVE_INVALID' };
+  }
+  const rawId = themeId.slice(0, -LOCAL_THEME_SUFFIX.length);
+  if (!rawId.trim()) return { success: false, code: 'THEME_REMOVE_INVALID' };
+  let root: string;
+  let packages: string;
+  try {
+    root = fs.realpathSync.native(themesDir);
+    packages = packageDirectory(root, PACKAGES_DIR);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { success: false, code: 'THEME_REMOVE_NOT_FOUND' };
+    log.warn('Could not open installed theme packages for removal:', error);
+    return { success: false, code: 'THEME_REMOVE_FAILED' };
+  }
+  try {
+    return await withCrossProcessLock(path.join(packages, 'install.lock'), { label: 'theme-install' }, async (status) => {
+      if (!status.held) return { success: false, code: 'THEME_REMOVE_BUSY' };
+      if (packageDirectory(root, PACKAGES_DIR) !== packages) return { success: false, code: 'THEME_REMOVE_FAILED' };
+      const current = readInstalledReferences(packages);
+      const removed = current.find(ref => ref.id === rawId);
+      if (!removed) return { success: false, code: 'THEME_REMOVE_NOT_FOUND' };
+      const remaining = current.filter(ref => ref.id !== rawId);
+      let packageDir: string | null = null;
+      if (!remaining.some(ref => ref.packageSha256 === removed.packageSha256)) {
+        try {
+          packageDir = packageDirectory(packages, removed.packageSha256);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+      const content = JSON.stringify({ formatVersion: 1, themes: remaining });
+      if (Buffer.byteLength(content) > INDEX_MAX_BYTES) return { success: false, code: 'THEME_REMOVE_FAILED' };
+      const index = path.join(packages, INSTALL_INDEX);
+      const matches = () => readBoundedFileNoFollowSync(index, INDEX_MAX_BYTES, { containWithin: packages })?.equals(Buffer.from(content));
+      const beforeWrite = () => {
+        if (packageDirectory(root, PACKAGES_DIR) !== packages) throw new CindyFileError('invalid');
+      };
+      beforeWrite();
+      if (!fs.existsSync(index) || !matches()) {
+        atomicWriteFileSync(index, content, { beforeWrite, durable: true });
+        if (!matches()) throw new CindyFileError('invalid');
+      }
+      let packageRemoved = false;
+      if (packageDir) {
+        try {
+          fs.rmSync(packageDir, { recursive: true, force: false, maxRetries: 3, retryDelay: 20 });
+          packageRemoved = true;
+        } catch (error) {
+          log.warn(`Removed theme reference but could not clean package ${removed.packageSha256}:`, error);
+        }
+      }
+      return { success: true, id: themeId, packageRemoved };
+    });
+  } catch (error) {
+    log.warn('Could not remove installed theme:', error);
+    return { success: false, code: 'THEME_REMOVE_FAILED' };
+  }
 }

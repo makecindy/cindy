@@ -8,9 +8,11 @@ import {
   cancelFeishuConnectionRegistration,
   startFeishuConnectionRegistration,
   type FeishuConnectionRegistrationOptions,
+  type FeishuRegistrationScope,
 } from './botImFeishuRegistration';
 
 export interface FeishuRegistrationDeps {
+  isCommittedOwner?(): boolean;
   readBotStatus(botId: string): Promise<string | null>;
   activeOwnerKey(): string;
   isOwnerBoundaryPending(): boolean;
@@ -28,6 +30,7 @@ export interface FeishuRegistrationDeps {
 export async function beginFeishuRegistration(
   deps: FeishuRegistrationDeps,
   payload: unknown,
+  lease?: object,
 ): Promise<BotImFeishuRegistrationBeginResult> {
   const p = payload as { botId?: unknown; service?: unknown } | null;
   const botId = typeof p?.botId === 'string' ? p.botId.trim() : '';
@@ -37,19 +40,24 @@ export async function beginFeishuRegistration(
   }
   const service = p.service;
 
-  const status = await deps.readBotStatus(botId);
-  if (status === null) throwIpcError('NOT_FOUND', 'BOT_NOT_FOUND');
-  if (status !== 'active') throwIpcError('PRECONDITION_FAILED', 'BOT_INACTIVE: ' + status);
-
   const ownerKey = deps.activeOwnerKey();
-  const stillOwner = () => !deps.isOwnerBoundaryPending() && deps.activeOwnerKey() === ownerKey;
+  let committed = false;
+  const stillOwner = () => committed && deps.isCommittedOwner
+    ? deps.isCommittedOwner() : !deps.isOwnerBoundaryPending() && deps.activeOwnerKey() === ownerKey;
 
   const result = await startFeishuConnectionRegistration({
     service,
+    scope: lease && { owner: ownerKey, lease },
+    async validate() {
+      const status = await deps.readBotStatus(botId);
+      if (!stillOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
+      if (status === null) throwIpcError('NOT_FOUND', 'BOT_NOT_FOUND');
+      if (status !== 'active') throwIpcError('PRECONDITION_FAILED', 'BOT_INACTIVE: ' + status);
+    },
     request: deps.request,
     poll: deps.poll,
     isCurrent: stillOwner,
-    onStatus: deps.onStatus,
+    onStatus: status => { if (stillOwner()) deps.onStatus(status); },
     commit: async (success, isCurrent) => {
       const { connection } = await deps.addConnection(
         {
@@ -64,7 +72,9 @@ export async function beginFeishuRegistration(
           shouldProceed: isCurrent,
         },
       );
+      committed = true;
       if (isCurrent()) return;
+      if (!stillOwner()) throw new Error('CANCELLED');
       await deps.removeConnection(connection.id).catch((error: unknown) => {
         deps.log.warn('rollback cancelled bot connection failed: ' + String(error));
       });
@@ -80,8 +90,9 @@ export async function beginFeishuRegistration(
   return result;
 }
 
-export function cancelFeishuRegistration(payload: unknown): { ok: true } {
+export function cancelFeishuRegistration(payload: unknown, scope?: FeishuRegistrationScope): { ok: true } {
   const runId = (payload as { runId?: unknown } | null)?.runId;
-  cancelFeishuConnectionRegistration(typeof runId === 'number' ? runId : undefined);
+  if (!cancelFeishuConnectionRegistration(typeof runId === 'number' ? runId : undefined, scope))
+    throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
   return { ok: true };
 }

@@ -17,9 +17,9 @@ import {
   CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, contentShapes, detailsDiagnostic,
   isPermanentAttachmentUploadError, recoverableAuth, retryableResponse,
 } from './chatServerErrors.js';
-import type { ChatUploadAttachment } from './chatServerMediaCore.js';
+import { CHAT_MEDIA_MAX_BYTES, type ChatUploadAttachment } from './chatServerMediaCore.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
-import { mergeChatReplyAttachments, stripReplyImageLinks, trimGroupReplyText } from './chatServerReplyAttachments.js';
+import { finalizeInlineAttachmentLinks, mergeChatReplyAttachments, stripReplyImageLinks, trimGroupReplyText } from './chatServerReplyAttachments.js';
 import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
 
 type SettlementPorts = Pick<ChatExecutionCorePorts, 'abortClaimedInput' | 'changed' | 'companion' | 'current' | 'disableTeammateMentions'
@@ -31,7 +31,7 @@ interface SettlementState {
   textProgress: Map<string, ChatExecutionTextProgress>;
   laneContext: (sessionId: string) => { key: string; contextTokens: number } | null;
   failureCodes: Map<string, BotGroupRuntimeFailureCode>;
-  recordLocalFailureDiagnostic: (key: string, diagnostic: BotGroupLocalFailureDiagnostic) => void;
+  recordLocalFailureDiagnostic: (key: string, diagnostic: BotGroupLocalFailureDiagnostic, unsupportedStartEffort?: Running['unsupportedStartEffort']) => void;
   updateExecution: (run: Running, action: string, extra?: Record<string, unknown>) => Promise<unknown>;
   validateExecutionAuthority: (run: Running) => Promise<void>;
   forgetRun: (run: Running) => void;
@@ -46,7 +46,8 @@ function parseSettledMessage(response: unknown, receipt: 'message' | 'execution'
   const nestedExecution = row.execution && typeof row.execution === 'object' && !Array.isArray(row.execution)
     ? row.execution as Record<string, unknown> : null;
   const rawId = nested?.id ?? row.messageId ?? row.resultMessageId ?? row.result_message_id
-    ?? nestedExecution?.result_message_id ?? (receipt === 'message' || Array.isArray(row.content) ? row.id : undefined);
+    ?? row.outputMessageId ?? row.output_message_id ?? nestedExecution?.output_message_id ?? nestedExecution?.result_message_id
+    ?? (receipt === 'message' || Array.isArray(row.content) ? row.id : undefined);
   if (typeof rawId !== 'string' || !rawId) return null;
   const rawRev = nested?.revision ?? row.revision;
   const revision = typeof rawRev === 'number' && Number.isInteger(rawRev) && rawRev > 0 ? rawRev : 1;
@@ -128,11 +129,12 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
   }
   async function settleExecution(run: Running, terminal: BotGroupLaneTerminal, abort = false): Promise<void> {
     if (!current() || running.get(run.execution.id) !== run) return;
-    if (abort || terminal.outcome === 'error') textProgress.delete(run.sessionId);
+    const cancelled = terminal.interrupted === true;
+    if (abort || cancelled || terminal.outcome === 'error') textProgress.delete(run.sessionId);
     if (!run.settlement) {
-      run.lifecycle.beginSettlement(terminal);
+      run.lifecycle.beginSettlement(terminal, cancelled);
       run.durationMs = Math.max(0, Date.now() - run.started);
-      run.settlement = { terminal: { ...terminal }, retryAt: 0 };
+      run.settlement = { terminal: { ...terminal }, retryAt: 0, ...(cancelled ? { cancelled, payload: {} } : {}) };
       run.releaseToolAuthority?.();
       if (abort) await stopRunSession(run);
     }
@@ -149,7 +151,13 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     let result = await attempt();
     if (!result.ok && contentRefusal(action, result.error) && pending.autoQuote && Array.isArray(payload.content)
       && payload.content.includes(pending.autoQuote)) {
-      reportRefusal(run, action, result.error, payload.content, 1);
+      if (run.replyQuote?.accepts) {
+        deps.log?.warn('Group reply quote refused', {
+          action, downgrade: 'drop-quote', ...chatErrorDiagnostic(result.error), blocks: contentShapes(payload.content),
+        });
+      } else {
+        reportRefusal(run, action, result.error, payload.content, 1);
+      }
       payload.content = payload.content.filter(block => block !== pending.autoQuote);
       result = await attempt();
     }
@@ -316,6 +324,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           let terminal = pending.terminal;
           let text = pending.reply?.sourceText ?? terminal.resultText;
           if (!pending.reply && !text.trim() && terminal.resultMessageClientId) text = (await ports.storedReply(terminal.sessionId, terminal.resultMessageClientId)) ?? '';
+          const skipped: string[] = [];
           const produced: ChatUploadAttachment[] = [];
           if (terminal.outcome !== 'error' && run.workspace && run.beforeFiles && deps.workDir) {
             const files = await deps.workDir.changedFiles(run.workspace.workDir, run.beforeFiles);
@@ -323,7 +332,14 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               const fullPath = path.resolve(run.workspace.workDir, name);
               if (!fullPath.startsWith(path.resolve(run.workspace.workDir) + path.sep)) continue;
               const stat = await ports.statFile(fullPath);
-              if (stat.isFile()) produced.push({ id: name, name: path.basename(name), category: 'file', mimeType: 'application/octet-stream', size: stat.size, path: fullPath, url: null });
+              if (!stat.isFile()) continue;
+              const filename = path.basename(name);
+              if (run.plan && run.plan.kind !== 'talk' && (stat.size === 0 || stat.size > CHAT_MEDIA_MAX_BYTES)) {
+                const reason = stat.size === 0 ? t('bots.groupChat.assistant.skippedEmptyFile') : t('bots.groupChat.assistant.skippedOversizedFile');
+                skipped.push(reason + ' `' + filename.replace(/[\r\n`]/g, '_') + '`');
+                continue;
+              }
+              produced.push({ id: name, name: filename, category: 'file', mimeType: 'application/octet-stream', size: stat.size, path: fullPath, url: null });
             }
           }
           const assertCurrent = () => {
@@ -351,10 +367,12 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               if (ordinaryReply) {
                 pending.fileReply ??= await prepareChatReplyFiles(text, run.sessionId, assertCurrent,
                   !terminal.resultText.trim() ? terminal.resultMessageClientId : undefined,
-                  allowFileUploads, allowFileUploads ? run.workingDir : null);
+                  allowFileUploads, allowFileUploads ? run.workingDir : null,
+                  allowFileUploads && terminal.resultMessageClientId
+                    ? { input: run.clientId, reply: terminal.resultMessageClientId } : undefined);
                 const hasReplyFiles = pending.fileReply.attachments.length > 0;
                 if (!pending.reply && hasReplyFiles) await validateUpload();
-                pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.text, run.sessionId, assertCurrent,
+                pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.inlineLinkedText ?? pending.fileReply.text, run.sessionId, assertCurrent,
                   pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload, pending.fileReply.relativeImageUrls,
                   allowFileUploads, pending.fileReply.allowLocalImageImport !== false) };
                 contentText = pending.reply.text;
@@ -368,9 +386,15 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               }
               if (ordinaryReply) await validateUpload();
               let omittedDuringUpload = false;
+              const uploadedMediaIds = new Map<string, string>();
               files = await media.upload(run.execution.conversation_id, `step:${run.execution.id}:${run.execution.epoch}`,
                 produced, run.execution.bot_id, ordinaryReply ? validateUpload : undefined,
-                ordinaryReply ? () => { omittedDuringUpload = true; } : undefined);
+                ordinaryReply ? () => { omittedDuringUpload = true; } : undefined,
+                (attachment, block) => {
+                  if (block.type !== 'media' || !block.mediaId || !attachment.inlineRefKeys?.length) return;
+                  for (const refKey of attachment.inlineRefKeys) uploadedMediaIds.set(refKey, block.mediaId);
+                });
+              contentText = finalizeInlineAttachmentLinks(contentText, uploadedMediaIds);
               if (omittedDuringUpload) await validateUpload();
               if (allowFileUploads && (omittedDuringUpload || pending.fileReply?.unavailableFiles || unavailableMedia)) {
                 contentText = `${t('bots.groupChat.assistant.filesUnavailable')}\n\n${contentText}`;
@@ -386,7 +410,10 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               executionId: run.execution.id,
               ...chatErrorDiagnostic(error),
             });
-            contentText = pending.reply?.text ?? stripReplyImageLinks(unlinkLocalFileLinks(pending.fileReply?.text ?? text));
+            contentText = finalizeInlineAttachmentLinks(
+              pending.reply?.text ?? stripReplyImageLinks(unlinkLocalFileLinks(pending.fileReply?.text ?? text)),
+              new Map(),
+            );
             if (pending.fileReply?.omittedFiles) contentText = `${t('bots.groupChat.assistant.filesOutsideWorkingDir')}\n\n${contentText}`;
             if (run.modelNotice) contentText = `${run.modelNotice}\n\n${contentText}`;
             if (allowFileUploads) contentText = `${t('bots.groupChat.assistant.filesUnavailable')}\n\n${contentText}`;
@@ -400,7 +427,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               recordLocalFailureDiagnostic(failureKey, {
                 ...terminal.failureDiagnostic,
                 ...(terminal.failureDiagnostic.sessionId ? {} : run.sessionId ? { sessionId: run.sessionId } : {}),
-              });
+              }, run.unsupportedStartEffort);
             }
           }
           const startedTasks = run.startedTasks ?? [];
@@ -410,8 +437,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           run.attachedTasks ??= await preparePublicTasks(run, pending);
           const publicTaskViews = run.attachedTasks?.views ?? [];
           const noReplyText = isBotGroupNoReplyText(text);
-          const hasPublicContent = !noReplyText || files.length > 0 || publicTaskViews.length > 0;
-          const textBlocks = noReplyText && !files.length ? [] : [{ type: 'text', text: trimGroupReplyText(contentText, 16000) || '已完成' }];
+          const hasPublicContent = !noReplyText || skipped.length > 0 || files.length > 0 || publicTaskViews.length > 0;
+          const visibleText = skipped.length ? [skipped.join('\n'), ...(noReplyText ? [] : [contentText])].join('\n\n') : contentText;
+          const textBlocks = noReplyText && !files.length && !skipped.length ? [] : [{ type: 'text', text: trimGroupReplyText(visibleText, 16000) || '已完成' }];
           const taskBlocks = publicTaskViews.map(view => taskCards.cardBlock(view));
           const processBlock = botGroupProcessCard({
             groupId: run.execution.conversation_id,
@@ -425,15 +453,18 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           pending.payload = terminal.outcome === 'error' ? { detail: botGroupRuntimeFailureDetail(terminal.failureCode ?? 'RUNTIME_ERROR') }
             : { ...(!hasPublicContent ? {} : {
               ...(() => {
-                const named = !noReplyText && run.mentionable?.length ? resolveBotGroupMentions(contentText, { members: run.mentionable, allLabels: [] }).botIds.filter(target => target !== run.execution.bot_id) : [];
+                const roster = run.mentionable;
+                const named = !noReplyText && roster ? resolveBotGroupMentions(contentText, { members: roster.members, allLabels: [] })
+                  .botIds.filter(target => roster.teammateIds.has(target)) : [];
                 return named.length ? { mentions: named } : {};
               })(),
               content: [...textBlocks, ...files, ...taskBlocks, processBlock] }),
               ...(ports.singleSpeaker || run.execution.mask_owner_id ? {} : { continueDiscussion: !run.plan && !noReplyText }) };
           const blocks = pending.payload.content;
           if (!pending.cancelled && run.replyQuote && Array.isArray(blocks) && !readBotGroupQuote(blocks)) {
-            const { messageId, members, multiple } = run.replyQuote;
-            const quote = await quoteSnapshot(run.execution.conversation_id, messageId, Promise.resolve(members), false).catch(() => undefined);
+            const { messageId, members, ownerMembers, multiple, accepts } = run.replyQuote;
+            const quote = await quoteSnapshot(run.execution.conversation_id, messageId, Promise.resolve(members),
+              false, undefined, accepts, ownerMembers ? Promise.resolve(ownerMembers) : undefined).catch(() => undefined);
             if (quote) {
               if (multiple) {
                 const body = blocks.find(block => block.type === 'text');
@@ -457,6 +488,11 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (!pending.settled) {
           const response = await settleRun(run, action, pending);
           pending.settled = { response };
+          if (action === 'complete' && pending.payload && !('content' in pending.payload) && run.noReplyReason) {
+            deps.log?.info?.('Group execution completed without a reply', {
+              stage: 'settlement', reason: run.noReplyReason,
+            });
+          }
           if (action === 'complete' && run.attachedTasks) run.attachedTasks.completeReceipt = pending.settled;
         }
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
@@ -465,6 +501,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (run.attachedTasks) await attachPublicTasks(run, pending, run.attachedTasks);
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         run.lifecycle.markSettled();
+        if (action === 'complete' && run.assistant && run.sessionId) {
+          void Promise.resolve(deps.onGroupAssistantReplyDelivered?.(run.sessionId)).catch(() => undefined);
+        }
         if (pending.cancelled || pending.terminal.outcome === 'error') textProgress.delete(run.sessionId);
         else if (run.textProgress) {
           const runtime = laneContext(run.sessionId);

@@ -29,6 +29,7 @@ export type LiveSessionPathKeys = ReadonlySet<string> | null;
 export interface LoadLiveSessionPathKeysOptions {
   contextPath?: string;
   excludeSessionId?: string;
+  excludeOwnRuntimeLeases?: boolean;
   isSessionRuntimeAlive?: (sessionId: string) => boolean | undefined;
   preloadedReferences?: readonly LocalWorktreeReference[] | null;
 }
@@ -40,6 +41,7 @@ export function loadLiveSessionPathKeys(
 }
 
 interface ReferenceSources {
+  registry?: readonly WorktreeMeta[];
   pi: Set<string>;
   other: Set<string>;
   physicalPath(value: string): Promise<string>;
@@ -59,7 +61,9 @@ async function readLiveSessionPathKeys(
       if (!db.readLocalWorktreeReferences) return null;
       rows = await db.readLocalWorktreeReferences();
     }
-    const runtimePaths = await readWorktreeRuntimePaths();
+    const runtimePaths = await readWorktreeRuntimePaths(
+      opts.excludeOwnRuntimeLeases && opts.excludeSessionId ? { excludeOwnSessionId: opts.excludeSessionId } : undefined,
+    );
     if (!runtimePaths) return null;
     const subagentReferences = await readPiSubagentWorktreeReferences();
     if (!subagentReferences) return null;
@@ -79,7 +83,7 @@ async function readLiveSessionPathKeys(
       for (const value of paths) await add(value, sources?.pi);
     }
     const knownSessionIds = new Set(rows.map((row) => row.id));
-    for (const meta of store.getAll()) {
+    for (const meta of sources?.registry ?? store.getAll()) {
       const untrackedRegistration = meta.sessionId !== opts.excludeSessionId && !knownSessionIds.has(meta.sessionId);
       if (subagentReferences.has(meta.sessionId) || untrackedRegistration) {
         await add(meta.path, untrackedRegistration ? sources?.other : sources?.pi);
@@ -108,7 +112,7 @@ async function readLiveSessionPathKeys(
   }
 }
 
-export async function loadWorktreeReferenceDiagnostics() {
+export async function loadWorktreeReferenceDiagnostics(registry?: readonly WorktreeMeta[]) {
   const lookups = new Map<string, Promise<string | null>>();
   const realpath = (value: string): Promise<string | null> => {
     let lookup = lookups.get(value);
@@ -129,7 +133,7 @@ export async function loadWorktreeReferenceDiagnostics() {
     if (parent === resolved) return physicalWorktreeKey(resolved);
     return pathKey(path.join(await physicalPath(parent), path.basename(resolved)))!;
   };
-  const sources: ReferenceSources = { pi: new Set(), other: new Set(), physicalPath };
+  const sources: ReferenceSources = { pi: new Set(), other: new Set(), physicalPath, registry };
   const paths = await readLiveSessionPathKeys({}, sources);
   return {
     physicalPath,

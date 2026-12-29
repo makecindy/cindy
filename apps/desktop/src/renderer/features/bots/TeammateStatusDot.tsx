@@ -1,9 +1,15 @@
 import type { ReactNode } from 'react';
+import { BellOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { cn } from '@/lib/utils';
 import { CountBadge } from '@/components/ui/badge';
-import { TEAMMATE_AVATAR, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
+import {
+  TEAMMATE_AVATAR,
+  formatTeammateUnreadBadgeCount,
+  type TeammateStatus,
+} from '@cindy/maker-shared/teammate-status';
+import type { ChatGroupNotificationMode } from '../../../shared/botGroupChat';
 
 const COLOR: Record<Exclude<TeammateStatus, 'idle'>, string> = {
   awaiting: 'var(--card-status-awaiting)',
@@ -13,20 +19,79 @@ const COLOR: Record<Exclude<TeammateStatus, 'idle'>, string> = {
   unread: 'var(--card-status-done)',
 };
 
-export function TeammateStatusDot({ status, mentioned = false, inline = false, group = false }: {
-  status: TeammateStatus; mentioned?: boolean; inline?: boolean; group?: boolean;
+export function TeammateStatusDot({
+  status,
+  mentioned = false,
+  inline = false,
+  group = false,
+  unreadCount,
+  mutedUnread = false,
+}: {
+  status: TeammateStatus;
+  mentioned?: boolean;
+  inline?: boolean;
+  group?: boolean;
+  unreadCount?: number;
+  mutedUnread?: boolean;
 }) {
   const { t } = useTranslation();
+  const formattedCount = !inline && group && unreadCount !== undefined
+    ? formatTeammateUnreadBadgeCount(unreadCount)
+    : null;
+  const urgentStatus = status === 'awaiting' || status === 'error';
+
+  if (!inline && group && !urgentStatus && formattedCount) {
+    const countLabel = [
+      t('sidebar.teammateUnreadMessageCount', { count: unreadCount }),
+      ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : []),
+    ].join(' · ');
+    return (
+      <span
+        role="img"
+        aria-label={countLabel}
+        title={countLabel}
+        data-teammate-status={status === 'idle' ? 'unread' : status}
+        data-teammate-unread-count
+        data-teammate-mention={mentioned || undefined}
+        className={cn(
+          'teammate-unread-pill pointer-events-none shrink-0',
+          formattedCount.length === 1 && 'teammate-unread-pill-single',
+          mentioned && 'teammate-unread-pill-mention',
+        )}
+      >
+        <span aria-hidden>{formattedCount}</span>
+      </span>
+    );
+  }
+
+  if (!inline && group && !urgentStatus && mutedUnread) {
+    const mutedLabel = t('bots.groupChat.server.settings.notifications.mentions');
+    return (
+      <span
+        role="img"
+        aria-label={mutedLabel}
+        title={mutedLabel}
+        data-teammate-status="unread"
+        data-teammate-muted-unread
+        className="teammate-muted-unread-dot pointer-events-none shrink-0"
+      />
+    );
+  }
+
   if (status === 'idle') return null;
-  const label = [t(`bots.avatarStatus.${status}`), ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
+  const label = [
+    t(`bots.avatarStatus.${status}`),
+    ...(group && unreadCount && unreadCount > 0 ? [t('sidebar.teammateUnreadMessageCount', { count: unreadCount })] : []),
+    ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : []),
+  ].join(' · ');
   const size = inline ? 16 : TEAMMATE_AVATAR.dot + 2 * TEAMMATE_AVATAR.border;
   const coreSize = inline ? 8 : TEAMMATE_AVATAR.dot;
-  const mentionHighlight = group && mentioned && status !== 'awaiting' && status !== 'error';
-  const neutralGroupUnread = group && !mentioned && status === 'unread';
+  const mentionHighlight = group && mentioned && !urgentStatus;
+  const groupUnreadDot = group && !mentioned && status === 'unread';
   const backgroundColor = mentionHighlight
     ? 'var(--bot-unread-bg)'
-    : neutralGroupUnread
-      ? 'var(--text-secondary)'
+    : groupUnreadDot
+      ? 'var(--bot-avatar-unread-pill-bg)'
       : COLOR[status];
   return <span role="img" aria-label={label} title={label} data-teammate-status={status} data-teammate-mention={mentioned || undefined}
     className={cn('inline-flex shrink-0 items-center justify-center rounded-full',
@@ -37,35 +102,88 @@ export function TeammateStatusDot({ status, mentioned = false, inline = false, g
   </span>;
 }
 
-export function TeammateRowStatus({ status, groupUnread, mentioned = false, inline = false }: {
-  status: TeammateStatus; groupUnread?: number; mentioned?: boolean; inline?: boolean;
+export function TeammateRowStatus({
+  status,
+  unreadCount = 0,
+  groupUnread,
+  mentioned = false,
+  notificationMode,
+  inline = false,
+}: {
+  status: TeammateStatus;
+  unreadCount?: number;
+  groupUnread?: number;
+  mentioned?: boolean;
+  notificationMode?: ChatGroupNotificationMode;
+  inline?: boolean;
 }) {
   const { t } = useTranslation();
-  if (status === 'idle' || (status === 'running' && !groupUnread)) return null;
   if (groupUnread !== undefined) {
-    if (status === 'awaiting') {
-      return <span data-teammate-row-status className={cn('pointer-events-none flex h-4 items-center justify-end', !inline && 'absolute right-2.5')}>
-        <TeammateStatusDot status="awaiting" group mentioned={mentioned} inline />
-      </span>;
+    const mode = notificationMode ?? 'all';
+    const renderMutedIcon = (labelKey: 'none' | 'mentions') => {
+      const mutedLabel = t(`bots.groupChat.server.settings.notifications.${labelKey}`);
+      return (
+        <span
+          data-teammate-row-status
+          data-teammate-muted={labelKey}
+          role="img"
+          aria-label={mutedLabel}
+          title={mutedLabel}
+          className={cn(
+            'pointer-events-none flex h-4 items-center justify-end text-[var(--text-tertiary)]',
+            !inline && 'absolute right-2.5',
+          )}
+        >
+          <BellOff size={12} aria-hidden />
+        </span>
+      );
+    };
+
+    if (mode === 'none') {
+      return renderMutedIcon('none');
     }
+
     const blueCount = groupUnread > 0 && mentioned;
-    if (blueCount || (status !== 'done' && groupUnread > 0)) {
+    if (blueCount) {
       return <span data-teammate-row-status className={cn('pointer-events-none flex h-4 items-center justify-end', !inline && 'absolute right-2.5')}>
-        <span data-teammate-unread-count data-teammate-mention={blueCount || undefined}>
-          <CountBadge count={groupUnread} label={[t('sidebar.teammateUnreadCount', { count: groupUnread }), ...(blueCount ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ')}
-            tone={blueCount ? 'unread' : 'neutral'} />
+        <span data-teammate-unread-count data-teammate-mention>
+          <CountBadge
+            count={groupUnread}
+            label={[
+              t('sidebar.teammateUnreadMessageCount', { count: groupUnread }),
+              t('bots.groupChat.server.thread.hintMentioned'),
+            ].join(' · ')}
+            tone="unread"
+          />
         </span>
       </span>;
     }
-    if (status === 'done') {
+
+    if (mode === 'mentions') {
+      return renderMutedIcon('mentions');
+    }
+
+    if (groupUnread > 0) {
       return <span data-teammate-row-status className={cn('pointer-events-none flex h-4 items-center justify-end', !inline && 'absolute right-2.5')}>
-        <TeammateStatusDot status="done" group inline />
+        <span data-teammate-unread-count>
+          <CountBadge
+            count={groupUnread}
+            label={t('sidebar.teammateUnreadMessageCount', { count: groupUnread })}
+            tone="neutral"
+          />
+        </span>
       </span>;
     }
     return null;
   }
-  return <span data-teammate-row-status className={cn('pointer-events-none flex h-4 items-center justify-end', !inline && 'absolute right-2.5')}>
-    <TeammateStatusDot status={status} mentioned={mentioned} inline />
+
+  const showDot = status === 'awaiting' || status === 'error' || (unreadCount <= 0 && (status === 'done' || status === 'unread'));
+  if (!showDot && unreadCount <= 0) return null;
+  return <span data-teammate-row-status className={cn('pointer-events-none flex h-4 items-center justify-end gap-1', !inline && 'absolute right-2.5')}>
+    {showDot ? <TeammateStatusDot status={status} mentioned={mentioned} inline /> : null}
+    {unreadCount > 0 ? <span data-teammate-unread-count>
+      <CountBadge count={unreadCount} label={t('sidebar.teammateUnreadMessageCount', { count: unreadCount })} tone="neutral" />
+    </span> : null}
   </span>;
 }
 

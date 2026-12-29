@@ -1,11 +1,16 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER, supportsRemoteProviderInvocation } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
-import { duplicateSubscriptionProviders, listedSourceFolds } from '@cindy/model-providers';
+import { duplicateSubscriptionProviders, isLoopbackProviderUrl, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
 import { isProviderConnectionIcon, isProviderLogoKind } from '@cindy/model-providers/branding';
 import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useRoutingReturn } from './useRoutingReturn';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { hasSmartRoutes } from '@/features/model-groups/modelGroupsClient';
+import { useProviderAccountPools } from '@/features/model-groups/providerAccountPools';
+import { modelGroupSourceKey } from '../../../shared/modelGroups';
+import { formatPluginEngineAccountLabel, formatProviderAccountLabel, remoteProviderSourceDisplay, subscriptionAccountDisplayName } from '../../../shared/subscriptionProviderName';
+import { providerSharePickerState } from '@cindy/device-link';
 import { providersSettings } from './ProvidersSection.settings-search';
 import {
   BorrowedProviderModels,
@@ -19,9 +24,10 @@ import { CodexResetCredits } from '../status/CodexResetCredits';
 import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
 
 import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
+import { useSettingsSearchParams } from './settingsSearchContext';
 import { useTranslation } from 'react-i18next';
-import { useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
+import { isHostWeb, useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
 import {
   ArrowLeft,
   Copy,
@@ -60,16 +66,22 @@ import {
   findWithdrawnCustomProviderModels,
   providerViewToCustomProviderConfig,
 } from '@/lib/customProviders';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { WithdrawnModelsDialog, type WithdrawnModelsReview } from './WithdrawnModelsDialog';
 import { createLogger } from '@/lib/logger';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
-import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, GLM_REALTIME_FLASH, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
+import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
-import type {
-  CustomProviderUpdateOptions,
-  CustomProviderUpdateResult,
+import {
+  MODEL_DISCOVERY_CONTEXT_CHANGED,
+  isCompleteModelListing,
+  type CustomProviderUpdateOptions,
+  type CustomProviderUpdateResult,
 } from '../../../shared/customProviderUpdate';
 
 import {
@@ -83,7 +95,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { BILLING_CURRENCY, formatBillingAmount } from '@/features/billing/money';
+import { BILLING_CURRENCY, formatBillingAmount, formatOutstandingDebt } from '@/features/billing/money';
 import { canAccessBillingSettings } from './billingVisibility';
 import { resolveXdAssetModuleState } from './providerAssetModule';
 import { OpenSmartRoutingContext } from './RouteStrategyControl';
@@ -149,6 +161,7 @@ import { providerShareIdOfAgentDeviceId, PROVIDER_SHARE_AGENT_DEVICE_PREFIX } fr
 import { SortableList } from '@/components/sidebar/SortableList';
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
 import { ProviderSharePasteButton } from '@/features/provider-share/ProviderSharePasteDialog';
+import { useProviderShareDisplayNames } from '@/features/provider-share/providerShareNames';
 import {
   ProviderShareReceivedCatalogRetry,
   ProviderShareReceivedDetail,
@@ -167,6 +180,7 @@ import { isBuiltinRefreshableProviderId } from '../../../shared/providerModelRef
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 import { LocalProviderImportButton } from './LocalProviderImportButton';
 import { providerGroupDeviceCount } from '../../../shared/providerGroup';
+import { remoteProviderEntryKey } from '@/lib/remoteProviderGroups';
 import { applyProviderOrder } from '../../../shared/providerOrder';
 import type { AgentKind, CustomProviderConfig, ProviderView } from '@cindy/model-providers';
 import { isCustomRoutedProvider, isOrganizationManagedProvider, storedCustomProviderId } from '@cindy/model-providers';
@@ -193,6 +207,7 @@ function providerHasModels(provider: ProviderView): boolean {
   return (
     provider.agents.some((a) => (provider.models[a]?.length ?? 0) > 0) ||
     (provider.source === 'organization' && !!provider.byokPluginEngine && Boolean(provider.byokPluginModels?.length)) ||
+    (provider.byokMediaModels?.some(model => !model.paused) ?? false) ||
     (provider.imageModels?.length ?? 0) > 0 ||
     (provider.videoModels?.length ?? 0) > 0 ||
     (provider.audioModels?.length ?? 0) > 0 ||
@@ -281,9 +296,10 @@ function RemoteProviderAccessRow({
         />
         <Switch data-setting-id={providersSettings.sharing.id}
           checked={enabled}
-          disabled={busy || !remoteControlEnabled || poolName !== undefined}
+          disabled={busy || !remoteControlEnabled || poolName !== undefined || (!supportsRemoteProviderInvocation(provider.id) && !enabled)}
           aria-label={t('settings.providers.detail.remoteAccess.ariaLabel')}
           onCheckedChange={(next) => {
+            if (next && !supportsRemoteProviderInvocation(provider.id)) return;
             const previous = enabled;
             setEnabled(next);
             setBusy(true);
@@ -387,7 +403,7 @@ function supportsBuiltinConnectionManagement(provider: ProviderView): boolean {
     provider.source === 'builtin' &&
     provider.id !== 'xd' &&
     !provider.subscriptionPool &&
-    (['openai', 'anthropic', 'xai'].includes(provider.id) ||
+    (['openai', 'anthropic', 'xai', PI_GOOGLE_AI_ULTRA_PROVIDER].includes(provider.id) ||
       (provider.auth.method === 'oauth' && !!provider.auth.oauth) ||
       (provider.auth.method === 'apiKey' && isBuiltinApiKeyProviderId(provider.id)))
   );
@@ -569,7 +585,7 @@ function ManagedProviderHeader({
   const alive = useRef(true);
   const byok = can('byok');
   const [state, setState] = useState<'ready' | 'pending' | 'unavailable'>(
-    provider.agents.length ? 'ready' : 'pending',
+    provider.agents.length || provider.availableMediaModelIds?.length ? 'ready' : 'pending',
   );
   useEffect(() => {
     if (!byok) return;
@@ -921,6 +937,7 @@ function DetailHeader({
             defaultUsage={usageCard}
             dashboard={dashboard ?? undefined}
             expectAccounts={provider?.connected === true}
+            localHost={target.kind === 'local'}
             openAiAccounts={openAiGroup.accounts}
           />
         )}
@@ -1244,7 +1261,7 @@ function OpenAiHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
-  const { api: pageApi, hooks: pageHooks, can } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const {
@@ -1366,7 +1383,7 @@ function OpenAiHeader({
           : t('settings.providers.openai.subtitle')
       }
       status={status}
-      primaryAction={(connected ? can('disconnect') : can('setup')) ? primaryAction : undefined}
+      primaryAction={(connected ? can('disconnect') : can('setup') || (target.kind === 'local' && isHostWeb() && !(reconnectRequired && credentialScope === 'system-shared'))) ? primaryAction : undefined}
       provider={provider}
       detail={recoveryDetail}
     />
@@ -1502,7 +1519,7 @@ function XaiHeader({
     <DetailHeader
       children={children}
       detail={
-        !connected && (!loggingIn || deviceLogin) ? (
+        can('setup') && !connected && (!loggingIn || deviceLogin) ? (
           deviceLogin ? (
             <OAuthDeviceCodeCard deviceCode={deviceCode} />
           ) : (
@@ -1556,7 +1573,7 @@ function GenericOAuthHeader({
   const xaiDeviceFlow = provider.auth.native === 'xai';
   const { deviceCode, browserUrl, clearDeviceCode, beginOwnedLogin, cancelOwnedLogin } =
     pageHooks.useProviderOAuthDeviceCode(provider.id, {
-      observeProgress: deviceFlow || xaiDeviceFlow || provider.auth.native === 'codex',
+      observeProgress: deviceFlow || xaiDeviceFlow || provider.auth.native === 'codex' || provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
     });
 
   const handleLogin = useCallback(async (method: 'browser' | 'device' = 'browser') => {
@@ -1660,7 +1677,8 @@ function GenericOAuthHeader({
           disabled: busy,
         };
   const detail =
-    loggingIn && (deviceFlow || xaiDeviceLogin) ? (
+    !can('setup') ? undefined
+    : loggingIn && (deviceFlow || xaiDeviceLogin) ? (
       <OAuthDeviceCodeCard deviceCode={deviceCode} />
     ) : loggingIn && browserUrl ? (
       <OAuthBrowserLink url={browserUrl} />
@@ -1859,7 +1877,7 @@ function XdGatewayHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
-  const { api: pageApi, hooks: pageHooks, can, DeviceCredit } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, target, DeviceCredit } = useProvidersPageSource();
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { confirm } = useConfirmDialog();
@@ -1875,6 +1893,7 @@ function XdGatewayHeader({
     membershipKind: user?.membershipKind ?? null,
   });
   const credit = pageHooks.useModelAccessCreditUsageResult(cindyCredit && billingAccessible);
+  const debt = formatOutstandingDebt(credit.usage, i18n.resolvedLanguage ?? i18n.language);
   const quotaAccessible =
     (connected || hasSavedKey) &&
     (mode === 'local' || (mode === 'cloud' && user?.membershipKind === 'org'));
@@ -1983,7 +2002,7 @@ function XdGatewayHeader({
           {t('settings.providers.xd.sync.refresh')}
         </DropdownMenuItem>
       )}
-      {serverManaged && (
+      {serverManaged && !(target.kind === 'local' && isHostWeb()) && (
         <DropdownMenuItem disabled={rotating} onClick={() => void handleRotate()}>
           <KeyRound size={14} className="mr-2.5 text-[var(--text-tertiary)]" />
           {rotating
@@ -2121,7 +2140,7 @@ function XdGatewayHeader({
                 className="mt-1.5 text-20 font-medium leading-[1.3] tracking-[-0.02em] tabular-nums"
                 style={{ color: 'var(--text-primary)' }}
               >
-                {formatBillingAmount(
+                {debt ?? formatBillingAmount(
                   assetState.available,
                   BILLING_CURRENCY,
                   i18n.resolvedLanguage ?? i18n.language,
@@ -2401,7 +2420,7 @@ function ListRow({
   sortable: boolean;
   stateNote?: boolean;
 }) {
-  const { hooks: pageHooks } = useProvidersPageSource();
+  const { hooks: pageHooks, can } = useProvidersPageSource();
   const { t } = useTranslation();
   const management = useProviderManagement(provider);
   const { borrowed, borrowedCatalog } = pageHooks.useProviderBorrow(provider);
@@ -2448,7 +2467,7 @@ function ListRow({
       <Tip text={title} side="right" contentClassName="max-w-[360px] break-words">
         <ProviderListEntry data-settings-search-action="Select the provider whose details are displayed"
           title={title} icon={providerIcon(provider, 14)} selected={selected} onSelect={onSelect}
-          onDoubleClick={provider.id === 'xd' ? undefined : () => void management.rename()}
+          onDoubleClick={!can('rename') || provider.id === 'xd' ? undefined : () => void management.rename()}
           muted={provider.suspended}
           annotation={<>
           {reconnectRequired ? (
@@ -2503,6 +2522,22 @@ const PROVIDER_PAGE_TARGET_PARAMS = [
   PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM, 'route', 'buddyDevice',
 ] as const;
 
+const ownerSubscriptionPoolViews = new WeakMap<DataOwnerGeneration, Map<string, Map<string, SubscriptionPoolView>>>();
+
+function getOwnerSubscriptionPoolViews(owner: DataOwnerGeneration, scopeKey: string): Map<string, SubscriptionPoolView> {
+  let byScope = ownerSubscriptionPoolViews.get(owner);
+  if (!byScope) {
+    byScope = new Map();
+    ownerSubscriptionPoolViews.set(owner, byScope);
+  }
+  let map = byScope.get(scopeKey);
+  if (!map) {
+    map = new Map<string, SubscriptionPoolView>();
+    byScope.set(scopeKey, map);
+  }
+  return map;
+}
+
 export function ProvidersSection({ routing = false, onRoutingChange }: {
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
@@ -2538,7 +2573,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const onOpenaiPoolConnectionChange = useCallback((connected: boolean | null) => {
     setOpenaiPoolState(connected === null ? null : { dataOwnerId, connected });
   }, [dataOwnerId]);
-  const subscriptionPoolViews = useMemo(() => new Map<string, SubscriptionPoolView>(), [dataOwnerId]);
+  const poolViewsScope = target.kind === 'remote' ? target.deviceId : 'local';
+  const currentOwner = getDataOwnerGeneration();
+  const subscriptionPoolViews = useMemo(
+    () => getOwnerSubscriptionPoolViews(currentOwner, poolViewsScope),
+    [currentOwner, poolViewsScope, dataOwnerId, ownerGeneration],
+  );
   const remoteControlEnabled = pageHooks.useRemoteControlEnabled();
   const pendingShareRequests = pageHooks.useProviderSharePendingRequests();
   const pendingReshares = pageHooks.useProviderSharePendingReshares();
@@ -2824,20 +2864,22 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     const observedProviderIds = observedProviderIdsRef.current.ids;
     const visibleIds = listProviders.map((provider) => provider.id);
     const persistedIds = new Set(providerOrder);
-    const unrecordedIds = visibleIds.filter(
-      (id) => !observedProviderIds.has(id) && !persistedIds.has(id),
-    );
-    visibleIds.forEach((id) => observedProviderIds.add(id));
+    const unrecordedIds = listProviders
+      .filter((provider) => !isOrganizationManagedProvider(provider))
+      .map((provider) => provider.id)
+      .filter((providerId) => !observedProviderIds.has(providerId) && !persistedIds.has(providerId));
+    visibleIds.forEach((providerId) => observedProviderIds.add(providerId));
     if (unrecordedIds.length === 0 || ownerGeneration === null || !can('order') || target.kind !== 'local') return;
     void Promise.all(
-      unrecordedIds.map((id) =>
-        pageApi.maker.setProviderOrder(dataOwnerId, ownerGeneration, [id]),
+      unrecordedIds.map((providerId) =>
+        pageApi.maker.setProviderOrder(dataOwnerId, ownerGeneration, [providerId]),
       ),
     ).catch(() => toast.error(t('settings.providers.order.saveFailed')));
   }, [dataOwnerId, listProviders, ownerGeneration, providerOrder, t]);
 
   const persistVisibleProviderOrder = useCallback(
     (reorderedVisibleIds: string[]): void => {
+      if (!can('order')) return;
       const currentIds = listProviders.map((provider) => provider.id);
       if (reorderedVisibleIds.every((id, index) => id === currentIds[index])) return;
       if (ownerGeneration === null) return;
@@ -2870,7 +2912,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           toast.error(t('settings.providers.order.saveFailed'));
         });
     },
-    [dataOwnerId, listProviders, ownerGeneration, refetch, selectedId, t],
+    [can, dataOwnerId, listProviders, ownerGeneration, refetch, selectedId, t],
   );
 
   const moveProviderWithKeyboard = useCallback(
@@ -2896,7 +2938,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [byId, listProviders, persistVisibleProviderOrder, t],
   );
 
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, replaceSearchParams] = useSettingsSearchParams();
   useEffect(() => {
     const target = searchParams.get(PROVIDER_SHARE_MANAGE_PARAM);
     if (!target) return;
@@ -2905,8 +2947,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     setShareManageRemoteEngine(null);
     const next = new URLSearchParams(searchParams);
     next.delete(PROVIDER_SHARE_MANAGE_PARAM);
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams]);
   useEffect(() => {
     if (!searchParams.has('route')) return;
     const routeId = searchParams.get('route')?.trim() ?? '';
@@ -2917,16 +2959,16 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       next.delete('section');
       next.set('tab', 'model-groups');
     }
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams, routing]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams, routing]);
   useEffect(() => {
     const deviceId = searchParams.get('buddyDevice');
     if (!routing || !deviceId) return;
     setRoutingBuddyFocus({ deviceId });
     const next = new URLSearchParams(searchParams);
     next.delete('buddyDevice');
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams, routing]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams, routing]);
   const selectionKey = `${selectedId ?? ''}\n${selectedShareId ?? ''}\n${selectedRemoteKey ?? ''}\n${selectedEngineKey ?? ''}`;
   const smartRouting = can('smartRouting');
   const [openOnRouting, setOpenOnRouting] = useState(() => smartRouting && !routing && Boolean(onRoutingChange)
@@ -2940,6 +2982,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const autoOpenRouting = openOnRouting && openRoutingLoaded && hasSmartRoutes(openRoutingConfig);
   const awaitingOpenRouting = openOnRouting && !openRoutingLoaded && !openRoutingFailed;
   const effectiveRouting = smartRouting && (routing || autoOpenRouting);
+  const [hideAccounts, setHideAccounts] = useState(false);
+  const privateRouting = effectiveRouting && hideAccounts;
   const hideProviderSelection = effectiveRouting || awaitingOpenRouting;
   const [routingVisited, setRoutingVisited] = useState(effectiveRouting);
   if (effectiveRouting && !routingVisited) setRoutingVisited(true);
@@ -2995,16 +3039,23 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       if (!entry) return null;
       open = () => { selectEngine(entry.key); return `${selectedId ?? ''}\n\n\n${entry.key}`; };
     } else {
-      const entry = ownRemoteProviders.find((item) => item.deviceId === source.agentDeviceId && item.provider.id === source.providerId);
-      if (!entry) return null;
-      open = () => { selectRemote(entry.key); return `${selectedId ?? ''}\n\n${entry.key}\n`; };
+      const direct = ownRemoteProviders.find((item) => item.deviceId === source.agentDeviceId && item.provider.id === source.providerId);
+      const owner = direct ? undefined : taskGroups.memberOf.get(remoteProviderEntryKey(source.agentDeviceId, source.providerId));
+      if (owner?.deviceId === null) {
+        if (!byId.has(owner.providerId)) return null;
+        open = () => { selectProvider(owner.providerId); return `${owner.providerId}\n\n\n`; };
+      } else {
+        const entry = direct ?? (owner && ownRemoteProviders.find((item) => item.deviceId === owner.deviceId && item.provider.id === owner.providerId));
+        if (!entry) return null;
+        open = () => { selectRemote(entry.key); return `${selectedId ?? ''}\n\n${entry.key}\n`; };
+      }
     }
     return () => {
       setFocusedModel(null);
       beginRoutingReturn(open());
       onRoutingChange(false);
     };
-  }, [beginRoutingReturn, byId, onRoutingChange, ownRemoteProviders, pluginEngines, receivedShares, remotePluginEngines, selectEngine, selectProvider, selectRemote, selectShare, selectedId]);
+  }, [beginRoutingReturn, byId, onRoutingChange, ownRemoteProviders, pluginEngines, receivedShares, remotePluginEngines, selectEngine, selectProvider, selectRemote, selectShare, selectedId, taskGroups.memberOf]);
   const receivedShareWaitRef = useRef<string | null>(null);
   useEffect(() => {
     const target = searchParams.get(PROVIDER_SHARE_RECEIVED_PARAM);
@@ -3028,8 +3079,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     }
     const next = new URLSearchParams(searchParams);
     next.delete(PROVIDER_SHARE_RECEIVED_PARAM);
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams, receivedSharesLoaded, receivedShares, selectShare, selectionKey]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams, receivedSharesLoaded, receivedShares, selectShare, selectionKey]);
   const pluginEnginesSettled = pageHooks.usePluginEnginesSettled(can('pluginEngines')) || !can('pluginEngines');
   const pluginEngineWaitRef = useRef<string | null>(null);
   useEffect(() => {
@@ -3052,8 +3103,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     }
     const next = new URLSearchParams(searchParams);
     next.delete(PLUGIN_ENGINE_SETTINGS_PARAM);
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams, pluginEngines, pluginEnginesSettled, selectEngine, selectionKey]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams, pluginEngines, pluginEnginesSettled, selectEngine, selectionKey]);
   useEffect(() => {
     if (loading) return;
     const connect = searchParams.get('connect');
@@ -3096,8 +3147,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     next.delete('model');
     next.delete('agent');
     next.delete('import');
-    setSearchParams(next, { replace: true });
-  }, [loading, searchParams, setSearchParams, byId, listProviders, selectProvider]);
+    replaceSearchParams(next);
+  }, [loading, searchParams, replaceSearchParams, byId, listProviders, selectProvider]);
 
   const showCindySignin = !byId.has('xd');
   const cindySigninActive =
@@ -3140,7 +3191,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         const scope = await readProviderOwnerScope(pageApi);
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
-          description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
+          description: t(ownedShares.get(null)?.has(p.id)
+            ? 'settings.providers.custom.deleteConfirm.sharedDescription'
+            : 'settings.providers.custom.deleteConfirm.description', { name: p.name }),
           confirmText: t('settings.providers.custom.deleteConfirm.confirm'),
           cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
         });
@@ -3152,7 +3205,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.custom.toast.deleteFailed'));
       }
     },
-    [confirm, confirmProviderChange, pageApi, t],
+    [confirm, confirmProviderChange, ownedShares, pageApi, t],
   );
 
   const handleDeleteOllama = useCallback(async () => {
@@ -3160,7 +3213,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       const scope = await readProviderOwnerScope(pageApi);
       const ok = await confirm({
         title: t('settings.providers.local.deleteConfirmTitle'),
-        description: t('settings.providers.local.deleteConfirmBody'),
+        description: t(ownedShares.get(null)?.has(MANAGED_OLLAMA_PROVIDER_ID)
+          ? 'settings.providers.local.deleteConfirmSharedBody'
+          : 'settings.providers.local.deleteConfirmBody'),
         confirmText: t('settings.providers.custom.deleteConfirm.confirm'),
         cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
       });
@@ -3170,7 +3225,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     } catch {
       toast.error(t('settings.providers.custom.toast.deleteFailed'));
     }
-  }, [confirm, pageApi, t]);
+  }, [confirm, ownedShares, pageApi, t]);
 
   const handleRefreshModels = useCallback(
     async (p: ProviderView) => {
@@ -3184,7 +3239,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         let failureCode: ProviderErrorCode | undefined;
         let flashAccessRevoked = false;
         const refreshedAgents = new Set<AgentKind>();
-        let catalogsComplete = p.auth.method === 'apiKey';
+        const loopbackNoAuth = p.auth.method === 'none' && p.agents.length > 0 && p.agents.every((agent) => {
+          const routing = p.routing[agent];
+          return !!routing
+            && isLoopbackProviderUrl(routing.upstream)
+            && (routing.modelsUrl === undefined || isLoopbackProviderUrl(routing.modelsUrl));
+        });
+        let catalogsComplete = p.auth.method === 'apiKey' || loopbackNoAuth;
         let withdrawnSuspicious = false;
         const withdrawn = new Map<string, { id: string; name: string; agents: AgentKind[] }>();
         const absentByAgent = new Map<AgentKind, Set<string>>();
@@ -3207,6 +3268,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             savedProviderId: p.id,
             ...((isGlmApiBase(rt.baseUrl) || isGlmPresetRoute(rt.baseUrl, rt.catalogPresetId)) && { refreshBatch }),
           });
+          if (r.detail === MODEL_DISCOVERY_CONTEXT_CHANGED) {
+            toast.error(t('settings.providers.models.refreshFailed'));
+            refetch();
+            return;
+          }
           if (r.glmFlashProbe === 'unavailable' && rt.models.some(hasGlmFlashDiscovery)) {
             rt.models = rt.models.map(clearGlmFlashDiscovery);
             flashAccessRevoked = true;
@@ -3223,9 +3289,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           }
           refreshedAgents.add(agent);
           if (r.listingReceipt) listingReceipts[agent] = r.listingReceipt;
-          const openRouterCatalog = /^https:\/\/openrouter\.ai\/api(?:\/v1)?\/?$/.test(rt.baseUrl)
-            ? (rt.modelsUrl ?? 'https://openrouter.ai/api/v1/models')
-            : undefined;
+          const openRouterCatalog = openRouterDiscoveryCatalogUrl(rt.baseUrl, rt.modelsUrl ?? config.auth?.oauth?.modelsDiscoveryUrl);
           const merged = appendDiscoveredCustomProviderModels(
             rt.models,
             r.models,
@@ -3233,13 +3297,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           );
           rt.models = merged.models;
           added += merged.addedIds.length;
-          if (r.complete !== true) {
+          if (!isCompleteModelListing(r)) {
             catalogsComplete = false;
           } else {
-            const result = findWithdrawnCustomProviderModels(
-              r.glmFlashProbe === 'unknown' ? merged.models.filter(model => model.id !== GLM_REALTIME_FLASH) : merged.models,
-              r.models,
-            );
+            const result = findWithdrawnCustomProviderModels(merged.models, r.models);
             withdrawnSuspicious ||= result.suspicious;
             absentByAgent.set(agent, new Set(result.withdrawn.map((model) => model.id)));
             for (const model of result.withdrawn) {
@@ -3248,13 +3309,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               else withdrawn.set(model.id, { id: model.id, name: model.name || model.id, agents: [agent] });
             }
           }
-        }
-        for (const agent of Object.keys(config.runtimes) as AgentKind[]) {
-          const runtime = config.runtimes[agent];
-          if (!runtime) continue;
-          const absent = catalogsComplete ? absentByAgent.get(agent) : undefined;
-          runtime.models = runtime.models.map(({ missingUpstream: _missing, ...model }) =>
-            absent?.has(model.id) ? { ...model, missingUpstream: true as const } : model);
         }
         if (!refreshedAgents.size) {
           if (flashAccessRevoked) {
@@ -3268,6 +3322,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               ? `providerError.${failureCode}`
               : 'settings.providers.models.refreshFailed'));
           return;
+        }
+        for (const agent of Object.keys(config.runtimes) as AgentKind[]) {
+          const runtime = config.runtimes[agent];
+          if (!runtime) continue;
+          const absent = catalogsComplete ? absentByAgent.get(agent) : undefined;
+          runtime.models = runtime.models.map(({ missingUpstream: _missing, ...model }) =>
+            absent?.has(model.id) ? { ...model, missingUpstream: true as const } : model);
         }
         let speechReferenceAdded = false;
         const saved = await confirmProviderChange(async (options) => {
@@ -3578,8 +3639,54 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     { hidden: false, suspended: false },
   );
   const { taskShareProviderCatalogues, taskEngineShareCatalogues } = pageHooks.useSharedTaskCatalogues(receivedShares);
+  const taskShareNames = useProviderShareDisplayNames(receivedShares, t,
+    can('shareReceived') && receivedShares.length > 0 && !hideProviderSelection);
+  const taskDeviceNames = useMemo(() => new Map(controllableDevices.map(device => [device.deviceId, device.name] as const)), [controllableDevices]);
 
   const railSelectedShareId = hideProviderSelection ? null : selectedShare?.shareId ?? null;
+  const taskAccountProviderIds = useMemo(() => [
+    ...currentProviders.filter(provider => !provider.removed && !provider.subscriptionPoolAlias &&
+      (provider.subscriptionPool || provider.subscriptionAccountPool || (provider.subscriptionAccountKeys?.length ?? 0) >= 2))
+      .map(provider => provider.id),
+    ...pluginEngines.filter(engine => !engine.suspended && engine.accounts?.methods.length).map(engine => engine.providerId),
+  ], [currentProviders, pluginEngines]);
+  const taskAccountSource = useMemo(() => ({ api: pageApi.subscriptionAccounts }), [pageApi, dataOwnerId, ownerGeneration]);
+  const readTaskAccounts = !hideProviderSelection && can('subscriptionAccounts');
+  const taskAccountPools = useProviderAccountPools(taskAccountProviderIds, null, readTaskAccounts, taskAccountSource);
+  const taskSourceLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const { deviceId, deviceName, provider } of offeredRemoteProviders) {
+      labels.set(modelGroupSourceKey({ providerId: provider.id, agentDeviceId: deviceId }), remoteProviderSourceDisplay(provider, deviceName).label);
+    }
+    for (const { deviceId, deviceName, engine } of offeredRemotePluginEngines) {
+      labels.set(modelGroupSourceKey({ providerId: engine.providerId, agentDeviceId: deviceId }), deviceName ? `${engine.name} · ${deviceName}` : engine.name);
+    }
+    for (const share of receivedShares) {
+      const deviceId = PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId;
+      const name = taskShareNames.get(share.shareId) ?? share.providerLabel;
+      const shareName = providerSharePickerState(share) === 'offline' ? t('providerShare.picker.offline', { name }) : name;
+      const engine = taskEngineShareCatalogues.get(deviceId)?.find(item => item.providerId === share.providerId);
+      const label = pluginEngineKeyFromProviderId(share.providerId)
+        ? `${engine?.name ?? (share.providerLabel || share.providerId)} · ${shareName}` : shareName;
+      labels.set(modelGroupSourceKey({ providerId: share.providerId, agentDeviceId: deviceId }), label);
+    }
+    if (!readTaskAccounts) return labels;
+    for (const [providerId, pool] of taskAccountPools) {
+      const provider = currentProviders.find(item => item.id === providerId);
+      const engine = pluginEngines.find(item => item.providerId === providerId);
+      if (!provider && !engine) continue;
+      const identities = pool.accounts.map(account => account.identity);
+      const accounts = [...pool.accounts.filter(account => !account.paused), ...pool.accounts.filter(account => account.paused)];
+      accounts.forEach((account, index) => {
+        const name = subscriptionAccountDisplayName(account, t('providerGroup.member.accountFallback', { index: index + 1 }));
+        const label = provider ? formatProviderAccountLabel(provider, name, identities)
+          : formatPluginEngineAccountLabel(engine!, name, identities);
+        labels.set(modelGroupSourceKey({ providerId, accountId: account.id }), label);
+      });
+    }
+    return labels;
+  }, [readTaskAccounts, taskAccountPools, currentProviders, pluginEngines, offeredRemoteProviders, offeredRemotePluginEngines,
+    receivedShares, taskShareNames, taskEngineShareCatalogues, t]);
   const taskRouteIndex = useMemo<ProviderTaskRouteIndex>(() => {
     const visible = new Set<string>();
     for (const provider of [...ordinaryLocalProviders, ...sharedLocalProviders]) visible.add(providerTaskKey(null, provider.id));
@@ -3601,11 +3708,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       const cached = taskShareProviderCatalogues.get(deviceId);
       if (cached) remote.set(deviceId, cached);
     }
-    return { selfDeviceId: null, local: currentProviders, remote, shares: receivedShares,
-      engines, engineIdentities, visible, foldedInto: listedFolds.foldedInto, groupMembers: taskGroups.memberOf };
+    return { selfDeviceId: null, local: currentProviders, remote, shares: receivedShares, deviceNames: taskDeviceNames,
+      engines, engineIdentities, visible, foldedInto: listedFolds.foldedInto, groupMembers: taskGroups.memberOf, sourceLabels: taskSourceLabels };
   }, [ordinaryLocalProviders, sharedLocalProviders, ordinaryRemoteProviders, sharedRemoteProviders, pluginEngines,
     remotePluginEngines, allPluginEngines, offeredRemotePluginEngines, receivedShares, groupedShareIds, railSelectedShareId,
-    currentProviders, remoteTaskCatalogs, listedFolds, taskGroups, taskShareProviderCatalogues, taskEngineShareCatalogues]);
+    currentProviders, remoteTaskCatalogs, listedFolds, taskGroups, taskShareProviderCatalogues, taskEngineShareCatalogues, taskSourceLabels, taskDeviceNames]);
   const selectedTaskKey = selectedShare ? providerTaskKey(PROVIDER_SHARE_AGENT_DEVICE_PREFIX + selectedShare.shareId, selectedShare.providerId)
     : selectedRemote ? providerTaskKey(selectedRemote.deviceId, selectedRemote.provider.id)
     : selectedEngine ? providerTaskKey(null, selectedEngine.providerId)
@@ -3748,8 +3855,17 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       <div className="shrink-0">
         <SettingsPageHeader
           title={t('settings.providers.title')}
-          description={t('settings.providers.subtitle')}
-          action={can('shareJoin') ? <ProviderSharePasteButton /> : undefined}
+          description={privateRouting ? t('modelGroups.hiddenAccountsHint') : t('settings.providers.subtitle')}
+          action={effectiveRouting ? (
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              <label className="flex min-h-8 cursor-pointer items-center gap-2 text-13 text-[var(--text-primary)]">
+                {t('modelGroups.hideAccounts')}
+                <Switch data-testid="routing-privacy" data-settings-search-action="Hide account information in smart routing"
+                  checked={hideAccounts} onCheckedChange={setHideAccounts} />
+              </label>
+              {!privateRouting && can('shareJoin') && <ProviderSharePasteButton />}
+            </div>
+          ) : can('shareJoin') ? <ProviderSharePasteButton /> : undefined}
         />
       </div>
 
@@ -3758,6 +3874,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         <div
           className="flex min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] [@container(max-width:520px)]:flex-col"
         >
+          {!privateRouting && <>
           <button
             type="button"
             data-settings-search-action="Expand or collapse the provider list in narrow settings panels"
@@ -3874,6 +3991,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines, hiddenRemoteEngines)}
               {renderRailStateGroup('suspended', suspendedLocalProviders, suspendedRemoteProviders, suspendedEngines, suspendedRemoteEngines)}
             </div>
+            {(can('setup') || can('fileImport') || can('localAppImport')) && (
             <div id={providersSettings.addProvider.targetId}
               className="flex flex-col gap-2 border-t p-2"
               style={{ borderColor: 'var(--settings-theme-card-border)' }}
@@ -3896,15 +4014,16 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 onImported={setProviderImportId}
               />}
               {can('localAppImport') && <LocalProviderImportButton key={`local:${dataOwnerId}:${ownerGeneration}`} onImported={setProviderImportId} />}
-            </div>
+            </div>)}
           </div>
 
+          </>}
           <OpenSmartRoutingContext.Provider value={onRoutingChange && smartRouting ? openSmartRouting : null}>
           {routingVisited && (
             <Activity mode={effectiveRouting ? 'visible' : 'hidden'}>
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
                 <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
-                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
+                  <ModelGroupsSection hideAccounts={hideAccounts} scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
                     focusBuddyDevice={routingBuddyFocus} providerOpener={providerOpener} taskRouteIndex={taskRouteIndex} />
                 </Suspense>
               </div>
@@ -4155,8 +4274,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     ((!effectiveSelected.suspended &&
                     effectiveSelected.connected &&
                     effectiveSelected.agents.length > 0 &&
-                    effectiveSelected.remoteInvocationEnabled !== undefined) ||
-                    (effectiveSelected.subscriptionPoolAlias && ownedShares.get(null)?.has(effectiveSelected.id))) && (
+                    effectiveSelected.remoteInvocationEnabled !== undefined &&
+                    (supportsRemoteProviderInvocation(effectiveSelected.id) || target.kind === 'remote')) ||
+                    (effectiveSelected.subscriptionPoolAlias && ownedShares.get(null)?.has(effectiveSelected.id)) ||
+                    (!supportsRemoteProviderInvocation(effectiveSelected.id) &&
+                      (effectiveSelected.remoteInvocationEnabled === true ||
+                        ownedShares.get(null)?.has(effectiveSelected.id) ||
+                        (pendingShareCounts.get(effectiveSelected.id) ?? 0) > 0 ||
+                        Boolean(providerGroups.groups[effectiveSelected.id])))) && (
                       <RemoteProviderAccessRow
                         key={effectiveSelected.id}
                         provider={effectiveSelected}

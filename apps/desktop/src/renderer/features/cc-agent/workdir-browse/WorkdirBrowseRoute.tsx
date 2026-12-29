@@ -1,7 +1,22 @@
 import { readBindingActionState } from '../lib/sessionBindingAction';
 
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type RefObject,
+} from 'react';
+import {
+  UNSAFE_DataRouterContext,
+  useBlocker,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -9,7 +24,6 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { InteractionPromptSlot } from '@/components/interaction-portal';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
-import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   normalizeTaskArchiveConfirmation,
   useConfirmTaskArchive,
@@ -17,11 +31,19 @@ import {
 import { makerChatStore } from '@/lib/makerChatStore';
 import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 import {
-  deleteBoundSchedules,
+  type ActiveBoundSchedule,
+  ArchiveScheduleStateError,
+  archiveWithBoundSchedules,
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import * as sessionService from '@/lib/sessionService';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { sessionsStore } from '@/lib/sessionsStore';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { resolveDirectLocalSessionDefaults } from '../lib/directLocalSessionDefaults';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
@@ -35,8 +57,10 @@ import {
   compareSessionsByStatusThenSortTimeDesc,
   normalizeWorkingDir,
   projectIdentityKeyForSession,
+  projectKeyComparisonKey,
 } from '../lib/projectGrouping';
-import { isOrcaLeadSession, isOrcaWorkerSession, isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
+import { isOrcaLeadSession, isOrcaWorkerSession, isArchivedOrcaWorkerSession, isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { OrcaSplitView } from '../OrcaSplitView';
 import { useFileContent } from './hooks/useFileContent';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -45,6 +69,7 @@ import { useChatRailResize } from './hooks/useChatRailResize';
 import { useChatRailCollapsed } from './hooks/useChatRailCollapsed';
 import { FileBodyView, type FileBodyHandle } from './FileBodyView';
 import { useConfirmSwitchAwayIfDirty } from './hooks/useConfirmSwitchAwayIfDirty';
+import { allowDocModeNavigation, isDocModeNavigationAllowed } from './lib/activeFileBodyHandle';
 import { FileTabsBar } from './FileTabsBar';
 import { SessionTabsBar } from './SessionTabsBar';
 import { addTab as storeAddTab } from './lib/openTabsStore';
@@ -55,6 +80,121 @@ import {
 } from './lib/fileSelectionParams';
 
 const log = createLogger('cc-agent.workdir-browse.route');
+
+function isLeavingCurrentDocFile(
+  currentLocation: { pathname: string; search: string },
+  nextLocation: { pathname: string; search: string },
+): boolean {
+  if (currentLocation.pathname !== nextLocation.pathname) return true;
+  const currentParams = new URLSearchParams(currentLocation.search);
+  const nextParams = new URLSearchParams(nextLocation.search);
+  return (
+    currentParams.get('file') !== nextParams.get('file') ||
+    currentParams.get('device') !== nextParams.get('device')
+  );
+}
+
+function isDocOwnerActive(owner: ReturnType<typeof getDataOwnerGeneration>): boolean {
+  return isDataOwnerGenerationCurrent(owner)
+    || (owner.dataOwnerId !== null && isDataOwnerIdCurrent(owner));
+}
+
+function DocModeLeaveBlocker({
+  fileBodyRef,
+  selectedPath,
+  confirmSwitchAway,
+}: {
+  fileBodyRef: RefObject<FileBodyHandle | null>;
+  selectedPath: string | null;
+  confirmSwitchAway: (
+    currentRelPath: string | null,
+    nextRelPath: string | null,
+    reason?: 'switch' | 'close',
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
+}) {
+  const mountedOwnerRef = useRef(getDataOwnerGeneration());
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (isDocModeNavigationAllowed()) return false;
+    if (!isDocOwnerActive(mountedOwnerRef.current)) return false;
+    if (!selectedPath || !fileBodyRef.current?.isDirty()) return false;
+    return isLeavingCurrentDocFile(currentLocation, nextLocation);
+  });
+
+  const pendingConfirmRef = useRef<{ promise: Promise<boolean>; abort: () => void } | null>(null);
+  const blockerRef = useRef(blocker);
+  blockerRef.current = blocker;
+
+  useEffect(
+    () => () => {
+      pendingConfirmRef.current?.abort();
+      pendingConfirmRef.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (blocker.state !== 'blocked') {
+      pendingConfirmRef.current?.abort();
+      pendingConfirmRef.current = null;
+      return;
+    }
+    const owner = mountedOwnerRef.current;
+    if (!isDocOwnerActive(owner)) {
+      pendingConfirmRef.current?.abort();
+      pendingConfirmRef.current = null;
+      if (blockerRef.current.state === 'blocked') {
+        blockerRef.current.reset();
+      }
+      return;
+    }
+    let active = true;
+    let pending = pendingConfirmRef.current;
+    if (!pending) {
+      const controller = new AbortController();
+      const promise = confirmSwitchAway(selectedPath, null, 'switch', controller.signal);
+      pending = { promise, abort: () => controller.abort() };
+      pendingConfirmRef.current = pending;
+    }
+    const currentPending = pending;
+    const unsubscribeOwner = subscribeDataOwnerGeneration(() => {
+      if (isDocOwnerActive(owner)) return;
+      currentPending.abort();
+      if (blockerRef.current.state === 'blocked') {
+        blockerRef.current.reset();
+      }
+    });
+    void currentPending.promise
+      .then(
+        (allowed) => {
+          if (!active) return;
+          const currentBlocker = blockerRef.current;
+          if (currentBlocker.state !== 'blocked') return;
+          if (!isDocOwnerActive(owner)) {
+            currentBlocker.reset();
+            return;
+          }
+          if (allowed) currentBlocker.proceed();
+          else currentBlocker.reset();
+        },
+        () => {
+          if (!active) return;
+          const currentBlocker = blockerRef.current;
+          if (currentBlocker.state !== 'blocked') return;
+          currentBlocker.reset();
+        },
+      )
+      .finally(() => {
+        if (pendingConfirmRef.current === currentPending) pendingConfirmRef.current = null;
+      });
+    return () => {
+      active = false;
+      unsubscribeOwner();
+    };
+  }, [blocker.state, blocker.location, confirmSwitchAway, selectedPath]);
+
+  return null;
+}
 
 export function WorkdirBrowseRoute() {
   const { sessionId } = useParams<{ sessionId: string }>();
@@ -74,7 +214,6 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const navigate = useNavigate();
 
   const sessionsHook = useCCSessions({ includeArchived: 'all' });
-  const { confirmThree } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
   const fileBodyRef = useRef<FileBodyHandle>(null);
   const remoteMirrorSessions = useSyncExternalStore(
@@ -107,19 +246,28 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     return () => { cancelled = true; };
   }, [currentSession, deviceId, navigate, searchParams]);
 
+  const localPlatform = typeof window !== 'undefined' ? window.electronAPI?.platform ?? '' : '';
+  const projectKeyScope = useRemoteProjectKeyScope(localPlatform);
   const sortedWorkdirSessions = useMemo(() => {
     if (!browsableWorkdir) return [];
     const normWorkdir = normalizeWorkingDir(browsableWorkdir);
     if (!normWorkdir) return [];
     const currentProjectKey = currentSession ? projectIdentityKeyForSession(currentSession) : null;
-    if (!currentProjectKey) return [];
-    const list = sessionsHook.sessions.filter(
-      (s) =>
-        projectIdentityKeyForSession(s) === currentProjectKey &&
+    const currentProjectComparisonKey = currentProjectKey
+      ? (projectKeyComparisonKey(currentProjectKey, projectKeyScope) ?? currentProjectKey)
+      : null;
+    if (!currentProjectComparisonKey) return [];
+    const list = sessionsHook.sessions.filter((s) => {
+      const sessionProjectKey = projectIdentityKeyForSession(s);
+      return (
+        sessionProjectKey !== null &&
+        (projectKeyComparisonKey(sessionProjectKey, projectKeyScope) ?? sessionProjectKey) ===
+          currentProjectComparisonKey &&
         s.status === 'active' &&
         (CINDY_MAKE_ENABLED || !isCindyMakeSource(s.source)) &&
-        !isOrcaWorkerSession(s),
-    );
+        isTaskListSession(s)
+      );
+    });
     return list.slice().sort((a, b) => {
       const aPinned = a.pinnedAt != null;
       const bPinned = b.pinnedAt != null;
@@ -128,10 +276,17 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         ? comparePinnedByStatusThenPinnedDesc(a, b)
         : compareSessionsByStatusThenSortTimeDesc(a, b);
     });
-  }, [sessionsHook.sessions, browsableWorkdir, currentSession]);
+  }, [sessionsHook.sessions, browsableWorkdir, currentSession, projectKeyScope]);
 
   const selectedPath = searchParams.get('file');
-  const { content, setLocal: setLocalContent } = useFileContent(browsableWorkdir, selectedPath, remoteHostId, deviceId);
+  const documentRouteSearch = searchParams.toString();
+  const createSessionNavigationOwner = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    createSessionNavigationOwner.current = Symbol();
+    return () => { createSessionNavigationOwner.current = null; };
+  }, [sessionId, browsableWorkdir, remoteHostId, deviceId, documentRouteSearch]);
+
+  const { content, autosaveReady, setLocal: setLocalContent } = useFileContent(browsableWorkdir, selectedPath, remoteHostId, deviceId);
   const rail = useChatRailResize();
   const railCollapse = useChatRailCollapsed();
   const activeSessionIsOrcaLead = Boolean(currentSession && isOrcaLeadSession(currentSession));
@@ -161,15 +316,18 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     };
   }, [activeSessionIsOrcaLead, syncAgentIslandVisibleSession]);
 
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(fileBodyRef);
+  const dataRouterContext = useContext(UNSAFE_DataRouterContext);
 
   const handleActivate = useCallback(
     async (relPath: string) => {
       if (!(await confirmSwitchAway(selectedPath, relPath))) return;
-      setSearchParams(
-        (prev) => buildNormalFileSelectionParams(prev, relPath),
-        { replace: true },
-      );
+      allowDocModeNavigation(() => {
+        setSearchParams(
+          (prev) => buildNormalFileSelectionParams(prev, relPath),
+          { replace: true },
+        );
+      });
       saveSelectedFile(browsableWorkdir, relPath);
       storeAddTab(browsableWorkdir, relPath);
     },
@@ -178,10 +336,12 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
 
   const handleActivateAfterClose = useCallback(
     (relPath: string) => {
-      setSearchParams(
-        (prev) => buildNormalFileSelectionParams(prev, relPath),
-        { replace: true },
-      );
+      allowDocModeNavigation(() => {
+        setSearchParams(
+          (prev) => buildNormalFileSelectionParams(prev, relPath),
+          { replace: true },
+        );
+      });
       saveSelectedFile(browsableWorkdir, relPath);
       storeAddTab(browsableWorkdir, relPath);
     },
@@ -191,35 +351,29 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const handleBeforeCloseFile = useCallback(
     async (relPath: string): Promise<boolean> => {
       if (relPath !== selectedPath) return true;
-      const handle = fileBodyRef.current;
-      if (!handle || !handle.isDirty()) return true;
-      const choice = await confirmThree({
-        title: t('ccAgent.workdirBrowse.confirmSwitchAway.title'),
-        description: t('ccAgent.workdirBrowse.confirmSwitchAway.descriptionCloseTab', { path: relPath }),
-        confirmText: t('ccAgent.workdirBrowse.confirmSwitchAway.save'),
-        tertiaryText: t('ccAgent.workdirBrowse.confirmSwitchAway.tertiary'),
-        cancelText: t('ccAgent.workdirBrowse.confirmSwitchAway.cancel'),
-      });
-      if (choice === 'cancel') return false;
-      if (choice === 'tertiary') return true;
-      return await handle.save();
+      return confirmSwitchAway(relPath, null, 'close');
     },
-    [selectedPath, confirmThree, t],
+    [selectedPath, confirmSwitchAway],
   );
 
   const handleActivateSession = useCallback(
-    (nextId: string) => {
+    async (nextId: string) => {
       if (nextId === sessionId) return;
+      const next = sessionsHook.sessions.find((s) => s.id === nextId);
+      if (next?.workingDir !== browsableWorkdir && !(await confirmSwitchAway(selectedPath, null))) return;
       const search = searchParams.toString();
-      navigate(`/cc-agent/files/${nextId}${search ? `?${search}` : ''}`, { replace: true });
+      allowDocModeNavigation(() => {
+        navigate(`/cc-agent/files/${nextId}${search ? `?${search}` : ''}`, { replace: true });
+      });
     },
-    [navigate, searchParams, sessionId],
+    [navigate, searchParams, sessionId, sessionsHook.sessions, browsableWorkdir, confirmSwitchAway, selectedPath],
   );
 
   const handleCreateNewSession = useCallback(async (agentKind: AgentKind) => {
     if (!browsableWorkdir) return;
     if (deviceId) return;
     const owner = getDataOwnerGeneration();
+    const navigationOwner = createSessionNavigationOwner.current;
     try {
       const defaults = resolveDirectLocalSessionDefaults(agentKind, {
         remoteHostId: remoteHostId ?? null,
@@ -245,8 +399,11 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         remoteHostId: remoteHostId ?? null,
         workingDir: browsableWorkdir,
       });
+      if (!navigationOwner || navigationOwner !== createSessionNavigationOwner.current) return;
       const search = searchParams.toString();
-      navigate(`/cc-agent/files/${newSession.id}${search ? `?${search}` : ''}`, { replace: true });
+      allowDocModeNavigation(() => {
+        navigate(`/cc-agent/files/${newSession.id}${search ? `?${search}` : ''}`, { replace: true });
+      });
     } catch (err) {
       log.error('failed to create session in doc mode', err);
     }
@@ -254,6 +411,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
 
   const handleCloseSession = useCallback(
     async (closingId: string, neighborId: string | null) => {
+      const owner = getDataOwnerGeneration();
       const closing = sessionsHook.sessions.find((s) => s.id === closingId);
       const closingTitle = closing?.title?.trim() || t('ccAgent.common.unnamedSession');
       const runningSnapshot = makerChatStore.getRunningSnapshot();
@@ -267,6 +425,11 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
           ? 'ccAgent.workdirBrowse.archiveSession.attachedBlocked'
           : 'newChat.takeoverMask.bindingUnavailable'));
         return;
+      }
+
+      if (closingId === sessionId) {
+        const neighbor = sessionsHook.sessions.find((s) => s.id === neighborId);
+        if (neighbor?.workingDir !== browsableWorkdir && !(await confirmSwitchAway(selectedPath, null))) return;
       }
 
       const boundSchedules =
@@ -284,49 +447,51 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
           },
         ),
       );
-      if (!confirmation.confirmed) return;
+      if (!confirmation.confirmed || !isDataOwnerGenerationCurrent(owner)) return;
 
+      let failed: ActiveBoundSchedule[];
       try {
-        if (confirmation.discardWorktreeChanges) {
-          await sessionService.setStatus(closingId, 'archived', undefined, true);
-        } else {
-          await sessionService.setStatus(closingId, 'archived');
-        }
+        ({ failed } = await archiveWithBoundSchedules(confirmation.deleteSchedules, owner, () =>
+          confirmation.discardWorktreeChanges
+            ? sessionService.setStatus(closingId, 'archived', undefined, true)
+            : sessionService.setStatus(closingId, 'archived')));
+        if (!isDataOwnerGenerationCurrent(owner)) return;
       } catch (err) {
         log.error('archive session in doc mode failed', err);
-        toast.error(t('ccAgent.workdirBrowse.archiveSession.failed'));
+        toast.error(t(err instanceof ArchiveScheduleStateError
+          ? 'ccAgent.sidebar.confirmArchive.checkSchedules'
+          : 'ccAgent.workdirBrowse.archiveSession.failed'));
         return;
       }
 
       makerChatStore.closeSessionQuery(closingId, undefined, { onlyIfIdle: true });
 
-      if (confirmation.deleteSchedules.length > 0) {
-        const { failed } = await deleteBoundSchedules(confirmation.deleteSchedules);
-        if (failed.length > 0) {
-          log.warn('failed to delete linked automations after archiving in doc mode', {
-            closingId,
-            failedIds: failed.map((item) => item.id),
-          });
-          toast.error(
-            t('ccAgent.sidebar.confirmArchive.deleteScheduleFailed', { count: failed.length }),
-          );
-        }
+      if (failed.length > 0) {
+        log.warn('failed to delete linked automations after archiving in doc mode', {
+          closingId,
+          failedIds: failed.map((item) => item.id),
+        });
+        toast.error(
+          t('ccAgent.sidebar.confirmArchive.deleteScheduleFailed', { count: failed.length }),
+        );
       }
 
       makerChatStore.purgeSession(closingId);
       sessionsHook.patchLocal(closingId, { status: 'archived', pinnedAt: null });
-      void sessionsHook.refreshSessions();
+      sessionsStore.refreshInBackground('all', 'workdir-browse-archive');
 
       if (closingId === sessionId) {
         const search = searchParams.toString();
-        if (neighborId) {
-          navigate(`/cc-agent/files/${neighborId}${search ? `?${search}` : ''}`, { replace: true });
-        } else {
-          navigate('/cc-agent', { replace: true });
-        }
+        allowDocModeNavigation(() => {
+          if (neighborId) {
+            navigate(`/cc-agent/files/${neighborId}${search ? `?${search}` : ''}`, { replace: true });
+          } else {
+            navigate('/cc-agent', { replace: true });
+          }
+        });
       }
     },
-    [confirmTaskArchive, navigate, searchParams, sessionId, sessionsHook, t],
+    [browsableWorkdir, confirmSwitchAway, confirmTaskArchive, navigate, searchParams, selectedPath, sessionId, sessionsHook, t],
   );
 
   const handleRenameSession = useCallback(
@@ -345,14 +510,16 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   );
 
   const handleClear = useCallback(() => {
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        next.delete('file');
-        return next;
-      },
-      { replace: true },
-    );
+    allowDocModeNavigation(() => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete('file');
+          return next;
+        },
+        { replace: true },
+      );
+    });
     saveSelectedFile(browsableWorkdir, null);
   }, [setSearchParams, browsableWorkdir]);
 
@@ -384,6 +551,13 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         rail.isDragging && 'select-none cursor-col-resize',
       )}
     >
+      {dataRouterContext ? (
+        <DocModeLeaveBlocker
+          fileBodyRef={fileBodyRef}
+          selectedPath={selectedPath}
+          confirmSwitchAway={confirmSwitchAway}
+        />
+      ) : null}
       <div className="relative flex-1 min-w-0 h-full overflow-hidden border-r border-[var(--cmd-palette-border)] bg-background [contain:layout_paint_style]">
         <div className="flex h-full w-full flex-col">
           <FileTabsBar
@@ -400,6 +574,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
             <FileBodyView
               ref={fileBodyRef}
               workdir={browsableWorkdir}
+              autosaveReady={autosaveReady}
               remoteHostId={remoteHostId}
               deviceId={deviceId}
               sessionId={sessionId}

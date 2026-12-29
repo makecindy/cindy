@@ -218,4 +218,191 @@ describe('gpuRenderingPolicy', () => {
     expect(readGpuFallbackFromArgv(['--foo', createGpuFallbackArgument()])).toBe(true);
     expect(readGpuFallbackFromArgv(['--foo'])).toBe(false);
   });
+
+  it.each(['EBUSY', 'EACCES', 'EPERM'] as const)(
+    'retries transient %s rename lock when persisting initial crash-loop fallback on Windows',
+    (code) => {
+      const originalPlatform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      const dir = mkTempDir();
+      const target = path.join(dir, GPU_RENDERING_POLICY_FILE);
+      const realRename = fs.renameSync;
+      let failuresRemaining = 2;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(((from: string, to: string) => {
+        if (String(to) === target && failuresRemaining > 0) {
+          failuresRemaining -= 1;
+          throw Object.assign(new Error(code), { code });
+        }
+        return realRename(from as never, to as never);
+      }) as typeof fs.renameSync);
+      try {
+        expect(
+          recordGpuCrashLoopFallback({ userDataDir: dir, appVersion: '3.0.0', crashCount: 3 }),
+        ).toBe(true);
+        expect(failuresRemaining).toBe(0);
+        expect(readPersistedGpuRenderingPolicy(dir)).toMatchObject({
+          disableHardwareAcceleration: true,
+          reason: 'gpu-crash-loop',
+          appVersion: '3.0.0',
+          crashCount: 3,
+        });
+        expect(fs.readdirSync(dir)).toEqual([GPU_RENDERING_POLICY_FILE]);
+      } finally {
+        renameSpy.mockRestore();
+        Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+      }
+    },
+  );
+
+  it.each(['EBUSY', 'EPERM', 'EEXIST'] as const)(
+    'retries or swaps atomically on %s when overwriting an existing crash-loop policy',
+    (code) => {
+      const dir = mkTempDir();
+      expect(
+        recordGpuCrashLoopFallback({ userDataDir: dir, appVersion: '3.0.0', crashCount: 3 }),
+      ).toBe(true);
+      const target = path.join(dir, GPU_RENDERING_POLICY_FILE);
+      const realRename = fs.renameSync;
+      let shouldFailFirst = true;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(((from: string, to: string) => {
+        if (String(from).endsWith('.tmp') && String(to) === target && shouldFailFirst) {
+          shouldFailFirst = false;
+          throw Object.assign(new Error(code), { code });
+        }
+        return realRename(from as never, to as never);
+      }) as typeof fs.renameSync);
+      try {
+        expect(
+          recordGpuCrashLoopFallback({ userDataDir: dir, appVersion: '3.1.0', crashCount: 5 }),
+        ).toBe(true);
+        expect(readPersistedGpuRenderingPolicy(dir)).toMatchObject({
+          disableHardwareAcceleration: true,
+          reason: 'gpu-crash-loop',
+          appVersion: '3.1.0',
+          crashCount: 5,
+        });
+        expect(fs.readdirSync(dir)).toEqual([GPU_RENDERING_POLICY_FILE]);
+      } finally {
+        renameSpy.mockRestore();
+      }
+    },
+  );
+
+  it('recovers persisted policy from .bak when main file is missing and cleans temp on hard failure', () => {
+    const dir = mkTempDir();
+    expect(
+      recordGpuCrashLoopFallback({ userDataDir: dir, appVersion: '3.2.0', crashCount: 3 }),
+    ).toBe(true);
+    const target = path.join(dir, GPU_RENDERING_POLICY_FILE);
+    fs.renameSync(target, `${target}.bak`);
+    expect(readPersistedGpuRenderingPolicy(dir)).toMatchObject({
+      disableHardwareAcceleration: true,
+      reason: 'gpu-crash-loop',
+      appVersion: '3.2.0',
+      crashCount: 3,
+    });
+    expect(fs.existsSync(target)).toBe(true);
+    expect(fs.existsSync(`${target}.bak`)).toBe(false);
+
+    const failDir = mkTempDir();
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    });
+    try {
+      expect(
+        recordGpuCrashLoopFallback({ userDataDir: failDir, appVersion: '3.2.0', crashCount: 3 }),
+      ).toBe(false);
+      expect(fs.readdirSync(failDir)).toEqual([]);
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
+
+  it('disables acceleration after an upgrade when Windows briefly locks the previous GPU policy', () => {
+    const userDataDir = mkTempDir();
+    const target = path.join(userDataDir, GPU_RENDERING_POLICY_FILE);
+    expect(recordGpuCrashLoopFallback({ userDataDir, appVersion: '3.0.0', crashCount: 3 })).toBe(true);
+    const originalPlatform = process.platform;
+    const rename = fs.renameSync;
+    let lockedAttempts = 2;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if ((from === target || to === target) && lockedAttempts > 0) {
+        lockedAttempts--;
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+      rename(from, to);
+    });
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      const appVersion = '3.1.0';
+      const saved = recordGpuCrashLoopFallback({ userDataDir, appVersion, crashCount: 3 });
+      expect(configureGpuRenderingPolicy({
+        platform: 'win32', env: {}, userDataDir, appVersion,
+        commandLine: createFakeCommandLine().commandLine,
+        disableHardwareAcceleration: vi.fn(),
+      })).toMatchObject({ hardwareAccelerationDisabled: true, fallbackReason: 'gpu-crash-loop' });
+      expect(saved).toBe(true);
+      expect(fs.readdirSync(userDataDir)).toEqual([GPU_RENDERING_POLICY_FILE]);
+    } finally {
+      spy.mockRestore();
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    }
+  });
+
+  it.each([
+    { initial: 'EEXIST', failures: 1, saved: true, attempts: 2, unlocked: false },
+    { initial: 'EPERM', failures: 4, saved: true, attempts: 5, unlocked: false },
+    { initial: 'EPERM', failures: Infinity, saved: false, attempts: 5, unlocked: true },
+  ])('handles backup and rollback after $failures $initial failures', ({ initial, failures, saved, attempts, unlocked }) => {
+    const userDataDir = mkTempDir();
+    const target = path.join(userDataDir, GPU_RENDERING_POLICY_FILE);
+    const previous = { userDataDir, appVersion: '3.0.0', crashCount: 3 };
+    expect(recordGpuCrashLoopFallback(previous)).toBe(true);
+    const originalPlatform = process.platform;
+    const rename = fs.renameSync;
+    let replacements = 0;
+    let backups = 0;
+    let rollbacks = 0;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from).endsWith('.tmp') && ++replacements <= failures) {
+        throw Object.assign(new Error(initial), { code: initial });
+      }
+      if ((from === target && ++backups === 1 && !unlocked) || (from === `${target}.bak` && ++rollbacks === 1)) {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+      rename(from, to);
+    });
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      expect(recordGpuCrashLoopFallback({ ...previous, appVersion: '3.1.0' })).toBe(saved);
+      expect(replacements).toBe(attempts);
+      expect(backups).toBe(unlocked ? 1 : 2);
+      expect(rollbacks).toBe(saved ? 0 : 2);
+      expect(fs.readdirSync(userDataDir)).toEqual([GPU_RENDERING_POLICY_FILE]);
+      expect(readPersistedGpuRenderingPolicy(userDataDir)?.appVersion).toBe(saved ? '3.1.0' : '3.0.0');
+    } finally {
+      spy.mockRestore();
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    }
+  });
+
+  it('recovers a briefly locked user backup before recording a Windows crash loop', () => {
+    const userDataDir = mkTempDir();
+    const target = path.join(userDataDir, GPU_RENDERING_POLICY_FILE);
+    fs.writeFileSync(`${target}.bak`, JSON.stringify({
+      version: 1, disableHardwareAcceleration: false, reason: 'user',
+    }));
+    const originalPlatform = process.platform;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    });
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      expect(recordGpuCrashLoopFallback({ userDataDir, appVersion: '3.1.0', crashCount: 3 })).toBe(false);
+      expect(readPersistedGpuRenderingPolicy(userDataDir)?.reason).toBe('user');
+    } finally {
+      spy.mockRestore();
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    }
+  });
 });

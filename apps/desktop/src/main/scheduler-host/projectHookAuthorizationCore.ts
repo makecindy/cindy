@@ -5,6 +5,7 @@ import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { parseGeneratedScriptPath } from './hook-script-generator.js';
+import { parseCindyNodeScriptPath } from './pre-run-hook-protocol.js';
 
 interface HookAuthority {
   owner: string;
@@ -24,8 +25,7 @@ const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).dige
 
 function definitionDigest(authority: HookAuthority, hook: HookDefinition) {
   if (!authority.owner || !authority.device || !authority.action || !authority.rootIdentity) throw denied();
-  const managed = /^cindy-node-script\s+"([^"\r\n]+)"\s*$/.exec(hook.command.trim());
-  const managedPath = managed?.[1] ?? parseGeneratedScriptPath(hook.command);
+  const managedPath = parseCindyNodeScriptPath(hook.command) ?? parseGeneratedScriptPath(hook.command);
   let scriptHash: string | null = null;
   if (managedPath) {
     const scriptPath = path.resolve(authority.root, managedPath);

@@ -1,6 +1,8 @@
 import Database from 'better-sqlite3';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { tx } from '../worker/opHandlers/tx.js';
+import type { GatewayVideoBillingProjection } from '../../usage/gatewayVideoSettlementHeader.js';
 
 describe('media spend transaction', () => {
   let db: Database.Database;
@@ -25,6 +27,7 @@ describe('media spend transaction', () => {
       INSERT INTO sessions(id, total_cost_usd, total_cost_amount, total_cost_currency)
         VALUES ('session-1', 2, 3, 'USD');
     `);
+    db.exec(readFileSync(new URL('../../../../drizzle/0178_video_settlements.sql', import.meta.url), 'utf8'));
   });
   afterEach(() => db.close());
 
@@ -143,6 +146,71 @@ describe('media spend transaction', () => {
     expect(db.prepare('SELECT total_cost_amount FROM sessions').get()).toEqual({
       total_cost_amount: 3,
     });
+  });
+
+  const binding = { owner: 'synthetic-owner', taskId: 'video-task', gatewayOrigin: 'https://gateway.example',
+    pollPath: '/v1/videos/video-task', model: 'video', sessionId: 'session-1', userClientId: 'user-1', createdAt: 1 };
+  const pending = { mode: 'final', settlement: { ref: 'fixture-ref', state: 'pending', currency: 'USD' } } as const;
+  const complete = { mode: 'final', settlement: { ...pending.settlement, state: 'complete',
+    chargedAmount: '0.1234567890123456789', settlementId: 'fixture-id', outcome: 'succeeded' } } as const;
+  const video = (incoming: GatewayVideoBillingProjection, allowRegistration = false, owner = binding.owner) =>
+    tx(db, { name: 'usage.writeVideoSettlement', args: { binding: { ...binding, owner }, incoming, allowRegistration,
+      observedAt: 20, nextCheckAt: 30020, day: '2026-10-15' } });
+
+  it('writes final amount and fee aggregates in one transaction without charging pending or duplicates', () => {
+    db.exec(`INSERT INTO messages VALUES ('session-1', 'user-1', 'user', '{}')`);
+    expect(video(pending, true)).toMatchObject({ kind: 'pending' });
+    expect(db.prepare("SELECT json_extract(agent_meta, '$.videoSettlements') AS value FROM messages").get()).toEqual({ value: JSON.stringify([{model:'video',state:'pending',currency:'USD',chargedAmount:null}]) });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM daily_spend').get()).toEqual({ n: 0 });
+    expect(video(complete)).toMatchObject({ kind: 'settled' });
+    expect(video(pending)).toEqual({ kind: 'ignore' });
+    expect(video(complete)).toEqual({ kind: 'ignore' });
+    expect(db.prepare('SELECT state, charged_amount FROM video_settlements').get()).toEqual({
+      state: 'complete', charged_amount: '0.1234567890123456789',
+    });
+    expect(db.prepare("SELECT json_extract(agent_meta, '$.videoSettlements') AS value FROM messages").get()).toEqual({ value: JSON.stringify([{model:'video',state:'complete',currency:'USD',chargedAmount:'0.1234567890123456789'}]) });
+    expect(db.prepare('SELECT cost_amount FROM daily_spend').get()).toEqual({ cost_amount: Number('0.1234567890123456789') });
+    expect(db.prepare('SELECT cost_amount FROM daily_model_usage').get()).toEqual({ cost_amount: Number('0.1234567890123456789') });
+  });
+
+  it('rejects a conflicting account before changing the pending row or any aggregate', () => {
+    video(pending, true);
+    expect(video(complete, false, 'other-owner')).toEqual({ kind: 'conflict', reason: 'owner' });
+    expect(db.prepare('SELECT owner, state FROM video_settlements').get()).toEqual({
+      owner: binding.owner, state: 'pending',
+    });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM daily_spend').get()).toEqual({ n: 0 });
+  });
+
+  it('does not charge final headers for a task that was never registered on this client', () => {
+    expect(video(complete)).toEqual({ kind: 'ignore' });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM daily_spend').get()).toEqual({ n: 0 });
+  });
+
+  it('persists a confirmed zero as a completed receipt instead of leaving it pending', () => {
+    db.exec(`INSERT INTO messages VALUES ('session-1', 'user-1', 'user', '{}')`);
+    video(pending, true);
+    expect(video({ mode: 'final', settlement: { ...complete.settlement, chargedAmount: '0', outcome: 'timeout' } }))
+      .toMatchObject({ kind: 'settled' });
+    expect(db.prepare('SELECT state, charged_amount, outcome FROM video_settlements').get()).toEqual({
+      state: 'complete', charged_amount: '0', outcome: 'timeout',
+    });
+    expect(db.prepare("SELECT json_extract(agent_meta, '$.videoSettlements') AS value FROM messages").get()).toEqual({ value: JSON.stringify([{model:'video',state:'complete',currency:'USD',chargedAmount:'0'}]) });
+    expect(db.prepare('SELECT total_cost_amount FROM sessions').get()).toEqual({ total_cost_amount: 3 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM daily_spend').get()).toEqual({ n: 0 });
+  });
+
+  it('rolls back the exact complete receipt if projecting the charge fails, then can retry it', () => {
+    video(pending, true);
+    db.exec(`CREATE TRIGGER reject_video_cost BEFORE INSERT ON daily_model_usage
+      BEGIN SELECT RAISE(ABORT, 'projection failed'); END;`);
+    expect(() => video(complete)).toThrow('projection failed');
+    expect(db.prepare('SELECT state, charged_amount FROM video_settlements').get()).toEqual({
+      state: 'pending', charged_amount: null,
+    });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM daily_spend').get()).toEqual({ n: 0 });
+    db.exec('DROP TRIGGER reject_video_cost');
+    expect(video(complete)).toMatchObject({ kind: 'settled' });
   });
 
   it('rolls all aggregates back if a later write fails', () => {

@@ -10,6 +10,7 @@ import {
   BookOpen,
   GitPullRequest,
   Home,
+  Info,
   Monitor,
   Radio,
   Settings2,
@@ -49,7 +50,6 @@ import { SessionCard } from '@/features/cc-agent/sidebar/SessionCard';
 import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import {
   TaskInboxRowDetails,
-  TaskInboxSectionList,
   taskInboxSectionsClassName,
   useTaskInboxSectionExpansion,
 } from '@/features/cc-agent/sidebar/TaskInboxSectionList';
@@ -67,6 +67,7 @@ import {
   type BotGlanceTabState,
 } from '../../lib/openBotGlanceTab';
 import type { TabKindBodyProps } from '../../types';
+import { BotGlanceSectionList } from './BotGlanceSectionList';
 import {
   BotPanelAutomationsSection,
   BotPanelChannelsTab,
@@ -205,10 +206,12 @@ function FileOutputRow({
   );
 }
 
-function BotGlanceScopedSettings({ bot, online, page, onOpenSettings }: {
+function BotGlanceScopedSettings({ bot, online, page, channelTasks, onSelectTask, onOpenSettings }: {
   bot: BotChatIdentity & { deviceId: string };
   online: boolean;
   page: 'channels' | 'memory';
+  channelTasks?: readonly BotWorkspaceTaskItem[];
+  onSelectTask?: (taskId: string, deviceId: string | null) => void;
   onOpenSettings: () => void;
 }) {
   const { t } = useTranslation();
@@ -248,8 +251,19 @@ function BotGlanceScopedSettings({ bot, online, page, onOpenSettings }: {
     </p>;
   }
   if (!result) return <Spinner size={18} aria-label={t('ccAgent.common.loading')} />;
-  const Settings = page === 'memory' ? BotPanelMemoryTab : BotPanelChannelsTab;
-  return <Settings target={result} botId={botId} botName={bot.name} onOpenSettings={onOpenSettings} />;
+  if (page === 'memory') {
+    return <BotPanelMemoryTab target={result} botId={botId} botName={bot.name} onOpenSettings={onOpenSettings} />;
+  }
+  return (
+    <BotPanelChannelsTab
+      target={result}
+      botId={botId}
+      botName={bot.name}
+      channelTasks={channelTasks}
+      onSelectTask={onSelectTask}
+      onOpenSettings={onOpenSettings}
+    />
+  );
 }
 
 function BotGlanceTabBodyInner({
@@ -442,7 +456,7 @@ function BotGlanceTabBodyInner({
       id: 'overview',
       label: t('bots.glance.tabTitle'),
       icon: <Home size={13} aria-hidden />,
-      badge: data.inboxCount > 0 ? data.inboxCount : undefined,
+      badge: data.awaitingCount > 0 ? data.awaitingCount : undefined,
       badgeAccent: true,
     },
     {
@@ -545,6 +559,8 @@ function BotGlanceTabBodyInner({
             bot={{ ...liveBot, deviceId: liveBot.deviceId }}
             online={remoteBots.some((bot) => bot.deviceId === liveBot.deviceId && bot.id === liveBot.id && bot.online)}
             page="channels"
+            channelTasks={data.channelTasks}
+            onSelectTask={selectTask}
             onOpenSettings={() => openSettingsPage('channels')}
           />
         ) : (
@@ -552,6 +568,9 @@ function BotGlanceTabBodyInner({
             key={liveBot.id}
             botId={liveBot.id}
             botName={liveBot.name}
+            canonicalSessionId={matchedLocalProfile?.canonicalSessionId ?? null}
+            channelTasks={data.channelTasks}
+            onSelectTask={selectTask}
             onOpenSettings={() => openSettingsPage('channels')}
           />
         ) : null}
@@ -612,9 +631,22 @@ function BotGlanceTabBodyInner({
           ? t('bots.glance.doneCount', { count: data.archivedCount })
           : t('bots.workspace.summaryIdle');
 
-  const glanceTaskSections = [
+  const idleChannelTasks = data.channelTasks.filter((item) => item.bucket === null);
+
+  const glanceTaskSections: Array<{
+    id: string;
+    label: string;
+    hint?: string;
+    items: readonly BotWorkspaceTaskItem[];
+  }> = [
     ...(activeTasks.length > 0
-      ? [{ id: 'active', label: t('bots.glance.recentTasks'), items: activeTasks }]
+      ? [{ id: 'active', label: t('bots.glance.recentTasks'), hint: t('bots.glance.activeTasksHint'), items: activeTasks }]
+      : []),
+    ...(data.silentTasks.length > 0
+      ? [{ id: 'silent', label: t('bots.glance.silentTasks'), items: data.silentTasks }]
+      : []),
+    ...(idleChannelTasks.length > 0
+      ? [{ id: 'channels', label: t('bots.glance.channelSessions'), items: idleChannelTasks }]
       : []),
     ...(data.snoozed.length > 0
       ? [{ id: 'snoozed', label: t('ccAgent.sidebar.inbox.snoozed'), items: data.snoozed }]
@@ -697,11 +729,23 @@ function BotGlanceTabBodyInner({
 
         <div className={taskInboxSectionsClassName}>
           {glanceTaskSections.map(section => (
-            <TaskInboxSectionList
+            <BotGlanceSectionList
               key={section.id}
               id={section.id}
               testId={`bot-glance-section-${section.id}`}
               label={section.label}
+              headerAction={section.hint ? (
+                <Tip text={section.hint} side="left">
+                  <button
+                    type="button"
+                    data-testid="bot-glance-active-hint"
+                    aria-label={section.hint}
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  >
+                    <Info size={12} aria-hidden />
+                  </button>
+                </Tip>
+              ) : undefined}
               items={section.items}
               itemKey={taskRowKey}
               sessionVariant={sessionVariant}
@@ -743,7 +787,7 @@ function BotGlanceTabBodyInner({
           ) : null}
 
           {combinedOutputs.length > 0 ? (
-            <TaskInboxSectionList
+            <BotGlanceSectionList
               id="outputs"
               testId="bot-glance-section-outputs"
               label={t('bots.glance.outputs')}

@@ -1,3 +1,4 @@
+import { requireString, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import type { ForkRequest } from '@cindy/maker-shared/fork-request';
@@ -53,7 +54,7 @@ export async function compactHostAcpSession(id: string, instructions: string | u
       const source = (await listMessagesForAgentHandoff(id, null, undefined, 'replay')).filter(m => m.role !== 'error');
       check();
       if (!source.length) return { noop: true };
-      const built = buildHandoff(source, { sessionId: id, fromLabel: 'the plugin engine', toLabel: 'the plugin engine',
+      const built = buildHandoff(source, { sessionId: id, fromAgentKind: 'acp', fromLabel: 'the plugin engine', toLabel: 'the plugin engine',
         targetContextWindow: usage?.contextWindow || original.contextWindow, reason: 'native-session-recovery' });
       const text = focus?.trim() ? built.handoff + '\n\n[Compaction Focus]\n' + focus.trim() : built.handoff;
       await close();
@@ -90,7 +91,7 @@ export function createSessionHistoryCommands(ports: {
   publish: HostRecoveryPorts['publish'];
   receipts: Receipts;
   forkExecution: (request: ForkRequest) => ForkExecution;
-  branches: Pick<ForkOrchestration, 'createSideChat'>;
+  branches: Pick<ForkOrchestration, 'createSideChat' | 'forkSessionStripEncrypted'>;
 }) {
   function capture(request: HistoryRequest) {
     const snapshot = getCurrentDbClientSnapshot();
@@ -129,6 +130,27 @@ export function createSessionHistoryCommands(ports: {
       });
       reply();
       return result;
+    },
+    async forkStripEncrypted(id: string, request: HistoryRequest) {
+      const { write, reply } = capture(request);
+      const source = requireString(id, 'sourceSessionId');
+      try {
+        const result = await ports.enqueue(source, () => { write(); return ports.branches.forkSessionStripEncrypted(source, write); });
+        reply();
+        return result;
+      } catch (error) {
+        reply();
+        const message = error instanceof Error ? error.message : String(error);
+        switch ((error as { code?: string })?.code) {
+          case 'SOURCE_NOT_FOUND': throwIpcError('NOT_FOUND', message);
+          case 'NOT_CODEX_SESSION':
+          case 'REMOTE_NOT_SUPPORTED': throwIpcError('INVALID_PARAMS', message);
+          case 'SOURCE_NEVER_RAN': throwIpcError('SOURCE_NEVER_RAN', '原会话尚未运行，无法 fork');
+          case 'CODEX_FORK_STATE_UNAVAILABLE': throwIpcError('CODEX_FORK_STATE_UNAVAILABLE', message);
+          case 'UNSUPPORTED_HISTORY': throwIpcError('FORK_UNSUPPORTED_HISTORY', message);
+          default: throw error;
+        }
+      }
     },
     async sideChat(id: string, childId: string | undefined, request: HistoryRequest) {
       const { write, reply } = capture(request);

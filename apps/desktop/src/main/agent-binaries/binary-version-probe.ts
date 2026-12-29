@@ -10,7 +10,7 @@ interface SemverApi {
 }
 
 const semver = createRequire(import.meta.url)('semver') as SemverApi;
-const VERSION_PROBE_TIMEOUT_MS = 5_000;
+export const VERSION_PROBE_TIMEOUT_MS = 20_000;
 const VERSION_PROBE_MAX_BUFFER = 64 * 1024;
 
 export function normalizeBinaryVersion(version: string): string | null {
@@ -71,6 +71,15 @@ export async function readBinaryVersionOutput(
         },
         (error, stdout, stderr) => {
           if (error) {
+            if (error.killed && !signal?.aborted) {
+              reject(
+                new Error(
+                  `${binaryPath} --version timed out after ${timeoutMs}ms (${error.signal ?? 'killed'})`,
+                  { cause: error },
+                ),
+              );
+              return;
+            }
             reject(error);
             return;
           }

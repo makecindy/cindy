@@ -1,11 +1,14 @@
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import {
+  isBelowReserveUnavailable,
   isCreditsExcludedFallback,
+  isExpandedModelGroupId,
   type ModelGroupAgentKind,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
   type ModelGroupSelection,
 } from '../../../shared/modelGroups';
+import { isExhaustedRemoteOpenAiFallback } from '../../../shared/providerQuotaSource';
 import { resolveModelGroup } from './modelGroupsClient';
 import { resolveDeviceModelGroup } from './remoteModelGroups';
 
@@ -18,11 +21,19 @@ export function modelGroupOwnerDevice(
 
 export function isExcludedDraftFallback(
   providers: readonly ProviderView[],
-  fallback: { providerId?: string | null; model: string; persistedAgentKind: ModelGroupAgentKind },
+  fallback: { providerId?: string | null; model: string; persistedAgentKind: ModelGroupAgentKind; agentDeviceId?: string | null },
   result: ModelGroupResolveResult | null,
 ): boolean {
+  if (fallback.agentDeviceId) {
+    return isExhaustedRemoteOpenAiFallback(result, providers.find(view => view.id === fallback.providerId), {
+      agentDeviceId: fallback.agentDeviceId,
+      agentKind: fallback.persistedAgentKind,
+      model: fallback.model,
+    });
+  }
   if (providers.some(view => view.id === fallback.providerId && view.subscriptionPoolAlias)) return true;
   if (result?.outcome !== 'unavailable') return false;
+  if (isBelowReserveUnavailable(result)) return true;
   if (result.trace.some(entry =>
     !entry.agentDeviceId && entry.providerId === fallback.providerId && entry.model === fallback.model
     && entry.agentKind === fallback.persistedAgentKind && (entry.accountId !== undefined || entry.why === 'off'))) return true;
@@ -34,9 +45,17 @@ export function isExcludedDraftFallback(
 
 export async function resolveDraftModelGroup(
   selection: ModelGroupSelection,
-  options: { draftDeviceId?: string | null; context?: ModelGroupResolveRequest['context']; sshHostId?: string },
+  options: {
+    draftDeviceId?: string | null;
+    draftFastMode?: boolean | 'ultrafast';
+    context?: ModelGroupResolveRequest['context'];
+    sshHostId?: string;
+  },
 ): Promise<ModelGroupResolveResult | null> {
-  const { draftDeviceId, context, sshHostId } = options;
+  const { draftDeviceId, draftFastMode, sshHostId } = options;
+  const context = draftFastMode && isExpandedModelGroupId(selection.id) && !options.context?.fastMode
+    ? { ...options.context, fastMode: draftFastMode }
+    : options.context;
   if (draftDeviceId) return resolveDeviceModelGroup(draftDeviceId, selection, context, undefined, sshHostId ? { sshHostId } : undefined);
   if (!selection.deviceId) return resolveModelGroup(selection, context, undefined, sshHostId ? { sshHostId } : undefined);
   const owner = selection.deviceId;

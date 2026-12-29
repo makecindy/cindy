@@ -1,3 +1,4 @@
+import { NativePreviewModal } from "./NativePreviewModal";
 import {
   Mail,
   CalendarDays,
@@ -39,7 +40,6 @@ import {
   Pressable,
   Switch,
   StyleSheet,
-  Modal,
   Linking,
   ScrollView,
   type GestureResponderEvent,
@@ -78,6 +78,7 @@ import {
   richVisualStyle,
   richColor,
   richVector,
+  richWrappedHeight,
   RichAnswerStream,
   RichSubmissionController,
   RichCallController,
@@ -855,10 +856,10 @@ function RichDocumentView({
       {doc.roots.map((id) => (
         <Fragment key={id}>{render(id)}</Fragment>
       ))}
-      {doc.issues ? (
+      {doc.issues || doc.rejectedCount ? (
         <Text style={styles.caption}>{t("message.richAnswer.incomplete")}</Text>
       ) : null}
-      {expanded ? <Modal visible animationType="slide" presentationStyle="pageSheet"
+      {expanded ? <NativePreviewModal visible animationType="slide" presentationStyle="pageSheet"
         onRequestClose={() => setExpanded(null)}>
         <View style={styles.sheet}>
           <View style={styles.sheetHead}>
@@ -875,7 +876,7 @@ function RichDocumentView({
             </View>
           </ScrollView>
         </View>
-      </Modal> : null}
+      </NativePreviewModal> : null}
     </View>
   );
 }
@@ -960,17 +961,20 @@ function AnswerLayout({
     : aside
       ? [0.7, 1.8]
       : [];
+  const wideColumns = Math.max(
+    1,
+    Math.round(weights.length || richNumber(node, "columns", 2)),
+  );
   const columns =
     visual.flexDirection === "column"
       ? 1
-      : Math.max(
-          1,
-          Math.round(
-            mobile
-              ? richNumber(node, "mobileColumns", 1)
-              : weights.length || richNumber(node, "columns", 2),
-          ),
-        );
+      : mobile
+        ? Math.max(1, Math.round(richNumber(node, "mobileColumns", 1)))
+        : wideColumns;
+  const wrappedHeight: ViewStyle | undefined =
+    width > 0 && mobile && style
+      ? richWrappedHeight(visual, node.children.length, columns, wideColumns)
+      : undefined;
   const gap = Number(visual.gap ?? spacing.sm);
   const horizontalPadding =
     Number(visual.paddingLeft ?? visual.padding ?? 0) +
@@ -984,7 +988,7 @@ function AnswerLayout({
   );
   return (
     <View
-      style={[{ flexDirection: "row", flexWrap: "wrap", gap }, style]}
+      style={[{ flexDirection: "row", flexWrap: "wrap", gap }, style, wrappedHeight]}
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
     >
       {node.children.map((id, i) => (

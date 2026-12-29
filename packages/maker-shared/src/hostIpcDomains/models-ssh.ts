@@ -10,6 +10,7 @@ import { MAKER_RUNTIME_ROUTES_IPC } from '../hostIpcEntries/makerRuntimeRoutes.j
 import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from '../hostIpcEntries/makerSubscriptionAccounts.js';
 import { MAKER_SUBSCRIPTION_POOL_IPC } from '../hostIpcEntries/makerSubscriptionPool.js';
 import { MODEL_ACCESS_BYOK_IPC } from '../hostIpcEntries/modelAccessByok.js';
+import { MODELS_SSH_MOUNT_IPC } from '../hostIpcEntries/modelsSshMount.js';
 import { PROVIDER_CATALOG_IPC } from '../hostIpcEntries/providerCatalog.js';
 import { PROVIDER_CUSTOM_IPC } from '../hostIpcEntries/providerCustom.js';
 import { REMOTE_SSH_IPC } from '../hostIpcEntries/remoteSsh.js';
@@ -27,6 +28,7 @@ export const families = {
   'maker-subscription-accounts': MAKER_SUBSCRIPTION_ACCOUNTS_IPC,
   'maker-subscription-pool': MAKER_SUBSCRIPTION_POOL_IPC,
   'model-access-byok': MODEL_ACCESS_BYOK_IPC,
+  'models-ssh-mount': MODELS_SSH_MOUNT_IPC,
   'provider-catalog': PROVIDER_CATALOG_IPC,
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,

@@ -34,6 +34,7 @@ vi.mock('../botGroupStore', async (importOriginal) => ({
 }));
 
 import { BotFollowMark, useSessionFollowers } from '../BotFollowMark';
+import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
 import { useTaskCreatorIndexWithGroupTasks } from '../useBotWorkspaceData';
 import {
   __testing,
@@ -132,6 +133,22 @@ describe('BotFollowMark', () => {
     await act(async () => { changed?.(); });
     expect(screen.getByTestId('bot-follow-mark').getAttribute('aria-label'))
       .toBe('bots.workbench.followingMark:Dash and Lizi');
+  });
+
+  it('renders a static minimalist cat paw mark (never a live cat head or canvas) for live-black-cat companions in the sidebar task list', async () => {
+    h.profiles = [bot('bot-1', '能工智人', { avatar: LIVE_BLACK_CAT_AVATAR })];
+    const { container } = await act(async () => render(<Row session={session()} />));
+    const mark = screen.getByTestId('bot-follow-mark');
+    expect(mark.getAttribute('aria-label')).toBe('bots.workbench.followingMark:能工智人');
+    expect(screen.getByTestId('cindy-cat-paw-mark')).toBeTruthy();
+    expect(container.querySelector('canvas')).toBeNull();
+    expect(container.querySelector('[data-companion-live-cat]')).toBeNull();
+
+    cleanup();
+    h.profiles = [bot('bot-1', 'Dash', { avatar: '🦊' })];
+    await act(async () => { render(<Row session={session()} />); });
+    expect(screen.queryByTestId('cindy-cat-paw-mark')).toBeNull();
+    expect(screen.getByTestId('bot-follow-mark').textContent).toBe('🦊');
   });
 });
 

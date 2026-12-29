@@ -1,6 +1,7 @@
 import {
   parseLegacyPendingRemotePrecreatedWorktreeLedger,
   parsePrecreatedWorktreePreserveReasonFromMessage,
+  remotePrecreatedWorktreeRecordKey,
   type PendingRemotePrecreatedWorktree,
   type PendingRemotePrecreatedWorktreeTarget,
   type PrecreatedWorktreePreserveReason,
@@ -71,6 +72,8 @@ export interface RemoteWorktreeCreateRequest {
   sourceBranch: string;
   recoveryKey: string;
   sparseProfile?: string;
+  onDemand?: true;
+  agentKind?: string;
 }
 
 export type ConfirmedRemoteWorktreeCreateResult =
@@ -96,6 +99,37 @@ let ledgerApiOverride: RemotePrecreatedWorktreeLedgerApi | null = null;
 let createResultParserOverride: typeof parseRemoteWorktreeCreateResult | null = null;
 
 const abandonedSessionCreates = new Set<string>();
+
+export type ActiveRemotePrecreatedWorktreeTarget =
+  Pick<PendingRemotePrecreatedWorktree, 'deviceId' | 'sessionId'> & {
+    dataOwnerId?: string;
+  };
+
+const activeWorktreeCreations = new Map<string, symbol>();
+
+export function markActiveRemotePrecreatedWorktree(
+  target: ActiveRemotePrecreatedWorktreeTarget,
+): symbol {
+  const token = Symbol('active-remote-precreated-worktree');
+  activeWorktreeCreations.set(remotePrecreatedWorktreeRecordKey(target), token);
+  return token;
+}
+
+export function releaseActiveRemotePrecreatedWorktree(
+  target: ActiveRemotePrecreatedWorktreeTarget,
+  token?: symbol,
+): void {
+  const key = remotePrecreatedWorktreeRecordKey(target);
+  if (token === undefined || activeWorktreeCreations.get(key) === token) {
+    activeWorktreeCreations.delete(key);
+  }
+}
+
+function isActiveRemotePrecreatedWorktree(
+  target: ActiveRemotePrecreatedWorktreeTarget,
+): boolean {
+  return activeWorktreeCreations.has(remotePrecreatedWorktreeRecordKey(target));
+}
 
 function abandonedSessionCreateKey(deviceId: string, sessionId: string): string {
   return `${deviceId}\u0000${sessionId}`;
@@ -475,7 +509,10 @@ export function parseRemoteWorktreeCreateResult(
     if (typeof meta[field] !== 'string' || !(meta[field] as string).trim()) return null;
   }
   if ((meta.sessionId as string) !== request.sessionId) return null;
-  if ((meta.baseRepo as string).trim() !== request.baseRepo.trim()) return null;
+  const sameBaseRepo = request.baseRepo.startsWith('/')
+    ? (meta.baseRepo as string) === request.baseRepo
+    : (meta.baseRepo as string).trim() === request.baseRepo.trim();
+  if (!sameBaseRepo) return null;
   if ((meta.sourceBranch as string).trim() !== request.sourceBranch.trim()) return null;
   if (typeof meta.recoveryKey !== 'string' || meta.recoveryKey !== request.recoveryKey) return null;
   return {
@@ -683,6 +720,13 @@ export async function recoverSinglePendingRemotePrecreatedWorktree(input: {
   invoke: RemoteWorktreeInvoke;
   isCurrent?: () => boolean;
 }): Promise<RecoverSinglePendingRemotePrecreatedWorktreeResult> {
+  if (isActiveRemotePrecreatedWorktree(input.record)) {
+    return {
+      recovered: false,
+      failureKind: 'in-progress',
+      preserveReason: 'in-progress',
+    };
+  }
   const outcome = await discardPendingRecord(
     input.record,
     input.invoke,
@@ -733,6 +777,9 @@ export async function recoverPendingRemotePrecreatedWorktrees(
   };
   for (const record of records) {
     assertCurrent(input.isCurrent);
+    if (isActiveRemotePrecreatedWorktree(record)) {
+      continue;
+    }
     result.attempted += 1;
     const outcome = await discardPendingRecord(
       record,
@@ -770,67 +817,73 @@ export async function createRemoteSessionWithPrecreatedWorktree(
     phase: 'precreated',
     ...(input.dataOwnerId ? { dataOwnerId: input.dataOwnerId } : {}),
   };
-  await registerPendingRemotePrecreatedWorktree(pending, input.isCurrent);
-  assertCurrent(input.isCurrent);
-  const started = { ...pending, phase: 'session-create-started' as const };
-  if (!(await registerPendingRemotePrecreatedWorktree(started, input.isCurrent))) {
-    throw new RemotePrecreatedWorktreeCleanupPendingError({
-      failureKind: 'storage',
-      deviceId: input.deviceId,
-    });
-  }
-  assertCurrent(input.isCurrent);
-
+  const activeToken = markActiveRemotePrecreatedWorktree(pending);
   try {
+    await registerPendingRemotePrecreatedWorktree(pending, input.isCurrent);
     assertCurrent(input.isCurrent);
-    const result = await input.invoke('maker:create-session', [input.createArgs]);
+    const started = { ...pending, phase: 'session-create-started' as const };
+    if (!(await registerPendingRemotePrecreatedWorktree(started, input.isCurrent))) {
+      throw new RemotePrecreatedWorktreeCleanupPendingError({
+        failureKind: 'storage',
+        deviceId: input.deviceId,
+      });
+    }
     assertCurrent(input.isCurrent);
-    const sessionId = matchingSessionId(result, input.sessionId);
-    if (sessionId) {
+
+    try {
       assertCurrent(input.isCurrent);
-      await forgetPendingRemotePrecreatedWorktree(pending, input.isCurrent);
-      return sessionId;
+      const result = await input.invoke('maker:create-session', [input.createArgs]);
+      assertCurrent(input.isCurrent);
+      const sessionId = matchingSessionId(result, input.sessionId);
+      if (sessionId) {
+        assertCurrent(input.isCurrent);
+        await forgetPendingRemotePrecreatedWorktree(pending, input.isCurrent);
+        return sessionId;
+      }
+      await recordFailureDiagnostic(started, { kind: 'create-started' }, input.isCurrent);
+      throw new RemotePrecreatedWorktreeCleanupPendingError({
+        cause: new Error('Remote session creation returned no matching session id'),
+        failureKind: 'create-started',
+        deviceId: input.deviceId,
+      });
+    } catch (err) {
+      if (isRemotePrecreatedWorktreeOwnerChangedError(err)) throw err;
+      if (isRemotePrecreatedWorktreeCleanupPendingError(err)) throw err;
+    }
+
+    const abandonedKey = abandonedSessionCreateKey(input.deviceId, input.sessionId);
+    abandonedSessionCreates.add(abandonedKey);
+    try {
+      if (await probeClaimedSession(input.invoke, input.sessionId, input.isCurrent)) {
+        abandonedSessionCreates.delete(abandonedKey);
+        assertCurrent(input.isCurrent);
+        await forgetPendingRemotePrecreatedWorktree(pending, input.isCurrent);
+        return input.sessionId;
+      }
+    } catch (probeFailure) {
+      if (isRemotePrecreatedWorktreeOwnerChangedError(probeFailure)) throw probeFailure;
+      const classified = classifyRemoteWorktreeDiscardFailure(probeFailure);
+      await recordFailureDiagnostic(started, classified, input.isCurrent);
+      throw new RemotePrecreatedWorktreeCleanupPendingError({
+        cause: probeFailure,
+        failureKind: classified.kind,
+        preserveReason: classified.preserveReason,
+        deviceId: input.deviceId,
+      });
     }
     await recordFailureDiagnostic(started, { kind: 'create-started' }, input.isCurrent);
     throw new RemotePrecreatedWorktreeCleanupPendingError({
-      cause: new Error('Remote session creation returned no matching session id'),
       failureKind: 'create-started',
       deviceId: input.deviceId,
     });
-  } catch (err) {
-    if (isRemotePrecreatedWorktreeOwnerChangedError(err)) throw err;
-    if (isRemotePrecreatedWorktreeCleanupPendingError(err)) throw err;
+  } finally {
+    releaseActiveRemotePrecreatedWorktree(pending, activeToken);
   }
-
-  const abandonedKey = abandonedSessionCreateKey(input.deviceId, input.sessionId);
-  abandonedSessionCreates.add(abandonedKey);
-  try {
-    if (await probeClaimedSession(input.invoke, input.sessionId, input.isCurrent)) {
-      abandonedSessionCreates.delete(abandonedKey);
-      assertCurrent(input.isCurrent);
-      await forgetPendingRemotePrecreatedWorktree(pending, input.isCurrent);
-      return input.sessionId;
-    }
-  } catch (probeFailure) {
-    if (isRemotePrecreatedWorktreeOwnerChangedError(probeFailure)) throw probeFailure;
-    const classified = classifyRemoteWorktreeDiscardFailure(probeFailure);
-    await recordFailureDiagnostic(started, classified, input.isCurrent);
-    throw new RemotePrecreatedWorktreeCleanupPendingError({
-      cause: probeFailure,
-      failureKind: classified.kind,
-      preserveReason: classified.preserveReason,
-      deviceId: input.deviceId,
-    });
-  }
-  await recordFailureDiagnostic(started, { kind: 'create-started' }, input.isCurrent);
-  throw new RemotePrecreatedWorktreeCleanupPendingError({
-    failureKind: 'create-started',
-    deviceId: input.deviceId,
-  });
 }
 
 export const __testing = {
   resetAbandonedSessionCreates: (): void => abandonedSessionCreates.clear(),
+  resetActiveWorktreeCreations: (): void => activeWorktreeCreations.clear(),
   storageKey: STORAGE_KEY,
   storageOwnerKey: STORAGE_OWNER_KEY,
   setLedgerApi: (api: RemotePrecreatedWorktreeLedgerApi | null): void => {
@@ -850,6 +903,8 @@ export interface PrecreateRemoteDraftWorktreeInput {
   name: string;
   sourceBranch: string;
   sparseProfile?: string;
+  onDemand?: true;
+  agentKind?: string;
   resolveName: (name: string) => Promise<string>;
   makeRecoveryKey: () => string;
   invoke: RemoteWorktreeInvoke;
@@ -894,67 +949,77 @@ export async function precreateRemoteDraftWorktree(
     createdAt,
     phase: 'reserved',
   };
-  assertCurrent(isCurrent);
-  const reservationRecorded = await registerPendingRemotePrecreatedWorktree(reservation, isCurrent);
-  assertCurrent(isCurrent);
-  if (!reservationRecorded) {
-    await forgetPendingRemotePrecreatedWorktree(reservation, isCurrent);
-    throw new RemotePrecreatedWorktreeCleanupPendingError({
-      failureKind: 'storage',
-      deviceId,
-    });
-  }
-  input.progress.start(name);
+  const activeToken = markActiveRemotePrecreatedWorktree(reservation);
+  let handedOff = false;
   try {
-    name = await input.resolveName(name);
     assertCurrent(isCurrent);
-    input.progress.named(name);
-    const createRequest: RemoteWorktreeCreateRequest = {
-      sessionId: input.sessionId,
-      baseRepo: input.baseRepo,
-      name,
-      sourceBranch: input.sourceBranch.trim() || 'HEAD',
-      recoveryKey,
-      ...(input.sparseProfile ? { sparseProfile: input.sparseProfile } : {}),
-    };
-    const parse = createResultParserOverride ?? parseRemoteWorktreeCreateResult;
-    const resp = parse(await invoke('worktree:create', [createRequest]), createRequest);
-    if (!resp) {
-      await recordFailureDiagnostic(reservation, { kind: 'unknown' }, isCurrent);
+    const reservationRecorded = await registerPendingRemotePrecreatedWorktree(reservation, isCurrent);
+    assertCurrent(isCurrent);
+    if (!reservationRecorded) {
+      await forgetPendingRemotePrecreatedWorktree(reservation, isCurrent);
       throw new RemotePrecreatedWorktreeCleanupPendingError({
-        failureKind: 'unknown',
+        failureKind: 'storage',
         deviceId,
       });
     }
-    if (!resp.ok) {
+    input.progress.start(name);
+    try {
+      name = await input.resolveName(name);
       assertCurrent(isCurrent);
-      if (resp.recoverable) {
-        await recordFailureDiagnostic(reservation, { kind: 'preserved' }, isCurrent);
-      } else {
-        await forgetPendingRemotePrecreatedWorktree(reservation, isCurrent);
+      input.progress.named(name);
+      const createRequest: RemoteWorktreeCreateRequest = {
+        sessionId: input.sessionId,
+        baseRepo: input.baseRepo,
+        name,
+        sourceBranch: input.sourceBranch.trim() || 'HEAD',
+        recoveryKey,
+        ...(input.sparseProfile ? { sparseProfile: input.sparseProfile } : {}),
+        ...(input.onDemand ? { onDemand: true, agentKind: input.agentKind } : {}),
+      };
+      const parse = createResultParserOverride ?? parseRemoteWorktreeCreateResult;
+      const resp = parse(await invoke('worktree:create', [createRequest]), createRequest);
+      if (!resp) {
+        await recordFailureDiagnostic(reservation, { kind: 'unknown' }, isCurrent);
+        throw new RemotePrecreatedWorktreeCleanupPendingError({
+          failureKind: 'unknown',
+          deviceId,
+        });
+      }
+      if (!resp.ok) {
+        assertCurrent(isCurrent);
+        if (resp.recoverable) {
+          await recordFailureDiagnostic(reservation, { kind: 'preserved' }, isCurrent);
+        } else {
+          await forgetPendingRemotePrecreatedWorktree(reservation, isCurrent);
+        }
+        assertCurrent(isCurrent);
+        return { ok: false, error: resp.error };
       }
       assertCurrent(isCurrent);
-      return { ok: false, error: resp.error };
+      await registerPendingRemotePrecreatedWorktree(
+        { ...reservation, path: resp.meta.path, phase: 'precreated' },
+        isCurrent,
+      );
+      assertCurrent(isCurrent);
+      handedOff = true;
+      return { ok: true, path: resp.meta.path, recoveryKey, createdAt };
+    } catch (err) {
+      if (isRemotePrecreatedWorktreeOwnerChangedError(err)) throw err;
+      if (isRemotePrecreatedWorktreeCleanupPendingError(err)) throw err;
+      const classified = classifyRemoteWorktreeDiscardFailure(err);
+      await recordFailureDiagnostic(reservation, classified, isCurrent);
+      throw new RemotePrecreatedWorktreeCleanupPendingError({
+        cause: err,
+        failureKind: classified.kind,
+        preserveReason: classified.preserveReason,
+        deviceId,
+      });
+    } finally {
+      input.progress.end();
     }
-    assertCurrent(isCurrent);
-    await registerPendingRemotePrecreatedWorktree(
-      { ...reservation, path: resp.meta.path, phase: 'precreated' },
-      isCurrent,
-    );
-    assertCurrent(isCurrent);
-    return { ok: true, path: resp.meta.path, recoveryKey, createdAt };
-  } catch (err) {
-    if (isRemotePrecreatedWorktreeOwnerChangedError(err)) throw err;
-    if (isRemotePrecreatedWorktreeCleanupPendingError(err)) throw err;
-    const classified = classifyRemoteWorktreeDiscardFailure(err);
-    await recordFailureDiagnostic(reservation, classified, isCurrent);
-    throw new RemotePrecreatedWorktreeCleanupPendingError({
-      cause: err,
-      failureKind: classified.kind,
-      preserveReason: classified.preserveReason,
-      deviceId,
-    });
   } finally {
-    input.progress.end();
+    if (!handedOff) {
+      releaseActiveRemotePrecreatedWorktree(reservation, activeToken);
+    }
   }
 }

@@ -23,6 +23,7 @@ import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibili
 import {
   AUTO_AUXILIARY_MODEL_CHAIN,
   AUTO_AUXILIARY_MODEL_CHAIN_I18N_KEYS,
+  auxiliaryRouteRefId,
 } from '../../../shared/auxiliaryModelChain';
 import type {
   AuxiliaryModelOption,
@@ -43,6 +44,21 @@ const SLOT_I18N = ['preferred', 'fallback1', 'fallback2'] as const;
 type AuxiliaryModelMode = 'automatic' | 'custom';
 type AuxiliaryTestFailure = Extract<AuxiliaryModelSettingsTestResult, { ok: false }>;
 type AuxiliarySaveOutcome = boolean | AuxiliaryTestFailure | 'stale';
+
+function hasSingleCandidate(models: readonly string[], options: readonly AuxiliaryModelOption[]): boolean {
+  let count = 0;
+  for (const ref of models) {
+    if (auxiliaryRouteRefId(ref)) {
+      const members = options.find(option => option.id === ref)?.route?.members;
+      if (members == null) return false;
+      count += members;
+    } else {
+      count++;
+    }
+    if (count > 1) return false;
+  }
+  return count === 1;
+}
 
 export function AuxiliaryModelSection() {
   const settingsRevision = useAppSettingsRevision('auxiliary-models');
@@ -320,7 +336,8 @@ export function AuxiliaryModelSectionView({
                 >
                   {pending
                     ? t(`settings.auxiliaryModels.${statusKey}`)
-                    : t(saveState === 'failed' ? 'settings.auxiliaryModels.retryAction' : 'settings.auxiliaryModels.save')}
+                    : t(saveState === 'failed' ? 'settings.auxiliaryModels.retryAction'
+                      : needsRetest && !hasDraftChanges ? 'settings.auxiliaryModels.retestAndSave' : 'settings.auxiliaryModels.save')}
                 </Button>
               ) : null}
               <Select data-setting-id={personalizationDetailsSettings.auxiliaryModelsTitle.id}
@@ -431,6 +448,15 @@ export function AuxiliaryModelSectionView({
               <span className="mb-1 block">
                 {t('settings.auxiliaryModels.compatibilityHint')}
               </span>
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.autoReviewBillingHint')}
+              </span>
+              {hasSingleCandidate(activeModels, options) && (
+                <span className="mb-1 block">{t('settings.auxiliaryModels.singleCandidateHint')}</span>
+              )}
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.autoReviewDisableCindyHint')}
+              </span>
               {t('settings.auxiliaryModels.customHint')}
             </p>
           </>
@@ -444,6 +470,12 @@ export function AuxiliaryModelSectionView({
                 {t('settings.auxiliaryModels.signInHint')}
               </p>
             ) : null}
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-tertiary)]">
+              {t('settings.auxiliaryModels.autoReviewBillingHint')}
+            </p>
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-tertiary)]">
+              {t('settings.auxiliaryModels.autoReviewDisableCindyHint')}
+            </p>
           </SettingsBlock>
         )}
         {healthSnapshots.length > 0 && (
@@ -455,6 +487,7 @@ export function AuxiliaryModelSectionView({
                   rate: health.attemptCount ? Math.round((1 - health.failureRate) * 100) : '—',
                   status: health.status === 'isolated' ? t('settings.auxiliaryModels.healthPaused') : health.status === 'recovered' ? t('settings.auxiliaryModels.healthRecovered', { model: health.model }) : t('settings.auxiliaryModels.healthMonitoring'),
                 })}
+                {health.status === 'isolated' && <span className="block">{t('settings.auxiliaryModels.healthPausedRetry')}</span>}
                 <span className="block">{t('settings.auxiliaryModels.lastError')}</span>
                 <span className="block">{auxiliaryErrorSummary(health, t)}</span>
                 <AuxiliaryErrorDetail message={health.upstreamMessage} />

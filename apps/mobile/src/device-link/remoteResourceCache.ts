@@ -1,11 +1,21 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { resolveRemoteText } from '@cindy/device-link';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import { deviceDisplayName, knownMobileDeviceName } from './deviceName';
+import { jsonValuesEqual } from './jsonValuesEqual';
 import { isMobileRemoteCollectionSupported, normalizeRemoteCollectionItems, type ChatRowPreviewDescriptor, type HostedRemoteCollectionItem, type RemoteHomeCollection, type RemoteResourceHostTarget } from './remoteResources';
+import { drainPendingCompanionReads } from './pendingCompanionReads';
+import { getActiveSelfHostedRelay, subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 
 const PREFIX = 'cindy.remoteResources.v1.';
 const LEGACY_FAILURE_READ_PREFIX = 'cindy.groupFailureReads.v1.';
+
+export function remoteResourceStorageKey(userId: string): string {
+  const relay = getActiveSelfHostedRelay();
+  if (!relay) return PREFIX + userId;
+  return `${PREFIX}${userId}.${coldStartRelayKey(relay)}`;
+}
 const LEGACY_FAILURE_READ_KEY_PREFIXES = ['cn', 'global'].map(realm => `["chat-failure:${realm}","thread:failure.`);
 const isLegacyFailureReadKey = (key: string) => LEGACY_FAILURE_READ_KEY_PREFIXES.some(prefix => key.startsWith(prefix));
 const MAX_CHARS = 256 * 1024;
@@ -61,7 +71,7 @@ function normalizeCloudHome(raw: unknown): CachedCloudHome | null {
     && (actor.avatar === null || typeof actor.avatar === 'string'));
   return {
     supported: home.supported,
-    ...(Array.isArray(home.cindyIds) ? { cindyIds: home.cindyIds.filter(id => typeof id === 'string' && actors.some(actor => actor.externalId === id)) } : {}),
+    ...(Array.isArray(home.cindyIds) ? { cindyIds: home.cindyIds.filter(id => typeof id === 'string' && actors.some(actor => actor.retired !== true && actor.externalId === id)) } : {}),
     actors,
     deviceNames: home.deviceNames.flatMap(pair => {
       if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(part => typeof part === 'string')) return [];
@@ -155,6 +165,8 @@ function normalizeChatRoster(raw: unknown): ChatRoster | null {
         && row.chatUnread.threadCount >= 0 && row.chatUnread.threadCount <= row.chatUnread.count
         && typeof row.chatUnread.threadMentioned === 'boolean'
         ? { chatUnread: { count: Math.min(row.chatUnread.count, 999), mentioned: row.chatUnread.mentioned, threadCount: Math.min(row.chatUnread.threadCount, 999), threadMentioned: row.chatUnread.threadMentioned } } : {}),
+      ...(row.notificationMode === 'all' || row.notificationMode === 'mentions' || row.notificationMode === 'none'
+        ? { notificationMode: row.notificationMode } : {}),
       ...(validSequence(row.lastReplySequence) ? { lastReplySequence: row.lastReplySequence } : {}) }];
   });
   return { items, ids: [...new Set(roster.ids.filter(id => typeof id === 'string' && id.length <= 160))].slice(-2000) };
@@ -167,32 +179,6 @@ function pruneRecord<T>(record: Record<string, T>, maxEntries: number): void {
   for (let i = 0; i < dropCount; i += 1) {
     delete record[keys[i]!];
   }
-}
-
-function jsonValuesEqual(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) return true;
-  if (typeof left !== typeof right || left === null || right === null || typeof left !== 'object') return false;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
-    for (let i = 0; i < left.length; i += 1) {
-      if (!jsonValuesEqual(left[i], right[i])) return false;
-    }
-    return true;
-  }
-  const leftObj = left as Record<string, unknown>;
-  const rightObj = right as Record<string, unknown>;
-  let leftCount = 0;
-  for (const key of Object.keys(leftObj)) {
-    const lv = leftObj[key];
-    if (lv === undefined) continue;
-    leftCount += 1;
-    if (!jsonValuesEqual(lv, rightObj[key])) return false;
-  }
-  let rightCount = 0;
-  for (const key of Object.keys(rightObj)) {
-    if (rightObj[key] !== undefined) rightCount += 1;
-  }
-  return leftCount === rightCount;
 }
 
 function normalize(raw: unknown): Snapshot {
@@ -226,7 +212,7 @@ export async function readRemoteResourceSnapshot(userId: string): Promise<Snapsh
   const cached = snapshots.get(userId);
   if (cached) return cached;
   const expected = epoch;
-  const raw = await AsyncStorage.getItem(PREFIX + userId).catch(() => null);
+  const raw = await AsyncStorage.getItem(remoteResourceStorageKey(userId)).catch(() => null);
   let value = empty();
   try { if (raw && raw.length <= MAX_CHARS) value = normalize(JSON.parse(raw)); } catch { }
   if (epoch !== expected) return empty();
@@ -278,6 +264,7 @@ function estimateRowChars(row: HostedRemoteCollectionItem): number {
   if (cached !== undefined) return cached;
   let estimate = 240 + (row.item.display.avatar?.value.length ?? 0);
   if (typeof row.item.display.preview === 'string') estimate += row.item.display.preview.length;
+  if (typeof row.item.display.topicPreview === 'string') estimate += row.item.display.topicPreview.length;
   if (row.chatPreview) {
     estimate += 64 + row.chatPreview.name.length + (row.chatPreview.kind === 'message' ? row.chatPreview.text.length : 0);
   }
@@ -456,12 +443,13 @@ async function drainWriteQueue(userId: string, queue: { pending: PendingWrite[];
       }
       if (changed || unsaved.has(userId)) {
         if (changed) emit();
+        const storageKey = remoteResourceStorageKey(userId);
         let saved = true;
         try {
-          await AsyncStorage.setItem(PREFIX + userId, serializeDiskSnapshot(snapshot));
+          await AsyncStorage.setItem(storageKey, serializeDiskSnapshot(snapshot));
         } catch { saved = false; }
         if (expected !== epoch) {
-          await AsyncStorage.removeItem(PREFIX + userId).catch(() => undefined);
+          await AsyncStorage.removeItem(storageKey).catch(() => undefined);
           for (const item of valid) item.resolve();
           continue;
         }
@@ -535,7 +523,8 @@ export const cacheRemoteResourceItems = (userId: string, collectionId: string, i
     const key = remoteResourceReadKey(row.host.deviceId, row.item.ref.id);
     if (key.length > 600) continue;
     if ((row.item.ref.kind === 'bot' || row.item.ref.kind === 'bot-group') && s.read[key] === undefined) {
-      const initial = row.item.display.lastReplyAt ?? 0;
+      const { lastReadAt = 0, lastReplyAt = 0, unreadCount } = row.item.display;
+      const initial = unreadCount !== undefined && lastReadAt > 0 ? lastReadAt : lastReplyAt;
       if (Number.isFinite(initial) && initial >= 0) {
         s.read[key] = initial;
         changed = true;
@@ -610,7 +599,12 @@ export function cachedTaskFollowers(userId: string, deviceId: string, sessionId:
       for (const { rel, target } of row.item.links) {
         if (rel !== 'following' || target.kind !== 'session') continue;
         const key = JSON.stringify([row.host.deviceId, target.sessionId]);
-        byTask.set(key, [...(byTask.get(key) ?? []), row]);
+        let list = byTask.get(key);
+        if (!list) {
+          list = [];
+          byTask.set(key, list);
+        }
+        list.push(row);
       }
     }
     const name = (row: HostedRemoteCollectionItem) => resolveRemoteText(row.item.display.title);
@@ -624,11 +618,19 @@ export function cachedBotItem(userId: string, collectionId: string, deviceId: st
     && item.ref.kind === 'bot' && item.ref.id === botId)?.item ?? null;
 }
 export async function clearRemoteResourceCache(): Promise<void> {
-  epoch += 1; snapshots.clear(); unsaved.clear(); emit();
-  await Promise.allSettled([...writeQueues.values()].map((queue) => queue.running));
+  epoch += 1; snapshots.clear(); unsaved.clear(); followIndex = null; emit();
+  await Promise.allSettled([...[...writeQueues.values()].map((queue) => queue.running), drainPendingCompanionReads()]);
   const keys = await AsyncStorage.getAllKeys().catch(() => []);
   await AsyncStorage.multiRemove(keys.filter((key) => key.startsWith(PREFIX) || key.startsWith(LEGACY_FAILURE_READ_PREFIX))).catch(() => undefined);
 }
+
+subscribeSelfHostedRelayRoute(() => {
+  epoch += 1;
+  snapshots.clear();
+  unsaved.clear();
+  followIndex = null;
+  emit();
+});
 
 export const forgetRemoteResource = (userId: string, resourceId: string) => update(userId, s => {
   let changed = false;

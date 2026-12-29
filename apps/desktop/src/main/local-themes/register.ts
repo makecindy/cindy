@@ -7,19 +7,23 @@ import {
 } from '../security/trustedAppRenderer.js';
 import { createLogger } from '../logger';
 import { importExternalTheme } from './importer';
-import { loadLocalThemes, loadLocalThemesSync } from './loader';
+import { getLocalThemesDir, loadLocalThemes, loadLocalThemesSync } from './loader';
 import { watchOmarchyTheme } from './omarchy';
+import { removeInstalledTheme } from './packages';
 import { openLocalThemesDir, writeLocalTheme } from './writer';
 import { refreshAppearanceTheme } from '../appearance-settings-ipc';
 
 const log = createLogger('local-themes/register');
 
-export async function broadcastLocalThemes(): Promise<void> {
-  try { await refreshAppearanceTheme(); }
+export async function broadcastLocalThemes(check?: () => void): Promise<void> {
+  check?.();
+  try { await refreshAppearanceTheme(check); }
   catch (error) { log.warn('Selected theme appearance could not be restored:', error); }
+  check?.();
   const payload = await loadLocalThemes();
   for (const window of BrowserWindow.getAllWindows()) {
     if (!isTrustedCindyRendererWindow(window)) continue;
+    check?.();
     try {
       window.webContents.send('local-themes:changed', payload);
     } catch (error) {
@@ -61,5 +65,11 @@ export function registerLocalThemesIpc(): void {
     return importExternalTheme({
       parentWindow: BrowserWindow.fromWebContents(event.sender),
     });
+  });
+  ipcMain.handle('local-themes:remove', async (event, id: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const result = await removeInstalledTheme(id as string, getLocalThemesDir());
+    if (result.success) await broadcastLocalThemes();
+    return result;
   });
 }

@@ -56,6 +56,7 @@ export function installHost(owner: UiPageRuntime, base: HostTree): void {
 
 export function registerHost(api: HostTree): void {
   merge(backing, api);
+  if (runtime.ctx.platformExplicit) backing.platform = runtime.ctx.platform;
 }
 
 export function forbid(name: string) {

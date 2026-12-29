@@ -1,5 +1,6 @@
 import { isDataOwnerGenerationCurrent, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
+import { deriveOptimisticSessionTitle, isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { toast } from '@/lib/toast';
 import i18n from '@/i18n';
 import type { FirstMessageIdentity } from '@/state/pendingFirstMessage';
@@ -14,7 +15,7 @@ import { buildDraftWorkerInitialTask } from './draftWorkerHandoff';
 import type { NewTaskTeamDraft } from './newTaskTeamDraft';
 import { createOrcaEnableRequest, requestCreateOrcaMember } from './orcaMemberCreation';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
-import { BUILTIN_WORKER_ROLES } from './workerTemplates';
+import { planWorkerTeamNames } from './workerLabel';
 
 const log = createLogger('startNewTaskTeam');
 
@@ -22,14 +23,17 @@ export async function startNewTaskTeam(
   leadSessionId: string,
   team: NewTaskTeamDraft,
   leadInput: string,
-  { deviceId, firstMessageIdentity, goalInputBeforeMs }: {
+  { deviceId, firstMessageIdentity, goalInputBeforeMs, leadTitle }: {
     deviceId?: string;
     firstMessageIdentity?: FirstMessageIdentity;
     goalInputBeforeMs?: number;
+    leadTitle?: string | null;
   } = {},
 ) {
   const owner = getDataOwnerGeneration();
   const enable = createOrcaEnableRequest();
+  const title = (isDefaultDraftSessionTitle(leadTitle) ? undefined : leadTitle?.trim())
+    || deriveOptimisticSessionTitle({ text: leadInput }) || i18n.t('ccAgent.common.newSession');
   const firstMessageAtMs = firstMessageIdentity ? Date.parse(firstMessageIdentity.createdAt) : NaN;
   const hasFirstMessageTime = Number.isFinite(firstMessageAtMs);
   let leadInputBeforeMs = goalInputBeforeMs ?? firstMessageAtMs;
@@ -54,16 +58,20 @@ export async function startNewTaskTeam(
     if (!isDataOwnerGenerationCurrent(owner)) return;
     void dispatchDeferredUiAssignment(leadSessionId, assignment, { appended: true, waitForLeadHistory }).catch(onAssignmentFailure);
   };
+  const planned = team.members.map(({ id, form }) => ({
+    workerId: id, role: form.role, bot: team.canvas?.members[id]?.avatar,
+  }));
+  const { names } = planWorkerTeamNames(planned, [], [], i18n.t);
   const run = orcaTeamEnableRuns.start({
+    translate: i18n.t,
     leadSessionId,
     leadDeviceId: deviceId,
-    members: team.members.map(member => ({
+    members: team.members.map((member, index) => ({
       ...member,
-      displayName: 'displayName' in member && typeof member.displayName === 'string'
-        ? member.displayName
-        : BUILTIN_WORKER_ROLES.includes(member.form.role)
-          ? i18n.t(`orca.createWorker.templates.${member.form.role}.name`)
-          : member.form.role,
+      displayName: names[index],
+      botName: planned[index].bot?.name,
+      modelLabel: team.canvas?.members[member.id]?.model,
+      pluginEngineName: team.canvas?.members[member.id]?.engineName,
     })),
     enableFirst: async request => {
       const result = await enable({
@@ -110,6 +118,8 @@ export async function startNewTaskTeam(
     rememberDeferredUiAssignment(leadSessionId, assignment);
     if (leadInputAccepted) dispatchAssignment(hasFirstMessageTime);
   }, {
+    canvas: team.canvas,
+    leadTitle: title,
     onAppendedCreated: (result, form) => {
       if (!supportsDeferredAssignment) return;
       const task = createDeferredUiAssignment({

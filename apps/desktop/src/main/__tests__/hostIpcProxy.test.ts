@@ -14,13 +14,14 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { registerEmbeddedGhostSessionFocus } from '../cindy-brain/sessionFocusIpc';
-import { createHostIpcProxy, registerHostIpcProxies, type HostIpcOwnerView } from '../host-ipc-proxy';
+import { createHostIpcProxy, DESKTOP_MAIN_PROCESS_CHANNELS, registerHostIpcProxies, type HostIpcOwnerView } from '../host-ipc-proxy';
 import { buildScheduleInput, type ScheduleFormState } from '../../renderer/features/scheduler/lib/scheduleFormLogic';
 import { mapIpcErrorToI18nKey } from '../../shared/ipcError';
 import { isUnknownRunNowOutcome } from '../../renderer/features/scheduler/lib/runNowOutcome';
 import { admitBillingMainWindowFrame } from '../billing/admission';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { markAppContentWindow } from '../windowFocusClassifier';
+import { isProviderShareHostProxyChannel } from '../host-window-adapters/providerShareHostProxyCore';
 
 const ENTRY = findHostIpcEntry('maker:side-chat:list:v1')!;
 const FINGERPRINT = hostIpcFingerprint(ENTRY);
@@ -111,6 +112,19 @@ it('refuses a delayed local queue move before forwarding into a different accoun
     expect(host.ipc.map(call => call.body.args)).toEqual([['task', 'b', 0]]);
     expect(accounts[0].prepare('SELECT item FROM queue ORDER BY pos').pluck().all()).toEqual(['b', 'a']);
   } finally { for (const db of accounts) db.close(); }
+});
+
+it('forwards a queue merge only for its original account generation', async () => {
+  const { host, proxy } = fakeHost();
+  const client = proxy();
+  const entry = findHostIpcEntry('maker:input:merge')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  const args = ['task', ['a', 'b'], undefined];
+  await expect(client.invoke(entry, [...args, { dataOwnerId: 'owner-1', ownerGeneration: 2 }])).rejects.toThrow(/OWNER_CHANGED/);
+  expect(host.ipc).toHaveLength(0);
+  host.replies.push(() => ({ status: 200, body: { ok: true, result: {} } }));
+  await client.invoke(entry, [...args, { dataOwnerId: 'owner-1', ownerGeneration: 1 }]);
+  expect(host.ipc.map(call => call.body.args)).toEqual([['task', ['a', 'b']]]);
 });
 
 const NULLABLE_ENTRY: HostIpcEntry = {
@@ -304,6 +318,49 @@ describe('host IPC proxy', () => {
     });
   });
 
+  it('reads the legacy schedule sidebar when the Host lacks the precheck contract', async () => {
+    const legacy = findHostIpcEntry('maker:schedule:list-sidebar-index-runs')!;
+    const { host, proxy } = fakeHost();
+    host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    const result = { runs: [], inflightRunIds: [], inflightPolicies: [] };
+    host.replies.push(() => ({ status: 200, body: { ok: true, result } }));
+    await expect(proxy().invoke(legacy, [])).resolves.toEqual(result);
+    expect(host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(legacy));
+  });
+
+  it('does not send a Pi pre-run hook to a Host that only offers the original contract', async () => {
+    const legacy = findHostIpcEntry('maker:schedule:generate-pre-run-hook')!;
+    const { host, proxy } = fakeHost();
+    host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    await expect(proxy().invoke(legacy, [{ description: 'check the build', agentKind: 'pi' }]))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(host.ipc).toHaveLength(0);
+  });
+
+  it('routes draft companion creation to local-db:bots:create:v2 with document lifetime while keeping ordinary create direct', async () => {
+    const legacy = findHostIpcEntry('local-db:bots:create')!;
+    const extended = findHostIpcEntry('local-db:bots:create:v2')!;
+    expect(extended.nativeOnly).toBe(true);
+    expect(extended.documentScope).toBe('connection');
+
+    const old = fakeHost();
+    old.host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    await expect(old.proxy().invoke(legacy, [{ name: 'Draft', creationDraftToken: 'tok-1' }]))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(old.host.ipc).toHaveLength(0);
+
+    old.host.replies.push(() => ({ status: 200, body: { ok: true, result: { id: 'plain-bot' } } }));
+    await expect(old.proxy().invoke(legacy, [{ name: 'Plain' }])).resolves.toEqual({ id: 'plain-bot' });
+    expect(old.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(legacy));
+
+    const current = fakeHost();
+    current.host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    current.host.offered.set(extended.channel, hostIpcFingerprint(extended));
+    await expect(current.proxy().invoke(legacy, [{ name: 'Draft', creationDraftToken: 'tok-1' }]))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(current.host.ipc).toHaveLength(0);
+  });
+
   it('negotiates group delivery before sending a schedule write and never drops the field on an old Host', async () => {
     const legacy = findHostIpcEntry('maker:schedule:update')!;
     const extended = findHostIpcEntry('maker:schedule:update:v2')!;
@@ -372,6 +429,131 @@ describe('host IPC proxy', () => {
     expect(host.counts.manifest).toBe(2);
   });
 
+  it.each(['git-review:discard-file', 'git-review:discard-all'] as const)(
+    'negotiates %s:v2 for guarded discard payloads and never drops snapshot fields on an old Host',
+    async channel => {
+      const legacy = findHostIpcEntry(channel)!;
+      const extended = findHostIpcEntry(`${channel}:v2`)!;
+      const guardedPayload = {
+        sessionId: 'session-1',
+        expectedRepoRoot: '/repo/a',
+        ignoreWhitespace: false,
+        targets: [{
+          path: 'a.txt',
+          oldPath: null,
+          source: 'unstaged',
+          expected: {
+            status: 'modified',
+            kind: 'text',
+            size: 12,
+            oldOid: '1111111',
+            newOid: '2222222',
+            rawPatchSha256: 'a'.repeat(64),
+            modeOld: '100644',
+            modeNew: '100644',
+          },
+        }],
+      };
+      const legacyPayload = {
+        sessionId: 'session-1',
+        targets: [{ path: 'a.txt', oldPath: null, source: 'unstaged' }],
+      };
+      const makeWindowProxy = (offeredChannels: ReadonlyArray<readonly [string, string]>) => {
+        const controller = new AbortController();
+        const owner = { dataOwnerId: 'owner-1', ownerGeneration: 1, canEnterApp: true };
+        const stream = { id: 'conn-1', instance: 'host-a', owner, signal: controller.signal };
+        const doc = { id: 'win-1', signal: controller.signal };
+        const ipc: Array<{ headers: Record<string, string>; body: { args: unknown[] } }> = [];
+        const proxy = createHostIpcProxy({
+          baseUrl: 'http://127.0.0.1:1',
+          token: 'tok',
+          instanceId: stream.instance,
+          modelConnection: () => stream,
+          readOwner: () => owner,
+          applyAuthState: () => {},
+          fetch: async (url, init) => {
+            const pathname = new URL(String(url)).pathname;
+            if (pathname === '/control/ipc-manifest') {
+              return Response.json({
+                protocol: 1,
+                instanceId: stream.instance,
+                entries: offeredChannels.map(([ch, fingerprint]) => ({ channel: ch, fingerprint })),
+              });
+            }
+            if (pathname.endsWith('document-lifetime')) {
+              return Response.json({ ok: true, result: 'ticket' });
+            }
+            const headers = Object.fromEntries(new Headers(init?.headers).entries());
+            const body = JSON.parse(String(init?.body)) as { args: unknown[] };
+            ipc.push({ headers, body });
+            return Response.json({
+              ok: true,
+              result: {
+                data: {
+                  scope: {
+                    sessionId: 'session-1',
+                    workdir: '/repo/a',
+                    worktreePath: null,
+                    workingDir: '/repo/a',
+                    repoRoot: '/repo/a',
+                    branch: 'main',
+                    headOid: null,
+                    isDetached: false,
+                    isUnborn: false,
+                    source: 'workingDir',
+                    aheadBehind: { ahead: 0, behind: 0, upstream: null, stale: false },
+                    disabledReason: null,
+                    disabledMessage: null,
+                    resolutionChain: [],
+                  },
+                  status: null,
+                  diffs: { staged: [], unstaged: [] },
+                  summary: {
+                    sessionId: 'session-1',
+                    disabledReason: null,
+                    disabledMessage: null,
+                    totalFiles: 0,
+                    stagedFiles: 0,
+                    unstagedFiles: 0,
+                    untrackedFiles: 0,
+                    unmergedFiles: 0,
+                    dirty: false,
+                  },
+                },
+                operation: { action: 'discard', succeeded: ['a.txt'], failed: [], partial: false },
+              },
+            });
+          },
+        });
+        return { proxy, doc, ipc, close: () => controller.abort() };
+      };
+
+      const old = makeWindowProxy([[legacy.channel, hostIpcFingerprint(legacy)]]);
+      try {
+        await expect(old.proxy.invoke(legacy, [guardedPayload], old.doc))
+          .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+        expect(old.ipc).toHaveLength(0);
+
+        await old.proxy.invoke(legacy, [legacyPayload], old.doc);
+        expect(old.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(legacy));
+      } finally {
+        old.close();
+      }
+
+      const current = makeWindowProxy([
+        [legacy.channel, hostIpcFingerprint(legacy)],
+        [extended.channel, hostIpcFingerprint(extended)],
+      ]);
+      try {
+        await current.proxy.invoke(legacy, [guardedPayload], current.doc);
+        expect(current.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(extended));
+        expect(current.ipc[0]?.body.args).toEqual([guardedPayload]);
+      } finally {
+        current.close();
+      }
+    },
+  );
+
   describe.each(['first', 'reconnect'])('account reuse window delivery on %s request', attempt => {
     const source = readFileSync(new URL('../bootstrap-electron.ts', import.meta.url), 'utf8');
     const start = source.indexOf('    async invoke(event, entry, args, document)', source.indexOf('const routed = registerHostIpcProxies'));
@@ -393,6 +575,7 @@ describe('host IPC proxy', () => {
       let owner = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
       let pending = false;
       const deps = { ...pluginDelivery, isOwnerLocationChooser: () => false, isAppSessionBoundaryPending: () => false,
+        providerShare: { handles: isProviderShareHostProxyChannel },
         authManager: { getAuthState: () => ({ ownerBoundaryPending: pending }) }, projectWindowOwnerStamp: () => owner,
         ipcProxy: { invoke: async (...args: Parameters<typeof client.invoke>) => {
           const result = await client.invoke(...args);
@@ -693,7 +876,9 @@ describe('client-mode registration', () => {
   it('admits the sender with the embedded check before any Host request', async () => {
     const { host, proxy } = fakeHost();
     expect(registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': assertTrustedAppRendererEvent } }))
-      .toEqual(HOST_IPC_ENTRIES.map((entry) => entry.channel));
+      .toEqual(HOST_IPC_ENTRIES.map((entry) => entry.channel).filter(channel => !DESKTOP_MAIN_PROCESS_CHANNELS.has(channel)));
+    expect(DESKTOP_MAIN_PROCESS_CHANNELS).toEqual(new Set(['device-link:settings-observation']));
+    expect(handlers.has('device-link:settings-observation')).toBe(false);
     const handler = handlers.get(ENTRY.channel)!;
     for (const kind of ['external', 'child'] as const) {
       await expect(Promise.resolve().then(() => handler(event(kind), 'parent'))).rejects.toThrow('[PERMISSION_DENIED]');
@@ -720,6 +905,52 @@ describe('client-mode registration', () => {
     host.replies.push(() => ({ status: 404, body: { ok: false, error: { code: 'NOT_FOUND', message: 'Bot does not exist' } } }));
     await expect(handler(event('trusted'), 'companion')).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(host.ipc.map(call => call.body.args)).toEqual([['companion']]);
+  });
+
+  it.each([false, true])('reads public reviews once with the negotiated Host contract (v3=%s)', async v3 => {
+    const legacy = findHostIpcEntry('plugin-market:reviews:v2')!;
+    const current = findHostIpcEntry('plugin-market:reviews:v3')!;
+    const { host, fetch } = fakeHost();
+    host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    if (v3) host.offered.set(current.channel, hostIpcFingerprint(current));
+    const controller = new AbortController();
+    const stream = { id: 'stream', instance: host.instanceId, owner: host.auth, signal: controller.signal };
+    const proxy = createHostIpcProxy({
+      baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: host.instanceId, fetch: fetch as unknown as typeof globalThis.fetch,
+      readOwner: () => host.auth, applyAuthState() {}, modelConnection: () => stream,
+    });
+    const page = { items: [], nextCursor: null, summary: { count: 0, average: null, distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } } };
+    host.replies.push(() => ({ status: 200, body: { ok: true, result: 'ticket' } }),
+      () => ({ status: 200, body: { ok: true, result: page } }));
+    try {
+      const args = [{ pluginId: 'test-plugin', serverRoot: 'https://example.test', ownerKey: 'owner', installedVersion: null }, null, true];
+      await expect(proxy.invoke(current, args, { id: 'window', signal: controller.signal })).resolves.toEqual(page);
+      expect(host.ipc).toHaveLength(2);
+      expect(host.ipc[1].headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v3 ? current : legacy));
+      expect(host.ipc[1].body.args).toEqual(args);
+    } finally { controller.abort(); }
+  });
+
+  it('forwards market installations on the existing Host contract', async () => {
+    const { proxy } = fakeHost();
+    const entry = findHostIpcEntry('plugin-market:install')!;
+    const invoke = vi.fn(async (_event: unknown, receivedEntry: HostIpcEntry, args: readonly unknown[]) => {
+      expect(receivedEntry).toBe(entry);
+      expect(checkHostIpcArgs(entry, args)).toBeNull();
+    });
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), entries: [entry], invoke, admit: {
+      'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent,
+      'trusted-main-window-main-frame': assertTrustedAppRendererEvent,
+    } });
+    const handler = handlers.get(entry.channel)!;
+    const options = { expectedReleaseId: 'fixture-release', allowSourceReplacement: false };
+    const detailOptions = { ...options, installSource: 'market_detail' };
+    await handler(event('trusted'), 'fixture-plugin', options);
+    await handler(event('trusted'), 'fixture-plugin', detailOptions);
+    expect(invoke.mock.calls.map(call => call[2])).toEqual([
+      ['fixture-plugin', options],
+      ['fixture-plugin', detailOptions],
+    ]);
   });
 
   it('rejects Feishu confirmation locally and strips an omitted preload token from status requests', async () => {
@@ -1343,4 +1574,204 @@ it.each([false, true])('drops a breakdown during a pending owner boundary at del
   boundaryPending = true;
   reply.resolve({ status: 200, body: { ok: true, result: null } });
   await result;
+});
+
+it('negotiates model-context-limit v2 for remote agentDeviceId targets and rejects legacy Host when agentDeviceId is set', async () => {
+  const v1 = findHostIpcEntry('maker:model-context-limit:set')!;
+  const v2 = findHostIpcEntry('maker:model-context-limit:set:v2')!;
+  const resultPayload = {
+    catalogDefault: 200_000,
+    catalogMax: 400_000,
+    verified: true,
+    override: 300_000,
+    effective: 300_000,
+    isCustomized: true,
+    compaction: { pct: 90, isCustomized: false },
+  };
+  const { host, proxy } = fakeHost();
+  host.offered.set(v1.channel, hostIpcFingerprint(v1));
+  host.offered.set(v2.channel, hostIpcFingerprint(v2));
+  host.replies.push(() => ({ status: 200, body: { ok: true, result: resultPayload } }));
+  await expect(proxy().invoke(v1, [{ providerId: 'share:s1', agent: 'claude-code', modelId: 'm1', agentDeviceId: 'dev-host' }, 300_000]))
+    .resolves.toEqual(resultPayload);
+  expect(host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v2));
+
+  const legacy = fakeHost();
+  legacy.host.offered.set(v1.channel, hostIpcFingerprint(v1));
+  await expect(legacy.proxy().invoke(v1, [{ providerId: 'share:s1', agent: 'claude-code', modelId: 'm1', agentDeviceId: 'dev-host' }, 300_000]))
+    .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  expect(legacy.host.ipc).toHaveLength(0);
+  legacy.host.replies.push(() => ({ status: 200, body: { ok: true, result: resultPayload } }));
+  await expect(legacy.proxy().invoke(v1, [{ providerId: 'anthropic', agent: 'claude-code', modelId: 'm1' }, 300_000]))
+    .resolves.toEqual(resultPayload);
+  expect(legacy.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v1));
+});
+
+it('negotiates shared-prefs v2 for worktreeMode and fails closed on legacy Host', async () => {
+  const getV1 = findHostIpcEntry('maker:hook-control:shared-prefs-get')!;
+  const getV2 = findHostIpcEntry('maker:hook-control:shared-prefs-get:v2')!;
+  const setV1 = findHostIpcEntry('maker:hook-control:shared-prefs-set')!;
+  const setV2 = findHostIpcEntry('maker:hook-control:shared-prefs-set:v2')!;
+  const v2Result = {
+    prefs: {
+      prefs: [{
+        workspace: 'p4repo', teamId: null, model: null, effort: null, agentKind: null, permissionMode: null,
+        worktreeMode: 'direct',
+      }],
+    },
+  };
+  const makeConnectionProxy = (offered: readonly HostIpcEntry[], replyResult: unknown) => {
+    const owner = { dataOwnerId: 'owner-1', ownerGeneration: 1, canEnterApp: true };
+    const controller = new AbortController();
+    const stream = { id: 'stream', instance: 'host-a', owner, signal: controller.signal };
+    const ipc: Array<{ channel: string; contract: string | null }> = [];
+    const proxy = createHostIpcProxy({
+      baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: stream.instance,
+      readOwner: () => owner, applyAuthState() {}, modelConnection: () => stream,
+      fetch: async (url, init) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname === '/control/ipc-manifest') {
+          return Response.json({
+            protocol: 1, instanceId: stream.instance,
+            entries: offered.map((entry) => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
+          });
+        }
+        if (pathname.endsWith('document-lifetime')) {
+          return Response.json({ ok: true, result: 'ticket' });
+        }
+        const channel = decodeURIComponent(pathname.slice('/api/ipc/'.length));
+        ipc.push({ channel, contract: new Headers(init?.headers).get(HOST_IPC_CONTRACT_HEADER) });
+        return Response.json({ ok: true, result: replyResult });
+      },
+    });
+    const doc = { id: 'window', signal: controller.signal };
+    return { proxy, doc, ipc, close: () => controller.abort() };
+  };
+
+  const current = makeConnectionProxy([getV1, getV2, setV1, setV2], v2Result);
+  try {
+    await expect(current.proxy.invoke(setV1, [{ workspace: 'p4repo', patch: { worktreeMode: 'direct' } }], current.doc))
+      .resolves.toEqual(v2Result);
+    await expect(current.proxy.invoke(getV1, [], current.doc)).resolves.toEqual(v2Result);
+    expect(current.ipc).toEqual([
+      { channel: setV2.channel, contract: hostIpcFingerprint(setV2) },
+      { channel: getV2.channel, contract: hostIpcFingerprint(getV2) },
+    ]);
+  } finally {
+    current.close();
+  }
+
+  const v1Result = { prefs: { prefs: [] } };
+  const legacy = makeConnectionProxy([getV1, setV1], v1Result);
+  try {
+    await expect(legacy.proxy.invoke(setV1, [{ workspace: 'p4repo', patch: { worktreeMode: 'direct' } }], legacy.doc))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(legacy.ipc).toHaveLength(0);
+    await expect(legacy.proxy.invoke(setV1, [{ workspace: 'p4repo', patch: { model: 'm1' } }], legacy.doc))
+      .resolves.toEqual(v1Result);
+    expect(legacy.ipc).toEqual([{ channel: setV1.channel, contract: hostIpcFingerprint(setV1) }]);
+  } finally {
+    legacy.close();
+  }
+});
+
+it('negotiates nav-index v2 when the Host offers it and keeps the old contract on legacy Host', async () => {
+  const v1 = findHostIpcEntry('local-db:messages:nav-index')!;
+  const v2 = findHostIpcEntry('local-db:messages:nav-index:v2')!;
+  const v2Result = {
+    entries: [{
+      id: 'u-img', sender: { createdAt: '2026-01-01T00:00:00.000Z' }, isOwn: true,
+      preview: '', attachmentsOnly: 1, attachmentKind: 'image',
+    }],
+    hasMore: false, nextCursor: null, clearedAtMs: null,
+  };
+  const current = fakeHost();
+  current.host.offered.set(v1.channel, hostIpcFingerprint(v1));
+  current.host.offered.set(v2.channel, hostIpcFingerprint(v2));
+  current.host.replies.push(() => ({ status: 200, body: { ok: true, result: v2Result } }));
+  await expect(current.proxy().invoke(v1, ['s1'])).resolves.toEqual(v2Result);
+  expect(current.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v2));
+
+  const v1Result = {
+    entries: [{
+      id: 'u-img', sender: { createdAt: '2026-01-01T00:00:00.000Z' }, isOwn: true,
+      preview: '', attachmentsOnly: 1,
+    }],
+    hasMore: false, nextCursor: null, clearedAtMs: null,
+  };
+  const legacy = fakeHost();
+  legacy.host.offered.set(v1.channel, hostIpcFingerprint(v1));
+  legacy.host.replies.push(() => ({ status: 200, body: { ok: true, result: v1Result } }));
+  await expect(legacy.proxy().invoke(v1, ['s1'])).resolves.toEqual(v1Result);
+  expect(legacy.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v1));
+});
+
+it('keeps GitHub release sign-in in Desktop while forwarding install, check and update to Host', async () => {
+  const installEntry = findHostIpcEntry('ghosts:install-github-release')!;
+  const releaseEntry = findHostIpcEntry('ghosts:github-release')!;
+  const owner = { dataOwnerId: 'owner-1', ownerGeneration: 1, canEnterApp: true };
+  const controller = new AbortController();
+  const stream = { id: 'stream-gh', instance: 'host-a', owner, signal: controller.signal };
+  const ipc: Array<{ channel: string; contract: string | null; args: unknown[] }> = [];
+  const currentRelease = { status: 'current', release: { version: '1.0.0', assetId: 1, sha256: 'a'.repeat(64), size: 100, prerelease: false } };
+  const replies = [
+    currentRelease,
+    { status: 'installed', instanceId: 'local:demo', version: '1.0.0' },
+  ];
+  const proxy = createHostIpcProxy({
+    baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: stream.instance,
+    readOwner: () => owner, applyAuthState() {}, modelConnection: () => stream,
+    fetch: async (url, init) => {
+      const pathname = new URL(String(url)).pathname;
+      if (pathname === '/control/ipc-manifest') {
+        return Response.json({
+          protocol: 1, instanceId: stream.instance,
+          entries: [installEntry, releaseEntry].map((entry) => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
+        });
+      }
+      if (pathname.endsWith('document-lifetime')) {
+        return Response.json({ ok: true, result: 'ticket' });
+      }
+      const channel = decodeURIComponent(pathname.slice('/api/ipc/'.length));
+      const body = JSON.parse(String(init?.body ?? '{}')) as { args?: unknown[] };
+      ipc.push({ channel, contract: new Headers(init?.headers).get(HOST_IPC_CONTRACT_HEADER), args: body.args ?? [] });
+      return Response.json({ ok: true, result: replies.shift() });
+    },
+  });
+  const handles = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  const openGithubSignIn = vi.fn(() => true);
+  const refuse = () => { throw new Error('unexpected sender tier'); };
+  registerHostIpcProxies({
+    ipcMain: { removeHandler: (ch) => { handles.delete(ch); }, handle: (ch, fn) => { handles.set(ch, fn as never); } },
+    proxy,
+    entries: [installEntry, releaseEntry],
+    openGithubSignIn,
+    admit: {
+      'trusted-app-renderer': (event) => { if (!(event as { trusted?: boolean }).trusted) throw new Error('untrusted'); },
+      'trusted-main-shell-renderer': refuse,
+      'trusted-main-window-main-frame': refuse,
+    },
+  });
+
+  try {
+    const sender = Object.assign(new EventEmitter(), { id: 7 });
+    await expect(handles.get(installEntry.channel)!({ sender, trusted: false }, 'sign-in')).rejects.toThrow('untrusted');
+    await expect(handles.get(releaseEntry.channel)!({ sender, trusted: false }, 'sign-in', 'local:demo')).rejects.toThrow('untrusted');
+    expect(openGithubSignIn).not.toHaveBeenCalled();
+
+    await expect(handles.get(installEntry.channel)!({ sender, trusted: true }, 'sign-in')).resolves.toBe(true);
+    await expect(handles.get(releaseEntry.channel)!({ sender, trusted: true }, 'sign-in', 'local:demo')).resolves.toBe(true);
+    expect(openGithubSignIn).toHaveBeenCalledTimes(2);
+    expect(ipc).toHaveLength(0);
+
+    await expect(handles.get(releaseEntry.channel)!({ sender, trusted: true }, 'check', 'local:demo')).resolves.toEqual(currentRelease);
+    await expect(handles.get(installEntry.channel)!({ sender, trusted: true }, 'install', 'https://github.com/acme/demo', 'install:11111111-1111-1111-1111-111111111111'))
+      .resolves.toEqual({ status: 'installed', instanceId: 'local:demo', version: '1.0.0' });
+    expect(ipc.map(call => ({ channel: call.channel, contract: call.contract }))).toEqual([
+      { channel: releaseEntry.channel, contract: hostIpcFingerprint(releaseEntry) },
+      { channel: installEntry.channel, contract: hostIpcFingerprint(installEntry) },
+    ]);
+  } finally {
+    controller.abort();
+  }
 });

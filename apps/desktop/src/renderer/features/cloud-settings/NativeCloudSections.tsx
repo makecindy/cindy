@@ -18,6 +18,11 @@ import type { LocalePreference } from '@/i18n';
 import { LspBetaCellView } from '@/components/settings/LspBetaCell';
 import { BuiltinToolsSectionView } from '@/components/settings/BuiltinToolsSection';
 import {
+  CodexCompactionCardView,
+  CompactionSectionView,
+} from '@/components/settings/CompactionSection';
+import {
+  AndroidAutomationHeader,
   BrowserAutomationHeader,
   ComputerAutomationHeader,
   ComputerUseSectionHeader,
@@ -61,6 +66,8 @@ import type {
 
 type Props = {
   tab: CloudSettingsTab;
+  active?: boolean;
+  modelsReadOnly?: boolean;
   deviceId: string;
   name: string;
   states: Partial<Record<CloudSettingsDomain, CloudSettingsState>>;
@@ -69,6 +76,7 @@ type Props = {
   appVersion?: string;
   trial: boolean;
   memoryAgentRows?: boolean;
+  autoUpdate?: ReactNode;
   unreadableNotice?: { reload(): void; disabled: boolean };
   stale?: (domain: CloudSettingsDomain) => boolean;
   save(
@@ -120,9 +128,11 @@ export const CLOUD_GROUP_TITLE_KEYS: Partial<Record<CloudSettingsDomain, string>
   collaboration: 'settings.sections.collaboration',
   agentResource: 'settings.agentResource.title',
   gitSafety: 'settings.sections.gitSafety',
+  gitSafetyMode: 'settings.sections.gitSafety',
   lsp: 'settings.sections.experimental',
   personalization: 'settings.personalization.subtitle',
   memory: 'settings.memory.title',
+  codexCompaction: 'settings.compaction.title',
   subagentModel: 'settings.subagentModels.title',
   auxiliaryModel: 'settings.sections.auxiliaryModels',
   terminal: 'settings.terminalShell.title',
@@ -132,6 +142,7 @@ export const CLOUD_GROUP_TITLE_KEYS: Partial<Record<CloudSettingsDomain, string>
   browserTools: 'settings.computerUse.browser.title',
   browserBackend: 'settings.computerUse.browserBackend.title',
   computerTools: 'settings.computerUse.directControl.title',
+  androidTools: 'settings.computerUse.android.title',
   databaseWarning: 'settings.about.storage.databaseSectionTitle',
   privacy: 'settings.about.analyticsLabel',
   desktopNotifications: 'settings.about.debugLogLabel',
@@ -157,16 +168,23 @@ function Resource({
 }) {
   const { t } = useTranslation();
   const [maxDraft, setMaxDraft] = useState<string | null>(null);
+  const [depthDraft, setDepthDraft] = useState<string | null>(null);
   useEffect(() => {
-    changed('agentResource', maxDraft !== null);
-  }, [maxDraft, changed]);
+    changed('agentResource', maxDraft !== null || depthDraft !== null);
+  }, [maxDraft, depthDraft, changed]);
+  const rawDepth = num(state, 'maxDelegationDepth');
+  const defaultDepth = Number(state.defaults?.maxDelegationDepth ?? 4);
   const settings = {
     maxConcurrentCommands: num(state, 'maxConcurrentCommands'),
     processPriority: String(state.value?.processPriority) as 'normal' | 'low' | 'lowest',
     capToolchainThreads: bool(state, 'capToolchainThreads'),
+    maxDelegationDepth: Number.isFinite(rawDepth) ? rawDepth : (Number.isFinite(defaultDepth) ? defaultDepth : 4),
     isCustomized: state.isCustomized,
     customizedKeys: state.customizedKeys,
-    defaults: state.defaults,
+    defaults: {
+      ...(state.defaults ?? {}),
+      maxDelegationDepth: Number.isFinite(defaultDepth) ? defaultDepth : 4,
+    },
   } as ComponentProps<typeof AgentResourceSectionView>['settings'];
   const presets = {
     full: { maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false },
@@ -196,6 +214,8 @@ function Resource({
       applyingPreset={disabled}
       maxDraft={maxDraft}
       setMaxDraft={setMaxDraft}
+      depthDraft={depthDraft}
+      setDepthDraft={setDepthDraft}
       persist={(key, value) => void commit({ [key]: value })}
       applyPreset={async (id) => {
         if (id === 'balanced' && !cpuCount) {
@@ -203,6 +223,7 @@ function Resource({
           return;
         }
         setMaxDraft(null);
+        setDepthDraft(null);
         await commit(presets[id]);
       }}
       reset={() => void commit({}, Object.keys(state.defaults ?? {}))}
@@ -267,6 +288,7 @@ function Storage({
 export function NativeCloudSections(props: Props) {
   const {
     tab,
+    active = true,
     states,
     save,
     disabled,
@@ -422,6 +444,20 @@ export function NativeCloudSections(props: Props) {
               headingStatus={keptStatus(['agentResource'])}
             />)}
         {unreadableHere(['agentResource'], 'settings-agent-resource', 'py-[18px]')}
+        {!trial && unreadableHere(['gitSafetyMode'], 'settings-search-target-general-git-safety', 'py-[18px]')}
+        {!trial &&
+          ready('gitSafetyMode') &&
+          generalSection(
+            'settings-search-target-general-git-safety',
+            <GitSafetySectionView
+              headingStatus={keptStatus(['gitSafetyMode'])}
+              mode={String(s('gitSafetyMode').value?.mode) as 'off' | 'existing-git' | 'all-projects'}
+              saving={disabled}
+              isCustomized={c('gitSafetyMode')}
+              handleModeChange={(mode) => void attempt('gitSafetyMode', { mode })}
+              handleReset={() => void reset('gitSafetyMode')}
+            />,
+          )}
         {trial && unreadableHere(['gitSafety'], 'settings-search-target-general-git-safety', 'py-[18px]')}
         {trial &&
           ready('gitSafety') &&
@@ -530,8 +566,22 @@ export function NativeCloudSections(props: Props) {
               agentRows={memoryAgentRows}
             />,
           )}
+        {unreadableHere(['codexCompaction'], 'settings-search-target-codex-compaction')}
+        {ready('codexCompaction') &&
+          section(
+            'settings-search-target-codex-compaction',
+            <CompactionSectionView headingStatus={keptStatus(['codexCompaction'])}>
+              <CodexCompactionCardView
+                enabled={bool(s('codexCompaction'), 'serverEnabled')}
+                isCustomized={c('codexCompaction')}
+                disabled={disabled}
+                onChange={(next) => void attempt('codexCompaction', { serverEnabled: next })}
+                onReset={() => void reset('codexCompaction')}
+              />
+            </CompactionSectionView>,
+          )}
         {unreadableHere(['subagentModel'], 'settings-search-target-personalization-subagents')}
-        {ready('subagentModel') &&
+        {active && ready('subagentModel') &&
           section(
             'settings-search-target-personalization-subagents',
             <CloudSubagentSettings
@@ -539,7 +589,7 @@ export function NativeCloudSections(props: Props) {
               state={s('subagentModel')}
               deviceId={deviceId}
               disabled={disabled}
-              attempt={confirmSave}
+              attempt={props.modelsReadOnly ? undefined : confirmSave}
             />,
           )}
         {unreadableHere(['auxiliaryModel'], 'settings-search-target-personalization-auxiliary-models')}
@@ -550,7 +600,7 @@ export function NativeCloudSections(props: Props) {
               headingStatus={keptStatus(['auxiliaryModel'])}
               state={s('auxiliaryModel')}
               disabled={disabled}
-              attempt={confirmSave}
+              attempt={props.modelsReadOnly ? undefined : confirmSave}
             />,
           )}
         {unreadableHere(['terminal'], 'settings-search-target-personalization-terminal-shell')}
@@ -712,6 +762,21 @@ export function NativeCloudSections(props: Props) {
             </SettingsCard>
           </>
         )}
+        {unreadableHere(['androidTools'], 'automation-android', '')}
+        {ready('androidTools') && (
+          <>
+            <div aria-hidden="true" className="h-px bg-[var(--settings-theme-card-border)]" />
+            <SettingsCard id="automation-android">
+              <AndroidAutomationHeader
+                headingStatus={keptStatus(['androidTools'])}
+                checked={bool(s('androidTools'), 'android')}
+                disabled={disabled}
+                onChange={(next) => void attempt('androidTools', { android: next })}
+                reset={keyReset('androidTools', 'android')}
+              />
+            </SettingsCard>
+          </>
+        )}
       </div>
     );
   if (tab === 'storage' && !ready('databaseWarning'))
@@ -759,6 +824,7 @@ export function NativeCloudSections(props: Props) {
                 <InfoRow label={t('settings.about.appVersionLabel')} value={appVersion} />
               </>
             )}
+            {props.autoUpdate}
             {ready('privacy') && (
               <AnalyticsToggleView
                 customized={c('privacy')}

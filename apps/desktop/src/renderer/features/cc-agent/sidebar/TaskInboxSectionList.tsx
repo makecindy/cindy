@@ -50,7 +50,7 @@ export interface TaskInboxSectionPreview {
   lessLabel?: string;
 }
 
-interface TaskInboxSectionListProps<T> extends TaskInboxSectionPreview {
+export interface TaskInboxSectionListProps<T> extends TaskInboxSectionPreview {
   id: string;
   label: string;
   items: readonly T[];
@@ -60,16 +60,19 @@ interface TaskInboxSectionListProps<T> extends TaskInboxSectionPreview {
   testId?: string;
   headerAction?: ReactNode;
   collapsedByDefault?: boolean;
+  collapse?: { collapsed: boolean; setCollapsed: (collapsed: boolean) => void };
   sessionVariant?: 'text' | 'list';
   empty?: ReactNode;
 }
 
 export function TaskInboxSectionList<T>({
   id, label, items, itemKey, renderItem, expansion, count = items.length, testId, headerAction,
-  collapsedByDefault = false, sessionVariant, previewLimit = 20, moreLabel, lessLabel, empty,
+  collapsedByDefault = false, collapse, sessionVariant, previewLimit = 20, moreLabel, lessLabel, empty,
 }: TaskInboxSectionListProps<T>) {
   const { t } = useTranslation();
-  const [collapsed, setCollapsed] = useState(collapsedByDefault);
+  const [localCollapsed, setLocalCollapsed] = useState(collapsedByDefault);
+  const collapsed = collapse?.collapsed ?? localCollapsed;
+  const setCollapsed = collapse?.setCollapsed ?? setLocalCollapsed;
   const expanded = expansion.expandedSections.has(id);
   const visible = expanded ? items : items.slice(0, previewLimit);
   const hasOverflow = items.length > previewLimit;
@@ -81,7 +84,7 @@ export function TaskInboxSectionList<T>({
         'flex h-6 w-full min-w-0 items-center gap-1 rounded-full pl-3 text-11 font-medium tracking-[0.01em] text-[var(--cmd-palette-item-meta)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]',
         sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
       )}
-      onClick={() => setCollapsed(previous => !previous)}
+      onClick={() => setCollapsed(!collapsed)}
     >
       <span className="truncate">{label}</span>
       {collapsed ? (

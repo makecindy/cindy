@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "companion-wallpapers:delete-entry",
+  "row": "| `companion-wallpapers:delete-entry` | invoke | contract | — | 0 | `appearance-settings-ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

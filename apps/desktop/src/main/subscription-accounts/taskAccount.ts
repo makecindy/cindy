@@ -1,11 +1,62 @@
+import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { readAccountBinding } from './store.js';
-import { accountProviderId, pinnedOwnAccount, resolveSubscriptionPoolProvider } from './placement.js';
-import { legacyApiKeyPoolBinding } from './apiKeyMembers.js';
+import { deleteAccountBindings, readAccountBinding, readPool, writeAccountBindings } from './store.js';
+import { accountProviderId, pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider, type SubscriptionPoolProviderRef } from './placement.js';
+import { apiKeyPoolMembers, legacyApiKeyPoolBinding } from './apiKeyMembers.js';
 
-export function readSessionBoundSubscriptionAccount(sessionId: string, providerId: string): string | undefined {
+export function readSessionBoundSubscriptionAccount(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): string | undefined {
   const ref = resolveSubscriptionPoolProvider(providerId);
-  return ref ? readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId : undefined;
+  if (!ref) return undefined;
+  if (nativeSessionId) {
+    const nativeBound = readAccountBinding(`native:${nativeSessionId}`, ref.kind)?.accountId;
+    if (nativeBound) return nativeBound;
+  }
+  return readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId;
+}
+
+function offersAccount(ref: SubscriptionPoolProviderRef, accountId: string): boolean {
+  return providerAccounts(ref.kind, readPool(ref.kind)?.accounts ?? [], ref.providerId).some(account => account.id === accountId)
+    || (ref.kind === 'openai' && apiKeyPoolMembers(ref.providerId).some(member => member.id === accountId));
+}
+
+export function subscriptionAccountOffered(providerId: string, accountId: string): boolean {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  return !!ref && (offersAccount(ref, accountId)
+    || accountId === (readPool(ref.kind) ? pinnedOwnAccount(ref) : ref.ownAccount));
+}
+
+export async function bindSessionSubscriptionAccount(
+  sessionId: string,
+  providerId: string,
+  accountId: string,
+  options: TaskAccountBindingOptions = {},
+): Promise<boolean> {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return false;
+  const bound = readAccountBinding(`task:${sessionId}`, ref.kind);
+  if (bound && bound.accountId !== accountId && !options.replace) return false;
+  const native = options.sdkSessionId ? readAccountBinding(`native:${options.sdkSessionId}`, ref.kind) : undefined;
+  const prepare = needsAccountRecovery(accountId, bound?.accountId, native?.accountId) && options.prepareChange;
+  if (!prepare && bound?.accountId === accountId && (bound.via ?? ref.kind) === ref.providerId) return true;
+  if (!offersAccount(ref, accountId)) return false;
+  if (prepare && (!await prepare() || !offersAccount(ref, accountId))) return false;
+  await writeAccountBindings([`task:${sessionId}`], ref.kind, accountId, ref.providerId, options.assertCurrent, options.onReplaced);
+  return true;
+}
+
+export async function clearSessionSubscriptionAccount(
+  sessionId: string,
+  providerId: string,
+): Promise<boolean> {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return false;
+  if (!readAccountBinding(`task:${sessionId}`, ref.kind)) return false;
+  await deleteAccountBindings([`task:${sessionId}`], ref.kind);
+  return true;
 }
 
 export interface TaskAccountSession {

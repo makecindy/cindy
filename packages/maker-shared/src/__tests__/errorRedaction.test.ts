@@ -1,11 +1,15 @@
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   redactSensitiveText,
   redactSensitiveTextDeep,
   parseAgentErrorCode,
+  localizeSubscriptionAccountError,
+  isAccountUsageLimitReachedText,
+  matchesDeterministicUsageExhaustionText,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   isAcpPluginUpdateInterruption,
+  isAcpTransientExecutorStepErrorMessage,
 } from '../errorRedaction';
 
 it('does not infer update presentation from exit reason, exit code or loosely matching text', () => {
@@ -24,12 +28,106 @@ it('does not infer update presentation from exit reason, exit code or loosely ma
   expect(isAcpPluginUpdateInterruption(`upstream: LAZY_CREATE_FAILED: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`)).toBe(false);
 });
 
+it('matches only the Antigravity missing tool-step executor error signature', () => {
+  const realError =
+    'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED';
+  expect(isAcpTransientExecutorStepErrorMessage(realError, 'acp-request-failed')).toBe(true);
+  expect(isAcpTransientExecutorStepErrorMessage(realError)).toBe(true);
+  expect(isAcpTransientExecutorStepErrorMessage(realError, '')).toBe(true);
+  expect(isAcpTransientExecutorStepErrorMessage(realError, 'turn-failed')).toBe(false);
+  expect(
+    isAcpTransientExecutorStepErrorMessage(
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 0, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      'acp-request-failed',
+    ),
+  ).toBe(true);
+  expect(
+    isAcpTransientExecutorStepErrorMessage(
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_RUN_COMMAND',
+      'acp-request-failed',
+    ),
+  ).toBe(false);
+  expect(
+    isAcpTransientExecutorStepErrorMessage(
+      'ACP session/prompt failed (-32603): agent executor error: something else',
+      'acp-request-failed',
+    ),
+  ).toBe(false);
+});
+
 it('recognizes only the registered quota handoff code, including host error wrappers', () => {
   for (const prefix of ['', '[IPC_ERROR] LAZY_CREATE_FAILED: ']) {
     expect(parseAgentErrorCode(`${prefix}[AUTO_REVIEW_UNAVAILABLE_QUOTA] safe fallback`))
       .toEqual({ code: 'AUTO_REVIEW_UNAVAILABLE_QUOTA', fallback: 'safe fallback' });
   }
   expect(parseAgentErrorCode('[AUTO_REVIEW_UNAVAILABLE_UNKNOWN] diagnostic')).toBeNull();
+});
+
+describe('provider group member cooling diagnostic localization', () => {
+  beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(1_899_999_999_000); });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  const translate = (key: string, options?: { resetAt: string; model?: string }) =>
+    [key, options?.model, options?.resetAt].filter(Boolean).join('|');
+
+  it.each(['', 'LAZY_CREATE_FAILED: ', 'REHYDRATE_FAILED: ', "Error invoking remote method 'send': Error: [IPC_ERROR] LAZY_CREATE_FAILED: "])(
+    'formats model and viewer-local cooldown end time through %s without misclassifying as pool exhaustion',
+    (prefix) => {
+      const resetAtMs = 1_900_000_000_000;
+      const raw = `${prefix}[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=${resetAtMs}`;
+      const expectedTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(resetAtMs));
+      expect(parseAgentErrorCode(raw)?.code).toBe('REMOTE_AGENT_GROUP_COOLING');
+      expect(localizeSubscriptionAccountError(raw, translate, 'zh-CN')).toBe(
+        `chat.subscriptionAccountError.providerGroupModelCoolingUntil|claude-fable-5-2|${expectedTime}`,
+      );
+      expect(localizeSubscriptionAccountError(raw, translate, 'zh-Hans-x-lzh')).toBe(
+        `chat.subscriptionAccountError.providerGroupModelCoolingUntil|claude-fable-5-2|${new Intl.DateTimeFormat('zh-Hans', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(resetAtMs))}`,
+      );
+      expect(isAccountUsageLimitReachedText(raw)).toBe(false);
+      expect(matchesDeterministicUsageExhaustionText(raw)).toBe(false);
+    },
+  );
+
+  it('falls back cleanly when reset time or model metadata is absent or expired and fills {{model}} for resetAt-only translators', () => {
+    const resetAtMs = 1_900_000_000_000;
+    const expectedTime = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(resetAtMs));
+    const resetOnlyTranslator = (key: string, options?: { resetAt: string }) => {
+      const templates: Record<string, string> = {
+        'chat.subscriptionAccountError.providerGroupModelCoolingUntil': 'Model {{model}} cooling until {{resetAt}}',
+        'chat.subscriptionAccountError.providerGroupModelCooling': 'Model {{model}} cooling',
+      };
+      const raw = templates[key] ?? key;
+      return options?.resetAt ? raw.replaceAll('{{resetAt}}', () => options.resetAt) : raw;
+    };
+
+    expect(
+      localizeSubscriptionAccountError(
+        `[REMOTE_AGENT_GROUP_COOLING] cooling\nmodel=claude-fable-5-2\nresetAtMs=${resetAtMs}`,
+        resetOnlyTranslator,
+        'en',
+      ),
+    ).toBe(`Model claude-fable-5-2 cooling until ${expectedTime}`);
+
+    expect(
+      localizeSubscriptionAccountError(
+        '[REMOTE_AGENT_GROUP_COOLING] cooling\nmodel=claude-fable-5-2\nresetAtMs=100',
+        resetOnlyTranslator,
+        'en',
+      ),
+    ).toBe('Model claude-fable-5-2 cooling');
+
+    expect(
+      localizeSubscriptionAccountError(
+        `[REMOTE_AGENT_GROUP_COOLING] cooling\nresetAtMs=${resetAtMs}`,
+        translate,
+        'en',
+      ),
+    ).toBe(`chat.subscriptionAccountError.providerGroupCoolingUntil|${expectedTime}`);
+
+    expect(
+      localizeSubscriptionAccountError('[REMOTE_AGENT_GROUP_COOLING] cooling', translate, 'en'),
+    ).toBe('chat.subscriptionAccountError.providerGroupCooling');
+  });
 });
 
 describe('redactSensitiveTextDeep', () => {
@@ -193,4 +291,26 @@ describe('properties from fix history', () => {
       { seed: 20261251, numRuns: 300 },
     );
   });
+});
+
+it('shows the cooling time without displaying model metadata that contains credentials or control characters', () => {
+  for (const model of ['api_key=fixture-value', 'Bearer sample', 'demo\u2028alias', 'demo\u202ealias', 'x{{resetAt}}']) {
+    const label = localizeSubscriptionAccountError(
+      '[REMOTE_AGENT_GROUP_COOLING] model unavailable\nmodel=' + model + '\nresetAtMs=1900000000000',
+      (key, options) => options?.model ?? key,
+      'en',
+    );
+    expect(label).toBe('chat.subscriptionAccountError.providerGroupCoolingUntil');
+  }
+});
+
+it('omits expired or unrepresentable reset times without making a reset-only translator fail', () => {
+  for (const reset of [1, Number.MAX_SAFE_INTEGER]) {
+    const label = localizeSubscriptionAccountError(
+      '[REMOTE_AGENT_GROUP_COOLING] model unavailable\nmodel=team/model-x:preview\nresetAtMs=' + reset,
+      (key, options) => [key, options?.model, options?.resetAt.length].join(' '),
+      'en',
+    );
+    expect(label).toBe('chat.subscriptionAccountError.providerGroupModelCooling team/model-x:preview 0');
+  }
 });

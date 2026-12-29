@@ -61,7 +61,11 @@ vi.mock('../runners/_shared', () => ({
 
 import { MakerScheduleRunner } from '../runner.desktop';
 import { projectQuietScheduledOutput, revealScheduledOutput, hasVisibleScheduledOutput } from '../silent-output.js';
-import { isUnattendedTurn, noteUnattendedAsyncQuestionOpened } from '../../mcp-integrations/unattendedTurn';
+import {
+  isUnattendedTurn,
+  noteUnattendedAsyncQuestionOpened,
+  noteUnattendedPermissionBlocked,
+} from '../../mcp-integrations/unattendedTurn';
 
 type SessionSendOptions = Parameters<Session['send']>[1];
 type SendImpl = (
@@ -1355,6 +1359,43 @@ describe('MakerScheduleRunner pre-dispatch model/route refusal notification', ()
     expect(notifier.notify).toHaveBeenCalledTimes(1);
     expect(notifier.notify.mock.calls[0][1]).toMatchObject({
       id: 'run-async-direct',
+      status: 'success',
+    });
+  });
+
+  it('unsilences a silentWhenIdle run and surfaces permissionBlocked when unattended permissions are blocked', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session, { silenced: true });
+    runner.attachScheduler({
+      isRunSilenced: () => true,
+      notifyRun: vi.fn(() => true),
+      isRunAbandoned: () => false,
+    } as unknown as Scheduler);
+
+    const firePromise = runner.fire(
+      baseSchedule({ silentWhenIdle: true }),
+      createFireContext('run-perm-blocked'),
+    );
+    await vi.waitFor(() => {
+      expect(mocks.createMessage).toHaveBeenCalled();
+      expect(isUnattendedTurn(h.session.id)).toBe(true);
+    });
+
+    noteUnattendedPermissionBlocked(h.session.id, 'mcp__cindy__ghost_call');
+    noteUnattendedPermissionBlocked(h.session.id, 'Shell');
+    h.emit({ type: 'text', data: 'Could not run tools without approval.' });
+    h.emit({ type: 'done', data: {} });
+    const result = await firePromise;
+
+    expect(result.permissionBlocked).toEqual({
+      count: 2,
+      tools: ['mcp__cindy__ghost_call', 'Shell'],
+    });
+    expect(result.resultText).toContain('[permission blocked]');
+    expect(result.resultText).toContain('mcp__cindy__ghost_call, Shell');
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(notifier.notify.mock.calls[0][1]).toMatchObject({
+      id: 'run-perm-blocked',
       status: 'success',
     });
   });

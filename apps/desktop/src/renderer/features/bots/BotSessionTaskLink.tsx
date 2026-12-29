@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
@@ -20,12 +20,14 @@ import * as sessionService from '@/lib/sessionService';
 import type { Session } from '@/lib/ccAgent.types';
 import type { BotCollaborationMeta } from '../../../shared/botCollaboration';
 import type { BotDelegationView } from '../../../shared/botDelegation';
+import { BotGroupViewSessionContext } from './botGroupViewSessionContext';
 import { useBotDelegationRecord } from './botDelegationHistory';
 import { canonicalBotSession, pickRemoteBotForSession } from './botSessionOwners';
 import { cloudRemoteBots, withoutShadowedBots } from './companionCloudPresentation';
 import { useCompanionCloud } from './companionCloudStore';
 import { useBotProfiles } from './botStore';
 import { useRemoteBots } from './useRemoteBots';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 export interface BotTaskSessionRef {
   row: BotDelegationView | null;
@@ -42,6 +44,7 @@ export interface BotTaskSessionRef {
 
 export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string): BotTaskSessionRef {
   const navigate = useNavigate();
+  const viewSession = useContext(BotGroupViewSessionContext);
   const { row, resolved, stale } = useBotDelegationRecord(sessionId ?? card.parentSessionId, card.delegationId);
   const targetId = row?.childSessionId ?? card.childSessionId;
   const [session, setSession] = useState<Session | null>(null);
@@ -175,6 +178,10 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
 
   const open = useCallback(() => {
     if (!targetId || originConflict) return;
+    if (viewSession) {
+      viewSession(targetId, sourceDevice ?? session?.deviceLinkDeviceId ?? 'local');
+      return;
+    }
     const rawRoute =
       typeof window !== 'undefined'
         ? (window.location.hash.replace(/^#/, '') || window.location.pathname)
@@ -192,17 +199,17 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
       parentSessionId &&
       parentPartner
     ) {
-      void openBotGlanceTab({
+      void settleUserSidebarOpen(openBotGlanceTab({
         sessionId: parentSessionId,
         bot: parentPartner,
         selectedTaskId: targetId,
         selectedTaskDeviceId: session ? session.deviceLinkDeviceId ?? null : sourceDevice ?? null,
         userInitiated: true,
-      });
+      }));
       return;
     }
     void resolveSessionRoute(targetId, session ?? undefined).then((route) => navigate(route));
-  }, [navigate, navigationMode, originConflict, parentPartner, parentSessionId, rightSidebarHost, session, sourceDevice, targetId]);
+  }, [navigate, navigationMode, originConflict, parentPartner, parentSessionId, rightSidebarHost, session, sourceDevice, targetId, viewSession]);
   return {
     row: row ?? null,
     resolved: resolved === true,

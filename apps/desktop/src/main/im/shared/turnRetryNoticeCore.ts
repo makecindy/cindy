@@ -1,15 +1,25 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 
 import {
+  ACP_ACTION_REQUIRED_REASON,
+  formatAcpActionRequiredMessage,
+  readAcpActionRequiredDetails,
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
+  isAcpAccountLicenseRequiredError,
+  isAcpAccountVerificationRequiredError,
+  isAcpSignInRequiredStartupError,
+  isAcpTransientExecutorStepErrorMessage,
   localizeUnavailableModelGroup,
-  localizeSubscriptionAccountError,
   parseAgentErrorCode,
   redactSensitiveText,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
+import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 import {
   isAutoReviewConfirmUndeliveredNotice,
   isAutoReviewUnavailableNotice,
@@ -24,7 +34,11 @@ import {
 
 import { isQuotaExhaustedErrorMessage } from '../../../shared/providerErrors.js';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits.js';
+import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { createImText } from './imTextCore.js';
+
+type SignInEngine = Pick<PluginEngineView, 'name' | 'accounts'>
+  & Partial<Pick<PluginEngineView, 'providerId' | 'ghostId' | 'harnessBrand'>>;
 
 export interface QuotaFailureNoticeOptions {
   providerLabel?: string | null;
@@ -55,6 +69,8 @@ const LOCALIZABLE_REMOTE_ERROR_CODES: ReadonlySet<string> = new Set([
   'REMOTE_AGENT_RESUME_REJECTED',
   'REMOTE_AGENT_INVALID',
   'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
+  'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
+  'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED',
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
   'REMOTE_AGENT_FORK_FAILED',
   'REMOTE_AGENT_SHARE_PAUSED',
@@ -97,6 +113,7 @@ const REMOTE_AGENT_ROUTE_SWITCH_CODES: ReadonlySet<string> = new Set([
   'REMOTE_AGENT_UNAVAILABLE',
   'REMOTE_AGENT_UNSUPPORTED',
   'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
+  'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
   'REMOTE_AGENT_SHARE_PAUSED',
   'REMOTE_AGENT_SHARE_REMOVED',
@@ -293,11 +310,20 @@ export function createTurnRetryNotices(
     return imText('imBot.text.shared.openAiReconnect');
   }
 
-  function subscriptionAccountErrorNotice(data: unknown): string | null {
+  function subscriptionAccountErrorNotice(data: unknown, engine?: SignInEngine): string | null {
     if (data === null || data === undefined) return null;
-    const message = data instanceof Error ? data.message : terminalErrorRecord(data).message;
+    const { message, reason } = terminalErrorRecord(data);
     if (!message) return null;
-    return localizeSubscriptionAccountError(
+    if (engine && !engine.accounts?.methods.length && (
+      isAcpSignInRequiredStartupError(message)
+      || parseAgentErrorCode(message)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+      || (reason === 'acp-auth-required'
+        && !isAcpAccountVerificationRequiredError(message, reason)
+        && !isAcpAccountLicenseRequiredError(message, reason))
+    )) {
+      return imText('chat.errorBanner.pluginLoginRequired', { pluginName: engine.name });
+    }
+    return localizeSubscriptionSelectionError(
       message,
       (key, vars) => imText(key, vars),
       getLocale(),
@@ -372,7 +398,8 @@ export function createTurnRetryNotices(
       code === 'MODEL_SELECTION_UNAVAILABLE'
         ? localizeUnavailableModelGroup(message, (key, vars) => imText(key, vars))
         : null;
-    const headline = unavailableGroup
+    const headline = (isCodexModelAccessDeniedMessage(message) ? imText('chat.errorBanner.modelAccessDenied') : null)
+      ?? unavailableGroup
       ?? (code === 'REMOTE_AGENT_OFFLINE' && device
         ? imText('imBot.text.shared.remoteAgent.offlineNamed', { device })
         : code === 'REMOTE_AGENT_ACCESS_DENIED' && device
@@ -396,7 +423,20 @@ export function createTurnRetryNotices(
     ].join('\n');
   }
 
-  function terminalErrorNotice(data: unknown, options?: QuotaFailureNoticeOptions): string | null {
+  function actionRequiredNotice(data: unknown, engine?: SignInEngine): string | null {
+    if (!data || typeof data !== 'object' || !('reason' in data) || data.reason !== ACP_ACTION_REQUIRED_REASON) return null;
+    const { message, actionRequired } = data as { message?: unknown; actionRequired?: unknown };
+    const name = engine?.providerId
+      ? pluginEngineHarnessName({ ...engine, providerId: engine.providerId })
+      : engine?.name ?? imText('newChat.pluginEngines.genericName');
+    return typeof message === 'string'
+      ? formatAcpActionRequiredMessage(message, readAcpActionRequiredDetails(actionRequired), getLocale() ?? 'en', name)
+      : null;
+  }
+
+  function terminalErrorNotice(data: unknown, options?: QuotaFailureNoticeOptions, engine?: SignInEngine): string | null {
+    const actionRequired = actionRequiredNotice(data, engine);
+    if (actionRequired !== null) return actionRequired;
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'output-limit') {
       const details = parseOutputLimitDetails((data as { outputLimit?: unknown }).outputLimit);
       const usage = details
@@ -417,6 +457,10 @@ export function createTurnRetryNotices(
     }
     const { message, errorStatus, codexErrorInfo, reason } = terminalErrorRecord(data);
     if (reason === REQUEST_BUDGET_EXCEEDED_REASON) return imText('chat.errorBanner.requestBudgetExceeded');
+    if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return imText('chat.errorBanner.claudeSessionLoginMismatch');
+    if (isAcpTransientExecutorStepErrorMessage(message, reason)) {
+      return imText('chat.errorBanner.acpExecutorStepInterrupted');
+    }
     if (data && typeof data === 'object' && 'reason' in data
       && data.reason === 'provider-rejected-before-dispatch' && message === 'acp-image-prompt-too-large') {
       return imText('chat.errorBanner.acpImagePromptTooLarge');
@@ -427,7 +471,11 @@ export function createTurnRetryNotices(
     return (
       toolLoopFailureNotice(data) ??
       overloadFailureNotice(message, errorStatus, codexErrorInfo) ??
-      (options ? subscriptionAccountErrorNotice(data) : null) ??
+      (options ? subscriptionAccountErrorNotice(data, engine) : null) ??
+      (extractRemoteAgentErrorCode(data) === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED'
+        || extractRemoteAgentErrorCode(data) === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED'
+        ? remoteAgentFailureNotice(data, options)
+        : null) ??
       (options ? quotaFailureNotice(data, options) : null) ??
       remoteAgentFailureNotice(data, options) ??
       (data && typeof data === 'object' && 'reason' in data
@@ -454,5 +502,6 @@ export function createTurnRetryNotices(
     remoteAgentFailureNotice,
     terminalErrorNotice,
     terminalErrorText,
+    actionRequiredNotice,
   };
 }

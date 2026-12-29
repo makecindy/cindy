@@ -9,7 +9,10 @@ import { fileURLToPath } from 'node:url';
 import {
   acquireConcurrencySlot,
   buildTs7Env,
+  capGoMemLimitMb,
   parseCliArgs,
+  readCgroupMemoryLimitBytes,
+  resolveEffectiveMemBytes,
   resolveGoMaxProcs,
   resolveGoMemLimit,
   resolveLocalConcurrency,
@@ -17,6 +20,7 @@ import {
 } from '../run-ts7-typecheck.mjs';
 import {
   HEAP_LIMIT_MB,
+  checkDesktopShard,
   memoryReport,
   parseMemoryUsedMb,
 } from '../../apps/desktop/scripts/typecheck-shard.mjs';
@@ -48,6 +52,8 @@ describe('run-ts7-typecheck env & concurrency helpers', () => {
     assert.equal(resolveLocalConcurrency({ CINDY_TYPECHECK_CONCURRENCY: '0' }, 64 * GiB), 0);
     assert.equal(resolveLocalConcurrency({ CINDY_TYPECHECK_CONCURRENCY: '3' }, 16 * GiB), 3);
     assert.equal(resolveLocalConcurrency({ CI: 'true' }, 16 * GiB), 0);
+    assert.equal(resolveLocalConcurrency({ CI: '1' }, 16 * GiB), 0);
+    assert.equal(resolveLocalConcurrency({ CI: 'false' }, 16 * GiB), 1);
     assert.equal(resolveLocalConcurrency({ GITHUB_ACTIONS: 'true' }, 64 * GiB), 0);
   });
 
@@ -80,6 +86,68 @@ describe('run-ts7-typecheck env & concurrency helpers', () => {
     assert.equal(ciEnv.NODE_OPTIONS, '');
     assert.equal(ciEnv.GOMEMLIMIT, '12288MiB');
     assert.equal(ciEnv.GOMAXPROCS, undefined);
+  });
+
+  it('caps GOMEMLIMIT by cgroup-aware host memory and keeps a reserve for sibling processes', () => {
+    const GiB = 1024 ** 3;
+    assert.equal(resolveEffectiveMemBytes(32 * GiB, 12 * GiB), 12 * GiB);
+    assert.equal(resolveEffectiveMemBytes(32 * GiB, null), 32 * GiB);
+    assert.equal(capGoMemLimitMb(12288, {}, 12 * GiB), 8192);
+    assert.equal(capGoMemLimitMb(12288, {}, 64 * GiB), 12288);
+    assert.equal(capGoMemLimitMb(12288, { CINDY_TYPECHECK_RESERVE_MB: '2048' }, 12 * GiB), 10240);
+    assert.equal(capGoMemLimitMb(12288, { CINDY_TYPECHECK_IGNORE_CGROUP: '1' }, 12 * GiB), 12288);
+    assert.equal(capGoMemLimitMb(12288, {}, 6 * GiB), 2048);
+    assert.equal(resolveGoMemLimit({}, 12288, 12 * GiB), '8192MiB');
+    assert.equal(resolveGoMemLimit({}, 12288, 64 * GiB), '12288MiB');
+    assert.equal(resolveGoMemLimit({ CINDY_TYPECHECK_MEM_LIMIT_MB: '6144' }, 12288, 12 * GiB), '6144MiB');
+
+    const cappedEnv = buildTs7Env(
+      { NODE_OPTIONS: '--max-old-space-size=8192' },
+      { limitMb: 12288, cores: 12, hostMemBytes: 12 * GiB },
+    );
+    assert.equal(cappedEnv.GOMEMLIMIT, '8192MiB');
+  });
+
+  it('keeps explicit memory caps below the budget floor and takes the strictest cgroup ancestor limit', () => {
+    const GiB = 1024 ** 3;
+    assert.equal(capGoMemLimitMb(1024, {}, 16 * GiB), 1024);
+    assert.equal(resolveGoMemLimit({ CINDY_TYPECHECK_MEM_LIMIT_MB: '1024' }, 12288, 16 * GiB), '1024MiB');
+
+    const files = new Map([
+      ['/proc/self/cgroup', '0::/app.slice/app-cindy.scope\n'],
+      ['/sys/fs/cgroup/app.slice/app-cindy.scope/memory.max', `${16 * GiB}\n`],
+      ['/sys/fs/cgroup/app.slice/memory.max', `${8 * GiB}\n`],
+      ['/sys/fs/cgroup/memory.max', 'max\n'],
+    ]);
+    const readFile = (filePath) => {
+      if (!files.has(filePath)) throw Object.assign(new Error(`ENOENT: ${filePath}`), { code: 'ENOENT' });
+      return files.get(filePath);
+    };
+    assert.equal(readCgroupMemoryLimitBytes(readFile), 8 * GiB);
+
+    const rootOnly = new Map([
+      ['/proc/self/cgroup', '0::/x.slice/y.scope\n'],
+      ['/sys/fs/cgroup/memory.max', `${4 * GiB}\n`],
+    ]);
+    const readRootOnly = (filePath) => {
+      if (!rootOnly.has(filePath)) throw Object.assign(new Error(`ENOENT: ${filePath}`), { code: 'ENOENT' });
+      return rootOnly.get(filePath);
+    };
+    assert.equal(readCgroupMemoryLimitBytes(readRootOnly), 4 * GiB);
+  });
+
+  it('parses the cgroup v1 memory controller line and its ancestors', () => {
+    const GiB = 1024 ** 3;
+    const files = new Map([
+      ['/proc/self/cgroup', '4:cpu:/user.slice\n5:memory:/user.slice/user-1000.slice/app.slice/app-cindy.scope\n'],
+      ['/sys/fs/cgroup/memory/user.slice/user-1000.slice/app.slice/app-cindy.scope/memory.limit_in_bytes', `${16 * GiB}\n`],
+      ['/sys/fs/cgroup/memory/user.slice/user-1000.slice/memory.limit_in_bytes', `${10 * GiB}\n`],
+    ]);
+    const readFile = (filePath) => {
+      if (!files.has(filePath)) throw Object.assign(new Error(`ENOENT: ${filePath}`), { code: 'ENOENT' });
+      return files.get(filePath);
+    };
+    assert.equal(readCgroupMemoryLimitBytes(readFile), 10 * GiB);
   });
 
   it('resolves the side-by-side typescript-7 bin explicitly', () => {
@@ -223,6 +291,33 @@ describe('acquireConcurrencySlot', () => {
 });
 
 describe('desktop parallel typecheck shard runner', () => {
+  it('rechecks imported exports after restoring older files and clears diagnostics after repair', async () => {
+    const env = { ...process.env, CI: 'false', GITHUB_ACTIONS: 'false', CINDY_TYPECHECK_CONCURRENCY: '1' };
+    const dir = makeTempDir();
+    const config = 'tsconfig.test.json';
+    fs.writeFileSync(path.join(dir, config), JSON.stringify({ files: ['src.ts', 'api.ts'], compilerOptions: { types: [], skipLibCheck: true } }));
+    const input = path.join(dir, 'src.ts');
+    const api = path.join(dir, 'api.ts');
+    const check = () => checkDesktopShard(dir, config, env);
+    fs.writeFileSync(input, 'import { answer } from "./api.js"; const value: number = answer;');
+    fs.writeFileSync(api, 'export const answer = 42;');
+    assert.equal((await check()).status, 0);
+    fs.writeFileSync(api, 'export const other = 42;');
+    fs.utimesSync(api, 1, 1);
+    const missing = await check();
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stdout, /TS2305/);
+    fs.writeFileSync(api, 'export const answer = "wrong";');
+    const changed = await check();
+    assert.notEqual(changed.status, 0);
+    assert.match(changed.stdout, /TS2322/);
+    fs.writeFileSync(api, 'export const answer = 47;');
+    assert.equal((await check()).status, 0);
+    const ci = await checkDesktopShard(dir, config, { ...env, CI: '1' });
+    assert.equal(ci.status, 0);
+    assert.doesNotMatch(ci.stdout, /^Files:\s+0\s*$/m);
+  });
+
   it('covers every shard verified by check-typecheck-shards.mjs including tsconfig.main-tests-b.json', () => {
     const desktopDir = fileURLToPath(new URL('../../apps/desktop', import.meta.url));
     const checkRun = spawnSync(

@@ -19,6 +19,7 @@ import type { HostIpcBinding, HostIpcHandlerContext } from '../ipc-bindings/inde
 
 export interface BotResourcesCollabPorts extends HostTaskWriteAdmissionDeps {
   profileDir: string;
+  assertRuntime?(): void;
   makerMemory(): Pick<MakerMemoryManager, 'getStore'> | null;
   refreshCompanionResources(session: string): Promise<unknown> | void;
   trustedWindow(ctx: HostIpcHandlerContext): 'main' | 'secondary' | 'other' | null;
@@ -27,9 +28,11 @@ export interface BotResourcesCollabPorts extends HostTaskWriteAdmissionDeps {
   log: Parameters<typeof createCollaborationSettingsCommands>[1];
 }
 
-export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts): Record<string, HostIpcBinding> {
-  const settings = createCollaborationSettingsCommands(ports.profileDir, ports.log);
-  function capture(ctx: HostIpcHandlerContext, write: boolean, windowOnly: boolean, committedReceipt = write) {
+export type BotSettingsPorts = Omit<BotResourcesCollabPorts, 'makerMemory' | 'refreshCompanionResources' | 'publish'>;
+
+export function createBotRequestCapture(ports: Omit<BotSettingsPorts, 'log'>) {
+  return function capture(ctx: HostIpcHandlerContext, write: boolean, windowOnly: boolean, committedReceipt = write) {
+    const role = ports.assertRuntime ? ports.trustedWindow(ctx) : undefined;
     const stamp = { ...ctx.owner };
     const owner = stamp.dataOwnerId;
     if (!owner) throwIpcError('OWNER_CHANGED', 'Active account required');
@@ -41,11 +44,12 @@ export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts)
     const assertSender = () => {
       ctx.signal.throwIfAborted();
       const window = ports.trustedWindow(ctx);
-      if (!window || (windowOnly && window !== 'main' && window !== 'secondary'))
+      if (!window || (role !== undefined && window !== role) || (windowOnly && window !== 'main' && window !== 'secondary'))
         throwIpcError('PERMISSION_DENIED', 'Trusted application window required');
       ctx.assertCallerAuthorized?.();
     };
     const assertAccount = () => {
+      ports.assertRuntime?.();
       if (ports.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(stamp, ports.readOwnerStamp())
         || database !== getCurrentDbClientSnapshot() || (database && database.userId !== owner))
         throwIpcError('OWNER_CHANGED', 'Active account changed');
@@ -65,14 +69,38 @@ export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts)
     };
     const assertRetained = () => {
       assertAccount();
-      assertHold();
-      if (write) ports.assertWritable();
+      if (!ports.assertRuntime) {
+        assertHold();
+        if (write) ports.assertWritable();
+      }
     };
     assertCurrent();
     ctx.registerReplyCheck?.(() => { try { (committedReceipt ? assertDelivery : assertCurrent)(); return true; } catch { return false; } });
-    return { assertCurrent, assertDelivery, assertRetained, assertSender, checkPath, database, userDataDir, stamp, assertWriteAllowed: writable };
-  }
+    const canIndex = ports.assertRuntime && (() => {
+      assertDelivery();
+      if (ports.profileHoldGeneration() !== generation) return false;
+      assertCurrent();
+      return true;
+    });
+    return { canIndex, assertCurrent, assertDelivery, assertRetained, assertSender, checkPath, database, userDataDir, stamp, assertWriteAllowed: writable };
+  };
+}
 
+export function createBotCollaborationBindings(ports: BotSettingsPorts): Record<string, HostIpcBinding> {
+  const capture = createBotRequestCapture(ports);
+  const settings = createCollaborationSettingsCommands(ports.profileDir, ports.log);
+  const bindings: Record<string, HostIpcBinding> = {};
+  for (const key of ['set', 'reset'] as const) {
+    bindings['maker:collaboration-settings:' + key] = (args, ctx) => {
+      const s = capture(ctx, true, false);
+      return settings(key, args, s.assertSender, s.assertCurrent, s.assertDelivery);
+    };
+  }
+  return bindings;
+}
+
+export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts): Record<string, HostIpcBinding> {
+  const capture = createBotRequestCapture(ports);
   const scopes = new AsyncLocalStorage<ReturnType<typeof capture>>();
   function scope() {
     const value = scopes.getStore();
@@ -114,7 +142,7 @@ export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts)
     publish: payload => ports.publish({ type: 'plugin_push', channel: 'maker:bot-read-state:changed',
       payload, ownerStamp: scope().stamp }),
   });
-  const bindings: Record<string, HostIpcBinding> = {};
+  const bindings = createBotCollaborationBindings(ports);
   for (const key of ['list', 'read', 'update', 'delete'] as const) {
     bindings['local-db:bots:memory:' + key] = (args, ctx) => scopes.run(capture(ctx, true, false, key === 'update' || key === 'delete'),
       () => key === 'list' ? memory.list(args[0], args[1]) : key === 'read' ? memory.read(args[0], args[1])
@@ -125,11 +153,5 @@ export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts)
     const s = capture(ctx, write, true);
     return scopes.run(s, () => runBotReadState(state, input, s.assertSender, s.assertCurrent, s.checkPath, s.assertDelivery));
   };
-  for (const key of ['set', 'reset'] as const) {
-    bindings['maker:collaboration-settings:' + key] = (args, ctx) => {
-      const s = capture(ctx, true, false);
-      return settings(key, args, s.assertSender, s.assertCurrent, s.assertDelivery);
-    };
-  }
   return bindings;
 }

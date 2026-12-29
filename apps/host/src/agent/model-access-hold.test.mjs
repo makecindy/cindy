@@ -418,3 +418,38 @@ test('an interrupted rotation can reread the key from a previously disabled stat
   assert.deepEqual(f.keyWrites, [{ held: null }]);
   assert.equal(f.key(), NEW_KEY);
 });
+
+test('local runtime model access skips cloud credential sync and gateway exposure without touching upstream', { timeout: 5_000 }, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-access-local-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  fs.mkdirSync(profile, { recursive: true });
+  configureUserDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'local-v1', mode: 'local' });
+  t.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));
+
+  let requests = 0;
+  const published = [];
+  const modelAccess = createHostModelAccess({
+    ownerId: 'local-v1',
+    region: 'global',
+    cloudAuthenticated: false,
+    readKey: () => OLD_KEY,
+    writeKey: () => { throw new Error('Unexpected cloud key write in local mode'); },
+    request: async () => { requests += 1; throw new Error('Unexpected cloud model-access request in local mode'); },
+    publish: status => published.push(status.state),
+    onKeyChanged: () => {},
+    isProfileHeld: () => false,
+    profileHoldGeneration: () => 0,
+  });
+  t.after(() => modelAccess.close());
+
+  const started = await modelAccess.start();
+  assert.equal(started.state, 'idle');
+  const retried = await modelAccess.retry();
+  assert.equal(retried.state, 'idle');
+  assert.equal(requests, 0);
+  assert.equal(modelAccess.gateway.endpoint, '');
+  assert.equal(modelAccess.gateway.credential, '');
+  assert.deepEqual(published, ['idle']);
+});

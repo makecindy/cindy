@@ -63,6 +63,7 @@ describe('cloud settings providers page', () => {
     const device = { current: 'device-a' };
     renderProviders(device);
     await screen.findByText('remote device-a');
+    await waitFor(() => expect(mounts).toEqual(['remote mount device-a']));
     device.current = 'device-b';
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
@@ -80,6 +81,6 @@ describe('cloud settings providers page', () => {
     vi.stubEnv('DEV', false);
     renderProviders({ current: 'device-a' });
     await screen.findByText('remote device-a');
-    expect(mounts).toEqual(['remote mount device-a']);
+    await waitFor(() => expect(mounts).toEqual(['remote mount device-a']));
   });
 });

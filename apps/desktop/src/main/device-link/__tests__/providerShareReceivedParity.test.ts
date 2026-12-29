@@ -7,6 +7,7 @@ import { ACCESS_FAILURE_GOLDEN } from './providerShareAccessFailureGolden';
 import { PARITY_GOLDEN } from './providerShareReceivedParityGolden';
 import * as guest from '../providerShareGuest';
 import { providerShareApi as api } from '../providerShareApi';
+import { sharingVaultFiles } from '../agentNetSharingVaultCore.js';
 
 const state = vi.hoisted(() => ({ server: null as null | { fetch: typeof fetch }, files: new Map<string, string>(), owner: 'parity-owner-0',
   events: [] as string[] }));
@@ -54,7 +55,8 @@ vi.mock('../selfHostedRelayConfig.js', () => ({ secureStorageAvailable: () => tr
 vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => null }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: false, remoteControlEnabled: true }) }));
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: async () => null }));
-vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: () => true }));
 vi.mock('../../maker-host/pluginEngineRemoteUse.js', () => ({ isPluginEngineOfferedToGuests: () => true }));
 vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => false, currentAgentNetClient: () => null,
   isAgentNetActive: () => false, agentNetRelayConnected: () => false, currentAgentNetScopedTarget: vi.fn(),
@@ -73,8 +75,9 @@ vi.mock('../providerShareCrossRegion.js', () => ({
   restoreCrossRegionReceivedForRemoteGroup: async () => {}, waitForCrossRegionReceived: async () => false,
   startProviderShareCrossRegion: () => {}, stopProviderShareCrossRegion: () => {},
 }));
-vi.mock('../providerShareGuestPrefs.js', () => ({ captureProviderShareGuestPrefsRemoval: () => async () => {},
-  isProviderShareCredentialConsentSkipped: () => false, pruneProviderShareGuestPrefs: () => {} }));
+vi.mock('../providerShareGuestPrefs.js', () => ({ forgetProviderShareGuestPrefs: async () => {},
+  withProviderShareGuestLeave: (_shareId: string, leave: () => Promise<void>) => leave(),
+  isProviderShareCredentialConsentSkipped: () => false, retryProviderShareGuestPrefsRemovals: () => {} }));
 vi.mock('../providerMetadataContinuity.js', () => ({ invalidateProviderMetadataContinuity: (target: string, options?: { keepDenialNotifications?: true }) => {
   state.events.push('invalidate ' + target + (options?.keepDenialNotifications ? ' keep' : ''));
 } }));
@@ -84,6 +87,11 @@ let server: ParityServer;
 let owners = 0;
 
 beforeEach(() => {
+  vi.spyOn(sharingVaultFiles, 'read').mockImplementation((_root, file) => state.files.get(file) ?? null);
+  vi.spyOn(sharingVaultFiles, 'publish').mockImplementation((_root, file, cipher, check) => {
+    check();
+    state.files.set(file, cipher);
+  });
   state.files.clear();
   state.owner = 'parity-owner-' + ++owners;
   vi.useFakeTimers({ now: PARITY_START_MS, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });

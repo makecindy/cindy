@@ -10,7 +10,13 @@
     "refused": "Agent-Net refused this phone, so it’s connecting without Agent-Net for now. Rejoin to connect over Agent-Net again.",
     "rejoin": "Rejoin Agent-Net",
     "rejoining": "Rejoining Agent-Net…",
-    "rejoinFailed": "Couldn’t rejoin Agent-Net. Check your network and try again."
+    "rejoinFailed": "Couldn’t rejoin Agent-Net. Check your network and try again.",
+    "refusedNeedsApproval": "This phone’s Agent-Net identity doesn’t match the cloud record, so it fell back to Device Link and other Agent-Net devices can’t connect to it. Try rejoining below, or remove this phone from My Devices on another device first, then rejoin here.",
+    "refusedRejoinRequiresRemoval": "An older Agent-Net identity for this phone is still active. Remove this phone from My Devices on another device first, then tap Rejoin Agent-Net here.",
+    "bannerTitle": "Agent-Net verification failed",
+    "bannerHint": "Other devices may refuse connections. Open settings to rejoin Agent-Net.",
+    "bannerNeedsApprovalHint": "Identity mismatch with cloud. Open settings to rejoin or remove the old device first.",
+    "openSettings": "Settings"
   },
   "settings": {
     "sectionTitle": "Relay Service",

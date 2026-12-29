@@ -7,6 +7,7 @@
 
 - `apps/desktop`：Electron 桌面主应用。`src/main/` 为主进程（IPC、本地 SQLite `localDb/`、插件宿主、Agent/Orca 运行时、Device Link），`src/preload/` 为受控 bridge，`src/renderer/` 为 React UI，`src/shared/` 为主/渲染共享类型；`native/` 含 macOS/Windows/Linux 原生模块（`agent-island`、`desktop-widgets`、`menubar`、`remote-desktop` 等）。
 - `apps/mobile`：React Native / Expo 移动端应用。`app/` 为路由页面，`src/session/` 为首页/对话/消息渲染，`src/components/` 为通用 UI，`src/theme/tokens.ts` 为语义 token 与动效常量，`src/device-link/` 为跨设备连接。
+- `apps/harmony`：原生鸿蒙手机控制端（Stage / ArkUI，`ets/pages` 为页面，`ets/services/workspace.js` 为账号与 Device Link 生命周期；入口与构建见 `apps/harmony/AGENTS.md` 与 [harmony-development.md](harmony-development.md)）。
 - `apps/host`：无头 Node Host 启动器，与 Desktop 共用 `*Core.ts` 业务主体（会话控制、任务与设备桥接）；修改共享主体端口时须同步更新。
 - `apps/cindy-headless`：无头 CLI / 自动运行入口。
 - `apps/remote-daemon`：远端守护进程。
@@ -16,6 +17,7 @@
 
 - `packages/maker-core`：Agent 运行核心（内置引擎、Pi / ACP harness、工具与权限）。
 - `packages/maker-shared`：跨 Desktop / Mobile / Host 共享的领域逻辑与纯函数（如 `liveTaskPriority.ts`、`mobileHome.ts`、`sessionActivity.ts`、`orcaTeam.ts`）。
+- `packages/frontmatter`：Markdown 头部的唯一解析与写回入口，头部只按纯数据解析；其他位置不直接使用 `gray-matter`（`pnpm check:engineering-guards` 把关）。
 - `packages/maker-scheduler`：定时任务与调度核心。
 - `packages/model-providers`、`packages/model-compat`：模型供应商适配、能力表与兼容层（含 `anthropic-*-bridge`、`responses-*-bridge`）。
 - `packages/device-link*`、`packages/agent-net*`：跨设备加密互联、协议与中转（含 `device-link-relay`）。

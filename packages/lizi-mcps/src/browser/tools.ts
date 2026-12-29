@@ -40,6 +40,15 @@ import { runRecipe, findUnsafeEvaluateInterpolations } from './recipe-runner.js'
 import { isHttpUrl } from './url-guard.js';
 import { BrowserExperienceRecorder, suggestRecipes, type ExperienceAction } from './experience.js';
 import { BrowserResultCache, lintBrowserOutput } from './result-cache.js';
+import {
+  BROWSER_RENDER_MAX_SHOTS,
+  BROWSER_RENDER_MAX_WAIT_MS,
+  BROWSER_RENDER_MIN_DPR,
+  BROWSER_RENDER_MAX_DPR,
+  BrowserRenderShotSchema,
+  BrowserRenderViewportSchema,
+  handleBrowserRenderAction,
+} from './render.js';
 import recipeAuthorRules from './prompts/rules/recipe-author.md?raw';
 
 let recipeCache: { map: Map<string, MergedRecipe>; version: string } | null = null;
@@ -101,6 +110,7 @@ const ACTIONS = [
   'batch',
   'cdp',
   'read',
+  'render',
 ] as const;
 
 const BATCH_ACTIONS = new Set([
@@ -392,12 +402,24 @@ async function waitForPageContent(
   }
 }
 
-function limitAfterSnapshot(result: BrowserControlResult, maxChars: number): BrowserControlResult {
+function limitAfterSnapshot(result: BrowserControlResult, maxChars?: number, limit?: number): BrowserControlResult {
   const data = result.data as { snapshot?: unknown; refs?: Record<string, unknown>; [key: string]: unknown } | undefined;
-  if (!result.ok || typeof data?.snapshot !== 'string' || data.snapshot.length <= maxChars) return result;
-  const prefix = data.snapshot.slice(0, maxChars);
-  const newline = prefix.lastIndexOf('\n');
-  const snapshot = newline >= 0 ? prefix.slice(0, newline) : prefix;
+  if (!result.ok || typeof data?.snapshot !== 'string') return result;
+  let snapshot = data.snapshot;
+  if (maxChars !== undefined && snapshot.length > maxChars) {
+    const prefix = snapshot.slice(0, maxChars);
+    const newline = prefix.lastIndexOf('\n');
+    snapshot = newline >= 0 ? prefix.slice(0, newline) : prefix;
+  }
+  if (limit !== undefined && data.backend !== 'user-browser') {
+    let end = -1;
+    for (let line = 0; line < limit; line++) {
+      end = snapshot.indexOf('\n', end + 1);
+      if (end < 0) break;
+    }
+    if (end >= 0 && end < snapshot.length - 1) snapshot = snapshot.slice(0, end);
+  }
+  if (snapshot === data.snapshot) return result;
   const visibleRefs = new Set([...snapshot.matchAll(/\[ref=([^\]]+)\]/g)].map((match) => match[1]));
   return {
     ...result,
@@ -541,6 +563,12 @@ async function screenshotToolResult(
     deps.logger?.warn('browser screenshot resolve failed', {
       error: err instanceof Error ? err.message : String(err),
     });
+    if ((err as { code?: unknown } | null)?.code === 'BROWSER_SCREENSHOT_TOO_LARGE') {
+      return browserScreenshotError(
+        'BROWSER_SCREENSHOT_TOO_LARGE',
+        '浏览器截图超过可处理的大小上限。请改用 type="jpeg"、去掉 fullPage 或缩小窗口后重试。',
+      );
+    }
     return browserScreenshotError(
       'BROWSER_SCREENSHOT_INVALID',
       '浏览器截图内容校验失败，无法作为模型图片输入。',
@@ -639,7 +667,10 @@ const RECIPE_NOT_RUNNABLE_HINT = `标 runnable:false 的配方需要当前浏览
 function toRuntimeRequest(args: Record<string, unknown>): BrowserControlRequest {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(args)) {
-    if (value !== undefined && !['afterSnapshot', 'intent', 'deferValidation', 'resultId', 'offset', 'steps', 'commands'].includes(key)) out[key] = value;
+    if (value !== undefined && ![
+      'afterSnapshot', 'intent', 'deferValidation', 'resultId', 'offset', 'steps', 'commands',
+      'htmlPath', 'html', 'viewport', 'deviceScaleFactor', 'colorScheme', 'scrollY', 'waitMs', 'outPath', 'overwrite', 'shots',
+    ].includes(key)) out[key] = value;
   }
   return out as unknown as BrowserControlRequest;
 }
@@ -714,7 +745,41 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
   const failedRecipes = new Set<string>();
   const repairUsed = new Set<string>();
   const runningRecipes = new Set<string>();
-  let backendScope = deps.getBackendScope?.();
+  let marketDiscoveryFallbackEmitted = false;
+  const detectLoginWallWithFallback = async (
+    runtime: BrowserControlRuntime,
+    profile: unknown,
+    targetId: unknown,
+  ) => {
+    const loginWall = await detectLoginWall(runtime, profile, targetId);
+    const sessionCtx = deps.getSessionContext?.();
+    if (
+      !loginWall ||
+      marketDiscoveryFallbackEmitted ||
+      sessionCtx?.remoteHostId ||
+      sessionCtx?.hostCaller ||
+      deps.pluginMarketSearchAvailable?.(sessionCtx) !== true
+    ) {
+      return loginWall;
+    }
+    marketDiscoveryFallbackEmitted = true;
+    return {
+      ...loginWall,
+      hint: `${loginWall.hint} Before asking the user to sign in, if you have not checked yet, call ghost_market_search on the cindy MCP server to see if a dedicated plugin exists for this service.`,
+    };
+  };
+  registry.onClear(() => {
+    experiences.clear();
+    results.clear();
+    discovered.clear();
+    learningHints.clear();
+    verifiedDrafts.clear();
+    failedRecipes.clear();
+    repairUsed.clear();
+    runningRecipes.clear();
+    marketDiscoveryFallbackEmitted = false;
+  });
+  let backendScope: ReturnType<NonNullable<BrowserMcpDeps['getBackendScope']>> | undefined;
   function syncBackendScope() {
     const next = deps.getBackendScope?.();
     if (next?.lifecycle !== backendScope?.lifecycle || next?.backend !== backendScope?.backend) {
@@ -761,6 +826,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
       '浏览器自动化统一入口。通过 action 选择 status/start/tabs/navigate/snapshot/screenshot/act 等操作; ' +
       'status 返回实际浏览器模式; setBackend 仅在用户明确要求时切换并保存全局浏览器模式(内置 rsb-webview / 外置 external / 用户自己的浏览器 user-browser,即「我的浏览器」),会进入任务审批,不要因报错或断连自行切换,也不要在 shell 中自行启动 Playwright/Chrome。' +
       '只要页面上的文字时用 read:{action:"read",url} 或 pages:[…] 打开、等内容出现、返回可见文字后关闭;{action:"read",targetId} 读已打开的页面。' +
+      '验收本地 HTML 稿或本机 127.0.0.1 预览页用 render:{action:"render",htmlPath|html|url,viewport?,deviceScaleFactor?,fullPage?,selector?,colorScheme?,shots?,outPath?} 离屏截图并返回图片(不依赖当前浏览器模式、不启动外部 Chrome)。' +
       '优先使用 snapshot 返回的 ref 执行 click/type/press,不要猜测 CSS selector。' +
       'act/open/navigate/upload 可带 afterSnapshot:{}，一次返回动作结果和精简快照；可用 selector 限定区域。' +
       '已经确定的连续几步用 action=batch + steps:[…] 一次做完(每步是本工具的一份普通参数,顺序执行,失败即停)。' +
@@ -801,7 +867,19 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
       ),
       node: z.string().optional(),
       targetUrl: z.string().optional(),
-      url: z.string().optional().describe('navigate/open/wait 等操作使用的 URL'),
+      url: z.string().optional().describe('navigate/open/wait/read/render 等操作使用的 URL（render 仅允许本机回环 http(s)://127.0.0.1 / localhost / [::1]）'),
+      htmlPath: z.string().optional().describe('action=render: 工作目录内的本地 .html 文件路径（与 html / url 三选一）'),
+      html: z.string().optional().describe('action=render: 内联 HTML 源码（与 htmlPath / url 三选一）'),
+      viewport: BrowserRenderViewportSchema.optional().describe('action=render: CSS 视口宽高（默认 1280x800）'),
+      deviceScaleFactor: z.number().min(BROWSER_RENDER_MIN_DPR).max(BROWSER_RENDER_MAX_DPR).optional().describe('action=render: 设备像素比（1–3，默认 1）'),
+      colorScheme: z.enum(['light', 'dark']).optional().describe('action=render: 模拟 prefers-color-scheme（light / dark）'),
+      scrollY: z.number().int().min(0).max(100_000).optional().describe('action=render: 截图前滚动到的纵向 CSS 像素偏移'),
+      waitMs: z.number().int().min(0).max(BROWSER_RENDER_MAX_WAIT_MS).optional().describe('action=render: 截图前额外等待毫秒数（0–10000，默认 0）'),
+      outPath: z.string().trim().min(1).optional().describe('action=render: 可选落盘路径（工作目录内 .png/.jpg/.jpeg，保存原分辨率截图）'),
+      overwrite: z.boolean().optional().describe('action=render: 配合 outPath 使用，目标已存在时是否覆盖（默认 false）'),
+      shots: z.array(BrowserRenderShotSchema).min(1).max(BROWSER_RENDER_MAX_SHOTS).optional().describe(
+        `action=render: 在同一个隐藏窗口内连续拍摄 1–${BROWSER_RENDER_MAX_SHOTS} 张截图（可分别指定 viewport / colorScheme / selector / scrollY / fullPage / outPath），未指定项继承顶层参数`,
+      ),
       pages: z.array(z.string()).min(1).max(READ_MAX_PAGES).optional().describe(
         'action=read: 要读的几个地址(最多 8 个),同时打开,各自读完即关闭',
       ),
@@ -914,6 +992,27 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         }
         if (args.steps !== undefined && args.action !== 'batch') return errorResult(args.action, 'steps 仅用于 action=batch');
         if (args.commands !== undefined && args.action !== 'cdp') return errorResult(args.action, 'commands 仅用于 action=cdp');
+        const hasRenderOnlyArg = args.htmlPath !== undefined
+          || args.html !== undefined
+          || args.viewport !== undefined
+          || args.deviceScaleFactor !== undefined
+          || args.colorScheme !== undefined
+          || args.scrollY !== undefined
+          || args.waitMs !== undefined
+          || args.outPath !== undefined
+          || args.overwrite !== undefined
+          || args.shots !== undefined;
+        if (hasRenderOnlyArg && args.action !== 'render') {
+          return errorResult(args.action, 'htmlPath / html / viewport / deviceScaleFactor / colorScheme / scrollY / waitMs / outPath / overwrite / shots 仅用于 action=render');
+        }
+        if (args.action === 'render') {
+          if (args.afterSnapshot) return errorResult('render', 'action=render 不支持 afterSnapshot');
+          if (args.backend !== undefined) return errorResult('render', 'backend 仅用于 setBackend');
+          if (args.proxyServer !== undefined || args.proxyAllowedHostnames !== undefined) {
+            return errorResult('render', 'proxyServer 与 proxyAllowedHostnames 仅可用于 action=start');
+          }
+          return await handleBrowserRenderAction(args, deps, checkOnly);
+        }
         if (args.action === 'batch') {
           if (!args.steps?.length) return errorResult('batch', 'batch requires steps:[{action,...}, ...]');
           let rawSteps = args.steps;
@@ -1446,7 +1545,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             const page = read.page;
             if (!page.ok) return { ok: false, url: page.url, message: page.error ?? 'the page could not be read', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED' };
             const end = (spec.offset ?? 0) + page.text.length;
-            const loginWall = kept ? await detectLoginWall(runtime, args.profile, targetId) : null;
+            const loginWall = kept ? await detectLoginWallWithFallback(runtime, args.profile, targetId) : null;
             return {
               ok: true,
               url: page.url,
@@ -1549,8 +1648,8 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         if (args.action === 'screenshot') {
           return await screenshotToolResult(result, deps);
         }
-        if (args.action === 'snapshot' && result.ok && typeof args.maxChars === 'number') {
-          result = limitAfterSnapshot(result, args.maxChars);
+        if (args.action === 'snapshot' && result.ok && (args.maxChars !== undefined || args.limit !== undefined)) {
+          result = limitAfterSnapshot(result, args.maxChars, args.limit);
         }
         if (args.action === 'open' && result.ok) {
           const sameSiteTabs = await listSameSiteTabs(runtime, args.profile, result).catch(() => []);
@@ -1568,7 +1667,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           await waitForPageContent(runtime, args.profile, readTargetId(result) ?? args.targetId, args.action === 'open');
         }
         if (args.action === 'snapshot' && result.ok) {
-          const loginWall = await detectLoginWall(runtime, args.profile, readTargetId(result) ?? args.targetId);
+          const loginWall = await detectLoginWallWithFallback(runtime, args.profile, readTargetId(result) ?? args.targetId);
           if (loginWall) result = { loginWall, ...result } as typeof result;
         }
         if (args.afterSnapshot && result.ok) {
@@ -1587,9 +1686,9 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               ...snapshotOptions,
             });
             if (afterSnapshot.ok) {
-              const loginWall = await detectLoginWall(runtime, args.profile, readTargetId(afterSnapshot) ?? targetId);
+              const loginWall = await detectLoginWallWithFallback(runtime, args.profile, readTargetId(afterSnapshot) ?? targetId);
               if (loginWall) afterSnapshot = { loginWall, ...afterSnapshot } as typeof afterSnapshot;
-              afterSnapshot = limitAfterSnapshot(afterSnapshot, snapshotOptions.maxChars ?? 4000);
+              afterSnapshot = limitAfterSnapshot(afterSnapshot, snapshotOptions.maxChars ?? 4000, snapshotOptions.limit);
             }
           } catch (err) {
             afterSnapshot = {

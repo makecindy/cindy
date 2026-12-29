@@ -8,6 +8,7 @@ import {
   setVisualMockAgentNetPreferences,
   subscribeVisualMockAgentNetPreferences,
 } from '@/debug/visualMock';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { ActionInfoRow, SettingsGroup, SettingsSwitchRow } from '@/session/SettingsGroupRows';
 import { getActiveSelfHostedRelay } from './selfHostedRelayRouting';
 import { MobileAgentNetEngine } from './agentNetNative';
@@ -15,9 +16,12 @@ import { ensureMobileAgentNetIdentity } from './agentNetIdentity';
 import { readMobileAgentNetDirectory, writeMobileAgentNetDirectory } from './agentNetDirectoryCache';
 import { DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS } from './networkWaitBudgets';
 import { setMobileAgentNetPreferences, useMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from './agentNetPreferences';
-import { useMobileAgentNetIdentityRefused } from './agentNetRefusal';
-import { mobileAgentNetEnableFailureKey, mobileAgentNetRejoinFailureKey, prepareMobileAgentNetEnable, rejoinMobileDeviceForAgentNet,
-  retryMobileAgentNetAfterRefusal } from './deviceRejoin';
+import { mobileAgentNetEnableFailureCode, mobileAgentNetEnableFailureKey, mobileAgentNetRejoinFailureKey, prepareMobileAgentNetEnable,
+  rejoinMobileDeviceForAgentNet, retryMobileAgentNetAfterRefusal } from './deviceRejoin';
+import {
+  isMobileAgentNetReenrollmentApprovalReason,
+  useMobileAgentNetIdentityRefusalReason,
+} from './agentNetRefusal';
 
 const NOOP_UNSUBSCRIBE = () => undefined;
 const IDLE_VISUAL_MOCK_AGENT_NET_PREFERENCES = { enabled: false, onlyEncrypted: false };
@@ -32,7 +36,7 @@ function getIdleVisualMockAgentNetPreferences(): { enabled: boolean; onlyEncrypt
 
 export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
   const { t } = useTranslation(), auth = useAuth(), preferences = useMobileAgentNetPreferences();
-  const refusedIdentity = useMobileAgentNetIdentityRefused();
+  const refusedReason = useMobileAgentNetIdentityRefusalReason();
   const [busy, setBusy] = useState(false), [message, setMessage] = useState<string | null>(null);
   const mock = useSyncExternalStore(
     MOBILE_VISUAL_MOCK_ENABLED ? subscribeVisualMockAgentNetPreferences : subscribeIdleVisualMockAgentNetPreferences,
@@ -43,7 +47,10 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
   const route = getActiveSelfHostedRelay();
   const configured = route ? !!route.signing?.agentNet : !!getOfficialAgentNetApiBaseUrl();
   const value = MOBILE_VISUAL_MOCK_ENABLED ? { ...mock, ready: true } : preferences;
-  const refused = !MOBILE_VISUAL_MOCK_ENABLED && !route && preferences.enabled && refusedIdentity;
+  const refused = !MOBILE_VISUAL_MOCK_ENABLED && !route && preferences.enabled && refusedReason !== null;
+  const refusedMessageKey = isMobileAgentNetReenrollmentApprovalReason(refusedReason)
+    ? 'relay.agentNet.refusedNeedsApproval'
+    : 'relay.agentNet.refused';
   useEffect(() => {
     if (!MOBILE_VISUAL_MOCK_ENABLED) void waitForMobileAgentNetPreferences().catch(() => setMessage(t('relay.agentNet.failed')));
   }, [t]);
@@ -51,30 +58,46 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
     if (busy) return;
     if (MOBILE_VISUAL_MOCK_ENABLED) { setVisualMockAgentNetPreferences(patch); return; }
     const owner = getMobileAuthOwner();
+    let stage: 'check' | 'listed' | 'identity' | 'directory' | 'rejoin' | 'preferences' = 'check';
     setBusy(true); setMessage(null);
     try {
       if (patch.enabled) {
         if (!nativeAvailable || !configured || !auth.deviceId) throw new Error('AGENT_NET_UNAVAILABLE');
         const options = { deviceId: auth.deviceId, deviceName, getAccessToken: auth.getAccessToken };
         await prepareMobileAgentNetEnable({
-          identity: () => ensureMobileAgentNetIdentity(options),
-          refreshDirectory: async identity => writeMobileAgentNetDirectory(identity, await identity.api.directory()),
-          hasLocalDirectory: async identity => !!(await readMobileAgentNetDirectory(identity)),
+          identity: () => { stage = 'identity'; return ensureMobileAgentNetIdentity(options); },
+          refreshDirectory: async identity => {
+            stage = 'directory';
+            await writeMobileAgentNetDirectory(identity, await identity.api.directory());
+          },
+          hasLocalDirectory: async identity => {
+            stage = 'directory';
+            return !!(await readMobileAgentNetDirectory(identity));
+          },
           official: () => getActiveSelfHostedRelay() === null,
           listed: async () => {
+            stage = 'listed';
             try {
               const list = await auth.apiFetch<{ devices: { deviceId: string }[] }>('/api/device-link/devices', {
                 baseUrl: getOfficialDeviceLinkApiBaseUrl(), timeoutMs: DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS, cache: 'no-store' });
               return list.devices.some(device => device.deviceId === options.deviceId);
             } catch { return null; }
           },
-          rejoin: rejoinMobileDeviceForAgentNet,
+          rejoin: () => { stage = 'rejoin'; return rejoinMobileDeviceForAgentNet(); },
         });
       }
+      stage = 'preferences';
       if (!isMobileAuthOwnerCurrent(owner)) throw new Error('AGENT_NET_OWNER_CHANGED');
       await setMobileAgentNetPreferences(patch);
-    } catch (error) { if (isMobileAuthOwnerCurrent(owner)) setMessage(t(mobileAgentNetEnableFailureKey(error))); }
-    finally { setBusy(false); }
+    } catch (error) {
+      if (isMobileAuthOwnerCurrent(owner)) {
+        mobileDebugLog('warn', 'device-link', 'agent-net enable failed', {
+          stage,
+          code: mobileAgentNetEnableFailureCode(error),
+        });
+        setMessage(t(mobileAgentNetEnableFailureKey(error)));
+      }
+    } finally { setBusy(false); }
   }
   async function rejoin() {
     if (busy) return;
@@ -82,7 +105,9 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
     setBusy(true); setMessage(null);
     try {
       const { agentNet } = await retryMobileAgentNetAfterRefusal();
-      if (agentNet === 'unavailable' && isMobileAuthOwnerCurrent(owner)) setMessage(t('deviceLink.rejoin.agentNetUnavailable'));
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (agentNet === 'requires-approval') setMessage(t('relay.agentNet.refusedRejoinRequiresRemoval'));
+      else if (agentNet === 'unavailable') setMessage(t('deviceLink.rejoin.agentNetUnavailable'));
     } catch (error) { if (isMobileAuthOwnerCurrent(owner)) setMessage(t(mobileAgentNetRejoinFailureKey(error))); }
     finally { setBusy(false); }
   }
@@ -93,7 +118,7 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
     messages={[
       !MOBILE_VISUAL_MOCK_ENABLED && !route && preferences.removed && !preferences.enabled
         ? { text: t('relay.agentNet.removedOff'), testID: 'settings.agentNet.removed' } : null,
-      refused ? { text: t('relay.agentNet.refused'), testID: 'settings.agentNet.refused' } : null,
+      refused ? { text: t(refusedMessageKey), testID: 'settings.agentNet.refused' } : null,
       message ? { text: message, testID: 'settings.agentNet.message' } : null,
     ]}>
     <SettingsSwitchRow label={t('relay.agentNet.enabled')} accessibilityLabel={t('relay.agentNet.enabled')}

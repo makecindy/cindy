@@ -1,12 +1,13 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHmac, randomUUID } from 'node:crypto';
+import { chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CINDY_SUBAGENT_RUNNER_SOURCE } from '../cindy-subagent-runner-source.js';
+import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from '../control-request-marker.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const CONTROL_BACKLOG_WAIT_MS = 90_000;
@@ -16,6 +17,7 @@ import {
   isPiSubagentTerminal,
   stopPiSubagentRunsForAccountBoundary as stopForAccountBoundary,
   listPiSubagentRuns,
+  readPiSubagentTranscriptPage,
   resumePiSubagentRun,
   stopAndRemovePiSubagentRuns,
 } from '../pi-subagent-runs.js';
@@ -55,9 +57,22 @@ function sharedRunnerFile(): Promise<string> {
   return sharedRunnerFilePromise;
 }
 
+function withoutControlMarker(text: string | undefined): string {
+  return String(text ?? '').replace(/\n<<CINDY_CONTROL_REQUEST_ID:[0-9a-f-]{36}:[0-9a-f]{16}>>$/, '');
+}
+
+function countOccurrences(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
+async function projectedContents(root: string, runId: string): Promise<string[]> {
+  const page = await readPiSubagentTranscriptPage(root, runId, { limit: 200 });
+  return page.entries.map((entry) => entry.content);
+}
+
 async function readCommandsIfPresent(
   file: string,
-): Promise<Array<{ type?: string; message?: string; id?: string }> | null> {
+): Promise<Array<{ type?: string; message?: string; id?: string; value?: string }> | null> {
   let text: string;
   try {
     text = await readFile(file, 'utf8');
@@ -67,7 +82,7 @@ async function readCommandsIfPresent(
   }
   const trimmed = text.trim();
   if (!trimmed) return null;
-  return trimmed.split('\n').map((line) => JSON.parse(line) as { type?: string; message?: string; id?: string });
+  return trimmed.split('\n').map((line) => JSON.parse(line) as { type?: string; message?: string; id?: string; value?: string });
 }
 
 async function publishControlsAtomically(
@@ -154,7 +169,10 @@ async function makeFixture(options: {
   thinkingChange?: { level: string } | { thinkingLevel: string };
   approvalIds?: string[];
   approvalMethod?: 'confirm' | 'input';
+  approvalPayload?: Record<string, unknown>;
+  approvalTitle?: string;
   modelError?: boolean;
+  windowOverflow?: boolean;
   retryThenSucceed?: boolean;
   retryThenHang?: boolean;
   outputThenHang?: boolean;
@@ -172,6 +190,11 @@ async function makeFixture(options: {
   poisonResultPath?: boolean;
   profilePrompt?: string;
   keepEventLoopAlive?: boolean;
+  echoSteer?: boolean;
+  legacyBridge?: boolean;
+  bridgeFileMissing?: boolean;
+  taskText?: string;
+  exitBeforeReading?: { code: number; stderr: string };
 } = {}) {
   const root = await tempRoot();
   const runId = randomUUID();
@@ -259,7 +282,11 @@ setTimeout(() => process.exit(0), 60000).unref();
 `, { mode: 0o700 });
     await chmod(runnerFile, 0o700);
   }
-  await writeFile(bridgeFile, 'export default function () {}\n');
+  if (!options.bridgeFileMissing) {
+    await writeFile(bridgeFile, options.legacyBridge
+      ? 'export default function () {}\n'
+      : 'export default function () {}\nconst controlRequestMarker = { token: "CINDY_CONTROL_REQUEST_ID" };\n');
+  }
   await writeFile(permissionFile, '{"mode":"ask"}\n');
   const fixtureOutput = JSON.stringify(options.outputText ?? 'fixture result');
   const approvalMethod = options.approvalMethod ?? 'confirm';
@@ -270,6 +297,11 @@ setTimeout(() => process.exit(0), 60000).unref();
     ? `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: ${fixtureOutput} }], usage: { input: 3, output: 2, cost: { total: 0.01 } } } }) + '\\n');`
     : options.hang
       ? ''
+    : options.windowOverflow
+      ? `process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:request-window', statusText: 'overflow' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted', content: [{ type: 'text', text: 'partial' }] } }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');`
     : options.modelError
       ? `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'socket closed before response', usage: { input: 0, output: 0 } } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
@@ -288,9 +320,27 @@ setTimeout(() => process.exit(0), 60000).unref();
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHmac } = require('node:crypto');
+const createControlRequestMarker = ${createControlRequestMarker.toString()};
+const isControlMarkerKey = ${isControlMarkerKey.toString()};
+let controlMarkerKey;
+const controlRequestMarker = createControlRequestMarker({
+  key: () => {
+    if (!controlMarkerKey) {
+      try {
+        controlMarkerKey = isControlMarkerKey(fs.readFileSync(path.join(process.env.CINDY_PI_SUBAGENT_RUN_DIR, ${JSON.stringify(CONTROL_MARKER_KEY_FILENAME)}), 'utf8').trim());
+      } catch (_) {}
+    }
+    return controlMarkerKey;
+  },
+  sign: (key, requestId) => createHmac('sha256', key).update(requestId).digest('hex').slice(0, 16),
+});
 if (!process.env.PI_CODING_AGENT_DIR || !fs.existsSync(path.join(process.env.PI_CODING_AGENT_DIR, 'models.json'))) {
   process.exit(9);
 }
+${options.exitBeforeReading
+    ? `fs.writeSync(2, ${JSON.stringify(options.exitBeforeReading.stderr)});\nprocess.exit(${options.exitBeforeReading.code});`
+    : ''}
 if (process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE) process.exit(14);
 if (Object.keys(process.env).some((key) => key.startsWith('CINDY_PI_REMOTE_MCP_SECRET_'))) {
   process.exit(10);
@@ -368,6 +418,14 @@ process.stdin.on('data', (chunk) => {
     if (!line) continue;
     const command = JSON.parse(line);
     fs.appendFileSync(process.env.CINDY_TEST_PI_COMMANDS, JSON.stringify(command) + '\\n');
+    ${options.echoSteer ? `if (command.type === 'steer' || command.type === 'follow_up') {
+      const messageWithMarker = { role: 'user', content: [{ type: 'text', text: command.message }], timestamp: 123 };
+      process.stdout.write(JSON.stringify({ type: 'message_start', message: messageWithMarker }) + '\\n');
+      const finalizedEchoMessage = controlRequestMarker.finalizeEchoMessage(messageWithMarker) || messageWithMarker;
+      process.stdout.write(JSON.stringify({ type: 'message_end', message: finalizedEchoMessage }) + '\\n');
+      const eventAfterEcho = { type: 'tool_execution_start', toolName: 'read', toolCallId: 'echo-signal' };
+      process.stdout.write(JSON.stringify(eventAfterEcho) + '\\n');
+    }` : ''}
     if (command.type === 'get_state') {
       process.stdout.write(JSON.stringify({
         type: 'response', id: command.id, command: 'get_state', success: true,
@@ -382,7 +440,7 @@ process.stdin.on('data', (chunk) => {
       ${options.cacheQueries ? `cacheQuery('steer'); continue;` : ''}
       ${approvalIds.length > 0
     ? `for (const id of expectedApprovals) {
-        process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id, method: ${JSON.stringify(approvalMethod)}, title: 'cindy:permission', ${approvalMethod === 'input' ? 'placeholder' : 'message'}: JSON.stringify({ toolName: 'write', input: { path: 'a.txt' } }) }) + '\\n');
+        process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id, method: ${JSON.stringify(approvalMethod)}, title: ${JSON.stringify(options.approvalTitle ?? 'cindy:permission')}, ${approvalMethod === 'input' ? 'placeholder' : 'message'}: ${JSON.stringify(JSON.stringify(options.approvalPayload ?? { toolName: 'write', input: { path: 'a.txt' } }))} }) + '\\n');
       }`
     : `${options.hangOnMessage ? `if (command.message !== ${JSON.stringify(options.hangOnMessage)}) {` : ''}
       ${options.gateFinishOnPidCount ? `waitForPidCount(${options.gateFinishOnPidCount});` : ''}
@@ -459,7 +517,7 @@ process.stdin.on('end', () => {
       sessionDir: options.poisonSessionDirIndex === index ? poisonedSessionDir : sessions,
       agent: 'scout',
       title: `scout ${index + 1}`,
-      task: `task ${index + 1}`,
+      task: options.taskText ?? `task ${index + 1}`,
       tools: 'read,grep,find,ls',
       profilePrompt: options.profilePrompt ?? 'fixture prompt',
       provider: 'fixture',
@@ -751,6 +809,35 @@ describe('Cindy durable PI Subagent runner', () => {
     await waitForClose(fixture.child, fixture.stderr);
   });
 
+  it('reports preflight overflow as a failed child after an aborted message and clean exit', async () => {
+    const fixture = await makeFixture({ windowOverflow: true });
+    await waitForClose(fixture.child, fixture.stderr);
+    const [run] = await listPiSubagentRuns(fixture.root);
+    expect(run?.state).toBe('failed');
+    expect(run?.tasks[0]).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('context window'),
+      resultReady: false,
+      output: '',
+    });
+  });
+
+  it('reports why a child exited before reading a large task and lets the runner finish', async () => {
+    const fixture = await makeFixture({
+      taskText: 'x'.repeat(1024 * 1024),
+      exitBeforeReading: { code: 7, stderr: 'fixture provider is not signed in\n' },
+    });
+    await waitFor(
+      async () => (fixture.child.exitCode !== null || fixture.child.signalCode !== null ? true : null),
+      undefined,
+      'the runner to exit after its child stopped reading',
+    );
+    const [run] = await listPiSubagentRuns(fixture.root);
+    expect(run?.state).toBe('failed');
+    expect(run?.tasks[0]).toMatchObject({ status: 'failed', error: 'fixture provider is not signed in' });
+    expect(fixture.stderr()).not.toMatch(/EPIPE|EOF/);
+  });
+
   it('waits through agent_end and completes after a successful automatic retry', async () => {
     const fixture = await makeFixture({ retryThenSucceed: true });
     const completed = await waitFor(async () => {
@@ -782,7 +869,7 @@ describe('Cindy durable PI Subagent runner', () => {
       await waitFor(async () => {
         const commands = await readCommandsIfPresent(fixture.commandsFile);
         return commands?.some(command => command.type === 'steer'
-          && command.message === 'Use the corrected request after retry') ? true : null;
+          && withoutControlMarker(command.message) === 'Use the corrected request after retry') ? true : null;
       });
     } finally {
       await controlPiSubagentRuns(fixture.root, fixture.runId, 'stop');
@@ -1477,6 +1564,81 @@ describe('Cindy durable PI Subagent runner', () => {
     await waitForClose(fixture.child, fixture.stderr);
   });
 
+  it('expires unanswered child hooks and clears the pending batch', { timeout: 15000 }, async () => {
+    const fixture = await makeFixture({
+      approval: true, approvalMethod: 'input', approvalTitle: 'cindy:tool-lifecycle', timeoutMs: 12000,
+    });
+    const request = await waitFor(async () => (await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingInternalRequests?.[0] ?? null);
+    expect(request.expiresAt).toBeGreaterThan(Date.now());
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: 'approval-1', value: '{"error":"Internal request expired"}',
+    });
+    expect((await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingInternalRequests).toBeUndefined();
+  });
+
+  it('publishes complete internal requests in batches within the shared budget', async () => {
+    const approvalPayload = { phase: 'result', toolName: 'read', input: {}, result: 'x'.repeat(280000) };
+    const fixture = await makeFixture({ approvalIds: ['one', 'two'], approvalTitle: 'cindy:tool-lifecycle', approvalMethod: 'input', approvalPayload });
+    for (const id of ['one', 'two']) {
+      const task = await waitFor(async () => {
+        const t = (await listPiSubagentRuns(fixture.root))[0]?.tasks[0];
+        return t?.pendingInternalRequests?.[0]?.id === id || t?.pendingApproval ? t : null;
+      });
+      expect(task.pendingApproval?.id).toBeUndefined();
+      expect(task.pendingInternalRequests).toHaveLength(1);
+      expect(task.pendingInternalRequests![0]!.placeholder === JSON.stringify(approvalPayload)).toBe(true);
+      expect(await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: id, value: '{}' })).toBe(1);
+    }
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it('rejects oversized tool hooks without publishing a partial request', async () => {
+    const fixture = await makeFixture({
+      approval: true, approvalMethod: 'input', approvalTitle: 'cindy:tool-lifecycle',
+      approvalPayload: { phase: 'call', toolName: 'read', toolCallId: 'call', input: { path: 'x'.repeat(600000) } },
+    });
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: 'approval-1', value: '{"error":"Internal request too large"}',
+    });
+  });
+
+  it('cancels oversized ordinary answers through the host mailbox', async () => {
+    const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalTitle: '请描述需求' });
+    const pending = await waitFor(async () => (await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingApproval ?? null);
+    expect(await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', {
+      approvalId: pending.id, value: 'x'.repeat(1024 * 1024 + 1),
+    })).toBe(1);
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: pending.id, cancelled: true,
+    });
+  });
+
+  it.each([
+    ['cindy:permission', 'user-deny:' + '拒'.repeat(240), true],
+    ['cindy:permission', 'allow:invalid', false],
+    ['cindy:permission', '任意文本'.repeat(1000), false],
+    ['请描述需求', '中文回答\n'.repeat(100), true],
+    ['cindy:tool-lifecycle', JSON.stringify({ input: { path: 'x'.repeat(40000) } }), true],
+    ['cindy:tool-lifecycle', 'x'.repeat(1048577), false],
+  ] as const)('finishes a bounded mailbox reply for %s (#%#)', async (approvalTitle, value, valid) => {
+    const approvalPayload = approvalTitle === '请描述需求' ? {} : { phase: 'call', toolName: 'read', toolCallId: 'read', input: { path: 'p'.repeat(40000) } };
+    const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalTitle, approvalPayload });
+    const pending = await waitFor(async () => {
+      const task = (await listPiSubagentRuns(fixture.root))[0]?.tasks[0];
+      return task?.pendingApproval ?? task?.pendingInternalRequests?.[0] ?? null;
+    });
+    expect(pending.placeholder === JSON.stringify(approvalPayload)).toBe(true);
+    await expect(controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: pending.id, value })).resolves.toBe(1);
+    await waitForClose(fixture.child, fixture.stderr);
+    const commands = await readCommandsIfPresent(fixture.commandsFile);
+    expect(commands?.find(command => command.type === 'extension_ui_response')?.value).toEqual(
+      valid ? value : approvalTitle === 'cindy:permission' ? 'system-deny' : '{"error":"Invalid internal response"}',
+    );
+  });
+
   it('forwards a source-aware child approval value through the durable mailbox', async () => {
     const fixture = await makeFixture({ approval: true, approvalMethod: 'input' });
     const pending = await waitFor(async () => {
@@ -1500,6 +1662,58 @@ describe('Cindy durable PI Subagent runner', () => {
     });
     expect(completed.tasks[0]?.output).toBe('fixture result');
     await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it.each([
+    ['write', { path: 'a.txt', content: '界"\n'.repeat(15_000) }],
+    ['bash', { command: `echo done #${'x'.repeat(40_000)}` }],
+  ] as const)('publishes a large %s request in full', async (toolName, input) => {
+    const approvalPayload = { toolName, input, resolvedCredentialPaths: [], controlPlaneWrite: true };
+    const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalPayload });
+    const pending = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.tasks[0]?.pendingApproval ?? null;
+    });
+    expect(JSON.parse(pending.placeholder!)).toEqual(approvalPayload);
+    await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: 'approval-1', value: 'allow' });
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it.each(['cindy:permission', 'cindy:turn-change-capture'])('keeps an oversized %s request readable and the run status within its limit', async (approvalTitle) => {
+    const fixture = await makeFixture({
+      approval: true, approvalTitle, tasks: 4,
+      approvalPayload: { toolName: 'write', input: { path: 'a.txt', content: '\u0001'.repeat(1_000_000) }, controlPlaneWrite: true },
+    });
+    const run = await waitFor(async () => {
+      const [status] = await listPiSubagentRuns(fixture.root);
+      return status?.tasks.length === 4 && status.tasks.every((task) => task.pendingApproval) ? status : null;
+    });
+    for (const task of run.tasks) {
+      expect(JSON.parse(task.pendingApproval!.message!)).toMatchObject({
+        toolName: 'write',
+        input: { path: 'a.txt', content: expect.stringMatching(/^\[Content omitted: showing the first \d+ of 1000000 characters\]/) },
+        controlPlaneWrite: true,
+      });
+      await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', {
+        childId: task.childId, approvalId: 'approval-1', confirmed: true,
+      });
+    }
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it.each(['input', 'confirm'] as const)('denies a request it cannot present, without publishing it (%s)', async (approvalMethod) => {
+    const fixture = await makeFixture({
+      approval: true, approvalMethod,
+      approvalPayload: { toolName: 'write', input: { path: 'p'.repeat(600_000) } },
+    });
+    await waitForClose(fixture.child, fixture.stderr);
+    const commands = (await readCommandsIfPresent(fixture.commandsFile)) ?? [];
+    expect(commands.filter((command) => command.type === 'extension_ui_response')).toEqual([{
+      type: 'extension_ui_response', id: 'approval-1',
+      ...(approvalMethod === 'input'
+        ? { value: 'system-deny:Request too large; split it into smaller operations.' }
+        : { confirmed: false }),
+    }]);
   });
 
   it('queues concurrent child approvals instead of overwriting the earlier request', async () => {
@@ -1601,7 +1815,7 @@ describe('Cindy durable PI Subagent runner', () => {
     })).resolves.toBe(1);
     await waitFor(async () => {
       const commands = await readCommandsIfPresent(fixture.commandsFile);
-      return commands?.some((command) => command.type === 'steer' && command.message === 'still deliver this')
+      return commands?.some((command) => command.type === 'steer' && withoutControlMarker(command.message) === 'still deliver this')
         ? true
         : null;
     });
@@ -1626,7 +1840,7 @@ describe('Cindy durable PI Subagent runner', () => {
       })).resolves.toBe(1);
       await waitFor(async () => {
         const commands = await readCommandsIfPresent(fixture.commandsFile);
-        return commands?.some(command => command.type === 'steer' && command.message === 'Inspect billing only') ? true : null;
+        return commands?.some(command => command.type === 'steer' && withoutControlMarker(command.message) === 'Inspect billing only') ? true : null;
       });
     } finally {
       await controlPiSubagentRuns(fixture.root, running.runId, 'stop');
@@ -1658,7 +1872,7 @@ describe('Cindy durable PI Subagent runner', () => {
       async () => {
         const parsed = await readCommandsIfPresent(fixture.commandsFile);
         return parsed?.some((command) => (
-          command.type === 'follow_up' && command.message === 'continue from the completed result'
+          command.type === 'follow_up' && withoutControlMarker(command.message) === 'continue from the completed result'
         ))
           ? parsed
           : null;
@@ -1667,9 +1881,9 @@ describe('Cindy durable PI Subagent runner', () => {
       'the exact follow-up command to reach the child',
     );
     expect(commands).not.toContainEqual(expect.objectContaining({ type: 'steer', message: 'late correction' }));
-    expect(commands).toContainEqual(expect.objectContaining({
-      type: 'follow_up', message: 'continue from the completed result',
-    }));
+    expect(commands.some((command) => (
+      command.type === 'follow_up' && withoutControlMarker(command.message) === 'continue from the completed result'
+    ))).toBe(true);
     await expect(controlPiSubagentRuns(fixture.root, running.runId, 'stop')).resolves.toBe(1);
     const stopped = await waitFor(
       async () => {
@@ -1700,7 +1914,7 @@ describe('Cindy durable PI Subagent runner', () => {
     })}\n`, { mode: 0o600 });
     await waitFor(async () => {
       const commands = await readCommandsIfPresent(fixture.commandsFile);
-      return commands?.some((command) => command.type === 'steer' && command.message === 'legacy direction once')
+      return commands?.some((command) => command.type === 'steer' && withoutControlMarker(command.message) === 'legacy direction once')
         ? true
         : null;
     });
@@ -1708,7 +1922,9 @@ describe('Cindy durable PI Subagent runner', () => {
     const controlsDir = path.join(fixture.runDir, 'controls');
     await Promise.all(Array.from({ length: 513 }, async () => {
       const requestId = randomUUID();
-      await writeFile(path.join(controlsDir, `${requestId}.json`), `${JSON.stringify({
+      const controlFile = path.join(controlsDir, `${requestId}.json`);
+      const stagedControl = `${controlFile}.tmp`;
+      await writeFile(stagedControl, `${JSON.stringify({
         version: 1,
         seq: Date.now() * 1000,
         requestId,
@@ -1716,6 +1932,7 @@ describe('Cindy durable PI Subagent runner', () => {
         acknowledge: true,
         requestedAt: Date.now(),
       })}\n`, { mode: 0o600 });
+      await rename(stagedControl, controlFile);
     }));
     await waitFor(
       async () => (await readdir(controlsDir)).length === 0 ? true : null,
@@ -1737,7 +1954,7 @@ describe('Cindy durable PI Subagent runner', () => {
 
     const commands = (await readCommandsIfPresent(fixture.commandsFile)) ?? [];
     expect(commands.filter((command) => (
-      command.type === 'steer' && command.message === 'legacy direction once'
+      command.type === 'steer' && withoutControlMarker(command.message) === 'legacy direction once'
     ))).toHaveLength(1);
     expect(await countReceipts()).toBe(512);
 
@@ -2018,7 +2235,7 @@ describe('Cindy durable PI Subagent runner', () => {
     const commands = await waitFor(
       async () => {
         const parsed = await readCommandsIfPresent(fixture.commandsFile);
-        return parsed?.some((command) => command.type === 'steer' && command.message === 'queued direction')
+        return parsed?.some((command) => command.type === 'steer' && withoutControlMarker(command.message) === 'queued direction')
           ? parsed
           : null;
       },
@@ -2026,7 +2243,7 @@ describe('Cindy durable PI Subagent runner', () => {
       'the queued direction to reach the child after its prompt',
     );
     const secondPrompt = commands.findIndex((command) => command.type === 'prompt' && command.message === 'task 2');
-    const queuedSteer = commands.findIndex((command) => command.type === 'steer' && command.message === 'queued direction');
+    const queuedSteer = commands.findIndex((command) => command.type === 'steer' && withoutControlMarker(command.message) === 'queued direction');
     expect(secondPrompt).toBeGreaterThan(-1);
     expect(queuedSteer).toBeGreaterThan(secondPrompt);
     await expect(controlPiSubagentRuns(fixture.root, running.runId, 'stop', {
@@ -2091,5 +2308,135 @@ describe('Cindy durable PI Subagent runner', () => {
     expect(stopped.stopRequested).toBe(true);
     expect(stopped.tasks[0]?.status).toBe('stopped');
     await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it('shows a steered instruction once when the child echoes it back', async () => {
+    const fixture = await makeFixture({ hang: true, echoSteer: true });
+    const running = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.state === 'running' ? run : null;
+    });
+    try {
+      await expect(controlPiSubagentRuns(fixture.root, running.runId, 'steer', {
+        message: 'check the billing totals',
+      })).resolves.toBe(1);
+      const transcript = await waitFor(async () => {
+        const text = await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8');
+        return text.includes('echo-signal') ? text : null;
+      });
+      const shown = await projectedContents(fixture.root, running.runId);
+      expect(shown.filter((content) => content === 'check the billing totals')).toHaveLength(1);
+      expect(transcript).not.toContain('CINDY_CONTROL_REQUEST_ID');
+      const commands = await readCommandsIfPresent(fixture.commandsFile);
+      expect(commands?.find((command) => command.type === 'steer')?.message)
+        .toMatch(/^check the billing totals\n<<CINDY_CONTROL_REQUEST_ID:[0-9a-f-]{36}:[0-9a-f]{16}>>$/);
+    } finally {
+      await controlPiSubagentRuns(fixture.root, fixture.runId, 'stop');
+      await waitForClose(fixture.child, fixture.stderr);
+    }
+  });
+
+  it('keeps two steered instructions with the same words apart', async () => {
+    const fixture = await makeFixture({ hang: true, echoSteer: true });
+    const running = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.state === 'running' ? run : null;
+    });
+    try {
+      await expect(controlPiSubagentRuns(fixture.root, running.runId, 'steer', {
+        message: 'same words',
+      })).resolves.toBe(1);
+      await expect(controlPiSubagentRuns(fixture.root, running.runId, 'steer', {
+        message: 'same words',
+      })).resolves.toBe(1);
+      const transcript = await waitFor(async () => {
+        const text = await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8');
+        return countOccurrences(text, 'echo-signal') >= 2 ? text : null;
+      });
+      const shown = await projectedContents(fixture.root, running.runId);
+      expect(shown.filter((content) => content === 'same words')).toHaveLength(2);
+      expect(transcript).not.toContain('CINDY_CONTROL_REQUEST_ID');
+    } finally {
+      await controlPiSubagentRuns(fixture.root, fixture.runId, 'stop');
+      await waitForClose(fixture.child, fixture.stderr);
+    }
+  });
+
+  it('keeps the child echo when the child runs a bridge without the marker', async () => {
+    const fixture = await makeFixture({ hang: true, echoSteer: true, legacyBridge: true });
+    const running = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.state === 'running' ? run : null;
+    });
+    try {
+      await expect(controlPiSubagentRuns(fixture.root, running.runId, 'steer', {
+        message: 'check the billing totals',
+      })).resolves.toBe(1);
+      const transcript = await waitFor(async () => {
+        const text = await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8');
+        return text.includes('echo-signal') ? text : null;
+      });
+      const shown = await projectedContents(fixture.root, running.runId);
+      expect(shown.filter((content) => content === 'check the billing totals')).toHaveLength(2);
+      expect(transcript).not.toContain('CINDY_CONTROL_REQUEST_ID');
+      const commands = await readCommandsIfPresent(fixture.commandsFile);
+      expect(commands?.some((command) => command.type === 'steer' && command.message === 'check the billing totals')).toBe(true);
+    } finally {
+      await controlPiSubagentRuns(fixture.root, fixture.runId, 'stop');
+      await waitForClose(fixture.child, fixture.stderr);
+    }
+  });
+
+  it('sends plain text and keeps the child echo when the child bridge file cannot be read', async () => {
+    const fixture = await makeFixture({ hang: true, echoSteer: true, bridgeFileMissing: true });
+    const running = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.state === 'running' ? run : null;
+    });
+    try {
+      await expect(controlPiSubagentRuns(fixture.root, running.runId, 'steer', {
+        message: 'check the billing totals',
+      })).resolves.toBe(1);
+      const transcript = await waitFor(async () => {
+        const text = await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8');
+        return text.includes('echo-signal') ? text : null;
+      });
+      const shown = await projectedContents(fixture.root, running.runId);
+      expect(shown.filter((content) => content === 'check the billing totals')).toHaveLength(2);
+      expect(transcript).not.toContain('CINDY_CONTROL_REQUEST_ID');
+      const commands = await readCommandsIfPresent(fixture.commandsFile);
+      expect(commands?.some((command) => command.type === 'steer' && command.message === 'check the billing totals')).toBe(true);
+    } finally {
+      await controlPiSubagentRuns(fixture.root, fixture.runId, 'stop');
+      await waitForClose(fixture.child, fixture.stderr);
+    }
+  });
+
+  it('keeps steered text that merely looks like a control marker', async () => {
+    const fixture = await makeFixture({ hang: true, echoSteer: true });
+    const running = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.state === 'running' ? run : null;
+    });
+    const steered = 'explain this marker <<CINDY_CONTROL_REQUEST_ID:3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b:0123456789abcdef>>';
+    try {
+      await expect(controlPiSubagentRuns(fixture.root, running.runId, 'steer', { message: steered })).resolves.toBe(1);
+      const transcript = await waitFor(async () => {
+        const text = await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8');
+        return text.includes('echo-signal') ? text : null;
+      });
+      const shown = await projectedContents(fixture.root, running.runId);
+      expect(shown.filter((content) => content === steered)).toHaveLength(1);
+      expect(transcript).toContain(steered);
+      expect(transcript).not.toContain('\\n<<CINDY_CONTROL_REQUEST_ID:');
+      const keyFile = path.join(fixture.runDir, CONTROL_MARKER_KEY_FILENAME);
+      expect(await readFile(keyFile, 'utf8')).toMatch(/^[0-9a-f]{32}\n?$/);
+      if (process.platform !== 'win32') {
+        expect((await stat(keyFile)).mode & 0o777).toBe(0o600);
+      }
+    } finally {
+      await controlPiSubagentRuns(fixture.root, fixture.runId, 'stop');
+      await waitForClose(fixture.child, fixture.stderr);
+    }
   });
 });
