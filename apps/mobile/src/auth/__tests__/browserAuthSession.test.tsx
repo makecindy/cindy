@@ -14,6 +14,7 @@ const native = vi.hoisted(() => ({
   alert: vi.fn(),
   closeAccount: undefined as (() => void) | undefined,
   storage: new Map<string, string>(),
+  asyncStorage: new Map<string, string>(),
   chatFiles: new Map<string, string>(),
   removeChatFile: vi.fn(),
   readSecure: vi.fn(),
@@ -121,6 +122,7 @@ vi.mock('@cindy/auth-client', async (importOriginal) => {
       selectAccount = native.selectAccount;
       requestBindingCode = native.requestBinding;
       requestSsoVerificationCode = native.requestVerification;
+      logout = async () => {};
     },
   };
 });
@@ -166,6 +168,22 @@ vi.mock('@/session/cacheWriteNotice', () => ({ notifyCacheWriteFailure: vi.fn() 
 vi.mock('@/session/mobileSessionMessageCache', () => ({ clearCachedSessionMessages: async () => {} }));
 vi.mock('@/session/remoteHistoryDiskCache', () => ({ clearHistoryDisk: async () => {} }));
 vi.mock('@/session/mobileDurableOutbox', () => ({ clearAllMobileDurableOutbox: native.clearOutbox }));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: async (key: string) => native.asyncStorage.get(key) ?? null,
+    setItem: async (key: string, value: string) => { native.asyncStorage.set(key, value); },
+    removeItem: async (key: string) => { native.asyncStorage.delete(key); },
+    getAllKeys: async () => [...native.asyncStorage.keys()],
+    multiRemove: async (keys: readonly string[]) => {
+      for (const key of keys) native.asyncStorage.delete(key);
+    },
+    multiGet: async (keys: readonly string[]) => keys.map((key) => [key, native.asyncStorage.get(key) ?? null] as const),
+    multiSet: async (entries: readonly (readonly [string, string])[]) => {
+      for (const [key, value] of entries) native.asyncStorage.set(key, value);
+    },
+    clear: async () => { native.asyncStorage.clear(); },
+  },
+}));
 vi.mock('@/session/composerDraftStore', () => ({ clearComposerDrafts: native.clearComposerDrafts }));
 vi.mock('@/session/mobileVoiceCredentialStore', () => ({ clearAllMobileVoiceCredentials: async () => {} }));
 vi.mock('@/session/mobileSpeakerFilterStorage', () => ({
@@ -189,6 +207,12 @@ import { ApiError } from '@/api/client';
 import { MOBILE_ACCOUNT_VAULT_KEY } from '../mobileAccountVault';
 import { AuthProvider, useAuth } from '../AuthContext';
 import * as authOwner from '../authOwnerGeneration';
+import {
+  hasSyncedComposerDraft,
+  readSyncedComposerDraft,
+  resetSyncedComposerDraftStoreForTest,
+  writeSyncedComposerDraft,
+} from '@/session/syncedComposerDraftStore';
 import {
   clearQrAddAccountSession,
   clearQrLoginIntent,
@@ -273,7 +297,8 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     native.providers.mockReset().mockResolvedValue({ social: ['wechat'], emailCode: true, smsCode: false });
     native.initialUrl.mockReset().mockResolvedValue(null);
     native.requestCode.mockReset().mockResolvedValue(undefined);
-    native.storage.clear(); native.chatFiles.clear();
+    native.storage.clear(); native.asyncStorage.clear(); native.chatFiles.clear();
+    resetSyncedComposerDraftStoreForTest();
     native.removeChatFile.mockReset().mockImplementation(async (key: string) => { native.chatFiles.delete(key); });
     native.writeSecure.mockReset().mockImplementation(async (key: string, value: string) => { native.storage.set(key, value); });
     native.logoutCleanup.mockReset();
@@ -492,6 +517,113 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     expect(native.storage.has('cindy.mobile.auth.userProfile')).toBe(false);
     expect(getMobileAuthOwner().accountKey).toBe('');
     expect(warn).toHaveBeenCalledWith('[auth] speaker filter cleanup pending; will retry');
+  });
+
+  it.each(['logout', 'terminateSession'] as const)('clears unsent synced composer drafts on %s so re-login reads empty', async action => {
+    const loginPayload = {
+      status: 'ok' as const,
+      accessToken: 'fixture-access',
+      refreshToken: 'fixture-refresh',
+      expiresIn: 3600,
+      membership: {
+        id: 'fixture-org-user',
+        kind: 'organization' as const,
+        role: 'member' as const,
+        displayName: 'Fixture',
+        email: 'user@example.invalid',
+        orgId: 'fixture-org',
+        orgName: 'Fixture Organization',
+      },
+    };
+    native.exchange.mockResolvedValue(loginPayload);
+    await start();
+    await emitLink(callbackUrl());
+    expect(auth.isAuthenticated).toBe(true);
+
+    writeSyncedComposerDraft('desktop-b', 'session-b', {
+      deviceId: 'desktop-b',
+      sessionKey: 'session-b',
+      text: 'offline unsent draft',
+      attachments: [],
+      revision: 0,
+      updatedAt: 1000,
+      dirtyText: true,
+    }, { immediate: true });
+    writeSyncedComposerDraft('desktop-b', 'session-debounced', {
+      deviceId: 'desktop-b',
+      sessionKey: 'session-debounced',
+      text: 'debounced unsent draft',
+      attachments: [],
+      revision: 0,
+      updatedAt: 1001,
+      dirtyText: true,
+    });
+    await Promise.resolve();
+    expect((await readSyncedComposerDraft('desktop-b', 'session-b'))?.text).toBe('offline unsent draft');
+    expect([...native.asyncStorage.keys()].some((key) => key.startsWith('@cindy/synced-composer-drafts'))).toBe(true);
+
+    await act(async () => { await auth[action](); });
+    expect([...native.asyncStorage.keys()].some((key) => key.startsWith('@cindy/synced-composer-drafts'))).toBe(false);
+
+    await act(async () => { await auth.dispatchLoginAction({ type: 'reset' }); });
+    await start();
+    await emitLink(callbackUrl());
+    expect(auth.isAuthenticated).toBe(true);
+    expect(await readSyncedComposerDraft('desktop-b', 'session-b')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('session-b')).toBe(false);
+    expect(await readSyncedComposerDraft('desktop-b', 'session-debounced')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('session-debounced')).toBe(false);
+  });
+
+  it('preserves persisted synced composer drafts when switching between saved accounts', async () => {
+    const accountA = { ...membership, id: 'account-a', displayName: 'Account A' };
+    const accountB = { ...membership, id: 'account-b', displayName: 'Account B' };
+    const keyA = accountVaultKey('cn', accountA.id);
+    const keyB = accountVaultKey('cn', accountB.id);
+    native.storage.set(MOBILE_ACCOUNT_VAULT_KEY, JSON.stringify({
+      version: 1,
+      activeAccountKey: keyA,
+      passports: {},
+      resources: {
+        [keyA]: { realm: 'cn', metadata: { ...accountA, membershipId: accountA.id }, lastUsedAt: 2, refreshToken: 'refresh-a' },
+        [keyB]: { realm: 'cn', metadata: { ...accountB, membershipId: accountB.id }, lastUsedAt: 1, refreshToken: 'refresh-b' },
+      },
+    }));
+    native.storage.set(profileKey, JSON.stringify({
+      version: 1,
+      accountKey: keyA,
+      user: { id: accountA.id, name: accountA.displayName, membershipKind: 'personal' },
+    }));
+    native.refresh.mockImplementation(async (refreshToken: string) => (
+      refreshToken === 'refresh-b'
+        ? { membership: accountB, accessToken: 'access-b', refreshToken: 'refresh-b' }
+        : { membership: accountA, accessToken: 'access-a', refreshToken: 'refresh-a' }
+    ));
+
+    await restartProvider();
+    expect(auth.user?.id).toBe(accountA.id);
+
+    writeSyncedComposerDraft('desktop-b', 'session-b', {
+      deviceId: 'desktop-b',
+      sessionKey: 'session-b',
+      text: 'keep across switch',
+      attachments: [],
+      revision: 0,
+      updatedAt: 1000,
+      dirtyText: true,
+    }, { immediate: true });
+    await Promise.resolve();
+    expect((await readSyncedComposerDraft('desktop-b', 'session-b'))?.text).toBe('keep across switch');
+
+    await act(async () => { await auth.switchAccount(keyB); });
+    expect(auth.user?.id).toBe(accountB.id);
+    expect(await readSyncedComposerDraft('desktop-b', 'session-b')).toBeUndefined();
+    expect([...native.asyncStorage.keys()].some((key) => key.startsWith('@cindy/synced-composer-drafts:v1:'))).toBe(true);
+
+    await act(async () => { await auth.switchAccount(keyA); });
+    expect(auth.user?.id).toBe(accountA.id);
+    expect((await readSyncedComposerDraft('desktop-b', 'session-b'))?.text).toBe('keep across switch');
+    expect(await hasSyncedComposerDraft('session-b')).toBe(true);
   });
 
   it('retries failed logout chat cleanup before a fresh login can persist or activate its identity', async () => {
