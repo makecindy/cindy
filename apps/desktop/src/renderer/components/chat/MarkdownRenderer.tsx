@@ -1714,7 +1714,9 @@ const PlainTextMarkdownFallback = memo(function PlainTextMarkdownFallback({
   );
 });
 
-const MarkdownRendererBase = memo(function MarkdownRendererBase(props: MarkdownRendererProps) {
+type MarkdownRendererBaseProps = MarkdownRendererProps & { preserveOriginalImage?: boolean };
+
+const MarkdownRendererBase = memo(function MarkdownRendererBase(props: MarkdownRendererBaseProps) {
   const degraded = useMemo(() => shouldDegradeMarkdownToPlainText(props.content), [props.content]);
   if (degraded) {
     return (
@@ -1756,7 +1758,7 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
   imageCaption,
   galleryMessageKey,
   onPreviewOpenChange,
-}: MarkdownRendererProps & { preserveOriginalImage?: boolean }) {
+}: MarkdownRendererBaseProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   const throttledContent = content;
   const unclosedSvgBodies = useMemo(
