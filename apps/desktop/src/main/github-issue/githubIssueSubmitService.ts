@@ -7,7 +7,7 @@ import {
   normalizeIssueModelId,
   type IssueAgentKind,
 } from '../../shared/issueRuntimeMetadata.js';
-import type { SubmittedIssueRecord } from '../../shared/myIssues.js';
+import type { IssueReceipt, SubmittedIssueRecord } from '../../shared/myIssues.js';
 import { myIssueUrl } from '../../shared/myIssues.js';
 import { redactSensitive } from '../learn-host/redaction';
 import { RELATED_LOG_SECTION_MARKER } from './issueDiagnostics';
@@ -83,6 +83,8 @@ export interface GithubIssueSubmitServiceDeps {
   getFallbackLocale: () => string;
   getSubmitterName: () => string | undefined;
   collectRelatedLogs?: () => Promise<{ section: string; recordCount: number }>;
+  isCurrentOwner?: () => boolean;
+  onReceipt?: (receipt: IssueReceipt) => void;
   onSubmitted?: (record: SubmittedIssueRecord) => void;
 }
 
@@ -103,6 +105,29 @@ export async function submitGithubIssueWithConfirm(
   deps: GithubIssueSubmitServiceDeps,
   req: SubmitIssueRequest,
 ): Promise<GithubIssueSubmitResult> {
+  const result = await submitIssue(deps, req);
+  if (result.ok) {
+    const { identity, ...success } = result;
+    if (deps.isCurrentOwner?.() !== false) deps.onReceipt?.({ status: 'created', number: result.issueNumber, identity });
+    return success;
+  } else {
+    const { outcomeUnknown, ...failure } = result;
+    const status = result.errorCode === 'USER_CANCELLED' ? 'cancelled'
+      : result.errorCode === 'CONFIRM_TIMEOUT' ? 'expired'
+      : outcomeUnknown ? 'unknown' : 'failed';
+    if (deps.isCurrentOwner?.() !== false) deps.onReceipt?.({ status });
+    return failure;
+  }
+}
+
+type SubmissionOutcome =
+  | (Extract<GithubIssueSubmitResult, { ok: true }> & { identity: SubmittedIssueRecord['identity'] })
+  | (Extract<GithubIssueSubmitResult, { ok: false }> & { outcomeUnknown?: boolean });
+
+async function submitIssue(
+  deps: GithubIssueSubmitServiceDeps,
+  req: SubmitIssueRequest,
+): Promise<SubmissionOutcome> {
   const harness = deps.isAcpSession?.(req.sessionId) ? 'ACP' : issueHarnessForAgentKind(req.agentKind);
   let modelId = 'unknown';
   try {
@@ -137,6 +162,7 @@ export async function submitGithubIssueWithConfirm(
   if (req.includeRelatedLogs === true) {
     preparedDraft.draft.body = fitIssueBody(preparedDraft.draft.body, 4000);
   }
+  if (deps.isCurrentOwner?.() === false) return accountChanged();
   const decision = await deps.confirm(
     req.sessionId,
     preparedDraft.draft,
@@ -145,6 +171,7 @@ export async function submitGithubIssueWithConfirm(
     suggestedPublicName,
   );
 
+  if (deps.isCurrentOwner?.() === false) return accountChanged();
   if (!decision.confirmed) {
     if (decision.reason === 'timeout') {
       return {
@@ -201,6 +228,9 @@ export async function submitGithubIssueWithConfirm(
       appVersion: env.appVersion,
       ...(confirmedPublicName ? { userName: confirmedPublicName } : {}),
     }));
+    if (!Number.isSafeInteger(result?.githubIssue?.number) || result.githubIssue.number <= 0) {
+      return unknownSubmission('SERVER_ERROR');
+    }
     recordSubmission(deps, submissionIdentity, {
       number: result.githubIssue.number,
       title: finalTitle,
@@ -209,6 +239,7 @@ export async function submitGithubIssueWithConfirm(
     });
     return {
       ok: true,
+      identity: submissionIdentity.kind,
       issueNumber: result.githubIssue.number,
       issueUrl: result.githubIssue.url,
       finalTitle,
@@ -216,8 +247,27 @@ export async function submitGithubIssueWithConfirm(
       privacyRedacted: preparedDraft.privacyRedacted,
     };
   } catch (err) {
-    return mapSubmitError(err);
+    const mapped = mapSubmitError(err);
+    const status = err && typeof err === 'object' && 'statusCode' in err ? err.statusCode : undefined;
+    if (mapped.errorCode === 'AUTH_NOT_READY' ||
+        (typeof status === 'number' && status >= 400 && status < 500 && status !== 408)) {
+      return mapped;
+    }
+    return unknownSubmission(mapped.errorCode);
   }
+}
+
+function accountChanged(): SubmissionOutcome {
+  return { ok: false, errorCode: 'AUTH_NOT_READY', message: '账号已切换，未提交 Issue。' };
+}
+
+function unknownSubmission(errorCode: Extract<GithubIssueSubmitResult, { ok: false }>['errorCode']): SubmissionOutcome {
+  return {
+    ok: false,
+    errorCode,
+    outcomeUnknown: true,
+    message: '无法确认 Issue 是否已创建，请先到 GitHub 核实，不要自动重试。',
+  };
 }
 
 function buildIssueDescription(body: string, envBlock: string): string {
@@ -266,7 +316,7 @@ function recordSubmission(
     publicName: string | null;
   },
 ): void {
-  if (!deps.onSubmitted) return;
+  if (!deps.onSubmitted || deps.isCurrentOwner?.() === false) return;
   try {
     deps.onSubmitted({
       number: submitted.number,

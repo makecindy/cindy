@@ -1,3 +1,4 @@
+import { IssueReceiptHost } from '@/features/issue-tracker/IssueReceiptHost';
 import { CHROME_ACTIONS_MAC_RIGHT_EDGE } from './chromeActionsGeometry';
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
@@ -2537,6 +2538,7 @@ function MainLayoutContent() {
       <ProviderShareGlobalHost manualOnly={isSecondaryWindow()} />
       <RelayShareGlobalHost manualOnly={isSecondaryWindow()} />
       {!isSecondaryWindow() && <ChatInviteHost />}
+      <IssueReceiptHost />
       {isSecondaryWindow() ? <RemoteVoiceCallSurface /> : <GlobalVoiceCallHost />}
       {sharedTaskInvitation && !legalTermsGateBlocking && (
         <Suspense fallback={null}>

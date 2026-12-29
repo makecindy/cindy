@@ -5688,6 +5688,7 @@ function noteAsyncQuestionReplyClientId(requestId: string, clientId: string): vo
 const desktopConfirmImNotifier = createFeishuDesktopConfirmNotifier();
 
 const issueConfirmBridge = new IssueConfirmBridge({
+  onReceipt: (receipt) => sendToLocalMakerWindows('maker:issues:receipt', receipt, getActiveDataOwnerPushStamp()),
   broadcast: (channel, payload) => broadcastToAllWindows(channel, payload),
   logger: log,
   onDesktopOnlyConfirmPending: (sessionId) =>

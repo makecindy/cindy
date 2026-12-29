@@ -24958,6 +24958,15 @@
     }
   },
   "issueTracker": {
+    "receipt": {
+      "created": "Issue を作成しました",
+      "cancelled": "送信をキャンセルしました",
+      "expired": "確認期限が切れたため未送信です",
+      "failed": "Issue の送信に失敗しました",
+      "unknown": "作成を確認できません。再送する前に GitHub で確認してください。",
+      "subscribe": "Cindy が代理で送信しました。GitHub にログインし、この Issue を開いて Subscribe を押すと返信通知を受け取れます。",
+      "history": "自分の Issue"
+    },
     "list": {
       "header": "Issue",
       "newIssueButton": "新しい Issue",

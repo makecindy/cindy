@@ -1,7 +1,7 @@
 import { app } from 'electron';
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
-import { activeOwnerScopeKey } from '../appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getCurrentMembershipDisplayName } from '../authManager';
 import { createLogger } from '../logger.js';
 import { serverApiFetch } from '../serverApiClient.desktop';
@@ -65,10 +65,11 @@ export async function submitGithubIssueForSession(
   }
   const githubUserSubmitterDeps: GithubUserIssueSubmitterDeps = buildGithubUserSubmitterDeps({ pinInstallation: true });
   const submitScope = activeOwnerScopeKey();
+  const isCurrent = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === submitScope;
   return submitGithubIssueWithConfirm(
     {
       confirm: (sessionId, draft, env, submissionChoices, suggestedPublicName) =>
-        bridge.request(sessionId, draft, env, submissionChoices, suggestedPublicName, () => activeOwnerScopeKey() === submitScope),
+        bridge.request(sessionId, draft, env, submissionChoices, suggestedPublicName, isCurrent),
       resolveSubmissionChoices: (workdir) =>
         resolveGithubIssueSubmissionChoices(githubUserSubmitterDeps, workdir),
       postIssue: (submissionIdentity, bodyFactory) => {
@@ -100,6 +101,8 @@ export async function submitGithubIssueForSession(
         });
         return formatRelatedIssueLogs(result.records, nowMs, req.workingDir);
       },
+      isCurrentOwner: isCurrent,
+      onReceipt: (receipt) => bridge.showReceipt(receipt),
       onSubmitted: (record) => {
         try {
           recordSubmittedIssue(record, submitScope);

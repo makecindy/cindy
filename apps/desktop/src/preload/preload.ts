@@ -8712,6 +8712,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       input: import('../shared/helpTypes').HelpFeedbackDraftInput,
     ): Promise<import('../shared/helpTypes').HelpFeedbackDraft> =>
       ipcRenderer.invoke('maker:help:feedback:create', input),
+    onIssueReceipt: createIpcFanOut('maker:issues:receipt'),
     getMyIssuesSnapshot: (): Promise<import('../shared/myIssues').MyIssuesSnapshot | null> =>
       ipcRenderer.invoke('maker:issues:snapshot-mine'),
     listMyIssues: (options?: {

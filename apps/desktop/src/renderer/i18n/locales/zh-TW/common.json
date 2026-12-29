@@ -24958,6 +24958,15 @@
     }
   },
   "issueTracker": {
+    "receipt": {
+      "created": "Issue 已建立",
+      "cancelled": "已取消提交",
+      "expired": "確認逾時，未提交",
+      "failed": "Issue 提交失敗",
+      "unknown": "無法確認是否已建立，請先在 GitHub 查核，避免重複提交。",
+      "subscribe": "由 Cindy 代提交。登入 GitHub，開啟此 Issue 並點選 Subscribe，即可接收回覆通知。",
+      "history": "我的 Issue"
+    },
     "list": {
       "header": "Issue",
       "newIssueButton": "新建 Issue",

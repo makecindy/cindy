@@ -25441,6 +25441,15 @@
     }
   },
   "issueTracker": {
+    "receipt": {
+      "created": "Issue creado",
+      "cancelled": "Envío cancelado",
+      "expired": "Confirmación caducada. No se envió nada.",
+      "failed": "Error al enviar el issue",
+      "unknown": "Creación sin confirmar. Revisa GitHub antes de volver a intentarlo.",
+      "subscribe": "Cindy lo envió por ti. Inicia sesión en GitHub, abre el issue y pulsa Subscribe para recibir avisos de respuestas.",
+      "history": "Mis issues"
+    },
     "list": {
       "header": "Incidencias",
       "newIssueButton": "Nueva incidencia",

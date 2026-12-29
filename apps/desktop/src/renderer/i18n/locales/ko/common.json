@@ -24958,6 +24958,15 @@
     }
   },
   "issueTracker": {
+    "receipt": {
+      "created": "Issue 생성 완료",
+      "cancelled": "제출 취소됨",
+      "expired": "확인 시간이 만료되어 제출되지 않았습니다",
+      "failed": "Issue 제출 실패",
+      "unknown": "생성 여부가 불확실합니다. 다시 제출하기 전에 GitHub에서 확인하세요.",
+      "subscribe": "Cindy가 대신 제출했습니다. GitHub에 로그인한 후 이 Issue를 열고 Subscribe를 클릭하면 답글 알림을 받을 수 있습니다.",
+      "history": "내 Issue"
+    },
     "list": {
       "header": "이슈",
       "newIssueButton": "새 이슈",

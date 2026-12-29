@@ -25059,6 +25059,15 @@
     }
   },
   "issueTracker": {
+    "receipt": {
+      "created": "Issue dibuat",
+      "cancelled": "Pengiriman dibatalkan",
+      "expired": "Konfirmasi kedaluwarsa. Tidak ada yang dikirim.",
+      "failed": "Gagal mengirim issue",
+      "unknown": "Pembuatan belum pasti. Periksa GitHub sebelum mencoba lagi.",
+      "subscribe": "Cindy mengirimnya untuk Anda. Masuk ke GitHub, buka issue ini dan klik Subscribe untuk menerima notifikasi balasan.",
+      "history": "Issue saya"
+    },
     "list": {
       "header": "Issue",
       "newIssueButton": "Issue baru",

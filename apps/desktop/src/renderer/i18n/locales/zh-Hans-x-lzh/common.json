@@ -24958,6 +24958,15 @@
     }
   },
   "issueTracker": {
+    "receipt": {
+      "created": "Issue 已立",
+      "cancelled": "已止提交",
+      "expired": "逾时未呈",
+      "failed": "提交未成",
+      "unknown": "成否未明，请先查 GitHub，勿重呈。",
+      "subscribe": "Cindy 代呈。登录 GitHub，启此 Issue，按 Subscribe 可获回音。",
+      "history": "吾之 Issue"
+    },
     "list": {
       "header": "Issue",
       "newIssueButton": "立 Issue",

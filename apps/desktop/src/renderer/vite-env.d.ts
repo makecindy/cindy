@@ -8375,6 +8375,7 @@ interface ElectronAPI {
      * fresh 一到即整体接管。**非权威**:里面没有本次查询的健康状况,它的空列表也不构成
      * 「查证过的空」(详见 main/github-issue/myIssuesSnapshotStore.ts)。
      */
+    onIssueReceipt: (cb: (receipt: import('../shared/myIssues').IssueReceipt, stamp: unknown) => void) => () => void;
     getMyIssuesSnapshot: () => Promise<import('../shared/myIssues').MyIssuesSnapshot | null>;
     listMyIssues: (options?: { force?: boolean }) => Promise<
       | ({ success: true } & import('../shared/myIssues').MyIssuesResult)

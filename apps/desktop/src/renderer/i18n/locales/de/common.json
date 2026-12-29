@@ -25136,6 +25136,15 @@
     }
   },
   "issueTracker": {
+    "receipt": {
+      "created": "Issue erstellt",
+      "cancelled": "Übermittlung abgebrochen",
+      "expired": "Bestätigung abgelaufen. Nichts gesendet.",
+      "failed": "Übermittlung fehlgeschlagen",
+      "unknown": "Erstellung ungewiss. Prüfe zuerst GitHub, um Duplikate zu vermeiden.",
+      "subscribe": "Cindy hat das Issue für dich erstellt. Melde dich bei GitHub an, öffne das Issue und klicke auf Subscribe, um über Antworten informiert zu werden.",
+      "history": "Meine Issues"
+    },
     "list": {
       "header": "Issues",
       "newIssueButton": "Neues Issue",

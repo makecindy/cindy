@@ -25134,6 +25134,15 @@
     }
   },
   "issueTracker": {
+    "receipt": {
+      "created": "Issue created",
+      "cancelled": "Submission cancelled",
+      "expired": "Confirmation expired. Nothing was submitted.",
+      "failed": "Issue submission failed",
+      "unknown": "Creation unconfirmed. Check GitHub before trying again.",
+      "subscribe": "Cindy submitted this for you. Sign in to GitHub, open the issue and click Subscribe to get reply notifications.",
+      "history": "My issues"
+    },
     "list": {
       "header": "Issues",
       "newIssueButton": "New Issue",

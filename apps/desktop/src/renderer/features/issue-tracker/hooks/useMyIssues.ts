@@ -1,3 +1,4 @@
+import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { MyIssuesErrorCode, MyIssuesResult, MyIssuesSnapshot } from '@/../shared/myIssues';
@@ -102,6 +103,14 @@ export function useMyIssues(): UseMyIssuesState {
   }, [load]);
 
   useEffect(() => window.electronAPI.gitContext?.onGithubConnected?.(refresh), [refresh]);
+
+  useEffect(
+    () =>
+      window.electronAPI.maker.onIssueReceipt?.((receipt, stamp) => {
+        if (receipt.status === 'created' && isDataOwnerPushStampCurrent(stamp)) refresh();
+      }),
+    [refresh],
+  );
 
   const data = fresh ?? (snapshot ? snapshotAsResult(snapshot) : null);
   return { data, hasFreshData: fresh !== null, loading, refreshing, error, refresh };
