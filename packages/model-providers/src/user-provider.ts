@@ -69,6 +69,19 @@ function withoutTrailingSlashes(value: string): string {
   return value.slice(0, end);
 }
 
+function canonicalBaseUrl(value: string): string {
+  let comparable = value;
+  try {
+    const url = new URL(value);
+    if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password) {
+      comparable = url.toString();
+    }
+  } catch {
+    comparable = value;
+  }
+  return withoutTrailingSlashes(comparable);
+}
+
 function isOfficialXaiApiUpstream(upstream: string | undefined): boolean {
   try {
     const url = new URL(upstream ?? "");
@@ -428,8 +441,8 @@ export function buildUserProvider(
       ? bindProviderEndpoint(presetRuntimeSource.baseUrl, presetBindings, rt.baseUrl)
       : rt.baseUrl;
     const matchesPresetBaseUrl = !!presetRuntime &&
-      withoutTrailingSlashes(resolvedBaseUrl) ===
-        withoutTrailingSlashes(presetRuntime.baseUrl);
+      canonicalBaseUrl(resolvedBaseUrl) ===
+        canonicalBaseUrl(presetRuntime.baseUrl);
     const followsPreset =
       !!presetRuntime &&
       matchesPresetBaseUrl &&
