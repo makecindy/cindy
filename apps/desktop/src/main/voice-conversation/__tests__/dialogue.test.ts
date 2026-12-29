@@ -2087,3 +2087,98 @@ it('ignores malformed agent_meta rows when querying progress and delivering fina
     summary: '正在准备构建（正在执行类型检查和构建）',
   });
 });
+
+it('retains current and root handoff IDs when a steered turn exceeds 50 linked IDs', async () => {
+  let clock = 10_000;
+  const progressEvents: Array<{ taskId: string; elapsedSec: number; summary: string }> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call-many-steers',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'realtime',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    now: () => clock,
+    nativeProgress: (taskId, progress) => {
+      progressEvents.push({ taskId, ...progress });
+      return true;
+    },
+  });
+  calls.push(call);
+  await call.start();
+
+  h.dispatchWithReceipt = async (input) => ({
+    ok: true,
+    delivery: 'started',
+    activeTurnRunning: true,
+    canSteer: true,
+    queuedMessageId: input.clientId,
+  });
+  call.nativeTurn('u-steer-0', 'user', '开始排查', true);
+  expect((await call.nativeHandoffWithReceipt('u-steer-0', '', '开始排查')).accepted).toBe(true);
+  const rootTaskId = 'voice-task:call-many-steers:u-steer-0';
+
+  h.dispatchWithReceipt = async () => ({
+    ok: true,
+    delivery: 'steered',
+    activeTurnRunning: true,
+    canSteer: true,
+    activeTurnClientId: rootTaskId,
+  });
+  for (let i = 1; i <= 51; i += 1) {
+    const turnId = `u-steer-${i}`;
+    call.nativeTurn(turnId, 'user', `补充要求 ${i}`, true);
+    expect((await call.nativeHandoffWithReceipt(turnId, '', `补充要求 ${i}`, 'steer')).accepted).toBe(true);
+  }
+  const latestTaskId = 'voice-task:call-many-steers:u-steer-51';
+  const previousTaskId = 'voice-task:call-many-steers:u-steer-50';
+
+  await messageStore.createMessage('main', {
+    clientId: latestTaskId,
+    role: 'user',
+    content: '补充要求 51',
+  });
+  insertBulkMessages([
+    {
+      id: 'steer-many-old-tu',
+      clientId: 'steer-many-old-tu',
+      role: 'tool_use',
+      content: JSON.stringify({ toolName: 'Read', input: { file_path: 'old.ts' } }),
+      agentMeta: { replyToClientId: previousTaskId },
+    },
+    {
+      id: 'steer-many-root-tu',
+      clientId: 'steer-many-root-tu',
+      role: 'tool_use',
+      content: JSON.stringify({ toolName: 'Bash', input: { command: 'pnpm build' } }),
+      agentMeta: { replyToClientId: rootTaskId },
+    },
+    {
+      id: 'steer-many-latest-tu',
+      clientId: 'steer-many-latest-tu',
+      role: 'tool_use',
+      content: JSON.stringify({ toolName: 'Bash', input: { command: 'pnpm vitest run' } }),
+      agentMeta: { replyToClientId: latestTaskId },
+    },
+  ]);
+
+  clock = 35_000;
+  await vi.advanceTimersByTimeAsync(700);
+  expect(progressEvents).toEqual([
+    { taskId: latestTaskId, elapsedSec: 25, summary: '正在运行测试验证改动' },
+  ]);
+
+  await messageStore.createMessage('main', {
+    clientId: 'steer-many-root-later-tu',
+    role: 'tool_use',
+    content: JSON.stringify({ toolName: 'Bash', input: { command: 'pnpm build' } }),
+    agentMeta: { replyToClientId: rootTaskId },
+  });
+  clock = 100_000;
+  await vi.advanceTimersByTimeAsync(700);
+  expect(progressEvents.at(-1)).toEqual({
+    taskId: latestTaskId,
+    elapsedSec: 90,
+    summary: '正在执行类型检查和构建',
+  });
+});

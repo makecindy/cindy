@@ -79,7 +79,6 @@ const PROGRESS_MIN_INTERVAL_MS = 60_000;
 const PROGRESS_MAX_UPDATES = 4;
 const POLL_OUTCOME_PAGE_SIZE = 200;
 const POLL_PROGRESS_LIMIT = 60;
-const POLL_PROGRESS_MAX_LINKED_IDS = 50;
 
 type PollMessageRow = {
   rowid: number;
@@ -2130,9 +2129,7 @@ export class CompanionCallDialogue {
     firstUnrelatedUserRowId: number | null,
   ): Promise<ParsedPollRow[]> {
     if (!this.db) return [];
-    const linkedIds = [...linkedClientIds].slice(-POLL_PROGRESS_MAX_LINKED_IDS);
-    if (linkedIds.length > 0) {
-      const placeholders = linkedIds.map(() => '?').join(', ');
+    if (linkedClientIds.size > 0) {
       const matched = await this.db.client.query<PollMessageRow>(
         `SELECT m.rowid, m.client_id AS clientId, m.role, m.content, m.agent_meta AS meta
           FROM messages m
@@ -2141,7 +2138,7 @@ export class CompanionCallDialogue {
             AND m.rowid > ?
             AND m.role IN ('tool_use', 'assistant')
             AND CASE WHEN json_valid(m.agent_meta)
-              THEN json_extract(m.agent_meta, '$.replyToClientId') IN (${placeholders})
+              THEN json_extract(m.agent_meta, '$.replyToClientId') IN (SELECT value FROM json_each(?))
                 AND (
                   m.role = 'tool_use'
                   OR (
@@ -2155,7 +2152,12 @@ export class CompanionCallDialogue {
               END
           ORDER BY m.rowid DESC
           LIMIT ?`,
-        [this.input.sessionId, anchorRowId, ...linkedIds, POLL_PROGRESS_LIMIT],
+        [
+          this.input.sessionId,
+          anchorRowId,
+          JSON.stringify([...linkedClientIds]),
+          POLL_PROGRESS_LIMIT,
+        ],
       );
       if (!this.current() || this.ended) return [];
       if (matched.length > 0) {
