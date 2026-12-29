@@ -133,6 +133,52 @@ describe('permission interaction IPC', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission).toMatchObject({ autoReviewUnavailable: true, autoReviewQuotaExhausted: true });
   });
 
+  it('projects host-owned task_action attachmentSummary and ignores spoofed metadata', () => {
+    makerChatStore.initGlobalListeners();
+    const summary = {
+      groupName: '财务群',
+      isExternal: false,
+      threadTitle: '月结核对',
+      files: [{ name: '报销单.pdf', size: 2048 }],
+      totalBytes: 2048,
+    };
+    listeners.interaction?.({
+      sessionId: SESSION_ID,
+      request: {
+        kind: 'permission',
+        requestId: 'spoofed-attach',
+        toolName: 'mcp__cindy_helper__send_group_message',
+        input: { group_id: 'g1', attachment_refs: ['r1'] },
+        metadata: { hostOwnedConfirmation: 'other', attachmentSummary: summary },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission?.attachmentSummary).toBeUndefined();
+
+    listeners.interaction?.({
+      sessionId: SESSION_ID,
+      request: {
+        kind: 'permission',
+        requestId: 'valid-attach',
+        toolName: 'mcp__cindy_helper__send_group_message',
+        input: { group_id: 'g1', attachment_refs: ['r1'] },
+        metadata: { hostOwnedConfirmation: 'task_action', attachmentSummary: summary },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission?.attachmentSummary).toEqual(summary);
+
+    listeners.interaction?.({
+      sessionId: SESSION_ID,
+      request: {
+        kind: 'permission',
+        requestId: 'valid-attach',
+        toolName: 'mcp__cindy_helper__send_group_message',
+        input: { group_id: 'g1', attachment_refs: ['r1'] },
+        metadata: { hostOwnedConfirmation: 'task_action', attachmentSummary: summary },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission?.attachmentSummary).toEqual(summary);
+  });
+
   it('rehydrates a running turn from main after renderer listener init', async () => {
     listActive.mockResolvedValueOnce([
       {

@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+
+export default {
+  name: 'permission-attachment-summary',
+  entry: './fixture.tsx',
+  viewport: { width: 760, height: 640 },
+  real: 'PermissionPrompt, Button, Kbd, Tip, BotAvatar, official mountPage themes (Light and Dark) and translations',
+  notCovered: 'Main-process attachment ref issuance and group upload delivery; covered by teammateAttachmentRefs and taskActionAuthorization tests',
+  cases: {
+    default: { about: 'External group with 6 attachments (collapsed/expanded), main group, topic, 120-char filename, and no-attachment control' },
+    narrow: { about: 'Narrow desktop split pane width overflow check for 120-char filename', viewport: { width: 410, height: 680 } },
+  },
+  async check(page, ui) {
+    const attachBox = page.getByTestId('perm-attach-box');
+    await attachBox.waitFor();
+
+    const list = page.getByTestId('perm-file-list');
+    assert.equal(await list.locator('li').count(), 5);
+    assert.equal(await page.getByTestId('perm-external-badge').isVisible(), true);
+    await ui.capture('external-6-collapsed');
+
+    const toggle = page.getByTestId('perm-files-toggle');
+    await toggle.click();
+    assert.equal(await list.locator('li').count(), 6);
+    assert.match((await list.textContent()) ?? '', /示例验收对照说明_06\.pdf/);
+    await ui.capture('external-6-expanded');
+
+    await page.getByTestId('scenario-long-name').click();
+    const longNameEl = page.getByTestId('perm-file-name').first();
+    await longNameEl.waitFor();
+    assert.equal(await longNameEl.getAttribute('data-truncated'), 'true');
+    const displayed = (await longNameEl.textContent()) ?? '';
+    assert.ok(displayed.includes('…'));
+    assert.ok(displayed.endsWith('.pdf'));
+    const layoutMetrics = await page.evaluate(() => {
+      const box = document.querySelector('[data-testid="perm-attach-box"]');
+      const tail = document.querySelector('[data-testid="perm-file-name-tail"]');
+      if (!box || !tail) return { ok: false, boxOverflow: true, tailVisible: false };
+      const boxRect = box.getBoundingClientRect();
+      const tailRect = tail.getBoundingClientRect();
+      const boxOverflow = box.scrollWidth > box.clientWidth + 1;
+      const tailVisible = tailRect.width > 0 && tailRect.right <= boxRect.right + 1;
+      return { ok: !boxOverflow && tailVisible, boxOverflow, tailVisible };
+    });
+    assert.equal(layoutMetrics.ok, true, `layoutMetrics: ${JSON.stringify(layoutMetrics)}`);
+
+    await longNameEl.hover();
+    const tooltip = page.locator('[role="tooltip"]').first();
+    await tooltip.waitFor();
+    assert.match(await tooltip.innerText(), /全套说明汇编_v02\.pdf/);
+    await ui.capture('long-name');
+
+    await page.getByTestId('scenario-main-one').click();
+    await page.getByTestId('perm-target-group').waitFor();
+    assert.equal(await page.getByTestId('perm-target-topic').count(), 0);
+    assert.equal(await page.getByTestId('perm-external-badge').count(), 0);
+    await ui.capture('main-1');
+
+    await page.getByTestId('scenario-no-attach').click();
+    await page.locator('pre').waitFor();
+    assert.equal(await page.getByTestId('perm-attach-box').count(), 0);
+    await ui.capture('no-attach-control');
+
+    await page.getByTestId('scenario-external-six').click();
+    await page.getByTestId('perm-external-badge').waitFor();
+  },
+};

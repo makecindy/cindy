@@ -20059,7 +20059,17 @@
       "ruleSeparator": ", ",
       "submitting": "Envoi de votre décision…",
       "submissionFailed": "Aucune confirmation reçue. Vérifiez votre connexion et réessayez si la demande est toujours ouverte.",
-      "requestEnded": "Cette demande d'autorisation est terminée ou a déjà été traitée. Vérifiez le dernier statut."
+      "requestEnded": "Cette demande d'autorisation est terminée ou a déjà été traitée. Vérifiez le dernier statut.",
+      "attachmentTargetLabel": "Envoyer à",
+      "attachmentExternalBadge": "Groupe externe",
+      "attachmentExternalHint": "Groupe externe. Les fichiers envoyés ne peuvent pas être rappelés — vérifiez la destination et les fichiers.",
+      "attachmentTopicLabel": "Sujet :",
+      "attachmentFilesHeaderOne": "Pièces jointes · 1 fichier",
+      "attachmentFilesHeader": "Pièces jointes · {{count}} fichiers",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "1 fichier supplémentaire",
+      "attachmentMoreFiles": "{{count}} fichiers supplémentaires",
+      "attachmentMessageNote": "Message : {{text}}"
     },
     "deviceSwitcher": {
       "label": "Appareil",

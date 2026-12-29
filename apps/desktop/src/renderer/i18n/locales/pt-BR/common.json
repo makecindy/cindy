@@ -20059,7 +20059,17 @@
       "ruleSeparator": ", ",
       "submitting": "Enviando sua decisão…",
       "submissionFailed": "Nenhuma confirmação foi recebida. Verifique sua conexão e tente novamente se a solicitação ainda estiver aberta.",
-      "requestEnded": "Esta solicitação de permissão terminou ou já foi processada. Verifique o status mais recente."
+      "requestEnded": "Esta solicitação de permissão terminou ou já foi processada. Verifique o status mais recente.",
+      "attachmentTargetLabel": "Enviar para",
+      "attachmentExternalBadge": "Grupo externo",
+      "attachmentExternalHint": "Grupo externo. Arquivos enviados não podem ser cancelados — confira o destino e os arquivos.",
+      "attachmentTopicLabel": "Tópico:",
+      "attachmentFilesHeaderOne": "Anexos · 1 arquivo",
+      "attachmentFilesHeader": "Anexos · {{count}} arquivos",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "Mais 1 arquivo",
+      "attachmentMoreFiles": "Mais {{count}} arquivos",
+      "attachmentMessageNote": "Mensagem: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Dispositivo",

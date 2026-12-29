@@ -7,7 +7,7 @@ import '@/i18n';
 import i18n from '@/i18n';
 import { PermissionPrompt } from '@/components/new-chat/PermissionPrompt';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
-import { makerChatStore } from '@/lib/makerChatStore';
+import { handleStreamEvent, makerChatStore } from '@/lib/makerChatStore';
 
 beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
@@ -217,6 +217,54 @@ describe('PermissionPrompt i18n', () => {
       />,
     );
     expect(screen.getByText('Allow the feishu plugin?')).toBeTruthy();
+  });
+
+  it('localizes group attachment summary in zh-CN and en and preserves it through makerChatStore', async () => {
+    const summary = {
+      groupName: '外部联调群',
+      isExternal: true,
+      threadTitle: '季度汇报',
+      files: Array.from({ length: 6 }, (_, index) => ({
+        name: `文件_${index + 1}.pdf`,
+        size: 1024 * 512,
+      })),
+      totalBytes: 6 * 1024 * 512,
+    };
+    const nextState = handleStreamEvent(makerChatStore.getSnapshot('attach-i18n-session'), {
+      sessionId: 'attach-i18n-session',
+      type: 'permission_request',
+      data: {
+        sessionId: 'attach-i18n-session',
+        requestId: 'attach-i18n-1',
+        toolName: 'mcp__cindy_helper__reply_group_thread',
+        input: { group_id: 'grp-1', target_message_id: 'msg-1', text: '请查收', attachment_refs: ['r1'] },
+        attachmentSummary: summary,
+      },
+    });
+    expect(nextState.pendingPermission?.attachmentSummary).toEqual(summary);
+
+    const { rerender } = render(
+      <PermissionPrompt permission={nextState.pendingPermission!} onRespond={vi.fn()} />,
+    );
+    expect(screen.getByText('发往')).toBeTruthy();
+    expect(screen.getByText('外部群')).toBeTruthy();
+    expect(screen.getByText('话题：')).toBeTruthy();
+    expect(screen.getByText('附件 · 共 6 份')).toBeTruthy();
+    expect(screen.getByText('合计 3.0 MB')).toBeTruthy();
+    expect(screen.getByText('还有 1 份')).toBeTruthy();
+    expect(screen.getByText('附言：请查收')).toBeTruthy();
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    rerender(<PermissionPrompt permission={nextState.pendingPermission!} onRespond={vi.fn()} />);
+    expect(screen.getByText('Send to')).toBeTruthy();
+    expect(screen.getByText('External group')).toBeTruthy();
+    expect(screen.getByText('Topic:')).toBeTruthy();
+    expect(screen.getByText('Attachments · 6 files')).toBeTruthy();
+    expect(screen.getByText('Total 3.0 MB')).toBeTruthy();
+    expect(screen.getByText('1 more file')).toBeTruthy();
+    expect(screen.getByText('Message: 请查收')).toBeTruthy();
   });
 
 });

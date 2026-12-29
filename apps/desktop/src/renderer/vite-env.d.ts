@@ -926,6 +926,13 @@ interface CCAgentPermissionRequestPayload {
   description?: string;
   suggestions?: unknown[];
   sharedProviderTrust?: { ownerName: string; providerLabel?: string };
+  attachmentSummary?: {
+    groupName: string;
+    isExternal: boolean;
+    threadTitle?: string;
+    files: { name: string; size: number }[];
+    totalBytes: number;
+  };
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   /** Auto-review's reason for asking; shown as the card's "why". */

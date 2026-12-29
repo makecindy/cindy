@@ -26,7 +26,8 @@ vi.mock('@/components/ui/tooltip', () => ({
   ),
 }));
 
-import { formatToolInput, PermissionPrompt } from '../PermissionPrompt';
+import { formatAttachmentSize, formatToolInput, middleTruncateFilename, PermissionPrompt } from '../PermissionPrompt';
+import { parsePermissionAttachmentSummary } from '@/lib/permissionAttachmentSummary';
 
 afterEach(cleanup);
 
@@ -486,5 +487,308 @@ describe('PermissionPrompt 的完整内容', () => {
     const { container } = render(<PermissionPrompt permission={request('kind', toolName, input)} onRespond={vi.fn()} />);
     expect(container.textContent).toContain(`newChat.permissionPrompt.${title}`);
     expect(code(container)).toBe(shown);
+  });
+});
+
+describe('PermissionPrompt 的带附件群发送摘要', () => {
+  const longPdfName = `${'2026年第四季度财务归档与跨部门对账复核说明书'.repeat(5)}_v02.pdf`;
+
+  function attachmentPermission(
+    overrides: Partial<PendingPermission> = {},
+  ): PendingPermission {
+    return {
+      requestId: 'attach-req-1',
+      toolName: 'mcp__cindy_helper__send_group_message',
+      title: '确认任务操作',
+      description: '请核对下面的目标、动作和完整内容。允许仅对本次操作生效。',
+      input: {
+        group_id: 'grp-1',
+        text: '请查收本季度归档 PDF。',
+        attachment_refs: ['ref-1'],
+      },
+      attachmentSummary: {
+        groupName: '产品设计与体验示例群',
+        isExternal: false,
+        files: [{ name: '组件样式走查记录.pdf', size: 862_822 }],
+        totalBytes: 862_822,
+      },
+      ...overrides,
+    };
+  }
+
+  it('主群单份内部附件展示目标群、文件名、大小和合计，不显示话题和外部群标记', () => {
+    const onRespond = vi.fn();
+    const { container } = render(
+      <PermissionPrompt permission={attachmentPermission()} onRespond={onRespond} />,
+    );
+    expect(screen.getByTestId('perm-attach-box')).toBeTruthy();
+    expect(screen.getByTestId('perm-target-group').textContent).toBe('产品设计与体验示例群');
+    expect(screen.queryByTestId('perm-target-topic')).toBeNull();
+    expect(screen.queryByTestId('perm-external-badge')).toBeNull();
+    expect(screen.getByTestId('perm-target-banner').getAttribute('data-has-topic')).toBe('false');
+    expect(screen.getByTestId('perm-target-banner').getAttribute('data-external')).toBe('false');
+    expect(screen.getByTestId('perm-file-row-0').textContent).toContain('组件样式走查记录.pdf');
+    expect(screen.getByTestId('perm-file-row-0').textContent).toContain('842.6 KB');
+    expect(screen.getByTestId('perm-total-size').textContent).toBe(
+      'newChat.permissionPrompt.attachmentTotalSize:{"size":"842.6 KB"}',
+    );
+    expect(screen.getByTestId('perm-attachment-message').textContent).toBe(
+      'newChat.permissionPrompt.attachmentMessageNote:{"text":"请查收本季度归档 PDF。"}',
+    );
+    expect(screen.queryByTestId('perm-files-toggle')).toBeNull();
+    expect(container.querySelector('pre')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /allowOnce/ }));
+    expect(onRespond).toHaveBeenCalledWith({ behavior: 'allow' });
+  });
+
+  it('话题多份与外部群展示话题标题、外部群标记和全部 2-5 份文件，且拒绝不发送', () => {
+    const onRespond = vi.fn();
+    render(
+      <PermissionPrompt
+        permission={attachmentPermission({
+          toolName: 'mcp__cindy_helper__reply_group_thread',
+          input: { group_id: 'grp-2', target_message_id: 'msg-1', attachment_refs: ['r1', 'r2', 'r3'] },
+          attachmentSummary: {
+            groupName: '外部联调群',
+            isExternal: true,
+            threadTitle: '桌面端确认卡信息层级讨论',
+            files: [
+              { name: '说明_01.pdf', size: 1_677_722 },
+              { name: '对照表_02.pdf', size: 524_698 },
+              { name: '清单_03.pdf', size: 2_202_010 },
+            ],
+            totalBytes: 4_404_430,
+          },
+        })}
+        onRespond={onRespond}
+      />,
+    );
+    expect(screen.getByTestId('perm-external-badge')).toBeTruthy();
+    expect(screen.getByText('newChat.permissionPrompt.attachmentExternalHint')).toBeTruthy();
+    expect(screen.getByTestId('perm-target-topic').textContent).toContain('桌面端确认卡信息层级讨论');
+    expect(screen.getByTestId('perm-file-list').querySelectorAll('li')).toHaveLength(3);
+    expect(screen.getByTestId('perm-total-size').textContent).toBe(
+      'newChat.permissionPrompt.attachmentTotalSize:{"size":"4.2 MB"}',
+    );
+    expect(screen.queryByTestId('perm-files-toggle')).toBeNull();
+    expect(screen.queryByTestId('perm-attachment-message')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /deny/ }));
+    expect(onRespond).toHaveBeenCalledWith({
+      behavior: 'deny',
+      message: 'User denied',
+      decisionClassification: 'user_reject',
+    });
+  });
+
+  it('超过 5 份附件默认折叠成还有 N 份，点开列出全部并在切换请求后重置折叠态', () => {
+    const onRespond = vi.fn();
+    const files = Array.from({ length: 6 }, (_, index) => ({
+      name: `示例文档_0${index + 1}.pdf`,
+      size: (index + 1) * 512 * 1024,
+    }));
+    const sixFiles = attachmentPermission({
+      requestId: 'six-1',
+      attachmentSummary: {
+        groupName: '设计外协群',
+        isExternal: false,
+        files,
+        totalBytes: files.reduce((sum, item) => sum + item.size, 0),
+      },
+    });
+    const { rerender } = render(<PermissionPrompt permission={sixFiles} onRespond={onRespond} />);
+
+    expect(screen.getByTestId('perm-file-list').querySelectorAll('li')).toHaveLength(5);
+    expect(screen.queryByText('示例文档_06.pdf')).toBeNull();
+    const toggle = screen.getByTestId('perm-files-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toBe('newChat.permissionPrompt.attachmentMoreFilesOne');
+
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('perm-file-list').querySelectorAll('li')).toHaveLength(6);
+    expect(screen.getByText('示例文档_06.pdf')).toBeTruthy();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent).toBe('newChat.permissionPrompt.showLess');
+    expect(onRespond).not.toHaveBeenCalled();
+
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('perm-file-list').querySelectorAll('li')).toHaveLength(5);
+    expect(screen.queryByText('示例文档_06.pdf')).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('perm-file-list').querySelectorAll('li')).toHaveLength(6);
+    rerender(<PermissionPrompt permission={{ ...sixFiles, requestId: 'six-2' }} onRespond={onRespond} />);
+    expect(screen.getByTestId('perm-file-list').querySelectorAll('li')).toHaveLength(5);
+    expect(screen.getByTestId('perm-files-toggle').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('超过 6 份附件折叠文案带剩余数量', () => {
+    const files = Array.from({ length: 7 }, (_, index) => ({
+      name: `材料_${index + 1}.pdf`,
+      size: 1024 * 100,
+    }));
+    render(
+      <PermissionPrompt
+        permission={attachmentPermission({
+          attachmentSummary: {
+            groupName: '多文件群',
+            isExternal: false,
+            files,
+            totalBytes: 7 * 1024 * 100,
+          },
+        })}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('perm-files-toggle').textContent).toBe(
+      'newChat.permissionPrompt.attachmentMoreFiles:{"count":2}',
+    );
+  });
+
+  it('120 字超长文件名按中间省略显示，保留首尾与后缀并在悬停提示提供全名', () => {
+    expect(Array.from(longPdfName).length).toBeGreaterThanOrEqual(115);
+    render(
+      <PermissionPrompt
+        permission={attachmentPermission({
+          attachmentSummary: {
+            groupName: '规范示例群',
+            isExternal: false,
+            files: [
+              { name: longPdfName, size: 3_984_589 },
+              { name: '短文件名.pdf', size: 120_000 },
+            ],
+            totalBytes: 4_104_589,
+          },
+        })}
+        onRespond={vi.fn()}
+      />,
+    );
+    const names = screen.getAllByTestId('perm-file-name');
+    expect(names[0].getAttribute('data-truncated')).toBe('true');
+    expect(names[0].getAttribute('title')).toBeNull();
+    expect(names[0].getAttribute('data-full-name')).toBe(longPdfName);
+    expect(names[0].textContent).toContain('…');
+    expect(names[0].textContent!.startsWith(longPdfName.slice(0, 22))).toBe(true);
+    expect(names[0].textContent!.endsWith('.pdf')).toBe(true);
+    expect(names[0].textContent!.length).toBeLessThan(longPdfName.length);
+    expect(screen.getByTestId('tip-text').textContent).toBe(longPdfName);
+
+    expect(names[1].getAttribute('data-truncated')).toBe('false');
+    expect(names[1].textContent).toBe('短文件名.pdf');
+  });
+
+  it('带附件确认卡保留 Enter/Esc 快捷键，且焦点在展开按钮时 Enter 不误批', () => {
+    const onRespond = vi.fn();
+    const files = Array.from({ length: 6 }, (_, index) => ({
+      name: `附件_${index + 1}.pdf`,
+      size: 1024 * 256,
+    }));
+    render(
+      <PermissionPrompt
+        permission={attachmentPermission({
+          attachmentSummary: {
+            groupName: '测试群',
+            isExternal: false,
+            files,
+            totalBytes: 6 * 1024 * 256,
+          },
+        })}
+        onRespond={onRespond}
+      />,
+    );
+    const toggle = screen.getByTestId('perm-files-toggle');
+    toggle.focus();
+    fireEvent.keyDown(toggle, { key: 'Enter' });
+    expect(onRespond).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    expect(onRespond).toHaveBeenLastCalledWith({ behavior: 'allow' });
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onRespond).toHaveBeenCalledTimes(2);
+    expect(onRespond).toHaveBeenLastCalledWith({
+      behavior: 'deny',
+      message: 'User denied',
+      decisionClassification: 'user_reject',
+    });
+  });
+
+  it('无附件摘要或摘要缺文件时回退现有原始 JSON 渲染且结构不变', () => {
+    const plain: PendingPermission = {
+      requestId: 'plain-1',
+      toolName: 'mcp__cindy_helper__send_group_message',
+      title: '确认任务操作',
+      description: '请核对下面的目标、动作和完整内容。允许仅对本次操作生效。',
+      input: { group_id: 'grp-plain', text: '纯文字消息' },
+    };
+    const { container: baseline } = render(<PermissionPrompt permission={plain} onRespond={vi.fn()} />);
+    const baselineHtml = baseline.innerHTML;
+    expect(baseline.querySelector('[data-testid="perm-attach-box"]')).toBeNull();
+    expect(baseline.querySelector('pre')?.textContent).toContain('grp-plain');
+
+    cleanup();
+    const { container: malformed } = render(
+      <PermissionPrompt
+        permission={{
+          ...plain,
+          attachmentSummary: { groupName: '空文件群', isExternal: false, files: [], totalBytes: 0 },
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(malformed.innerHTML).toBe(baselineHtml);
+  });
+
+  it('字节大小格式化和中间省略处理边界值', () => {
+    expect(formatAttachmentSize(0)).toBe('0.0 KB');
+    expect(formatAttachmentSize(-10)).toBe('0.0 KB');
+    expect(formatAttachmentSize(Number.NaN)).toBe('0.0 KB');
+    expect(formatAttachmentSize(50)).toBe('0.1 KB');
+    expect(formatAttachmentSize(512)).toBe('0.5 KB');
+    expect(formatAttachmentSize(1024)).toBe('1.0 KB');
+    expect(formatAttachmentSize(1_048_550)).toBe('1.0 MB');
+    expect(formatAttachmentSize(1_048_576)).toBe('1.0 MB');
+    expect(formatAttachmentSize(25 * 1024 * 1024)).toBe('25.0 MB');
+    expect(formatAttachmentSize(100 * 1024 * 1024)).toBe('100.0 MB');
+    expect(formatAttachmentSize(1024 * 1024 * 1024 - 100)).toBe('1.0 GB');
+    expect(formatAttachmentSize(1024 * 1024 * 1024)).toBe('1.0 GB');
+
+    expect(middleTruncateFilename('report.pdf')).toMatchObject({ display: 'report.pdf', truncated: false });
+    const exactThreshold = `${'a'.repeat(31)}.pdf`;
+    expect(middleTruncateFilename(exactThreshold).truncated).toBe(false);
+    const overThreshold = `${'a'.repeat(32)}.pdf`;
+    expect(middleTruncateFilename(overThreshold).truncated).toBe(true);
+    const zwjName = `${'👨‍👩‍👧‍👦'.repeat(25)}_${'终稿'.repeat(10)}.pdf`;
+    const truncated = middleTruncateFilename(zwjName);
+    expect(truncated.truncated).toBe(true);
+    expect(truncated.display.endsWith('.pdf')).toBe(true);
+    expect(truncated.display).toContain('…');
+    expect(truncated.head).toBe(`${'👨‍👩‍👧‍👦'.repeat(22)}…`);
+  });
+
+  it('makerChatStore 校验并透传合法的 attachmentSummary，拒绝异常结构', () => {
+    expect(parsePermissionAttachmentSummary(null)).toBeUndefined();
+    expect(parsePermissionAttachmentSummary({ groupName: '', isExternal: false, files: [{ name: 'a.pdf', size: 1 }], totalBytes: 1 })).toBeUndefined();
+    expect(parsePermissionAttachmentSummary({ groupName: '群', isExternal: 'no', files: [{ name: 'a.pdf', size: 1 }], totalBytes: 1 })).toBeUndefined();
+    expect(parsePermissionAttachmentSummary({ groupName: '群', isExternal: false, files: [], totalBytes: 0 })).toBeUndefined();
+    expect(parsePermissionAttachmentSummary({ groupName: '群', isExternal: false, files: [{ name: 'a.pdf', size: -1 }], totalBytes: 1 })).toBeUndefined();
+    expect(parsePermissionAttachmentSummary({ groupName: '群', isExternal: false, files: [{ name: 'a.pdf', size: 10 }], totalBytes: Number.NaN })).toBeUndefined();
+
+    const parsed = parsePermissionAttachmentSummary({
+      groupName: '  财务群  ',
+      isExternal: true,
+      threadTitle: '  月结报销  ',
+      files: [{ name: ' 报销单.pdf ', size: 2048 }],
+      totalBytes: 2048,
+    });
+    expect(parsed).toEqual({
+      groupName: '财务群',
+      isExternal: true,
+      threadTitle: '月结报销',
+      files: [{ name: '报销单.pdf', size: 2048 }],
+      totalBytes: 2048,
+    });
   });
 });

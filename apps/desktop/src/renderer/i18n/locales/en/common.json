@@ -19848,7 +19848,17 @@
       "ruleSeparator": ", ",
       "submitting": "Submitting your decision…",
       "submissionFailed": "No confirmation was received. Check your connection and try again if the prompt is still open.",
-      "requestEnded": "This permission request has ended or was already handled. Check the latest status."
+      "requestEnded": "This permission request has ended or was already handled. Check the latest status.",
+      "attachmentTargetLabel": "Send to",
+      "attachmentExternalBadge": "External group",
+      "attachmentExternalHint": "External group chat. Sent files cannot be recalled — check the destination and files.",
+      "attachmentTopicLabel": "Topic:",
+      "attachmentFilesHeaderOne": "Attachments · 1 file",
+      "attachmentFilesHeader": "Attachments · {{count}} files",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "1 more file",
+      "attachmentMoreFiles": "{{count}} more files",
+      "attachmentMessageNote": "Message: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Device",
