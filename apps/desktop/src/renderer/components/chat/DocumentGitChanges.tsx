@@ -14,6 +14,11 @@ export interface DocumentGitTarget {
 
 type ChangeResult = FileDiff[] | 'unavailable' | 'error';
 
+export interface DocumentGitOutcome {
+  target: DocumentGitTarget;
+  fresh: boolean;
+}
+
 async function readChanges({ sessionId, workingDir, relPath }: DocumentGitTarget): Promise<ChangeResult> {
   const { fileBrowser, gitReview } = window.electronAPI;
   const [directory, file] = await Promise.all([
@@ -37,7 +42,10 @@ async function readChanges({ sessionId, workingDir, relPath }: DocumentGitTarget
   return [unstaged.diff, staged.diff].filter((diff): diff is FileDiff => diff !== null);
 }
 
-export default function DocumentGitChanges({ target }: { target: DocumentGitTarget }) {
+export default function DocumentGitChanges({ target, onSettled }: {
+  target: DocumentGitTarget;
+  onSettled(outcome: DocumentGitOutcome): void;
+}) {
   const { t } = useTranslation();
   const trustGeneration = useRepositoryTrustGeneration();
   const [snapshot, setSnapshot] = useState<{
@@ -51,6 +59,12 @@ export default function DocumentGitChanges({ target }: { target: DocumentGitTarg
     void readChanges(target).then(finish, () => finish('error'));
     return () => { current = false; };
   }, [target, trustGeneration]);
+
+  useEffect(() => {
+    if (snapshot?.target === target && snapshot.trustGeneration === trustGeneration) {
+      onSettled({ target, fresh: Array.isArray(snapshot.result) });
+    }
+  }, [snapshot, target, trustGeneration, onSettled]);
 
   const loading = snapshot?.target !== target || snapshot.trustGeneration !== trustGeneration;
   const result = snapshot?.target.sessionId === target.sessionId

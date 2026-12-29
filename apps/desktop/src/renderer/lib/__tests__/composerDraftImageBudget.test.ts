@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cancelPendingDraftAttachments, trackPendingDraftAttachment, clearDraft, discardDraft, getDraft, plainTextToTiptapDoc, registerDraftFlush, saveDraft } from '../composerDraftStore';
+import { cancelPendingDraftAttachments, holdDraftInlineImages, removeRemoteOptimisticDraftFragment, trackPendingDraftAttachment, clearDraft, discardDraft, getDraft, plainTextToTiptapDoc, registerDraftFlush, saveDraft } from '../composerDraftStore';
 import { buildUserMessageAttachmentPayload } from '../messageAttachmentPayload';
 import type { AttachedFile } from '../fileTypes';
 
@@ -120,4 +120,63 @@ it.each(['reopen', 'discard', 'replace'])('ignores a stale disk completion after
     if (action === 'discard') expect(getDraft('budget-first')).toBeUndefined();
     if (action === 'replace') expect(getDraft('budget-first')).toEqual({ text, attachments: [] });
   } finally { clearDraft('budget-first'); release?.(); }
+});
+
+it('defers spilling while inline image holds are active and spills after the last release', async () => {
+  const key = 'budget-first';
+  const cache = vi.fn().mockResolvedValue({ url });
+  installCache(cache);
+  const first = holdDraftInlineImages(key);
+  const second = holdDraftInlineImages(key);
+  try {
+    const file = saveImage(key, inline.repeat(3));
+    await turn();
+    expect(cache).not.toHaveBeenCalled();
+    expect(getDraft(key)?.attachments[0]).toBe(file);
+    first();
+    first();
+    await turn();
+    expect(cache).not.toHaveBeenCalled();
+    second();
+    await turn();
+    expect(cache).toHaveBeenCalledTimes(1);
+    expect(getDraft(key)?.attachments[0]?.url).toBe(url);
+  } finally {
+    first();
+    second();
+  }
+});
+
+it('matches a spilled inline image in removeRemoteOptimisticDraftFragment only for the exact spilled url and metadata', async () => {
+  const key = 'budget-first';
+  const cache = vi.fn().mockResolvedValue({ url });
+  installCache(cache);
+  const file = saveImage(key, inline.repeat(3));
+  await turn();
+  const spilled = getDraft(key)?.attachments[0];
+  expect(spilled?.url).toBe(url);
+  expect(spilled?.base64).toBeUndefined();
+
+  const removed = removeRemoteOptimisticDraftFragment(
+    { text, attachments: [spilled!], browserComments: [] },
+    { text, attachments: [file], browserComments: [] },
+  );
+  expect(removed.attachments).toEqual([]);
+
+  const otherUrl = 'cindy-media://blobs/' + 'b'.repeat(64) + '.png';
+  const replaced = { ...spilled!, url: otherUrl };
+  expect(
+    removeRemoteOptimisticDraftFragment(
+      { text, attachments: [replaced], browserComments: [] },
+      { text, attachments: [file], browserComments: [] },
+    ).attachments,
+  ).toEqual([replaced]);
+
+  const edited = { ...spilled!, name: 'renamed.png' };
+  expect(
+    removeRemoteOptimisticDraftFragment(
+      { text, attachments: [edited], browserComments: [] },
+      { text, attachments: [file], browserComments: [] },
+    ).attachments,
+  ).toEqual([edited]);
 });

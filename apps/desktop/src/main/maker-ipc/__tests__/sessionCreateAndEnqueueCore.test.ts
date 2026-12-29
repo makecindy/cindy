@@ -287,6 +287,41 @@ describe('runSessionCreateAndEnqueue', () => {
     expect(ports.enqueueInput).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['local', 'openai'], ['remote', 'openai'],
+    ['local', null], ['remote', undefined],
+  ])('blocks the same unapproved credits fallback during %s atomic creation (provider %s)', async (mode, providerId) => {
+    const result: ModelGroupResolveResult = {
+      outcome: 'unavailable', groupName: 'Daily',
+      creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
+      trace: [{ state: 'skipped', why: 'limited', agentKind: 'codex', model: 'gpt-5', providerId: 'openai',
+        modelName: 'GPT', sourceName: 'OpenAI', quota: null }],
+    };
+    const ports = makePorts({
+      resolveModelGroup: async () => ({ ...(mode === 'local' ? result : modelGroupResolveResultForRemote(result)) }),
+    });
+    await expect(runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'codex', model: 'gpt-5', providerId, modelRoute: { routeId: 'daily', isSourceRoute: true },
+    }), ports)).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*limited/);
+    expect(ports.prepareDeferredSession).not.toHaveBeenCalled();
+    expect(ports.enqueueInput).not.toHaveBeenCalled();
+  });
+
+  it('reports missing authentication when the fallback source is also excluded from using credits', async () => {
+    const ports = makePorts({
+      checkProviderAuth: async () => ({ authenticated: false, message: 'login required' }),
+      resolveModelGroup: async () => ({
+        outcome: 'unavailable', groupName: 'Daily', trace: [],
+        creditsExcludedSources: [{ providerId: 'openai', soleAccount: true }],
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'codex', model: 'gpt-5', providerId: 'openai', modelRoute: { routeId: 'daily', isSourceRoute: true },
+    }), ports)).rejects.toThrow('[AUTH_REQUIRED] login required');
+    expect(ports.prepareDeferredSession).not.toHaveBeenCalled();
+    expect(ports.enqueueInput).not.toHaveBeenCalled();
+  });
+
   it('blocks atomic creation before side effects when the selected route hits its reserve', async () => {
     const ports = makePorts({
       resolveModelGroup: vi.fn(async () => ({

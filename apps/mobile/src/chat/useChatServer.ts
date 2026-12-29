@@ -1448,7 +1448,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   }, [api, groupId, identity, valid, view, loseAccess, request]);
   const loadOlder = useCallback((options?: { commit?: () => boolean; stale?: () => void }) => {
     const previous = page.current;
-    if (!previous || previous.identity !== identity || olderPending.current) return Promise.resolve();
+    if (!previous || previous.identity !== identity) return Promise.resolve();
+    if (olderPending.current) return olderPending.current;
     setState(old => ({ ...old, loadingOlder: true }));
     olderPending.current = (async () => {
       try {

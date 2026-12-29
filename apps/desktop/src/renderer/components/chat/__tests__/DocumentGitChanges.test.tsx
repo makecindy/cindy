@@ -20,15 +20,20 @@ it('shows document changes after its repository is trusted', async () => {
         relPath ? { type: 'file' } : { type: 'directory', resolvedPath: '/shared' }) },
     },
   });
+  const onSettled = vi.fn();
   const target = { sessionId: 'task', workingDir: '/shared', relPath: 'notes.md' };
-  render(<DocumentGitChanges target={target} />);
+  render(<DocumentGitChanges target={target} onSettled={onSettled} />);
   await screen.findByText('rightSidebar.review.disabled.non-git.title');
+  expect(onSettled).toHaveBeenLastCalledWith({ target, fresh: false });
+  onSettled.mockClear();
   const pending: Array<() => void> = [];
   fileDiff.mockImplementation(() => new Promise(resolve => pending.push(() => resolve({ scope, diff: null }))));
   await act(() => trustRepository());
   expect(screen.getByText('rightSidebar.review.loadingTitle')).toBeTruthy();
+  expect(onSettled).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0));
   fileDiff.mockResolvedValue({ scope, diff: null });
   await act(async () => pending.forEach(finish => finish()));
   expect(await screen.findByText('rightSidebar.review.emptyTitle')).toBeTruthy();
+  expect(onSettled).toHaveBeenLastCalledWith({ target, fresh: true });
 });

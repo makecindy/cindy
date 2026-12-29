@@ -877,6 +877,7 @@ it('keeps an older page when thread summary hydration finishes while it is loadi
   let loading!: Promise<void>;
   await act(async () => { loading = chat.loadOlder!(); });
   expect(chat.loadingOlder).toBe(true);
+  expect(chat.loadOlder!()).toBe(loading);
   await act(async () => { finishPreview([{ ...initial[0], id: '00000000-0000-4000-8000-000000000301', seq: '301', threadRootId: initial[0].id }]); });
   await act(async () => { finishOlder([older]); await loading; });
   expect(chat.state).toMatchObject({ kind: 'ready', group: { hasMoreBefore: false } });
@@ -4407,5 +4408,85 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     expect(peekChatMessages(idleRoomId)).toBeNull();
     expect(clientApi.client.peekSnapshot(idleRoomId)).toBeUndefined();
     expect(chat.state.kind).toBe('ready');
+  });
+
+  it('shows other members reactions on snapshot-covered topic replies when opening a group topic', async () => {
+    const otherMemberId = '00000000-0000-4000-8000-000000000801';
+    const rootId = '00000000-0000-4000-8000-000000000802';
+    const replyId = '00000000-0000-4000-8000-000000000803';
+    const members = [
+      { id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null },
+      { id: otherMemberId, kind: 'human', state: 'joined', name: 'Alex', ownerActorId: otherMemberId, ownerName: '', role: 'member', avatar: null },
+    ];
+    const rootMsg = {
+      id: rootId,
+      seq: '1',
+      authorId: self,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'Topic root' }],
+      createdAt: '2026-12-20T01:00:00Z',
+      deleted: false,
+      threadRootId: null,
+    };
+    const replyMsg = {
+      id: replyId,
+      seq: '2',
+      authorId: otherMemberId,
+      author: { kind: 'human', name: 'Alex' },
+      content: [{ type: 'text', text: 'Reply inside topic' }],
+      createdAt: '2026-12-20T01:01:00Z',
+      deleted: false,
+      threadRootId: rootId,
+    };
+    const threadPageRequests: string[] = [];
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path === '/v1/actors') return [];
+      if (path.endsWith('/snapshot')) {
+        return {
+          room,
+          members,
+          messages: [replyMsg, rootMsg],
+          reactions: [{ message_id: replyId, emoji: '👍', count: 1, me: false }],
+          cursor: '2',
+        };
+      }
+      if (path === `/v1/conversations/${id}/messages?limit=100`) {
+        return [{ ...rootMsg, replyCount: 1, reactions: [] }];
+      }
+      if (path === `/v1/conversations/${id}/messages/${rootId}`) {
+        return { ...rootMsg, replyCount: 1, reactions: [] };
+      }
+      if (path.includes('/messages?') && path.includes(`threadRootId=${rootId}`)) {
+        threadPageRequests.push(path);
+        return [{ ...replyMsg, reactions: [{ emoji: '👍', count: 1, me: false }] }];
+      }
+      if (path.includes('/changes?')) return { cursor: '2', changes: [] };
+      if (path.endsWith('/plans') || path.includes('/execution-failures?') || path.endsWith('/executions')) return [];
+      return [];
+    });
+
+    showChat = true;
+    threadRootId = undefined;
+    await render();
+    await vi.waitFor(() => {
+      expect(chat.state.kind).toBe('ready');
+      expect(chat.state.kind === 'ready' && chat.state.group.messages.some(message => message.id === rootId)).toBe(true);
+    });
+
+    threadRootId = rootId;
+    await render();
+    await vi.waitFor(() => {
+      expect(chat.state.kind).toBe('ready');
+      expect(chat.state.kind === 'ready' && chat.state.group.messages.some(message => message.id === replyId)).toBe(true);
+    });
+
+    expect(threadPageRequests).toEqual([]);
+    expect(chat.state.kind).toBe('ready');
+    if (chat.state.kind === 'ready') {
+      const renderedReply = chat.state.group.messages.find(message => message.id === replyId);
+      expect(renderedReply?.reactions).toEqual([{ emoji: '👍', count: 1, me: false }]);
+    }
   });
 });

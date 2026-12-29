@@ -20,6 +20,7 @@ export interface HomeFilterSelection {
   hideAutomations?: boolean;
   hideIm?: boolean;
   hideTaskCreated?: boolean;
+  hideGroupChat?: boolean;
 }
 export const DEFAULT_HOME_FILTERS: HomeFilterSelection = {
   projectFilter: 'all', teammateFilter: 'all', vendorFilter: 'all', lastActivityFilter: 'all',
@@ -68,6 +69,7 @@ export interface HomeContentFilters {
   hideAutomations?: boolean;
   hideIm?: boolean;
   hideTaskCreated?: boolean;
+  hideGroupChat?: boolean;
   projects: HomeProjectFilter;
   teammates?: HomeTeammateFilter;
   plugins?: PluginSessionFilter;
@@ -201,11 +203,12 @@ export function activeNarrowFilterCount(filters: HomeContentFilters): number {
 }
 
 export function activeHideCount(
-  filters: Pick<HomeContentFilters, 'hideAutomations' | 'hideIm' | 'hideTaskCreated' | 'teammates'>,
+  filters: Pick<HomeContentFilters, 'hideAutomations' | 'hideIm' | 'hideTaskCreated' | 'hideGroupChat' | 'teammates'>,
 ): number {
   return (filters.hideAutomations ? 1 : 0)
     + (filters.hideIm ? 1 : 0)
     + (filters.hideTaskCreated ? 1 : 0)
+    + (filters.hideGroupChat ? 1 : 0)
     + (filters.teammates === 'none' ? 1 : 0);
 }
 
