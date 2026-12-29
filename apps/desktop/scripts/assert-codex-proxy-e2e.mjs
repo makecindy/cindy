@@ -363,10 +363,16 @@ function developerMessages(input) {
   return input.filter((item) => item && typeof item === 'object' && item.role === 'developer');
 }
 
+function instructionMessages(input) {
+  return input.filter(
+    (item) => item && typeof item === 'object' && (item.role === 'developer' || item.role === 'system'),
+  );
+}
+
 function instructionSurfaceText(body) {
   return [
     body.instructions,
-    ...developerMessages(body.input).map((message) => textContent(message)),
+    ...instructionMessages(body.input).map((message) => textContent(message)),
   ].join('\n');
 }
 

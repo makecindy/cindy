@@ -167,6 +167,77 @@ describe('assert-codex-proxy-e2e script', () => {
       .toContain('bodies=1');
   });
 
+  it('counts system-normalized injected prompts in the instruction surface', () => {
+    const bodyDump = path.join(tempDir, 'bodies-system.ndjson');
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-1',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 2,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+      {
+        ts: 2,
+        seq: 2,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-2',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 2,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+    ]);
+    fs.writeFileSync(
+      bodyDump,
+      [
+        JSON.stringify({
+          threadId: 'thread-1',
+          body: {
+            instructions: 'BASE',
+            input: [
+              { type: 'message', role: 'system', content: [{ type: 'input_text', text: 'SENTINEL' }] },
+              { role: 'user', content: 'hi' },
+            ],
+          },
+        }),
+        JSON.stringify({
+          threadId: 'thread-2',
+          body: {
+            instructions: 'BASE',
+            input: [
+              { type: 'message', role: 'system', content: [{ type: 'input_text', text: 'send_to_lead now' }] },
+              { role: 'user', content: 'hi' },
+            ],
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    expect(runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
+      .toContain('bodies=1');
+    expect(() => runScript(['--plain-thread', 'thread-2', '--body-dump', bodyDump]))
+      .toThrow(/send_to_lead/);
+  });
+
   it('accepts linked response continuations without a local sentinel copy', () => {
     const bodyDump = path.join(tempDir, 'bodies.ndjson');
     writeAgentLog([

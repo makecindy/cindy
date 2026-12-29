@@ -395,7 +395,7 @@ describe('instructions injection transform', () => {
     });
   });
 
-  it('does not skip a retry after a rejected request settles without acceptance', () => {
+  it('injects a retry on a new request id for a rejected request', () => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
     const seededHistory = createInstructionsSeededHistory();
     const transform = createInstructionsInjectionTransform({ registry, seededHistory });
@@ -405,7 +405,6 @@ describe('instructions injection transform', () => {
       input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
     };
     expect(transform(body, ctx({ 'thread-id': 'thread-1' }))).not.toBeNull();
-    transform.onRequestSettled?.(1);
 
     const retry = {
       instructions: 'BASE',
@@ -525,6 +524,37 @@ describe('instructions injection transform', () => {
     });
     expect(seededHistory.hasResponseSeed('resp_stripped', 'PRODUCT_PROMPT')).toBe(false);
     expect(seededHistory.hasConversationSeed('conversation:conv_stripped', 'PRODUCT_PROMPT')).toBe(false);
+  });
+
+  it('keeps a pending seed across transport settlement so late decoder completion can commit it', () => {
+    const seededHistory = createInstructionsSeededHistory();
+    seededHistory.stage(7, 'PRODUCT_PROMPT', 'conversation:conv_late');
+    seededHistory.acceptVerified(7, 'resp_late', {
+      instructions: 'BASE',
+      conversation: 'conv_late',
+      input: [
+        { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+      ],
+    });
+    expect(seededHistory.hasResponseSeed('resp_late', 'PRODUCT_PROMPT')).toBe(true);
+    expect(seededHistory.hasConversationSeed('conversation:conv_late', 'PRODUCT_PROMPT')).toBe(true);
+  });
+
+  it('evicts the oldest pending seed once the pending limit is exceeded', () => {
+    const seededHistory = createInstructionsSeededHistory();
+    seededHistory.stage(0, 'PROMPT_FIRST', null);
+    for (let reqId = 1; reqId <= 1024; reqId += 1) {
+      seededHistory.stage(reqId, `PROMPT_${reqId}`, null);
+    }
+    seededHistory.acceptVerified(0, 'resp_evicted', {
+      input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'PROMPT_FIRST' }] }],
+    });
+    expect(seededHistory.hasResponseSeed('resp_evicted', 'PROMPT_FIRST')).toBe(false);
+    seededHistory.acceptVerified(1024, 'resp_kept', {
+      input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'PROMPT_1024' }] }],
+    });
+    expect(seededHistory.hasResponseSeed('resp_kept', 'PROMPT_1024')).toBe(true);
   });
 
   it('does not treat top-level instructions as seeded linked history', () => {

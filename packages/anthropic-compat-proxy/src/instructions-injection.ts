@@ -11,7 +11,6 @@ export interface InstructionsSeededHistory {
   stage(reqId: number, productInstructions: string, conversationKey: string | null): void;
   accept(reqId: number, responseId: string | null): void;
   acceptVerified(reqId: number, responseId: string | null, dispatchedBody: unknown): void;
-  discard(reqId: number): void;
   hasConversationSeed(conversationKey: string, productInstructions: string): boolean;
   hasResponseSeed(responseId: string, productInstructions: string): boolean;
 }
@@ -182,7 +181,13 @@ export function createInstructionsSeededHistory(): InstructionsSeededHistory {
   const history: InstructionsSeededHistory = {
     stage(reqId, productInstructions, conversationKey) {
       if (!productInstructions) return;
+      pending.delete(reqId);
       pending.set(reqId, { productInstructions, conversationKey });
+      while (pending.size > SEEDED_HISTORY_LIMIT) {
+        const oldest = pending.keys().next().value;
+        if (oldest === undefined) break;
+        pending.delete(oldest);
+      }
     },
     accept(reqId, responseId) {
       const seed = pending.get(reqId);
@@ -202,9 +207,6 @@ export function createInstructionsSeededHistory(): InstructionsSeededHistory {
         { productInstructions: seed.productInstructions, conversationKey: conversationHistoryKey(dispatchedBody) },
         responseId,
       );
-    },
-    discard(reqId) {
-      pending.delete(reqId);
     },
     hasConversationSeed(conversationKey, productInstructions) {
       return conversations.get(conversationKey) === productInstructions;
@@ -403,9 +405,6 @@ export function createInstructionsInjectionTransform(
       inputDeveloperCount, appended: true, alreadyPresent: false,
     }));
     return { ...body, input: nextInput };
-  };
-  transform.onRequestSettled = (requestId) => {
-    seededHistory.discard(requestId);
   };
   return transform;
 }
