@@ -46,6 +46,8 @@ function fixture({
     flow;
   let hostMessageHandler;
   let loseNextMutateResponse = false;
+  let failNextRecordRead = false;
+  let failReadAfterLostResponse = false;
   const cards = [],
     receipts = [],
     continuations = [],
@@ -181,9 +183,14 @@ function fixture({
           return { ok: true };
         }
         if (card.type === 'mail-draft-records') {
+          if (card.op === 'read' && failNextRecordRead) {
+            failNextRecordRead = false;
+            throw new Error('record read unavailable');
+          }
           const response = mailCardHost.handleRecords('mail-plugin', copy(card), () => true);
           if (loseNextMutateResponse && card.op === 'mutate') {
             loseNextMutateResponse = false;
+            if (failReadAfterLostResponse) failNextRecordRead = true;
             throw new Error('record response lost');
           }
           return response;
@@ -327,6 +334,7 @@ function fixture({
     kv: () => copy(kv),
     records: () => copy(hostRecordDoc?.records ?? {}),
     loseNextRecordMutateResponse: () => { loseNextMutateResponse = true; },
+    failReadAfterLostResponse: () => { failReadAfterLostResponse = true; },
     relocate: () => {
       current.locator = { ...current.locator, uid: current.locator.uid + 10 };
     },
@@ -4021,6 +4029,42 @@ test('a committed pending handoff with a lost response is accepted and saved onc
   await f.advance(2000);
   assert.equal(f.records()[key]?.pendingAttachments, undefined);
   assert.equal(f.current().attachments.filter((file) => file.filename === 'once.txt').length, 1);
+  f.restart();
+  const read = await f.tool('get');
+  assert.equal(read?.ok, true);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'once.txt').length, 1);
+});
+
+test('a lost handoff response with a failed recovery read stays unconfirmed and avoids duplicates', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  f.loseNextRecordMutateResponse();
+  f.failReadAfterLostResponse();
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-lost-read',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'once.txt', bytes: 5, contentId: 'cid-once' },
+  });
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-lost-read');
+  assert.equal(receipt?.status, 'rejected');
+  assert.match(receipt?.note ?? '', /尚未确认/);
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-lost-read-retry',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'once.txt', bytes: 5, contentId: 'cid-retry' },
+  });
+  const retry = f.receipts.find((item) => item.clickId === 'attach-lost-read-retry');
+  assert.equal(retry?.status, 'rejected');
+  assert.match(retry?.note ?? '', /尚未确认/);
   f.restart();
   const read = await f.tool('get');
   assert.equal(read?.ok, true);

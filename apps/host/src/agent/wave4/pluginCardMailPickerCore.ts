@@ -587,12 +587,6 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
     for (const entry of [...tickets.values()]) {
       if (entry.runtime === runtime) entry.dispose();
     }
-    if (ports.plugins() === runtime || !ports.plugins()?.current()) {
-      for (const dir of [...createdTempDirs]) {
-        createdTempDirs.delete(dir);
-        void fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-      }
-    }
   }
 
   function dispose(): void {

@@ -1657,15 +1657,24 @@ var cindyMail = (function () {
           if (!liveForAttachment())
             return { ok: false, execution: 'not_executed', message: copy.failed };
           let failedRecord = null;
+          let recoveryReadFailed = false;
           await navigator.locks.request("mail-compose:" + key, async () => {
             if (!liveForAttachment() || edit.savedAttachments?.has(message.mailAttachment)) return;
-            const records = await mailRecords().catch(() => null);
-            failedRecord = records?.[key] ?? null;
-          }).catch(() => {});
+            try {
+              const records = await mailRecords();
+              failedRecord = records?.[key] ?? null;
+            } catch {
+              recoveryReadFailed = true;
+            }
+          }).catch(() => { recoveryReadFailed = true; });
           if (!liveForAttachment())
             return { ok: false, execution: 'not_executed', message: copy.failed };
           if (edit.savedAttachments?.has(message.mailAttachment))
             return { ok: true, accepted: true };
+          if (recoveryReadFailed) {
+            edit.error = recordFailure('pending');
+            return edit.error;
+          }
           if (failedRecord && failedRecord.state !== 'draft') {
             edit.error = recordFailure(failedRecord.state);
             return edit.error;
