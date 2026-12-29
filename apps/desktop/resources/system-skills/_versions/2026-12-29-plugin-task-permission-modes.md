@@ -1,0 +1,1 @@
+补充插件任务权限档位查询与超限拒绝错误字段（createPermissionModes、reason、requiredPermissionMode）的工具说明。

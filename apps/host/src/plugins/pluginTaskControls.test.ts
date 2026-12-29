@@ -19,6 +19,7 @@ import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/mig
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
 import { createHostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
@@ -78,6 +79,7 @@ async function fixture(t: TestContext, opts: {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-task-controls-')));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
+  configureUserDataDir(profile);
   const drizzleDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../desktop/drizzle');
   const vecExt = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
   configureSqliteVecExtPath(path.resolve(drizzleDir, `../native/sqlite-vec/${process.platform}-${process.arch}/vec0.${vecExt}`));
