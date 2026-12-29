@@ -302,6 +302,64 @@ describe('DesktopFileSink publishDrop hard-link fallback and cleanup', () => {
     },
   );
 
+  it.each(['enotsup-copy', 'link'] as const)(
+    'does not unlink a destination replaced by another app when a later entry triggers rollback (%s)',
+    async mode => {
+      const sink = await DesktopFileSink.create(
+        [
+          { path: 'first.txt', size: 5 },
+          { path: 'second.txt', size: 6 },
+        ],
+        check,
+        targetRoot,
+        false,
+      );
+      await sink.write(0, Buffer.from('first').toString('base64'), check);
+      await sink.write(5, Buffer.from('second').toString('base64'), check);
+
+      const firstPath = path.join(targetRoot, 'first.txt');
+      const secondPath = path.join(targetRoot, 'second.txt');
+      const replacementPath = path.join(targetRoot, 'replacement.tmp');
+      let replaced = false;
+
+      const replaceWithOtherAppFile = async () => {
+        if (replaced) return;
+        replaced = true;
+        await writeFile(replacementPath, 'replaced-by-other-app');
+        await hooks.actual!.rename(replacementPath, firstPath);
+      };
+
+      if (mode === 'enotsup-copy') {
+        hooks.current.link = async (_src, dest) => {
+          if (String(dest) === secondPath) throw errno('EIO', 'EIO: later entry failed');
+          throw errno('ENOTSUP', 'ENOTSUP: hard link unsupported');
+        };
+        hooks.current.open = async (filePath, flags, modeArg) => {
+          const handle = await hooks.actual!.open(filePath, flags, modeArg);
+          if (String(filePath) !== firstPath) return handle;
+          const origClose = handle.close.bind(handle);
+          handle.close = async () => {
+            await origClose();
+            await replaceWithOtherAppFile();
+          };
+          return handle;
+        };
+      } else {
+        hooks.current.link = async (src, dest) => {
+          if (String(dest) === secondPath) throw errno('EIO', 'EIO: later entry failed');
+          await hooks.actual!.link(src, dest);
+          if (String(dest) === firstPath) await replaceWithOtherAppFile();
+        };
+      }
+
+      await expect(sink.publishDrop(check)).rejects.toThrow('EIO');
+
+      expect(replaced).toBe(true);
+      expect(await readFile(firstPath, 'utf8')).toBe('replaced-by-other-app');
+      expect((await readdir(targetRoot)).sort()).toEqual(['first.txt']);
+    },
+  );
+
   it('publishes normally on local disk without errors', async () => {
     const file = path.join(sourceRoot, 'normal.txt');
     await writeFile(file, 'local-ok');

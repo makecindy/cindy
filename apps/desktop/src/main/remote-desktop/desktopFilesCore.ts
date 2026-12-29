@@ -219,12 +219,11 @@ async function copyFileExclOwned(
       }
     }
   }
-  const publishedStat = await lstat(out, { bigint: true }).catch(() => destStat!);
   const staged = await lstat(source, { bigint: true }).catch(() => null);
   if (staged && staged.dev === expectedSource.dev && staged.ino === expectedSource.ino) {
     await unlink(source).catch(() => {});
   }
-  return publishedStat;
+  return destStat!;
 }
 
 async function rollbackPublishedDrop(
@@ -407,16 +406,17 @@ export class DesktopFileSink {
               published.set(entry.path, out);
               createdDirs.push({ path: out, stat: await lstat(out, { bigint: true }) });
             } else {
-              let publishedStat: BigIntStats | undefined;
+              const expectedSource = this.snapshots.get(entry.path)!;
+              let publishedStat = expectedSource;
               try { await link(source, out); }
               catch (error) {
                 const code = (error as NodeJS.ErrnoException).code ?? '';
                 if (!HARD_LINK_FALLBACK_CODES.has(code)) throw error;
                 publishedStat = await copyFileExclOwned(
-                  source, out, this.snapshots.get(entry.path)!, check, onActivity,
+                  source, out, expectedSource, check, onActivity,
                 );
               }
-              createdFiles.push({ path: out, stat: publishedStat ?? await lstat(out, { bigint: true }) });
+              createdFiles.push({ path: out, stat: publishedStat });
             }
             onActivity?.('pending');
             break;
