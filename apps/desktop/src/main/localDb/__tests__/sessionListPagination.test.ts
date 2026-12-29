@@ -94,12 +94,12 @@ it('retains manual delivery provenance across silent turns and uses the authorit
         ('manual-then-silent','active','scheduler',1000,2000,'silent',4000,100),
         ('manual-then-silent-reopened','active','scheduler',1000,2000,NULL,4000,100),
         ('manual-then-silent-input','active','scheduler',1000,2000,NULL,4000,100),
-        ('manual-null-meta','active','scheduler',1000,2000,NULL,4000,100),
+        ('manual-null-meta','active','scheduler',3000,3500,'silent',4000,100),
         ('auto-then-silent','active','scheduler',2000,2000,'silent',4000,100),
         ('manual-then-loud','active','scheduler',4000,4000,NULL,4000,100),
         ('manual-then-long-silent-tail','active','scheduler',1000,2000,'silent',9000,100),
-        ('manual-just-after-cutoff-then-silent-tail','active','scheduler',2000,2000,'silent',9000,100),
-        ('manual-after-long-silent-tail','active','scheduler',1000,2000,'silent',9000,100),
+        ('manual-after-long-silent-tail-then-more-silent','active','scheduler',4000,4500,'silent',9000,100),
+        ('undelivered-after-cutoff','active','scheduler',1000,2000,'silent',9000,100),
         ('ordinary-desktop','active','desktop',1000,2000,NULL,4000,100);
     `);
     const insert = sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)");
@@ -114,20 +114,24 @@ it('retains manual delivery provenance across silent turns and uses the authorit
     insert.run('si2', 'si2', 'manual-then-silent-input', 'user', 'quiet dispatch', JSON.stringify({ origin: { kind: 'session' }, silentInput: true }), 3000);
     insert.run('mn1', 'mn1', 'manual-null-meta', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
     insert.run('mn2', 'mn2', 'manual-null-meta', 'user', 'manual follow up', null, 3000);
+    insert.run('mn3', 'mn3', 'manual-null-meta', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 4000);
     insert.run('a1', 'a1', 'auto-then-silent', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
     insert.run('a2', 'a2', 'auto-then-silent', 'user', 'silent check', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
     insert.run('l1', 'l1', 'manual-then-loud', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
     insert.run('l2', 'l2', 'manual-then-loud', 'user', 'scheduled report', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
     insert.run('lt0', 'lt0', 'manual-then-long-silent-tail', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
-    insert.run('ac0', 'ac0', 'manual-just-after-cutoff-then-silent-tail', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
-    insert.run('ac1', 'ac1', 'manual-just-after-cutoff-then-silent-tail', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 2001);
-    insert.run('at0', 'at0', 'manual-after-long-silent-tail', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
+    insert.run('at0', 'at0', 'manual-after-long-silent-tail-then-more-silent', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
+    insert.run('uc0', 'uc0', 'undelivered-after-cutoff', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
     for (let i = 0; i < 64; i++) {
       insert.run(`lt-s${i}`, `lt-s${i}`, 'manual-then-long-silent-tail', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000 + i);
-      insert.run(`ac-s${i}`, `ac-s${i}`, 'manual-just-after-cutoff-then-silent-tail', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000 + i);
-      insert.run(`at-s${i}`, `at-s${i}`, 'manual-after-long-silent-tail', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000 + i);
+      insert.run(`at-s${i}`, `at-s${i}`, 'manual-after-long-silent-tail-then-more-silent', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000 + i);
+      insert.run(`uc-s${i}`, `uc-s${i}`, 'undelivered-after-cutoff', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000 + i);
     }
-    insert.run('at-m1', 'at-m1', 'manual-after-long-silent-tail', 'user', 'manual tip', JSON.stringify({ origin: { kind: 'desktop' } }), 4000);
+    insert.run('at-m1', 'at-m1', 'manual-after-long-silent-tail-then-more-silent', 'user', 'manual tip', JSON.stringify({ origin: { kind: 'desktop' } }), 4000);
+    for (let i = 0; i < 64; i++) {
+      insert.run(`at-tail${i}`, `at-tail${i}`, 'manual-after-long-silent-tail-then-more-silent', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 5000 + i);
+    }
+    insert.run('uc-m1', 'uc-m1', 'undelivered-after-cutoff', 'user', 'undelivered manual', JSON.stringify({ origin: { kind: 'desktop' } }), 4000);
     insert.run('od1', 'od1', 'ordinary-desktop', 'user', 'hello', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
     sqlite.exec('ANALYZE');
     const captured: Array<{ sql: string; params: unknown[] }> = [];
@@ -156,17 +160,17 @@ it('retains manual delivery provenance across silent turns and uses the authorit
     expect(origins.get('auto-then-silent')).toBe('scheduler');
     expect(origins.get('manual-then-loud')).toBe('scheduler');
     expect(origins.get('manual-then-long-silent-tail')).toBe('desktop');
-    expect(origins.get('manual-just-after-cutoff-then-silent-tail')).toBe('desktop');
-    expect(origins.get('manual-after-long-silent-tail')).toBe('desktop');
+    expect(origins.get('manual-after-long-silent-tail-then-more-silent')).toBe('desktop');
+    expect(origins.get('undelivered-after-cutoff')).toBe('scheduler');
     expect(origins.get('ordinary-desktop')).toBeUndefined();
     const originQuery = captured.find(entry => entry.sql.includes('last_user_message_origin'));
     expect(originQuery).toBeDefined();
     const plan = (prepare(`EXPLAIN QUERY PLAN ${originQuery!.sql}`).all(...originQuery!.params) as Array<{ detail: string }>)
       .map(entry => entry.detail)
       .join('\n');
-    expect(plan).toContain('SEARCH tail USING INDEX idx_messages_session_authority (session_id=? AND created_at>?)');
     expect(plan).toContain('SEARCH tail USING INDEX idx_messages_session_authority (session_id=? AND created_at<?)');
     expect(plan).not.toContain('SEARCH tail USING INDEX idx_messages_session_authority (session_id=?)');
+    expect(plan).not.toContain('created_at>?');
     expect(plan).not.toMatch(/tail USING INDEX idx_messages_session_created/);
   } finally { sqlite.close(); }
 });
