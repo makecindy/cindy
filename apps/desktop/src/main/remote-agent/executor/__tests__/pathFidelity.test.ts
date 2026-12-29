@@ -158,16 +158,16 @@ describe('remote provider file paths', () => {
     fs.mkdirSync(home, { recursive: true });
     fs.symlinkSync(home, homeLink, process.platform === 'win32' ? 'junction' : 'dir');
     const mirrorRoot = 'C:\\Agent\\mirror\\fs';
-    const entryRoot = `${mirrorRoot}\\home-entry`;
+    const entryRoot = `${mirrorRoot}\\additional\\home-entry`;
     const workspace = new ExecutorWorkspace({
       workingDir: home,
       aliases: [{ from: entryRoot, to: homeLink, exact: true }],
     });
     workspace.setVirtualRoot(mirrorRoot);
 
-    const differentlyCased = 'c:/agent/MIRROR/fs/home-entry';
+    const differentlyCased = 'c:/agent/MIRROR/fs/additional/home-entry';
     expect(workspace.resolve(differentlyCased)).toBe(homeLink);
-    expect(mapExecServerParams({ path: 'file:///c:/agent/MIRROR/fs/home-entry' }, workspace, 'fs/remove'))
+    expect(mapExecServerParams({ path: 'file:///c:/agent/MIRROR/fs/additional/home-entry' }, workspace, 'fs/remove'))
       .toEqual({ path: pathToFileURL(homeLink).href });
   });
 

@@ -2005,7 +2005,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const homeRoot = path.join(mirrorRoot, 'home');
       pathAliases.push({ from: payload.workspace.homeDir, to: homeRoot });
       if (payload.workspace.homeDirRealPath) {
-        pathAliases.push({ from: payload.workspace.homeDir, to: path.join(mirrorRoot, 'home-entry'), exact: true });
+        pathAliases.push({ from: payload.workspace.homeDir, to: path.join(mirrorRoot, 'additional', 'home-entry'), exact: true });
         pathAliases.push({ from: payload.workspace.homeDirRealPath, to: homeRoot });
       }
     }

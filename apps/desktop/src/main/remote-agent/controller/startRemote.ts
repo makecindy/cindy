@@ -330,17 +330,25 @@ export function shadowAliases(
       const isWorkspaceRoot = workspaceAncestor !== undefined && realPath.resolve(workspaceAncestor) === realPath.resolve(workingDir);
       if (isWorkspaceRoot) dedicatedRootIsWorkspaceRoot = true;
       const shortRoot = native.join(started.mirrorRoot, name);
-      if (workspaceAncestor) {
+      const canonicalTarget = realPathOrAncestor(target);
+      const canonicalKey = normalizedAliasKey(canonicalTarget, realPath);
+      const targetKey = normalizedAliasKey(target, realPath);
+      const workspaceAncestorKey = workspaceAncestor ? normalizedAliasKey(workspaceAncestor, realPath) : undefined;
+      if (workspaceAncestor && workspaceAncestorKey !== canonicalKey) {
+        aliases.push({ from: shortRoot, to: canonicalTarget, exact: true });
         aliases.push({ from: shortRoot, to: workspaceAncestor });
-        if (realPath.resolve(target) !== realPath.resolve(workspaceAncestor)) {
-          aliases.push({ from: shortRoot, to: target });
-        }
-      } else {
+      }
+      aliases.push({ from: shortRoot, to: canonicalTarget });
+      if (targetKey !== canonicalKey && targetKey !== workspaceAncestorKey) {
         aliases.push({ from: shortRoot, to: target });
       }
-      const canonicalTarget = realPathOrAncestor(target);
-      if (realPath.resolve(target) !== realPath.resolve(canonicalTarget)) {
-        aliases.push({ from: native.join(started.mirrorRoot, `${name}-entry`), to: target, exact: true, inboundPrefix: true });
+      if (targetKey !== canonicalKey) {
+        aliases.push({
+          from: native.join(started.mirrorRoot, 'additional', `${name}-entry`),
+          to: target,
+          exact: true,
+          inboundPrefix: true,
+        });
       }
       for (const key of targetKeys) dedicatedAncestorKeys.add(key);
     }

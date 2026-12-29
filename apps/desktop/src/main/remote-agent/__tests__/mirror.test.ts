@@ -464,7 +464,7 @@ describe('shadowAliases', () => {
       workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, project, []));
       workspace.setVirtualRoot(mirrorRoot);
 
-      const homeEntry = path.posix.join(mirrorRoot, 'home-entry');
+      const homeEntry = path.posix.join(mirrorRoot, 'additional', 'home-entry');
       const shortHome = path.posix.join(mirrorRoot, 'home');
       expect(workspace.toAgentPath(homeLink)).toBe(homeEntry);
       expect(workspace.mapTextForAgent(`Remove ${homeLink}`)).toBe(`Remove ${homeEntry}`);
@@ -493,11 +493,11 @@ describe('shadowAliases', () => {
     const mappedRoot = path.join(mirrorRoot, 'workspace', 'p', 'mapped');
     const shortcut = createExecServerShortcut({ mirrorRoot, mappedRoot });
     for (const name of ['home-entry', 'tmp-entry']) {
-      for (const method of ['fs/getMetadata', 'fs/canonicalize', 'fs/readDirectory']) {
+      for (const method of ['fs/getMetadata', 'fs/canonicalize', 'fs/readFile', 'fs/readDirectory']) {
         const request = JSON.stringify({
           id: 10,
           method,
-          params: { path: pathToFileURL(path.join(mirrorRoot, name)).href },
+          params: { path: pathToFileURL(path.join(mirrorRoot, 'additional', name)).href },
         });
         expect(shortcut(request)).toBeNull();
       }
@@ -1163,7 +1163,8 @@ describe('shadow on the other computer', () => {
   it('projects startup instructions with distinct home symlink-entry and physical-root aliases', async () => {
     const home = path.join(root, 'real-home');
     const homeLink = path.join(root, 'home-link');
-    const project = path.join(home, 'project');
+    const project = path.join(root, 'outside-project');
+    fs.mkdirSync(home, { recursive: true });
     fs.mkdirSync(project, { recursive: true });
     linkDir(home, homeLink);
     const homedir = vi.spyOn(os, 'homedir').mockReturnValue(homeLink);
@@ -1171,7 +1172,7 @@ describe('shadow on the other computer', () => {
       `Remove ${homeLink}.`,
       `Read ${path.join(homeLink, 'project', 'AGENTS.md')}.`,
       `Physical home ${home}.`,
-      `Project instructions ${path.join(home, 'project', 'AGENTS.md')}.`,
+      `Project instructions ${path.join(project, 'AGENTS.md')}.`,
     ].join('\n');
     const inputs: HostedStartInput[] = [];
     const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const,
@@ -1203,7 +1204,7 @@ describe('shadow on the other computer', () => {
       expect(input.workspace.homeDir).toBe(homeLink);
       expect(input.workspace.homeDirRealPath).toBe(home);
       expect(input.personalInstructions).toBe([
-        `Remove ${path.join(input.mirrorRoot, 'home-entry')}.`,
+        `Remove ${path.join(input.mirrorRoot, 'additional', 'home-entry')}.`,
         `Read ${path.join(input.mirrorRoot, 'home', 'project', 'AGENTS.md')}.`,
         `Physical home ${path.join(input.mirrorRoot, 'home')}.`,
         `Project instructions ${path.join(input.shadowDir, 'AGENTS.md')}.`,
@@ -1214,7 +1215,10 @@ describe('shadow on the other computer', () => {
         shadowDir: input.shadowDir, mirrorRoot: input.mirrorRoot, virtualWorkspace: true,
       }, project, []));
       workspace.setVirtualRoot(input.mirrorRoot);
-      const homeEntry = path.join(input.mirrorRoot, 'home-entry');
+      const homeEntry = path.join(input.mirrorRoot, 'additional', 'home-entry');
+      const shortHome = path.join(input.mirrorRoot, 'home');
+      expect(mapExecServerParams({ path: pathToFileURL(shortHome).href }, workspace, 'fs/remove'))
+        .toEqual({ path: pathToFileURL(home).href });
       expect(mapExecServerParams({ path: pathToFileURL(homeEntry).href }, workspace, 'fs/remove'))
         .toEqual({ path: pathToFileURL(homeLink).href });
     } finally {
