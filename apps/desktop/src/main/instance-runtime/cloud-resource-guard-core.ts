@@ -56,7 +56,7 @@ export const DEFAULT_RESOURCE_GUARD_THRESHOLDS: ResourceGuardThresholds = {
 export interface ProcessIdentity {
   pid: number;
   comm: string;
-  cmdline: string;
+  argv: readonly string[];
 }
 
 export type GuardProcessRole = 'protected' | 'build';
@@ -100,20 +100,31 @@ export interface ResourceGuardEvaluation {
   events: ResourceGuardEvent[];
 }
 
-interface BuildMarker {
-  marker: string;
+interface BuildEntryPoint {
   label: string;
   client: boolean;
 }
 
-const BUILD_MARKERS: readonly BuildMarker[] = [
-  { marker: 'gradledaemon', label: 'gradle-daemon', client: false },
-  { marker: 'gradlewrappermain', label: 'gradle-client', client: true },
-  { marker: 'gradle-wrapper.jar', label: 'gradle-client', client: true },
-  { marker: 'gradle-launcher', label: 'gradle-client', client: true },
-  { marker: 'gradleworkermain', label: 'gradle-worker', client: false },
-  { marker: 'kotlincompiledaemon', label: 'kotlin-daemon', client: false },
-];
+const BUILD_ENTRY_POINTS = new Map<string, BuildEntryPoint>([
+  ['org.gradle.wrapper.GradleWrapperMain', { label: 'gradle-client', client: true }],
+  ['org.gradle.launcher.GradleMain', { label: 'gradle-client', client: true }],
+  [
+    'org.gradle.launcher.daemon.bootstrap.GradleDaemon',
+    { label: 'gradle-daemon', client: false },
+  ],
+  [
+    'org.gradle.process.internal.worker.GradleWorkerMain',
+    { label: 'gradle-worker', client: false },
+  ],
+  [
+    'worker.org.gradle.process.internal.worker.GradleWorkerMain',
+    { label: 'gradle-worker', client: false },
+  ],
+  [
+    'org.jetbrains.kotlin.daemon.KotlinCompileDaemon',
+    { label: 'kotlin-daemon', client: false },
+  ],
+]);
 
 export function createInitialResourceGuardState(): ResourceGuardState {
   return { pressureActive: false, lastReclaimAtMs: null, lastHeartbeatAtMs: null };
@@ -164,29 +175,123 @@ export function parseLoadAverage(text: string): number {
   return Number.isFinite(value) ? value : 0;
 }
 
+function executableBasename(argv: readonly string[]): string {
+  const executable = argv[0] ?? '';
+  const segments = executable.split(/[\\/]/);
+  return (segments[segments.length - 1] ?? '').toLowerCase();
+}
+
+function isJavaProcess(comm: string, argv: readonly string[]): boolean {
+  if (comm === 'java') return true;
+  const basename = executableBasename(argv);
+  return basename === 'java' || basename === 'java.exe';
+}
+
+function isRemoteDesktopDaemon(argv: readonly string[]): boolean {
+  let hasDaemonScript = false;
+  let hasServiceRoot = false;
+  for (const arg of argv) {
+    const lower = arg.toLowerCase();
+    if (lower === 'daemon.mjs' || lower.endsWith('/daemon.mjs')) hasDaemonScript = true;
+    if (lower.includes('remote-desktop-service')) hasServiceRoot = true;
+  }
+  return hasDaemonScript && hasServiceRoot;
+}
+
 export function classifyProcess(identity: ProcessIdentity): ClassifiedProcess | null {
   if (!Number.isSafeInteger(identity.pid) || identity.pid <= 0) return null;
   const comm = identity.comm.trim().toLowerCase();
-  const cmdline = identity.cmdline.toLowerCase();
   if (comm === 'cindy') {
     return { pid: identity.pid, role: 'protected', label: 'cindy', buildClient: false };
   }
   if (comm === 'xvfb') {
     return { pid: identity.pid, role: 'protected', label: 'display', buildClient: false };
   }
-  if (cmdline.includes('daemon.mjs') && cmdline.includes('remote-desktop')) {
+  if (isRemoteDesktopDaemon(identity.argv)) {
     return { pid: identity.pid, role: 'protected', label: 'remote-daemon', buildClient: false };
   }
-  for (const rule of BUILD_MARKERS) {
-    if (!cmdline.includes(rule.marker)) continue;
-    return {
-      pid: identity.pid,
-      role: 'build',
-      label: rule.label,
-      buildClient: rule.client,
-    };
+  if (!isJavaProcess(comm, identity.argv)) return null;
+  for (const arg of identity.argv) {
+    const entryPoint = BUILD_ENTRY_POINTS.get(arg);
+    if (entryPoint) {
+      return {
+        pid: identity.pid,
+        role: 'build',
+        label: entryPoint.label,
+        buildClient: entryPoint.client,
+      };
+    }
   }
   return null;
+}
+
+export interface CgroupMemoryInput {
+  maxText: string;
+  currentText: string;
+  statText: string;
+  pressureText: string;
+  swapMaxText?: string;
+  swapCurrentText?: string;
+}
+
+export interface CgroupMemoryInfo {
+  memoryTotalMiB: number;
+  memoryAvailableMiB: number;
+  swapTotalMiB: number | null;
+  swapUsedMiB: number | null;
+  memoryPressureSome10: number | null;
+  memoryPressureFull10: number | null;
+}
+
+const BYTES_PER_MIB = 1024 * 1024;
+
+function parseByteLimit(text: string | undefined): number | null {
+  const trimmed = (text ?? '').trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function parseByteValue(text: string | undefined): number | null {
+  const trimmed = (text ?? '').trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function parseMemoryStatValue(statText: string, key: string): number {
+  for (const line of statText.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts[0] !== key) continue;
+    const value = parseByteValue(parts[1]);
+    return value ?? 0;
+  }
+  return 0;
+}
+
+export function parseCgroupMemory(input: CgroupMemoryInput): CgroupMemoryInfo | null {
+  const limit = parseByteLimit(input.maxText);
+  const current = parseByteValue(input.currentText);
+  if (limit === null || current === null) return null;
+  const inactiveFile = Math.min(parseMemoryStatValue(input.statText, 'inactive_file'), current);
+  const effectiveUsage = Math.max(0, current - inactiveFile);
+  const available = Math.max(0, limit - effectiveUsage);
+  const pressure = input.pressureText.trim() === '' ? null : parsePressureFile(input.pressureText);
+  const swapLimit = parseByteLimit(input.swapMaxText);
+  const swapCurrent = parseByteValue(input.swapCurrentText);
+  const swapTotalMiB = swapLimit === null ? null : Math.floor(swapLimit / BYTES_PER_MIB);
+  const swapUsedMiB =
+    swapLimit === null || swapCurrent === null
+      ? null
+      : Math.floor(Math.min(swapLimit, swapCurrent) / BYTES_PER_MIB);
+  return {
+    memoryTotalMiB: Math.floor(limit / BYTES_PER_MIB),
+    memoryAvailableMiB: Math.floor(available / BYTES_PER_MIB),
+    swapTotalMiB,
+    swapUsedMiB,
+    memoryPressureSome10: pressure?.some10 ?? null,
+    memoryPressureFull10: pressure?.full10 ?? null,
+  };
 }
 
 function detectTriggers(
@@ -195,10 +300,14 @@ function detectTriggers(
   thresholds: ResourceGuardThresholds,
 ): ResourceGuardTrigger[] {
   const triggers: ResourceGuardTrigger[] = [];
-  const memoryFloor = Math.max(
+  const rawMemoryFloor = Math.max(
     thresholds.memoryFloorMiB,
     sample.memoryTotalMiB * thresholds.memoryFloorRatio,
   );
+  const memoryFloor =
+    sample.memoryTotalMiB > 0
+      ? Math.min(rawMemoryFloor, sample.memoryTotalMiB * 0.5)
+      : thresholds.memoryFloorMiB;
   if (sample.memoryAvailableMiB < memoryFloor) triggers.push('memory-available');
   if (sample.memoryPressureFull10 >= thresholds.memoryPressureFull10) {
     triggers.push('memory-pressure');

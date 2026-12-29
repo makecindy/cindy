@@ -5,6 +5,7 @@ import {
   classifyProcess,
   createInitialResourceGuardState,
   evaluateResourceGuard,
+  parseCgroupMemory,
   parseLoadAverage,
   parseMemoryInfo,
   parsePressureFile,
@@ -32,6 +33,7 @@ export interface CloudResourceGuardOptions {
   logger: CloudResourceGuardLogger;
   platform?: NodeJS.Platform;
   procRoot?: string;
+  cgroupRoot?: string;
   uid?: number;
   now?: () => number;
   intervalMs?: number;
@@ -125,6 +127,36 @@ export function createCloudResourceGuard(options: CloudResourceGuardOptions): Cl
     }
   }
 
+  function resolveCgroupRoot(): string | null {
+    try {
+      const text = readFile(path.join(procRoot, 'self', 'cgroup'));
+      for (const line of text.split(/\r?\n/)) {
+        if (!line.startsWith('0::')) continue;
+        const relative = line.slice(3).trim().replace(/^\/+/, '');
+        return relative ? path.join('/sys/fs/cgroup', relative) : '/sys/fs/cgroup';
+      }
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') {
+        reportIssue(`cgroup-root:${errorCode(error)}`, 'cgroup-root', 0, error);
+      }
+    }
+    return null;
+  }
+
+  function readCgroupMemory() {
+    const cgroupRoot = options.cgroupRoot ?? resolveCgroupRoot();
+    if (!cgroupRoot) return null;
+    const read = (name: string) => readOptionalText(path.join(cgroupRoot, name));
+    return parseCgroupMemory({
+      maxText: read('memory.max'),
+      currentText: read('memory.current'),
+      statText: read('memory.stat'),
+      pressureText: read('memory.pressure'),
+      swapMaxText: read('memory.swap.max'),
+      swapCurrentText: read('memory.swap.current'),
+    });
+  }
+
   function buildSample(): ResourceGuardSample {
     const memory = parseMemoryInfo(readFile(path.join(procRoot, 'meminfo')));
     const memoryPressure = parsePressureFile(
@@ -132,14 +164,33 @@ export function createCloudResourceGuard(options: CloudResourceGuardOptions): Cl
     );
     const cpuPressure = parsePressureFile(readOptionalText(path.join(procRoot, 'pressure', 'cpu')));
     const load1 = parseLoadAverage(readFile(path.join(procRoot, 'loadavg')));
+    let memoryTotalMiB = memory.totalMiB;
+    let memoryAvailableMiB = memory.availableMiB;
+    let swapTotalMiB = memory.swapTotalMiB;
+    let swapUsedMiB = Math.max(0, memory.swapTotalMiB - memory.swapFreeMiB);
+    let memoryPressureSome10 = memoryPressure.some10;
+    let memoryPressureFull10 = memoryPressure.full10;
+    const cgroup = readCgroupMemory();
+    if (cgroup) {
+      memoryTotalMiB = cgroup.memoryTotalMiB;
+      memoryAvailableMiB = cgroup.memoryAvailableMiB;
+      if (cgroup.swapTotalMiB !== null && cgroup.swapUsedMiB !== null) {
+        swapTotalMiB = cgroup.swapTotalMiB;
+        swapUsedMiB = cgroup.swapUsedMiB;
+      }
+      if (cgroup.memoryPressureSome10 !== null && cgroup.memoryPressureFull10 !== null) {
+        memoryPressureSome10 = cgroup.memoryPressureSome10;
+        memoryPressureFull10 = cgroup.memoryPressureFull10;
+      }
+    }
     return {
       nowMs: now(),
-      memoryTotalMiB: memory.totalMiB,
-      memoryAvailableMiB: memory.availableMiB,
-      swapTotalMiB: memory.swapTotalMiB,
-      swapUsedMiB: Math.max(0, memory.swapTotalMiB - memory.swapFreeMiB),
-      memoryPressureSome10: memoryPressure.some10,
-      memoryPressureFull10: memoryPressure.full10,
+      memoryTotalMiB,
+      memoryAvailableMiB,
+      swapTotalMiB,
+      swapUsedMiB,
+      memoryPressureSome10,
+      memoryPressureFull10,
       cpuPressureSome10: cpuPressure.some10,
       load1,
       cpuCount,
@@ -156,8 +207,10 @@ export function createCloudResourceGuard(options: CloudResourceGuardOptions): Cl
       try {
         if (statUid(procDirectory) !== uid) continue;
         const comm = readFile(path.join(procDirectory, 'comm')).trim();
-        const cmdline = readFile(path.join(procDirectory, 'cmdline')).replace(/\0/g, ' ').trim();
-        const classified = classifyProcess({ pid, comm, cmdline });
+        const argv = readFile(path.join(procDirectory, 'cmdline'))
+          .split('\0')
+          .filter((arg) => arg.length > 0);
+        const classified = classifyProcess({ pid, comm, argv });
         if (classified) processes.push(classified);
       } catch (error) {
         const code = errorCode(error);
@@ -171,14 +224,20 @@ export function createCloudResourceGuard(options: CloudResourceGuardOptions): Cl
   function applyPolicy(processInfo: ClassifiedProcess): void {
     if (appliedPolicies.get(processInfo.pid) === processInfo.role) return;
     appliedPolicies.set(processInfo.pid, processInfo.role);
-    const desiredAdj = processInfo.role === 'protected' ? PROTECTED_OOM_SCORE_ADJ : BUILD_OOM_SCORE_ADJ;
+    const desiredAdj =
+      processInfo.role === 'protected' ? PROTECTED_OOM_SCORE_ADJ : BUILD_OOM_SCORE_ADJ;
     const adjFile = path.join(procRoot, String(processInfo.pid), 'oom_score_adj');
     try {
       if (readFile(adjFile).trim() !== String(desiredAdj)) {
         writeFile(adjFile, String(desiredAdj));
       }
     } catch (error) {
-      reportIssue(`oom:${processInfo.label}:${errorCode(error)}`, 'oom_score_adj', processInfo.pid, error);
+      reportIssue(
+        `oom:${processInfo.label}:${errorCode(error)}`,
+        'oom_score_adj',
+        processInfo.pid,
+        error,
+      );
     }
     const desiredNice = processInfo.role === 'protected' ? PROTECTED_NICE : BUILD_NICE;
     try {

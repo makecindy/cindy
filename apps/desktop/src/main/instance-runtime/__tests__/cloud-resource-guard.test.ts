@@ -6,6 +6,7 @@ import {
   classifyProcess,
   createInitialResourceGuardState,
   evaluateResourceGuard,
+  parseCgroupMemory,
   parseLoadAverage,
   parseMemoryInfo,
   parsePressureFile,
@@ -62,47 +63,124 @@ describe('cloud resource guard parsing', () => {
     expect(parsePressureFile('')).toEqual({ some10: 0, full10: 0 });
     expect(parseLoadAverage('14.50 8.00 2.00 3/500 12345\n')).toBe(14.5);
   });
+
+  it('parses cgroup v2 memory limits, usage, swap and pressure', () => {
+    expect(
+      parseCgroupMemory({
+        maxText: '104857600\n',
+        currentText: '52428800\n',
+        statText: 'inactive_file 0\n',
+        pressureText:
+          'some avg10=20.50 avg60=0.00 avg300=0.00 total=0\nfull avg10=9.50 avg60=0.00 avg300=0.00 total=0\n',
+        swapMaxText: '209715200\n',
+        swapCurrentText: '104857600\n',
+      }),
+    ).toEqual({
+      memoryTotalMiB: 100,
+      memoryAvailableMiB: 50,
+      swapTotalMiB: 200,
+      swapUsedMiB: 100,
+      memoryPressureSome10: 20.5,
+      memoryPressureFull10: 9.5,
+    });
+    expect(
+      parseCgroupMemory({
+        maxText: '104857600\n',
+        currentText: '52428800\n',
+        statText: 'inactive_file 52428800\n',
+        pressureText: '',
+      }),
+    ).toMatchObject({
+      memoryTotalMiB: 100,
+      memoryAvailableMiB: 100,
+      memoryPressureSome10: null,
+      memoryPressureFull10: null,
+    });
+    expect(
+      parseCgroupMemory({
+        maxText: 'max\n',
+        currentText: '52428800\n',
+        statText: '',
+        pressureText: '',
+      }),
+    ).toBeNull();
+  });
 });
 
 describe('cloud resource guard process classification', () => {
   it('protects runtime processes and labels reclaimable build processes', () => {
     expect(
-      classifyProcess({ pid: 10, comm: 'Cindy', cmdline: '/usr/lib/cindy/Cindy' }),
+      classifyProcess({ pid: 10, comm: 'Cindy', argv: ['/usr/lib/cindy/Cindy'] }),
     ).toMatchObject({ role: 'protected', label: 'cindy' });
-    expect(classifyProcess({ pid: 11, comm: 'Xvfb', cmdline: 'Xvfb :99' })?.label).toBe(
+    expect(classifyProcess({ pid: 11, comm: 'Xvfb', argv: ['Xvfb', ':99'] })?.label).toBe(
       'display',
     );
     expect(
       classifyProcess({
         pid: 12,
         comm: 'node',
-        cmdline:
-          '/home/cindy/.config/Cindy/remote-desktop-service/versions/0.1.210/native/node daemon.mjs start',
+        argv: [
+          '/home/cindy/.config/Cindy/remote-desktop-service/versions/0.1.210/native/node',
+          'daemon.mjs',
+          'start',
+        ],
       })?.label,
     ).toBe('remote-daemon');
     expect(
       classifyProcess({
         pid: 20,
         comm: 'java',
-        cmdline: 'java -cp gradle-daemon-main-8.14.4.jar GradleDaemon 8.14.4',
+        argv: [
+          '/usr/lib/jvm/java-17/bin/java',
+          '-cp',
+          '/home/cindy/.gradle/caches/gradle-daemon-main-8.14.4.jar',
+          'org.gradle.launcher.daemon.bootstrap.GradleDaemon',
+          '8.14.4',
+        ],
       }),
     ).toMatchObject({ role: 'build', label: 'gradle-daemon', buildClient: false });
     expect(
       classifyProcess({
         pid: 21,
         comm: 'java',
-        cmdline: 'java -classpath gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain test',
+        argv: [
+          'java',
+          '-classpath',
+          '/home/cindy/.gradle/wrapper/gradle-wrapper.jar',
+          'org.gradle.wrapper.GradleWrapperMain',
+          'test',
+        ],
       }),
     ).toMatchObject({ role: 'build', label: 'gradle-client', buildClient: true });
     expect(
       classifyProcess({
         pid: 22,
         comm: 'java',
-        cmdline: 'java -cp kotlin-daemon.jar KotlinCompileDaemon',
+        argv: [
+          '/opt/jdk-21/bin/java',
+          '-cp',
+          '/opt/kotlin/kotlin-daemon.jar',
+          'org.jetbrains.kotlin.daemon.KotlinCompileDaemon',
+        ],
       }),
     ).toMatchObject({ role: 'build', label: 'kotlin-daemon', buildClient: false });
-    expect(classifyProcess({ pid: 23, comm: 'bash', cmdline: 'bash -c echo hello' })).toBeNull();
-    expect(classifyProcess({ pid: 0, comm: 'Cindy', cmdline: 'Cindy' })).toBeNull();
+    expect(
+      classifyProcess({ pid: 23, comm: 'bash', argv: ['bash', '-c', 'echo hello'] }),
+    ).toBeNull();
+    expect(
+      classifyProcess({ pid: 24, comm: 'vim', argv: ['vim', '/tmp/GradleDaemon.java'] }),
+    ).toBeNull();
+    expect(
+      classifyProcess({
+        pid: 25,
+        comm: 'node',
+        argv: ['node', '/tmp/gradle-launcher-metrics.js'],
+      }),
+    ).toBeNull();
+    expect(
+      classifyProcess({ pid: 26, comm: 'java', argv: ['java', '-jar', '/tmp/unrelated.jar'] }),
+    ).toBeNull();
+    expect(classifyProcess({ pid: 0, comm: 'Cindy', argv: ['Cindy'] })).toBeNull();
   });
 });
 
@@ -271,16 +349,32 @@ describe('cloud resource guard adapter', () => {
       'node',
       '/home/cindy/.config/Cindy/remote-desktop-service/versions/0.1.210/native/node daemon.mjs start',
     );
-    addProcess(200, 'java', 'java -cp gradle-daemon-main-8.14.4.jar GradleDaemon 8.14.4');
-    addProcess(201, 'java', 'java -classpath gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain');
+    addProcess(
+      200,
+      'java',
+      'java -cp /home/cindy/.gradle/caches/gradle-daemon-main-8.14.4.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.14.4',
+    );
+    addProcess(
+      201,
+      'java',
+      'java -classpath /home/cindy/.gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain',
+    );
     addProcess(300, 'bash', 'bash -c echo hello');
-    addProcess(400, 'java', 'java -cp gradle-daemon-main-8.14.4.jar GradleDaemon', 2000);
+    addProcess(
+      400,
+      'java',
+      'java -cp /home/cindy/.gradle/caches/gradle-daemon-main-8.14.4.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon',
+      2000,
+    );
+    addProcess(301, 'vim', 'vim /tmp/GradleDaemon.java');
+    addProcess(302, 'node', 'node /tmp/gradle-launcher-metrics.js');
     const logger = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
     const killProcess = vi.fn();
     const setNice = vi.fn();
     const scheduled: Array<() => void> = [];
     const guard = createCloudResourceGuard({
       logger,
+      platform: 'linux',
       procRoot: root,
       uid: 1000,
       now: () => 50_000,
@@ -300,7 +394,11 @@ describe('cloud resource guard adapter', () => {
     expect(killProcess).not.toHaveBeenCalledWith(100, 'SIGTERM');
     expect(killProcess).not.toHaveBeenCalledWith(102, 'SIGTERM');
     expect(killProcess).not.toHaveBeenCalledWith(300, 'SIGTERM');
+    expect(killProcess).not.toHaveBeenCalledWith(301, 'SIGTERM');
+    expect(killProcess).not.toHaveBeenCalledWith(302, 'SIGTERM');
     expect(killProcess).not.toHaveBeenCalledWith(400, 'SIGTERM');
+    expect(fs.readFileSync(path.join(root, '301', 'oom_score_adj'), 'utf8').trim()).toBe('0');
+    expect(fs.readFileSync(path.join(root, '302', 'oom_score_adj'), 'utf8').trim()).toBe('0');
     expect(fs.readFileSync(path.join(root, '100', 'oom_score_adj'), 'utf8').trim()).toBe('-800');
     expect(fs.readFileSync(path.join(root, '102', 'oom_score_adj'), 'utf8').trim()).toBe('-800');
     expect(fs.readFileSync(path.join(root, '200', 'oom_score_adj'), 'utf8').trim()).toBe('500');
@@ -314,6 +412,51 @@ describe('cloud resource guard adapter', () => {
     for (const callback of scheduled) callback();
     expect(killProcess).toHaveBeenCalledWith(200, 'SIGKILL');
     expect(killProcess).toHaveBeenCalledWith(201, 'SIGKILL');
+    guard.stop();
+  });
+
+  it('uses the cgroup memory limit and pressure when available', () => {
+    const { root, uids, addProcess } = createProcFixture();
+    addProcess(
+      200,
+      'java',
+      'java -cp /home/cindy/.gradle/caches/gradle-daemon-main-8.14.4.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon',
+    );
+    const cgroupRoot = path.join(root, 'cgroup');
+    fs.mkdirSync(cgroupRoot);
+    fs.writeFileSync(path.join(cgroupRoot, 'memory.max'), '2147483648\n');
+    fs.writeFileSync(path.join(cgroupRoot, 'memory.current'), '1992294400\n');
+    fs.writeFileSync(path.join(cgroupRoot, 'memory.stat'), 'inactive_file 0\n');
+    fs.writeFileSync(
+      path.join(cgroupRoot, 'memory.pressure'),
+      'some avg10=20.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=9.00 avg60=0.00 avg300=0.00 total=0\n',
+    );
+    fs.writeFileSync(path.join(cgroupRoot, 'memory.swap.max'), 'max\n');
+    fs.writeFileSync(path.join(cgroupRoot, 'memory.swap.current'), '0\n');
+    const logger = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const killProcess = vi.fn();
+    const guard = createCloudResourceGuard({
+      logger,
+      platform: 'linux',
+      procRoot: root,
+      cgroupRoot,
+      uid: 1000,
+      now: () => 60_000,
+      thresholds: { heartbeatIntervalMs: 300_000 },
+      statUid: (target) => uids.get(target) ?? -1,
+      getNice: () => 0,
+      setNice: vi.fn(),
+      killProcess,
+      schedule: () => () => {},
+    });
+    guard.tickOnce();
+    expect(logger.warn).toHaveBeenCalledWith(
+      'cloud resource pressure detected',
+      expect.objectContaining({
+        triggers: expect.arrayContaining(['memory-available', 'memory-pressure']),
+      }),
+    );
+    expect(killProcess).toHaveBeenCalledWith(200, 'SIGTERM');
     guard.stop();
   });
 
