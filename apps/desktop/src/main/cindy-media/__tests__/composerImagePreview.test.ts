@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
@@ -67,6 +68,20 @@ it.each([
   expect(await sharp(Buffer.from(await response.arrayBuffer())).metadata()).toMatchObject({
     width: expectedWidth, height: expectedHeight,
   });
+});
+
+it.each([16, 18])('serves original PNG bytes for a cICP-only HDR transfer %i', async (transfer) => {
+  const { buffer } = await fixture(2048, 2048);
+  const chunk = Buffer.alloc(16);
+  chunk.writeUInt32BE(4, 0);
+  chunk.write('cICP', 4);
+  chunk.set([9, transfer, 0, 1], 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, 12)), 12);
+  const hdr = Buffer.concat([buffer.subarray(0, 33), chunk, buffer.subarray(33)]);
+  const { url } = await store.writeBlob({ buffer: hdr, mimeType: 'image/png' });
+  const response = await handler(new Request(composerImagePreviewUrl(url)));
+  expect(response.headers.get('Content-Type')).toBe('image/png');
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(hdr);
 });
 
 it.each([

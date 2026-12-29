@@ -2,11 +2,11 @@ import { protocol, type CustomScheme } from 'electron';
 import { planUploadImageResize } from '@cindy/maker-shared/upload-image-resize';
 import { USER_IMAGE_TILE_HEIGHTS, USER_IMAGE_TILE_MIN_RATIO } from '@cindy/maker-shared/user-image-strip';
 
-import { composerImagePreviewSource, LONG_IMAGE_RATIO } from '../../shared/composerImagePreview';
+import { COMPOSER_IMAGE_PREVIEW_LONG_EDGE, composerImagePreviewSource, LONG_IMAGE_RATIO } from '../../shared/composerImagePreview';
 import { probeImageSize } from '../cindy-brain/imageProbe';
-import { createImagePreviewCache, THUMB_INPUT_MAX_BYTES, THUMB_MAX_EDGE, type ChatThumbnailRenderer } from '../device-link/chatThumbnail';
+import { createImagePreviewCache, THUMB_INPUT_MAX_BYTES, type ChatThumbnailRenderer } from '../device-link/chatThumbnail';
 import { createComposerPreviewRenderer } from './composerPreviewClient';
-import { readPngHdrChunks } from '../hdrAvatarToSdr';
+import { hdrTransferOf, readPngHdrChunks } from '../hdrAvatarToSdr';
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
 import { buildRangedFileResponse, buildRangedMediaResponse } from './rangeResponse';
@@ -38,13 +38,16 @@ async function readComposerPreview(
   const size = probeImageSize(buffer);
   if (!size) return original;
   const target = planUploadImageResize(size.width, size.height, {
-    maxLongEdge: THUMB_MAX_EDGE,
+    maxLongEdge: COMPOSER_IMAGE_PREVIEW_LONG_EDGE,
     minShortEdge: USER_IMAGE_TILE_HEIGHTS.one * 2,
     maxPixels: 1024 * 1024,
     hardMaxLongEdge: 8192,
   });
   if (!target) return original;
-  if (mimeType === 'image/png' && readPngHdrChunks(buffer).animated) return original;
+  if (mimeType === 'image/png') {
+    const { animated, cicp } = readPngHdrChunks(buffer);
+    if (animated || hdrTransferOf(cicp)) return original;
+  }
   const ratio = Math.min(size.width, size.height) / Math.max(size.width, size.height);
   const previewRatio = Math.min(target.width, target.height) / target.longEdge;
   const losesCrop = ratio < USER_IMAGE_TILE_MIN_RATIO && previewRatio >= USER_IMAGE_TILE_MIN_RATIO;

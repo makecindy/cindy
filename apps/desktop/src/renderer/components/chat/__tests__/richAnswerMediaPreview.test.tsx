@@ -116,6 +116,26 @@ describe('cindy-ui media preview sizing through the real cindy-media protocol', 
     expect(Buffer.from(await response.arrayBuffer()).equals(buffer)).toBe(true);
   });
 
+  it('serves original dimensions for auto-width images in a wide answer and keeps fixed-width previews', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-rich-answer') ? 1200 : 0;
+    });
+    const { buffer, url } = await writePngBlob(2000, 700);
+    const content = richBlock(
+      { version: 1, seq: 1, op: 'create', id: 'default', kind: 'image', props: { src: url, alt: 'default width' } },
+      { seq: 2, op: 'create', id: 'auto', kind: 'image', props: { src: url, alt: 'auto width', style: { width: 'auto' } } },
+      { seq: 3, op: 'create', id: 'fixed', kind: 'image', props: { src: url, alt: 'fixed width', style: { width: 120 } } },
+    );
+    render(<MarkdownRenderer workingDir="/fixture" renderRichAnswers content={content} />);
+    for (const alt of ['default width', 'auto width']) {
+      const src = screen.getByAltText(alt).getAttribute('src')!;
+      const response = await handler(new Request(src));
+      expect(response.headers.get('Content-Type')).toBe('image/png');
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(buffer);
+    }
+    expect(screen.getByAltText('fixed width').getAttribute('src')).toBe(composerImagePreviewUrl(url));
+  });
+
   it('uses original bytes inside the expand:true dialog while keeping inline preview throttled', async () => {
     const { buffer, url } = await writePngBlob(1080, 3000);
     const content = richBlock({
@@ -143,6 +163,9 @@ describe('cindy-ui media preview sizing through the real cindy-media protocol', 
   });
 
   it('keeps preview throttling for plain Markdown, plain cindy-ui grids, and bounded sizes', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-rich-answer') ? 914 : 0;
+    });
     const { url } = await writePngBlob(1080, 3000);
     const content = [
       `![plain-md](${url})`,

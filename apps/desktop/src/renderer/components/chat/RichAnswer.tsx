@@ -97,6 +97,7 @@ import { Input, Textarea } from '@/components/ui/input';
 import { Slider } from '@/components/ui/slider';
 import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { useSessionQuickSend } from './SessionQuickSendContext';
+import { COMPOSER_IMAGE_PREVIEW_LONG_EDGE } from '../../../shared/composerImagePreview';
 import './rich-answer.css';
 
 export function isInvalidRichImageSource(source: string): boolean {
@@ -337,9 +338,11 @@ function mergeRichMediaSize(
   return next ?? inherited;
 }
 
-function usesCustomRichMediaSize(size: RichMediaSize): boolean {
+function needsOriginalRichMediaSize(size: RichMediaSize, answerWidth: number | undefined): boolean {
   const { width, height, minHeight, maxHeight } = size;
-  const boundedWidth = width === undefined || width === 'auto' || (typeof width === 'number' && width <= 480);
+  const boundedWidth = width === undefined || width === 'auto'
+    ? (answerWidth ?? 0) <= COMPOSER_IMAGE_PREVIEW_LONG_EDGE
+    : typeof width === 'number' && width <= 480;
   const boundedMaxHeight = maxHeight === undefined || (typeof maxHeight === 'number' && maxHeight <= 420);
   const boundedMinHeight = minHeight === undefined || (typeof minHeight === 'number' && minHeight <= 420);
   const boundedHeight = height === undefined || height === 'auto' ||
@@ -428,6 +431,7 @@ function RichAnswerDocument({
   const needsWidth = useMemo(() => {
     if (source.includes(RICH_WIDTH) || source.includes('\\u')) return true;
     for (const node of doc.nodes.values()) {
+      if (node.kind === 'image') return true;
       if (node.kind !== 'row' && node.kind !== 'grid') continue;
       if (typeof richVisualStyle(node, palette).height === 'number') return true;
       const style = node.props.style;
@@ -549,7 +553,7 @@ function RichAnswerDocument({
         <div className="rich-answer-content rich-answer-media">
           {renderMedia(
             dynamic ? { ...node, props: { ...node.props, src } } : node,
-            { preserveOriginal: expanded || usesCustomRichMediaSize(mediaSize) },
+            { preserveOriginal: expanded || needsOriginalRichMediaSize(mediaSize, width) },
           )}
           {richString(node, 'caption') && (
             <div className="rich-answer-caption">{richString(node, 'caption')}</div>
