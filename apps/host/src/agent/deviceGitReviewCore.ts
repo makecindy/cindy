@@ -302,9 +302,9 @@ function reviewErrorCode(message: string): IpcErrorCode {
 function withoutRawDiffErrors(diffs: readonly FileDiff[]): FileDiff[] {
   let replaced = 0;
   const safe = diffs.map(diff => {
-    if (diff.kind !== 'unrenderable' || diff.error === null) return diff;
-    replaced++;
-    return { ...diff, error: null };
+    if (diff.kind !== 'unrenderable') return diff;
+    if (diff.error !== null) replaced++;
+    return { ...diff, error: null, index: { oldOid: null, newOid: null } };
   });
   if (replaced > 0) reportGuestFailure('guest review could not read some diffs', { count: replaced });
   return safe;

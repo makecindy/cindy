@@ -10,6 +10,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/remote-daemon/src/edge/daemonServer.ts"
   - "packages/lizi-mcps/src/xdt-helper/host_diagnostics.ts"
+  - "apps/desktop/src/renderer/components/log-support/StartupRecoveryDialogs.tsx"
+  - "apps/desktop/src/main/startup-diagnostics.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -46,6 +48,8 @@ verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
 - **SSH 密钥代理不可用**：打开远端机器的 **管理密钥**，检查所选密钥对应的代理。[SSH 连接步骤](/docs/zh-cn/devices/ssh/)
 - **`LAZY_CREATE_FAILED`**：任务会话启动失败。查看代码后面更具体的报错；如果提示账号额度受限，先检查该账号的可用额度，或选择其他可用连接后重试。手机提示「Pi 恢复任务超时。消息未发送，仍在队列」时，点 **重试发送** 可重试队首的原消息，无需重新输入。
 
+在支持群头像的云端群聊中，群主或管理员可以引用一张图片，或选定刚生成的图片，告诉群助手或自己的伙伴“把这张设为群头像”。如果在 macOS 灵动岛收到提醒，点「查看」回到会话。核对居中裁剪的预览后，选择允许本次更换。任务页的 Work Louder 批准键和提交键也要等预览加载完成才能确认。取消或超时会保留原头像。其他成员的伙伴不能代你操作，旧本地群也不支持这个功能。
+
 群自带的 Cindy 提示「当前没有可用模型」时，请发起请求的成员打开群设置，确认自己为群助手选择的**执行电脑**。在那台电脑的**新建任务**中选择可用模型或智能路由，然后在新话题里 @ 群助手验证。已有话题可能沿用原任务。若报错的是受邀伙伴，请其所属成员在伙伴设置中检查模型。
 
 让伙伴在群里发消息并 @ 另一位伙伴时，“已发送”只表示群消息已发出。如果回执提示无法确认对方是否开始处理，请先在群里找到原消息，查看回复或失败提示。暂时没有回复时，先别重复发送。
@@ -64,6 +68,12 @@ verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
 4. 主程序接入后，再从控制端读取该设备的任务，以新一次读取成功确认恢复。设备转离线、横幅消失或重启后状态变化都不足以确认恢复或定位原因。
 
 请 AI 协助时，`list_machines` 可核对设备响应状态。有权限时，`read_host_logs` 可读取本机或同账号在线电脑的脱敏主日志尾部，不含独立待命服务的完整记录。分享前只保留相关时段的错误码和时间，移除账号、凭据、路径和任务内容。
+
+## Windows 提示上次意外退出
+
+打开 Windows 事件查看器，查看「Windows 日志 → 应用程序」。用 Cindy 卡住或消失的时间核对记录。如果同一次退出有 Cindy 的 Application Hang 或 AppHangB1 记录，说明应用当时无响应。单凭上次退出前的最后一次心跳无法确定原因。
+
+在启动提示中点 **诊断问题**，检查草稿中的退出信息和脱敏日志。可以补充卡住的时间和当时的操作，再决定是否发送。
 
 ## 反馈问题
 

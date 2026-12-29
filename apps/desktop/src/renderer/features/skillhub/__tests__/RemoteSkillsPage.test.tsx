@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { toast } from '@/lib/toast';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -218,6 +219,30 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+async function startProjectInstall() {
+  const ui = render(page());
+  fireEvent.click(await screen.findByText('Public skill'));
+  await screen.findByText('# Published target content');
+  fireEvent.click(screen.getByRole('button', { name: 'skillhub.marketCard.clone' }));
+  const dialog = within(screen.getByRole('dialog'));
+  const project = dialog.getByRole<HTMLButtonElement>('button', { name: /Target project/ });
+  fireEvent.click(project);
+  await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+  return { ui, dialog, project };
+}
+
+async function toggleRemoteSkill() {
+  const ui = render(page());
+  fireEvent.click(screen.getByRole('radio', { name: 'skillhub.home.local' }));
+  fireEvent.click(await screen.findByText('B installed'));
+  await screen.findByText('# Target local content');
+  const control = screen.getByRole<HTMLButtonElement>('switch');
+  await act(async () => {
+    fireEvent.click(control);
+  });
+  return { ui, control };
+}
+
 describe('full Skill Hub bound to the selected computer', () => {
   it('keeps remote read failures in the remote notice without a local scan error', async () => {
     const original = mocks.invoke.getMockImplementation()!;
@@ -409,6 +434,139 @@ describe('full Skill Hub bound to the selected computer', () => {
     expect(requests('begin')).toHaveLength(1);
     expect(mocks.confirm.mock.calls[1]).toEqual(mocks.confirm.mock.calls[0]);
     expect(mocks.localInstall).not.toHaveBeenCalled();
+  });
+  it('releases a forgotten confirmation only for a manual, newly confirmed install after refresh', async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    let readable = true;
+    mocks.invoke.mockImplementation(async (device, channel, args) => {
+      if (args[0].actionId === 'management:operation')
+        throw new Error('[NOT_FOUND] Receipt unavailable');
+      if (args[0].actionId === 'management:snapshot' && !readable)
+        throw new Error('[TIMEOUT] Snapshot unavailable');
+      return original(device, channel, args);
+    });
+    mocks.confirm.mockRejectedValueOnce(new Error('CONNECTION_LOST'));
+    const { ui, project } = await startProjectInstall();
+    await screen.findByText('settings.ghosts.remote.unknown');
+    const first = requests('begin')[0][2][0].input.operationId;
+    ui.rerender(page('B', false));
+    readable = false;
+    ui.rerender(page());
+    await screen.findByText('settings.ghosts.remote.receiptLost');
+    expect(project.disabled).toBe(true);
+    expect(requests('operation')[0][2][0].input.operationId).toBe(first);
+    readable = true;
+    fireEvent.focus(window);
+    await waitFor(() => expect(project.disabled).toBe(false));
+    expect(requests('begin')).toHaveLength(1);
+    expect(requests('operation')).toHaveLength(1);
+    expect(mocks.confirm.mock.calls).toEqual([['B', first]]);
+    expect(toast.success).not.toHaveBeenCalled();
+    fireEvent.click(project);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const second = requests('begin')[1][2][0].input.operationId;
+    expect(second).not.toBe(first);
+    expect(mocks.confirm.mock.calls).toEqual([['B', first], ['B', second]]);
+    expect(mocks.localInstall).not.toHaveBeenCalled();
+  });
+  it('uses the refreshed installed state and ignores a late confirmation after receipt loss', async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    let missing = false;
+    mocks.invoke.mockImplementation(async (device, channel, args) => {
+      if (args[0].actionId === 'management:operation') {
+        missing = true;
+        throw new Error('[NOT_FOUND] Receipt unavailable');
+      }
+      if (missing && args[0].actionId === 'management:snapshot') {
+        const next = snapshot(device);
+        Object.assign(next.items[0], { projectId: 'project-b', scope: 'project' });
+        return { result: next };
+      }
+      return original(device, channel, args);
+    });
+    let finish!: () => void;
+    mocks.confirm.mockImplementationOnce((_device, operationId) =>
+      new Promise((resolve) => {
+        finish = () => resolve({ operationId, phase: 'succeeded' });
+      }),
+    );
+    const { ui, dialog } = await startProjectInstall();
+    ui.rerender(page('B', false));
+    ui.rerender(page());
+    await dialog.findByText('settings.ghosts.remote.receiptLost');
+    const installed = await dialog.findByRole<HTMLButtonElement>('button', {
+      name: /Target project.*1\.0\.0/,
+    });
+    expect(installed.disabled).toBe(true);
+    await act(async () => finish());
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(requests('begin')).toHaveLength(1);
+    expect(requests('cancel')).toHaveLength(0);
+  });
+  it.each(['[TIMEOUT] Lost', '[PERMISSION_DENIED] Denied', 'NOT_FOUND'])(
+    'keeps an accepted operation on a non-terminal lookup error: %s',
+    async (message) => {
+      const original = mocks.invoke.getMockImplementation()!;
+      let lost = true;
+      mocks.invoke.mockImplementation(async (device, channel, args) => {
+        const { actionId, input } = args[0];
+        if (actionId === 'management:begin')
+          return { result: { operationId: input.operationId, phase: 'running' } };
+        if (actionId === 'management:operation') {
+          if (lost) throw new Error(message);
+          return { result: { operationId: input.operationId, phase: 'succeeded' } };
+        }
+        return original(device, channel, args);
+      });
+      const { ui, control } = await toggleRemoteSkill();
+      ui.rerender(page('B', false));
+      ui.rerender(page());
+      await screen.findByText('settings.ghosts.remote.unknown');
+      expect(control.disabled).toBe(true);
+      lost = false;
+      fireEvent.click(screen.getByText('settings.ghosts.remote.retry'));
+      await waitFor(() => expect(control.disabled).toBe(false));
+      expect(requests('begin')).toHaveLength(1);
+      const id = requests('begin')[0][2][0].input.operationId;
+      expect(requests('operation').map((call) => call[2][0].input.operationId)).toEqual([id, id]);
+    },
+  );
+  it('does not forget an unacknowledged begin when its lookup returns NOT_FOUND', async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (device, channel, args) => {
+      if (args[0].actionId === 'management:begin') throw new Error('[TIMEOUT] Response lost');
+      if (args[0].actionId === 'management:operation') throw new Error('[NOT_FOUND] Not yet visible');
+      return original(device, channel, args);
+    });
+    const { ui, control } = await toggleRemoteSkill();
+    expect(screen.getByText('settings.ghosts.remote.unknown')).toBeTruthy();
+    ui.rerender(page('B', false));
+    await act(async () => ui.rerender(page()));
+    expect(requests('operation')).toHaveLength(1);
+    expect(control.disabled).toBe(true);
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(requests('begin')).toHaveLength(1);
+  });
+  it('stops polling a forgotten toggle without reporting a mutation outcome', async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (device, channel, args) => {
+      const { actionId, input } = args[0];
+      if (actionId === 'management:begin')
+        return { result: { operationId: input.operationId, phase: 'running' } };
+      if (actionId === 'management:operation') throw new Error('[NOT_FOUND] Missing');
+      return original(device, channel, args);
+    });
+    const { ui, control } = await toggleRemoteSkill();
+    ui.rerender(page('B', false));
+    await act(async () => ui.rerender(page()));
+    expect(control.disabled).toBe(false);
+    expect(toast.warning).toHaveBeenCalledWith('settings.ghosts.remote.receiptLost');
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    ui.rerender(page('B', false));
+    await act(async () => ui.rerender(page()));
+    expect(requests('operation')).toHaveLength(1);
+    expect(requests('begin')).toHaveLength(1);
   });
   it('toggles/uninstalls the displayed physical instance without local mutation IPC', async () => {
     render(page());

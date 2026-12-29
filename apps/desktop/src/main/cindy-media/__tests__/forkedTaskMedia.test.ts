@@ -130,7 +130,7 @@ function guestOpens(sessionId: string, url: string) {
   return assertSharedTaskMedia(url, {
     author: { sharedTaskId: 'shared', sessionId, memberId: 'm', accountId: 'u', displayName: 'Guest' },
     isCurrent: () => true, authorize: () => true,
-  } as SharedTaskPeerCapture);
+  } as SharedTaskPeerCapture, blobStore.parseBlobUrl);
 }
 
 function refs(sessionId: string) {

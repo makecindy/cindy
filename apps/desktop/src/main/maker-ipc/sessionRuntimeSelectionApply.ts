@@ -1,3 +1,5 @@
+import { isAcpSpeedNotOfferedError } from '@cindy/maker-shared/error-redaction';
+import { assertStandardSpeedHonored, pluginEngineSelectionSpeed } from './pluginEngineSessionAdmission.js';
 import { landedModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type AgentKind, type Maker, type Session, type SessionMeta } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -514,9 +516,6 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (!engineElsewhere && !agentSwitchDeps.admitPluginEngineTarget) {
           throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
         }
-        if (atomicSelection && atomicSelection.fastMode !== false) {
-          throwIpcError('INVALID_PARAMS', 'Fast is unavailable for plugin engines');
-        }
         if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
@@ -527,22 +526,43 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               agentDeviceId: runtimeStatus.agentDeviceId, remoteHostId: runtimeStatus.remoteHostId,
             })
           : undefined;
+        const { explicit: speedExplicit, fastMode: requestedFastMode } = pluginEngineSelectionSpeed({
+          selection: atomicSelection, stored: runtimeStatus.fastMode ?? false, sameModel: model === runtimeStatus.model,
+          explicit: internalOptions.fastExplicit
+            ?? (internalOptions.source === 'user' && internalOptions.configStaged !== true ? undefined : false),
+        });
+        const speed = speedExplicit ? { fastMode: requestedFastMode } : { carriedFastMode: requestedFastMode };
+        const settleColdRemoteSpeed = async () => {
+          const admitRemote = agentSwitchDeps.admitRemotePluginEngineTarget;
+          if (!requestedFastMode || !admitRemote || (live && runtimeStatus.status === 'active')) return requestedFastMode;
+          try {
+            return (await admitRemote(runtimeStatus.agentDeviceId!, { providerId: runtimeStatus.providerId!, model, ...speed })).fastMode;
+          } catch (error) {
+            if (speedExplicit) throw error;
+            log.warn('plugin engine carried speed admission failed', { sessionId, stage: 'remote-admission', code: 'ACP_SPEED_ADMISSION_FAILED' });
+            return model === runtimeStatus.model && requestedFastMode;
+          }
+        };
         const target = engineElsewhere
           ? ((internalOptions.source === 'agent' || internalOptions.runtimeSource === 'agent') && agentSwitchDeps.admitRemotePluginEngineTarget
               ? await agentSwitchDeps.admitRemotePluginEngineTarget(runtimeStatus.agentDeviceId!, {
                   providerId: runtimeStatus.providerId,
                   model,
                   effort: atomicSelection?.effort,
+                  ...speed,
                 })
               : {
                   model: model.trim() ? model : PLUGIN_ENGINE_DEFAULT_MODEL,
                   effort: isPluginEngineEffort(atomicSelection?.effort) ? atomicSelection.effort : '',
+                  fastMode: await settleColdRemoteSpeed(),
                 })
           : await agentSwitchDeps.admitPluginEngineTarget!({
               providerId: runtimeStatus.providerId,
               model,
               effort: byokEffort ?? atomicSelection?.effort,
+              ...speed,
             });
+        if (speedExplicit) assertStandardSpeedHonored(requestedFastMode, target.fastMode);
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const effort = isPluginEngineEffort(target.effort) ? target.effort : undefined;
@@ -561,7 +581,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               providerId: runtimeStatus.providerId,
               model: target.model,
               effort: effort ?? null,
-              fastMode: false,
+              fastMode: target.fastMode,
             },
           });
           await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
@@ -594,10 +614,33 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           Boolean(acpHostProviderIdFromProviderId(runtimeStatus.providerId))
           && target.model !== runtimeStatus.model;
         if (live && runtimeStatus.status === 'active' && !hostRoutedAcpModelChanged) {
+          const previous = { model: live.model, effort: live.getEffort(), fastMode: live.getFastMode() ?? false };
           if (target.model === PLUGIN_ENGINE_DEFAULT_MODEL && live.capabilities?.switchModel?.supported === false) {
             if (effort && live.capabilities.effort?.supported) await live.setEffort(effort);
           } else {
             await live.setModel(target.model, effort ? { effort } : undefined);
+          }
+          if ((live.getFastMode() ?? false) !== target.fastMode) {
+            try {
+              await live.setFastMode(target.fastMode).catch((error: unknown) => {
+                if (speedExplicit || !isAcpSpeedNotOfferedError(error instanceof Error ? error.message : String(error))) throw error;
+                log.warn('plugin engine carried speed is not offered', { sessionId, stage: 'live-speed', code: 'ACP_SPEED_NOT_OFFERED' });
+                target.fastMode = live.getFastMode() ?? false;
+              });
+            } catch (error) {
+              try {
+                if (previous.model && live.model !== previous.model) {
+                  await live.setModel(previous.model, previous.effort ? { effort: previous.effort } : undefined);
+                } else if (previous.effort && live.getEffort() !== previous.effort) {
+                  await live.setEffort(previous.effort);
+                }
+                if ((live.getFastMode() ?? false) !== previous.fastMode) await live.setFastMode(previous.fastMode);
+              } catch {
+                log.warn('plugin engine selection rollback failed', { sessionId, stage: 'speed-rollback', code: 'ACP_SELECTION_ROLLBACK_FAILED' });
+                await withRehydrateCloseSuppressed(sessionId, () => makerPort.closeSessionIfCurrent(live, 'runtime-refresh'));
+              }
+              throw error;
+            }
           }
           assertRuntimeOwnerCurrent();
           assertSharedTaskCurrent.admit();
@@ -606,7 +649,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           if (!hostRoutedAcpModelChanged) {
             await applyModelChoicePermission();
           }
-          await persistSessionFields(sessionId, { model: target.model, effort: effort ?? '' }, {
+          await persistSessionFields(sessionId, { model: target.model, effort: effort ?? '', fastMode: target.fastMode }, {
             allowEmptyEffort: true, modelChoiceCommit: internalOptions.modelChoiceCommit,
           });
           if (hostRoutedAcpModelChanged && live) {
@@ -645,7 +688,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             return acceptSessionRuntimeMutation({
               sessionId, source: 'fallback', deferred: false, previousProfile: internalOptions.previousProfile,
               profile: { agentKind: 'acp', agentDeviceId: runtimeStatus.agentDeviceId, providerId: runtimeStatus.providerId,
-                model: target.model, effort: effort ?? null, fastMode: false },
+                model: target.model, effort: effort ?? null, fastMode: target.fastMode },
             });
           }
           return recordUserSessionRuntimeMutation(sessionId);
@@ -1091,7 +1134,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       const modelSelectionOrigin = internalOptions.deviceLinkModelSelectionOrigin;
       const localWindowRebuild = modelSelectionOrigin === undefined &&
         !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
-      const followingLocalPiRoute = piConfigurationRefresh && localWindowRebuild &&
+      const followingLocalPiRoute = piConfigurationRefresh && modelSelectionOrigin === undefined &&
+        !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead) &&
         internalOptions.routeChangeAttribution?.by === 'scheduler' && !internalOptions.applyingUnattendedSelection &&
         !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId && !isDeviceLinkInvoke();
       let piPreview = runtimeAgentKind === 'pi' && (runtimeRouteChanged || piConfigurationRefresh) && liveSessionBeforeRouteChange

@@ -45,10 +45,12 @@ function ChatLayoutPreview({ width }: { width: number }) {
 export function ChatLayoutSettings() {
   const { t } = useTranslation();
   const {
-    mode, width, savedWidth, setMode, setWidth, preview, selectionMenuPlacement, setSelectionMenuPlacement,
+    mode, width, savedWidth, setMode, setWidth, preview,
+    draftInputPosition, setDraftInputPosition, selectionMenuPlacement, setSelectionMenuPlacement,
   } = useChatLayoutPreference();
   const layout = appearanceSettings.chatLayout;
   const contentWidth = appearanceSettings.chatWidth;
+  const position = appearanceSettings.draftInputPosition;
   const workerReports = useWorkerReports();
   const reports = appearanceSettings.workerReports;
   const selectionMenu = appearanceSettings.selectionMenuPlacement;
@@ -117,6 +119,27 @@ export function ChatLayoutSettings() {
           </div>
         </SettingsBlock>
       )}
+      <SettingsRow
+        id={appearanceSettings.draftInputPosition.targetId}
+        className="cindy-segmented-row"
+        wrap
+        title={t(position.titleKey)}
+        trailing={
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+            <DefaultOverrideControls
+              isCustomized={draftInputPosition !== 'center'}
+              onReset={() => setDraftInputPosition('center')}
+            />
+            <SegmentedControl
+              data-setting-id={position.id}
+              aria-label={t(position.titleKey)}
+              value={draftInputPosition}
+              onValueChange={setDraftInputPosition}
+              options={position.options.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
+            />
+          </div>
+        }
+      />
       <SettingsRow
         id={appearanceSettings.workerReports.targetId}
         className="cindy-segmented-row"

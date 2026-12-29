@@ -447,6 +447,7 @@
     "localStorageFull": "Cindy's local storage on this phone is full, so the message couldn't be saved. Try again.",
     "commandWaitsForSession": "The session is still being created — this command needs the session to be ready. Try again shortly.",
     "locateMessageNotFound": "Couldn't find the message to jump to.",
+    "locateMessageTimedOut": "Couldn't locate the message right now. Try again.",
     "shareNoLocalImage": "Couldn't get the local image file",
     "shareFailedTitle": "Share Failed",
     "shareImageFailed": "Couldn't create or open the share image. Try again.",
@@ -816,6 +817,9 @@
     "unexecutedToolMarkup": "The model wrote a tool call as text. Execution could not be confirmed, so this turn did not complete.",
     "codexCompactionNotConverging": "Codex stopped this turn after repeated compaction didn’t reduce the reported context size enough. The cause is unknown. Before continuing, review queued messages and check external actions in read-only mode. Don’t resubmit if their status is unclear.",
     "codexCompactionNotConvergingModelSwitch": "Codex stopped this turn after repeated context compaction. The model changed during this session. Consider switching back. Before continuing, review queued messages and check external actions in read-only mode. Don’t resubmit if their status is unclear.",
+    "remoteRunWaiting": "The run was interrupted. Waiting for the computer it was running on to recover, then the original conversation will continue.",
+    "remoteRunEnded": "The run was interrupted. If it does not continue on its own, you can continue the original conversation manually.",
+    "remoteRunManual": "The run was interrupted and will not continue on its own. Check the existing results, then continue the original conversation manually.",
     "codexReconnectStalled": "The model connection did not recover within 2 minutes.",
     "reconnectAutoResumeDisabled": "Automatic continuation is turned off.",
     "reconnectAutoResumeExhausted": "Automatic continuation reached its retry limit.",
@@ -859,7 +863,8 @@
     "providerRateLimited": "The provider is rate-limiting requests. Wait a moment, then try again.",
     "providerQuotaExhausted": "Insufficient quota or balance on your model provider account. Check your provider account.",
     "providerQuotaExhaustedWithProvider": "Your {{provider}} account has insufficient quota or balance. Check your account.",
-    "usageLimitReachedWithProvider": "Your {{provider}} account has reached its usage limit"
+    "usageLimitReachedWithProvider": "Your {{provider}} account has reached its usage limit",
+    "acpPolicyRefusal": "The engine declined this turn under its access policy."
   },
   "row": {
     "markRead": "Mark as read",

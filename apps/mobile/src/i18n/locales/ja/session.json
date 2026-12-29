@@ -449,6 +449,7 @@
     "localStorageFull": "このスマートフォン上の Cindy のローカルストレージがいっぱいのため、メッセージを保存できませんでした。もう一度お試しください。",
     "commandWaitsForSession": "タスクの作成中です。このコマンドはタスクの準備が必要なため、少し待ってから送信してください。",
     "locateMessageNotFound": "移動先のメッセージが見つかりませんでした。",
+    "locateMessageTimedOut": "今はメッセージの位置を特定できません。もう一度お試しください。",
     "shareNoLocalImage": "ローカルの画像ファイルを取得できませんでした",
     "shareFailedTitle": "共有に失敗しました",
     "shareImageFailed": "共有画像を生成または開けませんでした。もう一度お試しください。",
@@ -816,6 +817,9 @@
     "unexecutedToolMarkup": "モデルがツール呼び出しをテキストとして出力しました。実行結果を確認できないため、このターンは完了していません。",
     "codexCompactionNotConverging": "Codex が何度コンテキストを圧縮しても報告サイズが十分に減らず、このターンを自動停止しました。原因は不明です。続行前に送信待ちのメッセージを確認し、外部操作の状態を読み取り専用で照会してください。状態が不明な場合は再送信しないでください。",
     "codexCompactionNotConvergingModelSwitch": "Codex がコンテキストの圧縮を繰り返し、このターンを停止しました。途中でモデルを変更したため、元のモデルに戻すこともできます。続行前に送信待ちのメッセージを確認し、外部操作の状態を読み取り専用で照会してください。状態が不明な場合は再送信しないでください。",
+    "remoteRunWaiting": "実行が中断されました。実行していたコンピューターの復旧を待っており、その後、元の会話を続行します。",
+    "remoteRunEnded": "実行が中断されました。自動で続行されない場合は、元の会話を手動で続行できます。",
+    "remoteRunManual": "実行が中断されました。自動では続行されません。既存の結果を確認してから、元の会話を手動で続行してください。",
     "codexReconnectStalled": "2 分以内にモデルとの接続を復旧できませんでした。",
     "reconnectAutoResumeDisabled": "自動続行はオフです。",
     "reconnectAutoResumeExhausted": "自動続行の試行回数が上限に達しました。",
@@ -859,7 +863,8 @@
     "providerRateLimited": "プロバイダーがリクエストを制限しています。少し待ってから再試行してください。",
     "providerQuotaExhausted": "モデルプロバイダーアカウントのクォータまたは残高が不足しています。プロバイダーのアカウントを確認してください。",
     "providerQuotaExhaustedWithProvider": "{{provider}} アカウントのクォータまたは残高が不足しています。アカウント状態を確認してください。",
-    "usageLimitReachedWithProvider": "{{provider}} アカウントの利用上限に達しました"
+    "usageLimitReachedWithProvider": "{{provider}} アカウントの利用上限に達しました",
+    "acpPolicyRefusal": "エンジンのアクセスポリシーにより、このターンは拒否されました。"
   },
   "row": {
     "markRead": "既読にする",

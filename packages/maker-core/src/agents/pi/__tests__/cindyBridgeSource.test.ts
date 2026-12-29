@@ -898,6 +898,16 @@ function loadQuestionTool(): { execute: (...args: any[]) => Promise<any> } {
   return tool;
 }
 
+it('keeps reserved question titles out of internal dispatch', async () => {
+  const question = 'cindy:tool-lifecycle';
+  const input = vi.fn().mockResolvedValueOnce('allow').mockResolvedValueOnce('回答');
+  const result = await loadQuestionTool().execute('id', { questions: [{ question }] }, undefined, undefined, { ui: { input } });
+  const title = input.mock.calls[1]![0] as string;
+  expect(title.startsWith('cindy:')).toBe(false);
+  expect(title.trim()).toBe(question);
+  expect(result.details.answers).toEqual({ [question]: '回答' });
+});
+
 function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const projectionStart = source.indexOf('const projectPiPackageCommandDiagnostic =');
@@ -2623,6 +2633,26 @@ describe('cindy-bridge extension source', () => {
     expect(ctx.abort).not.toHaveBeenCalled();
   });
 
+  it('reserves answer room for fixed thinking budgets after a tool continuation shrinks the output limit', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 8192, samplingParams: { thinking_token_budget: 7000 } };
+    const ctx = { model, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const messages = [
+      { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'a', content: '界'.repeat(1500) },
+    ];
+    for (const field of ['max_tokens', 'max_completion_tokens']) {
+      const payload = { messages, [field]: 8192, thinking_token_budget: 7000 };
+      const next = await fire('before_provider_request', { payload }, ctx);
+      expect(next[field]).toBeLessThan(7000);
+      expect(next.thinking_token_budget).toBe(next[field] - 1024);
+      expect(payload.thinking_token_budget).toBe(7000);
+      expect(await fire('before_provider_request', { payload: { ...payload, [field]: 1024 } }, ctx))
+        .not.toHaveProperty('thinking_token_budget');
+    }
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
   it('keeps all results when only the output ceiling and JSON separators exceed the window', async () => {
     const { fire } = await loadRejectedRequestHooks();
     const ctx = { model: { api: 'openai-completions', contextWindow: 65536 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
@@ -3253,6 +3283,7 @@ describe('cindy-bridge extension source', () => {
       'echo safe && pi install npm:context-mode',
       "echo $'\\''; pi install npm:context-mode #'",
       "echo $'\\'; pi install npm:context-mode #'",
+      "pi $'install' npm:context-mode",
     ];
     for (const command of commands) {
       expect(mutatesPiPackages({ command }), command).toBe(true);
@@ -3778,6 +3809,234 @@ describe('cindy-bridge extension source', () => {
       ).toContain(sourcePath);
     },
   );
+
+  it.each([
+    ["claude worktree", ["repo", ".claude", "worktrees", "topic"]],
+    ["codex worktree", [".codex", "worktrees", "ab12", "repo"]],
+  ])(
+    "allows Pi review reads and search inside a %s while keeping nested credentials and escapes blocked",
+    (_label, workspaceSegments) => {
+      const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+      const helperStart = source.indexOf("function isInsideRoot");
+      const helperEnd = source.indexOf("function reviewGrepOutputPath");
+      const patternStart = source.indexOf("const REVIEW_CREDENTIAL_PATH_PATTERNS");
+      const patternEnd = source.indexOf("const CREDENTIAL_SELECTOR_GLOBS");
+      expect(helperStart).toBeGreaterThan(-1);
+      expect(helperEnd).toBeGreaterThan(helperStart);
+      expect(patternStart).toBeGreaterThan(-1);
+      expect(patternEnd).toBeGreaterThan(patternStart);
+
+      const executableSource = [
+        source.slice(patternStart, patternEnd),
+        source.slice(helperStart, helperEnd),
+        "(globalThis as any).normalizeReviewReadInput = normalizeReviewReadInput;",
+        "(globalThis as any).reviewSearchPathIsVisible = reviewSearchPathIsVisible;",
+      ].join("\n");
+      const compiled = ts.transpileModule(executableSource, {
+        compilerOptions: {
+          module: ts.ModuleKind.None,
+          target: ts.ScriptTarget.ES2022,
+        },
+      }).outputText;
+
+      const tempRoot = mkdtempSync(path.join(tmpdir(), "cindy-pi-worktree-review-"));
+      try {
+        const workingDir = path.join(tempRoot, ...workspaceSegments);
+        const sourceFile = path.join(workingDir, "src", "index.ts");
+        const dotenvFile = path.join(workingDir, ".env");
+        const nestedClaude = path.join(workingDir, ".claude", "settings.json");
+        const nestedCodex = path.join(workingDir, ".codex", "auth.json");
+        const outsideCred = path.join(tempRoot, ".claude", "credentials.json");
+        mkdirSync(path.dirname(sourceFile), { recursive: true });
+        mkdirSync(path.dirname(nestedClaude), { recursive: true });
+        mkdirSync(path.dirname(nestedCodex), { recursive: true });
+        mkdirSync(path.dirname(outsideCred), { recursive: true });
+        writeFileSync(sourceFile, "export const piOk = true;");
+        writeFileSync(dotenvFile, "SECRET=1");
+        writeFileSync(nestedClaude, '{"token":"secret"}');
+        writeFileSync(nestedCodex, '{"token":"secret"}');
+        writeFileSync(outsideCred, '{"token":"outside"}');
+
+        const context: Record<string, any> = {
+          path,
+          process: { cwd: () => workingDir, platform: process.platform },
+          Buffer,
+          lstatSync,
+          readFileSync,
+          realpathSync,
+          statSync,
+        };
+        runInNewContext(compiled, context);
+
+        const readInput = { path: "src/index.ts" };
+        expect(context.normalizeReviewReadInput("read", readInput, [workingDir])).toBe(true);
+        expect(readInput.path).toBe(realpathSync(sourceFile));
+        expect(context.reviewSearchPathIsVisible("src/index.ts", [workingDir], workingDir)).toBe(true);
+
+        for (const denied of [".env", ".claude/settings.json", ".codex/auth.json", outsideCred]) {
+          expect(context.normalizeReviewReadInput("read", { path: denied }, [workingDir])).toBe(false);
+          expect(context.reviewSearchPathIsVisible(denied, [workingDir], workingDir)).toBe(false);
+        }
+
+        if (canLinkFile) {
+          const escapeLink = path.join(workingDir, "src", "escape.json");
+          symlinkSync(outsideCred, escapeLink);
+          expect(context.normalizeReviewReadInput("read", { path: escapeLink }, [workingDir])).toBe(false);
+          expect(context.reviewSearchPathIsVisible(escapeLink, [workingDir], workingDir)).toBe(false);
+        }
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    [".config", ["gh", "hosts.yml"]],
+    [".cargo", ["credentials.toml"]],
+    [".m2", ["settings.xml"]],
+  ])(
+    "preserves root-spanning credential denials in Pi review reads and search for %s",
+    (parentName, childSegments) => {
+      const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+      const helperStart = source.indexOf("function isInsideRoot");
+      const helperEnd = source.indexOf("function reviewGrepOutputPath");
+      const patternStart = source.indexOf("const REVIEW_CREDENTIAL_PATH_PATTERNS");
+      const patternEnd = source.indexOf("const CREDENTIAL_SELECTOR_GLOBS");
+      const executableSource = [
+        source.slice(patternStart, patternEnd),
+        source.slice(helperStart, helperEnd),
+        "(globalThis as any).normalizeReviewReadInput = normalizeReviewReadInput;",
+        "(globalThis as any).reviewSearchPathIsVisible = reviewSearchPathIsVisible;",
+      ].join("\n");
+      const compiled = ts.transpileModule(executableSource, {
+        compilerOptions: {
+          module: ts.ModuleKind.None,
+          target: ts.ScriptTarget.ES2022,
+        },
+      }).outputText;
+
+      const tempRoot = mkdtempSync(path.join(tmpdir(), "cindy-pi-root-span-review-"));
+      try {
+        for (const workingDir of [
+          path.join(tempRoot, parentName),
+          path.join(tempRoot, "repo", ".claude", "worktrees", "topic", parentName),
+        ]) {
+          const secretFile = path.join(workingDir, ...childSegments);
+          mkdirSync(path.dirname(secretFile), { recursive: true });
+          writeFileSync(secretFile, "secret");
+          const relativeSecret = path.join(...childSegments);
+          const context: Record<string, any> = {
+            path,
+            process: { cwd: () => workingDir, platform: process.platform },
+            Buffer,
+            lstatSync,
+            readFileSync,
+            realpathSync,
+            statSync,
+          };
+          runInNewContext(compiled, context);
+
+          expect(context.normalizeReviewReadInput("read", { path: relativeSecret }, [workingDir])).toBe(
+            false,
+          );
+          expect(context.reviewSearchPathIsVisible(relativeSecret, [workingDir], workingDir)).toBe(
+            false,
+          );
+        }
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("includes UNC volume and share names in Pi bridge non-exempt credential checks", () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const helperStart = source.indexOf("function isInsideRoot");
+    const helperEnd = source.indexOf("function reviewGrepOutputPath");
+    const patternStart = source.indexOf("const REVIEW_CREDENTIAL_PATH_PATTERNS");
+    const patternEnd = source.indexOf("const CREDENTIAL_SELECTOR_GLOBS");
+    const executableSource = [
+      source.slice(patternStart, patternEnd),
+      source.slice(helperStart, helperEnd),
+      "(globalThis as any).reviewBridgePathIsSensitiveRoot = reviewBridgePathIsSensitiveRoot;",
+      "(globalThis as any).reviewBridgePathIsSensitiveWithinRoot = reviewBridgePathIsSensitiveWithinRoot;",
+    ].join("\n");
+    const compiled = ts.transpileModule(executableSource, {
+      compilerOptions: {
+        module: ts.ModuleKind.None,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }).outputText;
+
+    const context: Record<string, any> = {
+      path,
+      process: { cwd: () => "/", platform: process.platform },
+      Buffer,
+      lstatSync,
+      readFileSync,
+      realpathSync,
+      statSync,
+    };
+    runInNewContext(compiled, context);
+
+    const allowedUncRoot = "\\\\server\\share\\.claude\\worktrees\\topic";
+    const allowedForwardUncRoot = "//server/share/.claude/worktrees/topic";
+    expect(context.reviewBridgePathIsSensitiveRoot(allowedUncRoot)).toBe(false);
+    expect(context.reviewBridgePathIsSensitiveRoot(allowedForwardUncRoot)).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedUncRoot}\\src\\index.ts`,
+        allowedUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedForwardUncRoot}/src/index.ts`,
+        allowedUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedUncRoot}\\src\\index.ts`,
+        allowedForwardUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedUncRoot}\\.env`,
+        allowedUncRoot,
+      ),
+    ).toBe(true);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedForwardUncRoot}/.env`,
+        allowedUncRoot,
+      ),
+    ).toBe(true);
+
+    for (const deniedUncRoot of [
+      "\\\\server\\.ssh\\.claude\\worktrees\\topic",
+      "//server/.ssh/.claude/worktrees/topic",
+      "\\\\server\\.aws\\.claude\\worktrees\\topic",
+      "//server/.aws/.claude/worktrees/topic",
+      "\\\\server\\.env\\repo\\.claude\\worktrees\\topic",
+      "\\\\server\\.config\\gh\\.claude\\worktrees\\topic",
+      "//server/.config/gh/.claude/worktrees/topic",
+      "\\\\server\\.claude\\worktrees\\topic",
+      "//server/.claude/worktrees/topic",
+      "\\\\.ssh\\share\\.claude\\worktrees\\topic",
+      "//.ssh/share/.claude/worktrees/topic",
+    ]) {
+      expect(context.reviewBridgePathIsSensitiveRoot(deniedUncRoot), deniedUncRoot).toBe(true);
+      expect(
+        context.reviewBridgePathIsSensitiveWithinRoot(
+          `${deniedUncRoot}\\src\\index.ts`,
+          deniedUncRoot,
+        ),
+        `${deniedUncRoot}\\src\\index.ts`,
+      ).toBe(true);
+    }
+  });
 });
 
 it('re-surfaces the disclosure set once after compaction instead of editing every run prompt', () => {

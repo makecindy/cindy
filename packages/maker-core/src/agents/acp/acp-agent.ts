@@ -1,5 +1,6 @@
 import { isOrcaWorkerVendorOptions } from '@cindy/maker-shared/session-identity';
 import { randomUUID } from 'node:crypto';
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import type { Effort } from '../../types/common.js';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
 import {
@@ -28,6 +29,14 @@ import { expandPluginEngineSkillInvocation, formatPluginEngineAgentSkills } from
 import { listHostedPluginEngineSkills } from './hosted-skills.js';
 import type { AcpLineTransport } from './line-transport.js';
 import type { AcpMcpServer } from './protocol.js';
+import {
+  attachAcpNativeSession,
+  listAcpNativeSessions,
+  type AcpAttachedNativeSession,
+  type AcpNativeSessionList,
+  type AttachNativeSessionInput,
+  type ListNativeSessionsInput,
+} from './native-sessions.js';
 import {
   DEVICE_HOSTED_EXEC_MCP_SERVER,
   deviceHostedGhostRoster,
@@ -144,6 +153,7 @@ export interface AcpAgentDeps extends AgentDeps {
   endpoints: AcpEndpointLauncher;
   verificationForTask?(key: string, sessionId: string): AcpVerificationRecovery | undefined;
   clientInfo: AcpClientInfo;
+  resolveStartFastMode?(providerId: string, model: string | undefined, fastMode: FastMode): FastMode;
   onSessionCapabilities?: (harnessKey: string, capabilities: Capabilities) => void;
   observeResumeSupport?: (harnessKey: string, supported: boolean) => void;
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
@@ -247,6 +257,26 @@ export class AcpAgent extends BaseAgent {
   override async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
     if (opts.remoteHostId || !this.acpDeps.listSessionSkills) return { skills: [] };
     return formatPluginEngineAgentSkills(await this.acpDeps.listSessionSkills({ workingDir: opts.workingDir }));
+  }
+
+  override async listNativeSessions({ providerId, cwd }: ListNativeSessionsInput): Promise<AcpNativeSessionList> {
+    return listAcpNativeSessions({ ...await this.connectNative(providerId), ...(cwd ? { cwd } : {}) });
+  }
+
+  override async attachNativeSession({ providerId, ...session }: AttachNativeSessionInput): Promise<AcpAttachedNativeSession> {
+    return attachAcpNativeSession({ ...await this.connectNative(providerId, session.cwd), ...session });
+  }
+
+  private async connectNative(providerId: string, workingDir?: string) {
+    const harnessKey = acpHarnessKeyFromProviderId(providerId);
+    if (!harnessKey) throw new Error('A plugin engine needs its harness id (acp-plugin:<plugin>:<harness>)');
+    return {
+      transport: workingDir
+        ? await this.acpDeps.endpoints.connect(harnessKey, { workingDir })
+        : await this.acpDeps.endpoints.connect(harnessKey),
+      clientInfo: this.acpDeps.clientInfo,
+      logger: this.deps.logger.child(`acp:${harnessKey}`),
+    };
   }
 
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
@@ -638,6 +668,8 @@ export class AcpAgent extends BaseAgent {
         } satisfies NonNullable<OpenAcpSessionOptions['contextSnapshot']>;
       })()
       : undefined;
+    const startFastMode = opts.fastMode && opts.providerId && this.acpDeps.resolveStartFastMode
+      ? this.acpDeps.resolveStartFastMode(opts.providerId, opts.model, opts.fastMode) : opts.fastMode;
     const open = async (): Promise<AcpSession> => {
       const tracked = trackClose(Object.keys(connectOptions).length
         ? await this.acpDeps.endpoints.connect(harnessKey, connectOptions)
@@ -667,6 +699,7 @@ export class AcpAgent extends BaseAgent {
           ...(opts.model ? { model: opts.model } : {}),
           ...(!reviewMode && (opts.botRuntimeProfile || hosted) ? { requireSelectedModel: true } : {}),
           ...(opts.effort ? { effort: opts.effort } : {}),
+          ...(startFastMode !== undefined ? { fastMode: startFastMode } : {}),
           ...(reviewMode ? { permissionMode: 'ask' as const } : opts.permissionMode ? { permissionMode: opts.permissionMode } : {}),
           ...(!reviewMode && opts.planMode ? { planMode: true } : {}),
           ...(extraDirs.length > 0 ? { extraDirs } : {}),

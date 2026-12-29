@@ -15,7 +15,7 @@ import {
 } from '@cindy/device-link';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { modelSwitchNamesSuffix, readModelSwitchNames } from '../../shared/modelSwitchNames.js';
-import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
+import { modelGroupCandidateAccountId, modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
@@ -40,7 +40,7 @@ import {
   type HandoffSourceMessage,
 } from './agentHandoff.js';
 import {
-  cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
+  bindModelGroupSession, cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
   targetMatchesPickedKey, unbindModelGroupSession, type PendingModelGroupTarget,
 } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -253,6 +253,7 @@ export interface AgentSwitchSessionRow {
   source?: string | null;
   agentDeviceId?: string | null;
   permissionMode?: string | null;
+  fastMode?: boolean | 'ultrafast' | null;
   scheduledModelBaseline?: string | null;
 }
 
@@ -261,6 +262,7 @@ const AGENT_DEVICE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 interface AdmittedPluginEngineTarget {
   model: string;
   effort: string;
+  fastMode: boolean | 'ultrafast';
   permissionMode: string;
   engineName: string;
 }
@@ -319,6 +321,8 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     providerId: string;
     model: string;
     effort?: unknown;
+    fastMode?: unknown;
+    carriedFastMode?: unknown;
     permissionMode?: string | null;
   }): AdmittedPluginEngineTarget | Promise<AdmittedPluginEngineTarget>;
   admitRemotePluginEngineTarget?(
@@ -327,6 +331,8 @@ export interface MakerSessionAgentSwitchHandlerDeps {
       providerId: string;
       model: string;
       effort?: unknown;
+      fastMode?: unknown;
+      carriedFastMode?: unknown;
       permissionMode?: string | null;
     },
   ): Promise<AdmittedPluginEngineTarget>;
@@ -474,6 +480,7 @@ export interface PendingAgentSwitchIntent {
   providerId: string | null | undefined;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
+  fastModeCarried?: true;
   confirmedContextWindow?: number;
   targetAgentDeviceId?: string | null;
   thinking?: boolean;
@@ -1145,6 +1152,7 @@ export async function performSessionAgentSwitch(
     providerId?: unknown;
     effort?: unknown;
     fastMode?: unknown;
+    fastModeCarried?: true;
     confirmedContextWindow?: unknown;
     agentDeviceId?: unknown;
     thinking?: unknown;
@@ -1310,6 +1318,9 @@ export async function performSessionAgentSwitch(
       providerId: normalizedProviderId as string,
       model,
       effort: admitBoundByok() ?? params.effort,
+      ...(params.fastMode === undefined || params.fastModeCarried || params.configStaged === true
+        ? { carriedFastMode: params.fastMode ?? (isPluginEngineKind(row.agentKind) ? row.fastMode ?? false : false) }
+        : { fastMode: params.fastMode }),
       permissionMode: permissionMode ?? row.permissionMode ?? null,
     };
     const admission = pluginTargetDeviceId
@@ -1543,7 +1554,7 @@ export async function performSessionAgentSwitch(
         model: pluginTarget?.model ?? model,
         providerId: normalizedProviderId,
         ...(typeof stagedEffort === 'string' && stagedEffort ? { effort: stagedEffort } : {}),
-        fastMode: false,
+        fastMode: pluginTarget?.fastMode ?? (params.fastMode === 'ultrafast' ? 'ultrafast' : params.fastMode === true),
         ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
       };
       rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
@@ -2059,7 +2070,7 @@ export async function performSessionAgentSwitch(
             providerId: normalizedProviderId,
             sdkSessionId: parked?.sdkSessionId ?? null,
             effort: pluginTarget.effort,
-            fastMode: false,
+            fastMode: pluginTarget.fastMode,
             permissionMode: pluginTarget.permissionMode,
             ...(agentDeviceChanges ? { agentDeviceId: targetAgentDeviceId } : {}),
           }
@@ -2069,7 +2080,8 @@ export async function performSessionAgentSwitch(
             providerId: normalizedProviderId,
             sdkSessionId: relocatedNativeId ?? parked?.sdkSessionId ?? null,
             ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
-            ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
+            ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast')
+              ? { fastMode: params.fastMode } : isPluginEngineKind(row.agentKind) ? { fastMode: false } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges) && targetAgentDeviceId)
               ? { agentDeviceId: targetAgentDeviceId }
@@ -2159,11 +2171,24 @@ export async function performSessionAgentSwitch(
         });
       }
     }
+    const { committedProviderId, switchAttribution } = preparedAttribution ?? switchAttributionFor();
     if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
+    } else if (params.providerGroupRelocation && committedProviderId) {
+      const existingBinding = readModelGroupSessionBinding(sessionId, { repair: false });
+      if (existingBinding) {
+        bindModelGroupSession(
+          sessionId,
+          existingBinding.selection,
+          modelGroupCandidateKey({
+            agentKind: toDbKind,
+            model,
+            providerId: committedProviderId,
+            agentDeviceId: targetAgentDeviceId ?? undefined,
+          }),
+        );
+      }
     }
-
-    const { committedProviderId, switchAttribution } = preparedAttribution ?? switchAttributionFor();
     recordSessionRuntimeRouteChange(
       sessionId,
       {

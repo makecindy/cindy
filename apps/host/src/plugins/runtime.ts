@@ -198,6 +198,7 @@ interface PluginRuntimeOptions {
   hasModelRegistry?: boolean | (() => boolean);
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
+  hasPendingFileConfirmation?: GhostGrantConfirmBridge['hasPendingForGhost'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
   pipeInteractions?: HostPluginPipeInteractions;
   deviceLink?(): HostPluginObserveDeviceLink | null;
@@ -729,10 +730,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const notify = new GhostNotifySlot({ onAccepted: id => recordPluginCall(id, 'interaction'), getGhost, broadcast: payload => publish('ghosts:notify', payload), log });
   const badge = new GhostBadgeSlot({
     getGhost,
-    mark: (ghostId, summary, at) => {
+    mark: ({ ghostId, summary, at, needsAction }) => {
       if (!canWritePluginProjection()) return false;
       try {
-        for (const evictedId of markGhostUnread(ghostId, summary, at).evicted) {
+        for (const evictedId of markGhostUnread(ghostId, summary, at, needsAction).evicted) {
           publish('ghosts:badge', { ghostId: evictedId, unread: false });
         }
         return true;
@@ -839,7 +840,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     log,
   });
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
-  let pageViews: ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
+  let hasActivePanel: ((id: string) => boolean) | undefined;
+  let pageViews: {
+    resolve(pluginId: string, viewId: string): PluginPageBinding;
+    active(id: string): boolean;
+  } | undefined;
   let releaseTargetReview: (() => void) | undefined;
   let releaseReconnectLookup: (() => void) | undefined;
   const agentRequests = createHostPluginAgentRequests({
@@ -896,7 +901,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (!options.pluginWindowPrompts?.confirmCompanionAllow) throw Object.assign(new Error('HOST_NOT_READY'), { code: 'HOST_NOT_READY' });
       return options.pluginWindowPrompts.confirmCompanionAllow(id, prompt, isCurrent);
     },
-    pageViews: () => (current() ? pageViews : undefined),
+    pageViews: () => (current() ? pageViews?.resolve : undefined),
     hostRequests: {
       media: type => (type === 'image' ? options.cindyImages : options.cindyVideos) ?? null,
       machineStatus: () => readLocalMachineStatusCore({ readRunningTasks: () => null }),
@@ -1392,7 +1397,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   function isPluginBusy(id: string): boolean {
-    return pluginPipe.isBusy(id)
+    return retirement.hasOperations(id) || pluginPipe.isBusy(id)
+      || taskPlugins.getGhostSubscriptionGateway().hasPendingHook(id)
+      || options.hasPendingFileConfirmation?.(id) === true
+      || authorization.bridge.hasPendingForGhost(id)
+      || hasActivePanel?.(id) === true
+      || pageViews?.active(id) === true
       || options.pluginWindowPrompts?.liveScreens?.busy(id) === true
       || cardDelivery.busy(id) || dispatcher.hasPendingCallsFor(id)
       || countRunningPluginEngineTurns(id) > 0
@@ -1706,12 +1716,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
                   try {
                     const entry = readGhostUnread(targetStoragePart);
                     if (entry) {
-                      publish('ghosts:badge', {
-                        ghostId: targetStoragePart,
-                        unread: true,
-                        ...(entry.summary ? { summary: entry.summary } : {}),
-                        at: entry.at,
-                      });
+                      publish('ghosts:badge', { ...entry, unread: true });
                     }
                   } catch (error) {
                     log.warn('ghost unread resume failed', {
@@ -2367,10 +2372,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       pipeQueries.bindTaskQueue(ports);
       taskExecution = ports;
     },
-    bindPluginPageViews(resolve: (pluginId: string, viewId: string) => PluginPageBinding) {
+    bindPanelActivity(active: (id: string) => boolean) {
+      hasActivePanel = active;
+    },
+    bindPluginPageViews(resolve: (pluginId: string, viewId: string) => PluginPageBinding, active: (id: string) => boolean) {
       assertCurrent();
-      pageViews = resolve;
-      return () => { if (pageViews === resolve) pageViews = undefined; };
+      const binding = { resolve, active };
+      pageViews = binding;
+      return () => { if (pageViews === binding) pageViews = undefined; };
     },
     manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, readOnlyRoster, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
