@@ -2461,6 +2461,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         clearRemoteProviderAutoRefreshUnsupported(snap.deviceId);
         resetControlledPluginEnginesBackoff(snap.deviceId);
         invalidatePluginEnginesCache(snap.deviceId);
+        invalidateControlledPluginEnginesCache(snap.deviceId);
         if (!getCachedDeviceProviders(snap.deviceId)
           && getCachedDeviceProviders(snap.deviceId, { allowRetainedDisplay: true })) {
           catalogRefresh.notify(snap.deviceId);

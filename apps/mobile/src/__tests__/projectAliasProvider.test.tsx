@@ -80,14 +80,25 @@ const transport = vi.hoisted(() => {
     connectNow = vi.fn();
     notifyNetworkChanged = vi.fn();
     getStatus = () => 'online';
+    getConnectionEpoch = () => 1;
+    getPeerLinkGeneration = () => 0;
+    getSelfDeviceId = () => 'mobile';
+    needsLinkRecovery = () => false;
+    getReliableSendQueueDepth = () => 0;
+    getPeerLinkSnapshots = () => [];
+    onPeerRouteStateChanged = () => () => {};
+    onPeerSendProgress = () => () => {};
+    onPeerStreamAccepted = () => () => {};
+    onInboundPeerReleased = () => () => {};
+    waitUntilOnline = vi.fn(async () => {});
     hasOnlineConnection = () => true;
     connectionFor() { return this; }
     hasServerCapability = () => false;
     isOutboundExplicitlyClosed = () => false;
-    needsLinkRecovery = () => false;
     hasPendingRequestsTo = () => false;
+    presenceChanged: (snapshot: unknown) => void = () => {};
     onStatusChange = () => () => {};
-    onPresenceChanged = () => () => {};
+    onPresenceChanged(listener: (snapshot: unknown) => void) { this.presenceChanged = listener; return () => {}; }
     onPeerTransportReset = () => () => {};
     onPeerPathChanged = () => () => {};
     hasOfflineDirectPath = () => false;
@@ -234,6 +245,24 @@ it('asks local and controlled plugin-engine catalogues for a re-read when the un
   });
   expect(hasSettledPluginEngineCatalogue('breaker-device')).toBe(false);
   expect(hasSettledControlledPluginEngineCatalogue('breaker-device', 'breaker-source')).toBe(false);
+});
+
+it('invalidates local and controlled plugin-engine catalogues when task-host presence recovers', async () => {
+  const client = transport.clients[0]!;
+  act(() => {
+    setCachedPluginEngines('presence-device', [], true);
+    setCachedControlledPluginEngines('presence-device', 'presence-source', [], true);
+  });
+  expect(hasSettledPluginEngineCatalogue('presence-device')).toBe(true);
+  expect(hasSettledControlledPluginEngineCatalogue('presence-device', 'presence-source')).toBe(true);
+  await act(async () => {
+    client.presenceChanged({ deviceId: 'presence-device', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: false, remoteControlEnabled: true, busy: false, lastSeenAt: 1 });
+    client.presenceChanged({ deviceId: 'presence-device', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 2 });
+  });
+  expect(hasSettledPluginEngineCatalogue('presence-device')).toBe(false);
+  expect(hasSettledControlledPluginEngineCatalogue('presence-device', 'presence-source')).toBe(false);
 });
 
 it('does not reread settled aliases when 20 conversation owners reuse an acknowledged sessions stream', async () => {
