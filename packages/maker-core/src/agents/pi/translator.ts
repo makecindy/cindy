@@ -198,7 +198,7 @@ export interface PiTranslateContext {
   finalAssistantStopReason: string | null;
   replyPhase: 'delivered' | 'agent-ended' | 'threshold-compaction' | null;
   pendingAssistantError: PiPendingAssistantError | null;
-  requestWindowExceeded?: boolean;
+  requestWindowExceeded?: boolean | { estimatedInput: number; contextWindow: number; outputReserve: number };
   terminalAssistantErrorEmitted: boolean;
   turnWallClockStartedAt: number;
   tokenSpeed: CalibratedTokenSpeedMeter;
@@ -1765,8 +1765,15 @@ function translatePiEventInternal(
           ? Math.round(calibratedElapsedMs)
           : ctx.generationDurationMs;
       const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx);
-      const pendingAssistantError = hostAbortRequested ? null : ctx.requestWindowExceeded ? {
-        message: PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+      const preflight = ctx.requestWindowExceeded;
+      let preflightMessage = PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE;
+      if (typeof preflight === 'object') {
+        const { estimatedInput, contextWindow, outputReserve } = preflight;
+        const availableInput = Math.max(0, contextWindow - outputReserve);
+        preflightMessage += ` Estimated input: ${estimatedInput} tokens. Available input: ${availableInput} tokens (${contextWindow} window, ${outputReserve} reserved for output).`;
+      }
+      const pendingAssistantError = hostAbortRequested ? null : preflight ? {
+        message: preflightMessage,
         sdkError: 'Pi estimated context overflow before sending the request',
         reason: CONTEXT_OVERFLOW_REASON,
       } : ctx.pendingAssistantError;
@@ -1872,6 +1879,7 @@ function translatePiEventInternal(
     }
 
     case 'auto_retry_start': {
+      ctx.requestWindowExceeded = false;
       ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
       ctx.tokenSpeed.pause();
@@ -2032,6 +2040,7 @@ function translatePiEventInternal(
         }
         return;
       }
+      if (belongsToCurrentTurn && !background) ctx.requestWindowExceeded = false;
       const result = event.result as {
         tokensBefore?: number;
         estimatedTokensAfter?: number;

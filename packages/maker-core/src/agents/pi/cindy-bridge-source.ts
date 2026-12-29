@@ -6222,15 +6222,15 @@ export default async function cindyBridge(piApi: any) {
   }
   function fitToolRequest(payload: any, model: any, ctx?: any) {
     const window = model?.contextWindow;
-    if (!Number.isSafeInteger(window) || window <= 0) return payload;
+    if (!Number.isSafeInteger(window) || window <= 0) return { request: payload };
     const field = Array.isArray(payload?.messages) ? 'messages'
       : Array.isArray(payload?.input) ? 'input' : Array.isArray(payload?.contents) ? 'contents' : null;
-    if (!field) return payload;
+    if (!field) return { request: payload };
     const rows = payload[field];
     const toolBlock = (part: any) => part?.type === 'tool_result' || part?.functionResponse != null;
     if (!rows.some((row: any) => row?.role === 'tool' || row?.type === 'function_call_output'
         || (Array.isArray(row?.content) && row.content.some(toolBlock))
-        || (Array.isArray(row?.parts) && row.parts.some(toolBlock)))) return payload;
+        || (Array.isArray(row?.parts) && row.parts.some(toolBlock)))) return { request: payload };
 
     const config = field === 'contents' ? payload.config : undefined;
     const ceiling = config?.maxOutputTokens ?? payload.max_output_tokens ?? payload.max_completion_tokens ?? payload.max_tokens;
@@ -6301,7 +6301,7 @@ export default async function cindyBridge(piApi: any) {
       return { ...request, max_tokens: remaining };
     }
     const available = window - measureInput(rows);
-    if (available >= reserve) return withOutputLimit(payload, available);
+    if (available >= reserve) return { request: withOutputLimit(payload, available) };
 
     const notice = '\n[Tool output shortened to fit context. Request a smaller range if needed.]';
     function preview(text: string, limit: number) {
@@ -6349,9 +6349,8 @@ export default async function cindyBridge(piApi: any) {
     for (let limit = Math.max(32, Math.floor(window / 4)); ; limit = Math.max(32, Math.floor(limit / 2))) {
       const messages = project(limit);
       const remaining = window - measureInput(messages);
-      if (remaining >= reserve) return withOutputLimit({ ...payload, [field]: messages }, remaining);
-      if (limit === 32) return new Error('Estimated tool request exceeds the context window before sending: '
-        + (window - remaining) + ' input tokens + ' + reserve + ' reserved, limit ' + window + '.');
+      if (remaining >= reserve) return { request: withOutputLimit({ ...payload, [field]: messages }, remaining) };
+      if (limit === 32) return { overflow: { estimatedInput: window - remaining, contextWindow: window, outputReserve: reserve } };
     }
   }
   pi.on('before_provider_request', async (event, ctx) => {
@@ -6390,25 +6389,29 @@ export default async function cindyBridge(piApi: any) {
     fitImageIdentities = new WeakMap();
     refreshFitRequestTrust(ctx, next, payload);
     const fitted = fitToolRequest(next, model, ctx);
-    if (fitted instanceof Error) {
+    if (fitted.overflow) {
+      const { estimatedInput, contextWindow, outputReserve } = fitted.overflow;
       const request = toolRequest.getStore();
       if (request && !windowRecoveryAttempted && !ctx.signal?.aborted) {
         let enabled = false;
         try { enabled = pi.getSettings().compaction?.enabled !== false; } catch {}
         if (enabled) {
           windowRecoveryAttempted = true;
-          request.overflow = fitted;
+          request.overflow = new Error('Estimated tool request exceeds the context window before sending: '
+            + estimatedInput + ' input tokens + ' + outputReserve + ' reserved, limit ' + contextWindow + '.');
           return;
         }
       }
       try {
         ctx.ui.setStatus(${JSON.stringify(CINDY_PI_WINDOW_STATUS)}, 'overflow');
+        ctx.ui.setStatus(${JSON.stringify(CINDY_PI_WINDOW_STATUS)},
+          'budget:' + estimatedInput + ':' + contextWindow + ':' + outputReserve);
       } finally {
         ctx.abort();
       }
       return;
     }
-    next = fitted;
+    next = fitted.request;
     if (model?.api === 'openai-completions' && model.samplingParams?.thinking_token_budget !== undefined) {
       const ceiling = next.max_tokens ?? next.max_completion_tokens ?? model.maxTokens;
       if (Number.isSafeInteger(ceiling) && next.thinking_token_budget > ceiling - 1024) {
