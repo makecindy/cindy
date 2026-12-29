@@ -2584,9 +2584,13 @@ export function useControlledRemotePluginEngines(input: {
         }
       }
       const toRead = onlyStale
-        ? [...targets.values()].filter((loc) =>
-          !controlledCache.has(controlledPluginEngineCacheKey(controlledDeviceId, loc.agentDeviceId))
-          || isControlledPluginEngineCacheStale(controlledDeviceId, loc.agentDeviceId))
+        ? [...targets.values()].filter((loc) => {
+          const key = controlledPluginEngineCacheKey(controlledDeviceId, loc.agentDeviceId);
+          const entry = controlledCache.get(key);
+          return !entry
+            || (entry.supported !== true && entry.settledUnavailable !== true)
+            || isControlledPluginEngineCacheStale(controlledDeviceId, loc.agentDeviceId);
+        })
         : [...targets.values()];
       const keepSet = new Set(keepIds);
       const readPriority = (loc: ControlledPluginEngineLocation): number => {

@@ -272,6 +272,44 @@ describe('relay reconnect while a backoff retry is pending', () => {
     version.unmount();
   });
 
+  it('re-reads an unsettled cold-start catalogue after a reconnect reset clears its retry', async () => {
+    const host = 'resume-locations-unsettled-host';
+    let engineReads = 0;
+    const invoke = vi.fn((...args: unknown[]) => {
+      const [deviceId, channel, payload] = args as [string, string, Array<{ op?: string }>];
+      if (deviceId === host && channel === 'maker:model-catalog:read' && payload?.[0]?.op === 'locations') {
+        return Promise.resolve({ locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] });
+      }
+      engineReads += 1;
+      if (engineReads === 1) {
+        return Promise.reject(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+      }
+      return Promise.resolve([]);
+    }) as unknown as LocationsInvoke;
+    const view = renderHook(() => useControlledRemotePluginEngines({
+      controlledDeviceId: host,
+      enabled: true,
+      pushRefreshActive: true,
+      discoverAll: true,
+      invoke,
+      connectionEpoch: 0,
+    }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(engineReads).toBe(1);
+    await act(async () => {
+      resetControlledPluginEnginesBackoff();
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 10);
+    });
+    expect(engineReads).toBe(2);
+    view.unmount();
+  });
+
   it('wakes the affected readers when a reconnect reset clears their retry', async () => {
     const failing = vi.fn(async () => {
       throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
