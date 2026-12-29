@@ -342,7 +342,7 @@ import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { createSkillhubAgentTools } from '../skillhub/agentTools.js';
 import { startGrokDeviceLogin, grokDeviceLoginStatus, cancelGrokDeviceLogin } from '../maker-host/grok-device-login-service.js';
 import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js';
-import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
+import { getActiveModelGroupBindingReader, getModelGroupStartBridge } from '../model-groups/startBridge.js';
 
 export interface DesktopMcpProvidersDeps {
   getWorkerBatchStore?: OrcaMcpDeps['getWorkerBatchStore'];
@@ -1066,6 +1066,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         modelGroupStart: {
           prepare: (...args) => getModelGroupStartBridge()?.prepare(...args) ?? Promise.resolve(null),
           attach: (...args) => { getModelGroupStartBridge()?.attach(...args); },
+          readSourceBinding: (...args) => getActiveModelGroupBindingReader()?.(...args) ?? Promise.resolve(null),
         },
         broadcastCreated: broadcastSessionCreated,
       }),

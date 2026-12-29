@@ -664,12 +664,13 @@ describe('newSessionPreferenceStore', () => {
     store.set(
       __testing.modelGroupStorageKey(accountVaultKey('global', 'account-a')),
       JSON.stringify({
-        'mac-a': { id: 'src:merged:opus', name: 'Bad Expanded' },
+        'mac-a': { id: 'src:merged:opus', name: 'Expanded Route' },
         'mac-b': { id: 'auto:openai', name: 'Bad Auto' },
         'mac-c': { id: 'route-ok', name: 'Valid Route' },
       }),
     );
     expect((await readNewSessionPreferences()).modelGroupByDevice).toEqual({
+      'mac-a': { id: 'src:merged:opus', name: 'Expanded Route' },
       'mac-c': { id: 'route-ok', name: 'Valid Route' },
     });
   });
