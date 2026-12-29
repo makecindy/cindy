@@ -887,6 +887,7 @@ import { instanceAuthReady, instanceLoginRequired, instanceLoginRecovered } from
 import { startAuthRecoveryControl } from './instance-runtime/auth-recovery.js';
 import { instanceLoginRecoveryHandlers } from './instance-runtime/login-recovery.js';
 import { startInstanceStatus } from './instance-runtime/status.js';
+import { startCloudResourceGuard } from './instance-runtime/cloud-resource-guard.js';
 import { registerCloudProviderSettings, registerRemoteDeviceSettings } from './instance-runtime/providerSettingsRegistration.js';
 import { publishedPluginOauthIdentity } from './plugin-oauth/runtime.js';
 import { startCloudSettingsSnapshotPublisher } from './host-settings/snapshotRuntime.js';
@@ -12568,6 +12569,8 @@ async function initializeReadyDesktop(): Promise<void> {
     if (stopRecovery) app.once('before-quit', stopRecovery);
     const stopStatus = startInstanceStatus(instance, readInstanceReadiness, () => createLogger('instance-runtime').warn('runtime status unavailable'), publishedPluginOauthIdentity,
       stopRecovery ? () => ({ version: 1, state: instanceLoginRequired() || deviceRegistrationLost() ? 'login-required' : readInstanceReadiness().auth ? 'ready' : 'pending' }) : undefined);
+    const stopResourceGuard = startCloudResourceGuard({ logger: createLogger('cloud-resource-guard') });
+    app.once('will-quit', stopResourceGuard);
     const stopSettingsSnapshot = startCloudSettingsSnapshotPublisher();
     const stopSettingsWeb = startCloudSettingsWebTransport({
       privateHandler: async channel => getCloudPrivateInvokeHandler(channel),

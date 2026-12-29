@@ -95,6 +95,10 @@ managed instance: the wrapper unlocks the keyring and starts Cindy with
 
 - **Status file**: rewritten atomically every 5 s with phase, heartbeat, readiness of
   `auth`, `database`, `binaries`, `maker` and `deviceLink`, and live task activity.
+- **Resource guard**: on Linux cloud instances the app samples memory and CPU pressure,
+  deprioritizes reclaimable Gradle/Kotlin build processes and stops them under critical
+  memory pressure or concurrent CPU-saturating builds, logging pressure and reclaim
+  events to the main log so remote sessions stay responsive.
 - **Health check**: `cindy-cloud-healthcheck.mjs` for readiness, with `--startup` for
   startup; see [`runtime-support/`](runtime-support/README.md#health-check).
 - **Login recovery** (`resource-v1`): `POST /v1/recover` on the owner-only socket
