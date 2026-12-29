@@ -761,3 +761,464 @@ it.each(['confirm', 'start'] as const)('reports unavailable confirmation rather 
     .resolves.toEqual({ ok: false, message: 'Download confirmation is unavailable' });
   expect(download).not.toHaveBeenCalled();
 });
+
+it('keeps leased files intact across concurrent Node handoffs during removePlugin while blocking new acquires', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'download-slot-leases-')));
+  const ghost = {
+    enabled: true,
+    approval: { revision: 'r1' },
+    manifest: { node: {}, network: { hosts: ['github.com'] } },
+  } as unknown as InstalledGhost;
+  const slot = new PluginDownloadSlot({
+    guardedFetch: guarded.fetch,
+    root: (id) => path.join(root, id),
+    scope: () => 'owner',
+    getGhost: () => ghost,
+    send: () => {},
+    download: async (o) => {
+      const content = o.url.endsWith('/p') ? 'payload-p' : 'payload-q';
+      await fs.writeFile(o.targetPath, content);
+      return { path: o.targetPath, size: content.length, sha256: o.sha256, fromCache: false, durationMs: 1, resumedFromBytes: 0 };
+    },
+  });
+  try {
+    const resP = (await slot.handle('p', {
+      kind: 'start', id: 'f1', url: 'https://github.com/p', sha256: 'a'.repeat(64), bytes: 9,
+    })) as { ok: true; token: string };
+    const resQ = (await slot.handle('q', {
+      kind: 'start', id: 'f1', url: 'https://github.com/q', sha256: 'b'.repeat(64), bytes: 9,
+    })) as { ok: true; token: string };
+    expect(resP.ok).toBe(true);
+    expect(resQ.ok).toBe(true);
+
+    const entered1 = Promise.withResolvers<void>();
+    const entered2 = Promise.withResolvers<void>();
+    const release1 = Promise.withResolvers<void>();
+    const release2 = Promise.withResolvers<void>();
+    const check1 = Promise.withResolvers<void>();
+    const check2 = Promise.withResolvers<void>();
+    const reads: string[] = [];
+
+    const payloadP = { type: 'node-request', downloadTokens: { archive: resP.token }, params: {} };
+    const payloadQ = { type: 'node-request', downloadTokens: { archive: resQ.token }, params: {} };
+
+    const call1 = slot.withNodeDownloads('p', payloadP, async (req: any) => {
+      entered1.resolve();
+      await check1.promise;
+      reads.push('c1:' + await fs.readFile(req.params.downloads.archive, 'utf8'));
+      await release1.promise;
+      return { ok: true };
+    });
+    const call2 = slot.withNodeDownloads('p', payloadP, async (req: any) => {
+      entered2.resolve();
+      await check2.promise;
+      reads.push('c2a:' + await fs.readFile(req.params.downloads.archive, 'utf8'));
+      await release2.promise;
+      reads.push('c2b:' + await fs.readFile(req.params.downloads.archive, 'utf8'));
+      return { ok: true };
+    });
+
+    await Promise.all([entered1.promise, entered2.promise]);
+
+    let removed = false;
+    const removal = slot.removePlugin('p').then(() => {
+      removed = true;
+    });
+
+    expect(
+      await slot.withNodeDownloads('p', payloadP, async () => ({ ok: true })),
+    ).toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
+
+    expect(
+      await slot.withNodeDownloads('q', payloadQ, async (req: any) => ({
+        ok: true,
+        text: await fs.readFile(req.params.downloads.archive, 'utf8'),
+      })),
+    ).toEqual({ ok: true, text: 'payload-q' });
+
+    check1.resolve();
+    check2.resolve();
+    release1.resolve();
+    expect(await call1).toEqual({ ok: true });
+
+    expect(
+      await slot.withNodeDownloads('q', payloadQ, async (req: any) => ({
+        ok: true,
+        text: await fs.readFile(req.params.downloads.archive, 'utf8'),
+      })),
+    ).toEqual({ ok: true, text: 'payload-q' });
+    expect(removed).toBe(false);
+
+    release2.resolve();
+    expect(await call2).toEqual({ ok: true });
+    await removal;
+    expect(removed).toBe(true);
+    expect(reads).toHaveLength(3);
+    expect(new Set(reads)).toEqual(new Set(['c1:payload-p', 'c2a:payload-p', 'c2b:payload-p']));
+    expect(reads.at(-1)).toBe('c2b:payload-p');
+    await expect(fs.stat(path.join(root, 'p'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(
+      await slot.withNodeDownloads('q', payloadQ, async (req: any) => ({
+        ok: true,
+        text: await fs.readFile(req.params.downloads.archive, 'utf8'),
+      })),
+    ).toEqual({ ok: true, text: 'payload-q' });
+  } finally {
+    await slot.stopAndWait();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('waits for an aborted in-flight download with an open part file without blocking other plugins and allows reinstall', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'download-slot-part-')));
+  const ghost = {
+    enabled: true,
+    approval: { revision: 'r1' },
+    manifest: { node: {}, network: { hosts: ['github.com'] } },
+  } as unknown as InstalledGhost;
+  const started = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+  const finishAbort = Promise.withResolvers<void>();
+  let pCalls = 0;
+  let partPath = '';
+  const partState: { handle: fs.FileHandle | null } = { handle: null };
+  const slot = new PluginDownloadSlot({
+    guardedFetch: guarded.fetch,
+    root: (id) => path.join(root, id),
+    scope: () => 'owner',
+    getGhost: () => ghost,
+    send: () => {},
+    download: async (o) => {
+      if (o.url.endsWith('/p') && ++pCalls === 1) {
+        partPath = o.targetPath + '.part';
+        partState.handle = await fs.open(partPath, 'w');
+        await partState.handle.write('in-progress');
+        started.resolve();
+        await new Promise<void>((resolve) => {
+          o.signal!.addEventListener('abort', () => {
+            aborted.resolve();
+            resolve();
+          }, { once: true });
+        });
+        await finishAbort.promise;
+        expect((await fs.stat(partPath)).isFile()).toBe(true);
+        await partState.handle.write('-done');
+        await partState.handle.close();
+        partState.handle = null;
+        throw new Error('aborted');
+      }
+      await fs.writeFile(o.targetPath, 'ok');
+      return { path: o.targetPath, size: 2, sha256: o.sha256, fromCache: false, durationMs: 1, resumedFromBytes: 0 };
+    },
+  });
+  try {
+    const reqP = { kind: 'start', id: 'p1', url: 'https://github.com/p', sha256: 'a'.repeat(64), bytes: 2 };
+    const reqQ = { kind: 'start', id: 'q1', url: 'https://github.com/q', sha256: 'b'.repeat(64), bytes: 2 };
+
+    const workP = slot.handle('p', reqP);
+    await started.promise;
+
+    let removed = false;
+    const removal = slot.removePlugin('p').then(() => {
+      removed = true;
+    });
+    await aborted.promise;
+
+    expect(
+      await slot.handle('p', { ...reqP, id: 'p2' }),
+    ).toMatchObject({ ok: false });
+
+    const resQ = (await slot.handle('q', reqQ)) as { ok: true; token: string };
+    expect(resQ.ok).toBe(true);
+    expect(
+      await slot.withNodeDownloads('q', { downloadTokens: { archive: resQ.token }, params: {} }, async (req: any) => ({
+        ok: true,
+        text: await fs.readFile(req.params.downloads.archive, 'utf8'),
+      })),
+    ).toEqual({ ok: true, text: 'ok' });
+
+    expect(removed).toBe(false);
+    expect((await fs.stat(partPath)).isFile()).toBe(true);
+
+    finishAbort.resolve();
+    expect(await workP).toMatchObject({ ok: false, cancelled: true });
+    await removal;
+    expect(removed).toBe(true);
+    await expect(fs.stat(path.join(root, 'p'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    expect(await slot.handle('p', reqP)).toMatchObject({ ok: true, token: expect.any(String) });
+  } finally {
+    finishAbort.resolve();
+    await partState.handle?.close();
+    await slot.stopAndWait();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('cancels stale slot removePlugin when assertCurrent invalidates during lease drain and preserves new generation files', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'download-slot-stale-')));
+  let revision = 'r1';
+  let body = 'gen1-old';
+  const slot = new PluginDownloadSlot({
+    guardedFetch: guarded.fetch,
+    root: (id) => path.join(root, id),
+    scope: () => 'owner',
+    getGhost: () => ({
+      enabled: true,
+      approval: { revision },
+      manifest: { node: {}, network: { hosts: ['github.com'] } },
+    }) as unknown as InstalledGhost,
+    send: () => {},
+    download: async (o) => {
+      await fs.writeFile(o.targetPath, body);
+      return { path: o.targetPath, size: body.length, sha256: o.sha256, fromCache: false, durationMs: 1, resumedFromBytes: 0 };
+    },
+  });
+  try {
+    const req = { kind: 'start', id: 'same', url: 'https://github.com/file', sha256: 'a'.repeat(64), bytes: 8 };
+    const gen1 = (await slot.handle('p', req)) as { ok: true; token: string };
+    expect(gen1.ok).toBe(true);
+
+    const entered = Promise.withResolvers<void>();
+    const releaseOld = Promise.withResolvers<void>();
+    const oldCall = slot.withNodeDownloads(
+      'p',
+      { downloadTokens: { archive: gen1.token }, params: {} },
+      async () => {
+        entered.resolve();
+        await releaseOld.promise;
+        return { ok: true };
+      },
+    );
+    await entered.promise;
+
+    let gen1Current = true;
+    const oldRemoval = slot.removePlugin('p', undefined, 'owner', () => {
+      if (!gen1Current) throw new Error('generation invalidated');
+    });
+    const oldOutcome = oldRemoval.then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+
+    expect(
+      await slot.withNodeDownloads('p', { downloadTokens: { archive: gen1.token }, params: {} }, async () => ({ ok: true })),
+    ).toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
+
+    gen1Current = false;
+    revision = 'r2';
+    body = 'gen2-new';
+    const gen2 = (await slot.handle('p', req)) as { ok: true; token: string };
+    expect(gen2.ok).toBe(true);
+
+    releaseOld.resolve();
+    expect(await oldCall).toEqual({ ok: true });
+
+    const settled = await oldOutcome;
+    expect(settled.ok).toBe(false);
+    if (!settled.ok) expect((settled.error as Error).message).toBe('generation invalidated');
+
+    expect(
+      await slot.withNodeDownloads('p', { downloadTokens: { archive: gen2.token }, params: {} }, async (r: any) => ({
+        ok: true,
+        text: await fs.readFile(r.params.downloads.archive, 'utf8'),
+      })),
+    ).toEqual({ ok: true, text: 'gen2-new' });
+
+    await slot.removePlugin('p', undefined, 'owner', () => {});
+    await expect(fs.stat(path.join(root, 'p'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(
+      await slot.withNodeDownloads('p', { downloadTokens: { archive: gen2.token }, params: {} }, async () => ({ ok: true })),
+    ).toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
+  } finally {
+    await slot.stopAndWait();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('exits stale removePlugin while an aborted download is stuck and lets a new generation restart the same download id', async () => {
+  vi.useFakeTimers();
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'download-slot-stuck-abort-')));
+  const ghost = {
+    enabled: true,
+    approval: { revision: 'r1' },
+    manifest: { node: {}, network: { hosts: ['github.com'] } },
+  } as unknown as InstalledGhost;
+  const started = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+  const releaseStuck = Promise.withResolvers<void>();
+  let calls = 0;
+  let partPath = '';
+  const slot = new PluginDownloadSlot({
+    guardedFetch: guarded.fetch,
+    root: (id) => path.join(root, id),
+    scope: () => 'owner',
+    getGhost: () => ghost,
+    send: () => {},
+    download: async (o) => {
+      if (++calls === 1) {
+        partPath = o.targetPath + '.part';
+        await fs.writeFile(partPath, 'stuck-part');
+        started.resolve();
+        await new Promise<void>((resolve) => {
+          o.signal!.addEventListener('abort', () => {
+            aborted.resolve();
+            resolve();
+          }, { once: true });
+        });
+        await releaseStuck.promise;
+        throw new Error('aborted');
+      }
+      await fs.writeFile(o.targetPath, 'fresh-ok');
+      return { path: o.targetPath, size: 8, sha256: o.sha256, fromCache: false, durationMs: 1, resumedFromBytes: 0 };
+    },
+  });
+  try {
+    const req = { kind: 'start', id: 'same', url: 'https://github.com/file', sha256: 'a'.repeat(64), bytes: 8 };
+    const oldWork = slot.handle('p', req);
+    await started.promise;
+
+    let gen1Current = true;
+    const oldRemoval = slot.removePlugin('p', undefined, 'owner', () => {
+      if (!gen1Current) throw new Error('generation invalidated');
+    });
+    const oldOutcome = oldRemoval.then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    await aborted.promise;
+
+    let pending = true;
+    void oldOutcome.then(() => {
+      pending = false;
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pending).toBe(true);
+
+    gen1Current = false;
+    await vi.advanceTimersByTimeAsync(250);
+    await Promise.resolve();
+    expect(pending).toBe(false);
+    const settled = await oldOutcome;
+    expect(settled.ok).toBe(false);
+    if (!settled.ok) expect((settled.error as Error).message).toBe('generation invalidated');
+    expect(await fs.readFile(partPath, 'utf8')).toBe('stuck-part');
+
+    const freshWork = slot.handle('p', req);
+    await Promise.resolve();
+    expect(calls).toBe(1);
+
+    releaseStuck.resolve();
+    expect(await oldWork).toMatchObject({ ok: false, cancelled: true });
+    const fresh = (await freshWork) as { ok: true; token: string };
+    expect(fresh).toMatchObject({ ok: true, token: expect.any(String) });
+    expect(calls).toBe(2);
+    expect(
+      await slot.withNodeDownloads('p', { downloadTokens: { archive: fresh.token }, params: {} }, async (r: any) => ({
+        ok: true,
+        text: await fs.readFile(r.params.downloads.archive, 'utf8'),
+      })),
+    ).toEqual({ ok: true, text: 'fresh-ok' });
+
+    await slot.removePlugin('p', undefined, 'owner', () => {});
+    await expect(fs.stat(path.join(root, 'p'))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    releaseStuck.resolve();
+    await slot.stopAndWait();
+    vi.useRealTimers();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['normal', 'scope-switched', 'cancelled'] as const)(
+  'guards a queued same-id retry waiting on an aborted download (%s)',
+  async (scenario) => {
+    vi.useFakeTimers();
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'download-slot-queued-retry-')));
+    let scope = 'owner-a';
+    const ghost = {
+      enabled: true,
+      approval: { revision: 'r1' },
+      manifest: { node: {}, network: { hosts: ['github.com'] } },
+    } as unknown as InstalledGhost;
+    const started = Promise.withResolvers<void>();
+    const aborted = Promise.withResolvers<void>();
+    const releaseStuck = Promise.withResolvers<void>();
+    let calls = 0;
+    const slot = new PluginDownloadSlot({
+      guardedFetch: guarded.fetch,
+      root: (id) => path.join(root, scope, id),
+      scope: () => scope,
+      getGhost: () => ghost,
+      send: () => {},
+      download: async (o) => {
+        if (++calls === 1) {
+          await fs.writeFile(o.targetPath + '.part', 'stuck-part');
+          started.resolve();
+          await new Promise<void>((resolve) => {
+            o.signal!.addEventListener('abort', () => {
+              aborted.resolve();
+              resolve();
+            }, { once: true });
+          });
+          await releaseStuck.promise;
+          throw new Error('aborted');
+        }
+        await fs.writeFile(o.targetPath, 'fresh-ok');
+        return { path: o.targetPath, size: 8, sha256: o.sha256, fromCache: false, durationMs: 1, resumedFromBytes: 0 };
+      },
+    });
+    try {
+      const req = { kind: 'start', id: 'same', url: 'https://github.com/file', sha256: 'a'.repeat(64), bytes: 8 };
+      const oldWork = slot.handle('p', req, () => true);
+      await started.promise;
+
+      let gen1Current = true;
+      const oldRemoval = slot.removePlugin('p', path.join(root, 'owner-a', 'p'), 'owner-a', () => {
+        if (!gen1Current) throw new Error('generation invalidated');
+      });
+      const oldOutcome = oldRemoval.then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      await aborted.promise;
+
+      gen1Current = false;
+      await vi.advanceTimersByTimeAsync(250);
+      expect((await oldOutcome).ok).toBe(false);
+
+      const freshWork = slot.handle('p', req, () => true);
+      await Promise.resolve();
+      expect(calls).toBe(1);
+
+      let cancelWork: Promise<unknown> | undefined;
+      if (scenario === 'scope-switched') {
+        scope = 'owner-b';
+      } else if (scenario === 'cancelled') {
+        cancelWork = slot.handle('p', { kind: 'cancel', id: 'same' });
+      }
+
+      releaseStuck.resolve();
+      expect(await oldWork).toMatchObject({ ok: false, cancelled: true });
+      if (cancelWork) expect(await cancelWork).toEqual({ ok: true });
+
+      const fresh = await freshWork;
+      if (scenario === 'normal') {
+        expect(fresh).toMatchObject({ ok: true, token: expect.any(String) });
+        expect(calls).toBe(2);
+      } else if (scenario === 'scope-switched') {
+        expect(fresh).toMatchObject({ ok: false });
+        expect(calls).toBe(1);
+        await expect(fs.stat(path.join(root, 'owner-b'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        expect(fresh).toMatchObject({ ok: false, cancelled: true });
+        expect(calls).toBe(1);
+      }
+    } finally {
+      releaseStuck.resolve();
+      await slot.stopAndWait();
+      vi.useRealTimers();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  },
+);

@@ -10,6 +10,12 @@ import { PluginDownloadCache } from './downloadCache.js';
 const MAX_DOWNLOAD_BYTES = 8 * 1024 ** 3;
 const CONFIRMATION_TTL_MS = 5 * 60_000;
 const MAX_DOWNLOAD_CONFIRMATIONS = 64;
+const REMOVAL_RECHECK_MS = 250;
+
+interface PendingSlotRemoval {
+  assertCurrent?: () => void;
+  onInvalidated?: (error: unknown) => void;
+}
 
 function declaredArtifactSize(response: Response): { total: number; start: number } | null {
   const encoding = response.headers.get('content-encoding')?.trim().toLowerCase();
@@ -97,10 +103,68 @@ export class PluginDownloadSlot {
     string,
     { controller: AbortController; promise: Promise<unknown>; fingerprint: string; kind: 'confirm' | 'start'; confirmationKey: string; current: () => boolean }
   >();
+  private removing = new Map<string, Set<PendingSlotRemoval>>();
+  private queuedStarts = new Map<string, Set<AbortController>>();
   constructor(private deps: PluginDownloadDeps) {}
+  private hasCurrentRemoval(scope: string, id: string): boolean {
+    const removals = this.removing.get(JSON.stringify([scope, id]));
+    if (!removals) return false;
+    for (const removal of removals) {
+      if (!removal.assertCurrent) return true;
+      try {
+        removal.assertCurrent();
+        return true;
+      } catch (error) {
+        removal.onInvalidated?.(error);
+        continue;
+      }
+    }
+    return false;
+  }
+  private awaitWorkOrInvalidated(
+    promises: Array<Promise<unknown>>,
+    removal: PendingSlotRemoval,
+  ): Promise<void> {
+    const settledAll = Promise.allSettled(promises).then(() => {});
+    if (!removal.assertCurrent) return settledAll;
+    return new Promise<void>((resolve, reject) => {
+      let done = false;
+      let timer: ReturnType<typeof setInterval> | undefined;
+      const cleanup = () => {
+        if (timer !== undefined) {
+          clearInterval(timer);
+          timer = undefined;
+        }
+        if (removal.onInvalidated === onInvalidated) removal.onInvalidated = undefined;
+      };
+      const onInvalidated = (error: unknown) => {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject(error);
+      };
+      removal.onInvalidated = onInvalidated;
+      timer = setInterval(() => {
+        try {
+          removal.assertCurrent?.();
+        } catch (error) {
+          onInvalidated(error);
+        }
+      }, REMOVAL_RECHECK_MS);
+      timer.unref?.();
+      void settledAll.then(() => {
+        if (done) return;
+        done = true;
+        cleanup();
+        resolve();
+      });
+    });
+  }
   abortAll() {
     this.cache.revokeAll();
     this.confirmations.clear();
+    for (const waiters of this.queuedStarts.values())
+      for (const waiter of waiters) waiter.abort();
     for (const item of this.active.values()) item.controller.abort();
   }
   async stopAndWait() {
@@ -115,19 +179,47 @@ export class PluginDownloadSlot {
     }
   }
   async removePlugin(id: string, root = this.deps.root(id), scope = this.deps.scope(), assertCurrent?: () => void) {
-    this.revokeConfirmations(id, scope);
-    const work = [...this.active].filter(([key]) => {
-      const parts = JSON.parse(key);
-      return parts[0] === scope && parts[1] === id;
-    });
-    for (const [, item] of work) item.controller.abort();
-    await Promise.allSettled(work.map(([, item]) => item.promise));
+    assertCurrent?.();
+    const removalKey = JSON.stringify([scope, id]);
+    const removal: PendingSlotRemoval = { assertCurrent };
+    let removals = this.removing.get(removalKey);
+    if (!removals) {
+      removals = new Set();
+      this.removing.set(removalKey, removals);
+    }
+    removals.add(removal);
     try {
-      const parent = await fs.realpath(path.dirname(root));
+      this.revokeConfirmations(id, scope);
+      this.cache.revokePlugin(scope, id);
+      for (const [key, waiters] of this.queuedStarts) {
+        const parts = JSON.parse(key);
+        if (parts[0] === scope && parts[1] === id) {
+          for (const waiter of waiters) waiter.abort();
+        }
+      }
+      for (;;) {
+        const work = [...this.active].filter(([key]) => {
+          const parts = JSON.parse(key);
+          return parts[0] === scope && parts[1] === id;
+        });
+        if (work.length === 0) break;
+        for (const [, item] of work) item.controller.abort();
+        await this.awaitWorkOrInvalidated(work.map(([, item]) => item.promise), removal);
+        assertCurrent?.();
+      }
+      assertCurrent?.();
+      let parent: string;
+      try {
+        parent = await fs.realpath(path.dirname(root));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
+      }
       assertCurrent?.();
       await this.cache.removePlugin(path.join(parent, path.basename(root)), assertCurrent);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    } finally {
+      removals.delete(removal);
+      if (removals.size === 0) this.removing.delete(removalKey);
     }
   }
   activeCount(): number {
@@ -177,7 +269,8 @@ export class PluginDownloadSlot {
         throw Error('Invalid download params');
       const scope = this.deps.scope(),
         ghost = this.deps.getGhost(id);
-      if (!ghost?.enabled || !ghost.manifest.node) throw Error('Plugin unavailable');
+      if (this.hasCurrentRemoval(scope, id) || !ghost?.enabled || !ghost.manifest.node)
+        throw Error('Plugin unavailable');
       const approval = JSON.stringify(ghost.approval);
       const downloads: Record<string, string> = {};
       for (const [name, token] of Object.entries(tokens)) {
@@ -195,6 +288,7 @@ export class PluginDownloadSlot {
         this.stopped ||
         !callerActive() ||
         this.deps.scope() !== scope ||
+        this.hasCurrentRemoval(scope, id) ||
         !this.deps.getGhost(id)?.enabled ||
         JSON.stringify(this.deps.getGhost(id)?.approval) !== approval
       )
@@ -229,6 +323,8 @@ export class PluginDownloadSlot {
         key = JSON.stringify([scope, id, p.id]);
       if (p.kind === 'cancel') {
         for (const [grant, entry] of this.confirmations) if (entry.key === key) this.confirmations.delete(grant);
+        const waiters = this.queuedStarts.get(key);
+        if (waiters) for (const waiter of waiters) waiter.abort();
         const item = this.active.get(key);
         item?.controller.abort();
         await item?.promise;
@@ -268,7 +364,13 @@ export class PluginDownloadSlot {
       const approval = JSON.stringify(ghost.approval);
       const identity = downloadIdentity(ghost);
       const current = () => {
-        if (this.stopped || !callerActive() || this.deps.scope() !== scope) return false;
+        if (
+          this.stopped ||
+          !callerActive() ||
+          this.deps.scope() !== scope ||
+          this.hasCurrentRemoval(scope, id)
+        )
+          return false;
         const installed = this.deps.getGhost(id);
         return installed?.enabled === true && downloadIdentity(installed) === identity;
       };
@@ -309,12 +411,37 @@ export class PluginDownloadSlot {
         }
         this.confirmations.delete(token);
       }
+      const emit = (data: Record<string, unknown>) => {
+        if (current())
+          this.deps.send(id, {
+            type: 'event',
+            name: 'download-progress',
+            data: { id: p.id, ...data },
+          });
+      };
       const existing = this.active.get(key);
       if (existing) {
         if (kind === 'confirmed-start') throw Error('Download id already in use');
-        if (!existing.current()) {
-          existing.controller.abort();
-          await existing.promise;
+        if (!existing.current() || existing.controller.signal.aborted) {
+          const waitController = new AbortController();
+          let waiters = this.queuedStarts.get(key);
+          if (!waiters) {
+            waiters = new Set();
+            this.queuedStarts.set(key, waiters);
+          }
+          waiters.add(waitController);
+          try {
+            existing.controller.abort();
+            await existing.promise;
+          } finally {
+            waiters.delete(waitController);
+            if (waiters.size === 0) this.queuedStarts.delete(key);
+          }
+          if (waitController.signal.aborted) {
+            if (kind !== 'confirm') emit({ phase: 'cancelled' });
+            return { ok: false, cancelled: true, message: '下载已取消' };
+          }
+          if (!current()) throw Error('Download owner or plugin changed');
           return this.handle(id, value, callerActive);
         }
         if (existing.kind !== activeKind || existing.fingerprint !== fingerprint || existing.confirmationKey !== confirmKey)
@@ -325,14 +452,6 @@ export class PluginDownloadSlot {
       const controller = new AbortController();
       let displayedLoaded = 0;
       let size = declaredBytes;
-      const emit = (data: Record<string, unknown>) => {
-        if (current())
-          this.deps.send(id, {
-            type: 'event',
-            name: 'download-progress',
-            data: { id: p.id, ...data },
-          });
-      };
       const promise = (async () => {
         if (requiresDialog) {
           const watch = setInterval(() => {
