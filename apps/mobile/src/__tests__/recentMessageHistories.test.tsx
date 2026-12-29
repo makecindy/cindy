@@ -53,7 +53,8 @@ vi.mock('expo-modules-core', () => ({
   } : null,
 }));
 const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>,
-  topics: [] as Array<{ rootClientId: string; sessionId: string; replyCount: number }>, push: vi.fn(), invoke: vi.fn() }));
+  topics: [] as Array<{ rootClientId: string; sessionId: string; replyCount: number }>,
+  profileError: null as Error | null, push: vi.fn(), invoke: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ connectionEpoch: 1, invoke: companionQueries.invoke }) }));
 vi.mock('@/session/BotGroupMessageText', () => ({ BotGroupMarkdownText: () => null }));
@@ -72,19 +73,25 @@ vi.mock('@/session/useRemoteCompanionQuery', async importOriginal => ({
   ...await importOriginal<typeof import('@/session/useRemoteCompanionQuery')>(),
   useRemoteCompanionQuery: (_device: string, channel: string, args: any[], options: any) => {
     const identity = JSON.stringify([channel, args]);
-    const [held, setHeld] = useState<{ identity: string; value: unknown }>({ identity: '', value: null });
+    const [held, setHeld] = useState<{ identity: string; value: unknown; cause?: Error }>({ identity: '', value: null });
+    const [settledRevision, setSettledRevision] = useState(0);
     useEffect(() => {
       if (!options.enabled || options.active === false) return;
       let current = true;
       companionQueries.pending.push(() => {
-        if (current) setHeld({ identity, value: channel === 'local-db:bots:get'
-          ? { dmThreadsSupported: true, canonicalSessionId: args[0] }
-          : companionQueries.topics });
+        if (!current) return;
+        const cause = channel === 'local-db:bots:get' ? companionQueries.profileError : null;
+        setHeld(previous => cause
+          ? { identity, value: previous.identity === identity ? previous.value : null, cause }
+          : { identity, value: channel === 'local-db:bots:get'
+            ? { dmThreadsSupported: true, canonicalSessionId: args[0] }
+            : companionQueries.topics });
+        setSettledRevision(count => count + 1);
       });
       return () => { current = false; };
     }, [identity, options.enabled, options.active]);
-    const value = options.enabled && held.identity === identity ? held.value : null;
-    return { value, online: true };
+    const settled = held.identity === identity ? held : null;
+    return { value: options.enabled ? settled?.value ?? null : null, error: !!settled?.cause, cause: settled?.cause, online: true, settledRevision };
   },
 }));
 vi.mock('@/session/NativeResidentHistory', () => {
@@ -111,7 +118,7 @@ vi.mock('@/session/SessionPaneDivider', () => ({ useSessionPaneDivider: () => ({
   PaneEdgeInsetProvider: ({ children }: any) => children, usePaneEdgeInset: () => 0 }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/session/remoteSessionStore', () => ({
-  remoteSessionStore: { releaseIdleMessageCaches: trim.release },
+  remoteSessionStore: { releaseIdleMessageCaches: trim.release, upsertDeviceSession: () => undefined },
   countRemoteSessionStoreSubscribers: () => 5,
   RemoteSessionStoreSubscriptionGate: ({ children, enabled }: { children: ReactNode; enabled: boolean }) =>
     <div data-store-gate={String(enabled)}>{children}</div>,
@@ -260,6 +267,7 @@ describe('resident five-task message lists outside route lifetimes', () => {
     mounts.clear(); unmounts.length = 0;
     companionQueries.pending = []; companionQueries.topics = [{ rootClientId: 'root', sessionId: 'topic', replyCount: 3 }];
     companionQueries.invoke.mockReset();
+    companionQueries.profileError = null; companionQueries.push.mockReset();
     container = document.createElement('div'); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); clearRemoteHistoryViews(); });
@@ -544,6 +552,42 @@ describe('resident five-task message lists outside route lifetimes', () => {
       await answerQueries();
       expect(topicEntry()).not.toBeNull();
       expect(drawnRows.length).toBeGreaterThan(0);
+      for (const rows of drawnRows) expect(rows).toEqual(FOLDED);
+    });
+    it('opens a topic only once the companion details have arrived', async () => {
+      await leaveAfterFirstVisit();
+      companionQueries.invoke.mockImplementation(async (_device: string, channel: string) => channel.endsWith(':ensure')
+        ? { ok: true, sessionId: 'topic' } : { id: 'topic', source: 'bot' });
+      const tapTopic = () => act(async () => container.querySelector<HTMLElement>('[data-companion-summary="3"]')!.click());
+      await visit('a', '');
+      expect(topicEntry()!.getAttribute('data-thread-busy')).toBe('true');
+      await tapTopic();
+      expect(companionQueries.invoke).not.toHaveBeenCalled();
+      await visit('a');
+      expect(topicEntry()!.getAttribute('data-thread-busy')).toBe('false');
+      await tapTopic();
+      expect(companionQueries.invoke).toHaveBeenCalledWith('pc', 'local-db:bots:dm-thread:ensure',
+        [expect.objectContaining({ botId: 'a', rootSessionId: 'a', rootClientId: 'root' })]);
+      expect(companionQueries.push).toHaveBeenCalledTimes(1);
+    });
+    it.each(['[NOT_FOUND] Companion unavailable', '[PERMISSION_DENIED] Member authority changed'])(
+      'forgets the companion and opens in full once the computer answers %s', async message => {
+        await leaveAfterFirstVisit();
+        companionQueries.profileError = new Error(message);
+        await visit('a', '');
+        await answerQueries();
+        expect(topicEntry()).toBeNull();
+        expect(drawnRows.at(-1)).not.toContain('silent_turns');
+        await visit(null);
+        await visit('a', '');
+        expect(topicEntry()).toBeNull();
+      });
+    it('stays folded with its topic entry when the companion details only time out', async () => {
+      await leaveAfterFirstVisit();
+      companionQueries.profileError = new Error('Request timed out');
+      await visit('a', '');
+      await answerQueries();
+      expect(topicEntry()).not.toBeNull();
       for (const rows of drawnRows) expect(rows).toEqual(FOLDED);
     });
     it('opens as soon as the computer confirms there are no topics left', async () => {
