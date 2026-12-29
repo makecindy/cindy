@@ -1282,14 +1282,14 @@ describe('plugin engine Worker', () => {
     try {
       const { deps, service } = createDeps({
         admitPluginEngineWorker: vi.fn(async () => ({ model: 'dsh-pro', effort: '', fastMode: false, permissionMode: 'auto' })),
-        bootstrapSession: vi.fn(async (opts) => {
+        bootstrapSession: vi.fn(async (opts: MakerSessionCreateOpts) => {
           await storage.create({
             id: opts.id!, agentKind: 'acp', workDir: opts.workingDir, title: opts.title ?? 'Worker',
             model: opts.model!, providerId: opts.providerId, workspaceKind: opts.workspaceKind,
             projectDir: opts.projectDir, effort: opts.effort as SessionMeta['effort'],
             permissionMode: opts.permissionMode, fastMode: opts.fastMode, planMode: opts.planMode,
           });
-          return { session: { id: opts.id!, agentKind: 'acp' }, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+          return { session: { id: opts.id!, agentKind: 'acp' as const }, didInjectOrcaInstructions: true, didInjectProjectContext: false };
         }),
       });
       const result = await service.createWorker({
