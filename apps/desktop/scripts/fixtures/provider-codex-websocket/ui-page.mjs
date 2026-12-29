@@ -31,6 +31,7 @@ export default {
     assert.equal(await checkbox.isChecked(), false);
     await checkbox.click();
     assert.equal(await checkbox.isChecked(), true);
+    await ui.capture('final', { locator: page.getByRole('dialog') });
     const save = await ui.t('settings.providers.custom.save');
     await page.getByRole('button', { name: save, exact: true }).click();
     await page.waitForFunction(() => Boolean(window.webSocketEvidence?.config));
