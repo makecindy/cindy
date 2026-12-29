@@ -150,7 +150,7 @@ export struct SharedGuestPage {
     this.run(async generation => {
       const page = await this.workspace!.guestTasks.historyForLink(target, {
         title: this.title, rows: this.rows, before: this.before
-      });
+      }, () => generation === this.generation && revision === this.linkRevision);
       if (generation !== this.generation || revision !== this.linkRevision) return;
       this.loadedEarlier = true;
       this.rows = questionHistoryLinks(page.rows);

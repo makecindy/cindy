@@ -6656,7 +6656,8 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   let reads = 0;
   guest.history = async cursor => {
     reads++;
-    return { rows: [{ id: 'older-' + reads, clientId: 'client-' + reads }], before: cursor + '-earlier' };
+    assert.ok(reads <= 6);
+    return { rows: [{ id: 'older-' + reads, clientId: 'client-' + reads }], before: reads === 6 ? '' : cursor + '-earlier' };
   };
   try {
     assert.equal(await guest.historyForLink({ ...target, message: latest.rows[0].id }, latest), latest);
@@ -6664,8 +6665,47 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
     const byClient = await guest.historyForLink({ ...target, message: 'client-1' }, latest);
     assert.equal(byClient.rows[0].clientId, 'client-1');
     assert.equal(reads, 1);
-    await guest.historyForLink({ ...target, message: 'unknown' }, latest);
-    assert.equal(reads, 3);
+    const deep = await guest.historyForLink({ ...target, message: 'client-5' }, latest);
+    assert.equal(deep.rows[0].clientId, 'client-5');
+    assert.equal(reads, 5);
+    assert.ok(deep.before);
+    const missing = await guest.historyForLink({ ...target, message: 'unknown' }, deep);
+    assert.equal(missing.before, '');
+    assert.equal(reads, 6);
+    const cursors = [];
+    guest.history = async cursor => {
+      cursors.push(cursor);
+      assert.ok(cursors.length <= 2);
+      return { rows: [{ id: 'overlap' }], before: cursors.length === 1 ? 'previous' : latest.before };
+    };
+    const cyclic = await guest.historyForLink(target, latest);
+    assert.deepEqual(cursors, [latest.before, 'previous']);
+    assert.equal(cyclic.rows.filter(row => row.id === 'overlap').length, 1);
+    assert.equal(cyclic.before, '');
+    let current = true;
+    guest.history = async () => {
+      assert.equal(current, true);
+      current = false;
+      return { rows: [], before: 'next' };
+    };
+    assert.equal(await guest.historyForLink(target, latest, () => current), latest);
+    assert.equal(current, false);
+    let hiddenReads = 0;
+    guest.history = async () => {
+      assert.equal(++hiddenReads, 1);
+      guest.setForeground(false);
+      return { rows: [], before: 'paused' };
+    };
+    assert.equal((await guest.historyForLink(target, latest)).before, 'paused');
+    assert.equal(hiddenReads, 1);
+    guest.setForeground(true);
+    const epoch = app.authEpoch;
+    guest.history = async () => {
+      app.authEpoch++;
+      return { rows: [{ id: target.message }], before: '' };
+    };
+    await assert.rejects(guest.historyForLink(target, latest), { feedbackKey: 'guest_closed' });
+    app.authEpoch = epoch;
     const blocked = Promise.withResolvers();
     guest.history = () => blocked.promise;
     const stale = guest.historyForLink(target, latest);
@@ -6675,6 +6715,18 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   } finally {
     guest.history = originalHistory;
   }
+  // The shared host limits responses to 30 entries. The link is on page five.
+  const extra = Array.from({ length: 99 }, (_, i) => ({
+    id:'extra-'+i, sessionId:entry.sessionId, role:'assistant', content:'Extra '+i,
+    createdAt:new Date(200000-i).toISOString()
+  }));
+  messages.unshift(...extra);
+  const distant = await guest.open(entry.sharedTaskId, target);
+  assert.equal(distant.rows.length, messages.length);
+  assert.equal(new Set(distant.rows.map(row=>row.id)).size, messages.length);
+  assert.ok(distant.rows.some(row=>row.id===target.message));
+  assert.equal(distant.before, '');
+  messages.splice(0,extra.length);
   const anchored=await guest.open(entry.sharedTaskId,{...app.guestTarget,message:'page-0'});
   assert.equal(anchored.rows.length,35);
   assert.ok(anchored.rows.some(row=>row.id==='page-0'));

@@ -264,21 +264,35 @@ export class GuestTasks {
       throw e;
     }
   }
-  async historyForLink(target, page) {
+  async historyForLink(target, page, current = () => true) {
     const active = this.active;
-    if (!active || active.id !== target.id || active.host !== target.host || active.task !== target.task ||
-        active.client !== this.app.client || active.epoch !== this.app.authEpoch || active.owner !== this.app.session?.id) {
-      throw feedbackError('guest_closed');
+    const checkAccess = () => {
+      if (!active || this.active !== active || active.id !== target.id || active.host !== target.host ||
+          active.task !== target.task || active.client !== this.app.client || active.epoch !== this.app.authEpoch ||
+          active.owner !== this.app.session?.id) throw feedbackError('guest_closed');
+    };
+    checkAccess();
+    const matches = row => row.id === target.message || row.clientId === target.message;
+    if (!target.message || !page.before || page.rows.some(matches)) return page;
+    const visited = new Set();
+    const known = new Set(page.rows.map(row => row.id));
+    const pages = [page.rows];
+    let before = page.before;
+    while (before && this.foreground && current()) {
+      visited.add(before);
+      const older = await this.history(before);
+      checkAccess();
+      if (!current()) return page;
+      const rows = older.rows.filter(row => {
+        if (known.has(row.id)) return false;
+        known.add(row.id);
+        return true;
+      });
+      pages.push(rows);
+      before = visited.has(older.before) ? '' : older.before;
+      if (rows.some(matches)) break;
     }
-    for (let i = 0; i < 2 && target.message && page.before; i++) {
-      if (page.rows.some(row => row.id === target.message || row.clientId === target.message)) break;
-      const older = await this.history(page.before);
-      if (this.active !== active) throw feedbackError('guest_closed');
-      if (page.before === older.before) break;
-      const known = new Set(page.rows.map(row => row.id));
-      page = { ...page, rows: [...older.rows.filter(row => !known.has(row.id)), ...page.rows], before: older.before };
-    }
-    return page;
+    return { ...page, rows: pages.reverse().flat(), before };
   }
   async invoke(active, channel, args) {
     const guard = () => {
