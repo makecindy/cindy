@@ -1139,6 +1139,24 @@ describe('silent collaboration turns in a companion chat', () => {
     r.unmount();
   });
 
+  it('loads no earlier messages when a row is opened, until the reader scrolls', () => {
+    const messages = withTurn('m13', true);
+    const onLoadEarlier = vi.fn();
+    const r = openChat(messages, { canLoadEarlier: true, onLoadEarlier, loadEarlierProgressKey: 'page-1' });
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+    act(() => r.host.querySelector<HTMLElement>('[data-testid="message.silentTurns"]')!.click());
+    sim.heights.set('silent-turns-m13', 700);
+    r.rerender({});
+    sim.offset = Math.min(sim.offset + 200, simLayout().maxOffset);
+    act(() => simEmit());
+    r.settle(40);
+    expect(r.host.querySelector('[data-row="silent-turns-m13"]')!.textContent).toContain('Question m13');
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+    drag(r, [-300]);
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    r.unmount();
+  });
+
   it('folds a turn that was read open only after the reader is back at the latest message and has let go', () => {
     const r = openChat(withTurn('m13', false));
     r.settle();

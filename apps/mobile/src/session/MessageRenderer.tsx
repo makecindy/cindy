@@ -1194,6 +1194,7 @@ export function MessageRenderer(incomingProps: {
   const dragStartOffsetYRef = useRef<number | null>(null);
   const pendingViewportExpandPreviousHeightRef = useRef(0);
   const userScrollForOlderRef = useRef(false);
+  const openedRowHoldsHistoryRef = useRef(false);
   const historyTouchStartYRef = useRef<number | null>(null);
   const historyTouchTriggeredRef = useRef(false);
   const initialHistoryAutofillRemainingRef = useRef(MAX_INITIAL_HISTORY_AUTOFILL_PAGES);
@@ -1264,6 +1265,7 @@ export function MessageRenderer(incomingProps: {
     tailFollowerRef.current?.reset();
     clearProgrammaticScroll();
     userScrollForOlderRef.current = true;
+    openedRowHoldsHistoryRef.current = true;
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
@@ -1272,6 +1274,7 @@ export function MessageRenderer(incomingProps: {
     }
     setIsAwayFromBottom(true);
   }, () => {
+    openedRowHoldsHistoryRef.current = false;
     followingDisclosureKeyRef.current = null;
     setProcessLeadingSpace(null);
   });
@@ -1348,6 +1351,7 @@ export function MessageRenderer(incomingProps: {
     dragStartOffsetYRef.current = null;
     pendingViewportExpandPreviousHeightRef.current = 0;
     userScrollForOlderRef.current = false;
+    openedRowHoldsHistoryRef.current = false;
     historyTouchStartYRef.current = null;
     historyTouchTriggeredRef.current = false;
     initialHistoryAutofillRemainingRef.current = MAX_INITIAL_HISTORY_AUTOFILL_PAGES;
@@ -3407,6 +3411,7 @@ export function MessageRenderer(incomingProps: {
 
   const attemptAutoLoadEarlier = useCallback((nativeMetrics?: MessageScrollMetrics) => {
     if (!historyActiveRef.current || !onLoadEarlier) return;
+    if (openedRowHoldsHistoryRef.current) return;
     if (readingOlderRef.current || queuedLoadEarlierRef.current) return;
     if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'focus') return;
     if (
@@ -3832,6 +3837,7 @@ export function MessageRenderer(incomingProps: {
     disclosureFollowSuspendedRef.current = false;
     disclosureViewportRef.current = null;
     userScrollForOlderRef.current = true;
+    openedRowHoldsHistoryRef.current = false;
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
@@ -3921,6 +3927,7 @@ export function MessageRenderer(incomingProps: {
     dragStartOffsetYRef.current = event.nativeEvent.contentOffset.y;
     pendingViewportExpandPreviousHeightRef.current = 0;
     userScrollForOlderRef.current = true;
+    openedRowHoldsHistoryRef.current = false;
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
@@ -4830,6 +4837,7 @@ export function MessageRenderer(incomingProps: {
     disclosureFollowSuspendedRef.current = false;
     disclosureViewportRef.current = null;
     userScrollForOlderRef.current = true;
+    openedRowHoldsHistoryRef.current = false;
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }

@@ -75,7 +75,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     isDraggingRef: ref(false), isMomentumScrollingRef: ref(false),
     pendingViewportExpandPreviousHeightRef: ref(0),
     historyTouchStartYRef: ref<number | null>(null), historyTouchTriggeredRef: ref(false),
-    dragStartOffsetYRef: ref<number | null>(null), userScrollForOlderRef: ref(false),
+    dragStartOffsetYRef: ref<number | null>(null), userScrollForOlderRef: ref(false), openedRowHoldsHistoryRef: ref(false),
     lastAutoLoadEarlierKeyRef: ref<string | null>(null),
     programmaticScrollGenerationRef: ref(0), programmaticScrollTimerRef: ref<unknown>(null),
     programmaticScrollInFlightRef: ref(false), programmaticAnimatedScrollInFlightRef: ref(false),

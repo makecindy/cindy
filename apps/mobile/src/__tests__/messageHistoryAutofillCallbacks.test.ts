@@ -42,6 +42,7 @@ function fixture() {
     readingOlderRef: { current: false },
     queuedLoadEarlierRef: { current: false },
     userScrollForOlderRef: { current: false },
+    openedRowHoldsHistoryRef: { current: false },
     listRevealed: true,
     detachedReading: false,
     initialHistoryAutofillRemainingRef: { current: 3 },
@@ -76,6 +77,16 @@ describe('history autofill production callback', () => {
     expect(requestLoadEarlier).not.toHaveBeenCalled();
     expect(bindings.initialHistoryAutofillRemainingRef.current).toBe(3);
     bindings.historyActiveRef.current = true;
+    attempt();
+    expect(requestLoadEarlier).toHaveBeenCalledTimes(1);
+  });
+  it('waits after a row is opened until the user scrolls', () => {
+    const { bindings, attempt, requestLoadEarlier } = fixture();
+    bindings.userScrollForOlderRef.current = true;
+    bindings.openedRowHoldsHistoryRef.current = true;
+    attempt();
+    expect(requestLoadEarlier).not.toHaveBeenCalled();
+    bindings.openedRowHoldsHistoryRef.current = false;
     attempt();
     expect(requestLoadEarlier).toHaveBeenCalledTimes(1);
   });
