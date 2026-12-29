@@ -51,6 +51,7 @@ function setupGatewayGroupFixture(options: {
   agentKind: GroupAgentKind;
   variant: 'unknown-window' | 'known-usage' | 'no-member' | 'direct';
   contextTokens?: number;
+  deviceLinkInvoke?: boolean;
 }) {
   const { agentKind, variant } = options;
   const id = `${SESSION_PREFIX}-${agentKind}-${variant}`;
@@ -174,7 +175,7 @@ function setupGatewayGroupFixture(options: {
     updateScheduledPreference: vi.fn(async () => {}),
     reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
     log,
-    localModelWindowSwitchErrorCode: (code: string) => code,
+    localModelWindowSwitchErrorCode: (code: string) => options.deviceLinkInvoke ? 'PRECONDITION_FAILED' : code,
     wakeSessionInputAfterCredentialSwitch: vi.fn(),
     pendingCredentialSwitchHolder: null,
     clearPendingCredentialSwitchForSession: vi.fn(),
@@ -236,7 +237,12 @@ function setupGatewayGroupFixture(options: {
       providerId: current.providerId ?? '',
       model: current.model,
     });
-    if (visited.includes(currentKey)) return { candidate: null };
+    const backupKey = modelGroupCandidateKey({
+      agentKind: backup.agentKind as GroupAgentKind,
+      providerId: backup.providerId ?? '',
+      model: backup.model,
+    });
+    if (visited.includes(currentKey) || visited.includes(backupKey)) return { candidate: null };
     return {
       candidate: backup,
       labels: { from: 'Model A · Gateway A', to: 'Model B · Gateway B' },
@@ -249,6 +255,7 @@ function setupGatewayGroupFixture(options: {
     selection: { effort: FallbackRouteProfile['effort']; fastMode: boolean | 'ultrafast' },
     internalOptions: Record<string, unknown>,
   ) => select(sessionId, model, providerId, undefined, selection, internalOptions as never));
+  const onCandidateFailed = vi.fn();
   const fallback = createSessionRuntimeFallback({
     maker: { getSession: () => active as { agentKind: string; remoteHostId?: string | null } | undefined, closeSession },
     readSessionRuntimeProfiles: async () => ({
@@ -275,6 +282,7 @@ function setupGatewayGroupFixture(options: {
     broadcastSessionRuntimeProjection: vi.fn(async () => {}),
     agentSwitchDeps,
     performSessionAgentSwitch: realPerformSessionAgentSwitch,
+    onCandidateFailed,
     runtimeSelectionRequiresModelWindowConfirmation: () => false,
     log,
   });
@@ -290,6 +298,7 @@ function setupGatewayGroupFixture(options: {
     insertBoundaryMessage,
     readModelGroupFallbackCandidate,
     applySessionRuntimeSelection,
+    onCandidateFailed,
     fallback,
     select,
     backup,
@@ -335,6 +344,23 @@ describe('custom gateway model group first-turn 429 with unknown target window',
       expect(String(f.setPendingHandoff.mock.calls[0]?.[1])).toContain('Reply with OK');
       expect(f.bootstrapSwitchedSession).toHaveBeenCalledOnce();
       expect(f.readModelGroupFallbackCandidate).toHaveBeenCalledOnce();
+      expect(f.row).toMatchObject({ model: 'model-b', providerId: 'gateway-b', sdkSessionId: null });
+    },
+  );
+
+  it.each(['codex', 'claude-code'] as const)(
+    'still rebuilds through handoff when DeviceLink invoke projects the marked usage-unknown error code to PRECONDITION_FAILED (%s)',
+    async agentKind => {
+      const f = setupGatewayGroupFixture({ agentKind, variant: 'unknown-window', deviceLinkInvoke: true });
+      const result = await runFallback(f);
+      expect(result).toMatchObject({
+        outcome: 'switched',
+        sourceSwitch: { from: 'Model A · Gateway A', to: 'Model B · Gateway B' },
+      });
+      expect(f.onCandidateFailed).not.toHaveBeenCalled();
+      expect(f.closeSession).toHaveBeenCalledOnce();
+      expect(f.setPendingHandoff).toHaveBeenCalledOnce();
+      expect(f.bootstrapSwitchedSession).toHaveBeenCalledOnce();
       expect(f.row).toMatchObject({ model: 'model-b', providerId: 'gateway-b', sdkSessionId: null });
     },
   );

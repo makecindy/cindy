@@ -432,11 +432,13 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         const isWindowGateCode = (code: string | undefined): boolean =>
           Boolean(code && (code === 'MODEL_CONTEXT_USAGE_UNKNOWN' || code.startsWith('MODEL_WINDOW_')));
         const errorCodeOf = (error: unknown, message: string): string | undefined => (
-          parseCode?.(message)?.code
-          ?? /\[?(MODEL_CONTEXT_USAGE_UNKNOWN|MODEL_WINDOW_[A-Z0-9_]+)\]?/.exec(message)?.[1]
-          ?? (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-            ? (error as { code: string }).code
-            : undefined)
+          isContextUsageUnknownError(error)
+            ? 'MODEL_CONTEXT_USAGE_UNKNOWN'
+            : (parseCode?.(message)?.code
+              ?? /\[?(MODEL_CONTEXT_USAGE_UNKNOWN|MODEL_WINDOW_[A-Z0-9_]+)\]?/.exec(message)?.[1]
+              ?? (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+                ? (error as { code: string }).code
+                : undefined))
         );
         const runAgentSwitchFallback = async (
           fallbackHandoffRebuild: boolean,
