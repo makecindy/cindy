@@ -4,6 +4,7 @@ import { compactSessionToolResults } from '../../../../desktop/src/main/localDb/
 import { cleanupSessionRuntimeForTerminalStatus } from '../../../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { readSessionWorktreeResources } from '../../../../desktop/src/main/localDb/ipc/sessionWorkingDirMove.js';
 import { listRecycleRecords } from '../../../../desktop/src/main/worktree/recycleJournal.js';
+import { recyclePolicy } from '../../../../desktop/src/main/worktree/recyclePolicy.js';
 import { getForRead } from '../../../../desktop/src/main/worktree/worktreeStore.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { withSendToSessionLock } from '../../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
@@ -68,7 +69,7 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
         if (!row || row.generation !== retained.generation || row.path !== retained.path || row.baseRepo !== retained.baseRepo ||
           recycler.prepare(id, resources, check, true) || records.some(record =>
           record.meta.sessionId === id && record.generation === retained.generation &&
-          !['removed', 'restored'].includes(record.phase) && record.retryPolicy?.state !== 'kept'))
+          !['removed', 'restored'].includes(record.phase) && recyclePolicy(record).state !== 'kept'))
           throwIpcError('PRECONDITION_FAILED', 'Worktree registration changed');
       };
       await verify();

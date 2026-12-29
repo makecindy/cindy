@@ -355,7 +355,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
   async function archiveLinkedSideChatInDb(
     sessionId: string,
     parentId: string,
-    options: { signal?: AbortSignal; beforeWrite?: () => void; delivery?: Check },
+    options: { signal?: AbortSignal; beforeWrite?: () => void; delivery?: Check; retainedWorktree?: RetainedWorktree },
   ): Promise<ReturnType<typeof sessionToCamel>> {
     const cleanup = effects.linkedCleanup();
     if (!cleanup) throwIpcError('UNSUPPORTED_CAPABILITY', 'Linked follow-up archive is unavailable');
@@ -418,6 +418,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       }
       return patchSessionMetaInDb(sessionId, { status: 'archived', pinnedAt: null }, {
         routeLockHeld: true, beforeWrite: assertCurrent, delivery: options.delivery,
+        retainedWorktree: options.retainedWorktree,
         linkedArchive: { parentId, finish },
       });
     });
