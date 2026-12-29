@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "c6212078-7e45-40e5-9590-38cce8761927",
+  "id": "26efa5d0-1d91-4761-81df-0d4bffd6f1c0",
   "prevId": "471f1b23-2b30-4658-b94a-ea145517bb9a",
   "tables": {
     "account_usage_snapshots": {
@@ -2110,13 +2110,6 @@
           "autoincrement": false,
           "default": "'{}'"
         },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "sort_order": {
           "name": "sort_order",
           "type": "integer",
@@ -3858,6 +3851,424 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
+    },
+    "orca_team_links": {
+      "name": "orca_team_links",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "team_id": {
+          "name": "team_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "member_a_session_id": {
+          "name": "member_a_session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "member_b_session_id": {
+          "name": "member_b_session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'active'"
+        },
+        "decision_source": {
+          "name": "decision_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'lead'"
+        },
+        "link_epoch": {
+          "name": "link_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 1
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "uniq_orca_team_links_pair": {
+          "name": "uniq_orca_team_links_pair",
+          "columns": [
+            "team_id",
+            "member_a_session_id",
+            "member_b_session_id"
+          ],
+          "isUnique": true
+        },
+        "idx_orca_team_links_team_status": {
+          "name": "idx_orca_team_links_team_status",
+          "columns": [
+            "team_id",
+            "status"
+          ],
+          "isUnique": false
+        },
+        "idx_orca_team_links_a_status": {
+          "name": "idx_orca_team_links_a_status",
+          "columns": [
+            "member_a_session_id",
+            "status"
+          ],
+          "isUnique": false
+        },
+        "idx_orca_team_links_b_status": {
+          "name": "idx_orca_team_links_b_status",
+          "columns": [
+            "member_b_session_id",
+            "status"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "orca_team_links_team_id_orca_teams_id_fk": {
+          "name": "orca_team_links_team_id_orca_teams_id_fk",
+          "tableFrom": "orca_team_links",
+          "tableTo": "orca_teams",
+          "columnsFrom": [
+            "team_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "orca_team_links_member_a_session_id_sessions_id_fk": {
+          "name": "orca_team_links_member_a_session_id_sessions_id_fk",
+          "tableFrom": "orca_team_links",
+          "tableTo": "sessions",
+          "columnsFrom": [
+            "member_a_session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "orca_team_links_member_b_session_id_sessions_id_fk": {
+          "name": "orca_team_links_member_b_session_id_sessions_id_fk",
+          "tableFrom": "orca_team_links",
+          "tableTo": "sessions",
+          "columnsFrom": [
+            "member_b_session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "orca_team_links_pair_order": {
+          "name": "orca_team_links_pair_order",
+          "value": "\"orca_team_links\".\"member_a_session_id\" < \"orca_team_links\".\"member_b_session_id\""
+        }
+      }
+    },
+    "orca_team_messages": {
+      "name": "orca_team_messages",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "team_id": {
+          "name": "team_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "sender_session_id": {
+          "name": "sender_session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "recipient_session_id": {
+          "name": "recipient_session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "request_id": {
+          "name": "request_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "channel_kind": {
+          "name": "channel_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'peer'"
+        },
+        "link_epoch": {
+          "name": "link_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "message_kind": {
+          "name": "message_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'request'"
+        },
+        "expects_reply": {
+          "name": "expects_reply",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": true
+        },
+        "references_json": {
+          "name": "references_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "assignment_id": {
+          "name": "assignment_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "body": {
+          "name": "body",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "delivery_mode": {
+          "name": "delivery_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'queue'"
+        },
+        "delivery_status": {
+          "name": "delivery_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'pending'"
+        },
+        "merged_into_message_id": {
+          "name": "merged_into_message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "error_code": {
+          "name": "error_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "error_message": {
+          "name": "error_message",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "void_notified_at": {
+          "name": "void_notified_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 1
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "uniq_orca_team_messages_sender_request": {
+          "name": "uniq_orca_team_messages_sender_request",
+          "columns": [
+            "team_id",
+            "sender_session_id",
+            "request_id"
+          ],
+          "isUnique": true
+        },
+        "idx_orca_team_messages_team_channel_request": {
+          "name": "idx_orca_team_messages_team_channel_request",
+          "columns": [
+            "team_id",
+            "channel_kind",
+            "request_id"
+          ],
+          "isUnique": false
+        },
+        "idx_orca_team_messages_recipient_status": {
+          "name": "idx_orca_team_messages_recipient_status",
+          "columns": [
+            "team_id",
+            "recipient_session_id",
+            "delivery_status",
+            "created_at"
+          ],
+          "isUnique": false
+        },
+        "idx_orca_team_messages_sender_created": {
+          "name": "idx_orca_team_messages_sender_created",
+          "columns": [
+            "team_id",
+            "sender_session_id",
+            "created_at"
+          ],
+          "isUnique": false
+        },
+        "idx_orca_team_messages_recipient_epoch": {
+          "name": "idx_orca_team_messages_recipient_epoch",
+          "columns": [
+            "team_id",
+            "recipient_session_id",
+            "link_epoch",
+            "delivery_status"
+          ],
+          "isUnique": false
+        },
+        "idx_orca_team_messages_merged_into": {
+          "name": "idx_orca_team_messages_merged_into",
+          "columns": [
+            "merged_into_message_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "orca_team_messages_team_id_orca_teams_id_fk": {
+          "name": "orca_team_messages_team_id_orca_teams_id_fk",
+          "tableFrom": "orca_team_messages",
+          "tableTo": "orca_teams",
+          "columnsFrom": [
+            "team_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "orca_team_messages_sender_session_id_sessions_id_fk": {
+          "name": "orca_team_messages_sender_session_id_sessions_id_fk",
+          "tableFrom": "orca_team_messages",
+          "tableTo": "sessions",
+          "columnsFrom": [
+            "sender_session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "orca_team_messages_recipient_session_id_sessions_id_fk": {
+          "name": "orca_team_messages_recipient_session_id_sessions_id_fk",
+          "tableFrom": "orca_team_messages",
+          "tableTo": "sessions",
+          "columnsFrom": [
+            "recipient_session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "orca_team_messages_channel_epoch": {
+          "name": "orca_team_messages_channel_epoch",
+          "value": "(\"orca_team_messages\".\"channel_kind\" = 'peer' AND \"orca_team_messages\".\"link_epoch\" IS NOT NULL AND \"orca_team_messages\".\"link_epoch\" > 0) OR (\"orca_team_messages\".\"channel_kind\" = 'lead_report' AND \"orca_team_messages\".\"link_epoch\" IS NULL)"
+        }
+      }
     },
     "orca_teams": {
       "name": "orca_teams",
