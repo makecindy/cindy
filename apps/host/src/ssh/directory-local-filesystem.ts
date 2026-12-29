@@ -128,6 +128,7 @@ interface LinuxMount {
   root: string;
   mount: string;
   type: string;
+  source: string;
   superOptions: string;
 }
 
@@ -172,6 +173,66 @@ function isSameOrSubpath(candidate: string, ancestor: string): boolean {
   return candidate === ancestor || candidate.startsWith(ancestor === '/' ? ancestor : `${ancestor}/`);
 }
 
+function btrfsBlockDeviceKey(source: string): string | null {
+  if (!source.startsWith('/')) return null;
+  try {
+    const stat = fs.statSync(source, { bigint: true });
+    if (typeof stat.isBlockDevice === 'function' && stat.isBlockDevice()) {
+      return linuxDeviceKey(stat.rdev);
+    }
+  } catch {
+  }
+  return null;
+}
+
+function readLinuxBtrfsDeviceUuids(): Map<string, string> {
+  const byDevice = new Map<string, string>();
+  let uuids: string[];
+  try {
+    uuids = fs.readdirSync('/sys/fs/btrfs');
+  } catch {
+    return byDevice;
+  }
+  for (const uuid of uuids) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uuid)) continue;
+    let devices: string[];
+    try {
+      devices = fs.readdirSync(`/sys/fs/btrfs/${uuid}/devices`);
+    } catch {
+      continue;
+    }
+    for (const device of devices) {
+      try {
+        const key = fs.readFileSync(`/sys/fs/btrfs/${uuid}/devices/${device}/dev`, 'utf8').trim();
+        if (key) byDevice.set(key, uuid.toLowerCase());
+      } catch {
+      }
+    }
+  }
+  return byDevice;
+}
+
+function sameLinuxBtrfsFilesystem(
+  leftSource: string,
+  rightSource: string,
+  getDeviceUuids: () => ReadonlyMap<string, string>,
+): boolean {
+  if (!leftSource || !rightSource) return true;
+  if (leftSource === rightSource) return true;
+  if (!leftSource.startsWith('/') || !rightSource.startsWith('/')) return true;
+  const leftBlock = btrfsBlockDeviceKey(leftSource);
+  const rightBlock = btrfsBlockDeviceKey(rightSource);
+  if (leftBlock === null && rightBlock === null) return false;
+  if (leftBlock === null || rightBlock === null) return true;
+  if (leftBlock === rightBlock) return true;
+  const deviceUuids = getDeviceUuids();
+  if (deviceUuids.size === 0) return false;
+  const leftUuid = deviceUuids.get(leftBlock);
+  const rightUuid = deviceUuids.get(rightBlock);
+  if (!leftUuid || !rightUuid) return true;
+  return leftUuid === rightUuid;
+}
+
 function linuxChainsAreLocal(chains: DirectoryChains, options?: DirectoryLocalOptions): boolean {
   const mounts: LinuxMount[] = fs.readFileSync('/proc/self/mountinfo', 'utf8').trimEnd().split('\n').map(line => {
     const boundary = line.indexOf(' - ');
@@ -179,10 +240,11 @@ function linuxChainsAreLocal(chains: DirectoryChains, options?: DirectoryLocalOp
     const fields = line.slice(0, boundary).split(' ');
     const afterBoundary = line.slice(boundary + 3).split(' ');
     const type = afterBoundary[0];
+    const source = afterBoundary[1] ? mountPath(afterBoundary[1]) : '';
     const superOptions = afterBoundary[2] ?? '';
     const [, , device, root, mount] = fields;
     if (!device || !root || !mount || !type) throw new Error('Invalid mount metadata');
-    return { device, root: mountPath(root), mount: mountPath(mount), type, superOptions };
+    return { device, root: mountPath(root), mount: mountPath(mount), type, source, superOptions };
   });
   const resolveMount = (directory: LocalDirectoryIdentity): LinuxMount | null => {
     const coveringMounts = mounts.filter(({ mount }) =>
@@ -214,10 +276,13 @@ function linuxChainsAreLocal(chains: DirectoryChains, options?: DirectoryLocalOp
     const firstRoot = resolvedChains[0]?.[0];
     if (firstRoot && firstRoot.mount.type === 'btrfs') {
       const firstFsPath = linuxMountFsPath(firstRoot.directory.path, firstRoot.mount);
+      let deviceUuids: Map<string, string> | undefined;
+      const getDeviceUuids = () => (deviceUuids ??= readLinuxBtrfsDeviceUuids());
       for (const otherChain of resolvedChains.slice(1)) {
         for (const entry of otherChain) {
           if (entry.mount.type !== 'btrfs') continue;
-          if (isSameOrSubpath(linuxMountFsPath(entry.directory.path, entry.mount), firstFsPath)) return false;
+          if (!isSameOrSubpath(linuxMountFsPath(entry.directory.path, entry.mount), firstFsPath)) continue;
+          if (sameLinuxBtrfsFilesystem(firstRoot.mount.source, entry.mount.source, getDeviceUuids)) return false;
         }
       }
     }
