@@ -138,6 +138,7 @@ interface TransportBackoffControl {
   parkedReason?: 'not-found' | 'auth-reject' | 'host-unavailable';
   wasUnavailable?: boolean;
   lastHostOnlineWakeAt?: number;
+  deferredWakeTimer?: ReturnType<typeof setTimeout>;
   wakeRenew?: (singleProbe?: boolean, scheduleAtServerRetry?: boolean) => void;
 }
 interface InitialTransportControl {
@@ -305,6 +306,12 @@ function retire(state: Session): void {
   state.originBackoff = undefined; state.executorNotFoundBackoff.clear(); state.verifiedNativeAccountLists.clear();
   state.membershipReader = undefined; state.membershipChecks.clear();
   state.retiredTaskRetries.clear();
+  for (const control of state.transportControls.values()) {
+    if (control.deferredWakeTimer) {
+      clearTimeout(control.deferredWakeTimer);
+      control.deferredWakeTimer = undefined;
+    }
+  }
   state.transportControls.clear(); state.parkedTransportSnapshots.clear(); state.lastParkedListSequence.clear(); state.admissionEpoch.clear(); state.hostOnline.clear(); state.guestStatus.clear(); state.listedGuestTasks.clear();
 }
 function providerAuthorityOwnerKey(): string {
@@ -511,8 +518,30 @@ function wakeTransportControl(state: Session, key: string, options: boolean | { 
   if (!control) return false;
   const guestStatus = state.guestStatus.get(key);
   if (!force && (control.parked || (guestStatus !== undefined && guestStatus !== 'active') || state.hostOnline.get(key) === false)) return false;
+  if (control.deferredWakeTimer) {
+    clearTimeout(control.deferredWakeTimer);
+    control.deferredWakeTimer = undefined;
+  }
   const now = Date.now();
-  if (control.serverRetryAt > now) return false;
+  const serverWaitMs = control.serverRetryAt - now;
+  if (serverWaitMs > 0) {
+    if (!control.parked && state.hostOnline.get(key) !== false) {
+      const existing = state.connections.get(key);
+      const live = state.sockets.get(key);
+      const liveConnected = live !== undefined && live.closed !== true
+        && live.socket.relayConnected?.() === true && live.socket.closing?.() !== true;
+      if (existing && !liveConnected && existing.getStatus() !== 'online' && existing.getConnectionIssue()?.kind !== 'device-removed') {
+        const timer = setTimeout(() => {
+          if (control.deferredWakeTimer === timer) control.deferredWakeTimer = undefined;
+          if (session !== state || state.transportControls.get(key) !== control || state.hostOnline.get(key) === false) return;
+          wakeTransportControl(state, key, options);
+        }, serverWaitMs);
+        timer.unref?.();
+        control.deferredWakeTimer = timer;
+      }
+    }
+    return false;
+  }
   const hadBackoff = control.failures > 0 || control.hostUnavailableStreak > 0 || control.retryAt > now || control.parked === true;
   const preservedNotFoundStreak = singleProbe ? 2 : force ? 0 : control.notFoundStreak;
   const preservedAuthRejectStreak = singleProbe ? 2 : force ? 0 : control.authRejectStreak;
@@ -646,6 +675,11 @@ function remember(state: Session, route: AgentNetSharingRoute, newAdmission = fa
 const leaseOf = new WeakMap<DeviceLinkClient, AgentNetSharingTransport>();
 function dropConnection(state: Session, key: string): void {
   const scoped = state.connections.get(key), lease = scoped && leaseOf.get(scoped);
+  const control = state.transportControls.get(key);
+  if (control?.deferredWakeTimer) {
+    clearTimeout(control.deferredWakeTimer);
+    control.deferredWakeTimer = undefined;
+  }
   scoped?.stop(); if (lease) { lease.close(); state.leases.delete(lease); }
   binding?.pins.get(key)?.(); binding?.pins.delete(key); state.connections.delete(key); state.sockets.delete(key);
   state.transportControls.delete(key); state.hostOnline.delete(key); state.guestStatus.delete(key);
@@ -2507,7 +2541,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
         },
         getWsUrl: () => route.server.replace(/^http/, 'ws') + '/api/agent-net' + (lease ? '/guest' : '') + '/ws',
         connectAllowed: () => { try { guard(); return !isGuestInactive() && !isHostOffline() && !control?.parked; } catch { return false; } },
-        transportAllowed: () => { try { guard(); return !isGuestInactive() && !isHostOffline() && !control?.parked; } catch { return false; } },
+        transportAllowed: () => { try { guard(); return !isGuestInactive() && !control?.parked; } catch { return false; } },
         getToken: async () => { guard(); return 'agent-net-scoped-node'; },
         createWebSocket: async () => {
           guard();

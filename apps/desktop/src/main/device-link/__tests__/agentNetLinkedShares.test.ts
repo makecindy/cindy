@@ -1586,8 +1586,87 @@ it('gates linked share transport while hostOnline is false and wakes once host c
     expect(transportCalls).toBe(1);
 
     linkReceivedProviderShares({ received: [share({ hostOnline: true })], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(transportCalls).toBe(2);
+
+    linkReceivedProviderShares({ received: [share({ hostOnline: false })], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
+    await vi.advanceTimersByTimeAsync(8_000);
+    linkReceivedProviderShares({ received: [share({ hostOnline: true })], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(transportCalls).toBe(3);
+
+    linkReceivedProviderShares({ received: [share({ hostOnline: false })], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
+    await vi.advanceTimersByTimeAsync(1_000);
+    linkReceivedProviderShares({ received: [share({ hostOnline: true })], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(transportCalls).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(transportCalls).toBe(4);
+  } finally {
+    stop();
+  }
+});
+
+it('preserves an established linked share carrier when only hostOnline turns false', async () => {
+  vi.useFakeTimers();
+  const ownerNet = accountNetwork('remote-host', 'owner-standby');
+  const route = {
+    server: OFFICIAL,
+    networkId: 'account:owner-standby',
+    rootPublicKey: ownerNet.rootPublicKey,
+    hostDeviceId: 'remote-host',
+    region: 'global' as const,
+  };
+  let pings = 0;
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith('/sharing/transport')) {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof ownerNet.identity;
+      const delegation = createDelegation(ownerNet.identity, ownerNet.certificate, {
+        kind: 'provider-share', resourceId: 'share-1', lifetimeMs: 600_000,
+        scope: { memberId: 'member-1', guestSubject: 'account-owner-a', memberVersion: 1 }, guest,
+      });
+      return Response.json({ id: delegation.id, status: 'ready', networkId: route.networkId, rootPublicKey: route.rootPublicKey, certificate: ownerNet.certificate, delegation });
+    }
+    return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+  });
+  state.openSocket.mockImplementation(async () => {
+    const socket: EventEmitter & { readyState: number; bufferedAmount: number; send: (raw: string) => void; close: () => void; terminate: () => void; replaceClient: ReturnType<typeof vi.fn>; relayConnected: ReturnType<typeof vi.fn>; closing: ReturnType<typeof vi.fn> } = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      bufferedAmount: 0,
+      send(raw: string) {
+        const frame = JSON.parse(raw);
+        if (frame.kind === 'hello') {
+          queueMicrotask(() => socket.emit('message', JSON.stringify({
+            v: 1,
+            kind: 'hello-ack',
+            payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-owner-a', capabilities: ['provider-share-v1'] },
+          })));
+        } else if (frame.kind === 'ping') {
+          pings += 1;
+          queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'pong' })));
+        }
+      },
+      close() { socket.readyState = 3; socket.emit('close', 1000); },
+      terminate() { socket.close(); },
+      replaceClient: vi.fn(),
+      relayConnected: vi.fn(() => socket.readyState === 1),
+      closing: vi.fn(() => socket.readyState !== 1),
+    });
+    setTimeout(() => socket.emit('open'), 0);
+    return socket as unknown as Awaited<ReturnType<typeof state.openSocket>>;
+  });
+  const invoke = vi.fn(async () => ({ ok: true as const, result: { version: 1, route } }));
+  const stop = bindGuest();
+  try {
+    linkReceivedProviderShares({ received: [share({ hostOnline: true })], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const pingsBefore = pings;
+
+    linkReceivedProviderShares({ received: [share({ hostOnline: false })], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(pings).toBeGreaterThan(pingsBefore);
   } finally {
     stop();
   }
