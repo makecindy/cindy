@@ -23,7 +23,7 @@ import {
   type TurnCompletedNotification,
 } from '../../../../../../packages/maker-core/src/agents/codex/app-server/protocol.js';
 import { createStdioTransport } from '../../../../../../packages/maker-core/src/agents/codex/app-server/stdioTransport.js';
-import { prepareCodexCustomContextCatalog } from '../codex-custom-context-catalog.js';
+import { nativeCodexFallbackModel, prepareCodexCustomContextCatalog } from '../codex-custom-context-catalog.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '../../../../../..');
 const codexBinary =
@@ -559,10 +559,14 @@ stream_max_retries = 0
     mkdirSync(codexHome, { recursive: true });
     mkdirSync(workingDir, { recursive: true });
     writeFileSync(path.join(workingDir, 'issue-21640-fixture.txt'), 'first\nold\nthird\n');
+    const modelId = 'deepseek/deepseek-flash';
     const catalog = await prepareCodexCustomContextCatalog({
       binaryPath: codexBinary,
       codexHome,
-      modelId: 'deepseek/deepseek-flash',
+      modelId,
+      baseCatalog: {
+        models: [{ ...nativeCodexFallbackModel(modelId), tool_mode: null, apply_patch_tool_type: 'freeform' }],
+      },
       contextWindow: 272_000,
     });
     writeFileSync(
@@ -656,6 +660,7 @@ stream_max_retries = 0
 
     expect(providerRequests).toHaveLength(2);
     const codexTools = codexRequests[0]?.tools as Array<Record<string, unknown>>;
+    expect(codexTools).not.toContainEqual(expect.objectContaining({ name: 'exec' }));
     expect(codexTools).toContainEqual(expect.objectContaining({ type: 'custom', name: 'apply_patch' }));
     const providerTools = providerRequests[0]?.tools as Array<Record<string, unknown>>;
     expect(providerTools).toContainEqual(expect.objectContaining({

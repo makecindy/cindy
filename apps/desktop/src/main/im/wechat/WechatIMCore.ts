@@ -2772,10 +2772,10 @@ function defaultWechatInteractionDecision(
   reason: string,
 ): InteractionDecision {
   if (request.kind === 'ask_user_question') {
-    return { kind: 'ask_user_question', answers: {} };
+    return { kind: 'ask_user_question', answers: {}, dismissed: true };
   }
   if (request.kind === 'plan_review') {
-    return { kind: 'plan_review', behavior: 'deny', reason };
+    return { kind: 'plan_review', behavior: 'deny', reason, dismissed: true };
   }
   return { kind: 'permission', behavior: 'deny', reason };
 }
@@ -2803,7 +2803,7 @@ function parseWechatInteractionReply(
       return { kind: 'plan_review', behavior: 'allow' };
     }
     if (is(['拒绝', '取消', 'deny', 'no', 'n'], words.deny)) {
-      return { kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied' };
+      return { kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied', dismissed: true };
     }
     return null;
   }

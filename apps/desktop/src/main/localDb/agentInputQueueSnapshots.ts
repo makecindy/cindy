@@ -65,6 +65,10 @@ function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefin
   return isRestorableQueuedMessage(value) ? withoutSnapshotMetadata(value) : undefined;
 }
 
+export function hasRestorableQueueSnapshotItem(value: unknown): boolean {
+  return !!readSnapshotItem(value);
+}
+
 function isQueuedMessageShape(value: unknown): value is AgentInputQueuedMessage {
   if (!value || typeof value !== 'object') return false;
   const msg = value as AgentInputQueuedMessage;

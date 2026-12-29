@@ -488,12 +488,21 @@ describe('turnRunner: connection handed to a companion bot', () => {
           }
           expect(h.session.steer).toHaveBeenCalledTimes(1);
           expect(JSON.stringify(vi.mocked(h.session.steer).mock.calls[0]![0])).toContain('follow ' + chat);
+          const expectedActor = chat === OWNER
+            ? { version: 1, kind: 'owner', surface: 'im-owner' }
+            : { version: 1, kind: 'guest', surface: 'im-bot' };
+          expect((vi.mocked(h.session.steer).mock.calls[0]![1] as { executionActor?: unknown })?.executionActor).toEqual(expectedActor);
         } else {
           expect(follow.kind).toBe('busy');
           expect(h.session.steer).not.toHaveBeenCalled();
         }
         if (chat === OWNER) expect((await receive(chat, 'changed authority', false)).kind).toBe('busy');
         expect(h.send).toHaveBeenCalledOnce();
+        expect((h.send.mock.calls[0]![1] as { executionActor?: unknown })?.executionActor).toEqual(
+          chat === OWNER
+            ? { version: 1, kind: 'owner', surface: 'im-owner' }
+            : { version: 1, kind: 'guest', surface: 'im-bot' },
+        );
         if (chat === OWNER) {
           let inputCurrent = true;
           const cancelled = await receive(chat, 'cancelled follow-up', true, chat, async () => {

@@ -369,6 +369,11 @@ export function sendWindowDeepLink(
   ) {
     return false;
   }
+  if (win === mainWindowRef && payload.type === 'plugin') {
+    if (pendingDeepLink && pendingDeepLink.type !== 'plugin') return false;
+    dispatchDeepLink(payload, false, captureDataOwnerBroadcastScope());
+    return true;
+  }
   win.webContents.send('deep-link:navigate', payload);
   return true;
 }

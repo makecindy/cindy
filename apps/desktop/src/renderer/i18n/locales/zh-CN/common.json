@@ -4402,7 +4402,41 @@
       "timeRange7d": "最近 7 天",
       "timeRange30d": "最近 30 天",
       "quickSelect7d": "勾选最近 7 天（{{count}}）",
-      "quickSelectExistingDir": "仅选目录仍在的"
+      "quickSelectExistingDir": "仅选目录仍在的",
+      "original": {
+        "title": "打开引擎里的原会话",
+        "description": "插件引擎自己保存的会话，展开时才会读取。与导入不同，在 Cindy 中继续对话会写回原引擎会话。",
+        "refresh": "刷新列表",
+        "loading": "正在读取会话…",
+        "empty": "没有可以显示的会话",
+        "notListable": "这个引擎没有提供会话列表。",
+        "cannotContinue": "这个引擎只提供会话列表，没有提供续接能力，所以不能在 Cindy 中打开。",
+        "truncated": "列表没有读完整，只显示已经读到的会话。",
+        "copied": "已导入过副本",
+        "open": "打开原会话",
+        "openTask": "打开任务",
+        "more": "显示更多",
+        "confirm": {
+          "title": "打开原会话？",
+          "body": "在 Cindy 中继续对话会写回原引擎会话（{{engine}}）。如果它正在别处运行，请先等它结束。"
+        },
+        "issue": {
+          "engine-unavailable": "这个引擎现在不能用。请在「设置 → 模型供应商」里检查后重试。",
+          "signed-out": "这个引擎需要重新登录。登录后再试。",
+          "timeout": "引擎没有及时回应，请重试。",
+          "not-listed": "列表里找不到这个会话了，请刷新列表。",
+          "missing-dir": "原文件夹已不存在，不能打开这个会话。",
+          "directory-unconfirmed": "暂时无法确认原文件夹是否存在，请重试。",
+          "cannot-continue": "这个引擎没有提供续接能力，不能打开原会话。",
+          "other-account": "它已经在用这个引擎的另一个账号，不能用默认账号打开。",
+          "failed": "没能接上原引擎，原会话没有改动。请重试。"
+        },
+        "marker": {
+          "from": "{{source}} 的原会话 · {{date}}",
+          "shown": "以上是原会话的历史记录。继续对话会写回原引擎会话。",
+          "unavailable": "已接上原会话，但 {{source}} 没有提供历史记录，之前的消息在这里看不到。继续对话会写回原引擎会话。"
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17450,7 +17484,8 @@
       "you": "你",
       "rootNotLoaded": "原消息不在已加载的记录里",
       "rootUnavailable": "原消息已不在私聊里，不能开话题",
-      "openFailed": "话题没打开，请重试"
+      "openFailed": "话题没打开，请重试",
+      "empty": "还没有话题"
     },
     "projects": {
       "title": "关联项目",
@@ -20695,7 +20730,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 账号已达到用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 账号已达到用量上限，预计于 {{resetAt}} 恢复。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 账号已达到用量上限。请等待用量上限重置，或切换其他模型后再重试。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 无法读取部分历史内容。可切回原供应商，或在新任务中继续。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 无法读取部分历史内容。可切回原供应商，或在新任务中继续。",
+      "acpPolicyRefusal": "引擎根据其访问策略拒绝了本轮请求。"
     },
     "backgroundActivity": {
       "status": "后台子任务运行中，模型用量仍在消耗…",
@@ -24823,6 +24859,7 @@
       "singlePrompt": "请帮我排查下面这条运行受阻的自动化，查明完整原因和当前可用的解决选项：\n\n自动化：{{name}}\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。",
       "multiPrompt_other": "请帮我排查下面这 {{count}} 项运行受阻的自动化，汇总共同原因与各自状态，并查明当前可用的解决选项：\n\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。"
     },
+    "permissionAutoPaused": "连续 {{runs}} 次运行时无人批准工具权限{{tools}}，任务已自动暂停。请切换到“自动审批”或批准工具权限，然后恢复任务。",
     "groupRunPending": "计划已执行成功；群投递待确认。请在执行电脑的自动化详情中查看。",
     "groupRunHistory": "有一次运行的结果因等待群投递确认而保留在记录里。确认仅对今后的运行生效。",
     "groupConfirmOnDevice": "请在「{{device}}」上打开此计划的自动化详情，核对群聊和发送身份。",
@@ -29624,6 +29661,7 @@
   "crashDiagnosis": {
     "title": "Cindy 上次意外退出了",
     "description": "要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。强制退出或断电也可能导致意外退出。",
+    "windowsHangHint": "如果 Windows 事件查看器中有与此次退出时间相符的 Cindy AppHang 记录，说明应用当时无响应。",
     "windowProcessKilled": {
       "title": "Cindy 上次的窗口进程被外部终止了",
       "description": "窗口进程被其他程序或系统强制结束，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。"

@@ -112,6 +112,7 @@ function createSnapshotDb() {
       client_id TEXT,
       role TEXT NOT NULL,
       content TEXT NOT NULL,
+      agent_meta TEXT,
       created_at INTEGER NOT NULL,
       rewind_at INTEGER,
       agent_meta TEXT

@@ -1,5 +1,4 @@
 
-import { randomUUID } from 'node:crypto';
 import { decodeLaneUserId } from './codec.js';
 import { ConnectionRetry } from '../connectionRetry.js';
 import type { FileDeliveryPayload } from './fileDeliveryLedger.js';
@@ -460,13 +459,18 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     if (event.speaker) outbound.removePendingReplyAnchor(event.senderId, event.messageId);
   }
 
-  beginOutboundTurn(userId: string, inputMessageId?: string): string {
-    const token = randomUUID();
-    if (inputMessageId && decodeLaneUserId(userId)) outbound.selectInboxReplyAnchor(userId, inputMessageId, token);
+  beginOutboundTurn(userId: string, sourceMessageId?: string): string {
+    const token = outbound.beginRoundAnchor(userId, sourceMessageId);
+    if (sourceMessageId && decodeLaneUserId(userId) && outbound.hasReplyAnchor(userId, sourceMessageId)) {
+      outbound.selectInboxReplyAnchor(userId, sourceMessageId, token);
+    }
     return token;
   }
 
-  endOutboundTurn(token: string): void { outbound.releaseInboxReplyAnchor(token); }
+  endOutboundTurn(token: string): void {
+    outbound.endRoundAnchor(token);
+    outbound.releaseInboxReplyAnchor(token);
+  }
 
   override installInboundAdmission(admit: (event: IMMessageEvent) => Promise<boolean>): () => void {
     const off = super.installInboundAdmission(admit);
@@ -542,7 +546,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
+    opts?: { threadTs?: string; turn?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   ): Promise<StreamingTextHandle> {
     return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
   }

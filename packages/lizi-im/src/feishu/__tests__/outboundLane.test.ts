@@ -615,7 +615,10 @@ describe('feishu outbound lane routing', () => {
       const sent = [...larkMocks.create.mock.calls, ...larkMocks.reply.mock.calls].map(messageOf);
       expect(sent.map((m) => m.receive_id)).toEqual(['ou_owner', undefined]);
       const complete = JSON.parse(sent[0]!.content) as { elements: Array<{ tag: string; text?: { content: string } }> };
-      expect(complete.elements.some((el) => el.text?.content.includes(full))).toBe(true);
+      expect(complete.elements).toContainEqual({ tag: 'div', text: { tag: 'plain_text', content: full } });
+      expect(JSON.parse(sent[1]!.content).elements).toContainEqual({
+        tag: 'div', text: { tag: 'plain_text', content: cardSpec(full).verbatim.text },
+      });
       expect(complete.elements.some((el) => el.tag === 'action')).toBe(false);
       expect(sent[1]!.content).toContain('"action"');
       expect(larkMocks.reply.mock.calls[0]![0].path).toEqual({ message_id: 'om_created' });
