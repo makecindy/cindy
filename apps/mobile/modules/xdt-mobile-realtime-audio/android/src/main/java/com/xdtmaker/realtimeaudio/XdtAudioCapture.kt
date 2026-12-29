@@ -14,6 +14,7 @@ import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -22,11 +23,16 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-internal class XdtAudioCapture {
+@SuppressLint("MissingPermission")
+internal class XdtAudioCapture(
+  private val openRecord: (Int, Int, Int, Int, Int) -> AudioRecord = ::AudioRecord,
+) {
   private class AudioSlot {
     val samples = ShortArray(MAX_FRAMES)
     var frames: Int = 0
     var monoTimeNs: Long = 0L
+    var muteState: Long = 0L
+    var crossesMute: Boolean = false
   }
 
   private val slots = Array(SLOT_COUNT) { AudioSlot() }
@@ -35,7 +41,7 @@ internal class XdtAudioCapture {
   private val overflowFlag = AtomicBoolean(false)
   private val running = AtomicBoolean(false)
 
-  private var audioRecord: AudioRecord? = null
+  @Volatile private var audioRecord: AudioRecord? = null
   private var echoCanceler: AcousticEchoCanceler? = null
   private var noiseSuppressor: NoiseSuppressor? = null
   private var prewarmedRecord: AudioRecord? = null
@@ -49,7 +55,11 @@ internal class XdtAudioCapture {
     private set
   @Volatile var voiceProcessingActive: Boolean = false
     private set
-  @Volatile var captureMuted: Boolean = false
+  private val muteState = AtomicLong(0L)
+  val captureMuted: Boolean
+    get() = muteState.get() and 1L == 1L
+  val captureRound: Long
+    get() = muteState.get() shr 1
 
   private var targetRate: Double = 16_000.0
   private var monoAnchorNs: Long = 0L
@@ -59,6 +69,7 @@ internal class XdtAudioCapture {
   private var chunkIndex: Int = 0
   private val pending = ByteArrayOutputStream(4096)
   private var pendingCapturedAtMs: Double = 0.0
+  private var pendingMuteState: Long = 0L
 
   val overflowed: Boolean
     get() = overflowFlag.get()
@@ -94,7 +105,13 @@ internal class XdtAudioCapture {
   }
 
   @SuppressLint("MissingPermission")
-  fun start(requestedSampleRate: Double, voiceProcessing: Boolean = false, onReadError: (String) -> Unit) {
+  fun start(
+    requestedSampleRate: Double,
+    voiceProcessing: Boolean = false,
+    captureMuted: Boolean = false,
+    captureRound: Long = 0L,
+    onReadError: (String) -> Unit,
+  ) {
     stop()
     if (!requestedSampleRate.isFinite() || requestedSampleRate < 8_000.0 || requestedSampleRate > 192_000.0) {
       throw IllegalArgumentException("Unsupported microphone sample rate.")
@@ -113,7 +130,8 @@ internal class XdtAudioCapture {
     inputSampleRate = prepared.actualSampleRate.toDouble()
     ioBufferDurationMs = prepared.readFrames.toDouble() / inputSampleRate * 1_000.0
     targetRate = requestedSampleRate
-    captureMuted = false
+    val initialMuteState = packMuteState(captureMuted, captureRound)
+    muteState.set(initialMuteState)
     voiceProcessingActive = false
 
     if (voiceProcessing) {
@@ -161,7 +179,7 @@ internal class XdtAudioCapture {
     val readFrames = prepared.readFrames
     val actualRate = prepared.actualSampleRate
     val thread = Thread(
-      { runReaderLoop(record, readFrames, actualRate, onReadError) },
+      { runReaderLoop(record, readFrames, actualRate, initialMuteState, onReadError) },
       "xdt-realtime-audio-capture",
     )
     readerThread = thread
@@ -194,6 +212,17 @@ internal class XdtAudioCapture {
     }
   }
 
+  fun updateCaptureMuted(muted: Boolean, round: Long): Boolean {
+    val current = muteState.get()
+    val next = packMuteState(muted, round)
+    if (next == current) return true
+    if (round <= current shr 1) return false
+    muteState.set(next)
+    return true
+  }
+
+  private fun packMuteState(muted: Boolean, round: Long): Long = (round shl 1) or (if (muted) 1L else 0L)
+
   fun currentInputPortTypes(): List<String> {
     val device = runCatching { audioRecord?.routedDevice }.getOrNull() ?: return listOf("unknown")
     return listOf(mapAudioDeviceType(device.type))
@@ -205,10 +234,14 @@ internal class XdtAudioCapture {
     val currentWritten = written.get()
     val inRate = inputSampleRate
     val outRate = targetRate
-    val muted = captureMuted
+    val currentMuteState = muteState.get()
+    val muted = currentMuteState and 1L == 1L
+    if (currentMuteState != pendingMuteState) pending.reset()
+    pendingMuteState = currentMuteState
     while (currentRead != currentWritten) {
       val slot = slots[Math.floorMod(currentRead, SLOT_COUNT)]
       val frames = slot.frames
+      val keep = !muted && !slot.crossesMute && slot.muteState == currentMuteState
       val end = sourceFrames + frames
       val outputEnd = ceil(end * outRate / inRate).toLong()
       while (outputFrames < outputEnd) {
@@ -218,7 +251,7 @@ internal class XdtAudioCapture {
           val deltaMs = (slot.monoTimeNs - monoAnchorNs) / 1_000_000.0
           pendingCapturedAtMs = wallAnchorMs + deltaMs + (offset.toDouble() / inRate) * 1_000.0
         }
-        if (!muted) {
+        if (keep) {
           val sample = if (frames > 0) slot.samples[offset].toInt() else 0
           pending.write(sample and 0xff)
           pending.write((sample ushr 8) and 0xff)
@@ -234,10 +267,7 @@ internal class XdtAudioCapture {
       currentRead += 1
       read.set(currentRead)
     }
-    if (muted && pending.size() > 0) {
-      pending.reset()
-    }
-    if (!running.get() && !muted && pending.size() > 0) {
+    if (!running.get() && pending.size() > 0) {
       packets.add(takePending())
     }
     return packets
@@ -247,12 +277,13 @@ internal class XdtAudioCapture {
     val bytes = pending.toByteArray()
     pending.reset()
     val frames = bytes.size / 2
-    val packet = HashMap<String, Any>(5)
+    val packet = HashMap<String, Any>(6)
     packet["base64Pcm16"] = Base64.encodeToString(bytes, Base64.NO_WRAP)
     packet["capturedAt"] = pendingCapturedAtMs
     packet["chunkIndex"] = chunkIndex++
     packet["sampleRate"] = targetRate
     packet["durationMs"] = frames.toDouble() / targetRate * 1_000.0
+    packet["captureRound"] = pendingMuteState shr 1
     return packet
   }
 
@@ -260,6 +291,7 @@ internal class XdtAudioCapture {
     record: AudioRecord,
     readFrames: Int,
     actualSampleRate: Int,
+    initialMuteState: Long,
     onReadError: (String) -> Unit,
   ) {
     runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
@@ -268,11 +300,19 @@ internal class XdtAudioCapture {
     var totalCapturedFrames = 0L
     val nsPerFrame = 1_000_000_000.0 / actualSampleRate.toDouble()
 
-    while (running.get()) {
+    val isActive = { running.get() && audioRecord === record }
+    var capturedMuteState = initialMuteState
+    var staleFrames = 0
+
+    while (isActive()) {
       val framesRead = try {
-        record.read(scratch, 0, readFrames, AudioRecord.READ_BLOCKING)
+        if (staleFrames > 0) {
+          record.read(scratch, 0, min(readFrames, staleFrames), AudioRecord.READ_NON_BLOCKING)
+        } else {
+          record.read(scratch, 0, readFrames, AudioRecord.READ_BLOCKING)
+        }
       } catch (_: Throwable) {
-        if (running.get()) {
+        if (isActive()) {
           onReadError("Realtime microphone capture was interrupted.")
         }
         break
@@ -283,6 +323,16 @@ internal class XdtAudioCapture {
         val slotStartFrame = totalCapturedFrames
         totalCapturedFrames += framesRead.toLong()
         val slotMonoNs = computeSlotTimestampNs(record, timestamp, slotStartFrame, framesRead, nowNs, nsPerFrame)
+        val currentMuteState = muteState.get()
+        val muteChanged = currentMuteState != capturedMuteState
+        val crossesMute = muteChanged || staleFrames > 0
+        capturedMuteState = currentMuteState
+        staleFrames = if (muteChanged) {
+          runCatching { record.bufferSizeInFrames }.getOrDefault(Int.MAX_VALUE)
+        } else {
+          max(0, staleFrames - framesRead)
+        }
+        if (audioRecord !== record) break
 
         val currentWritten = written.get()
         val currentRead = read.get()
@@ -294,9 +344,13 @@ internal class XdtAudioCapture {
         System.arraycopy(scratch, 0, slot.samples, 0, framesRead)
         slot.frames = framesRead
         slot.monoTimeNs = slotMonoNs
+        slot.muteState = currentMuteState
+        slot.crossesMute = crossesMute
         written.set(currentWritten + 1)
-      } else if (framesRead < 0) {
-        if (running.get()) {
+      } else if (framesRead == 0) {
+        staleFrames = 0
+      } else {
+        if (isActive()) {
           onReadError(describeReadError(framesRead))
         }
         break
@@ -366,7 +420,7 @@ internal class XdtAudioCapture {
       val bufferBytes = max(minBufferBytes, readFrames * 2 * 4)
       for (source in candidateSources) {
         val candidate = runCatching {
-          AudioRecord(
+          openRecord(
             source,
             rate,
             AudioFormat.CHANNEL_IN_MONO,

@@ -36,6 +36,7 @@ import {
   isBotGroupSidebarSessionId,
   topicKeyForTab,
 } from '@/features/bots/botGroupSidebarSession';
+import { supersedeDmThreadOpen } from '@/features/right-sidebar/lib/dmThreadOpenIntent';
 import {
   RightSidebarHostProvider,
   type RightSidebarHostBridge,
@@ -64,6 +65,7 @@ import {
   openDeviceStatusModal,
   useDeviceStatusModalState,
 } from '@/features/remote-device/deviceStatusModalStore';
+import { useUpdateQueue } from '@/features/remote-connection-v2/updateAll/updateQueueStore';
 import { DeviceIdentityConflictNotice } from '@/features/device-link/DeviceIdentityConflict';
 import { TaskRemoteDesktopButton } from '@/features/remote-desktop/TaskRemoteDesktopButton';
 import { RemoteTaskShortcutButton } from '@/cindy-brain/RemoteTaskShortcutButton';
@@ -251,6 +253,11 @@ const DeviceStatusModal = lazy(() =>
     default: module.DeviceStatusModal,
   })),
 );
+const UpdateQueueMount = lazy(() =>
+  import('@/features/remote-connection-v2/updateAll/UpdateQueueMount').then((module) => ({
+    default: module.UpdateQueueMount,
+  })),
+);
 const CommandPaletteDialog = lazy(() =>
   import('@/components/shortcuts/CommandPaletteDialog').then((module) => ({
     default: module.CommandPaletteDialog,
@@ -272,12 +279,22 @@ function FirstRunGuideHost() {
   );
 }
 
-function DeviceStatusModalHost() {
+function DeviceStatusModalHost({ onOpenReleaseNotes }: { onOpenReleaseNotes: (version: string) => void }) {
   const { open } = useDeviceStatusModalState();
   if (!open) return null;
   return (
     <Suspense fallback={null}>
-      <DeviceStatusModal />
+      <DeviceStatusModal onOpenReleaseNotes={onOpenReleaseNotes} />
+    </Suspense>
+  );
+}
+
+function DeviceUpdateQueueHost() {
+  const queue = useUpdateQueue();
+  if (!queue) return null;
+  return (
+    <Suspense fallback={null}>
+      <UpdateQueueMount />
     </Suspense>
   );
 }
@@ -800,7 +817,7 @@ function MainLayoutContent() {
         : deviceId
         ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId, true)?.route
           ?? `/cc-agent/${encodeURIComponent(sessionId)}`)
-        : resolveSessionRoute(sessionId, remoteSession);
+        : resolveSessionRoute(sessionId, remoteSession, { messageClientId });
       void route.then((target) => {
         if (!isLatest()) return;
         if (deviceId && target !== '/cc-agent') {
@@ -835,12 +852,12 @@ function MainLayoutContent() {
       return () => isDataOwnerGenerationCurrent(owner);
     },
     isRemoteDevice: async (deviceId) => deviceId !== await window.electronAPI.getDeviceId(),
-    readKnownBotRoute: (sessionId) => botRouteForOwnedSession(getBotProfiles(), sessionId)
+    readKnownBotRoute: (sessionId, messageClientId) => botRouteForOwnedSession(getBotProfiles(), sessionId, messageClientId)
       ?? remoteBotRouteForSession(cloudRemoteBots(getCompanionCloudSnapshot(), readRemoteBots()), sessionId, true),
-    resolveBotRoute: (sessionId) => resolveBotRouteForSessionEntry(sessionId, {
+    resolveBotRoute: (sessionId, messageClientId) => resolveBotRouteForSessionEntry(sessionId, {
       readProfiles: getBotProfiles,
       loadProfiles: ensureBotProfilesLoaded,
-    }),
+    }, messageClientId),
     openBotRoute: (route, islandEntryId, messageClientId, sessionId) => {
       if (messageClientId && sessionId) {
         sessionEntryDepsRef.current.navigate(route, { state: {
@@ -1164,6 +1181,7 @@ function MainLayoutContent() {
 
   const handleCloseRightSidebar = useStableCallback(() => {
     if (rsbDetached || isRightSidebarCollapsed) return;
+    supersedeDmThreadOpen();
     onUserCollapseRightSidebar();
     rightSidebarRef.current?.requestAnimateNextChange();
     writeCollapsedFor(
@@ -2534,7 +2552,8 @@ function MainLayoutContent() {
         </Suspense>
       )}
       <BrowserWebviewPool />
-      <DeviceStatusModalHost />
+      <DeviceStatusModalHost onOpenReleaseNotes={openVersionNotice} />
+      <DeviceUpdateQueueHost />
       <NewDeviceArrivalNotice sidebarVisible={!isSettingsRoute && !isSidebarCollapsed && !isRailMode} />
       <DeviceIdentityConflictNotice />
       <LegalTermsUpdateGate />

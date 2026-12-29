@@ -767,6 +767,8 @@ describe("Windows privacy before desktop delivery", () => {
     expect(host.textContent).not.toContain("remoteDesktop.privacyStartUnsupportedHint");
     expect(requests().filter(({ op }) => op === "start")).toHaveLength(1);
     expect(requests()).toContainEqual(expect.objectContaining({ op: "stop", lease: "lease" }));
+    await act(async () => button("privacyDisable").click());
+    expect(storage.items.get(key)).toBe("false");
   });
 
   it("shows the physical Windows disconnect gesture after coverage is confirmed", async () => {
@@ -1134,6 +1136,28 @@ describe("remote desktop controls", () => {
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(requests().filter((r) => r.op === "start")).toHaveLength(starts);
     expect(requests().filter((r) => r.op === "frame")).toHaveLength(0);
+  });
+
+  it("waits for a manual retry when Windows rejects the explicit control request", async () => {
+    fixture.hostPlatform = "win32";
+    const invoke = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      if (args[2][0].op === "control")
+        throw new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED");
+      return invoke(...args);
+    });
+    await viewerMessage({ type: "ready" });
+    expect(requests()).toContainEqual({ op: "control", lease: "lease", enabled: true });
+    expect(host.textContent).toContain("remoteDesktop.lockScreenServiceRequired");
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().filter((r) => r.op === "control")).toHaveLength(1);
+
+    fixture.invoke.mockImplementation(invoke);
+    await act(async () => button("connect").click());
+    expect(requests().filter((r) => r.op === "control")).toHaveLength(2);
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(2);
+    expect(host.textContent).not.toContain("remoteDesktop.lockScreenServiceRequired");
   });
 
   it("times out while waiting for the first frame and ignores late presentation", async () => {
@@ -1867,6 +1891,17 @@ describe("remote desktop controls", () => {
     ).toHaveLength(0);
     expect(requests().filter((r) => r.op === "control")).toHaveLength(controls);
     expect(button("viewOnly").getAttribute("aria-selected")).toBe("false");
+  });
+  it("keeps phone-side sound changes working while viewing only", async () => {
+    fixture.nativeMedia = true;
+    fixture.systemAudio = true;
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("operations").click());
+    await act(async () => button("viewOnly").click());
+    fixture.post.mockClear();
+    await act(async () => button("sound").click());
+    expect(sent()).toContainEqual(expect.objectContaining({ type: "videoSettings" }));
   });
   it("keeps native PiP available after muting, restoring fullscreen and disabling PiP", async () => {
     fixture.nativeMedia = true;
@@ -4070,6 +4105,59 @@ describe("remote desktop controls", () => {
     },
   );
 
+  it("does not send display changes while viewing only and resumes them after control returns", async () => {
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "capabilities")
+        return {
+          ...(await original(...args)),
+          viewerDisplay: true,
+          viewerDisplayRestore: true,
+          resolutionRestore: true,
+          displayModes: true,
+          videoSettings: true,
+        };
+      if (request.op === "displayModes")
+        return [
+          { id: "current", width: 1920, height: 1080, current: true },
+          { id: "4k", width: 3840, height: 2160, current: false },
+        ];
+      if (request.op === "control" && request.enabled)
+        return { controlling: true };
+      return original(...args);
+    });
+    await connect();
+    act(() => button("operations").click());
+    expect(button("fitViewerDisplay").disabled).toBe(false);
+    await act(async () => button("viewOnly").click());
+    await act(async () => button("displaySettings").click());
+    const frameRateButtons = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="remoteDesktop.frameRateControl"] button',
+      ),
+    );
+    const qualityButtons = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="remoteDesktop.qualityControl"] button',
+      ),
+    );
+    expect(frameRateButtons.every((item) => !item.disabled)).toBe(true);
+    expect(qualityButtons.every((item) => !item.disabled)).toBe(true);
+    const before = requests().length;
+    expect(button("resolution").disabled).toBe(true);
+    await act(async () => button("resolution").click());
+    expect(requests()).toHaveLength(before);
+    act(() => button("back").click());
+    expect(button("fitViewerDisplay").disabled).toBe(true);
+    await act(async () => button("fitViewerDisplay").click());
+    expect(requests()).toHaveLength(before);
+    await act(async () => button("viewOnly").click());
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(button("viewOnly").getAttribute("aria-selected")).toBe("false");
+    expect(button("fitViewerDisplay").disabled).toBe(false);
+  });
+
   it.each([
     ["host kept the stream", true, true],
     ["host could not keep it", true, false],
@@ -4556,6 +4644,51 @@ describe("remote desktop controls", () => {
     },
   );
 
+  it("holds a remembered fit measured during view-only mode until control returns", async () => {
+    await AsyncStorage.setItem(
+      "cindy.mobile.remote-desktop.resolution.v1.computer.display",
+      JSON.stringify({
+        kind: "fit",
+        width: 658,
+        height: 1280,
+        viewport: { width: 390, height: 760 },
+      }),
+    );
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "capabilities")
+        return {
+          ...(await original(...args)),
+          viewerDisplay: true,
+          viewerDisplayRestore: true,
+          videoSettings: true,
+        };
+      if (request.op === "viewerDisplay")
+        return {
+          lease: "lease",
+          controlling: true,
+          videoKept: true,
+          display: { ...display, id: "virtual", width: request.width, height: request.height },
+        };
+      return original(...args);
+    });
+    const fits = () => requests().filter(({ op }) => op === "viewerDisplay");
+    const measurements = () => sent().filter(({ type }) => type === "measureViewport");
+    await connect();
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(measurements()).toHaveLength(1);
+    act(() => button("operations").click());
+    await act(async () => button("viewOnly").click());
+    expect(button("viewOnly").getAttribute("aria-selected")).toBe("true");
+    await viewerMessage({ type: "viewportSize", width: 390, height: 760 });
+    expect(fits()).toEqual([]);
+    await act(async () => button("viewOnly").click());
+    expect(measurements()).toHaveLength(2);
+    await viewerMessage({ type: "viewportSize", width: 390, height: 760 });
+    expect(fits()).toHaveLength(1);
+  });
+
   it("does not retry a remembered fit that failed after the first frame", async () => {
     await AsyncStorage.setItem(
       "cindy.mobile.remote-desktop.resolution.v1.computer.display",
@@ -4943,6 +5076,45 @@ describe("remote desktop controls", () => {
       );
     },
   );
+  it("defers auto-fit while viewing only and reapplies after a rotated viewport returns to control", async () => {
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "capabilities")
+        return {
+          ...(await original(...args)),
+          viewerDisplay: true,
+          viewerDisplayRestore: true,
+          videoSettings: true,
+          autoControl: true,
+        };
+      if (request.op === "viewerDisplay")
+        return {
+          lease: "lease",
+          controlling: true,
+          videoKept: true,
+          display: { ...display, id: "virtual", width: request.width, height: request.height },
+        };
+      return original(...args);
+    });
+    const viewport = (width: number, height: number, type = "viewportSize") =>
+      act(async () => fixture.message!({ nativeEvent: { data: JSON.stringify({ type, epoch: "lease", width, height }) } }));
+    await connect();
+    act(() => button("operations").click());
+    await viewport(390, 760);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await viewport(390, 760);
+    const fits = () => requests().filter((request) => request.op === "viewerDisplay");
+    const initialFits = fits().length;
+    expect(initialFits).toBeGreaterThan(0);
+    await act(async () => button("viewOnly").click());
+    await viewport(760, 390, "viewportChanged");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(fits()).toHaveLength(initialFits);
+    await act(async () => button("viewOnly").click());
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(fits()).toHaveLength(initialFits + 1);
+  });
   it("keeps the chosen resolution across rotation and ignores keyboard coverage", async () => {
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation(async (...args) => {

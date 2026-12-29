@@ -140,6 +140,17 @@ function remote(t, c, archive) {
   };
 }
 
+test('the running plugin runtime supplies reconnect suggestions until it closes', async t => {
+  const c = await client(t);
+  const asked = t.mock.method(c.runtime.authorization.oauth, 'reconnectSuggestion', () => ({ sourcePluginName: 'Source' }));
+  const suggestions = () => projectGhostRoster(c.manager.list()).map(ghost => ghost.oauthReauthorizationSuggested);
+  assert.deepEqual(suggestions(), [{ sourcePluginName: 'Source' }]);
+  assert.equal(asked.mock.calls[0].arguments[0], c.cardId);
+  await c.runtime.close();
+  assert.deepEqual(suggestions(), [undefined]);
+  assert.equal(asked.mock.callCount(), 1);
+});
+
 test('a remote file install refreshes the visible list after the addition time is recorded', async t => {
   const c = await client(t);
   const install = remote(t, c, await writeArchive(c.profile, 'cmp-probe', 'Zeta Skill Probe'));
@@ -336,6 +347,26 @@ test('an update whose caller lost access after commit sends no timed list', asyn
   assert.equal(updated.manifest.version, '1.0.1');
   assert.equal(c.refreshes.length, 0);
   assert.deepEqual(c.warnings, []);
+});
+
+test('an automation keeps waiting for its check plugin until the update is in place', async t => {
+  const c = await client(t);
+  const ready = () => c.runtime.controlPointReadiness(c.cardId);
+  await c.runtime.setEnabled(c.cardId, true);
+  const existing = c.runtime.getGhost(c.cardId);
+  const file = await writeArchive(c.profile, 'cmp-card', 'Alpha Card Fixture', '1.0.1');
+  const inspected = await c.manager.inspect(file);
+  const decision = await approve(existing, inspected);
+  const update = c.manager.update.bind(c.manager);
+  const during = [];
+  const note = () => during.push([c.manager.findInstalledInstance(c.cardId)?.approval.state, ready()]);
+  t.mock.method(c.manager, 'update', async (archive, options) => update(archive, { ...options,
+    beforePackageCommit: () => { note(); return options.beforePackageCommit(); },
+    onPackagePlaced: (...placed) => { note(); return options.onPackagePlaced?.(...placed); } }));
+  assert.equal(ready().isCurrent(), true);
+  await c.runtime.updateLocalPackage(file, existing, inspected, decision, () => {});
+  assert.deepEqual(during, [['invalid', null], ['approved', null]]);
+  assert.equal(ready().isCurrent(), true);
 });
 
 test('a profile hold raised while an update commits sends no timed list', async t => {

@@ -7,6 +7,7 @@ import type { CatalogContext, CatalogQuery } from '../../../desktop/src/main/mod
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
+import { readHostCodexAccountUsage } from './codexAccountUsageCore.js';
 
 export async function hostCatalogContext(query: CatalogQuery, sessionId: string, providers: ProviderView[],
   enterprise?: QuotaCache['enterprise'], nativeUsage?: QuotaCache['nativeUsage']): Promise<CatalogContext> {
@@ -24,8 +25,9 @@ export async function hostCatalogContext(query: CatalogQuery, sessionId: string,
         ...(usable ? { usage: a.usage, coolingScopes: a.coolingScopes } : {}) };
     }));
   }));
+  const codexUsage = nativeUsage ? await readHostCodexAccountUsage() : null;
   return { providers, visibility: getModelVisibilityOverride, config: readModelGroupsConfig(), pluginEngines: listPluginEngineViews(),
     activity: await activity, defaults: await catalogDefaults(sessionId).catch(() => ({ reason: 'default_unavailable' })),
-    quota: catalogQuota(providers, { now, enterprise, nativeUsage,
+    quota: catalogQuota(providers, { now, enterprise, nativeUsage: nativeUsage && { ...nativeUsage, codex: () => codexUsage },
       accounts: s => s.agent === 'acp' ? pluginAccounts(s, now) : pools.get(s.provider) ?? null }) };
 }

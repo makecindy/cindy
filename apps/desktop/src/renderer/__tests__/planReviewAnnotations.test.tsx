@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { createElement, useMemo, useState } from 'react';
+import { createElement, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -92,13 +92,14 @@ function PlanReviewHarness({
   onCancel?: (requestId: string) => void;
 }) {
   const [viewerState, setViewerState] = useState<PlanViewerState>('expanded');
-  const pending = useMemo<PendingPlanReview>(
-    () => ({ requestId, plan, planFilePath: '/repo/plan.md' }),
-    [requestId, plan],
-  );
+  const [draft, setDraft] = useState<Pick<PendingPlanReview, 'requestId' | 'annotations'>>();
   return (
     <PlanReviewCards
-      pending={pending}
+      pending={{
+        requestId, plan, planFilePath: '/repo/plan.md',
+        annotations: draft?.requestId === requestId ? draft.annotations : undefined,
+      }}
+      onAnnotationsChange={(id, annotations) => setDraft({ requestId: id, annotations })}
       viewerState={viewerState}
       workingDir="/repo"
       lastExpandedState="expanded"
@@ -247,17 +248,18 @@ describe('计划审阅逐段批注', () => {
     expect(screen.getByText('保留这条批注')).toBeTruthy();
   });
 
-  it('取消计划与 requestId 变化都会清理批注', () => {
+  it('取消计划在确认前保留批注，requestId 变化后清理', () => {
     const onCancel = vi.fn();
     const { rerender } = render(<PlanReviewHarness onCancel={onCancel} />);
-    addCommentOnText('First paragraph text', '取消后不应保留');
+    addCommentOnText('First paragraph text', '取消确认前保留');
     fireEvent.click(screen.getByLabelText('newChat.planReview.cancel (Esc)'));
     expect(onCancel).toHaveBeenCalledWith('req-1');
-    expect(screen.queryByText('取消后不应保留')).toBeNull();
+    expect(screen.getByText('取消确认前保留')).toBeTruthy();
 
     addCommentOnText('Second paragraph text', '切换请求后不应保留');
     expect(screen.getByText('切换请求后不应保留')).toBeTruthy();
     rerender(<PlanReviewHarness requestId="req-2" onCancel={onCancel} />);
+    expect(screen.queryByText('取消确认前保留')).toBeNull();
     expect(screen.queryByText('切换请求后不应保留')).toBeNull();
   });
 

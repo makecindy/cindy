@@ -42,9 +42,11 @@ test('completes the loopback login against a stub provider and stores the sessio
       },
       store: { write: (key, value) => written.set(key, value) },
       region: 'global',
+      authApiBaseUrl: 'https://auth.example.invalid',
       openBrowser: async (url) => {
         openedUrl = url;
-        await fetch(url, { redirect: 'follow' });
+        const authorized = await fetch(url, { redirect: 'manual' });
+        await fetch(authorized.headers.get('location'), { redirect: 'manual' });
       },
       onSignedIn: async (token) => { signedIn.push({ token, saved: written.size }); },
     });
@@ -67,71 +69,109 @@ test('completes the loopback login against a stub provider and stores the sessio
   }
 });
 
-test('completes the hosted-callback login once polling returns a code', async () => {
+function loopbackLogin(overrides = {}) {
+  const authorize = {};
+  const exchanged = [];
   const written = new Map();
-  let polls = 0;
-  const result = await runHostLogin({
+  const callback = (params) => {
+    const url = new URL(authorize.redirectUri);
+    for (const [key, value] of Object.entries({ state: authorize.state, ...params })) url.searchParams.set(key, value);
+    return url;
+  };
+  const deps = {
     client: {
-      getProviders: async () => ({ social: ['apple'] }),
-      buildAuthorizeUrl: () => 'https://auth.example.invalid/authorize',
-      pollDesktopAuthorization: async () => {
-        polls += 1;
-        return polls < 2
-          ? { status: 'pending' }
-          : { status: 'ok', code: 'hosted-code' };
+      getProviders: async () => ({ social: ['google'] }),
+      buildAuthorizeUrl: (input) => {
+        Object.assign(authorize, input);
+        return 'https://auth.example.invalid/authorize';
       },
       exchangeAuthorizationCode: async (code) => {
-        assert.equal(code, 'hosted-code');
+        exchanged.push(code);
         return { status: 'ok', refreshToken: 'fixture-refresh-value' };
       },
     },
     store: { write: (key, value) => written.set(key, value) },
-    region: 'cn',
-    packageRegion: 'cn',
-    hostedCallbackUrl: 'https://auth.example.invalid/desktop/callback',
-    method: 'apple',
+    region: 'global',
+    authApiBaseUrl: 'https://auth.example.invalid',
     openBrowser: async () => {},
-  });
+    ...overrides,
+  };
+  return { deps, authorize, exchanged, written, callback };
+}
 
-  assert.deepEqual(result, { authenticated: true, realm: 'cn', method: 'apple' });
-  assert.ok(polls >= 2, 'keeps polling while the browser flow is pending');
-  assert.match([...written.values()][0], /fixture-refresh-value/);
+test('sends the browser on to the sign-in result page without the authorization code', async () => {
+  const login = loopbackLogin();
+  let page;
+  login.deps.openBrowser = async () => {
+    page = await fetch(login.callback({ code: 'stub-code' }), { redirect: 'manual' });
+  };
+  await runHostLogin(login.deps);
+  assert.equal(page.status, 302);
+  assert.equal(page.headers.get('location'), 'https://auth.example.invalid/desktop/login-callback?status=ok');
+  assert.equal(page.headers.get('cache-control'), 'no-store');
+  assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
 });
 
-test('refuses a callback whose state does not match the request', async () => {
-  const provider = createServer((request, response) => {
-    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
-    const target = new URL(url.searchParams.get('redirect_uri') ?? '');
-    target.searchParams.set('code', 'stub-code');
-    target.searchParams.set('state', 'forged-state');
-    response.writeHead(302, { location: target.toString() }).end();
+test('ignores a sign-in it did not start and keeps waiting for its own', async () => {
+  const login = loopbackLogin();
+  let other;
+  login.deps.openBrowser = async () => {
+    other = await fetch(login.callback({ code: 'other-code', state: 'other-state' }), { redirect: 'manual' });
+    assert.equal((await fetch(new URL('/favicon.ico', login.authorize.redirectUri))).status, 404);
+    await fetch(login.callback({ code: 'own-code' }), { redirect: 'manual' });
+  };
+  assert.equal((await runHostLogin(login.deps)).authenticated, true);
+  assert.match(other.headers.get('location'), /status=error&detail=STATE_MISMATCH$/);
+  assert.deepEqual(login.exchanged, ['own-code']);
+});
+
+test('accepts the address pasted from a browser on another device', async () => {
+  const warnings = [];
+  const login = loopbackLogin({ warn: (line) => warnings.push(line) });
+  const port = () => new URL(login.authorize.redirectUri).port;
+  const answers = [
+    () => 'not an address',
+    () => login.callback({ code: 'other-code', state: 'other-state' }).href,
+    () => login.callback({ code: 'other-code' }).href.replace(port(), String(Number(port()) - 1)),
+    () => login.callback({ code: 'other-code' }).href.replace('127.0.0.1', 'example.invalid'),
+    () => login.callback({ code: 'pasted-code' }).href.replace('http://', ''),
+  ];
+  login.deps.readCallbackAddress = async () => answers.shift()();
+  assert.equal((await runHostLogin(login.deps)).authenticated, true);
+  assert.deepEqual(login.exchanged, ['pasted-code']);
+  assert.equal(warnings.length, 4);
+  assert.doesNotMatch(warnings.join('\n'), /other-code|other-state/);
+});
+
+test('stops asking for an address once the browser on this computer finishes', async () => {
+  const login = loopbackLogin();
+  let stopped = false;
+  login.deps.readCallbackAddress = (signal) => new Promise((resolve) => {
+    signal.addEventListener('abort', () => { stopped = true; resolve(null); }, { once: true });
+    void fetch(login.callback({ code: 'browser-code' }), { redirect: 'manual' });
   });
-  await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
-  const port = provider.address().port;
-  try {
-    await assert.rejects(
-      runHostLogin({
-        client: {
-          getProviders: async () => ({ social: ['google'] }),
-          buildAuthorizeUrl: ({ redirectUri, state }) => {
-            const url = new URL(`http://127.0.0.1:${port}/authorize`);
-            url.searchParams.set('redirect_uri', redirectUri);
-            url.searchParams.set('state', state);
-            return url.toString();
-          },
-          exchangeAuthorizationCode: async () => ({ refreshToken: 'fixture-unused-value' }),
-        },
-        store: { write: () => assert.fail('nothing may be stored') },
-        region: 'global',
-        openBrowser: async (url) => {
-          await fetch(url, { redirect: 'follow' });
-        },
-      }),
-      /authorization failed/,
-    );
-  } finally {
-    await new Promise((resolve) => provider.close(() => resolve()));
-  }
+  await runHostLogin(login.deps);
+  assert.equal(stopped, true);
+  assert.deepEqual(login.exchanged, ['browser-code']);
+});
+
+test('reports provider errors, cancellation and expired codes without storing a session', async () => {
+  const denied = loopbackLogin();
+  denied.deps.openBrowser = async () => {
+    await fetch(denied.callback({ error: 'SOCIAL_AUTH_DENIED' }), { redirect: 'manual' });
+  };
+  await assert.rejects(runHostLogin(denied.deps), /authorization failed: SOCIAL_AUTH_DENIED/);
+
+  const cancelled = loopbackLogin({ readCallbackAddress: async () => { throw new Error('Sign-in cancelled'); } });
+  await assert.rejects(runHostLogin(cancelled.deps), /Sign-in cancelled/);
+  await assert.rejects(fetch(cancelled.callback({ code: 'late-code' })), 'the callback listener is closed');
+
+  const expired = loopbackLogin();
+  expired.deps.readCallbackAddress = async () => expired.callback({ code: 'expired-code' }).href;
+  expired.deps.client.exchangeAuthorizationCode = async () => { throw Object.assign(new Error('raw'), { code: 'INVALID_AUTH_CODE' }); };
+  await assert.rejects(runHostLogin(expired.deps), /expired or was already used/);
+
+  for (const login of [denied, cancelled, expired]) assert.equal(login.written.size, 0);
 });
 
 async function fakeAuthServers(kind, logout = 'ok') {
@@ -144,7 +184,13 @@ async function fakeAuthServers(kind, logout = 'ok') {
       const membership = { id: `fixture-${region}-member`, kind, role: 'owner', displayName: 'Fixture', email: null,
         orgId: kind === 'org' ? 'fixture-org' : null, orgName: kind === 'org' ? 'Fixture Org' : null };
       if (request.url === '/api/auth/providers') return json({ region, attribution: 'email', email: true, phone: false, social: ['google'] });
-      if (request.url === '/api/auth/desktop/callback/poll') return json({ status: 'ok', code: 'fixture-code' });
+      const url = new URL(request.url, 'http://127.0.0.1');
+      if (url.pathname.endsWith('/authorize')) {
+        const target = new URL(url.searchParams.get('redirect_uri'));
+        target.searchParams.set('code', 'fixture-code');
+        target.searchParams.set('state', url.searchParams.get('client_state'));
+        return response.writeHead(302, { location: target.href }).end();
+      }
       if (request.url === '/api/auth/token') return json({ status: 'ok', accessToken: 'fixture-access-value', refreshToken: `fixture-refresh-${region}`, membership });
       if (request.url === '/api/auth/logout') {
         if (logout === 'hang') return undefined;
@@ -182,8 +228,8 @@ test('login follows the Desktop rule: personal accounts stay in the package regi
         deviceId: 'fixture-device',
         region,
         packageRegion,
-        hostedCallbackUrl: `${fake.servers[region].url}/desktop/callback`,
-        openBrowser: async () => {},
+        authApiBaseUrl: fake.servers[region].url,
+        openBrowser: async (url) => { await fetch(url); },
       });
       if (admitted) {
         assert.deepEqual(await login, { authenticated: true, realm: region, method: 'google' }, label);
@@ -211,8 +257,8 @@ test('a refused login ends its session at most best effort and stays refused', a
       await assert.rejects(runHostLogin({
         client: new CindyAuthClient({ baseUrl: fake.servers.cn.url, region: 'cn', deviceId: 'fixture-device', clientType: 'desktop', fetch }),
         store: { write: (key, value) => written.set(key, value) }, deviceId: 'fixture-device',
-        region: 'cn', packageRegion: 'global', hostedCallbackUrl: `${fake.servers.cn.url}/desktop/callback`,
-        openBrowser: async () => {}, warn: (line) => warnings.push(line), refusedSessionLogoutTimeoutMs: 50,
+        region: 'cn', packageRegion: 'global', authApiBaseUrl: fake.servers.cn.url,
+        openBrowser: async (url) => { await fetch(url); }, warn: (line) => warnings.push(line), refusedSessionLogoutTimeoutMs: 50,
       }), (error) => error.code === 'HOST_CROSS_REGION_PERSONAL_ACCOUNT', logout);
       assert.equal(written.size, 0, logout);
       assert.equal(warnings.length, 1, logout);

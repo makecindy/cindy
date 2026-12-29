@@ -359,6 +359,52 @@ describe('DiscordIM card methods', () => {
   });
 });
 
+describe('授权卡片完整、原样显示命令', () => {
+  const buttons = [{ id: 'allow', label: 'Allow' }];
+
+  it.each([
+    'rm -rf **/dist/** && python tools/__main__.py',
+    'echo `cat token.txt` "[done]($(date))"',
+    'cat <<E\n```\n**a** `b` <b>c</b>\n```\nE',
+    "printf '```x```' && echo **y** `z`",
+  ])('卡片和处理后的卡片都原样显示命令 %#', (command) => {
+    const body = `**Params**\n\`\`\`\n${command}\n\`\`\``;
+    const shown = (text: string) =>
+      buildCardMessage({ body: text, buttons, verbatim: { text: command, full: command } }).embeds[0]?.description;
+    expect(shown(body)).toBe(body);
+    expect(shown(`${body}\n\n**Allowed**`)).toBe(`${body}\n\n**Allowed**`);
+  });
+
+  it.each([
+    `echo ${'x'.repeat(1500)} **end**`,
+    'cat <<E\n```\n**a**\nE',
+  ])('完整命令作为文件和卡片放在同一条消息里 %#', async (full) => {
+    const channel = makeChannel(makeEditableMessage());
+    const im = makeIm(channel);
+    await im.init();
+    const text = full.length > 800 ? `${full.slice(0, 800)}…` : full;
+    const spec = { body: `\`\`\`\n${text}\n\`\`\``, buttons, verbatim: { text, full } };
+    await im.sendInteractiveCard('user-1', spec);
+    expect(channel.send).toHaveBeenCalledTimes(1);
+    const payload = channel.send.mock.calls[0]?.[0] as CardEditPayload & { files?: Array<{ attachment: Buffer; name: string }> };
+    expect(payload.components).toHaveLength(1);
+    expect(payload.files).toHaveLength(1);
+    expect(payload.files?.[0]?.attachment.toString('utf8')).toBe(full);
+
+    channel.send.mockRejectedValueOnce(new Error('send failed'));
+    await expect(im.sendInteractiveCard('user-1', spec)).rejects.toThrow('send failed');
+    expect(channel.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('命令能完整显示时不带文件', async () => {
+    const channel = makeChannel(makeEditableMessage());
+    const im = makeIm(channel);
+    await im.init();
+    await im.sendInteractiveCard('user-1', { body: '```\nls\n```', buttons, verbatim: { text: 'ls', full: 'ls' } });
+    expect(channel.send.mock.calls[0]?.[0]).not.toHaveProperty('files');
+  });
+});
+
 function specWithButtons(count: number): InteractiveCardSpec {
   return {
     body: 'Body',

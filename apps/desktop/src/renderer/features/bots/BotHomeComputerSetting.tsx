@@ -9,6 +9,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Button } from '@/components/ui/button';
 import { CompanionProfileRepairDialog } from './CompanionProfileRepairDialog';
 import { BotCloudSyncRow } from './BotCloudSyncRow';
+import { showCompanionHomeChange } from './companionHomeNotice';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -168,7 +169,7 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         return;
       }
       if (!target.isSelf) {
-        toast.info(t('bots.cloud.switched', { name: bot.name, device }));
+        showCompanionHomeChange(t, bot.name, device);
         navigate(`/bots/remote/${encodeURIComponent(target.deviceId)}/${encodeURIComponent(bot.id)}`);
         return;
       }
@@ -189,6 +190,7 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         await ensureBotProfilesLoaded(true).catch(() => undefined);
       }
       if (!current()) return;
+      showCompanionHomeChange(t, bot.name, device);
       refreshCompanionCloud();
       navigate(`/bots/${encodeURIComponent(bot.id)}`);
     } catch (error) {
@@ -338,6 +340,9 @@ export function BotHomeComputerSetting({ bot, className = 'mt-3', cloudSync = fa
           </div>
         ) : null}
       </div>
+      {showHome ? (
+        <p className="mt-2 px-1 text-12 text-[var(--text-secondary)]">{t('bots.cloud.taskListAfterSwitch')}</p>
+      ) : null}
       {state.inlineError ? (
         <p role="alert" className="mt-2 px-1 text-12 text-[var(--text-danger)]">{state.inlineError.message}</p>
       ) : null}

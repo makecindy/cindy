@@ -5,6 +5,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 import { isExpandedModelGroupId } from '../../shared/modelGroups.js';
+import { isReadOnlyGroupEngineUnsupported, READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE } from '../../shared/botGroupChat.js';
 
 interface RuntimeRoute {
   agentDeviceId?: string | null;
@@ -33,10 +34,18 @@ interface BotRouteState {
   next?: RuntimeRoute;
   modelGroupsSignature?: string;
   localOnly?: boolean;
+  readOnlyProjectLane?: boolean;
 }
 
 interface RouteApplyOptions {
   preserveScheduledBaseline: boolean;
+}
+
+export function botRouteAcceptsTaskEffort(
+  chain: readonly BotModelRoute[],
+  pendingModelChoice: string | null | undefined,
+): boolean {
+  return !pendingModelChoice && chain.length > 0;
 }
 
 function configuredKey(state: BotRouteState, chain = state.chain): string {
@@ -159,8 +168,13 @@ export function createBotModelRouteReconciler(deps: {
     picked?: (pick: BotModelGroupPick) => void,
     taskEffort?: string,
   ): Promise<RuntimeRoute | null> => {
+    const keepTaskEffort = (candidate: RuntimeRoute | null): RuntimeRoute | null => candidate && taskEffort
+      && candidate.agentKind === state.current.agentKind && candidate.model === state.current.model
+      && candidate.providerId === state.current.providerId
+      && (candidate.agentDeviceId ?? null) === (state.current.agentDeviceId ?? null)
+      ? { ...candidate, effort: taskEffort } : candidate;
     const groupId = chain[0]?.modelGroup;
-    if (!route || !groupId || !deps.pickModelGroup) return route;
+    if (!route || !groupId || !deps.pickModelGroup) return keepTaskEffort(route);
     const sessionEffort = isExpandedModelGroupId(groupId) ? state.current.effort : null;
     const pick = await deps.pickModelGroup(groupId, route, {
       dryRun: !picked,
@@ -168,7 +182,7 @@ export function createBotModelRouteReconciler(deps: {
       ...(taskEffort ? { context: { effort: taskEffort, taskEffort: true } }
         : sessionEffort ? { context: { effort: sessionEffort } } : {}),
     });
-    if (!pick) return route;
+    if (!pick) return keepTaskEffort(route);
     picked?.(pick);
     return pick.route;
   };
@@ -264,6 +278,9 @@ export function createBotModelRouteReconciler(deps: {
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         if (state.isReadOnlyCopy?.()) return;
+        if (state.readOnlyProjectLane && isReadOnlyGroupEngineUnsupported(route ?? state.next ?? state.current)) {
+          throwIpcError('UNSUPPORTED_CAPABILITY', `READ_ONLY_ENGINE_UNSUPPORTED: ${READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE}`);
+        }
         if (!route) {
           configured.set(sessionId, persistKey);
           await deps.applied?.set(sessionId, persistKey).catch(() => {});
@@ -394,6 +411,7 @@ export function createBotModelRouteReconciler(deps: {
       const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { commitPick = pick.commit; });
       assertCurrent();
       if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
+      if (state.readOnlyProjectLane && isReadOnlyGroupEngineUnsupported(route)) return false;
       const key = configuredKey(state);
       const resolved = await deps.apply(sessionId, route, state.current, { preserveScheduledBaseline: true }) ?? route;
       assertCurrent();
