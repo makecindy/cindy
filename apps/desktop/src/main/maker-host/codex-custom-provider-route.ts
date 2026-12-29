@@ -286,7 +286,8 @@ export function crossesCodexAppliedCustomProviderIdentity(
 
 export function isAppliedCodexCustomProviderIdentity(providerId: string | null | undefined): boolean {
   const actual = providerId?.trim() || null;
-  return actual !== null && appliedCustomProviderRoutes.some(
+  if (actual === null) return false;
+  return [...appliedCustomProviderRoutes, ...Array.from(scopedAppliedCustomProviderRoutes.values()).flat()].some(
     (route) => route.modelProviderId === actual,
   );
 }
