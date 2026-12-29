@@ -655,7 +655,7 @@ it('requests a model group switch only after automatic retries end', async () =>
 });
 
 it('shows the remaining ACP commands after the foreground reply ends and clears the background status automatically', async () => {
-  const row: Session = { ...session('Background commands'), id: 'acp-background-commands', source: 'desktop', agentKind: 'acp' };
+  const row: Session = { ...session('Background commands'), id: 'acp-background-commands', source: 'desktop', agentKind: 'acp' as Session['agentKind'] };
   const message = { id: 'stored', sessionId: row.id, clientId: 'prompt', role: 'user',
     content: 'Run the checks', createdAt: row.createdAt };
   installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message });
