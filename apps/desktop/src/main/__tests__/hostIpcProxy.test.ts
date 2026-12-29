@@ -453,6 +453,131 @@ describe('host IPC proxy', () => {
     expect(host.counts.manifest).toBe(2);
   });
 
+  it.each(['git-review:discard-file', 'git-review:discard-all'] as const)(
+    'negotiates %s:v2 for guarded discard payloads and never drops snapshot fields on an old Host',
+    async channel => {
+      const legacy = findHostIpcEntry(channel)!;
+      const extended = findHostIpcEntry(`${channel}:v2`)!;
+      const guardedPayload = {
+        sessionId: 'session-1',
+        expectedRepoRoot: '/repo/a',
+        ignoreWhitespace: false,
+        targets: [{
+          path: 'a.txt',
+          oldPath: null,
+          source: 'unstaged',
+          expected: {
+            status: 'modified',
+            kind: 'text',
+            size: 12,
+            oldOid: '1111111',
+            newOid: '2222222',
+            rawPatchSha256: 'a'.repeat(64),
+            modeOld: '100644',
+            modeNew: '100644',
+          },
+        }],
+      };
+      const legacyPayload = {
+        sessionId: 'session-1',
+        targets: [{ path: 'a.txt', oldPath: null, source: 'unstaged' }],
+      };
+      const makeWindowProxy = (offeredChannels: ReadonlyArray<readonly [string, string]>) => {
+        const controller = new AbortController();
+        const owner = { dataOwnerId: 'owner-1', ownerGeneration: 1, canEnterApp: true };
+        const stream = { id: 'conn-1', instance: 'host-a', owner, signal: controller.signal };
+        const doc = { id: 'win-1', signal: controller.signal };
+        const ipc: Array<{ headers: Record<string, string>; body: { args: unknown[] } }> = [];
+        const proxy = createHostIpcProxy({
+          baseUrl: 'http://127.0.0.1:1',
+          token: 'tok',
+          instanceId: stream.instance,
+          modelConnection: () => stream,
+          readOwner: () => owner,
+          applyAuthState: () => {},
+          fetch: async (url, init) => {
+            const pathname = new URL(String(url)).pathname;
+            if (pathname === '/control/ipc-manifest') {
+              return Response.json({
+                protocol: 1,
+                instanceId: stream.instance,
+                entries: offeredChannels.map(([ch, fingerprint]) => ({ channel: ch, fingerprint })),
+              });
+            }
+            if (pathname.endsWith('document-lifetime')) {
+              return Response.json({ ok: true, result: 'ticket' });
+            }
+            const headers = Object.fromEntries(new Headers(init?.headers).entries());
+            const body = JSON.parse(String(init?.body)) as { args: unknown[] };
+            ipc.push({ headers, body });
+            return Response.json({
+              ok: true,
+              result: {
+                data: {
+                  scope: {
+                    sessionId: 'session-1',
+                    workdir: '/repo/a',
+                    worktreePath: null,
+                    workingDir: '/repo/a',
+                    repoRoot: '/repo/a',
+                    branch: 'main',
+                    headOid: null,
+                    isDetached: false,
+                    isUnborn: false,
+                    source: 'workingDir',
+                    aheadBehind: { ahead: 0, behind: 0, upstream: null, stale: false },
+                    disabledReason: null,
+                    disabledMessage: null,
+                    resolutionChain: [],
+                  },
+                  status: null,
+                  diffs: { staged: [], unstaged: [] },
+                  summary: {
+                    sessionId: 'session-1',
+                    disabledReason: null,
+                    disabledMessage: null,
+                    totalFiles: 0,
+                    stagedFiles: 0,
+                    unstagedFiles: 0,
+                    untrackedFiles: 0,
+                    unmergedFiles: 0,
+                    dirty: false,
+                  },
+                },
+                operation: { action: 'discard', succeeded: ['a.txt'], failed: [], partial: false },
+              },
+            });
+          },
+        });
+        return { proxy, doc, ipc, close: () => controller.abort() };
+      };
+
+      const old = makeWindowProxy([[legacy.channel, hostIpcFingerprint(legacy)]]);
+      try {
+        await expect(old.proxy.invoke(legacy, [guardedPayload], old.doc))
+          .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+        expect(old.ipc).toHaveLength(0);
+
+        await old.proxy.invoke(legacy, [legacyPayload], old.doc);
+        expect(old.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(legacy));
+      } finally {
+        old.close();
+      }
+
+      const current = makeWindowProxy([
+        [legacy.channel, hostIpcFingerprint(legacy)],
+        [extended.channel, hostIpcFingerprint(extended)],
+      ]);
+      try {
+        await current.proxy.invoke(legacy, [guardedPayload], current.doc);
+        expect(current.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(extended));
+        expect(current.ipc[0]?.body.args).toEqual([guardedPayload]);
+      } finally {
+        current.close();
+      }
+    },
+  );
+
   describe.each(['first', 'reconnect'])('account reuse window delivery on %s request', attempt => {
     const source = readFileSync(new URL('../bootstrap-electron.ts', import.meta.url), 'utf8');
     const start = source.indexOf('    async invoke(event, entry, args, document)', source.indexOf('const routed = registerHostIpcProxies'));

@@ -124,7 +124,7 @@ import {
 
 const log = createLogger('voice-input-global');
 const DISABLE_GLOBAL_SHORTCUTS = process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1';
-type GlobalVoiceInputShortcutPhase = 'start' | 'tap' | 'end';
+type GlobalVoiceInputShortcutPhase = 'start' | 'tap' | 'end' | 'cancel';
 
 const modifierShortcutRecordingWebContentsIds = new Set<number>();
 const modifierShortcutRecordingCleanupWebContentsIds = new Set<number>();
@@ -163,6 +163,8 @@ function handleNativeGlobalShortcutPhase(
     handleGlobalVoiceInputShortcutTap();
   } else if (phase === 'start') {
     handleGlobalVoiceInputShortcut('start');
+  } else if (phase === 'cancel') {
+    handleGlobalVoiceInputShortcutCancel();
   } else {
     handleGlobalVoiceInputShortcutSubmit();
   }
@@ -513,10 +515,12 @@ let focusedWindowShortcutClaimSeq = 0;
 let pendingFocusedWindowShortcutClaim: {
   id: string;
   webContentsId: number;
+  phase?: Extract<GlobalVoiceInputShortcutPhase, 'start'>;
   timer: ReturnType<typeof setTimeout>;
   modifierEndQueued?: boolean;
   modifierTapQueued?: boolean;
 } | null = null;
+let activeFocusedShortcutPressWebContentsId: number | null = null;
 let overlayPrewarmAttempt = 0;
 let overlayPrewarmSkippedUntilReady = false;
 
@@ -1144,13 +1148,17 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
 
   ipcMain.handle(
     'voice-input:global-overlay-close',
-    async (_event, options: { preservePasteTarget?: boolean } | undefined): Promise<{ ok: true }> => {
-      const preservePasteTarget = Boolean(options?.preservePasteTarget);
+    async (
+      _event,
+      options: { preservePasteTarget?: boolean; restorePasteTarget?: boolean } | undefined,
+    ): Promise<{ ok: true }> => {
+      const normalized = normalizeGlobalOverlayCloseOptions(options);
       log.debug('global overlay close requested', {
         overlayVisible: Boolean(getOverlayWindow()?.isVisible()),
-        preservePasteTarget,
+        preservePasteTarget: Boolean(normalized.preservePasteTarget),
+        ...(normalized.restorePasteTarget === false ? { restorePasteTarget: false } : {}),
       });
-      await hideOverlayWindow({ preservePasteTarget });
+      await hideOverlayWindow(normalized);
       return { ok: true };
     },
   );
@@ -1253,11 +1261,14 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
         ? 'tap'
         : null;
     if (queuedPhase) {
+      activeFocusedShortcutPressWebContentsId = null;
       setImmediate(() => {
         if (!event.sender.isDestroyed()) {
           event.sender.send('voice-input:global-shortcut-trigger', { phase: queuedPhase });
         }
       });
+    } else if (pending.phase === 'start') {
+      activeFocusedShortcutPressWebContentsId = pending.webContentsId;
     }
     log.debug('focused window claimed global shortcut', { id });
   });
@@ -1892,6 +1903,7 @@ function handleGlobalVoiceInputShortcut(phase?: Extract<GlobalVoiceInputShortcut
     log.debug('ignoring global shortcut trigger while recording');
     return;
   }
+  activeFocusedShortcutPressWebContentsId = null;
   const invokedAt = Date.now();
   const overlay = getOverlayWindow();
   const overlayOpen = isOverlayPresentationOpen(overlay);
@@ -1934,6 +1946,8 @@ function handleGlobalVoiceInputShortcutTap(): void {
     pendingFocusedWindowShortcutClaim.modifierTapQueued = true;
     return;
   }
+  const claimedWebContentsId = activeFocusedShortcutPressWebContentsId;
+  activeFocusedShortcutPressWebContentsId = null;
   if (pendingModifierOverlaySuppressNextRelease) {
     pendingModifierOverlaySuppressNextRelease = false;
     pendingModifierOverlaySuppressNextTap = false;
@@ -1944,6 +1958,13 @@ function handleGlobalVoiceInputShortcutTap(): void {
     return;
   }
   if (sendShortcutToActiveInlineVoiceInput('tap')) return;
+  if (claimedWebContentsId !== null) {
+    const targetWindow = findLiveWindowByWebContentsId(claimedWebContentsId);
+    if (targetWindow) {
+      targetWindow.webContents.send('voice-input:global-shortcut-trigger', { phase: 'tap' });
+      return;
+    }
+  }
   const overlay = getOverlayWindow();
   if (overlay && isOverlayPresentationOpen(overlay)) {
     overlay.webContents.send('voice-input:global-overlay-command', { type: 'submit' });
@@ -1959,10 +1980,24 @@ function handleGlobalVoiceInputShortcutSubmit(): void {
   if (pendingModifierOverlaySuppressNextRelease) {
     pendingModifierOverlaySuppressNextRelease = false;
     pendingModifierOverlaySuppressNextTap = false;
+    activeFocusedShortcutPressWebContentsId = null;
     return;
   }
   pendingModifierOverlaySuppressNextTap = false;
+  if (pendingFocusedWindowShortcutClaim) {
+    pendingFocusedWindowShortcutClaim.modifierEndQueued = true;
+    return;
+  }
+  const claimedWebContentsId = activeFocusedShortcutPressWebContentsId;
+  activeFocusedShortcutPressWebContentsId = null;
   if (sendShortcutToActiveInlineVoiceInput('end')) return;
+  if (claimedWebContentsId !== null) {
+    const targetWindow = findLiveWindowByWebContentsId(claimedWebContentsId);
+    if (targetWindow) {
+      targetWindow.webContents.send('voice-input:global-shortcut-trigger', { phase: 'end' });
+      return;
+    }
+  }
   const overlay = getOverlayWindow();
   if (overlay && overlayPresentationActive) {
     overlay.webContents.send('voice-input:global-overlay-command', { type: 'submit' });
@@ -1972,15 +2007,74 @@ function handleGlobalVoiceInputShortcutSubmit(): void {
     pendingModifierOverlaySubmit = true;
     return;
   }
-  if (pendingFocusedWindowShortcutClaim) {
-    pendingFocusedWindowShortcutClaim.modifierEndQueued = true;
-    return;
-  }
 
   const focusedWindow = BrowserWindow.getFocusedWindow();
   if (focusedWindow) {
     focusedWindow.webContents.send('voice-input:global-shortcut-trigger', { phase: 'end' });
   }
+}
+
+function handleGlobalVoiceInputShortcutCancel(): void {
+  const claimedWebContentsId = activeFocusedShortcutPressWebContentsId;
+  activeFocusedShortcutPressWebContentsId = null;
+  if (pendingModifierOverlaySuppressNextRelease) {
+    pendingModifierOverlaySuppressNextRelease = false;
+    pendingModifierOverlaySuppressNextTap = false;
+    return;
+  }
+  pendingModifierOverlaySuppressNextTap = false;
+  pendingModifierOverlaySubmit = false;
+  if (pendingFocusedWindowShortcutClaim) {
+    const pending = pendingFocusedWindowShortcutClaim;
+    clearTimeout(pending.timer);
+    pendingFocusedWindowShortcutClaim = null;
+    const targetWindow = findLiveWindowByWebContentsId(pending.webContentsId);
+    if (targetWindow) {
+      targetWindow.webContents.send('voice-input:global-shortcut-trigger', { phase: 'cancel' });
+    }
+    return;
+  }
+  if (sendShortcutToActiveInlineVoiceInput('cancel')) return;
+  if (claimedWebContentsId !== null) {
+    const targetWindow = findLiveWindowByWebContentsId(claimedWebContentsId);
+    if (targetWindow) {
+      targetWindow.webContents.send('voice-input:global-shortcut-trigger', { phase: 'cancel' });
+      return;
+    }
+  }
+  const overlay = getOverlayWindow();
+  if (overlay && overlayPresentationActive) {
+    overlay.webContents.send('voice-input:global-overlay-command', {
+      type: 'cancel',
+      restorePasteTarget: false,
+    });
+    return;
+  }
+  if (pendingOverlayStart) {
+    pendingOverlayStart = null;
+    return;
+  }
+
+  const focusedWindow = BrowserWindow.getFocusedWindow();
+  if (focusedWindow) {
+    focusedWindow.webContents.send('voice-input:global-shortcut-trigger', { phase: 'cancel' });
+  }
+}
+
+function findLiveWindowByWebContentsId(webContentsId: number): BrowserWindow | null {
+  const matched = BrowserWindow.getAllWindows()
+    .find((candidate) => !candidate.isDestroyed() && candidate.webContents.id === webContentsId);
+  if (matched && !matched.webContents.isDestroyed()) return matched;
+  const focused = BrowserWindow.getFocusedWindow();
+  if (
+    focused &&
+    !focused.isDestroyed() &&
+    !focused.webContents.isDestroyed() &&
+    focused.webContents.id === webContentsId
+  ) {
+    return focused;
+  }
+  return null;
 }
 
 function sendShortcutToFocusedWindowOrFallback(
@@ -2012,6 +2106,7 @@ function sendShortcutToFocusedWindowOrFallback(
   pendingFocusedWindowShortcutClaim = {
     id,
     webContentsId: focusedWindow.webContents.id,
+    phase,
     timer,
   };
   focusedWindow.webContents.send('voice-input:global-shortcut-trigger', { id, phase });
@@ -2029,7 +2124,8 @@ function sendShortcutToActiveInlineVoiceInput(phase?: GlobalVoiceInputShortcutPh
       webContentsId,
       phase,
     });
-    const shouldRestoreFocus = BrowserWindow.getFocusedWindow()?.webContents.id !== webContentsId;
+    const shouldRestoreFocus =
+      phase !== 'cancel' && BrowserWindow.getFocusedWindow()?.webContents.id !== webContentsId;
     window.webContents.send('voice-input:global-shortcut-trigger', { phase });
     if (shouldRestoreFocus) {
       focusActiveInlineVoiceInputWindow(window);
@@ -2090,6 +2186,15 @@ type HideOverlayWindowOptions = {
   preservePasteTarget?: boolean;
   restorePasteTarget?: boolean;
 };
+
+export function normalizeGlobalOverlayCloseOptions(
+  options: { preservePasteTarget?: boolean; restorePasteTarget?: boolean } | undefined,
+): HideOverlayWindowOptions {
+  return {
+    preservePasteTarget: Boolean(options?.preservePasteTarget),
+    ...(options?.restorePasteTarget === false ? { restorePasteTarget: false } : {}),
+  };
+}
 
 export function shouldRestoreOverlayPasteTarget(
   options: HideOverlayWindowOptions | undefined,

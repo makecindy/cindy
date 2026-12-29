@@ -3485,6 +3485,22 @@
       "harnessUpdateAvailable": "Ada pembaruan",
       "harnessCheck": "Periksa pembaruan",
       "harnessCheckedAt": "Terakhir diperiksa: {{time}}",
+      "harnessUninstallButton": "Copot {{name}}",
+      "harnessCleanupResidualButton": "Bersihkan file tersisa",
+      "harnessUninstallTitle": "Copot {{name}}",
+      "harnessUninstallDescription": "Menghapus file CLI {{name}} lokal yang dikelola Cindy, menghentikan tugas lokal aktif yang memakai {{name}}, dan menonaktifkan unduhan otomatis di latar belakang. Anda dapat memasangnya lagi di sini kapan saja.",
+      "harnessUninstallConfirm": "Copot {{name}}",
+      "harnessUninstalling": "Mencopot…",
+      "harnessUninstalledToast": "{{name}} dicopot dan unduhan otomatis dinonaktifkan",
+      "harnessUninstallPartialToast": "Unduhan otomatis untuk {{name}} telah dinonaktifkan, tetapi beberapa file masih dipakai. Mulai ulang Cindy lalu copot lagi untuk menyelesaikan pembersihan.",
+      "harnessUninstallFailed": "Tidak dapat mencopot {{name}}. Coba lagi nanti.",
+      "harnessUninstalledFootnote": "Dicopot dari komputer ini. Unduhan otomatis dinonaktifkan.",
+      "harnessEnvDisabledFootnote": "Dinonaktifkan oleh variabel lingkungan. Unduhan otomatis dinonaktifkan.",
+      "harnessInstallButton": "Pasang {{name}}",
+      "harnessInstalling": "Memasang…",
+      "harnessInstalledToast": "{{name}} terpasang",
+      "harnessInstallFailed": "Tidak dapat memasang {{name}}. Periksa jaringan Anda lalu coba lagi.",
+      "harnessUninstalledError": "Dicopot dari komputer ini. Pasang kembali di Pengaturan → Tentang untuk menggunakannya.",
       "logsDirLabel": "Direktori log",
       "openLogsDir": "Buka",
       "openLogsDirTooltip": "Buka direktori log di pengelola berkas sistem",
@@ -3600,7 +3616,8 @@
       "version": {
         "loading": "Mendeteksi…",
         "notReady": "Belum siap",
-        "unknown": "Tidak diketahui"
+        "unknown": "Tidak diketahui",
+        "uninstalled": "Dicopot"
       },
       "storage": {
         "dialogueDirectoryTitle": "Ruang kerja obrolan",
@@ -4448,7 +4465,41 @@
       "timeRange7d": "7 hari terakhir",
       "timeRange30d": "30 hari terakhir",
       "quickSelect7d": "Pilih 7 hari terakhir ({{count}})",
-      "quickSelectExistingDir": "Hanya folder yang ada"
+      "quickSelectExistingDir": "Hanya folder yang ada",
+      "original": {
+        "title": "Buka percakapan asli di mesin",
+        "description": "Percakapan yang disimpan sendiri oleh mesin plugin. Hanya dibaca saat Anda membuka daftar mesin. Berbeda dari impor, melanjutkan di Cindy akan menulis kembali ke percakapan asli.",
+        "refresh": "Segarkan daftar",
+        "loading": "Membaca percakapan…",
+        "empty": "Tidak ada percakapan untuk ditampilkan",
+        "notListable": "Mesin ini tidak menyediakan daftar percakapan.",
+        "cannotContinue": "Mesin ini hanya menampilkan daftar dan tidak menyediakan cara untuk melanjutkan percakapan, jadi tidak bisa dibuka di Cindy.",
+        "truncated": "Daftar belum lengkap. Hanya percakapan yang sudah terbaca yang ditampilkan.",
+        "copied": "Salinan sudah diimpor",
+        "open": "Buka yang asli",
+        "openTask": "Buka tugas",
+        "more": "Tampilkan lainnya",
+        "confirm": {
+          "title": "Buka percakapan asli?",
+          "body": "Melanjutkan di Cindy akan menulis kembali ke percakapan asli di {{engine}}. Jika sedang berjalan di tempat lain, tunggu sampai selesai."
+        },
+        "issue": {
+          "engine-unavailable": "Mesin ini sedang tidak tersedia. Periksa di Pengaturan → Penyedia model, lalu coba lagi.",
+          "signed-out": "Mesin ini mengharuskan Anda masuk lagi. Masuk, lalu coba lagi.",
+          "timeout": "Mesin tidak merespons tepat waktu. Coba lagi.",
+          "not-listed": "Percakapan ini tidak ada lagi di daftar. Segarkan daftar.",
+          "missing-dir": "Folder asli sudah tidak ada, jadi percakapan ini tidak bisa dibuka.",
+          "directory-unconfirmed": "Tidak dapat memastikan folder asli masih ada. Coba lagi.",
+          "cannot-continue": "Mesin ini tidak menyediakan cara untuk melanjutkan percakapan.",
+          "other-account": "Ini sudah milik akun lain di mesin ini, jadi tidak bisa dibuka dengan akun default.",
+          "failed": "Tidak dapat terhubung ke percakapan asli. Percakapan itu tidak diubah. Coba lagi."
+        },
+        "marker": {
+          "from": "Percakapan asli di {{source}} · {{date}}",
+          "shown": "Semua di atas berasal dari percakapan asli. Pesan baru ditulis kembali ke sana.",
+          "unavailable": "Terhubung ke percakapan asli, tetapi {{source}} tidak menyediakan riwayatnya, jadi pesan sebelumnya tidak terlihat di sini. Pesan baru ditulis kembali ke sana."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17625,7 +17676,7 @@
         "remoteOffline": "{{device}} sedang offline. Online-kan lalu coba lagi.",
         "remoteControlOff": "{{device}} tidak mengizinkan kontrol jarak jauh.",
         "remoteMainTaskUnavailable": "Tugas utama rekan tujuan tidak tersedia. Buka {{target}} di {{device}}, lalu coba lagi.",
-        "remoteModelUnavailable": "Atur model default rekan yang tersedia di {{device}}, lalu coba lagi.",
+        "remoteModelUnavailable": "Di {{device}}, buka Penyedia model → Grup model → Model rekan. Pilih model default yang tersedia, lalu coba salin rekan lagi.",
         "cindyBlocked": "Identitas Cindy default tidak dapat disalin ke komputer lain.",
         "failed": "Gagal menyalin konfigurasi “{{name}}” ke {{device}}.",
         "partialRemoteCreate": "“{{createdName}}” dibuat di “{{device}}”, tetapi penerapan pengaturannya gagal. Konfirmasi di bawah untuk mencoba pembaruan lagi."
@@ -24931,6 +24982,7 @@
       "permission": "Menunggu status izin",
       "other": "Eksekusi ditunda"
     },
+    "permissionAutoPaused": "Tugas dijeda otomatis karena penggunaan alat{{tools}} tidak disetujui dalam {{runs}} eksekusi berturut-turut. Aktifkan “Peninjauan otomatis” (“Otomatis” untuk ACP) atau izinkan penggunaan alat, lalu lanjutkan jadwal.",
     "groupRunPending": "Eksekusi berhasil. Pengiriman ke grup perlu dikonfirmasi. Di komputer yang menjalankannya, buka Otomasi lalu pilih jadwal ini.",
     "groupRunHistory": "Satu hasil tersimpan di riwayat karena pengiriman ke grup menunggu konfirmasi. Konfirmasi berlaku untuk eksekusi berikutnya.",
     "groupConfirmOnDevice": "Di {{device}}, buka Otomasi lalu pilih jadwal ini untuk memeriksa grup dan pengirim.",
@@ -27787,7 +27839,7 @@
     },
     "requirements": {
       "platform": "Mendukung Windows x64, macOS x64/arm64, dan Linux x64/arm64; build di OS yang sesuai.",
-      "git": "Perlu Git 2.x atau lebih baru yang bisa dijalankan; akun GitHub tidak diperlukan.",
+      "git": "Perlu Git 2.36 atau lebih baru yang bisa dijalankan (perbarui Git jika lebih lama); akun GitHub tidak diperlukan.",
       "gitLfs": "Perlu Git LFS untuk mengambil berkas besar di kode sumber.",
       "node": "Perlu Node.js ≥ 22.12.",
       "pnpm": "Perlu pnpm ≥ 10.7 dan < 11; 10.33.2 direkomendasikan. Unduhan otomatis dimatikan saat pemeriksaan.",
@@ -29747,6 +29799,7 @@
   "crashDiagnosis": {
     "title": "Cindy terakhir keluar secara tak terduga",
     "description": "Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim. Keluar paksa atau listrik mati juga bisa menyebabkan keluar tak terduga.",
+    "windowsHangHint": "Jika Peraga Peristiwa Windows mencatat AppHang untuk Cindy pada saat aplikasi keluar, berarti aplikasi saat itu tidak merespons.",
     "windowProcessKilled": {
       "title": "Proses jendela Cindy dihentikan dari luar",
       "description": "Proses jendela dihentikan paksa oleh program lain atau sistem, sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."
