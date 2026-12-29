@@ -446,6 +446,38 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(next.persistedContent).toContain('新增背景');
   });
 
+  it.each([false, true])('keeps each incremental message once across overlapping history pages (Thread=%s)', async inThread => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    const location = inThread ? { threadRootId: post('话题原帖').id } : {};
+    trigger(post('@Nova 第一问', { mentions: [bots[0].id], ...location }));
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle('nova', '第一答复');
+
+    const oldest = post('最早的新增消息', location);
+    const middle = Array.from({ length: 105 }, (_, i) => post(`补读消息 ${i}`, location));
+    const edited = post('已编辑', location);
+    const removed = post('已撤回', location);
+    const staleCopies = [edited, removed].map(m => ({ ...m, content: [{ type: 'text', text: '过时的正文' }] }));
+    Object.assign(removed, { deleted: true, content: [] });
+    const latest = Array.from({ length: 102 }, (_, i) => post(`近期消息 ${i}`, location));
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      const result = handle(route, method, body, actor);
+      if (route.includes('/messages?') && Array.isArray(result.body) && result.body.some(m => m === oldest)) {
+        return { body: [...result.body, oldest, ...staleCopies, latest[latest.length - 1]] };
+      }
+      return result;
+    });
+    trigger(post('@Nova 继续', { mentions: [bots[0].id], ...location }));
+    await vi.advanceTimersByTimeAsync(2000);
+    const next = inputs('nova')[1];
+    const data = payload(next.message);
+    const history = inThread ? data.thread.replies : data.messages;
+    expect(history.map((m: { id: string }) => m.id)).toEqual([oldest, ...middle, edited, removed, ...latest].map(m => m.id));
+    expect(next.message).toContain('已编辑');
+    expect(next.message).not.toContain('过时的正文');
+    expect(next.message).not.toContain('第一问');
+  });
+
   it.each([false, true])('explains additions from older pages and restores lost/failed context (Thread=%s)', async inThread => {
     let key = 'native-context';
     deps.readLaneContext = () => key ? { key, contextTokens: 1000 } : null;
@@ -978,6 +1010,65 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(ids).not.toContain(otherFile.content[1].mediaId);
     expect(inputs('nova')[0].message).not.toContain('main-board.png');
     expect(inputs('nova')[0].message).not.toContain('release-plan.png');
+  });
+
+  it.each([false, true])('budgets escaped history on first read and resume without losing the request or quote (Thread=%s)', async inThread => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    const root = inThread ? post('原帖') : undefined;
+    const location = root ? { threadRootId: root.id } : {};
+    const quote = post('引用全文'.repeat(300), location);
+    for (let turn = 0; turn < 2; turn++) {
+      for (let i = 0; i < 98; i++) post('a&b'.repeat(180), location);
+      const latest = post('最新进展', location);
+      const request = quoting(post('当前请求'.repeat(300), { ...location, mentions: [bots[0].id] }), quote);
+      trigger(request);
+      await vi.advanceTimersByTimeAsync(2000);
+      const input = inputs('nova')[turn];
+      for (const prompt of [input.message, input.persistedContent!]) {
+        const data = payload(prompt);
+        const history = inThread ? data.thread.replies : data.messages;
+        expect(JSON.stringify(history).length).toBeLessThanOrEqual(48_000);
+        expect(prompt.length).toBeLessThanOrEqual(60_000);
+        expect(inThread ? data.thread.earlierRepliesOmitted : data.earlierMessagesOmitted).toBe(true);
+        expect(prompt).toContain('Do not assume you have seen');
+        expect(history).toContainEqual(expect.objectContaining({ id: latest.id }));
+        expect(data.currentRequest.text).toBe('当前请求'.repeat(300));
+        expect(data.referencedMessages[0].text).toBe('引用全文'.repeat(300));
+        if (root) expect(data.thread.root.id).toBe(root.id);
+      }
+      await settle('nova', '收到');
+    }
+  });
+
+  it('prioritizes corrected and deleted messages over unchanged history during catch-up', async () => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    const edited = post('旧日期');
+    const deleted = post('已撤回内容');
+    trigger(post('问题', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle('nova', '收到');
+    edited.content = [{ type: 'text', text: '新日期' }];
+    deleted.deleted = true;
+    deleted.content = [];
+    for (let i = 0; i < 90; i++) post('长'.repeat(800));
+    trigger(post('继续', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    for (const prompt of [inputs('nova')[1].message, inputs('nova')[1].persistedContent!]) {
+      const data = payload(prompt);
+      expect(data.earlierMessagesOmitted).toBe(true);
+      expect(data.messages.slice(0, 2)).toMatchObject([{ id: edited.id, text: '新日期' }, { id: deleted.id, text: '（消息已删除）' }]);
+    }
+  });
+
+  it('does not let one oversized history item bypass the budget', async () => {
+    post('保留的短消息');
+    post('超长'.repeat(30_000));
+    trigger(post('继续', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    const prompt = inputs('nova')[0].message;
+    expect(prompt).toContain('保留的短消息');
+    expect(prompt).not.toContain('超长');
+    expect(payload(prompt).earlierMessagesOmitted).toBe(true);
   });
 
   it('reads overlapping attachment and text pages once per companion while keeping separate cursors', async () => {

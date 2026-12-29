@@ -78,7 +78,7 @@ import {
 import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import { SessionShareExportDialog } from './sidebar/SessionShareExportDialog';
-import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import { capturePreviewDeletion, remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import {
   removeOfflineInboxIntent,
   useOfflineInboxIntent,
@@ -517,11 +517,13 @@ export function SessionContentHeader({
   ]);
 
   const handleDelete = useCallback(async () => {
-    if (remoteWritesBlocked) {
+    const deletion = capturePreviewDeletion(session);
+    if (deletion?.kind === 'blocked' || readOnly || sharedGuest || (remoteWritesBlocked && !deletion)) {
       showRemoteWriteBlockedToast();
       return;
     }
-    const warningKey = deleteWorktreeWarningKey(
+    const discardFailedPreview = deletion?.discard;
+    const warningKey = discardFailedPreview ? null : deleteWorktreeWarningKey(
       await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId),
     );
     const ok = await confirmDialog({
@@ -535,6 +537,10 @@ export function SessionContentHeader({
       confirmVariant: 'destructive',
     });
     if (!ok) return;
+    if (!discardFailedPreview && capturePreviewDeletion(session)) {
+      showRemoteWriteBlockedToast();
+      return;
+    }
     const visibleSessionIds = getVisibleSidebarSessionIds();
     const hasVisibleListContext = visibleSessionIds.includes(session.id);
     const nextSessionId = pickSessionIdAfterRemoval(
@@ -549,6 +555,7 @@ export function SessionContentHeader({
         : null;
     await runSessionAction(session.id, 'delete', {
       activeSessionId: session.id,
+      discardFailedPreview,
       deleteRedirectRoute,
       deleteTarget: session.sideChatPromoted ? 'task' : session.source === 'side-chat' ? 'side-chat' : undefined,
     });
@@ -557,10 +564,9 @@ export function SessionContentHeader({
     remoteWritesBlocked,
     routeSessionById,
     runSessionAction,
-    session.id,
-    session.orcaRole,
-    session.sideChatPromoted,
-    session.source,
+    readOnly,
+    session,
+    sharedGuest,
     showRemoteWriteBlockedToast,
     t,
   ]);
@@ -819,6 +825,7 @@ export function SessionContentHeader({
             allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !isInboxWorking}
             allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
+            allowDeleteWhenWriteBlocked={!readOnly && !sharedGuest && menuOpen && capturePreviewDeletion(session)?.kind === 'discard'}
             returnFocus={() => menuTriggerRef.current?.focus()}
             onRename={startEdit}
             onPin={() => void handleTogglePin()}

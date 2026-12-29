@@ -52,7 +52,7 @@ describe('sharedTask dispatch scope', () => {
     expect(() => assertSharedTaskInvoke(capture(), {
       channel: 'maker:model-catalog:read', args: [{ op: 'locations' }],
     })).toThrow('PERMISSION_DENIED');
-    for (const channel of ['git-context:pr-refs:manage', 'git-context:pr-refs:list-all', 'maker:usage:codex-reset-auto-use', 'maker:create-session', 'maker:worker:project-context', 'maker:set-permission-mode', 'device-link:voice:credential-sync', 'local-db:sessions:list', 'maker:remote-resources:list']) {
+    for (const channel of ['git-context:pr-refs:manage', 'git-context:pr-refs:list-all', 'maker:usage:codex-reset-auto-use', 'maker:create-session', 'maker:worker:project-context', 'maker:set-permission-mode', 'device-link:voice:credential-sync', 'local-db:sessions:list', 'maker:remote-resources:list', 'maker:remote-resources:get', 'maker:remote-resources:invoke']) {
       expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['task'] })).toThrow('PERMISSION_DENIED');
     }
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'git-context:pr-refs:list-all', args: [] })).toThrow('PERMISSION_DENIED');
@@ -214,8 +214,8 @@ describe('sharedTask dispatch scope', () => {
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'maker:resolve-interaction', args })).toThrow('PERMISSION_DENIED');
     expect(() => assertSharedTaskInteractionResolveCurrent(capture(), args)).toThrow('PERMISSION_DENIED');
   });
-  it('accepts the host-provided Codex session approval, but rejects an unsolicited one', () => {
-    const update = { type: 'codexSessionApproval', destination: 'session' };
+  it.each(['codexSessionApproval', 'acpSessionApproval'] as const)('accepts the host-provided %s, but rejects an unsolicited one', (type) => {
+    const update = { type, destination: 'session' };
     const request: SharedTaskInteractionCapture = { sessionId: 'task', kind: 'permission', toolName: 'Shell', suggestions: [update] };
     setSharedTaskInteractionReader(() => request);
     const args = ['permission-1', { kind: 'permission', behavior: 'allow', permissionUpdates: [update] }];
@@ -229,6 +229,8 @@ describe('sharedTask dispatch scope', () => {
     { type: 'codexSessionApproval', destination: 'userSettings' },
     { type: 'codexSessionApproval', destination: 'session', mode: 'bypassPermissions' },
     { type: 'codexSessionApproval', destination: 'session', rules: [{ toolName: 'Write' }] },
+    { type: 'acpSessionApproval', destination: 'userSettings' },
+    { type: 'acpSessionApproval', destination: 'session', rules: [{ toolName: 'Write' }] },
     { type: 'setMode', destination: 'session', mode: 'bypassPermissions' },
   ])('rejects unsafe session approval shapes even when suggested: %j', (update) => {
     setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName: 'Shell', suggestions: [update] }));

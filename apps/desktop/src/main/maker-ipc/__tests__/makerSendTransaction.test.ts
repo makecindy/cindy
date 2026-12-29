@@ -877,7 +877,7 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   });
   const dispatch = createAsyncQuestionInputDispatcher({
     maker: { getSession: () => session, getSessionMeta: async () => ({}) } as never,
-    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {},
+    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {}, noteUserAnswer() {},
     buildSessionControlInputItem: async ({ clientId, message, persistedContent }) => ({
       clientId, text: message, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
       chatMessage: { clientId, content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
@@ -2462,6 +2462,44 @@ describe('maker SEND transaction', () => {
       files: [],
     } as unknown as AgentInputQueuedMessage, false);
     expect(pluginContinue.autoReviewUserText).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
+  });
+
+  it('gives a queued Worker the latest Lead authorization instead of the one it kept in memory', async () => {
+    const limit = 'Run node --test once.';
+    const grant = 'That limit covered the last round only; run node --check once.';
+    const queuedHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [
+        {
+          clientId: 'lead-1',
+          role: 'user',
+          createdAt: 1,
+          content: limit,
+          agentMeta: { delivery: 'turn', autoReviewUserText: limit },
+        },
+        {
+          clientId: 'lead-2',
+          role: 'user',
+          createdAt: 2,
+          content: grant,
+          agentMeta: { delivery: 'turn', autoReviewUserText: grant },
+        },
+      ]),
+    });
+    await createMakerSendTransaction(queuedHarness.deps).sendToAgentAccepted(
+      'session-1',
+      'Check the syntax now.',
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    const sendOpts = vi.mocked(queuedHarness.session.send).mock.calls[0]?.[1];
+    expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+    expect(appendAutoReviewUserIntent(limit, 'Check the syntax now.', sendOpts)).toEqual({
+      earlierUserMessages: [limit],
+      currentUserMessage: grant,
+    });
   });
 
   it('preserves prior verified owner intent across startupContinueQueuedItem and subsequent scheduled follow-ups', async () => {
@@ -10030,7 +10068,7 @@ describe('session-agent-switch handoff injection', () => {
       permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default' };
     const row = { id, status: 'active', source: 'bot', agentKind: 'acp', model: 'old',
       providerId: engine.providerId, sdkSessionId: 'plugin-history', effort: '', fastMode: false };
-    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model,
+    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model, getEffort: () => null, getFastMode: () => false,
       setModel: vi.fn(async (model: string) => { runtime.model = model; }) };
     const pending = createPendingAgentSwitchRegistry();
     const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'fixture-owner',

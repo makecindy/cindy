@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { ChevronLeft, ChevronRight } from 'lucide-react-native';
@@ -22,7 +22,7 @@ import {
 const NO_EXTERNAL_IMAGES: ReadonlyMap<string, { uri: string }> = new Map();
 const SEARCH_DEBOUNCE_MS = 200;
 
-export function PagedTextDocument({ pages, name, rendered, initialLine, onFailure, showSource, testID }: {
+export function PagedTextDocument({ pages, name, rendered, initialLine: requestedLine, onFailure, showSource, testID }: {
   pages: TextPreviewPages;
   name: string;
   rendered?: 'markdown' | 'html' | 'diagram';
@@ -33,6 +33,7 @@ export function PagedTextDocument({ pages, name, rendered, initialLine, onFailur
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
+  const initialLine = rendered === 'html' || rendered === 'diagram' ? null : requestedLine;
   const [index, setIndex] = useState(0);
   const [target, setTarget] = useState<TextPageLinePosition | null>(null);
   const [locating, setLocating] = useState(() => Number.isSafeInteger(initialLine) && (initialLine ?? 0) > 0);
@@ -50,7 +51,10 @@ export function PagedTextDocument({ pages, name, rendered, initialLine, onFailur
   const [matchIndex, setMatchIndex] = useState(0);
   const [matchShown, setMatchShown] = useState(false);
   const lineStarts = useMemo(() => createTextPageLineStarts(pages), [pages]);
+  const completedLookup = useRef<{ pages: TextPreviewPages; line: number } | null>(null);
   useEffect(() => {
+    if (completedLookup.current?.pages === pages && completedLookup.current.line === requestedLine) return;
+    completedLookup.current = null;
     if (!Number.isSafeInteger(initialLine) || (initialLine ?? 0) <= 0) {
       setTarget(null);
       setLocating(false);
@@ -63,6 +67,7 @@ export function PagedTextDocument({ pages, name, rendered, initialLine, onFailur
     void locateTextPageLine(pages, initialLine!, abort.signal).then(
       position => {
         if (!active) return;
+        completedLookup.current = { pages, line: initialLine! };
         setTarget(position);
         if (position) {
           setLoaded({ pages, index: position.page, text: position.text, firstLine: position.firstLine });
@@ -70,10 +75,10 @@ export function PagedTextDocument({ pages, name, rendered, initialLine, onFailur
         }
         setLocating(false);
       },
-      () => { if (active) setLocating(false); },
+      () => { if (active) setFailed('page'); },
     );
     return () => { active = false; abort.abort(); };
-  }, [initialLine, pages]);
+  }, [initialLine, pages, requestedLine]);
   const currentPage = loaded?.pages === pages && loaded.index === index ? loaded : null;
   const text = index === 0 ? pages.first : currentPage?.text ?? null;
   const rows = useMemo(() => (text === null || rendered ? undefined : textPageRows(text)), [text, rendered]);

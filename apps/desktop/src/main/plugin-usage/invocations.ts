@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { PluginUsageSource } from '@cindy/plugin-protocol';
+import type { PluginCallPurpose, PluginUsageSource } from '@cindy/plugin-protocol';
 import type { PluginUsageEntryKind, PluginUsageOutcome } from '../../shared/pluginUsage.js';
 
 export type PluginInvocationKind = PluginUsageEntryKind;
@@ -21,6 +21,7 @@ interface Entry extends PluginInvocation {
   expiresAt: number;
   accepted: boolean;
   observer: PluginInvocationObserver | null;
+  child?: InvocationSource;
 }
 export interface InvocationSource {
   id?: string;
@@ -28,6 +29,8 @@ export interface InvocationSource {
   operation?: string;
   sessionId?: string;
   origin?: PluginUsageSource;
+  purpose?: PluginCallPurpose;
+  marketOnly?: boolean;
   context?: unknown;
 }
 
@@ -42,7 +45,9 @@ const invalid = (): never => { throw new Error('INVALID_INVOCATION'); };
 
 export class PluginInvocations {
   private readonly entries = new Map<string, Entry>();
+  private readonly pendingExecutions = new Map<string, Entry>();
   private readonly issued = new WeakMap<PluginInvocation, Entry>();
+  private nextScopeSweep = 0;
   private readonly now: () => number;
   private readonly id: () => string;
 
@@ -68,19 +73,18 @@ export class PluginInvocations {
   }
 
   begin(pluginId: string, kind: PluginInvocationKind, source: InvocationSource = {}): PluginInvocation {
-    if (source.parentId !== undefined) {
-      const parent = this.current(source.parentId, pluginId);
-      if (!parent.accepted) return invalid();
-      return parent;
-    }
     const resolved = this.resolve(pluginId);
     if (!resolved) return invalid();
     const { scope } = resolved;
+    if (source.parentId !== undefined) {
+      const parent = this.current(source.parentId, pluginId, scope);
+      if (!parent.accepted || source.id === parent.id) return invalid();
+    }
     const id = source.id ?? this.id();
-    const existing = this.entries.get(id);
+    const existing = this.entries.get(id) ?? this.pendingExecutions.get(id);
     if (existing) {
       const entry = this.current(id, pluginId, scope);
-      if (entry.kind !== kind) return invalid();
+      if (entry.kind !== kind || entry.child?.parentId !== source.parentId) return invalid();
       return entry;
     }
     const now = this.now();
@@ -88,43 +92,45 @@ export class PluginInvocations {
       if (entry.expiresAt > now) break;
       this.entries.delete(key);
     }
-    if (this.entries.size >= MAX_ENTRIES) {
+    if (this.entries.size + this.pendingExecutions.size >= MAX_ENTRIES && now >= this.nextScopeSweep) {
+      this.nextScopeSweep = now + 1_000;
       const scopes = new Map<string, string | null>([[pluginId, scope]]);
-      for (const [key, entry] of this.entries) {
-        if (entry.expiresAt <= now) {
-          this.entries.delete(key);
-          continue;
+      for (const store of [this.entries, this.pendingExecutions]) {
+        for (const [key, entry] of store) {
+          if (!scopes.has(entry.pluginId)) scopes.set(entry.pluginId, this.deps.scope(entry.pluginId));
+          if (entry.expiresAt <= now || scopes.get(entry.pluginId) !== entry.scope) store.delete(key);
         }
-        let currentScope: string | null;
-        if (scopes.has(entry.pluginId)) {
-          currentScope = scopes.get(entry.pluginId) ?? null;
-        } else {
-          currentScope = this.deps.scope(entry.pluginId);
-          scopes.set(entry.pluginId, currentScope);
-        }
-        if (currentScope !== entry.scope) this.entries.delete(key);
       }
     }
-    if (this.entries.size >= MAX_ENTRIES) throw new Error('INVOCATION_LIMIT');
     const entry: Entry = { id, pluginId, kind, scope, expiresAt: now + LIFETIME_MS,
-      accepted: false, observer: resolved.observe(source) };
-    this.entries.set(id, entry);
+      accepted: false, observer: source.parentId === undefined ? resolved.observe(source) : null,
+      ...(source.parentId !== undefined ? { child: source } : {}) };
+    if (kind === 'execution' && (entry.child || source.marketOnly || this.entries.size >= MAX_ENTRIES)) {
+      for (const [key, pending] of this.pendingExecutions) {
+        if (pending.expiresAt > now) break;
+        this.pendingExecutions.delete(key);
+      }
+      if (this.pendingExecutions.size >= MAX_ENTRIES) {
+        const oldest = this.pendingExecutions.values().next().value!;
+        this.pendingExecutions.delete(oldest.id);
+        this.issued.delete(oldest);
+      }
+      this.pendingExecutions.set(id, entry);
+    } else if (!source.marketOnly && this.entries.size < MAX_ENTRIES) this.entries.set(id, entry);
     this.issued.set(entry, entry);
     return entry;
   }
 
   accept(invocation: PluginInvocation): void {
-    const entry = this.current(invocation.id, invocation.pluginId);
-    if (entry !== invocation) return invalid();
+    const entry = this.issued.get(invocation);
+    if (!entry) return invalid();
     this.acceptEntry(entry);
   }
 
   recordAccepted(pluginId: string, kind: PluginInvocationKind, source: InvocationSource): void {
-    if (source.parentId !== undefined) {
-      if (!this.current(source.parentId, pluginId).accepted) return invalid();
-      return;
-    }
     const resolved = this.resolve(pluginId);
+    if (source.parentId !== undefined && (!resolved || !this.current(source.parentId, pluginId, resolved.scope).accepted ||
+        source.id === source.parentId)) return invalid();
     if (!resolved) return;
     const observer = resolved.observe(source);
     if (observer?.isCurrent()) observer.accepted(source.id ?? this.id(), kind, this.now());
@@ -136,11 +142,24 @@ export class PluginInvocations {
     if (entry.accepted) entry.observer?.settled(entry.id, outcome);
   }
 
-  acceptIdentity(pluginId: string, id: string): void {
-    this.acceptEntry(this.current(id, pluginId));
+  prepareExecution(pluginId: string, id: string, parentId?: string, operation?: string, sessionId?: string): string {
+    const entry = this.begin(pluginId, 'execution', { id, parentId, operation, sessionId });
+    return parentId ?? entry.id;
+  }
+
+  acceptIdentity(pluginId: string, id: string, operationId = id): void {
+    const entry = this.pendingExecutions.get(operationId) ?? this.entries.get(operationId);
+    if (!entry || entry.kind !== 'execution' || entry.accepted) return;
+    if (operationId !== id && entry.child?.parentId !== id) return invalid();
+    if (entry.pluginId !== pluginId) return invalid();
+    this.acceptEntry(entry);
   }
 
   invalidate(pluginId: string): void {
+    for (const [id, entry] of this.pendingExecutions) if (entry.pluginId === pluginId) {
+      this.pendingExecutions.delete(id);
+      this.issued.delete(entry);
+    }
     for (const [id, entry] of this.entries) if (entry.pluginId === pluginId) {
       this.entries.delete(id);
       this.issued.delete(entry);
@@ -148,14 +167,19 @@ export class PluginInvocations {
   }
 
   private acceptEntry(entry: Entry): void {
+    if (entry.expiresAt <= this.now()) return invalid();
+    const resolved = entry.child ? this.resolve(entry.pluginId) : null;
+    const scope = entry.child ? resolved?.scope : this.deps.scope(entry.pluginId);
+    if (entry.scope !== scope || entry.observer?.isCurrent() === false) return invalid();
     if (entry.accepted) return;
+    if (entry.kind === 'execution') this.pendingExecutions.delete(entry.id);
     entry.accepted = true;
+    if (entry.child && resolved) entry.observer = resolved.observe(entry.child);
     entry.observer?.accepted(entry.id, entry.kind, this.now());
   }
 
-  private current(id: string, pluginId: string, resolvedScope?: string | null): Entry {
-    const entry = this.entries.get(id);
-    const scope = resolvedScope !== undefined ? resolvedScope : this.deps.scope(pluginId);
+  private current(id: string, pluginId: string, scope: string): Entry {
+    const entry = this.entries.get(id) ?? this.pendingExecutions.get(id);
     if (!entry || entry.pluginId !== pluginId || entry.expiresAt <= this.now() ||
       scope !== entry.scope || entry.observer?.isCurrent() === false) return invalid();
     return entry;
