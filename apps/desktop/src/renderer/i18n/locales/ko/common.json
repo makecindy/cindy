@@ -20725,6 +20725,7 @@
       "remoteCompactEncryptedContent": "모델이 기록의 암호화된 내용을 읽지 못해 컨텍스트 압축에 실패했습니다. 자동으로 이어가지 못했습니다. 다시 시도하여 복구할 수 있습니다.",
       "inputItemLimit": "요청에 입력 항목이 너무 많습니다. 새 작업을 만들고 계속하는 데 필요한 정보만 포함하세요.",
       "contextOverflow": "이번 요청이 모델의 컨텍스트 한도를 초과했습니다. 새 작업에 목표와 계속 진행하는 데 필요한 정보를 입력하세요. 입력이나 첨부 파일이 크다면 나누어 보내세요.",
+      "piContextWindowEstimate": "로컬에서 추정한 결과, 도구 결과를 포함하면 모델의 컨텍스트 한도를 초과할 수 있어 이번 요청은 모델에 전송하지 않았습니다. 컨텍스트를 압축한 후 다시 시도하거나 입력을 줄여 새 작업을 시작하세요.",
       "attachmentAccessDeniedTitle": "Cindy가 원본 첨부 파일을 읽을 수 없어 메시지가 전송되지 않았습니다.",
       "attachmentSourceUnavailableNamed": "첨부 파일 ‘{{name}}’을(를) 더 이상 사용할 수 없습니다",
       "attachmentSourceUnavailable": "더 이상 사용할 수 없는 첨부 파일이 있습니다",
