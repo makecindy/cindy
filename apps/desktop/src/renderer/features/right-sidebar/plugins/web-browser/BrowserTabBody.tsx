@@ -68,15 +68,6 @@ function isSameNavigationUrl(a: string, b: string): boolean {
   return normalizeNavigationUrl(a) === normalizeNavigationUrl(b);
 }
 
-function isOnOrigin(url: string, origin: string | undefined): boolean {
-  if (!origin) return false;
-  try {
-    return new URL(url).origin === origin;
-  } catch {
-    return false;
-  }
-}
-
 export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabBodyProps) {
   const { t } = useTranslation();
   const { tabId, sessionId } = ctx;
@@ -102,10 +93,10 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     nativeFocusRequest,
   );
   const browser = isNativePopup ? nativeBrowser : webviewBrowser;
-  const pausable = isOnOrigin(browser.url || state.url, state.pluginPreview?.pauseOrigin);
+  const pauseOrigin = state.pluginPreview?.pauseOrigin;
   useEffect(() => {
-    if (webviewBrowser.wrapper) browserWebviewPool.setPausable(tabId, pausable);
-  }, [pausable, tabId, webviewBrowser.wrapper]);
+    if (webviewBrowser.wrapper) browserWebviewPool.setPauseOrigin(tabId, pauseOrigin);
+  }, [pauseOrigin, tabId, webviewBrowser.wrapper]);
   const automationFeedback = useBrowserTabAutomationFeedback(tabId);
   const showBookmarks = !isNativePopup && (!state.url || state.url === 'about:blank') &&
     !browser.crash && (!browser.url || browser.url === 'about:blank');

@@ -346,6 +346,9 @@ describe('browserWebviewPool', () => {
   describe('pausing parked pages', () => {
     const geometry = { left: 20, top: 40, width: 500, height: 600 };
     const slot = document.createElement('div');
+    const pauseOrigin = 'http://localhost:8792';
+    const previewUrl = `${pauseOrigin}/_studio/`;
+    const otherUrl = 'https://www.taptap.cn/';
 
     beforeEach(() => {
       vi.useFakeTimers();
@@ -354,10 +357,12 @@ describe('browserWebviewPool', () => {
       vi.useRealTimers();
     });
 
-    const acquirePausable = () => {
+    const acquirePausable = (initialUrl = previewUrl) => {
       const entry = browserWebviewPool.acquire('tab-pause');
-      browserWebviewPool.setPausable('tab-pause', true);
-      return entry;
+      const getURL = vi.fn(() => initialUrl);
+      Object.defineProperty(entry.webview, 'getURL', { value: getURL });
+      browserWebviewPool.setPauseOrigin('tab-pause', pauseOrigin);
+      return { ...entry, getURL };
     };
 
     it('leaves every page running unless its opener asked for pausing', () => {
@@ -372,13 +377,42 @@ describe('browserWebviewPool', () => {
       expect(wrapper.style.opacity).toBe('0');
     });
 
-    it('wakes a paused page as soon as it stops being pausable', () => {
+    it('wakes a paused page when the plugin clears its request', () => {
       const { wrapper } = acquirePausable();
       vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS);
       expect(wrapper.style.visibility).toBe('hidden');
-      browserWebviewPool.setPausable('tab-pause', false);
+      browserWebviewPool.setPauseOrigin('tab-pause', undefined);
       expect(wrapper.style.visibility).toBe('');
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('waits for a slow navigation to commit to the opted-in origin before scheduling a pause', () => {
+      const { wrapper, webview, getURL } = acquirePausable(otherUrl);
+      webview.setAttribute('src', previewUrl);
+      webview.dispatchEvent(new Event('did-start-loading'));
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS * 2);
+      expect(wrapper.style.visibility).toBe('');
+      expect(vi.getTimerCount()).toBe(0);
+
+      getURL.mockReturnValue(previewUrl);
+      webview.dispatchEvent(new Event('did-navigate'));
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS - 1);
+      webview.dispatchEvent(new Event('dom-ready'));
+      expect(wrapper.style.visibility).toBe('');
+      vi.advanceTimersByTime(1);
+      expect(wrapper.style.visibility).toBe('hidden');
+
+      getURL.mockReturnValue(otherUrl);
+      webview.dispatchEvent(new Event('did-navigate'));
+      expect(wrapper.style.visibility).toBe('');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('rechecks the committed origin when a pending pause is due', () => {
+      const { wrapper, getURL } = acquirePausable();
+      getURL.mockReturnValue(otherUrl);
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS);
+      expect(wrapper.style.visibility).toBe('');
     });
 
     it('hides a parked page after the delay without touching its size, and shows it again at once', () => {
@@ -445,7 +479,7 @@ describe('browserWebviewPool', () => {
     });
   });
 
-  it('detaches all five guest lifecycle listeners and clears activeOwner on release', () => {
+  it('detaches guest lifecycle listeners and clears activeOwner on release', () => {
     const onGuestClose = vi.fn();
     const unsub = browserWebviewPool.onGuestClose(onGuestClose);
     const entry = browserWebviewPool.acquire('tab-release-cleanup');
@@ -481,6 +515,8 @@ describe('browserWebviewPool', () => {
         'unresponsive',
         'responsive',
         'did-start-loading',
+        'did-navigate',
+        'dom-ready',
         'close',
       ]),
     );

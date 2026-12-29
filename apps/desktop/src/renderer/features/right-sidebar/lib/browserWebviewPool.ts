@@ -31,7 +31,7 @@ interface PoolEntry {
   lastVisibleSize: { width: number; height: number } | null;
   activeOwner: HTMLElement | null;
   presentationKey: string;
-  pausable: boolean;
+  pauseOrigin: string | undefined;
   pauseTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -104,15 +104,28 @@ class BrowserWebviewPoolImpl {
     }
     entry.wrapper.dataset.poolPresentation = 'parked';
     entry.wrapper.setAttribute('aria-hidden', 'true');
-    this.schedulePause(entry);
+    this.syncParkedPause(entry);
   }
 
-  private schedulePause(entry: PoolEntry): void {
-    this.resume(entry);
-    if (!entry.pausable || this.pinned.has(entry.tabId)) return;
+  private isOnPauseOrigin(entry: PoolEntry): boolean {
+    if (!entry.pauseOrigin) return false;
+    try {
+      return new URL(entry.webview.getURL()).origin === entry.pauseOrigin;
+    } catch {
+      return false;
+    }
+  }
+
+  private syncParkedPause(entry: PoolEntry): void {
+    if (entry.wrapper.dataset.poolPresentation !== 'parked' || this.pinned.has(entry.tabId)) return;
+    if (!this.isOnPauseOrigin(entry)) {
+      this.resume(entry);
+      return;
+    }
+    if (entry.pauseTimer !== null || entry.wrapper.style.visibility === 'hidden') return;
     entry.pauseTimer = setTimeout(() => {
       entry.pauseTimer = null;
-      entry.wrapper.style.visibility = 'hidden';
+      if (this.isOnPauseOrigin(entry)) entry.wrapper.style.visibility = 'hidden';
     }, PARKED_PAUSE_DELAY_MS);
   }
 
@@ -122,11 +135,11 @@ class BrowserWebviewPoolImpl {
     entry.wrapper.style.removeProperty('visibility');
   }
 
-  setPausable(tabId: string, pausable: boolean): void {
+  setPauseOrigin(tabId: string, pauseOrigin: string | undefined): void {
     const entry = this.entries.get(tabId);
-    if (!entry || entry.pausable === pausable) return;
-    entry.pausable = pausable;
-    if (entry.wrapper.dataset.poolPresentation === 'parked') this.schedulePause(entry);
+    if (!entry || entry.pauseOrigin === pauseOrigin) return;
+    entry.pauseOrigin = pauseOrigin;
+    this.syncParkedPause(entry);
   }
 
   acquire(tabId: string): PoolEntry {
@@ -158,7 +171,7 @@ class BrowserWebviewPoolImpl {
       lastVisibleSize: null,
       activeOwner: null,
       presentationKey: '',
-      pausable: false,
+      pauseOrigin: undefined,
       pauseTimer: null,
     };
     this.applyParkedPresentation(entry);
@@ -254,7 +267,7 @@ class BrowserWebviewPoolImpl {
   unpinForAutomation(tabId: string): boolean {
     if (!this.pinned.delete(tabId)) return false;
     const entry = this.entries.get(tabId);
-    if (entry?.wrapper.dataset.poolPresentation === 'parked') this.schedulePause(entry);
+    if (entry) this.syncParkedPause(entry);
     this.firePinChange(tabId, false);
     return true;
   }
@@ -309,18 +322,25 @@ class BrowserWebviewPoolImpl {
     const onStartLoading = () => {
       entry.guestFailure = null;
     };
+    const onGuestCommit = () => {
+      if (entry.pauseOrigin) this.syncParkedPause(entry);
+    };
     const onGuestClose = () => this.fireGuestClose(entry.tabId);
 
     entry.webview.addEventListener('render-process-gone', onRenderProcessGone);
     entry.webview.addEventListener('unresponsive', onUnresponsive);
     entry.webview.addEventListener('responsive', onResponsive);
     entry.webview.addEventListener('did-start-loading', onStartLoading);
+    entry.webview.addEventListener('did-navigate', onGuestCommit);
+    entry.webview.addEventListener('dom-ready', onGuestCommit);
     entry.webview.addEventListener('close', onGuestClose);
     return () => {
       entry.webview.removeEventListener('render-process-gone', onRenderProcessGone);
       entry.webview.removeEventListener('unresponsive', onUnresponsive);
       entry.webview.removeEventListener('responsive', onResponsive);
       entry.webview.removeEventListener('did-start-loading', onStartLoading);
+      entry.webview.removeEventListener('did-navigate', onGuestCommit);
+      entry.webview.removeEventListener('dom-ready', onGuestCommit);
       entry.webview.removeEventListener('close', onGuestClose);
     };
   }

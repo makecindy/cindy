@@ -115,7 +115,7 @@ vi.mock('../../../lib/browserWebviewPool', () => ({
     release: vi.fn(),
     park: vi.fn(),
     projectToSlot: vi.fn(),
-    setPausable: vi.fn(),
+    setPauseOrigin: vi.fn(),
     peek: vi.fn(() => poolMocks.currentWrapper
       ? { wrapper: poolMocks.currentWrapper, webview: null }
       : null),
@@ -248,9 +248,10 @@ describe('BrowserTabBody navigation', () => {
     expect(browserNavigate).not.toHaveBeenCalled();
   });
 
-  it('lets a page pause only while it stays where its plugin asked for that', () => {
-    const studio = 'http://localhost:8792/_studio/';
-    const setPausable = vi.mocked(browserWebviewPool.setPausable);
+  it('passes the plugin pause origin to the page pool when the pooled wrapper changes', () => {
+    const pauseOrigin = 'http://localhost:8792';
+    const studio = `${pauseOrigin}/_studio/`;
+    const setPauseOrigin = vi.mocked(browserWebviewPool.setPauseOrigin);
     const show = (url: string, pauseOrigin?: string) => {
       browserState = makeBrowserState({ url });
       return renderBrowserTab(url, vi.fn(), true, {
@@ -258,20 +259,18 @@ describe('BrowserTabBody navigation', () => {
       });
     };
     const view = render(show(studio));
-    expect(setPausable).toHaveBeenLastCalledWith('tab-browser', false);
-    view.rerender(show(studio, 'http://localhost:8792'));
-    expect(setPausable).toHaveBeenLastCalledWith('tab-browser', true);
-    view.rerender(show('https://www.taptap.cn/', 'http://localhost:8792'));
-    expect(setPausable).toHaveBeenLastCalledWith('tab-browser', false);
-    view.rerender(show(studio + '?view=wall', 'http://localhost:8792'));
-    expect(setPausable).toHaveBeenLastCalledWith('tab-browser', true);
+    expect(setPauseOrigin).toHaveBeenLastCalledWith('tab-browser', undefined);
+    view.rerender(show(studio, pauseOrigin));
+    expect(setPauseOrigin).toHaveBeenLastCalledWith('tab-browser', pauseOrigin);
+    const calls = setPauseOrigin.mock.calls.length;
+    view.rerender(show('https://www.taptap.cn/', pauseOrigin));
+    expect(setPauseOrigin).toHaveBeenCalledTimes(calls);
 
-    const calls = setPausable.mock.calls.length;
     browserState = makeBrowserState({ url: studio, wrapper: document.createElement('div') });
     view.rerender(renderBrowserTab(studio, vi.fn(), true, {
-      pluginPreview: { instanceId: '_root__taptap-play', dataOwnerId: 'owner', pauseOrigin: 'http://localhost:8792' },
+      pluginPreview: { instanceId: '_root__taptap-play', dataOwnerId: 'owner', pauseOrigin },
     }));
-    expect(setPausable.mock.calls.slice(calls)).toEqual([['tab-browser', true]]);
+    expect(setPauseOrigin.mock.calls.slice(calls)).toEqual([['tab-browser', pauseOrigin]]);
   });
 
   it('keeps the pause request when a saved tab is restored', () => {
