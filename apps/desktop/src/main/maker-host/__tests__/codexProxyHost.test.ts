@@ -12647,6 +12647,28 @@ describe('Codex HTTP 429 budget responses', () => {
     expect(requests).toBe(1);
   });
 
+  it('does not add a reset time for a text-only usage limit outside local custom Responses', async () => {
+    const error = {
+      type: 'usage_limit_reached', code: 'usage_limit_reached',
+      message: 'The usage limit has been reached. Try again at 7:50 PM.',
+    };
+    const requests = await withGateway(error, async (url, host) => {
+      host.registerComposed('budget-session', 'budget-thread', '');
+      const response = await fetch(url + '/v1/responses', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'thread-id': 'budget-thread',
+          'x-codex-turn-metadata': JSON.stringify({ thread_id: 'budget-thread', turn_id: 'budget-turn', request_kind: 'turn' }),
+        },
+        body: JSON.stringify({ model: 'gpt-5.4', input: 'hello' }),
+      });
+      expect(response.status).toBe(429);
+      expect(await response.json()).toEqual({ error });
+    });
+    expect(requests).toBe(1);
+  });
+
 });
 
 it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 responses without leaking bodies', async () => {
