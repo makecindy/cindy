@@ -1,3 +1,4 @@
+import { PI_CONTEXT_PREFLIGHT_MESSAGE } from '@cindy/maker-shared/context-overflow-error';
 import { isPiPlan, PiPlan } from './plan.js';
 import { markPiResponsesCompletion, type PiResponsesCompletion } from './responses-completion.js';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
@@ -178,6 +179,7 @@ export interface PiTranslateContext {
   replyPhase: 'delivered' | 'agent-ended' | 'threshold-compaction' | null;
   pendingAssistantError: PiPendingAssistantError | null;
   requestWindowExceeded?: boolean;
+  requestWindowEstimate?: { estimatedInput: number; inputBudget: number };
   terminalAssistantErrorEmitted: boolean;
   turnWallClockStartedAt: number;
   tokenSpeed: CalibratedTokenSpeedMeter;
@@ -1172,6 +1174,7 @@ function translatePiEventInternal(
     }
     case 'agent_start': {
       ctx.requestWindowExceeded = false;
+      ctx.requestWindowEstimate = undefined;
       ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
       ctx.activeMessageApi = undefined;
@@ -1611,12 +1614,17 @@ function translatePiEventInternal(
           ? Math.round(calibratedElapsedMs)
           : ctx.generationDurationMs;
       const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx);
+      const estimate = ctx.requestWindowEstimate;
+      const estimateDetail = estimate
+        ? ` Estimated input: ${estimate.estimatedInput} tokens. Available input budget: ${estimate.inputBudget} tokens.`
+        : '';
       const pendingAssistantError = hostAbortRequested ? null : ctx.requestWindowExceeded ? {
-        message: 'Even with shortened tool results, this request may exceed the context window. Compact the task or start a new task with smaller inputs.',
+        message: PI_CONTEXT_PREFLIGHT_MESSAGE + ' The request was not sent to the model.' + estimateDetail,
         sdkError: 'Pi estimated context overflow before sending the request',
         reason: CONTEXT_OVERFLOW_REASON,
       } : ctx.pendingAssistantError;
       ctx.requestWindowExceeded = false;
+      ctx.requestWindowEstimate = undefined;
       const outputLimited = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
         && ctx.finalAssistantStopReason === 'length'

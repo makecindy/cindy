@@ -298,7 +298,7 @@ setTimeout(() => process.exit(0), 60000).unref();
     : options.hang
       ? ''
     : options.windowOverflow
-      ? `process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:request-window', statusText: 'overflow' }) + '\\n');
+      ? `process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:request-window', statusText: 'overflow:200:100' }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted', content: [{ type: 'text', text: 'partial' }] } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');`

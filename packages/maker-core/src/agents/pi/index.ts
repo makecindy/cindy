@@ -5829,7 +5829,21 @@ export class PiAgent extends BaseAgent {
               return;
             }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_WINDOW_STATUS) {
-              if (ctx.isStreaming && event.statusText === 'overflow') ctx.requestWindowExceeded = true;
+              const status = event.statusText;
+              const match = typeof status === 'string'
+                ? /^overflow:([0-9]+):([0-9]+)$/.exec(status)
+                : null;
+              if (ctx.isStreaming && (match || status === 'overflow')) {
+                ctx.requestWindowExceeded = true;
+                if (match) {
+                  const estimatedInput = Number(match[1]);
+                  const inputBudget = Number(match[2]);
+                  if (Number.isSafeInteger(estimatedInput) && Number.isSafeInteger(inputBudget)
+                    && estimatedInput > inputBudget) {
+                    ctx.requestWindowEstimate = { estimatedInput, inputBudget };
+                  }
+                }
+              }
               return;
             }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {

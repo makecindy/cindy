@@ -1074,7 +1074,7 @@ function main() {
         safeAppendTranscript(state, { type: 'cindy.subagent.child_event', at: Date.now(), childId: task.childId, event: event });
         if (event.type === 'extension_ui_request') {
           if (event.method === 'setStatus' && event.statusKey === ${JSON.stringify(CINDY_PI_WINDOW_STATUS)}) {
-            if (event.statusText === 'overflow') {
+            if (/^overflow(?::[0-9]+:[0-9]+)?$/.test(event.statusText ?? '')) {
               windowError = 'The subagent request may exceed the context window even after shortening tool results. Retry with smaller inputs.';
             }
             return;

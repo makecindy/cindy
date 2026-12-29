@@ -20826,6 +20826,7 @@
       "piBundledNodeMissing": "Auf dem Remote-Host fehlt die Laufzeitumgebung (Node.js). Klappe den Host unter Einstellungen → Remote-Rechner auf und klicke zuerst bei Claude Code oder Codex auf „Installieren“ (beide enthalten Node.js). Starte dann eine Pi-Aufgabe.",
       "remoteCompactEncryptedContent": "Die Kontextkomprimierung ist fehlgeschlagen, weil das Modell den verschlüsselten Verlauf nicht lesen konnte. Die automatische Fortsetzung wurde nicht abgeschlossen. Versuche es erneut, um eine Wiederherstellung zu versuchen.",
       "inputItemLimit": "Die Anfrage enthält zu viele Eingabeelemente. Starte eine neue Aufgabe mit den Angaben, die du zum Fortfahren brauchst.",
+      "piContextPreflight": "Cindy schätzt, dass diese Anfrage das Kontextfenster überschreiten könnte. Sie wurde nicht an das Modell gesendet. Komprimiere den Aufgabenkontext oder starte eine neue Aufgabe mit kürzeren Eingaben.",
       "contextOverflow": "Diese Anfrage überschreitet das Kontextlimit des Modells. Starte eine neue Aufgabe mit deinem Ziel und den Angaben, die du zum Fortfahren brauchst. Große Eingaben oder Anhänge kannst du aufteilen.",
       "attachmentAccessDeniedTitle": "Cindy kann den ursprünglichen Anhang nicht lesen. Die Nachricht wurde nicht gesendet.",
       "attachmentSourceUnavailableNamed": "Der Anhang „{{name}}“ ist nicht mehr verfügbar",

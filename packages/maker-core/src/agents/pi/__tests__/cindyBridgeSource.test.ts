@@ -2725,7 +2725,7 @@ describe('cindy-bridge extension source', () => {
     changedTokens = 91_024;
     await fire('before_provider_request', { payload: { ...payload, instructions: base.instructions + 'x' } }, changedSystemCtx);
     expect(changedSystemCtx.abort).toHaveBeenCalledOnce();
-    expect(changedSystemCtx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+    expect(changedSystemCtx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', expect.stringMatching(/^overflow:[0-9]+:[0-9]+$/));
 
     const unknownCtx = makeCtx();
     await fire('before_provider_request', { payload: base }, unknownCtx);
@@ -2842,7 +2842,7 @@ describe('cindy-bridge extension source', () => {
     const next = await fire('before_provider_request', { payload }, ctx);
     expect(next).toBeUndefined();
     expect(ctx.abort).toHaveBeenCalledOnce();
-    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', expect.stringMatching(/^overflow:[0-9]+:[0-9]+$/));
   });
 
   it('rejects trust when the wire model changes between requests', async () => {
@@ -3000,7 +3000,7 @@ describe('cindy-bridge extension source', () => {
     expect(adaptive.max_tokens).toBeLessThan(thinking.budget_tokens);
     expect(ctx.abort).not.toHaveBeenCalled();
     await prepare({ ...payload, system: '界'.repeat(25000) });
-    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', expect.stringMatching(/^overflow:[0-9]+:[0-9]+$/));
     expect(ctx.abort).toHaveBeenCalledTimes(1);
   });
 
@@ -3020,7 +3020,7 @@ describe('cindy-bridge extension source', () => {
     expect(next.input[0].output[0].text).toMatch(/^(?:😀)+\n\[Tool output shortened/);
     expect(ctx.abort).not.toHaveBeenCalled();
     await prepare({ ...payload, instructions: 'a'.repeat(40000) });
-    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', expect.stringMatching(/^overflow:[0-9]+:[0-9]+$/));
     expect(ctx.abort).toHaveBeenCalledTimes(1);
     expect(payload.input[0]!.output[0]).toEqual({ type: 'input_text', text });
   });

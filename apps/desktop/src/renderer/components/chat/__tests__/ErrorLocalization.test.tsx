@@ -178,6 +178,30 @@ it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a re
   expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
 });
 
+it('describes a Pi preflight overflow in the live banner and saved error card', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const legacy = 'Even with shortened tool results, this request may exceed the context window. Compact the task or start a new task with smaller inputs.';
+  const details = 'Estimated input: 275010 tokens. Available input budget: 267904 tokens.';
+  const message = `${legacy} The request was not sent to the model. ${details}`;
+  const { rerender } = render(
+    <I18nextProvider i18n={i18n}>
+      <ErrorBanner error={message} agentKind="pi" errorReason="context-overflow" onRetry={vi.fn()} />
+    </I18nextProvider>,
+  );
+  expect(screen.getByText(/尚未发送给模型/)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+  expect(screen.getByText(message)).toBeTruthy();
+
+  rerender(
+    <I18nextProvider i18n={i18n}>
+      <ErrorMessageCard message={legacy} reason="context-overflow" />
+    </I18nextProvider>,
+  );
+  expect(screen.getByText(/尚未发送给模型/)).toBeTruthy();
+});
+
 describe('companion default model hint', () => {
   const unknown = '[MODEL_CONTEXT_USAGE_UNKNOWN] The context cannot be verified';
   const show = async (locale: keyof typeof locales, error: string, surface: 'live' | 'tail', props: { sessionSource?: string; deviceLinkDeviceId?: string; remoteHostId?: string; agentDeviceId?: string }) => {

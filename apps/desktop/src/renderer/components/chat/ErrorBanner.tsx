@@ -996,6 +996,7 @@ export function ErrorBanner({
     explain = undefined;
   }
   const canShowErrorDetails =
+    errorReasonI18nKey === 'chat.errorBanner.piContextPreflight' ||
     codexStartupAuthBlocked ||
     isReconnectStalled ||
     piCloudContextRecovery ||

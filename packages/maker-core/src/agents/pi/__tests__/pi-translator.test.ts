@@ -1675,6 +1675,7 @@ describe('pi translator', () => {
     const { queue, events } = makeQueue();
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     ctx.requestWindowExceeded = true;
+    ctx.requestWindowEstimate = { estimatedInput: 275010, inputBudget: 267904 };
     if (stopped) markPiHostAbortRequested(ctx);
     translatePiEvent(ev({
       type: 'message_end',
@@ -1684,9 +1685,18 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
     const errors = events.filter(e => e.type === 'error');
     expect(errors).toHaveLength(stopped ? 0 : 1);
-    if (!stopped) expect(errors[0]?.data).toMatchObject({ reason: 'context-overflow', isTerminal: true });
+    if (!stopped) {
+      expect(errors[0]?.data).toMatchObject({
+        reason: 'context-overflow',
+        isTerminal: true,
+        message: expect.stringContaining(
+          'The request was not sent to the model. Estimated input: 275010 tokens. Available input budget: 267904 tokens.',
+        ),
+      });
+    }
     expect(events.find(e => e.type === 'done')?.data).toMatchObject({ status: stopped ? 'cancelled' : 'failed' });
     expect(ctx.requestWindowExceeded).toBe(false);
+    expect(ctx.requestWindowEstimate).toBeUndefined();
   });
 
   it('tags a terminal xAI prompt-length error as context-overflow', () => {
