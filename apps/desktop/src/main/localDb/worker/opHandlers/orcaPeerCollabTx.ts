@@ -223,6 +223,7 @@ export type OrcaPeerCollabTxArgs =
       messageId: string;
       coordinatorChecked?: boolean;
       coordinatorInQueue?: boolean;
+      coordinatorRetryable?: boolean;
       coordinatorMergedIntoId?: string;
       coordinatorUncertain?: boolean;
       coordinatorRemoved?: boolean;
@@ -2153,7 +2154,8 @@ export function runOrcaPeerCollabTransaction(
       const inQueue =
         args.coordinatorInQueue === true
         || (args.coordinatorChecked !== true && snapshotEntry.state === 'plain_queued');
-      if (inQueue && !hasActiveUserRow) {
+      const liveInRecipient = args.coordinatorRetryable === true || (inQueue && !hasActiveUserRow);
+      if (liveInRecipient) {
         if (!memberCheck.ok || !linkMatches) {
           const voidCode = !memberCheck.ok ? memberCheck.errorCode : 'LINK_EPOCH_MISMATCH';
           const voidMsg = !memberCheck.ok ? memberCheck.message : 'Peer link inactive or epoch changed before retry';

@@ -183,6 +183,7 @@ export interface OrcaPeerCollabStore {
     messageId: string;
     coordinatorChecked?: boolean;
     coordinatorInQueue?: boolean;
+    coordinatorRetryable?: boolean;
     coordinatorMergedIntoId?: string;
     coordinatorUncertain?: boolean;
     coordinatorRemoved?: boolean;
@@ -400,6 +401,7 @@ export function createOrcaPeerCollabStore(
         messageId: params.messageId,
         ...(params.coordinatorChecked ? { coordinatorChecked: true } : {}),
         ...(params.coordinatorInQueue ? { coordinatorInQueue: true } : {}),
+        ...(params.coordinatorRetryable ? { coordinatorRetryable: true } : {}),
         ...(params.coordinatorMergedIntoId ? { coordinatorMergedIntoId: params.coordinatorMergedIntoId } : {}),
         ...(params.coordinatorUncertain ? { coordinatorUncertain: true } : {}),
         ...(params.coordinatorRemoved ? { coordinatorRemoved: true } : {}),

@@ -885,6 +885,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       const recoveryFlight = (async (): Promise<Awaited<ReturnType<OrcaPeerCollabHub['sendPeerMessage']>>> => {
         let coordinatorChecked = false;
         let coordinatorInQueue = false;
+        let coordinatorRetryable = false;
         let coordinatorMergedIntoId: string | undefined;
         let coordinatorUncertain = false;
         let coordinatorRemoved = false;
@@ -953,6 +954,20 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
           if (coordinator.hasUncertainPeerSteerItem(effectiveMsg.recipientSessionId, effectiveMsg.id)) {
             coordinatorUncertain = true;
           }
+          if (coordinator.hasUncertainPeerDeliveryRecovery(effectiveMsg.recipientSessionId, effectiveMsg.id)) {
+            coordinatorUncertain = true;
+          } else {
+            const retryableSurvivorId = coordinator.getRetryablePeerDeliverySurvivorId(
+              effectiveMsg.recipientSessionId,
+              effectiveMsg.id,
+            );
+            if (retryableSurvivorId) {
+              coordinatorRetryable = true;
+              if (retryableSurvivorId !== effectiveMsg.id && !coordinatorMergedIntoId) {
+                coordinatorMergedIntoId = retryableSurvivorId;
+              }
+            }
+          }
           const receipt = await coordinator.checkPeerDeliveryReceipt(effectiveMsg.recipientSessionId, effectiveMsg.id);
           if (receipt === 'read-error') {
             return {
@@ -986,6 +1001,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
             messageId: effectiveMsg.id,
             ...(coordinatorChecked ? { coordinatorChecked: true } : {}),
             ...(coordinatorInQueue ? { coordinatorInQueue: true } : {}),
+            ...(coordinatorRetryable ? { coordinatorRetryable: true } : {}),
             ...(coordinatorMergedIntoId ? { coordinatorMergedIntoId } : {}),
             ...(coordinatorUncertain ? { coordinatorUncertain: true } : {}),
             ...(coordinatorRemoved ? { coordinatorRemoved: true } : {}),

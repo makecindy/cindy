@@ -1548,6 +1548,7 @@ export class AgentInputCoordinator {
   private readonly undispatchedQueueHeadRecoveries = new WeakSet<object>();
   private readonly inFlightPeerSteerClientIds = new Map<string, Map<string, number>>();
   private readonly undispatchedActiveTurnRecoveries = new WeakSet<object>();
+  private readonly deliveryUncertainRecoveries = new WeakSet<object>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
   private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
 
@@ -2154,6 +2155,55 @@ export class AgentInputCoordinator {
       else counts.set(id, next);
     }
     if (counts.size === 0) this.inFlightPeerSteerClientIds.delete(sessionId);
+  }
+
+  private getRetryableActiveTurnRecoveryItems(state: SessionInputState | undefined): AgentInputQueuedMessage[] {
+    if (!state) return [];
+    const recovery = state.recovery;
+    if (recovery?.kind !== 'active-turn') return [];
+    if (!this.undispatchedActiveTurnRecoveries.has(recovery)) return [];
+    if (this.deliveryUncertainRecoveries.has(recovery)) return [];
+    const batch = this.persistedBatchFollowers.get(recovery.item);
+    return batch?.followers.length ? [recovery.item, ...batch.followers] : [recovery.item];
+  }
+
+  getRetryablePeerDeliverySurvivorId(sessionId: string, messageId: string): string | null {
+    if (!messageId) return null;
+    const state = this.states.get(sessionId);
+    for (const item of this.getRetryableActiveTurnRecoveryItems(state)) {
+      const ids = new Set<string>();
+      this.collectPeerItemClientIds(item, ids);
+      if (ids.has(messageId)) {
+        return item.orcaPeerDelivery?.teamMessageId ?? item.clientId;
+      }
+    }
+    return null;
+  }
+
+  hasRetryablePeerDelivery(sessionId: string, messageId: string): boolean {
+    return this.getRetryablePeerDeliverySurvivorId(sessionId, messageId) !== null;
+  }
+
+  hasUncertainPeerDeliveryRecovery(sessionId: string, messageId: string): boolean {
+    if (!messageId) return false;
+    const state = this.states.get(sessionId);
+    const recovery = state?.recovery;
+    if (!recovery || !this.deliveryUncertainRecoveries.has(recovery)) return false;
+    if (recovery.kind === 'active-turn') {
+      const batch = this.persistedBatchFollowers.get(recovery.item);
+      const items = batch?.followers.length ? [recovery.item, ...batch.followers] : [recovery.item];
+      for (const item of items) {
+        const ids = new Set<string>();
+        this.collectPeerItemClientIds(item, ids);
+        if (ids.has(messageId)) return true;
+      }
+      return false;
+    }
+    const head = state.pendingQueue.find((queued) => queued.clientId === recovery.clientId);
+    if (!head) return false;
+    const ids = new Set<string>();
+    this.collectPeerItemClientIds(head, ids);
+    return ids.has(messageId);
   }
 
   getInFlightPeerDeliveryClientIds(sessionId: string): string[] {
@@ -3547,7 +3597,9 @@ export class AgentInputCoordinator {
     const activeItems = state.activeTurn?.batchItems ?? (state.activeTurn?.item ? [state.activeTurn.item] : []);
     const active = activeItems.find(matches);
     if (active) return active;
-    return state.directSteeringItems.find(matches) ?? null;
+    const direct = state.directSteeringItems.find(matches);
+    if (direct) return direct;
+    return this.getRetryableActiveTurnRecoveryItems(state).find(matches) ?? null;
   }
 
   getMergedPeerSurvivorClientId(sessionId: string, clientId: string): string | null {
@@ -3562,7 +3614,12 @@ export class AgentInputCoordinator {
         return 'read-error';
       }
     }
-    if (this.hasUncertainPeerSteerItem(sessionId, clientId)) return 'uncertain';
+    if (
+      this.hasUncertainPeerSteerItem(sessionId, clientId)
+      || this.hasUncertainPeerDeliveryRecovery(sessionId, clientId)
+    ) {
+      return 'uncertain';
+    }
     const mergedSurvivor = this.findMergedPeerSurvivor(sessionId, clientId);
     if (mergedSurvivor) {
       return isUncertainPeerSteerItem(mergedSurvivor) ? 'uncertain' : 'merged';
@@ -9886,6 +9943,7 @@ export class AgentInputCoordinator {
         latest.stickyError = null;
         latest.recovery = { kind: 'queue-head', clientId: head.clientId };
         if (!deliveryUncertain) this.undispatchedQueueHeadRecoveries.add(latest.recovery);
+        else this.deliveryUncertainRecoveries.add(latest.recovery);
         if (err instanceof RemoteAccountReadUnavailable && this.manualUiInputs.has(head) && !isAutomaticOriginItem(head)
           && !head.sourcePlugin && !head.botTaskCoordination) {
           if (this.drainRowAtFront(sessionId, latest, head.clientId) !== head) {
@@ -9996,8 +10054,13 @@ export class AgentInputCoordinator {
       clearErrorProjectionSignals(latest);
       latest.stickyError = null;
       const schedulerOrigin = this.setActiveTurnRecovery(
-        latest, sharedSessionReconnectUndispatched ? null : head, { persistedFailure: !rewound, undispatched: true },
+        latest,
+        sharedSessionReconnectUndispatched ? null : head,
+        { persistedFailure: !rewound, ...(!deliveryUncertain ? { undispatched: true } : {}) },
       ) === 'dropped-scheduler';
+      if (deliveryUncertain && latest.recovery) {
+        this.deliveryUncertainRecoveries.add(latest.recovery);
+      }
       latest.activeTurn = null;
       const recovering = !rewound && this.recoverPersistedSchedulerPreparation(sessionId, latest, active, head, errorMessage(err), err);
       for (const item of items) {
@@ -11527,6 +11590,7 @@ export class AgentInputCoordinator {
       state.stickyError = null;
       const schedulerOrigin = this.setActiveTurnRecovery(state, item, {
         persistedFailure: true,
+        undispatched: true,
       }) === 'dropped-scheduler';
       this.splitBatchBeforeDispatch(sessionId, state, active, item);
       this.notifyUndispatchedUserTurn(sessionId, item, 'failed', message);
@@ -11591,13 +11655,13 @@ export class AgentInputCoordinator {
         return;
       }
       this.notifyUndispatchedUserTurn(sessionId, item, 'cancelled');
-      this.setActiveTurnRecovery(state, item);
+      this.setActiveTurnRecovery(state, item, { undispatched: true });
       this.splitBatchBeforeDispatch(sessionId, state, active, item);
       return;
     }
     if (active.persisted) {
       this.notifyUndispatchedUserTurn(sessionId, item, 'cancelled');
-      if (preserveQueue) this.setActiveTurnRecovery(state, item);
+      if (preserveQueue) this.setActiveTurnRecovery(state, item, { undispatched: true });
       return;
     }
     if (!preserveQueue) {
