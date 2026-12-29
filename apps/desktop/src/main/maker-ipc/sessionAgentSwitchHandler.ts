@@ -57,7 +57,9 @@ import {
   type DbEngineKind,
 } from '../../shared/agentKindConversion.js';
 import {
+  cancelPendingSessionRuntimeMutation,
   captureSessionRuntimeOverrideCleanup,
+  getPendingSessionRuntimeMutation,
   recordSessionRuntimeRouteChange,
   sanitizeRouteChangeReason,
   type SessionRuntimeRouteChangeActor,
@@ -2504,6 +2506,15 @@ export function applyPendingAgentSwitchIfIdle(
     const intent = deps.pendingSwitches?.get(sessionId);
     if (!intent) return;
     const intentRevision = deps.pendingSwitches?.revision?.(sessionId);
+    const runtimePending = intent.rememberAgentSelection ? getPendingSessionRuntimeMutation(sessionId) : null;
+    const cancelRejectedRuntimePending = () => {
+      if (runtimePending?.source === 'agent' && runtimePending.profile.agentKind === intent.targetAgentKind
+        && runtimePending.profile.model === intent.model
+        && (runtimePending.profile.providerId ?? null) === (intent.providerId ?? null)
+        && getPendingSessionRuntimeMutation(sessionId) === runtimePending) {
+        cancelPendingSessionRuntimeMutation(sessionId, runtimePending.generation);
+      }
+    };
     const live = deps.getLiveSession(sessionId);
     if (live?.isTurnRunning()) return;
     const preparation = new AbortController();
@@ -2712,6 +2723,7 @@ export function applyPendingAgentSwitchIfIdle(
           if (clearRejectedSelection && deps.pendingSwitches.clearIfRevision && intentRevision !== undefined) {
             try {
               if (await clearPendingAgentSwitchIfUnchanged(deps.pendingSwitches, sessionId, { intent, revision: intentRevision })) {
+                cancelRejectedRuntimePending();
                 deps.onPendingSwitchChanged?.(sessionId, null);
               }
             } catch {
@@ -2720,6 +2732,7 @@ export function applyPendingAgentSwitchIfIdle(
           } else {
             try {
               await deps.pendingSwitches.clear(sessionId);
+              cancelRejectedRuntimePending();
               deps.onPendingSwitchChanged?.(sessionId, null);
             } catch {
               deps.log.warn('agent-switch: could not clear the unavailable selection', { sessionId });

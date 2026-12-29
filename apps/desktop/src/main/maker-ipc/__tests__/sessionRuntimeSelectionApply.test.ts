@@ -53,6 +53,7 @@ import { createPendingSessionRuntimeControlSettlement } from '../pendingSessionR
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter.js';
 import {
   createCanApplyAutomaticRuntimeSelection,
+  createReadSessionRuntimeProfiles,
   createSelectSameAgentModel,
 } from '../sessionRuntimeSelectionLanding.js';
 import { createSetSessionEffort, createSetSessionFastMode, createStagePendingUserRuntimeAxis } from '../sessionRuntimeAxisSettings.js';
@@ -582,8 +583,12 @@ describe('remembering a local model', () => {
     ...[true, false].flatMap(targetFastAllowed => [false, true].map(coldAxis =>
       ({ targetFastAllowed, reason: 'model-group' as const, busy: 'tracker' as const, axis: 'fast' as const,
         productionCallback: true, coldAxis, activeOverride: !coldAxis, uiAxis: true }))),
-  ].map(test => ({ engine: 'codex' as 'codex' | 'pi', targetFastAllowed: undefined as boolean | undefined, ...test })))(
-    'restores a busy $engine tool choice only when explicit ($reason, $busy, $axis, callback=$productionCallback, cold-axis=$coldAxis, override=$activeOverride, ui=$uiAxis, target-fast=$targetFastAllowed)', async ({ reason, busy, axis, productionCallback, coldAxis, activeOverride, uiAxis, engine, targetFastAllowed }) => {
+    ...(['deterministic', 'unavailable', 'window-unknown', 'transient', 'new-generation', 'owner-change', 'unrelated'] as const).map(rejection =>
+      ({ rejection, reason: 'explicit' as const, busy: 'tracker' as const, axis: undefined,
+        productionCallback: true, coldAxis: false, activeOverride: true, uiAxis: false })),
+  ].map(test => ({ engine: 'codex' as 'codex' | 'pi', targetFastAllowed: undefined as boolean | undefined,
+    rejection: undefined as 'deterministic' | 'unavailable' | 'window-unknown' | 'transient' | 'new-generation' | 'owner-change' | 'unrelated' | undefined, ...test })))(
+    'restores a busy $engine tool choice only when explicit ($reason, $busy, $axis, callback=$productionCallback, cold-axis=$coldAxis, override=$activeOverride, ui=$uiAxis, target-fast=$targetFastAllowed, rejection=$rejection)', async ({ reason, busy, axis, productionCallback, coldAxis, activeOverride, uiAxis, engine, targetFastAllowed, rejection }) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-pending-restart-'));
     const file = path.join(directory, 'sessions.db');
     let sqlite = new Database(file);
@@ -667,11 +672,13 @@ describe('remembering a local model', () => {
           expect(result.effectiveProfile).toEqual(effectiveOverride);
         }
         expect(result).toMatchObject({ effectiveBoundary: 'next_send' });
-        const followup = await writer({ targetSessionId: id, expectedGeneration: result.generation,
-          patch: { effort: 'high' } });
-        expect(followup).toMatchObject({ ok: true, status: 'deferred', pendingMutation: { profile: { providerId: 'codex-target' } } });
-        if (followup.ok) expect(followup.generation).toBe(getSessionRuntimeControlSnapshot(id).generation);
-        if (activeOverride) expect(projectSessionRuntimeControl(id, baseline).runtimeEffective).toEqual(effectiveOverride);
+        if (!rejection) {
+          const followup = await writer({ targetSessionId: id, expectedGeneration: result.generation,
+            patch: { effort: 'high' } });
+          expect(followup).toMatchObject({ ok: true, status: 'deferred', pendingMutation: { profile: { providerId: 'codex-target' } } });
+          if (followup.ok) expect(followup.generation).toBe(getSessionRuntimeControlSnapshot(id).generation);
+          if (activeOverride) expect(projectSessionRuntimeControl(id, baseline).runtimeEffective).toEqual(effectiveOverride);
+        }
       }
     }
     expect(f.row.providerId).toBe('openai');
@@ -767,6 +774,63 @@ describe('remembering a local model', () => {
       if (axis === 'effort') expect(axisPorts.rememberTaskEffort).toHaveBeenCalledExactlyOnceWith(id, 'low');
       if (axis === 'effort' && reason === 'model-group') expect(peekModelGroupSessionBinding(id)?.taskEffortLevel).toBe('low');
       if (activeOverride) expect(projectSessionRuntimeControl(id, baseline).runtimeEffective).toEqual(effectiveOverride);
+    }
+    if (rejection) {
+      options.busy = false;
+      nativeBusy.mockReturnValue(false);
+      const replacement = { ...baseline, providerId: 'newer-choice' };
+      const replacePending = () => acceptSessionRuntimeMutation({ sessionId: id,
+        source: 'agent', profile: replacement, deferred: true });
+      if (rejection === 'unrelated') replacePending();
+      const initialPending = getPendingSessionRuntimeMutation(id);
+      expect(initialPending?.profile.providerId).toBe(rejection === 'unrelated' ? 'newer-choice' : 'codex-target');
+      const clear = f.pendingSwitches.clearIfRevision!.bind(f.pendingSwitches);
+      f.pendingSwitches.clearIfRevision = async (...args) => {
+        const result = await clear(...args);
+        if (rejection === 'owner-change') {
+          clearSessionRuntimeControlState(id);
+          for (let generation = 1; generation < initialPending!.generation; generation++) replacePending();
+        }
+        if (rejection === 'new-generation' || rejection === 'owner-change') replacePending();
+        return result;
+      };
+      const code = rejection === 'transient' ? 'HARNESS_SWITCH_NOT_READY'
+        : rejection === 'unavailable' ? 'MODEL_SELECTION_UNAVAILABLE'
+        : rejection === 'window-unknown' ? 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' : 'MODEL_CONTEXT_USAGE_UNKNOWN';
+      await expect(applyPendingAgentSwitchIfIdle({ ...f.agentSwitchDeps,
+        pendingSwitches: f.pendingSwitches, getLiveSession: f.getSession, log: f.log,
+        selectSameAgentModel: vi.fn(async () => { throw createIpcError(code, 'fixture selection refused'); }),
+      } as unknown as MakerSessionAgentSwitchHandlerDeps, id)).rejects.toMatchObject({ code });
+      const profiles = await createReadSessionRuntimeProfiles({
+        maker: { getSessionMeta: async () => f.row, getSession: f.getSession },
+        agentSwitchPending: f.pendingSwitches, log: f.log,
+      } as unknown as Parameters<typeof createReadSessionRuntimeProfiles>[0])(id);
+      if (rejection === 'transient') {
+        expect(f.pendingSwitches.get(id)).toBeDefined();
+        expect((await f.choices.read(id))?.choice.kind).toBe('manual');
+        expect(getPendingSessionRuntimeMutation(id)).toBe(initialPending);
+      } else {
+        expect(f.pendingSwitches.get(id)).toBeUndefined();
+        expect(await f.choices.read(id)).toBeNull();
+        if (rejection === 'deterministic' || rejection === 'unavailable' || rejection === 'window-unknown') {
+          const selection = vi.fn(applySessionRuntimeSelection);
+          const work: Promise<void>[] = [];
+          createPendingSessionRuntimeControlSettlement({ applySessionRuntimeSelection: selection,
+            runtimeSelectionRequiresModelWindowConfirmation: () => false,
+            onSettlementWork: (_id, task) => { work.push(task); },
+            broadcastSessionRuntimeProjection: vi.fn(), onTurnErrorEvent: vi.fn(),
+            getSessionDbAgentKind: () => engine, broadcastToAllWindows: vi.fn(), log: f.log,
+          })(id, 'after-rejected-selection');
+          await Promise.all(work);
+          expect(selection).not.toHaveBeenCalled();
+          expect(profiles?.pendingMutation).toBeNull();
+          expect(profiles?.effective).toMatchObject(effectiveOverride);
+        } else {
+          expect(profiles?.pendingMutation?.profile).toEqual(replacement);
+        }
+      }
+      expect(f.row.providerId).toBe('openai');
+      return;
     }
     const saved = await f.choices.read(id);
     sqlite.close();
