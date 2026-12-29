@@ -2933,6 +2933,37 @@ it('isolates account text approval from existing oneshot and decision privileges
   expect(await request({ callId: 'call-1' })).toMatchObject({ errorCode: 'UNSUPPORTED_CAPABILITY' });
 });
 
+it.each([1, 2])('enforces shared concurrency in both directions at limit %i', async limit => {
+  const ghost = fakeGhost({ model: { models: ['account_text'], text: ['oneshot'] } });
+  ghost.approvedCindyModelActions = ['account_text'];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const accountText = vi.fn(async () => ({ ok: false as const, errorCode: 'CANCELLED', message: 'cancelled' }));
+  const { slot } = makeSlot({
+    getGhost: () => ghost,
+    getInflightLimit: () => limit,
+    accountText,
+    oneshotText: async () => { await gate; return { ok: true, text: 'ok' }; },
+  });
+  const one = () => slot.handleModelRequest('art', { kind: 'oneshot_text', prompt: 'hi' });
+  const account = () => slot.handleModelRequest('art', { kind: 'account_text', providerId: 'openai', model: 'gpt-5.5', prompt: 'hi' });
+  const running = Array.from({ length: limit }, one);
+  expect(await account()).toMatchObject({ errorCode: 'BUSY' });
+  expect(accountText).not.toHaveBeenCalled();
+  release();
+  await Promise.all(running);
+
+  const pending = account();
+  const others = Array.from({ length: limit - 1 }, one);
+  expect(slot.anyInflightWork()).toBe(limit > 1);
+  expect(slot.hasInflightWorkFor('art')).toBe(limit > 1);
+  expect(await one()).toMatchObject({ errorCode: 'RATE_LIMITED' });
+  expect(await pending).toMatchObject({ errorCode: 'CANCELLED' });
+  await Promise.all(others);
+  expect(await one()).toMatchObject({ ok: true });
+  expect(slot.anyInflightWork()).toBe(false);
+});
+
 it('validates callId, instance identity, abort, lifecycle errors, logging, and concurrency for account_text', async () => {
   let ghost = fakeGhost({ model: { models: ['account_text'], text: ['oneshot'] } });
   ghost.approvedCindyModelActions = ['account_text'];
