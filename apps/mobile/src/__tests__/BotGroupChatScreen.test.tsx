@@ -12910,4 +12910,127 @@ describe('group composer draft persistence', () => {
     await act(async () => { await Promise.resolve(); });
     expect(h.row.value).toBe('话题待恢复消息 A');
   });
+
+  it('resets the persisted sendAttempt before saving when toggling alsoSendToMain so a restart does not reuse the old clientId', async () => {
+    h.chat.server = true;
+    const threadRootId = '22222222-2222-4222-8222-222222222222';
+    const hosted = group({
+      id: 'g-also-send-resets-attempt',
+      serverBacked: true,
+      openPlan: null,
+      messages: [message(threadRootId, 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '主消息' })],
+    });
+    const scope = { deviceId: '', groupId: 'g-also-send-resets-attempt', topicId: threadRootId };
+    saveBotGroupComposerDraft(scope, {
+      text: '需要同步到主群的话题草稿',
+      alsoSendToMain: false,
+      sendAttempt: {
+        clientId: 'cid-prior-cross-post',
+        text: '需要同步到主群的话题草稿',
+        division: false,
+        attachmentIds: [],
+        mentions: { all: false, botIds: [] },
+      },
+    }, { immediate: true });
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    await render(hosted, 'ready', threadRootId, '', 'g-also-send-resets-attempt');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('需要同步到主群的话题草稿');
+
+    await act(async () => h.row.onFocus());
+    await click('botGroup.thread.alsoSend');
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+    const persistedAfterBackgroundFlush = await readBotGroupDraft(scope);
+    expect(persistedAfterBackgroundFlush?.alsoSendToMain).toBe(true);
+    expect(persistedAfterBackgroundFlush?.sendAttempt).toBeUndefined();
+
+    await remount();
+    resetBotGroupDraftStoreForTest();
+
+    await render(hosted, 'ready', threadRootId, '', 'g-also-send-resets-attempt');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('需要同步到主群的话题草稿');
+
+    h.chat.act = vi.fn().mockResolvedValue({ effects: [] });
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.chat.act).toHaveBeenCalledTimes(1);
+    const payload = h.chat.act.mock.calls[0]?.[1] as { clientId?: string; alsoSendToMain?: boolean } | undefined;
+    expect(payload?.alsoSendToMain).toBe(true);
+    expect(payload?.clientId).toBeTruthy();
+    expect(payload?.clientId).not.toBe('cid-prior-cross-post');
+  });
+
+  it('promotes a queued failed submission right after sending a quoted message without rejecting it on the stale sent quote', async () => {
+    const quoteBId = '33333333-3333-4333-8333-333333333333';
+    const hosted = group({
+      id: 'g-quote-settle-promotes-a',
+      serverBacked: true,
+      openPlan: null,
+      messages: [
+        message(quoteBId, 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '引用目标 B' }),
+      ],
+    });
+    let rejectSendA!: (error: Error) => void;
+    let sendCall = 0;
+    h.chat.act = vi.fn(() => {
+      sendCall += 1;
+      if (sendCall === 1) return new Promise<never>((_, reject) => { rejectSendA = reject; });
+      return Promise.resolve({ effects: [] });
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-quote-settle-promotes-a');
+    await act(async () => {
+      h.row.onChangeText('待恢复的失败草稿 A');
+    });
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await remount();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-quote-settle-promotes-a');
+    await openTopicMenu(quoteBId);
+    await click(`botGroup.thread.context.${quoteBId}.action.quote`);
+    await act(async () => {
+      h.row.onChangeText('带引用的新消息 B');
+    });
+
+    await act(async () => {
+      rejectSendA(new Error('network timeout'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('带引用的新消息 B');
+
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.chat.act).toHaveBeenCalledTimes(2);
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '带引用的新消息 B',
+      quote: { messageId: quoteBId },
+    }));
+    expect(h.row.value).toBe('待恢复的失败草稿 A');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+  });
 });

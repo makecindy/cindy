@@ -1144,13 +1144,14 @@ export async function readBotGroupDraft(scope: BotGroupDraftScope | null | undef
       throw new BotGroupDraftStorageError('DRAFT_READ_FAILED');
     }
   })();
-  inFlightReads.set(cKey, run);
-  void run.finally(() => {
-    if (inFlightReads.get(cKey) === run) {
+  const tracked: Promise<BotGroupDraft | undefined> = run.finally(() => {
+    if (inFlightReads.get(cKey) === tracked) {
       inFlightReads.delete(cKey);
     }
-  }).catch(() => undefined);
-  return run;
+  });
+  inFlightReads.set(cKey, tracked);
+  void tracked.catch(() => undefined);
+  return tracked;
 }
 
 export function saveBotGroupComposerDraft(
@@ -1499,12 +1500,55 @@ export function clearBotGroupDraft(scope: BotGroupDraftScope | null | undefined)
   writeNormalizedDraft(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId, null, { immediate: true });
 }
 
+function parseCacheKey(cKey: string): {
+  accountKey: string;
+  deviceId: string;
+  groupId: string;
+  topicId: string;
+} | null {
+  const first = cKey.indexOf('\u0000');
+  const second = cKey.indexOf('\u0000', first + 1);
+  const third = cKey.indexOf('\u0000', second + 1);
+  if (first <= 0 || second < 0 || third < 0) return null;
+  return {
+    accountKey: cKey.slice(0, first),
+    deviceId: cKey.slice(first + 1, second),
+    groupId: cKey.slice(second + 1, third),
+    topicId: cKey.slice(third + 1),
+  };
+}
+
 export async function flushBotGroupDraftWrites(): Promise<void> {
   if (
     inFlightReads.size > 0
     && (pendingComposerPatches.size > 0 || pendingReplyQuotePatches.size > 0 || pendingDraftTransforms.size > 0)
   ) {
     await Promise.allSettled([...inFlightReads.values()]);
+  }
+  const activeAccount = currentAccountKey();
+  const pendingReadRetries: Promise<BotGroupDraft | undefined>[] = [];
+  if (activeAccount && failedReadKeys.size > 0) {
+    for (const cKey of [...failedReadKeys]) {
+      if (
+        !pendingComposerPatches.has(cKey)
+        && !pendingReplyQuotePatches.has(cKey)
+        && !pendingDraftTransforms.has(cKey)
+      ) {
+        continue;
+      }
+      const parsed = parseCacheKey(cKey);
+      if (!parsed || parsed.accountKey !== activeAccount) continue;
+      pendingReadRetries.push(
+        readBotGroupDraft({
+          deviceId: parsed.deviceId,
+          groupId: parsed.groupId,
+          topicId: parsed.topicId,
+        }).catch(() => undefined),
+      );
+    }
+  }
+  if (pendingReadRetries.length > 0) {
+    await Promise.allSettled(pendingReadRetries);
   }
   const resetEpoch = storeResetEpoch;
   const flushes: Promise<void>[] = [];
@@ -1515,14 +1559,9 @@ export async function flushBotGroupDraftWrites(): Promise<void> {
       clearTimeout(timer);
       persistTimers.delete(cKey);
     }
-    const first = cKey.indexOf('\u0000');
-    const second = cKey.indexOf('\u0000', first + 1);
-    const third = cKey.indexOf('\u0000', second + 1);
-    if (first <= 0 || second < 0 || third < 0) continue;
-    const accountKey = cKey.slice(0, first);
-    const deviceId = cKey.slice(first + 1, second);
-    const groupId = cKey.slice(second + 1, third);
-    const topicId = cKey.slice(third + 1);
+    const parsed = parseCacheKey(cKey);
+    if (!parsed) continue;
+    const { accountKey, deviceId, groupId, topicId } = parsed;
     const epoch = readEntryMutationEpoch(cKey);
     flushes.push(
       flushEntryToStorage(

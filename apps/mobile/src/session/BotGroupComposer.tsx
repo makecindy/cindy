@@ -308,6 +308,7 @@ export function BotGroupComposer({
     }
     if (dirty.has('alsoSendToMain')) {
       patch.alsoSendToMain = allowAlsoSendRef.current && alsoSendToMainRef.current && !inFlightAlsoSendRef.current;
+      patch.sendAttempt = undefined;
     }
     return patch;
   };
@@ -360,9 +361,11 @@ export function BotGroupComposer({
     persist = true,
   ) => {
     const resolved = typeof next === 'function' ? next(alsoSendToMainRef.current) : next;
+    const changed = resolved !== alsoSendToMainRef.current;
     alsoSendToMainRef.current = resolved;
     setAlsoSendToMain(resolved);
     if (persist) {
+      if (changed) attemptRef.current = null;
       dirtyFieldsRef.current.add('alsoSendToMain');
       composerDirtyRef.current = true;
       persistComposerDraft();
@@ -984,7 +987,10 @@ export function BotGroupComposer({
         const discarded = await waitForLeaveDecision();
         setWaitingUploads(false);
         if (discarded) {
-          if (draftQuote) onClearReplyQuoteRef.current?.(draftQuote);
+          if (draftQuote) {
+            onClearReplyQuoteRef.current?.(draftQuote);
+            if (replyQuoteRef.current === draftQuote) replyQuoteRef.current = null;
+          }
           return;
         }
         attachments = [...tray.attachmentsRef.current];
@@ -994,7 +1000,10 @@ export function BotGroupComposer({
         const discarded = abandoned || await waitForLeaveDecision();
         setWaitingUploads(false);
         if (discarded) {
-          if (draftQuote) onClearReplyQuoteRef.current?.(draftQuote);
+          if (draftQuote) {
+            onClearReplyQuoteRef.current?.(draftQuote);
+            if (replyQuoteRef.current === draftQuote) replyQuoteRef.current = null;
+          }
           return;
         }
         attachments = attachmentsSupported ? [...tray.attachmentsRef.current] : [];
@@ -1065,6 +1074,7 @@ export function BotGroupComposer({
       inFlightAlsoSendRef.current = false;
       if (pluginRef.current === sentPlugin) updatePlugin(undefined, false);
       if (sentAlsoSendToMain && alsoSendToMainRef.current) updateAlsoSendToMain(false, false);
+      if (draftQuote && replyQuoteRef.current === draftQuote) replyQuoteRef.current = null;
       tray.clearSent(attachmentIds);
       sendingRef.current = false;
       settlePendingSubmission();
@@ -1387,7 +1397,7 @@ export function BotGroupComposer({
       toolbar={cardActive ? <>
         <ComposerToolbarLeftGroup>{plus}{topic && allowAlsoSend ? <Pressable accessibilityRole="checkbox"
           accessibilityState={{ checked: alsoSendToMain, disabled: sending || !online }} disabled={sending || !online}
-          onPress={() => { updateAlsoSendToMain(value => !value); attemptRef.current = null; }}
+          onPress={() => { attemptRef.current = null; updateAlsoSendToMain(value => !value); }}
           style={styles.topicOption} testID="botGroup.thread.alsoSend">
           {alsoSendToMain ? <CircleCheck size={iconSize.lg} color={colors.textPrimary} /> : <Circle size={iconSize.lg} color={colors.textSecondary} />}
           <Text style={styles.topicOptionText}>{t('groupChat.thread.alsoSend')}</Text>

@@ -630,4 +630,39 @@ describe('botGroupDraftStore', () => {
       unsubscribe();
     }
   });
+
+  it('retries failed hydration reads during flushBotGroupDraftWrites so queued pre-hydration edits persist after storage recovers', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-flush-retries-failed-read', topicId: '' };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const defaultGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    let failRead = false;
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+      if (failRead && key.includes('g-flush-retries-failed-read')) {
+        throw new Error('transient storage read error');
+      }
+      return defaultGetItem(key);
+    });
+    try {
+      saveBotGroupComposerDraft(scope, { text: '磁盘原有草稿', title: '原话题标题' }, { immediate: true });
+      await flushBotGroupDraftWrites();
+      resetBotGroupDraftStoreForTest();
+
+      failRead = true;
+      await expect(readBotGroupDraft(scope)).rejects.toThrow('DRAFT_READ_FAILED');
+      saveBotGroupComposerDraftFields(scope, { text: '预水合新正文' });
+
+      failRead = false;
+      await flushBotGroupDraftWrites();
+
+      resetBotGroupDraftStoreForTest();
+      const restored = await readBotGroupDraft(scope);
+      expect(restored).toMatchObject({
+        text: '预水合新正文',
+        title: '原话题标题',
+      });
+    } finally {
+      warnSpy.mockRestore();
+      vi.mocked(AsyncStorage.getItem).mockImplementation(defaultGetItem);
+    }
+  });
 });
