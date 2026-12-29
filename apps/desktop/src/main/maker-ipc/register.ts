@@ -322,6 +322,7 @@ import {
 } from '../provider-group/service.js';
 import { providerGroupSessionRowReader, readProviderGroupSessionRow as readGroupRouteRow } from '../provider-group/sessionGroupCore.js';
 import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting, type PluginGroupStartContext } from '../provider-group/pluginGroupSessionRouting.js';
+import { nonTerminalBoundaryMessage } from '../localDb/sessionTerminal.js';
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import { pluginGroupExcludedSession } from '../provider-group/pluginGroupSessionEligibility.js';
 import { PluginGroupStartNotDispatchedError } from '../provider-group/pluginGroupStartFailure.js';
@@ -11635,8 +11636,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!row || row.status !== 'active' || row.source !== 'desktop' || row.orcaRole || row.orcaRemoteLead
         || row.remoteHostId || readModelGroupSessionBinding(id, { repair: false }) || isSessionSharedTaskActive(id)) return null;
       const [last] = await getDbClient().drizzle.select({ id: messages.id, role: messages.role, content: messages.content })
-        .from(messages).where(and(eq(messages.sessionId, id), isNull(messages.rewindAt)))
-        .orderBy(desc(messages.createdAt)).limit(1);
+        .from(messages).where(and(eq(messages.sessionId, id), isNull(messages.rewindAt), nonTerminalBoundaryMessage()))
+        .orderBy(desc(messages.createdAt), desc(sql<number>`"messages"."rowid"`)).limit(1);
       if (last?.role !== 'error') return null;
       try {
         const signals = JSON.parse(last.content);
