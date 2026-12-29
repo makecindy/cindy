@@ -11,6 +11,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Hand, Mic, MicOff, PhoneOff, RefreshCw, SlidersHorizontal, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
+import type { RemoteVoiceCallHandoff, RemoteVoiceCallTurn } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
 import { formatVoiceRecordingTime } from '@/session/sessionDurationFormat';
 import {
@@ -28,6 +29,9 @@ import {
   mobileVoiceCallStore,
   useMobileVoiceCallState,
 } from './mobileVoiceCallStore';
+
+const EMPTY_TURNS: readonly RemoteVoiceCallTurn[] = [];
+const EMPTY_HANDOFFS: readonly RemoteVoiceCallHandoff[] = [];
 
 export function MobileVoiceCallTranscriptSheet() {
   const { target, transcriptOpen } = useMobileVoiceCallState();
@@ -84,17 +88,25 @@ function MobileVoiceCallTranscriptSheetContent({
     return () => clearInterval(timer);
   }, [transcriptOpen, startedAtMs, isLive]);
 
-  const turns = snapshot.callRecord?.turns ?? [];
-  const handoffsList = snapshot.callRecord?.handoffs ?? [];
+  const turns = snapshot.callRecord?.turns ?? EMPTY_TURNS;
+  const handoffsList = snapshot.callRecord?.handoffs ?? EMPTY_HANDOFFS;
   const liveDraft = snapshot.transcript.trim();
 
-  const { handoffsByTurnId, leftoverHandoffs } = useMemo(() => {
-    const byTurnId = new Map(handoffsList.map((handoff) => [handoff.inputId, handoff]));
+  const handoffsByTurnId = useMemo(() => {
+    const byTurnId = new Map<string, RemoteVoiceCallHandoff[]>();
+    for (const handoff of handoffsList) {
+      const list = byTurnId.get(handoff.inputId);
+      if (list) list.push(handoff);
+      else byTurnId.set(handoff.inputId, [handoff]);
+    }
+    return byTurnId;
+  }, [handoffsList]);
+
+  const leftoverHandoffs = useMemo(() => {
     const attachedIds = new Set(turns.map((turn) => turn.id));
-    return {
-      handoffsByTurnId: byTurnId,
-      leftoverHandoffs: handoffsList.filter((handoff) => !attachedIds.has(handoff.inputId)),
-    };
+    return handoffsList
+      .filter((handoff) => !attachedIds.has(handoff.inputId))
+      .map((handoff) => ({ handoff, items: [handoff] as const }));
   }, [turns, handoffsList]);
 
   useEffect(() => {
@@ -222,9 +234,9 @@ function MobileVoiceCallTranscriptSheetContent({
           ) : (
             <>
               {turns.map((turn) => {
-                const handoff = handoffsByTurnId.get(turn.id);
-                const text = turn.text.trim() ? turn.text : handoff?.text;
-                if (!text?.trim() && !handoff) return null;
+                const turnHandoffs = handoffsByTurnId.get(turn.id) ?? EMPTY_HANDOFFS;
+                const text = turn.text.trim() ? turn.text : turnHandoffs[0]?.text;
+                if (!text?.trim() && turnHandoffs.length === 0) return null;
                 return (
                   <TranscriptTurnRow
                     key={turn.id}
@@ -233,9 +245,7 @@ function MobileVoiceCallTranscriptSheetContent({
                       turn.role === 'user' ? t('message.voiceCall.you') : assistantSpeakerLabel
                     }
                     text={text ?? null}
-                    handoffLabel={
-                      handoff ? t(`message.voiceCall.handoff.${handoff.state}`) : null
-                    }
+                    handoffs={turnHandoffs}
                     failedLabel={
                       turn.failed && turn.role === 'user' ? t('message.voiceCall.sendFailed') : null
                     }
@@ -243,13 +253,13 @@ function MobileVoiceCallTranscriptSheetContent({
                 );
               })}
 
-              {leftoverHandoffs.map((handoff) => (
+              {leftoverHandoffs.map(({ handoff, items }) => (
                 <TranscriptTurnRow
                   key={handoff.id}
                   styles={styles}
                   speakerLabel={t('message.voiceCall.you')}
                   text={handoff.text}
-                  handoffLabel={t(`message.voiceCall.handoff.${handoff.state}`)}
+                  handoffs={items}
                   failedLabel={null}
                 />
               ))}
@@ -362,15 +372,16 @@ const TranscriptTurnRow = memo(function TranscriptTurnRow({
   styles,
   speakerLabel,
   text,
-  handoffLabel,
+  handoffs,
   failedLabel,
 }: {
   styles: TranscriptTurnRowStyles;
   speakerLabel: string;
   text: string | null;
-  handoffLabel: string | null;
+  handoffs: readonly RemoteVoiceCallHandoff[];
   failedLabel: string | null;
 }) {
+  const { t } = useTranslation();
   return (
     <View style={styles.turnBlock}>
       <Text style={styles.speakerLabel}>{speakerLabel}</Text>
@@ -379,10 +390,21 @@ const TranscriptTurnRow = memo(function TranscriptTurnRow({
           {text}
         </Text>
       ) : null}
-      {handoffLabel ? (
-        <View style={styles.handoffPill}>
-          <Text style={styles.handoffLabel}>{handoffLabel}</Text>
-        </View>
+      {handoffs.length > 0 ? (
+        handoffs.map((handoff) => {
+          const showTaskText =
+            handoffs.length > 1 &&
+            handoff.text.trim() !== '' &&
+            handoff.text.trim() !== text?.trim();
+          return (
+            <View key={handoff.id} style={styles.handoffPill}>
+              <Text style={styles.handoffLabel}>
+                {showTaskText ? `${handoff.text} · ` : ''}
+                {t(`message.voiceCall.handoff.${handoff.state}`)}
+              </Text>
+            </View>
+          );
+        })
       ) : failedLabel ? (
         <Text style={styles.handoffLabel}>{failedLabel}</Text>
       ) : null}

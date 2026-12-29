@@ -118,7 +118,11 @@ export function VoiceCallTranscript({
                         size="md"
                         compact
                         className="voice-call-task-link"
-                        aria-label={t('bots.voiceMode.viewTaskProgress')}
+                        aria-label={
+                          showTaskText
+                            ? `${t('bots.voiceMode.viewTaskProgress')}: ${handoff.text}`
+                            : t('bots.voiceMode.viewTaskProgress')
+                        }
                         onClick={() => onOpenTask(handoff.id)}
                       >
                         <ListTodo size={14} aria-hidden="true" />
