@@ -25,7 +25,7 @@ import {
 } from '../../../shared/sharedTaskRecovery.js';
 import { readAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './agentNetStandbyPlacement.js';
 import { readAgentNetPoolPlacement } from './agentNetPoolPlacement.js';
-import { poolTargetsByShareId } from '../../device-link/agentNetPoolTarget.js';
+import { poolTargetFor } from '../../device-link/agentNetPoolTarget.js';
 
 type SharedTaskAuthorization = { availability?: boolean; standby?: boolean; directStatusBatch?: boolean; target: string; direct: boolean; reused?: boolean; generation?: string; leaseDeadline?: number; wallDeadline?: number; authorizedUntil?: number; renewAt?: number };
 const GRANT_ID = /^[0-9a-f-]{36}$/;
@@ -348,15 +348,16 @@ export async function authorizeSharedTaskHistory(
   signal?.throwIfAborted();
   const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
   if (!shareId) return { target: agentDeviceId, direct: false };
-  const poolTargets = poolTargetsByShareId(shareId);
-  if (poolTargets.length) {
-    const poolPlacement = await readAgentNetPoolPlacement(shareId, sessionId).catch(() => undefined);
-    const poolTarget = poolPlacement ? poolTargets.find(target => target.resourceId === poolPlacement.resourceId) : undefined;
-    if (poolPlacement && poolTarget && poolTarget.hostDeviceId === poolPlacement.hostDeviceId
-      && poolTarget.memberId === poolPlacement.memberId
-      && providerShareHostPeer(poolTarget.resourceId, poolTarget.hostDeviceId) === poolPlacement.target) {
-      return { target: poolPlacement.target, direct: false };
+  const poolPlacement = readAgentNetPoolPlacement(shareId, sessionId);
+  if (poolPlacement && providerShareHostPeer(poolPlacement.resourceId, poolPlacement.hostDeviceId) === poolPlacement.target) {
+    const share = findReceivedShare(shareId, { retainUnavailable: true });
+    const projected = share ? poolTargetFor(share) : undefined;
+    if (share?.status !== 'active' || share.memberId !== poolPlacement.memberId
+      || (projected?.shareHostDeviceId ?? share.hostDeviceId) !== poolPlacement.shareHostDeviceId
+      || (projected?.shareProviderId ?? share.providerId) !== poolPlacement.shareProviderId) {
+      throw sharedTaskRecoveryError('authorization', 'denied');
     }
+    return { target: poolPlacement.target, direct: false };
   }
   const assertHistoryCurrent = captureShareAuthorizationFence(shareId, { signal });
   const retained = retainedTasks.get(taskKey(agentDeviceId, sessionId));

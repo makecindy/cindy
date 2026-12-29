@@ -249,6 +249,7 @@ import {
   type MobilePluginPublishRequest, isScopedPeer, parseProviderSharePeer, providerShareHostPeer, type ProviderShareReceived,
 } from '@cindy/device-link';
 import { logicalPoolShare, poolTargetByResourceId, poolTargetFor } from '../device-link/agentNetPoolTarget.js';
+import { readAgentNetPoolPlacement } from '../remote-agent/controller/agentNetPoolPlacement.js';
 import { controllerHasTopic, controllerSupports } from '../device-link/subscriptions.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { watchNetworkChanges } from '../device-link/networkChanges.js';
@@ -2842,9 +2843,11 @@ function remoteRunRecoveryRoute(sessionId: string, row: SessionRowSnapshot, run:
   const peer = parseProviderSharePeer(run.target);
   if (!run.shareIdentity || peer?.role !== 'host' || logicalPoolShare(peer.shareId) !== shareId) return 'invalid';
   const poolTarget = peer.shareId.startsWith('pool-') ? poolTargetByResourceId(peer.shareId) : undefined;
-  const poolRun = !!poolTarget && run.target === providerShareHostPeer(poolTarget.resourceId, poolTarget.hostDeviceId);
-  const identity = (share: ProviderShareReceived) => remoteReadShareIdentity(poolRun && poolTarget
-    ? { ...share, hostDeviceId: poolTarget.hostDeviceId, providerId: poolTarget.providerId, status: 'active' }
+  const poolPlacement = peer.shareId.startsWith('pool-') ? readAgentNetPoolPlacement(shareId, sessionId) : undefined;
+  const poolIdentity = poolTarget ?? (poolPlacement && poolPlacement.resourceId === peer.shareId ? poolPlacement : undefined);
+  const poolRun = !!poolIdentity && run.target === providerShareHostPeer(poolIdentity.resourceId, poolIdentity.hostDeviceId);
+  const identity = (share: ProviderShareReceived) => remoteReadShareIdentity(poolRun && poolIdentity
+    ? { ...share, hostDeviceId: poolIdentity.hostDeviceId, providerId: poolIdentity.providerId, status: 'active' }
     : share);
   const share = findReceivedShare(shareId, { retainUnavailable: true });
   if (share && identity(share) !== run.shareIdentity) return 'invalid';
@@ -4052,11 +4055,13 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
         if (!share || share.status !== 'active') return null;
         if (target.shareId.startsWith('pool-')) {
           const poolTarget = poolTargetByResourceId(target.shareId);
-          if (!poolTarget || poolTarget.hostDeviceId !== target.deviceId || poolTarget.memberId !== share.memberId
-            || providerShareHostPeer(poolTarget.resourceId, poolTarget.hostDeviceId) !== peer) return null;
+          const placement = readAgentNetPoolPlacement(shareId, sessionId);
+          const identity = poolTarget ?? (placement && placement.resourceId === target.shareId ? placement : undefined);
+          if (!identity || identity.hostDeviceId !== target.deviceId || identity.memberId !== share.memberId
+            || providerShareHostPeer(identity.resourceId, identity.hostDeviceId) !== peer) return null;
           const projected = poolTargetFor(share);
-          return (projected?.shareHostDeviceId ?? share.hostDeviceId) === poolTarget.shareHostDeviceId
-            && (projected?.shareProviderId ?? share.providerId) === poolTarget.shareProviderId
+          return (projected?.shareHostDeviceId ?? share.hostDeviceId) === identity.shareHostDeviceId
+            && (projected?.shareProviderId ?? share.providerId) === identity.shareProviderId
             ? providerShareAccessEpoch(shareId) : null;
         }
         return share.hostDeviceId === target.deviceId ? providerShareAccessEpoch(shareId) : null;
@@ -4072,14 +4077,16 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
       const share = findReceivedShareForExecution(shareId);
       if (!share || share.status !== 'active') return null;
       const poolTarget = target.shareId.startsWith('pool-') ? poolTargetByResourceId(target.shareId) : undefined;
-      const poolRun = !!poolTarget && read.target === providerShareHostPeer(poolTarget.resourceId, poolTarget.hostDeviceId);
-      if (poolRun && poolTarget) {
-        if (poolTarget.hostDeviceId !== target.deviceId || poolTarget.memberId !== share.memberId) return null;
+      const placement = target.shareId.startsWith('pool-') ? readAgentNetPoolPlacement(shareId, sessionId) : undefined;
+      const poolIdentity = poolTarget ?? (placement && placement.resourceId === target.shareId ? placement : undefined);
+      const poolRun = !!poolIdentity && read.target === providerShareHostPeer(poolIdentity.resourceId, poolIdentity.hostDeviceId);
+      if (poolRun && poolIdentity) {
+        if (poolIdentity.hostDeviceId !== target.deviceId || poolIdentity.memberId !== share.memberId) return null;
         const projected = poolTargetFor(share);
-        if ((projected?.shareHostDeviceId ?? share.hostDeviceId) !== poolTarget.shareHostDeviceId
-          || (projected?.shareProviderId ?? share.providerId) !== poolTarget.shareProviderId) return null;
-        const identity = remoteReadShareIdentity({ ...share, hostDeviceId: poolTarget.hostDeviceId,
-          providerId: poolTarget.providerId, status: 'active' });
+        if ((projected?.shareHostDeviceId ?? share.hostDeviceId) !== poolIdentity.shareHostDeviceId
+          || (projected?.shareProviderId ?? share.providerId) !== poolIdentity.shareProviderId) return null;
+        const identity = remoteReadShareIdentity({ ...share, hostDeviceId: poolIdentity.hostDeviceId,
+          providerId: poolIdentity.providerId, status: 'active' });
         return identity === read.shareIdentity ? providerShareAccessEpoch(shareId) : null;
       }
       return remoteReadShareIdentity(share) === read.shareIdentity ? providerShareAccessEpoch(shareId) : null;

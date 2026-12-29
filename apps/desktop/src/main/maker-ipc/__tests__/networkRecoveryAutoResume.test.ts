@@ -1481,7 +1481,7 @@ function loadRemoteProbeAuthorization(bindings: Record<string, unknown>):
   const body = 'return ({' + source.slice(start, end) + '}).authorizationEpoch;';
   const ports = { parseProviderShareAgentDeviceId, parseProviderSharePeer, REMOTE_RUN_ENDED_REASON,
     logicalPoolShare: (shareId: string) => shareId, poolTargetByResourceId: () => undefined,
-    poolTargetFor: () => undefined, providerShareHostPeer, ...bindings };
+    poolTargetFor: () => undefined, readAgentNetPoolPlacement: () => undefined, providerShareHostPeer, ...bindings };
   return new Function(...Object.keys(ports), body)(...Object.values(ports));
 }
 
@@ -1494,6 +1494,7 @@ function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRec
     REMOTE_RUN_ENDED_REASON,
     logicalPoolShare: (shareId: string) => shareId,
     poolTargetByResourceId: () => undefined,
+    readAgentNetPoolPlacement: () => undefined,
     providerShareHostPeer,
     ...bindings,
   };

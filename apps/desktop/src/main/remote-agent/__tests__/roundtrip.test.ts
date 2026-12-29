@@ -8955,9 +8955,18 @@ it('resumes and sends a pool-backed shared task directly on the approved pool ho
     expect(sends).toEqual(['first', 'second', 'third', 'fourth']);
     expect(calls.slice(poolCalls).every(call => call.device === poolPeer)).toBe(true);
     expect(calls.slice(poolCalls).some(call => disallowed.has(call.op))).toBe(false);
+    await handle.close();
+    const offlineCalls = calls.length;
+    guestPermission.availabilityOwner = { hostDeviceId: 'owner-host', hostOnline: true, memberId: 'member-c', providerId: 'owner-provider' };
     replacePoolTargets(new Map());
+    await expect(start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } }))
+      .rejects.toThrow('Shared pool executor is unavailable');
+    expect(calls.slice(offlineCalls).some(call => call.op === 'open')).toBe(false);
+    guestPermission.status = 'paused';
+    await expect(authorizeSharedTaskHistory('share:' + shareId, 'pool-task', 'codex', 'm')).rejects.toThrow();
+    guestPermission.status = 'active';
     for (const listener of guestPermission.listeners) listener();
-    await expect(handle.send({ type: 'user', content: 'revoked' })).rejects.toThrow();
     expect(sends).toEqual(['first', 'second', 'third', 'fourth']);
   } finally {
     await handle?.close();
