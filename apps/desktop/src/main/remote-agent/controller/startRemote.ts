@@ -12,6 +12,8 @@ import { createAttachmentPreservationReceiver } from '../attachmentPreservation.
 import type { PreserveAttachmentBatch } from '../../maker-host/attachmentPreservation.js';
 import { currentSessionCreationSignal } from '../../localDb/sessionRuntimeCleanup.js';
 import { readRemoteProviderGroupUsageLimit, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy.js';
+import { trackTaskExecutionProcess } from '../../process-monitor/codex-process-registry.js';
+import type { ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -585,7 +587,10 @@ async function prepareAndStartRemoteAgentSession(
     ? (workingCount: number) =>
         deps.backgroundCommandWork?.(opts.sessionId!, backgroundWorkReporterId, workingCount > 0)
     : undefined;
+  const onLocalProcess = (child: ChildProcess) =>
+    trackTaskExecutionProcess(child, kind === 'claude-code' ? 'claude' : kind, opts.sessionId!);
   const executor = new RemoteExecutor({
+    onLocalProcess,
     get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
     get allowVideoRead() { return pluginEngine && isAntigravityProviderId(providerId); },
     workspace,
@@ -700,7 +705,7 @@ async function prepareAndStartRemoteAgentSession(
   };
   const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
   const readingHttpServers = codexPath
-    ? httpServersForTask(opts, { codexPath, cwd: workspace.workingDir, log: deps.log }) : undefined;
+    ? httpServersForTask(opts, { codexPath, cwd: workspace.workingDir, onLocalProcess, log: deps.log }) : undefined;
   let mcp: PreparedRemoteMcp;
   let httpServers: ConfiguredHttpServer[] | undefined;
   try {
@@ -778,6 +783,7 @@ async function prepareAndStartRemoteAgentSession(
   const relay = codexPath
     ? new ExecServerRelay({
         codexPath,
+        onLocalProcess,
         cwd: workspace.workingDir,
         workspace,
         httpServers,

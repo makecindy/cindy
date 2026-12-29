@@ -36,6 +36,7 @@ function makeExecutor(
     webFetch?: GuardedFetch;
     confirm?: RemoteExecutorOptions['confirm'];
     beforeWorktreeAccess?: RemoteExecutorOptions['beforeWorktreeAccess'];
+    onLocalProcess?: RemoteExecutorOptions['onLocalProcess'];
     onBackgroundJobExit?: RemoteExecutorOptions['onBackgroundJobExit'];
     allowVideoRead?: boolean;
     videoMaxBytes?: number;
@@ -55,6 +56,7 @@ function makeExecutor(
     ...(extra.webFetch ? { webFetch: extra.webFetch } : {}),
     ...(extra.confirm ? { confirm: extra.confirm } : {}),
     ...(extra.beforeWorktreeAccess ? { beforeWorktreeAccess: extra.beforeWorktreeAccess } : {}),
+    ...(extra.onLocalProcess ? { onLocalProcess: extra.onLocalProcess } : {}),
     ...(extra.onBackgroundJobExit ? { onBackgroundJobExit: extra.onBackgroundJobExit } : {}),
     ...(extra.allowVideoRead !== undefined ? { allowVideoRead: extra.allowVideoRead } : {}),
     ...(extra.videoMaxBytes !== undefined ? { videoMaxBytes: extra.videoMaxBytes } : {}),
@@ -1317,7 +1319,8 @@ describe('raw operations for Pi', () => {
   });
 
   it('finds files and searches content with the bundled ripgrep in Pi format', async () => {
-    const { executor } = makeExecutor();
+    const onLocalProcess = vi.fn();
+    const { executor } = makeExecutor('normal', { onLocalProcess });
     fs.mkdirSync(path.join(project, 'src'));
     fs.writeFileSync(path.join(project, 'src', 'a.ts'), 'const alpha = 1;\nconst beta = 2;\nconst alphabet = 3;\n');
     fs.writeFileSync(path.join(project, 'b.md'), 'alpha\n');
@@ -1325,6 +1328,7 @@ describe('raw operations for Pi', () => {
     expect(glob.paths).toEqual([path.join(project, 'src', 'a.ts')]);
     const grep = (await executor.handle('pi.grep', { params: { pattern: 'alpha', glob: '*.ts' } })) as { text: string };
     expect(grep.text).toBe('src/a.ts:1: const alpha = 1;\nsrc/a.ts:3: const alphabet = 3;');
+    expect(onLocalProcess).toHaveBeenCalledTimes(2);
     const limited = (await executor.handle('pi.grep', { params: { pattern: 'alpha', limit: 1, path: 'src' } })) as { text: string };
     expect(limited.text).toContain('1 matches limit reached');
     const context = (await executor.handle('pi.grep', { params: { pattern: 'beta', context: 1, path: 'src/a.ts' } })) as { text: string };
