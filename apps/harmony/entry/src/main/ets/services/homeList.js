@@ -19,7 +19,10 @@ export function homeDirectoryState(state, previous, visible = true) {
     for (const row of state.homeIndex || []) tasks.set(homeTaskKey(row), row);
   }
   const liveHosts = state.liveHosts || [];
+  const empty = !state.homeIndex?.length && !state.companions?.length && !state.shareLabel;
   const next = {
+    homeGuide: empty && !state.networkUnavailable ? state.homeGuide : undefined,
+    directoryStatus: empty ? (state.networkUnavailable ? 'offline' : state.directoryStatus) : undefined,
     account: state.account, devices: state.devices, device: state.device, relay: state.relay, linked: state.linked,
     homeDisplay: state.homeDisplay, homeIndex: state.homeIndex, tasks, companions: state.companions,
     companionsCollapsed: state.companionsCollapsed, showCollapsedCompanionAvatars: state.showCollapsedCompanionAvatars,

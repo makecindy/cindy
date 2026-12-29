@@ -58,6 +58,7 @@ import {
   subscribeProvisionalDraftTaskId,
 } from './lib/provisionalDraftTaskId';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { parseSessionPluginEngineDisplay, parseSessionRemoteModelDisplay } from '@cindy/maker-shared';
 import {
   GOOGLE_GEMINI_MARK_DATA_URL,
@@ -86,7 +87,9 @@ import {
   isSamePluginEngineChoice,
   pluginEngineModelName,
   remotePluginEngineChoices,
+  resolvePluginEngineFastMode,
   resolvePluginEngineSessionSwitchEffort,
+  resolvePluginEngineSessionSwitchFastMode,
   type PluginEngineChoice,
   type PluginEngineSelection,
   type PluginEngineSource,
@@ -292,6 +295,7 @@ import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePend
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { SessionRecapCard } from '@/components/chat/SessionRecapCard';
+import { WorktreeBaseStaleBanner } from '@/components/chat/WorktreeBaseStaleBanner';
 import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
@@ -400,6 +404,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { isSecondaryWindow, useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { useRemoteSubagentPoll } from '@/features/right-sidebar/plugins/subagents/remoteSubagentPoll';
 import { toast } from '@/lib/toast';
+import { RestoredQuestionsBar } from '@/components/chat/RestoredQuestionsBar';
 import { settleQueuedSteerWatch, watchQueuedSteer } from './lib/queuedSteerFeedback';
 import {
   buildCreateOptsForCurrentSession,
@@ -700,6 +705,7 @@ function parseOrcaWorkersRevealState(state: unknown): OrcaWorkersRevealState | n
 
 interface PluginEngineSwitchOptions {
   alreadyLocked?: boolean;
+  fastMode?: boolean | 'ultrafast';
   onFailure?: (reason: string) => void;
 }
 
@@ -2251,32 +2257,6 @@ function CCAgentSessionContent({
     return subscribeWorkLouderCodexAction((action) => {
       if (action.type !== 'command') return false;
       if (!sessionId || !ownsHardwareTaskActions) return false;
-      if (action.commandId === 'approval.approve' || action.commandId === 'composer.submit') {
-        if (pendingPermission) {
-          respondToPermission({ behavior: 'allow' });
-          return true;
-        }
-        if (pendingPlanReview) {
-          respondToPlanReview(pendingPlanReview.requestId, true);
-          return true;
-        }
-        return false;
-      }
-      if (action.commandId === 'approval.decline' || action.commandId === 'navigateBack') {
-        if (pendingPermission) {
-          respondToPermission({
-            behavior: 'deny',
-            message: 'User denied',
-            decisionClassification: 'user_reject',
-          });
-          return true;
-        }
-        if (pendingPlanReview) {
-          cancelPlanReview(pendingPlanReview.requestId);
-          return true;
-        }
-        return false;
-      }
       if (action.commandId === 'forkTask') {
         if (!canNavigateSession) return false;
         void forkCurrentTaskFromKeyboard(sessionId, {
@@ -2302,13 +2282,8 @@ function CCAgentSessionContent({
   }, [
     archive,
     canNavigateSession,
-    cancelPlanReview,
     ownsHardwareTaskActions,
     navigate,
-    pendingPermission,
-    pendingPlanReview,
-    respondToPermission,
-    respondToPlanReview,
     sessionId,
     t,
     togglePin,
@@ -2929,6 +2904,10 @@ function CCAgentSessionContent({
   );
   const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
     && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;
+  const liveRecoveryStop = error && errorPersistId
+    ? errorTailMsg?.clientId === errorPersistId ? errorTailMsg.modelGroupRecoveryStop
+      : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow.modelGroupRecoveryStop : undefined
+    : undefined;
   const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;
   const liveErrorSourceProviderId = liveErrorReason === 'acp-usage-limit'
     ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null : legacyLiveErrorSourceProviderId;
@@ -2958,6 +2937,7 @@ function CCAgentSessionContent({
     sessionId: sessionId ?? undefined,
     agentDeviceId: session?.agentDeviceId,
     error: error || errorTailText,
+    errorReason: error ? liveErrorReason : errorTailMsg?.errorReason,
     handledUsageLimit: usageLimitRecovery?.isAccountUsageLimit === true,
     agentKind: session?.agentKind,
     active: viewVisible && ownsHardwareTaskActions && !readOnly && !botChatIdentity
@@ -3150,6 +3130,7 @@ function CCAgentSessionContent({
           modelId: offer.model,
           ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
           ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
+          ...(offer.fastMode !== undefined ? { fastMode: offer.fastMode } : {}),
         }, { alreadyLocked: true });
       } else {
         const pick = sessionModelPickRef.current;
@@ -3370,6 +3351,7 @@ function CCAgentSessionContent({
           modelId: result.route.model,
           ...(result.route.agentDeviceId ? { deviceId: result.route.agentDeviceId } : {}),
           ...(isPluginEngineEffort(result.route.effort) ? { effort: result.route.effort } : {}),
+          ...(result.route.fastMode !== undefined ? { fastMode: result.route.fastMode } : {}),
         }, {
           alreadyLocked: true,
           onFailure: reason => { failureReason = reason; },
@@ -4250,7 +4232,7 @@ function CCAgentSessionContent({
           expectedRevision,
           {
             effort: (effort || null) as Effort | null,
-            fastMode: false,
+            fastMode: options?.fastMode ?? resolvePluginEngineFastMode(pluginEngine, modelId, session.fastMode),
             ...(options?.taskChoice ? { taskChoice: true as const } : {}),
           },
         );
@@ -4271,8 +4253,28 @@ function CCAgentSessionContent({
         finish?.();
       }
     },
-    [sessionId, session?.providerId, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked,
+    [sessionId, session?.providerId, session?.fastMode, pluginEngine, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked,
       pluginEngineDeviceId, refreshServerSession, noteSafetyRefusalModelSwitched, t],
+  );
+  const handlePluginEngineSpeedSelect = useCallback(
+    async (nextFastMode: FastMode): Promise<boolean> => {
+      if (!sessionId || !pluginEngineOnTaskComputer || readOnly || remoteWritesBlocked) return false;
+      if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) return false;
+      const finish = beginAgentSwitchOperation(sessionId);
+      try {
+        const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
+        await api.setFastMode(sessionId, nextFastMode);
+        if (!pluginEngineDeviceId) void refreshServerSession();
+        return true;
+      } catch (err) {
+        log.warn('plugin engine set-speed failed', err);
+        toast.error(modelSwitchErrorText(err, t, 'newChat.pluginEngines.speedChangeFailed'));
+        return false;
+      } finally {
+        finish();
+      }
+    },
+    [sessionId, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked, pluginEngineDeviceId, refreshServerSession, t],
   );
   const handlePluginEngineEffortSelect = useCallback(
     (effort: PluginEngineEffort): Promise<boolean> =>
@@ -4321,9 +4323,14 @@ function CCAgentSessionContent({
         ...(fallbackIconDataUrl ? { iconDataUrl: fallbackIconDataUrl } : {}),
         ...(sharedPluginEngineDisplay?.effort ? { resolvedEffort: sharedPluginEngineDisplay.effort } : {}),
         effort: session.effort,
+        fastMode: session.fastMode ?? false,
+        speedConfigurable: true,
         bindingRemoved: byokBindingRemoved,
-        onSelectModel: handlePluginEngineModelSelect,
+        onSelectModel: (modelId, effort, fastMode) => handlePluginEngineModelSelect(
+          modelId, effort, undefined, fastMode === undefined ? undefined : { fastMode },
+        ),
         onSelectEffort: handlePluginEngineEffortSelect,
+        onSelectSpeed: handlePluginEngineSpeedSelect,
         readCatalogue: pluginEngineAgentDeviceId
           ? (pluginEngineAgentIsThisComputer ? undefined : refreshAgentPluginCatalogue)
           : refreshPluginEngineCatalogue,
@@ -4333,7 +4340,7 @@ function CCAgentSessionContent({
       };
     },
     [pluginEngineTask, session, pluginEngine, pluginEngineChoiceLabel, handlePluginEngineModelSelect, byokBindingRemoved,
-      handlePluginEngineEffortSelect, refreshPluginEngineCatalogue,
+      handlePluginEngineEffortSelect, handlePluginEngineSpeedSelect, refreshPluginEngineCatalogue,
       pluginEngineDeviceId, remotePluginCatalogue.engines, pluginEngineAgentDeviceId, pluginEngineAgentIsThisComputer,
       refreshAgentPluginCatalogue, agentDevicePluginEngines, sharedPluginEngineDisplay, t],
   );
@@ -4345,6 +4352,7 @@ function CCAgentSessionContent({
       ...(pluginEngineAgentDeviceId ? { deviceId: pluginEngineAgentDeviceId } : {}),
       modelId: session.model || PLUGIN_ENGINE_DEFAULT_MODEL,
       ...(isPluginEngineEffort(session.effort) ? { effort: session.effort } : {}),
+      ...(session.fastMode ? { fastMode: session.fastMode } : {}),
     };
   }, [session, pluginEngineTask, pluginEngineAgentDeviceId]);
 
@@ -4359,6 +4367,7 @@ function CCAgentSessionContent({
         ...(intentDeviceId ? { deviceId: intentDeviceId } : {}),
         modelId: pluginEngineSwitchIntent.model,
         ...(isPluginEngineEffort(pluginEngineSwitchIntent.effort) ? { effort: pluginEngineSwitchIntent.effort } : {}),
+        ...(pluginEngineSwitchIntent.fastMode ? { fastMode: pluginEngineSwitchIntent.fastMode } : {}),
       };
     }
     return agentSwitchIntent ? null : runningSessionPluginEngineChoice;
@@ -4382,10 +4391,16 @@ function CCAgentSessionContent({
       runningSessionPluginEngineChoice,
       activeSessionPluginEngineChoice,
     );
+    const resolvedFastMode = resolvePluginEngineSessionSwitchFastMode(
+      selection,
+      targetEngine,
+      runningSessionPluginEngineChoice,
+      activeSessionPluginEngineChoice,
+    );
     const switchTo = () => {
       const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
       return api.switchSessionAgent(
-        sessionId, 'acp', selection.modelId, selection.providerId, resolvedEffort ?? '', false,
+        sessionId, 'acp', selection.modelId, selection.providerId, resolvedEffort ?? '', resolvedFastMode,
         pluginEngineDeviceId && !selection.deviceId && !pluginEngineAgentDeviceId
           ? undefined : { agentDeviceId: selection.deviceId ?? null },
       );
@@ -4400,7 +4415,7 @@ function CCAgentSessionContent({
           revision = result.sameEngineRevision;
           if (!pluginEngineDeviceId) makerChatStore.clearAgentSwitchIntent(sessionId);
         }
-        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { ...options, alreadyLocked: true });
+        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { ...options, fastMode: resolvedFastMode, alreadyLocked: true });
       }
       if ((await switchTo()).sameEngineSuperseded) return false;
       noteSafetyRefusalModelSwitched(selection.modelId);
@@ -4450,12 +4465,14 @@ function CCAgentSessionContent({
       engines: switchablePluginEngines,
       active: activeSessionPluginEngineChoice,
       running: runningSessionPluginEngineChoice,
+      speedConfigurable: true,
       onSelect: handlePluginEngineSwitchSelect,
+      onSelectSpeed: handlePluginEngineSpeedSelect,
       readCatalogue: readSessionPluginEngines,
     };
   }, [pluginEngineSwitchEligible, pluginEngineDeviceId, switchablePluginEngines, switchPluginEngineDevices.length,
     session, activeSessionPluginEngineChoice, runningSessionPluginEngineChoice, pluginEngineTask,
-    handlePluginEngineSwitchSelect, readSessionPluginEngines]);
+    handlePluginEngineSwitchSelect, handlePluginEngineSpeedSelect, readSessionPluginEngines]);
 
   const handleEffortDidChange = useCallback(
     (newEffort: Effort, sourceSessionId?: string, sourceRemoteDeviceId?: string) => {
@@ -6264,8 +6281,9 @@ function CCAgentSessionContent({
       handoffRestoredRef.current = restoreKey;
       clearComposerVoiceDictation(sessionId);
       saveComposerDraft(sessionId, {
-        text: plainTextToTiptapDoc(payload.text),
-        attachments: [],
+        text: payload.draft?.text ?? plainTextToTiptapDoc(payload.text),
+        attachments: payload.draft?.attachments ?? [],
+        ...(payload.draft?.browserComments?.length ? { browserComments: payload.draft.browserComments } : {}),
         builtInSkillIntent: payload.builtInSkillIntent,
       });
       toast.info(
@@ -6279,7 +6297,15 @@ function CCAgentSessionContent({
 
   const pendingConsumedRef = useRef(false);
   useEffect(() => {
-    if (awaitingCreation || creationPreview?.dispatching || !sessionId || !historyLoaded || !session) return;
+    if (
+      awaitingCreation ||
+      creationPreview?.dispatching ||
+      worktreeCreation?.status === 'creating' ||
+      worktreeCreation?.status === 'handing-off-first-input' ||
+      !sessionId ||
+      !historyLoaded ||
+      !session
+    ) return;
     const workingDir = session.workingDir;
     if (!workingDir) return;
     if (pendingConsumedRef.current) return;
@@ -6367,14 +6393,14 @@ function CCAgentSessionContent({
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
         pendingText = slashDispatch.message;
         if (slashDispatch.handled) {
-          if (newTaskTeam) orcaTeamEnableRuns.captureLeadInputRejection(sessionId)?.();
+          if (newTaskTeam || pending.teamLeadInputPending) orcaTeamEnableRuns.captureLeadInputRejection(sessionId)?.();
           if (!slashDispatch.accepted) {
             restoreRemoteOptimisticDraft(sessionId, {
               clientId: `pending-review:${pending.createdAt}`,
-              text: plainTextToTiptapDoc(pending.text),
+              text: pending.recoveryDraftDoc ?? plainTextToTiptapDoc(pending.text),
               builtInSkillIntent: pending.builtInSkillIntent,
               attachments: pending.files ?? [],
-              browserComments: [],
+              browserComments: pending.browserComments ?? [],
             });
           }
           await deliverRecoverableHandoff(sessionId, () => true);
@@ -6522,6 +6548,7 @@ function CCAgentSessionContent({
     sendMessage,
     session,
     sessionId,
+    worktreeCreation?.status,
   ]);
 
   const pendingGoalConsumedRef = useRef(false);
@@ -7107,6 +7134,7 @@ function CCAgentSessionContent({
                   errorCreatedAt={errorTailMsg?.createdAt}
                   usageResetAt={errorTailMsg?.errorUsageResetAt}
                   reconnectHandoff={errorTailMsg?.reconnectHandoff}
+                  modelGroupRecoveryStop={errorTailMsg?.modelGroupRecoveryStop}
                   toolLoop={errorTailMsg?.toolLoop}
                   outputLimit={errorTailMsg?.outputLimit}
                   actionRequired={errorTailMsg?.actionRequired}
@@ -7194,6 +7222,7 @@ function CCAgentSessionContent({
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                 errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}
+                modelGroupRecoveryStop={liveRecoveryStop}
                 toolLoop={toolLoop}
                 outputLimit={outputLimit}
                 actionRequired={actionRequired}
@@ -7866,7 +7895,23 @@ function CCAgentSessionContent({
             )}
 
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
-              <WorktreeCheckoutNotice sessionId={sessionId} style={{ width: inputWidth }} />
+              <WorktreeCheckoutNotice
+                sessionId={sessionId}
+                style={{ width: inputWidth }}
+                canRequestCheckout={readOnlySnapshot && !pluginEngineTask &&
+                  (session?.agentKind === 'codex' || session?.agentKind === 'cc') &&
+                  !composerBlocked && !takeoverMask && !activeQueueComposerEdit && !cindyMakeInputLocked &&
+                  !shareSelectionActive && !isAgentBusy}
+              />
+            )}
+
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeBaseStaleBanner
+                key={sessionId}
+                sessionId={sessionId}
+                busy={isStreaming || agentStatus.isRunning}
+                style={{ width: inputWidth }}
+              />
             )}
 
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
@@ -7938,6 +7983,7 @@ function CCAgentSessionContent({
                   </div>
                 ) : pendingPlanReview ? (
                   <PlanReviewCards
+                    key={sessionId}
                     pending={pendingPlanReview}
                     onAnnotationsChange={setPlanReviewAnnotations}
                     viewerState={planViewerState}
@@ -7948,12 +7994,14 @@ function CCAgentSessionContent({
                     onCancel={cancelPlanReview}
                     onRespond={respondToPlanReview}
                     keyboardShortcutsEnabled={ownsHardwareTaskActions}
+                    inputDeviceActionsEnabled={ownsHardwareTaskActions}
                   />
                 ) : pendingPermission ? (
                   <PermissionPrompt
                     permission={pendingPermission}
                     allowPersistentGrant={!remoteDeviceId || (!isSharedTaskPeer(remoteDeviceId) && !isScopedPeer(remoteDeviceId))}
                     keyboardShortcutsEnabled={ownsHardwareTaskActions}
+                    inputDeviceActionsEnabled={ownsHardwareTaskActions}
                     companion={botChatIdentity}
                     onRespond={respondToPermission}
                   />
@@ -8008,6 +8056,7 @@ function CCAgentSessionContent({
                     pending={pendingGhostGrantConfirm}
                     onRespond={respondToGhostGrantConfirm}
                     readOnly={readOnly}
+                    sshTask={isRemoteSession}
                     shortcutsEnabled={!readOnly && viewVisible && ownsHardwareTaskActions}
                   />
                 ) : pendingInputHandoff && sessionId && !isSharedTaskPeer(remoteDeviceId ?? '') ? (
@@ -8024,6 +8073,9 @@ function CCAgentSessionContent({
                 ) : null}
               </InteractionPromptHost>
               </div>
+              {sessionId && !remoteDeviceId && !readOnly ? (
+                <RestoredQuestionsBar sessionId={sessionId} liveQuestionActive={Boolean(pendingAskUser || pendingPermission || pendingPlanReview)} />
+              ) : null}
               {!hideRuntimeControls && !isSharedTaskPeer(remoteDeviceId ?? '') && !session?.taskMove && <GoalIndicator sessionId={sessionId} />}
               {voiceSurfaceAvailable && sessionId ? (
                 <VoiceCallComposerSlot sessionId={sessionId} questionBridge={voiceQuestionVisible ? voiceQuestionBridge : undefined} blocked={voicePageBlocked} openTask={openVoiceTask} />
@@ -8123,8 +8175,6 @@ function CCAgentSessionContent({
                   runtimePending={session?.runtimePending}
                   sessionOrcaRole={session ? (session.orcaRole ?? null) : undefined}
                   sessionOrcaRemoteWorker={!!session?.orcaRemoteLead}
-                  sessionSource={session?.source}
-                  workspaceKind={collabWorkspaceKind}
                   initialWorkingDir={session?.workingDir}
                   remoteHostId={session?.remoteHostId ?? null}
                   deviceLinkDeviceId={rightSidebarDeviceLinkDeviceId}
@@ -8433,6 +8483,7 @@ function CCAgentSessionContent({
                       && !(taskAccountDeviceId === remoteDeviceId && remoteSessionUnavailable)
                       && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
                       <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine, hostedForDeviceId])}
+                        visible={viewVisible}
                         engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
                         providerId={usageChipProviderId}
                         modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
@@ -8449,6 +8500,7 @@ function CCAgentSessionContent({
                     )}
                     {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
                       <TodaySpendChip
+                        visible={viewVisible}
                         vendorKey={normalizeDbAgentKind(displayAgentKind)}
                         modelId={agentSwitchIntent?.model ?? session?.model ?? null}
                         modelName={taskMixedModelName}

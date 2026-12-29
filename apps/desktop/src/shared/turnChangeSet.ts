@@ -55,6 +55,7 @@ export interface PersistedTurnChangeSetV1 {
   dataOwnerId?: string;
   version: 1;
   reversibleFormat?: 'exact-text-v1';
+  pathBase?: 'cwd';
   id: string;
   sessionId: string;
   anchorClientId: string;

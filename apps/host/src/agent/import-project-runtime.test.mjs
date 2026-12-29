@@ -66,7 +66,7 @@ test('import waits for the source plugin before falling back to a different loca
     () => runtime.resolveRoute(undefined, preferred, pickPluginEngineRoute));
   assert.equal((await resolve(undefined)).providerId, prefix + 'draft');
   assert.equal(refreshed, false);
-  const route = await resolve('deepseek');
+  const route = await resolve(engine => engine.harnessId === 'deepseek');
   assert.equal(route.providerId, prefix + 'deepseek');
   assert.equal(route.model, 'extra');
 });

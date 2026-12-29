@@ -632,6 +632,20 @@ describe('plugin Host tool entry', () => {
       server: 'cindy_helper', tool: 'archive_sessions', args: {} })).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
   });
 
+  it('counts each authorized product operation, including execution failures, without counting discovery or denial', async () => {
+    const f = fixture();
+    const record = vi.fn();
+    f.ports.onActionAdmitted = record;
+    await f.call('list_sessions');
+    await f.call('schedule_list');
+    await f.call('inaccessible');
+    expect(record).not.toHaveBeenCalled();
+    await f.call('archive_sessions');
+    f.invoke.mockRejectedValueOnce(new Error('execution failed'));
+    await f.call('archive_sessions');
+    expect(record.mock.calls).toEqual([['dashboard'], ['dashboard']]);
+  });
+
   it('binds existing write and queued-delivery guards to the plugin approval without a task identity', async () => {
     const f = fixture();
     let beforeWrite: (() => void) | undefined;
@@ -1646,6 +1660,37 @@ describe('provider-info host tool', () => {
   const call = (f: ReturnType<typeof fixture>, args: Record<string, unknown> = { providerId: 'openai' }) =>
     handlePluginHostToolRequest('dashboard', { type: 'host-tool-request', server: 'provider-info', tool: 'inspect', args },
       () => true, f.ports);
+
+  it.each([60_000, 0, -1])('keeps Qianfan expiry separate from resets with %i ms left', async remainingMs => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const f = fixture();
+      f.ghost.manifest.agent!.hostTools = ['usage'];
+      const now = Date.now();
+      const providerId = 'qianfan-personal';
+      f.ports.providerInfo = async () => ({
+        connected: true, topology: 'local', accessKind: 'subscription', billingMode: 'subscription',
+        source: {
+          kind: 'subscription', family: 'qianfan-personal', id: providerId, providerId,
+          logoSvg: '', brand: '', account: null, plan: null, credits: null, creditsUnlimited: false,
+          prepaidUsd: null, updatedAtMs: now - 1000,
+          windows: [{ kind: 'period', label: 'plan_cycle', windowMinutes: 0, usedPercent: 25,
+            resetsAtMs: null, expiresAtMs: now + remainingMs,
+            allowance: { unit: 'credits', remaining: 75, total: 100 } }],
+        },
+      });
+      const response = (await call(f, { providerId, agentKind: 'codex' })).content[0];
+      const { quota } = JSON.parse(response.type === 'text' ? response.text : '{}');
+      expect(quota).toEqual({
+        updatedAt: now - 1000, windows: [],
+        ...(remainingMs > 0 ? { status: 'available', balances: [
+          { currency: 'credits', remaining: 75, total: 100, resetsAt: null },
+        ] } : { status: 'unavailable' }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('requires approved usage before resolving any route', async () => {
     const f = fixture();

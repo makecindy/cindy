@@ -15,6 +15,7 @@ export interface OpenInSystemActionsProps {
   fileName?: string;
   className?: string;
   systemPreview?: boolean;
+  canOpen?: boolean;
   primaryOnly?: boolean;
   onOpened?: () => void;
 }
@@ -46,6 +47,7 @@ export function OpenInSystemActions({
   fileName,
   className,
   systemPreview = true,
+  canOpen = true,
   primaryOnly = false,
   onOpened,
 }: OpenInSystemActionsProps) {
@@ -80,10 +82,12 @@ export function OpenInSystemActions({
           <Eye size={14} />{t('ccAgent.workdirBrowse.systemPreview')}
         </Button>
       )}
-      <Button variant="cta" size="md" compact type="button" onClick={onOpenFile}>
-        {isCindyPackage ? <Package size={14} /> : <ExternalLink size={14} />}
-        {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'ccAgent.workdirBrowse.unrenderable.openInSystem')}
-      </Button>
+      {canOpen && (
+        <Button variant="cta" size="md" compact type="button" onClick={onOpenFile}>
+          {isCindyPackage ? <Package size={14} /> : <ExternalLink size={14} />}
+          {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'ccAgent.workdirBrowse.unrenderable.openInSystem')}
+        </Button>
+      )}
       {!primaryOnly && (
         <Button variant="secondary" size="md" compact type="button" onClick={() => void revealFileInFolder({ filePath: absPath }, t)}>
           <FolderOpen size={14} />

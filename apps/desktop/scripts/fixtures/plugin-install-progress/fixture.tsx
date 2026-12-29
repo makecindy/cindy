@@ -108,11 +108,13 @@ function UpdateAll() {
   return <UpdateAllDialog open rows={rows} iconByGhostId={new Map()} onClose={noop} />;
 }
 
-function MarketDetail({ step }: { step: Step }) {
-  useState(() => { seed(market.pluginId, 'install', step); return null; });
+function MarketDetail({ step }: { step?: Step }) {
+  useState(() => { if (step) seed(market.pluginId, 'install', step); return null; });
   return (
     <MarketPluginDetailView
-      detail={{ ...market, installState: 'not-installed', enabled: null, manifest: {
+      installedVersion={step ? undefined : '1.3.0'}
+      detail={{ ...market, installState: step ? 'not-installed' : 'update-available', enabled: step ? null : true,
+        pendingUpdateVersion: step ? undefined : market.version, manifest: {
         schemaVersion: 3, id: market.ghostId, name: market.name, version: market.version, kind: 'chip', entry: 'main.js',
       } }}
       busy={false} showInstallProgress onBack={noop} onInstall={noop} onIconLoadError={noop} />
@@ -130,6 +132,7 @@ mountPage({
   }),
   render: ctx =>
     ctx.case === 'update-all' ? <UpdateAll />
+      : ctx.case === 'pending-update' ? <MarketDetail />
       : ctx.case === 'market-detail' ? <MarketDetail step={{ download: download('retrying', 0.4, { attempt: 2, retryReason: 'slow' }) }} />
         : ctx.case === 'market-detail-failed' ? <MarketDetail step="failed" />
           : <Cards />,

@@ -62,6 +62,7 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: guestWarning, i
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://device-link.cindy.app' }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: (id: string) => state.allowed.has(id),
+  isProviderShareInvocationAllowed: (id: string) => state.allowed.has(id),
   remoteProviderAccessEpoch: () => '1',
 }));
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allows: () => true } }));
@@ -2422,15 +2423,15 @@ it('skips standby prepare on the share owner device or when remote control is of
   await refreshProviderShareHost('test');
   vi.mocked(prepareShareAvailability).mockClear();
 
-  await ensureProviderSharePeerKnown(guest('m1'));
+  await ensureProviderSharePeerKnown(guest('m1'), prepareShareAvailability);
   expect(prepareShareAvailability).not.toHaveBeenCalled();
 
   state.remoteControl = false;
-  await ensureProviderSharePeerKnown(providerShareGuestPeer('other-share', 'm2', 'laptop'));
+  await ensureProviderSharePeerKnown(providerShareGuestPeer('other-share', 'm2', 'laptop'), prepareShareAvailability);
   expect(prepareShareAvailability).not.toHaveBeenCalled();
 
   state.remoteControl = true;
-  await ensureProviderSharePeerKnown(providerShareGuestPeer('other-share', 'm2', 'laptop'));
+  await ensureProviderSharePeerKnown(providerShareGuestPeer('other-share', 'm2', 'laptop'), prepareShareAvailability);
   expect(prepareShareAvailability).toHaveBeenCalledExactlyOnceWith(
     providerShareGuestPeer('other-share', 'm2', 'laptop'),
     { opportunistic: true, forLinkOpen: true },

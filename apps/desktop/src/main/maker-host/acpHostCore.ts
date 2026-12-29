@@ -3,11 +3,14 @@ import {
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
   acpProviderIdForHarness,
+  acpStartCapabilitiesOf,
   isTerminalTurnEvent,
   type AcpAgentDeps,
   type AgentDeps,
   type AgentSessionHandle,
+  type AttachNativeSessionInput,
   type AuthAdapter,
+  type ListNativeSessionsInput,
   type Logger,
   type StartSessionOptions,
 } from '@cindy/maker-core';
@@ -70,6 +73,7 @@ export interface BuildAcpAgentCoreOpts {
   registerAcpProcess?(info: { pid: number; sessionId: string | null; label: string | null }): (() => void) | void;
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   contextWatermarkStore?: AcpAgentDeps['contextWatermarkStore'];
+  resolveStartFastMode?: AcpAgentDeps['resolveStartFastMode'];
   onActivity?(key: string, accountDir?: string): void;
   observeEngineTurn?(ghostId: string, sessionId?: string): ((source: PluginUsageSource) => void) | undefined;
 }
@@ -248,6 +252,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
       },
     },
     ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
+    ...(opts.resolveStartFastMode ? { resolveStartFastMode: opts.resolveStartFastMode } : {}),
     contextWatermarkStore: opts.contextWatermarkStore ?? createPluginEngineContextWatermarkStore(),
     observeResumeSupport: rememberPluginHarnessResumeSupport,
     observeModelDetails: observePluginEngineModelDetails,
@@ -269,9 +274,28 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
   return opts.onActivity ? withPluginHarnessActivityTracking(tracked, opts.onActivity) : tracked;
 }
 
+async function whileEngineBusy<T>(providerId: string, work: () => Promise<T>): Promise<T> {
+  const ref = parsePluginEngineProviderId(providerId);
+  if (!ref) return work();
+  const untrack = trackPluginEngineSession(ref.ghostId, { isTurnRunning: () => true });
+  notifyPluginEngineTurnActivity(ref.ghostId);
+  try {
+    return await work();
+  } finally {
+    untrack();
+    notifyPluginEngineTurnActivity(ref.ghostId);
+  }
+}
+
 function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
   return new Proxy(agent, {
     get(target, property) {
+      if (property === 'listNativeSessions') {
+        return (input: ListNativeSessionsInput) => whileEngineBusy(input.providerId, () => target.listNativeSessions(input));
+      }
+      if (property === 'attachNativeSession') {
+        return (input: AttachNativeSessionInput) => whileEngineBusy(input.providerId, () => target.attachNativeSession(input));
+      }
       if (property === 'startSession') {
         return async (options: StartSessionOptions) => {
           const ref = parsePluginEngineProviderId(options.providerId);
@@ -293,6 +317,8 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
             handle = await target.startSession(options);
           } catch (error) {
             untrack();
+            const capabilities = acpStartCapabilitiesOf(error);
+            if (capabilities) observeModels?.(capabilities);
             throw error;
           } finally {
             opening = false;
@@ -364,6 +390,7 @@ export interface InstallPluginEnginesCoreOpts {
   openHostModelProxy?: BuildAcpAgentCoreOpts['openHostModelProxy'];
   supportsByokModelRelay?: true;
   verificationForTask?: AcpAgentDeps['verificationForTask'];
+  resolveStartFastMode?: AcpAgentDeps['resolveStartFastMode'];
   wrapAgent?: (agent: AcpAgent) => AcpAgent;
   onActivity?: (key: string, accountDir?: string) => void;
   observeEngineTurn?: BuildAcpAgentCoreOpts['observeEngineTurn'];
@@ -391,6 +418,7 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
       ...(opts.openHostModelProxy ? { openHostModelProxy: opts.openHostModelProxy } : {}),
       ...(opts.supportsByokModelRelay ? { supportsByokModelRelay: true } : {}),
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
+      ...(opts.resolveStartFastMode ? { resolveStartFastMode: opts.resolveStartFastMode } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
       resolveHarnessDisplayName: (key) => registry.list().find((item) => item.key === key)?.name ?? null,
       onActivity: opts.onActivity ?? ((key, accountDir) => recordPluginHarnessActivity(key, accountDir)),

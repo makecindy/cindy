@@ -8,9 +8,9 @@ import {
   type DurableOutboxRecord,
   type DurableOutboxStore,
 } from "./durableOutbox";
-import { durableOutboxUploadUri, removeOutboxFiles } from "./durableOutboxFiles";
-import { cancelAdoptedInFlightUploads } from "./inFlightUploadAdoption";
-import { cancelNativeBackgroundUpload } from "./nativeBackgroundUpload";
+import { clearAllOutboxFiles, durableOutboxUploadUri, removeOutboxFiles } from "./durableOutboxFiles";
+import { cancelAdoptedInFlightUploads, cancelAllAdoptedInFlightUploads } from "./inFlightUploadAdoption";
+import { cancelNativeBackgroundUpload, listActiveNativeBackgroundUploadIds } from "./nativeBackgroundUpload";
 import { buildAttachmentOssRef } from './attachmentOssRef';
 import { outboxItemAttachments, type MobileOutboxItem } from "./sessionOutbox";
 import { discardMobileUploadedAttachment } from "./mobileAttachmentUpload";
@@ -137,6 +137,38 @@ export async function cleanupOutboxResources(
     await removeOutboxFiles(record);
   } finally {
     if (cancelled) discardOutboxUploads(record, owner, getToken);
+  }
+}
+export async function clearAllMobileDurableOutbox(): Promise<void> {
+  cancelAllAdoptedInFlightUploads();
+  const transferIds = new Set<string>();
+  const collectTransfers = (records: readonly DurableOutboxRecord[]) => {
+    for (const record of records) {
+      if (!Array.isArray(record.uploads)) continue;
+      for (const upload of record.uploads) {
+        const transferId = upload?.pendingTransfer?.transferId;
+        if (typeof transferId === 'string' && transferId) transferIds.add(transferId);
+      }
+    }
+  };
+  collectTransfers(mobileDurableOutbox.getSnapshot());
+  let cleared = false;
+  await mobileDurableOutbox.clearAll(async (persistedRecords) => {
+    cleared = true;
+    cancelAllAdoptedInFlightUploads();
+    collectTransfers(persistedRecords);
+    const activeIds = await listActiveNativeBackgroundUploadIds().catch(() => []);
+    for (const transferId of activeIds) {
+      if (transferId) transferIds.add(transferId);
+    }
+    await Promise.all(
+      [...transferIds].map((transferId) =>
+        cancelNativeBackgroundUpload(transferId).catch(() => undefined),
+      ),
+    );
+  });
+  if (cleared && !mobileDurableOutbox.getAccountId()) {
+    await clearAllOutboxFiles().catch(() => undefined);
   }
 }
 export function getCurrentMobileOutboxRecords(): readonly DurableOutboxRecord[] {

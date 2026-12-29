@@ -1200,6 +1200,16 @@ export function sanitizeLocalCustomModelGroupSelection(
   return { type: 'route', id: selection.id };
 }
 
+export function sanitizeLocalDraftModelGroupSelection(
+  raw: unknown,
+): { type: 'route'; id: string } | null {
+  const selection = sanitizeModelGroupSelection(raw);
+  if (!selection || selection.deviceId || isAutoModelGroupId(selection.id)) {
+    return null;
+  }
+  return { type: 'route', id: selection.id };
+}
+
 export function modelGroupSelectionForOwner(selection: ModelGroupSelection): ModelGroupSelection {
   return { type: 'route', id: selection.id };
 }
