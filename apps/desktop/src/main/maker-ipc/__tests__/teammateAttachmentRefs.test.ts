@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import * as directories from '../../utils/pinnedDirectory.js';
 import { attachmentSummary, issueAttachmentRef, resolveAttachmentRefs } from '../teammateAttachmentRefs.js';
 
@@ -21,6 +22,33 @@ describe('teammate PDF attachments', () => {
   afterAll(async () => { await fs.rm(root, { recursive: true, force: true }); });
 
   const issue = (file: string) => issueAttachmentRef({ ...target, source: { kind: 'workspace', workingDir, path: file } });
+
+  it('pins the approved logical workspace on issue and resolve', async () => {
+    const previous = getUserDataDir();
+    const profile = path.join(root, 'profile');
+    const logical = path.join(root, 'approved');
+    const workspace = path.join(logical, 'tasks', 'work');
+    const reports = path.join(workspace, 'reports');
+    await fs.mkdir(path.join(profile, 'tasks', 'work', 'reports'), { recursive: true });
+    await fs.symlink(profile, logical, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.writeFile(path.join(reports, 'result.pdf'), pdf);
+    try {
+      configureUserDataDir(logical);
+      const issueReport = () => issueAttachmentRef({
+        ...target, source: { kind: 'workspace', workingDir: workspace, path: 'reports/result.pdf' },
+      });
+      const issued = await issueReport();
+      if (!issued.ok) throw new Error(issued.errorCode);
+      const resolve = () => resolveAttachmentRefs({ ...target, refs: [issued.ref] });
+      expect(await resolve()).toMatchObject({ ok: true, files: [{ bytes: pdf }] });
+      await fs.rename(logical, path.join(root, 'previous-link'));
+      await fs.symlink(profile, logical, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(await resolve()).toEqual({ ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE' });
+      expect(await issueReport()).toEqual({ ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE' });
+    } finally {
+      configureUserDataDir(previous);
+    }
+  });
 
   it('requires a fresh pinned parent for both issuance and resolution of nested files', async () => {
     const parent = path.join(workingDir, 'reports', 'weekly');
