@@ -1322,7 +1322,9 @@ function ContextRebuildCard({ data }: { data?: Record<string, unknown> }) {
         ? 'chat.systemCard.contextRebuild.labelStrip'
         : reason === 'idle'
           ? 'chat.systemCard.contextRebuild.labelIdleGap'
-          : 'chat.systemCard.contextRebuild.labelOverflow',
+          : data?.continuesInNewSession === true
+            ? 'chat.systemCard.contextRebuild.labelNewSession'
+            : 'chat.systemCard.contextRebuild.labelOverflow',
   );
 
   return (

@@ -775,3 +775,66 @@ it('takes the sentence, time and order from the topic whenever the computer send
   expect(rowOf('topic').textContent).not.toContain('Old main');
   expect(rowOf('topic').getAttribute('aria-label')).toContain(new Date(110).toLocaleString('en'));
 });
+
+it('keeps an idle teammate reply preview when only its nested tasks are running or awaiting', async () => {
+  const makeNestedSummary = (kind: 'running' | 'awaiting') => {
+    const task = {
+      session: { id: `nested-${kind}`, title: `Nested ${kind}`, status: 'active', deviceLinkDeviceId: 'host' },
+      status: kind,
+    };
+    return {
+      sidebarTasks: [task],
+      allTasks: [task],
+      inbox: kind === 'awaiting' ? [task] : [],
+      working: kind === 'running' ? [task] : [],
+      snoozed: [],
+      archived: [],
+      inboxCount: kind === 'awaiting' ? 1 : 0,
+      workingCount: kind === 'running' ? 1 : 0,
+      snoozedCount: 0,
+      archivedCount: 0,
+      awaitingCount: kind === 'awaiting' ? 1 : 0,
+      errorCount: 0,
+      unreadDoneCount: 0,
+      unreadDoneKeys: [],
+    };
+  };
+
+  for (const kind of ['running', 'awaiting'] as const) {
+    await act(async () => root.render(el(Rows, {
+      items: [item],
+      isOnline: () => true,
+      onSelect: vi.fn(),
+      teammateKeyForRow: () => 'tm',
+      taskSummaries: new Map([['tm', makeNestedSummary(kind) as any]]),
+      onToggleTeammateTasks: vi.fn(),
+      onOpenTask: vi.fn(),
+    })));
+    const row = rowOf('bot');
+    expect(row.querySelector(`[data-testid="teammate.status.${kind}"]`)).not.toBeNull();
+    expect(row.textContent).toContain('Last reply');
+    expect(row.textContent).not.toContain('devices.companions.working.processing');
+    expect(row.textContent).not.toContain('devices.companions.awaiting');
+    expect(row.getAttribute('aria-label')).toContain(`devices.companions.avatarStatus.${kind}`);
+    expect(row.getAttribute('aria-label')).toContain('Last reply');
+    expect(row.getAttribute('aria-label')).not.toContain('devices.companions.working.processing');
+  }
+});
+
+it('shows processing copy only when the teammate itself is running online', async () => {
+  const active = withDisplay('bot', { preview: 'Stale reply', teammateActivity: { phase: 'running' } });
+  await act(async () => root.render(el(Rows, { items: [active], isOnline: () => true, onSelect: vi.fn() })));
+  expect(rowOf('bot').textContent).toContain('devices.companions.working.processing');
+  expect(rowOf('bot').textContent).not.toContain('Stale reply');
+  expect(rowOf('bot').getAttribute('aria-label')).toContain('devices.companions.working.processing');
+
+  await act(async () => root.render(el(Rows, {
+    items: [active],
+    isOnline: () => false,
+    connectionState: () => null,
+    onSelect: vi.fn(),
+  })));
+  expect(rowOf('bot').textContent).toContain('devices.resources.connectionUnknown');
+  expect(rowOf('bot').textContent).toContain('Stale reply');
+  expect(rowOf('bot').textContent).not.toContain('devices.companions.working.processing');
+});

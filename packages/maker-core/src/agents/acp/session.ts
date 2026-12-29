@@ -5,6 +5,7 @@ import { readFile as fsReadFile } from 'node:fs/promises';
 import { basename, extname, posix as posixPath, resolve as resolvePath, win32 as win32Path } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { getFileVisualKind } from '@cindy/maker-shared';
 import type { Logger } from '../../interfaces/logger.js';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
@@ -70,6 +71,7 @@ import {
   type AutoReviewUserIntent,
 } from '../shared/auto-review-decision.js';
 import { libraryNativeReadContext } from '../shared/library-native-read.js';
+import { isLongRunningPluginEngineTool } from '../claude-code/background-command-kind.js';
 import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
@@ -638,8 +640,8 @@ class AcpRouter {
       || (this.buffered.length < 2048 && typeof params.sessionId === 'string' && this.announced.has(params.sessionId))) this.buffered.push(params);
   }
 
-  async request(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
-    if (this.target) return this.target.handleRequest(method, params, signal);
+  async request(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: () => void) => void): Promise<unknown> {
+    if (this.target) return this.target.handleRequest(method, params, signal, afterReply);
     if (method === 'session/request_permission') return { outcome: { outcome: 'cancelled' } };
     if (method === ACP_ELICITATION_CREATE_METHOD) return { action: 'cancel' };
     throw methodNotFound(method);
@@ -752,7 +754,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     ...(opts.logger ? { logger: opts.logger } : {}),
     ...(opts.requestTimeoutMs !== undefined ? { requestTimeoutMs: opts.requestTimeoutMs } : {}),
     onNotification: (method, params) => router.notification(method, params),
-    onRequest: (method, params, signal) => router.request(method, params, signal),
+    onRequest: (method, params, signal, afterReply) => router.request(method, params, signal, afterReply),
   });
   try {
     const snapshotSource = opts.reviewMode || opts.hostToolsOnly ? undefined : opts.contextSnapshot;
@@ -1273,6 +1275,7 @@ export class AcpSession {
   private readonly now: () => number;
   private readonly openToolQuietCapMs: number;
   private lastBackgroundAt = 0;
+  private backgroundWaitingToolStatus: string | null = null;
   private openToolCapTimer: ReturnType<typeof setTimeout> | null = null;
   private backgroundSegmentTimer: ReturnType<typeof setTimeout> | null = null;
   private inTurnTextIdleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2471,7 +2474,7 @@ export class AcpSession {
           this.visibleMessageBytes += conversationUpdateBytes(update);
         }
         const translatedEvents = this.translator.handleUpdate(update, !!this.turn && !replay);
-        this.emit(translatedEvents);
+        this.emit(translatedEvents, { toolUpdate: updatedToolCallId !== undefined, replay });
         if (this.turn) {
           let awaitingStatusChanged = false;
           if (this.turn.awaitingOpenTools) {
@@ -2577,6 +2580,19 @@ export class AcpSession {
     );
   }
 
+  private publishBackgroundWaitingTools(clearForegroundWait = false): void {
+    const status = formatAcpAwaitingOpenToolsStatus(
+      this.translator.openTools().filter((tool) => !isLongRunningPluginEngineTool(tool.rawInput)),
+    );
+    if (status === this.backgroundWaitingToolStatus && !clearForegroundWait) return;
+    this.backgroundWaitingToolStatus = status;
+    this.queue.push({
+      type: 'status',
+      turnScope: 'background',
+      data: { status: status ?? 'Done', isRunning: false },
+    });
+  }
+
   private clearAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
     if (!turn?.awaitingOpenTools) return false;
     turn.awaitingOpenTools = false;
@@ -2599,28 +2615,28 @@ export class AcpSession {
     return false;
   }
 
-  async handleRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
+  async handleRequest(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: () => void) => void): Promise<unknown> {
     if (method === 'session/request_permission' && (params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       if (this.hostToolsOnly && (this.closing || !this.isApplicationToolCall(params.toolCall, true))) {
         return { outcome: selected(firstOfKind(normalizePermissionOptions(params.options), ['reject_once'])) };
       }
-      this.waitingForInteractionAnswer += 1;
-      try {
-        return { outcome: await this.decidePermission(params, signal) };
-      } finally {
-        this.waitingForInteractionAnswer -= 1;
-      }
+      this.waitForInteractionReply(afterReply);
+      return { outcome: await this.decidePermission(params, signal) };
     }
     if (!this.hostToolsOnly && method === ACP_ELICITATION_CREATE_METHOD
       && (params.sessionId === undefined || params.sessionId === this.id || this.subagents.get(params.sessionId))) {
-      this.waitingForInteractionAnswer += 1;
-      try {
-        return await this.handleElicitation(params, signal);
-      } finally {
-        this.waitingForInteractionAnswer -= 1;
-      }
+      this.waitForInteractionReply(afterReply);
+      return this.handleElicitation(params, signal);
     }
     throw methodNotFound(method);
+  }
+
+  private waitForInteractionReply(afterReply: (callback: () => void) => void): void {
+    this.waitingForInteractionAnswer += 1;
+    afterReply(() => {
+      this.waitingForInteractionAnswer -= 1;
+      if (this.pendingPrompts.length > 0) this.pump();
+    });
   }
 
   private isApplicationToolCall(value: unknown, allowKnownId: boolean): boolean {
@@ -2690,7 +2706,7 @@ export class AcpSession {
   }
 
   private pump(refreshAttempted = false): void {
-    if (this.turn || this.ended || this.closing) return;
+    if (this.turn || this.ended || this.closing || this.waitingForInteractionAnswer > 0) return;
     if (this.pumpRefreshWaiting) return;
     const queued = this.pendingPrompts[0];
     const queuedText = queued?.blocks.find((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')?.text ?? '';
@@ -2870,6 +2886,7 @@ export class AcpSession {
     this.clearOpenToolCap();
     turn.inheritedToolIds = new Set(this.translator.openTools().map((tool) => tool.toolCallId));
     this.turn = turn;
+    this.backgroundWaitingToolStatus = null;
     this.resetTurnChangeCaptureState();
     this.backgroundPermission = null;
     this.usage = { ...this.usage, tokenUsage: 0 };
@@ -3094,7 +3111,10 @@ export class AcpSession {
       this.queue.push(event);
     }
     this.pump();
-    if (!this.turn) this.armOpenToolCap();
+    if (!this.turn) {
+      this.publishBackgroundWaitingTools(turn.awaitingOpenTools);
+      this.armOpenToolCap();
+    }
   }
 
   private armOpenToolCap(): void {
@@ -3189,8 +3209,7 @@ export class AcpSession {
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };
   }
 
-  private emit(events: readonly AgentEvent[]): void {
-    if (events.length === 0) return;
+  private emit(events: readonly AgentEvent[], { toolUpdate = false, replay = false } = {}): void {
     const background = this.turn === null;
     for (const event of events) {
       const outgoing = background ? { ...event, turnScope: 'background' as const } : event;
@@ -3198,6 +3217,10 @@ export class AcpSession {
       this.queue.push(outgoing);
     }
     if (!background) return;
+    if (!replay && (toolUpdate || events.some((event) => event.type === 'tool_use' || event.type === 'tool_result'))) {
+      this.publishBackgroundWaitingTools();
+    }
+    if (events.length === 0) return;
     this.lastBackgroundAt = this.now();
     this.armOpenToolCap();
   }
@@ -4722,8 +4745,26 @@ export class AcpSession {
           }),
         };
       }
-      case 'file':
+      case 'file': {
+        const ext = extname(block.path).toLowerCase();
+        const declared = block.mimeType?.split(';', 1)[0]?.trim().toLowerCase();
+        const mimeType = IMAGE_MIME_BY_EXTENSION[ext] ?? (declared?.startsWith('image/') ? declared : undefined);
+        if (!this.initializeResult.agentCapabilities.promptCapabilities.image
+          && (mimeType || getFileVisualKind({ name: block.path }) === 'image' || ['.apng', '.jfif', '.jxl'].includes(ext))
+          && !isAcpAttachmentPathInsideCwd(block.path, this.cwd)
+          && !this.boundAdditionalDirs.some(dir =>
+            this.userReferenceDirs.includes(dir) && isAcpAttachmentPathInsideCwd(block.path, dir))) {
+          return {
+            type: 'text',
+            text: formatUnsupportedImageAttachmentText({
+              name: imageAttachmentName(block.path),
+              ...(mimeType ? { mimeType } : {}),
+              imageInputSupported: false,
+            }),
+          };
+        }
         return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: basename(block.path), ...(block.mimeType ? { mimeType: block.mimeType } : {}) };
+      }
       case 'mention':
         if (block.kind === 'agent') return { type: 'text', text: `@${block.name}` };
         return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: block.name };

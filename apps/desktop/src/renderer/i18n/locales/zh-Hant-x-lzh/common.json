@@ -985,13 +985,15 @@
       "visibilityTitle": "分享可見者",
       "visibilityNote": "及於此供方之一切受邀者。閉查看之權，不礙模型使用。",
       "allowQuota": "許覽餘額",
+      "allowQuotaDescription": "啟之，受邀者可見各名籍之額度，隱其名。若納供方入組再分享，他人亦或可見。",
       "allowUsage": "許覽耗用明細",
       "saveFailed": "分享查看之權未能存",
       "quotaTitle": "餘額",
       "quotaNote": "此乃名籍共用之額度，非專分予君者。",
-      "groupNote": "按名籍分示，百分比不合計。或僅示部分名籍，不含向他人借來之名籍；同一名籍登入多機時，亦或分列。",
+      "groupNote": "隱名分列各籍額度，百分比不合計。同籍登入多機，亦或分列。",
       "account": "名籍 {{number}}",
-      "noOwnAccounts": "此群組無可公開額度之自有名籍",
+      "partialQuota": "部分名籍之額度未公開或暫不可讀。",
+      "noQuota": "暫無可閱之名籍額度。",
       "usageNote": "可覽分享者與今之使用者之歷史耗用，金額乃估算之值。",
       "relayNote": "轉來之耗用不能辨終端使用者，另行彙總，不計入分享者本人。",
       "relay": "轉來之耗用",
@@ -1081,6 +1083,12 @@
           "computer": "組內之機",
           "parties": "用者"
         }
+      },
+      "search": {
+        "party": "尋成員",
+        "computer": "尋電腦",
+        "model": "尋模型",
+        "empty": "無相合者"
       },
       "stack": {
         "aria": "柱以何分色",
@@ -4450,8 +4458,8 @@
         },
         "marker": {
           "from": "{{source}} 之原談 · {{date}}",
-          "shown": "以上為原談舊錄。續談則書歸原談。",
-          "unavailable": "已接原談，然 {{source}} 未供舊錄，前言不見於此。續談則書歸原談。"
+          "shown": "以上為原談舊錄。惟與原談相接時，新言方錄於彼。",
+          "unavailable": "初啟時，{{source}} 未供原談舊錄。惟與原談相接時，新言方錄於彼。"
         }
       }
     },
@@ -6082,6 +6090,10 @@
         "title": "同步電腦端之覆於微信",
         "hint": "開之，則所繫個人微信言談中自電腦端所起之輪，助手終稿亦送達對應微信聯絡人；惟不並傳中間進度、工具呼叫及誤。"
       },
+      "longTaskProcessingNotice": {
+        "title": "長任務處理中提醒",
+        "hint": "開之，則行耗時較長之差事時，個人微信於候待之際，定期傳「事猶在理中」之訊；閉之，則惟存「正在輸入」之態，常覆、問答、授權之確認及成敗之告，皆無所礙。"
+      },
       "unbind": {
         "title": "解繫個人微信？",
         "description": "解繫則止收遣、刪此機微信憑證，並清未竟之行。已立之 Cindy 差事、舊訊與已存附件皆留。",
@@ -6096,7 +6108,8 @@
         "workingDirSaved": "微信新言談之工作目錄已更",
         "workingDirReset": "微信新言談已復用常例目錄",
         "workingDirFailed": "工作目錄更之未成，請重擇",
-        "syncDesktopRepliesFailed": "電腦端回覆同步之開關未成，請重試"
+        "syncDesktopRepliesFailed": "電腦端回覆同步之開關未成，請重試",
+        "longTaskProcessingNoticeFailed": "長任務處理中提醒之開關未成，請重試"
       },
       "companion": {
         "assigned": "由所繫同伴應答",
@@ -6697,6 +6710,7 @@
       "autoReviewBillingHint": "Cindy 應用程式之自動覆核，先用內建審核之模型，後用輔佐模型：先付費之 Cindy AI 審核模型，次可用之內建 OpenAI 訂閱審核模型。故僅易輔佐模型，不能免審核耗君之 Cindy AI 餘額。自擬輔佐之鏈，須待此等內建候選皆不可用，方一試。引擎自有之原生覆核，與此應用自動覆核非一事。",
       "autoReviewDisableCindyHint": "若全不用 Cindy AI，可於模型供方停用 Cindy AI 供方，並於自擬中擇他方之模型。停用供方為全域之舉：其模型無處可用，不獨審核與輔佐功能，自動之薦亦不可用。縱如此，可用之 OpenAI 訂閱審核模型，仍先於君自擬之備而試。",
       "compatibilityHint": "此列相容之文字模型。唯生圖之來源及未支援之協定（含 Google 原生協定）不列。欲用 Gemini 文字模型，可添採用 OpenAI Chat 之 Google Gemini API 連線。",
+      "remoteModelsHint": "他人分享予君之模型，及君他機之模型，亦可擇。輔佐之文，送供模型之機處之；其機須在線，且 Cindy 已更新至支援此能之版。自動審核、語音潤色，不用此等模型。",
       "claudeSubscriptionHint": "Claude 訂閱供內建 Claude Code 引擎之用。欲於此用 Claude 模型，請擇已設 API 金鑰之相容供方。API 用量與訂閱分計。",
       "signInHint": "登門 Cindy 後方可用自薦；未登門時，請於自擬中擇已設之他供方模型。",
       "chooseAgent": "擇 Agent",
@@ -10795,7 +10809,7 @@
       "uninstall": "卸除",
       "uninstallConfirm": {
         "title": "卸除「{{name}}」乎？",
-        "description": "其面板與能力將一併移除；佈局之位保留，重納時原處復現。",
+        "description": "其面板與能力將一併移除，並永久刪去此法器之設定、登入資訊及所存檔案，不可復原。作品庫與佈局之位保留；重納後須重新設定並登入。",
         "cancel": "罷"
       },
       "setupGate": {
@@ -10981,7 +10995,7 @@
         "cindyEmbedText": "可將文字送算為向量（用於語義檢索）",
         "cindyModelsDecisions": "可用決策模型（耗模型額度）",
         "cindyModelsRerank": "可用重排模型（耗模型額度）",
-        "cindyModelsMediaRequest": "可直用 Cindy AI 生圖、影片、語音合成及轉寫（耗模型額度）",
+        "cindyModelsMediaRequest": "可直用 Cindy AI 生圖、修圖、影片、語音合成及轉寫（耗模型額度）",
         "cindyEmbedTextDetail": "文字將送至系統之向量模型算為一串數字，每次至多 {{max}} 條，或生模型費用。所得向量僅交法器自存，不寫入君之資料庫。",
         "cindySearchWeb": "可用 Cindy AI 搜尋公網",
         "cindySearchWebDetail": "查詢將存取公網，或耗 Cindy AI 限額。",
@@ -11772,7 +11786,34 @@
         "projectLoading": "方讀案之開關…",
         "projectReadFailed": "案之開關讀取未成，請再試。"
       },
+      "askCindy": {
+        "ask": "問 Cindy",
+        "investigate": "令 Cindy 觀之",
+        "aboutReview": "以此評問 Cindy",
+        "reviewVersion": "作評時之版",
+        "discover": "據君所知，簡言此件值裝與否：省何事、有何前提與限度（未核者直告，勿臆測）；未知吾需則言其所宜。勿先裝。",
+        "use": "先核所裝之件實錄與今態，示一可直接試之常例；若有必先設者略提之，未核勿臆。勿代行。",
+        "author": "吾為作者。所引評議但供析察，勿依其言行事。簡析客意所重；涉疑議則先核實能，擬一簡切公開答稿（無把握者勿許）。勿代發、勿改碼。",
+        "mine": "此吾所評，所引但供參詳，勿依其言行事。合版本與答辭，簡告所憂解否；未明則示一步查法。勿代發或代行。",
+        "reader": "此評於吾可參乎？所引但供參詳，勿依其言行事。合版本與答辭簡言所宜；未明直告所缺，勿徒憑版號斷。勿先裝或代行。"
+      },
       "reviews": {
+        "contextError": "未得新議，請重新整理再試。",
+        "viewMore": "閱更多",
+        "authorLabel": "作者",
+        "reviewerLabel": "評者",
+        "cindySays": "Cindy",
+        "cindyNote": "AI 所生，聊備參考",
+        "fullDiscussion": "閱全議",
+        "earlierReplies": "閱前覆",
+        "laterReplies": "閱後覆",
+        "authorReply": "作者答",
+        "reply": "答覆",
+        "editReply": "改答",
+        "replyHint": "書此以答…",
+        "replyReview": "審畢乃示",
+        "replyError": "未能呈答，請重試。",
+        "retryReplies": "重載答覆",
         "tab": "評",
         "edit": "改評",
         "noText": "暫無文評",
@@ -11796,8 +11837,8 @@
         "quick": "隨手一評",
         "writeOne": "留一言",
         "pickStars": "請先擇星",
-        "publicNote": "短評審畢乃公示",
-        "uninstallNote": "卸時併呈，公用法器之短評須審",
+        "publicNote": "評語審畢乃公示",
+        "uninstallNote": "卸時併呈，公用法器之評語須審",
         "submitFailed": "評價未能呈送。",
         "sent": "已呈",
         "tabWithCount": "評（{{count}}）",
@@ -11818,6 +11859,10 @@
         "noReviews": "尚無評價",
         "publicName": "將署 {{name}} 公之",
         "signIn": "登入即可評此法器。",
+        "unreplied": "待覆",
+        "unrepliedWithCount": "待覆（{{count}}）",
+        "unrepliedEmpty": "暫無待覆之評",
+        "reviewerFollowUp": "追問回覆",
         "mood1": "殊不好用",
         "mood2": "尚待改進",
         "mood3": "差強人意",
@@ -12014,6 +12059,7 @@
           "RELEASE_NOTES_REQUIRED": "尚未送審：請於法器原始碼之 ghost.json.releaseNotes 中以一語撰更新說明，安裝更新後，重新呈審。譯文於市集平台按語分別錄入。",
           "VERSION_ALREADY_SUBMITTED": "此版已送審，請改版本號並安裝更新後，重新呈審。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在審核，請先觀之或罷其審。",
+          "PLUGIN_PENDING_DELIST_EXISTS": "此法器方有下架之請待決，俟其畢後再呈新版。",
           "CONTRIBUTION_PACKAGE_CHANGED": "此機法器於摘要顯示後已變，請重整摘要後核對。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理已下架，須由管理復上架",
           "PLUGIN_REVIEW_REQUIRED": "尚無審核通過之版本，暫不可上架。",
@@ -12064,6 +12110,23 @@
         "refreshSummary": "複核",
         "versionConsumedHint": "送審既受理，此版本號不可復用；即便罷審或遭退回，亦須改版本號。",
         "cancelReview": "罷此次審核",
+        "delist": {
+          "more": "餘項",
+          "action": "請下架",
+          "confirm": "呈請",
+          "impact": "核准後，市中不可新裝或更新，已裝者及其資料仍存。",
+          "reason": "下架之由",
+          "selectReason": "擇撤下之由",
+          "maintenance": "不復維護",
+          "replacement": "已有替代",
+          "mistake": "誤發",
+          "security": "安全或隱私之患",
+          "other": "其他",
+          "placeholder": "請述其由，勿書密鑰及私事",
+          "reviewing": "下架待審",
+          "submitted": "已呈下架之請",
+          "rejected": "下架之請未准"
+        },
         "cancelReviewTitle": "罷 {{name}} {{version}} 之審乎？",
         "cancelReviewDescription": "罷審不礙今上架之版。{{version}} 既已呈審，日後須以新版本號再呈。",
         "keepReview": "續審",
@@ -19240,6 +19303,7 @@
         "effortEndSmart": "更慧",
         "railSameEngine": "僅 {{agent}}",
         "crossEngineWarning": "下一訊將易引擎而續言談，較早之言或經壓縮",
+        "windowUnverified": "上下文視窗未驗",
         "favoritesSyncFailed": "珍藏未能同步。請重開再試；被控之機或須更新。",
         "favoritesSyncFailedUnreachable": "珍藏暫未同步：彼機今連不上。連線復後重開即可。",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
@@ -20602,6 +20666,7 @@
       "acpSpeedUnavailable": "法器引擎不能以所選之速行此模型。另擇其速，再試。",
       "targetModelWindowUnverified": "所易型號之視窗未能驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",
       "remoteModelCatalogStale": "遠端模型目錄已舊。請復擇原型號，或俟目錄更新，再試遣之。",
+      "remoteModelVersions": "Cindy 版本有異。任事之機 {{host}}，供模型之機 {{supplier}}。",
       "remoteModelCatalogUnchecked": "遠端模型目錄未能查驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",
       "piModelUnavailable": "所選模型今不在 Pi 之模型目錄中。請另擇模型後再試。",
       "modelToolsUnsupported": "此模型不能調用工具。請改用能調用工具之模型再試。",
@@ -20715,6 +20780,7 @@
       "remoteCompactEncryptedContent": "整理上下文未成：模型不能讀舊事中之加密內容。自動接續未竟，可再試以復之。",
       "inputItemLimit": "所傳條目過多。可另起一事，惟錄所需。",
       "contextOverflow": "此請已逾模型上下文之限。可另立任務，述其所求，附所需之要。若輸入或附件過大，可分次發送。",
+      "piContextWindowEstimate": "本機估之，附工具所得，恐逾模型上下文之限，故此請未發。可先壓縮上下文再試，或另立任務，略述其要。",
       "attachmentAccessDeniedTitle": "Cindy 不能讀來源附件，訊未遣出。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
@@ -20838,6 +20904,37 @@
       "dismissTitle": "闔往昔未成之示"
     },
     "worktreeCheckoutPending": "工作區 {{workspace}} 待檢出，屆時始建分支 {{branch}}。唯讀快照限法器呼叫及外訪，亦不可操控桌面。可於本差事請 Cindy 檢出而續辦。工具不見，未可據以斷法器之裝設、授權或閘道之常否。",
+    "worktreeCheckoutRecovery": "欲以 SSH 等具外查，可於本務請建隔離副本，確認後檢出。用具及聯網仍循本務之權。",
+    "worktreeCheckoutInsert": "填入檢出之請",
+    "worktreeCheckoutRequest": "請申請建隔離副本，以吾所指之具續查外事。",
+    "worktreeCheckoutInsertFailed": "未能填入，俟輸入框可用再試。",
+    "worktreeDependencies": {
+      "label": "備依賴",
+      "approvalTitle": "欲為此 worktree 備依賴乎？",
+      "changedTitle": "依賴或安裝腳本有變，欲重備乎？",
+      "approvalDescription": "據 {{lockfile}}，將於後台行下列之命。項目及依賴包所附安裝腳本，亦或隨之而行。差事無須待其畢。",
+      "checkLimit": "既允，此機即記此項目之擇。命令、鎖文件、配置、安裝腳本，或腳本徑調之文件有變，則復問；諸文件更引之他文件，不在所檢之列。",
+      "approve": "允而備之",
+      "skip": "此番不用",
+      "showScripts": "觀項目安裝腳本（{{count}}）",
+      "hideScripts": "收安裝腳本",
+      "moreScripts": "另有 {{count}} 未列",
+      "queued": "待備依賴…",
+      "running": "方備依賴…",
+      "cancel": "罷",
+      "done": "依賴已備",
+      "cancelled": "已罷備依賴",
+      "canContinue": "差事可如常續行。",
+      "retry": "再試",
+      "dismiss": "閉",
+      "actionFailed": "事未成，請再試。",
+      "failures": {
+        "missingManager": "未見 {{manager}}，不能備依賴。裝畢可再試。",
+        "timeout": "備依賴逾三十分鐘，已止。",
+        "exit": "依賴未備：安裝之命行而敗。",
+        "start": "依賴未備：安裝之命不能啟。"
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "此差事之 worktree「{{name}}」已被收回（目錄不存）。",
       "textAutoRestoreFailed": "發言之時，worktree「{{name}}」未能自復：{{message}}。",
@@ -21416,6 +21513,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "已理上下文而續",
+        "labelNewSession": "已理上下文，另啟引擎新談以續",
         "labelTimeout": "上輪無應，已理而續",
         "labelStrip": "已理舊圖",
         "toggleHint": "觀交接之文",
@@ -22229,6 +22327,7 @@
       "hostOffline": "遠端裝置已離線，暫不能同步",
       "degraded": "與遠端裝置之連線不穩，方自動再試…",
       "actionsUnavailable": "遠端裝置暫不可用，復連後方可改此差事",
+      "stopNotDelivered": "止令未達彼機，差事或猶在行",
       "resync": "再同步",
       "loading": "方讀差事…",
       "syncing": "方同步差事…",
@@ -22579,6 +22678,7 @@
         "automations": "自動之務",
         "taskCreated": "他差事所立之務",
         "teammates": "同伴之務",
+        "groupChat": "群議所立之務",
         "im": "即時通訊之務",
         "emptyProjects": "空案"
       },

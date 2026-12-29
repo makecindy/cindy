@@ -9,6 +9,7 @@ import { isUndispatchedRemoteInput, RemoteAgentRemoteError, RemoteAgentRunClient
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
+import { isUndeliveredSend } from '../undeliveredSend';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 import { noteRemoteSendFailure, remoteSendDiagnosticScope, type RemoteSendFailure } from '../sendDiagnostics';
 
@@ -87,6 +88,35 @@ describe('remote stream close settles the product turn', () => {
     try {
       await expect(f.controller.handle.send({ type: 'user', content: 'not sent' })).rejects.toBe(error);
       expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  const SHARE_UNAVAILABLE = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
+
+  it('marks a send as undelivered when the shared computer cannot be reached before writing', async () => {
+    const error = new Error(SHARE_UNAVAILABLE);
+    const f = fixture('codex', error);
+    try {
+      await expect(f.session.send('not sent')).rejects.toBe(error);
+      expect(f.invoke).not.toHaveBeenCalled();
+      expect(isUndeliveredSend(error)).toBe(true);
+    } finally { await f.session.close(); }
+  });
+
+  it.each([
+    { stage: 'before writing', written: false, inFlight: undefined, undelivered: true },
+    { stage: 'after writing', written: true, inFlight: undefined, undelivered: false },
+    { stage: 'with an in-flight failure', written: false, inFlight: true, undelivered: false },
+  ])('reports whether a refused send was delivered $stage', async ({ written, inFlight, undelivered }) => {
+    const f = fixture();
+    try {
+      f.invoke.mockImplementationOnce(async (_args, options) => {
+        if (written) options?.beforeDispatch?.();
+        throw Object.assign(new Error(SHARE_UNAVAILABLE), inFlight === undefined ? {} : { inFlight });
+      });
+      const failure = await f.session.send('maybe sent').then(() => null, (error: unknown) => error);
+      expect(String(failure)).toContain('REMOTE_AGENT_SHARE_UNAVAILABLE');
+      expect(isUndeliveredSend(failure)).toBe(undelivered);
     } finally { await f.session.close(); }
   });
 

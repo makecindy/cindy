@@ -15,10 +15,12 @@ import androidx.core.content.ContextCompat
 
 internal fun handleUploadServiceStart(
   promoteForeground: () -> Boolean,
+  markStartDelivered: () -> Unit,
   hasActiveUploads: () -> Boolean,
   stopSelfForStart: () -> Unit,
 ): Boolean {
   val promoted = promoteForeground()
+  if (promoted) markStartDelivered()
   if (!promoted || !hasActiveUploads()) {
     stopSelfForStart()
     return false
@@ -26,7 +28,19 @@ internal fun handleUploadServiceStart(
   return true
 }
 
+internal fun stopIdleUploadService(
+  deliveredStartId: Int?,
+  hasActiveUploads: () -> Boolean,
+  stopSelfForStart: (Int) -> Unit,
+) {
+  if (deliveredStartId == null || hasActiveUploads()) return
+  stopSelfForStart(deliveredStartId)
+}
+
 class CindyBackgroundUploadService : Service() {
+  @Volatile
+  private var deliveredStartId: Int? = null
+
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onCreate() {
@@ -41,6 +55,7 @@ class CindyBackgroundUploadService : Service() {
       ?: "Uploading attachments…"
     handleUploadServiceStart(
       promoteForeground = { promoteToForeground(title, text) },
+      markStartDelivered = { deliveredStartId = startId },
       hasActiveUploads = { CindyBackgroundUploadManager.hasActiveUploads() },
       stopSelfForStart = { stopSelfCleanly(startId) },
     )
@@ -131,9 +146,12 @@ class CindyBackgroundUploadService : Service() {
     }
 
     fun stopIfIdle() {
-      if (!CindyBackgroundUploadManager.hasActiveUploads()) {
-        running?.stopSelfCleanly()
-      }
+      val service = running ?: return
+      stopIdleUploadService(
+        deliveredStartId = service.deliveredStartId,
+        hasActiveUploads = { CindyBackgroundUploadManager.hasActiveUploads() },
+        stopSelfForStart = { startId -> service.stopSelf(startId) },
+      )
     }
   }
 }

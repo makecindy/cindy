@@ -9,6 +9,7 @@ import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
 import { AssistantMessage } from '../AssistantMessage';
 import { ChatImageView } from '../ChatImageView';
+import { inlineCloneImages, prepareShareMessageClone } from '@/lib/shareConversationImage';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { ImageLightbox } from '../ImageLightbox';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
@@ -20,6 +21,11 @@ import {
   stripRemoteMediaPreview,
   stripRemoteMediaRetry,
 } from '../../../../shared/remoteMediaUrl';
+
+vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/contexts/AuthContext')>(),
+  useAuth: () => ({ user: { id: 'test-owner' } }),
+}));
 
 const PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
@@ -105,6 +111,35 @@ async function previewAction(key: string) {
 }
 
 describe('shared production image interactions', () => {
+  it.each(['user-attached', 'tool-output'] as const)(
+    'uses a managed thumbnail for %s but opens and exports the original', async (variant) => {
+      const { container } = render(<ChatImageView src={managed} filename="input" variant={variant} />);
+      const image = screen.getByAltText('input');
+      expect(image.getAttribute('src')).toBe(`${managed}?composer-preview=1`);
+      expect(image.getAttribute('data-gallery-src')).toBe(managed);
+      const clone = prepareShareMessageClone(container)!;
+      await inlineCloneImages(clone);
+      expect(readBytes).toHaveBeenCalledExactlyOnceWith({ url: managed });
+      fireEvent.click(image);
+      expect(document.querySelector('[data-lightbox-layer] img')?.getAttribute('src')).toBe(managed);
+    },
+  );
+
+  it('uses managed thumbnails in Markdown and cindy-ui grids without changing the zoom target', () => {
+    const content = [
+      `![inline](${managed})`, '', '```cindy-ui',
+      JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'grid', kind: 'grid', props: { columns: 2 } }),
+      JSON.stringify({ seq: 2, op: 'create', id: 'pic', parent: 'grid', kind: 'image', props: { src: managed, alt: 'tile' } }),
+      '```',
+    ].join('\n');
+    render(<MarkdownRenderer workingDir="/fixture" renderRichAnswers content={content} />);
+    const tile = screen.getByAltText('tile');
+    expect([tile, screen.getByAltText('inline')].map(image => image.getAttribute('src')))
+      .toEqual([`${managed}?composer-preview=1`, `${managed}?composer-preview=1`]);
+    fireEvent.click(tile);
+    expect(document.querySelector('[data-lightbox-layer] img')?.getAttribute('src')).toBe(managed);
+  });
+
   it.each([false, true])(
     'assistant local Markdown image menu, simplified=%s',
     async (simplified) => {
