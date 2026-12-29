@@ -29,7 +29,7 @@ import {
   composerDocumentToPlainText,
   plainTextToComposerDocument,
 } from '@/lib/composerListDocument';
-import type { AttachedFile } from '@/lib/fileTypes';
+import type { AttachedFile, ImageAnnotationStroke } from '@/lib/fileTypes';
 import {
   buildUserMessageAttachmentPayload,
   isRemoteMaterializationValid,
@@ -6007,6 +6007,109 @@ describe('composerDraftSyncBridge', () => {
     expect(thirdAtt.mediaUrl).toBe(remoteBlob);
     expect(thirdAtt.annotationStrokes).toBeUndefined();
     expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+    resetComposerDraftSyncForTest();
+  });
+
+  it('preserves local image annotations exceeding the serialization budget across host snapshots', async () => {
+    resetComposerDraftSyncForTest();
+    const blobUrl = `cindy-media://blobs/${'7'.repeat(64)}.png`;
+    const sessionKey = 'session-oversized-annot';
+    const oversizedStrokes: ImageAnnotationStroke[] = [
+      {
+        kind: 'pen',
+        points: Array.from({ length: 20_000 }, (_, i) => ({
+          x: Number(((i % 1000) / 1000).toFixed(4)),
+          y: Number(((Math.floor(i / 1000) % 1000) / 1000).toFixed(4)),
+        })),
+      },
+      { kind: 'crop', points: [{ x: 0.1, y: 0.1 }, { x: 0.7, y: 0.7 }] },
+    ];
+    const imageSize = { width: 1440, height: 900 };
+    let rev = 0;
+
+    localList.mockResolvedValue({ drafts: [], revision: 0 });
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: ++rev };
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: mutation.attachment.mediaUrl,
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        addedAt: 1000 + rev,
+      };
+      return {
+        applied: true,
+        revision: rev,
+        attachment: att,
+        draft: {
+          sessionKey: mutation.sessionKey,
+          text: '',
+          attachments: [att],
+          revision: rev,
+          updatedAt: 1000 + rev,
+        },
+      };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'oversized-annot-img',
+      name: 'shot.png',
+      path: blobUrl,
+      ext: '.png',
+      size: 512,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+    };
+    saveDraft(sessionKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(1));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    saveDraft(sessionKey, {
+      text: null,
+      attachments: [{ ...baseImage, annotationStrokes: oversizedStrokes, annotationImageSize: imageSize }],
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(localMutate).toHaveBeenCalledTimes(1);
+
+    localPushCb?.({
+      sessionKey,
+      op: 'setText',
+      revision: 2,
+      updatedAt: 2000,
+      draft: {
+        sessionKey,
+        text: 'hello from another window',
+        attachments: [
+          {
+            id: 'oversized-annot-img',
+            name: 'shot.png',
+            mimeType: 'image/png',
+            size: 512,
+            ext: '.png',
+            category: 'image',
+            mediaUrl: blobUrl,
+            addedAt: 1001,
+          },
+        ],
+        revision: 2,
+        updatedAt: 2000,
+      },
+    });
+
+    const afterPush = getDraft(sessionKey)?.attachments[0];
+    expect(afterPush?.annotationStrokes).toEqual(oversizedStrokes);
+    expect(afterPush?.annotationImageSize).toEqual(imageSize);
+    expect(needsAnnotationMaterialize(afterPush ? [afterPush] : [])).toBe(true);
+    expect(localMutate).toHaveBeenCalledTimes(1);
     resetComposerDraftSyncForTest();
   });
 });

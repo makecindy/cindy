@@ -323,6 +323,10 @@ function signatureHasAnnotations(signature: string | undefined): boolean {
   return Boolean(signature.split('\u0000')[3]);
 }
 
+function signatureBasePart(signature: string): string {
+  return signature.split('\u0000').slice(0, 3).join('\u0000');
+}
+
 function isRemoteDraftBaseImageMaterialized(
   file: AttachedFile,
   targetRemoteDeviceId: string,
@@ -1002,12 +1006,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     for (const att of hostAttachments) {
       const localPrev = currentById.get(att.id);
       if (!localPrev || localPrev.category !== 'image' || localPrev.annotated) continue;
-      if (inFlightForKey?.has(att.id) || (ignoreAnnotations && (localPrev.annotationStrokes?.length ?? 0) > 0)) {
+      const hasLocalStrokes = (localPrev.annotationStrokes?.length ?? 0) > 0;
+      const localSig = attachmentSignature(localPrev, targetKind, false);
+      const hasUnsyncableLocalStrokes = hasLocalStrokes && !signatureHasAnnotations(localSig);
+      if (
+        inFlightForKey?.has(att.id) ||
+        (ignoreAnnotations && hasLocalStrokes) ||
+        hasUnsyncableLocalStrokes
+      ) {
         preserveLocalAnnotationIds.add(att.id);
         continue;
       }
-      if (!att.annotationStrokes?.length && (localPrev.annotationStrokes?.length ?? 0) > 0) {
-        if (previouslySynced?.get(att.id) === attachmentSignature(localPrev, targetKind, false)) {
+      if (!att.annotationStrokes?.length && hasLocalStrokes) {
+        if (previouslySynced?.get(att.id) === localSig) {
           hostAuthoritativeAnnotationIds.add(att.id);
         }
       }
@@ -1772,6 +1783,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const signature = attachmentSignature(file, target.kind, ignoreAnnotations);
     const prevSignature = synced?.get(file.id);
     if (prevSignature === signature) return null;
+    if (
+      !ignoreAnnotations &&
+      file.category === 'image' &&
+      file.annotated !== true &&
+      (file.annotationStrokes?.length ?? 0) > 0 &&
+      !signatureHasAnnotations(signature) &&
+      prevSignature !== undefined &&
+      signatureBasePart(prevSignature) === signatureBasePart(signature)
+    ) {
+      return null;
+    }
     const input = toHostAttachmentInput(file, target, prevSignature, ignoreAnnotations);
     return input ? { input, signature } : null;
   }
