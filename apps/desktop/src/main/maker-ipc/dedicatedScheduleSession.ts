@@ -141,14 +141,25 @@ export async function readDirGitHubRepos(dir: string): Promise<ReadonlySet<strin
   return slugs;
 }
 
+function normalizePathForCompare(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 function isSamePathOrUnder(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    const resolved = path.resolve(p);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  };
-  const na = norm(a);
-  const nb = norm(b);
+  const na = normalizePathForCompare(a);
+  const nb = normalizePathForCompare(b);
   return na === nb || na.startsWith(nb + path.sep);
+}
+
+async function canonicalPathForCompare(p: string): Promise<string> {
+  const resolved = path.resolve(p);
+  try {
+    const real = await fs.promises.realpath(resolved);
+    return process.platform === 'win32' ? real.toLowerCase() : real;
+  } catch {
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
 }
 
 function findManagedWorktreeRoot(candidatePath: string): string | null {
@@ -178,32 +189,62 @@ async function resolveInheritedBaseWorkingDir(
   if (own && isSamePathOrUnder(candidate, own.path)) {
     return { dir: own.baseRepo, unwrapped: true, liveDispatcherDir: candidate };
   }
-  const registered = worktree.listAll().find((meta) => isSamePathOrUnder(candidate, meta.path));
-  if (registered) {
-    return { dir: registered.baseRepo, unwrapped: true };
-  }
+
+  const allRegistered = worktree.listAll();
+  const enclosingRegistered = allRegistered
+    .filter((meta) => isSamePathOrUnder(candidate, meta.path))
+    .sort((a, b) => b.path.length - a.path.length)[0];
   const managedRoot = findManagedWorktreeRoot(candidate);
-  const worktreeRoot =
+  const candidateWorktreeRoot =
+    enclosingRegistered?.path ??
     managedRoot ??
     (sourceRow.worktreePath && isSamePathOrUnder(candidate, sourceRow.worktreePath)
       ? sourceRow.worktreePath
       : null);
-  if (!worktreeRoot) {
+  if (!candidateWorktreeRoot) {
     return { dir: candidate, unwrapped: false };
   }
+
+  const det = await worktree.detectCwd(candidate).catch(() => null);
+  if (det?.isGitRepo && det.repoRoot) {
+    if (!det.isInsideWorktree) {
+      return { dir: candidate, unwrapped: false };
+    }
+    const canonicalRoot = await canonicalPathForCompare(det.repoRoot);
+    for (const meta of allRegistered) {
+      if (await canonicalPathForCompare(meta.path) === canonicalRoot) {
+        return { dir: meta.baseRepo, unwrapped: true };
+      }
+    }
+    const recycleRecord =
+      (await readRecycle(det.repoRoot, sourceRow.id).catch(() => null)) ??
+      (await readRecycle(det.repoRoot).catch(() => null));
+    if (recycleRecord?.meta.baseRepo) {
+      return { dir: recycleRecord.meta.baseRepo, unwrapped: true };
+    }
+    const parsedBase = getManagedWorktreeBasePath(det.repoRoot);
+    if (parsedBase) {
+      return { dir: path.resolve(parsedBase), unwrapped: true };
+    }
+    return { dir: candidate, unwrapped: false };
+  }
+
+  if (enclosingRegistered) {
+    return { dir: enclosingRegistered.baseRepo, unwrapped: true };
+  }
   const recycleRecord =
-    (await readRecycle(worktreeRoot, sourceRow.id).catch(() => null)) ??
-    (await readRecycle(worktreeRoot).catch(() => null));
+    (await readRecycle(candidateWorktreeRoot, sourceRow.id).catch(() => null)) ??
+    (await readRecycle(candidateWorktreeRoot).catch(() => null));
   if (recycleRecord?.meta.baseRepo) {
     return { dir: recycleRecord.meta.baseRepo, unwrapped: true };
   }
-  const parsedBase = getManagedWorktreeBasePath(worktreeRoot);
+  const parsedBase = getManagedWorktreeBasePath(candidateWorktreeRoot);
   if (parsedBase) {
     return { dir: path.resolve(parsedBase), unwrapped: true };
   }
   if (
     projectDir &&
-    !isSamePathOrUnder(projectDir, worktreeRoot) &&
+    !isSamePathOrUnder(projectDir, candidateWorktreeRoot) &&
     getManagedWorktreeBasePath(projectDir) === null
   ) {
     return { dir: projectDir, unwrapped: true };
