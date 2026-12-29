@@ -176,7 +176,7 @@ export const wave4MarketFamily = {
     'plugin-market:feedback': {
       'result[]': { id: 'required', pluginId: 'required', revision: 'required', kind: 'required',
         name: 'optional', text: 'optional', version: 'optional', stars: 'optional', updatedAt: 'optional',
-        stamp: 'optional', thread: 'optional',
+        stamp: 'optional', canReply: 'optional', thread: 'optional',
       } satisfies ResultFields<import('@cindy/plugin-protocol').ReviewFeedback>,
     },
     'plugin-market:feedback-write': {},
