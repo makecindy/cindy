@@ -268,6 +268,43 @@ describe('readDocxPreview', () => {
     ]);
   });
 
+  it('counts only the selected block-level alternate content before numbering later clauses', async () => {
+    const item = (text: string) =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document xmlns:w="${wordNamespace}" xmlns:ext="urn:unsupported"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:body>
+        <mc:AlternateContent>
+          <mc:Choice Requires="ext">${item('Choice')}</mc:Choice>
+          <mc:Fallback>${item('Fallback')}</mc:Fallback>
+        </mc:AlternateContent>
+        ${item('Next')}
+        <mc:AlternateContent>
+          <mc:Choice Requires="w ext">${item('Unsupported')}</mc:Choice>
+          <mc:Choice xmlns:q="${wordNamespace}" Requires="q">
+            <w:tbl><w:tr><w:tc>${item('Cell')}</w:tc></w:tr></w:tbl>
+          </mc:Choice>
+          <mc:Choice Requires="w">${item('Later choice')}</mc:Choice>
+          <mc:Fallback>${item('Duplicate')}</mc:Fallback>
+        </mc:AlternateContent>
+        <mc:AlternateContent>
+          <mc:Choice Requires="ext">${item('No fallback')}</mc:Choice>
+        </mc:AlternateContent>
+        ${item('Last')}
+      </w:body></w:document>`,
+      'word/numbering.xml': orderedNumbering,
+    });
+    expect(await parseDocxBuffer(buffer)).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, marker: '1.', text: 'Fallback' },
+        { kind: 'listItem', ordered: true, level: 0, marker: '2.', text: 'Next' },
+        { kind: 'table', rows: [['3. Cell']] },
+        { kind: 'listItem', ordered: true, level: 0, marker: '4.', text: 'Last' },
+      ],
+      truncated: false,
+    });
+  });
+
   it('ignores commented paragraphs and runs before counting and extracting text', async () => {
     const props = '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>';
     const buffer = await buildZip({

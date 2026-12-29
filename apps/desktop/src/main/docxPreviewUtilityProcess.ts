@@ -309,6 +309,11 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
   root.w = 'w';
   root.mc = 'mc';
   const scopes = [root];
+  // Resolve block alternatives while Requires prefixes still have their local bindings.
+  const alternatives: { depth: number; selected: boolean }[] = [];
+  let inBody = false;
+  let paragraphDepth = 0;
+  let skipDepth = 0;
   const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<(\/?)([^\s/<>!?]+)((?:[^<>"']|"[^"]*"|'[^']*')*)>/y;
   const attribute = /\s([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/g;
   let output = '';
@@ -326,6 +331,13 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
     const match = token.exec(xml);
     if (!match) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
     const [raw, closing, name, attrs] = match;
+    if (skipDepth) {
+      if (closing) skipDepth--;
+      else if (name && !raw.endsWith('/>')) skipDepth++;
+      cursor = token.lastIndex;
+      start = xml.indexOf('<', cursor);
+      continue;
+    }
     let normalized = '';
     if (name) {
       const parent = scopes[scopes.length - 1];
@@ -343,15 +355,23 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
       const prefix = colon < 0 ? '' : name.slice(0, colon);
       const canonical = scope[prefix] ?? prefix;
       const tag = canonical ? canonical + ':' + name.slice(colon + 1) : name;
+      const alternate = alternatives.at(-1);
       if (closing) {
         if (scopes.length === 1) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
         scopes.pop();
         normalized = '</' + tag + '>';
+        if (tag === 'w:body') inBody = false;
+        if (tag === 'w:p') paragraphDepth--;
+        if (alternate && scopes.length <= alternate.depth) {
+          if (scopes.length < alternate.depth) alternatives.pop();
+          normalized = '';
+        }
       } else {
         const empty = raw.endsWith('/>');
-        if (!empty) scopes.push(scope);
         normalized = '<' + tag;
+        let requires = '';
         for (const [, key, value] of attrs.matchAll(attribute)) {
+          if (key === 'Requires') requires = decodeXmlEntities(value.slice(1, -1)).trim();
           const separator = key.indexOf(':');
           if (separator < 0) {
             if (key !== 'xmlns') normalized += ' ' + key + '=' + value;
@@ -360,6 +380,23 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
           }
         }
         normalized += empty ? '/>' : '>';
+        if (alternate && scopes.length === alternate.depth) {
+          const supportedChoice =
+            tag === 'mc:Choice' &&
+            requires.length > 0 &&
+            requires.split(/\s+/).every((key) => scope[key] === 'w' || scope[key] === 'mc');
+          if (!alternate.selected && (supportedChoice || tag === 'mc:Fallback')) alternate.selected = true;
+          else if (!empty) skipDepth = 1;
+          normalized = '';
+        } else if (inBody && !paragraphDepth && tag === 'mc:AlternateContent') {
+          if (!empty) alternatives.push({ depth: scopes.length + 1, selected: false });
+          normalized = '';
+        }
+        if (!empty && !skipDepth) {
+          scopes.push(scope);
+          if (tag === 'w:body') inBody = true;
+          if (tag === 'w:p') paragraphDepth++;
+        }
       }
     }
     if (normalized !== raw) {
@@ -368,6 +405,7 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
     }
     start = xml.indexOf('<', token.lastIndex);
   }
+  if (skipDepth || alternatives.length) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
   return output + xml.slice(cursor);
 }
 
