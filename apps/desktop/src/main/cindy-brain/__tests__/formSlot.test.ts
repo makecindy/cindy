@@ -5,6 +5,7 @@ import { ghostFormMissingRequired, type GhostFormAnswer } from '../../../shared/
 import type { PluginModelPickerRoute } from '../../../shared/pluginModelPicker';
 import { GhostFormSlot, type FormSlotDeps, type GhostFormShowParams } from '../formSlot';
 import { GhostFormDialogBridge, type GhostFormDelivery, type GhostFormPush } from '../ghostFormDialogBridge';
+import { PluginLifecycleInvalidated } from '../pluginRetirement.js';
 
 function formGhost(options: { form?: boolean; enabled?: boolean } = {}): InstalledGhost {
   return {
@@ -335,5 +336,101 @@ describe('ghostFormDialogBridge · 往返与收尾', () => {
     const nowhere = new GhostFormDialogBridge({ deliver: () => null });
     await expect(nowhere.request({ ghostId: 'g', ghostName: 'g', spec: { title: 't', description: null, fields: [], values: {}, submitText: null, cancelText: null, action: null } }))
       .rejects.toThrow();
+  });
+
+  it('aborts open form dialog with dismiss and skips delivery when signal is already aborted', async () => {
+    const dismissed: string[] = [];
+    const deliver = vi.fn((_payload: GhostFormPush) => ({
+      windowId: 7,
+      dismiss: (id: string) => dismissed.push(id),
+      onClosed: () => () => {},
+    }));
+    const bridge = new GhostFormDialogBridge({ deliver, timeoutMs: 60_000 });
+    const spec = { title: 't', description: null, fields: [], values: {}, submitText: null, cancelText: null, action: null };
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    expect(await bridge.request({ ghostId: 'g', ghostName: 'g', spec }, preAborted.signal))
+      .toEqual({ outcome: 'cancel' });
+    expect(deliver).not.toHaveBeenCalled();
+
+    const controller = new AbortController();
+    const pending = bridge.request({ ghostId: 'g', ghostName: 'g', spec }, controller.signal);
+    expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ ghostId: 'g' }));
+    const requestId = deliver.mock.calls[0]![0].requestId;
+    controller.abort();
+    expect(await pending).toEqual({ outcome: 'cancel' });
+    expect(dismissed).toEqual([requestId]);
+    expect(bridge.resolve(7, requestId, { outcome: 'submit', values: {} })).toBe(false);
+    expect(bridge.pendingCount).toBe(0);
+  });
+});
+
+describe('formSlot · requestHostForm', () => {
+  const HOST_SPEC = { title: '选择账号', description: null, fields: [], values: {}, submitText: 'Run', cancelText: null, action: null };
+
+  it('supports enabled plugins without form manifest permission, requires focused window, forwards iconDataUrl, and blocks remote calls', async () => {
+    const showForm = vi.fn<FormSlotDeps['showForm']>(async () => ({ outcome: 'submit', values: { account: 'a' } }));
+    const unfocusedSlot = makeSlot({
+      getGhost: () => formGhost({ form: false }),
+      hasFocusedWindow: () => false,
+      showForm,
+    });
+    expect(await unfocusedSlot.slot.requestHostForm('form-ghost', HOST_SPEC, { callId: 'u1' }))
+      .toMatchObject({ ok: false, errorCode: 'UNAVAILABLE', reason: 'unfocused' });
+    expect(showForm).not.toHaveBeenCalled();
+
+    const { slot } = makeSlot({
+      getGhost: () => ({ ...formGhost({ form: false }), iconDataUrl: 'data:image/png;base64,BBB' } as InstalledGhost),
+      hasFocusedWindow: () => true,
+      showForm,
+    });
+
+    const controller = new AbortController();
+    const ok = await slot.requestHostForm('form-ghost', HOST_SPEC, { callId: 'c1', signal: controller.signal });
+    expect(ok).toEqual({ ok: true, value: { outcome: 'submit', values: { account: 'a' } } });
+    expect(showForm).toHaveBeenCalledWith(
+      expect.objectContaining({ iconDataUrl: 'data:image/png;base64,BBB' }),
+      controller.signal,
+    );
+
+    const remoteSlot = makeSlot({
+      getGhost: () => formGhost({ form: false }),
+      isRemoteCallActive: () => true,
+      showForm,
+    });
+    expect(await remoteSlot.slot.requestHostForm('form-ghost', HOST_SPEC, { callId: 'r1' }))
+      .toMatchObject({ ok: false, errorCode: 'UNAVAILABLE', reason: 'remote' });
+    expect(showForm).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares dialogInFlight mutex with handleRequest and returns CANCELLED when signal aborts', async () => {
+    let release!: (value: GhostFormAnswer) => void;
+    const showForm = vi.fn<FormSlotDeps['showForm']>(() => new Promise<GhostFormAnswer>((resolve) => { release = resolve; }));
+    const { slot } = makeSlot({ showForm });
+    const controller = new AbortController();
+    const first = slot.requestHostForm('form-ghost', HOST_SPEC, { signal: controller.signal });
+
+    expect(await slot.handleRequest('form-ghost', FORM)).toMatchObject({ ok: false, errorCode: 'BUSY' });
+    expect(await slot.requestHostForm('other', HOST_SPEC)).toMatchObject({ ok: false, errorCode: 'BUSY' });
+
+    controller.abort();
+    release({ outcome: 'cancel' });
+    expect(await first).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+  });
+
+  it('maps thrown lifecycle invalidation and missing windows without leaking busy lock', async () => {
+    const showForm = vi.fn<FormSlotDeps['showForm']>(async () => { throw new Error('no window'); });
+    const { slot } = makeSlot({ showForm });
+    expect(await slot.requestHostForm('form-ghost', HOST_SPEC))
+      .toMatchObject({ ok: false, errorCode: 'UNAVAILABLE', reason: 'window_unavailable' });
+
+    showForm.mockRejectedValueOnce(new PluginLifecycleInvalidated());
+    expect(await slot.requestHostForm('form-ghost', HOST_SPEC))
+      .toMatchObject({ ok: false, errorCode: 'LIFECYCLE_INVALIDATED' });
+
+    showForm.mockResolvedValueOnce({ outcome: 'cancel' });
+    expect(await slot.requestHostForm('form-ghost', HOST_SPEC))
+      .toEqual({ ok: true, value: { outcome: 'cancel' } });
   });
 });
