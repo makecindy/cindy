@@ -7945,7 +7945,7 @@ function CCAgentSessionContent({
               data-chat-composer-stack
             >
               {!readOnly && sessionId && <McpAppPermissionPrompt sessionId={sessionId} floating />}
-              {ownsWindowRoute && viewVisible && !hideRuntimeControls && !readOnly && !session?.remoteHostId && (
+              {viewVisible && !hideRuntimeControls && !readOnly && !session?.remoteHostId && (
                 <PluginUiEnablePrompt key={`${sessionId}:${remoteDeviceId ?? agentDeviceId ?? 'local'}`} deviceId={remoteDeviceId ?? agentDeviceId ?? undefined} />
               )}
               <div className="contents" data-plugin-ui-keep-visible>

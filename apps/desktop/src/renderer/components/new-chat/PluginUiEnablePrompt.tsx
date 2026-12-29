@@ -8,8 +8,9 @@ import { RemotePluginUiEnablePrompt } from './RemotePluginUiEnablePrompt';
 
 export function PluginUiEnablePrompt({ deviceId }: { deviceId?: string } = {}) {
   const ownsSurface = useOwnsWindowSurface();
+  if (deviceId) return <RemotePluginUiEnablePrompt key={deviceId} deviceId={deviceId} visible={ownsSurface} />;
   if (!ownsSurface) return null;
-  return deviceId ? <RemotePluginUiEnablePrompt key={deviceId} deviceId={deviceId} /> : <LocalPluginUiEnablePrompt />;
+  return <LocalPluginUiEnablePrompt />;
 }
 function LocalPluginUiEnablePrompt() {
   const { t } = useTranslation();

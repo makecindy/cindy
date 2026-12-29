@@ -3,6 +3,9 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemotePluginUiEnablePrompt } from '@/components/new-chat/RemotePluginUiEnablePrompt';
+import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
+import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
+import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
 import { RemotePluginCatalogSource as RemotePluginPage } from '../RemotePluginCatalogSource';
 import { resetPluginCatalogMemoryForTest } from '../lib/pluginCatalogMemory';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -1549,6 +1552,106 @@ describe('remote task interactive-page consent prompt', () => {
     expect(invoke.mock.calls.filter(c => c[2]?.[0]?.actionId === 'management:operation').length).toBeGreaterThan(1);
     expect(invoke.mock.calls.filter(c => c[2]?.[0]?.actionId === 'management:answer')).toHaveLength(1);
     expect(confirm).toHaveBeenCalledOnce();
+  });
+  it('keeps a running operation alive while its pane is unfocused and resumes consent on return', async () => {
+    setup(true);
+    let phase: 'running' | 'confirmation' | 'succeeded' = 'running';
+    let operationId: string | undefined;
+    const queriedOperationIds: string[] = [];
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) => {
+      const request = args?.[0];
+      const action = request?.actionId;
+      if (action === 'management:begin') {
+        operationId = request.input.operationId;
+        return { effects: [], result: { operationId, phase: 'running' } };
+      }
+      if (action === 'management:operation') {
+        queriedOperationIds.push(request.input.operationId);
+        return { effects: [], result: {
+          operationId: request.input.operationId,
+          phase,
+          ...(phase === 'confirmation' ? { consent: {
+            requestId: 'page-consent', purpose: 'ui-capability', initiator: 'user', origin: 'local-file',
+            facts: { kind: 'install', ghostId: 'weather', name: 'Weather', version: '1.0.0', permissions: [] },
+          } } : {}),
+        } };
+      }
+      if (action === 'management:answer') {
+        phase = 'succeeded';
+        return { effects: [], result: { operationId: request.input.operationId, phase } };
+      }
+      return normal(device, channel, args);
+    });
+    const view = (focused: boolean) => (
+      <SessionNavigationModeProvider mode="route-owner">
+        <SplitPaneFocusContext.Provider value={focused}>
+          <PluginUiEnablePrompt deviceId="computer-a" />
+        </SplitPaneFocusContext.Provider>
+      </SessionNavigationModeProvider>
+    );
+    const rendered = render(view(true));
+    const button = await screen.findByRole('button', { name: 'newChat.pluginUi.enable' });
+    vi.useFakeTimers();
+    await act(async () => { fireEvent.click(button); });
+    expect(operationId).toBeDefined();
+    expect(queriedOperationIds).toEqual([operationId]);
+
+    phase = 'confirmation';
+    rendered.rerender(view(false));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(queriedOperationIds).toEqual([operationId]);
+    expect(invoke.mock.calls.filter(call => call[2]?.[0]?.actionId === 'management:cancel')).toHaveLength(0);
+
+    rendered.rerender(view(true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(confirm).toHaveBeenCalledOnce();
+    const begins = invoke.mock.calls.filter(call => call[2]?.[0]?.actionId === 'management:begin');
+    const operations = invoke.mock.calls.filter(call => call[2]?.[0]?.actionId === 'management:operation');
+    const answers = invoke.mock.calls.filter(call => call[2]?.[0]?.actionId === 'management:answer');
+    expect(begins).toHaveLength(1);
+    expect(operations.length).toBeGreaterThan(1);
+    expect(new Set(operations.map(call => call[2][0].input.operationId))).toEqual(new Set([operationId]));
+    expect(answers).toHaveLength(1);
+    expect(answers[0][2][0].input.operationId).toBe(operationId);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(invoke.mock.calls.filter(call => call[2]?.[0]?.actionId === 'management:cancel')).toHaveLength(0);
+    rendered.unmount();
+  });
+  it('cancels an in-flight operation when its target device changes', async () => {
+    setup(true);
+    let operationId: string | undefined;
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) => {
+      const request = args?.[0];
+      if (request?.actionId === 'management:begin') {
+        operationId = request.input.operationId;
+        return { effects: [], result: { operationId, phase: 'running' } };
+      }
+      if (request?.actionId === 'management:operation')
+        return { effects: [], result: { operationId: request.input.operationId, phase: 'running' } };
+      return normal(device, channel, args);
+    });
+    const view = (deviceId: string) => (
+      <SessionNavigationModeProvider mode="route-owner">
+        <SplitPaneFocusContext.Provider value={true}>
+          <PluginUiEnablePrompt deviceId={deviceId} />
+        </SplitPaneFocusContext.Provider>
+      </SessionNavigationModeProvider>
+    );
+    const rendered = render(view('computer-a'));
+    const button = await screen.findByRole('button', { name: 'newChat.pluginUi.enable' });
+    vi.useFakeTimers();
+    await act(async () => { fireEvent.click(button); });
+    expect(operationId).toBeDefined();
+
+    rendered.rerender(view('computer-b'));
+    const cancels = invoke.mock.calls.filter(call => call[2]?.[0]?.actionId === 'management:cancel');
+    expect(cancels).toHaveLength(1);
+    expect(cancels[0][0]).toBe('computer-a');
+    expect(cancels[0][2][0].input.operationId).toBe(operationId);
   });
   it.each(['NOT_FOUND', 'receipt lost'])('recovers a %s begin without replaying it', async failure => {
     setup(true);

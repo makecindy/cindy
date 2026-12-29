@@ -22,11 +22,15 @@ import {
 import type { PluginUiConsentSnapshot } from '../../../shared/pluginUiConsent';
 import { subscribeRemotePluginUiConsent, refreshRemotePluginUiConsent, invalidateRemotePluginUiConsent } from '@/features/plugin/remotePluginUiConsent';
 
-export function RemotePluginUiEnablePrompt({ deviceId }: { deviceId: string }) {
+export function RemotePluginUiEnablePrompt({ deviceId, visible = true }: { deviceId: string; visible?: boolean }) {
+  const [wasVisible, setWasVisible] = useState(visible);
+  useEffect(() => {
+    if (visible) setWasVisible(true);
+  }, [visible]);
   if (isSharedTaskPeer(deviceId) || isProviderSharePeer(deviceId)) return null;
-  return <OwnerPrompt key={deviceId} deviceId={deviceId} />;
+  return wasVisible ? <OwnerPrompt key={deviceId} deviceId={deviceId} visible={visible} /> : null;
 }
-function OwnerPrompt({ deviceId }: { deviceId: string }) {
+function OwnerPrompt({ deviceId, visible }: { deviceId: string; visible: boolean }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const directory = usePluginDeviceDirectory({ deviceId, name: deviceId });
@@ -36,8 +40,9 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
   const [ready, setReady] = useState(false);
   const owner = useRef(getDataOwnerGeneration());
   const wasOnline = useRef(false);
-  const live = useRef({ active: true, online: directory.online });
+  const live = useRef({ active: true, online: directory.online, visible });
   live.current.online = directory.online;
+  live.current.visible = visible;
   const abort = useRef<AbortController | undefined>(undefined);
   const operationKind = useRef<'approve-ui' | 'defer-ui'>('approve-ui');
   const answered = useRef(new Set<string>());
@@ -68,10 +73,14 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
       if (disconnected) invalidateRemotePluginUiConsent(deviceId);
       return;
     }
+    if (!visible) return;
     return subscribeRemotePluginUiConsent(deviceId, value => {
       if (current()) setSnapshot(value);
     });
-  }, [deviceId, directory.online]);
+  }, [deviceId, directory.online, visible]);
+  useEffect(() => {
+    if (!visible) abort.current?.abort();
+  }, [visible]);
   const queryOperation = async (id: string) => {
     const begun = begunOperation.current === id;
     try {
@@ -98,6 +107,7 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
       if (
         receipt.phase === 'confirmation' &&
         receipt.consent &&
+        live.current.visible &&
         !abort.current &&
         !answered.current.has(receipt.consent.requestId)
       ) {
@@ -127,6 +137,7 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
           if (
             !current() ||
             !live.current.online ||
+            !live.current.visible ||
             controller.signal.aborted ||
             operationRef.current !== id
           )
@@ -137,6 +148,9 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
             requestId: consent.requestId,
             confirmed: accepted,
           });
+        } catch (error) {
+          if (!controller.signal.aborted) throw error;
+          return;
         } finally {
           if (abort.current === controller) abort.current = undefined;
         }
@@ -153,7 +167,7 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
     }
   };
   useEffect(() => {
-    if (!operation || !directory.online) return;
+    if (!operation || !directory.online || !visible) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
@@ -165,7 +179,7 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
       active = false;
       clearTimeout(timer);
     };
-  }, [operation, directory.online]);
+  }, [operation, directory.online, visible]);
   const item = snapshot?.item;
   const begin = async (kind: 'approve-ui' | 'defer-ui') => {
     if (!item || operationRef.current || snapshot?.uiCapabilityApproval !== true) return;
@@ -200,7 +214,7 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
     }
     if (current()) setOperation(id);
   };
-  if (!current() || (!item && !ready && !unknown)) return null;
+  if (!visible || !current() || (!item && !ready && !unknown)) return null;
   return (
     <div className="w-full rounded-xl border border-border p-3 text-13 text-[var(--text-primary)]">
       <p>

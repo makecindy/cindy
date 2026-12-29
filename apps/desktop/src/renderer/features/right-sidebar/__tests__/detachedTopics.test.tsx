@@ -15,6 +15,8 @@ import { GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
 import { mergeSidebarWindowBack } from '../lib/mergeSidebarWindowBack';
 import { _resetStore, ensureHydrated, getBucket } from '../store';
 import { TabBodyErrorBoundary } from '../TabBodyErrorBoundary';
+import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
+import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
 
 const ipc = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn(), on: vi.fn(), removeListener: vi.fn(), sendSync: vi.fn() }));
 vi.mock('electron', () => ({
@@ -159,11 +161,35 @@ it('keeps the companion thread and its editor across detach and merge with the a
       expect(view.container.textContent, stage).toContain('Existing reply');
       expect(view.container.querySelector('[contenteditable="true"]'), stage).not.toBeNull();
     });
-    expect(uiPrompts.mock.calls.length > 0).toBe(!detached);
+    expect(uiPrompts).not.toHaveBeenCalled();
     if (detached) {
       await mergeSidebarWindowBack(ctx.sessionId, ctx.tabId);
       expect(ipc.invoke).toHaveBeenCalledWith('sidebar-tab-window:merge-back', { tabId: ctx.tabId, snapshot: null });
     }
     view.unmount();
   }
+
+  _resetStore();
+  history.replaceState(null, '', '/');
+  vi.stubGlobal('electronAPI', main);
+  uiPrompts.mockClear();
+  await ensureHydrated(ctx.sessionId);
+  const { state } = getBucket(ctx.sessionId).tabs.find(candidate => candidate.id === ctx.tabId)!;
+  const topic = (
+    <TabBodyErrorBoundary tabId={ctx.tabId} tabKind={tab.kind} t={t}>
+      <DmThreadTabBody state={hydrateDmThreadTabState(state)} ctx={ctx} />
+    </TabBodyErrorBoundary>
+  );
+  const view = render(<LocaleProvider><ConfirmDialogProvider><Tooltip.Provider><WallpaperSettingsProvider desktopBackground={false}>
+    <SessionNavigationModeProvider mode="route-owner"><PluginUiEnablePrompt /></SessionNavigationModeProvider>
+    <MemoryRouter><WorktreeProvider>{topic}</WorktreeProvider></MemoryRouter>
+  </WallpaperSettingsProvider></Tooltip.Provider></ConfirmDialogProvider></LocaleProvider>);
+  await act(() => vi.dynamicImportSettled());
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Topic question');
+    expect(view.container.textContent).toContain('Existing reply');
+    expect(view.container.querySelector('[contenteditable="true"]')).not.toBeNull();
+    expect(uiPrompts).toHaveBeenCalledTimes(1);
+  });
+  view.unmount();
 });
