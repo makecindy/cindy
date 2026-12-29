@@ -216,6 +216,7 @@ export type OrcaPeerCollabTxArgs =
       action: 'getLeadReportByReportId';
       teamId: string;
       reportId: string;
+      reporterSessionId?: string;
     }
   | {
       action: 'reconcilePendingPeerMessage';
@@ -937,19 +938,35 @@ export function runOrcaPeerCollabTransaction(
       if (!reportId || args.reporterSessionId === args.leadSessionId) {
         return { ok: false, errorCode: 'INVALID_ARGS', message: 'Valid reportId and distinct reporter/lead are required' };
       }
+      const existingReportInTeam = db
+        .prepare(
+          `SELECT * FROM orca_team_messages WHERE team_id = ? AND channel_kind = 'lead_report' AND request_id = ? LIMIT 1`,
+        )
+        .get(args.teamId, reportId) as Record<string, unknown> | undefined;
+      if (existingReportInTeam) {
+        if (
+          existingReportInTeam.sender_session_id !== args.reporterSessionId
+          || existingReportInTeam.recipient_session_id !== args.leadSessionId
+        ) {
+          return {
+            ok: false,
+            errorCode: 'REQUEST_ID_CONFLICT',
+            existingMessage: toMessageRecord(existingReportInTeam),
+            message: 'Report ID is already used by another report in this team',
+          };
+        }
+        return { ok: true, deduplicated: true, message: toMessageRecord(existingReportInTeam) };
+      }
       const existing = selectMessageBySenderReq.get(args.teamId, args.reporterSessionId, reportId) as
         | Record<string, unknown>
         | undefined;
       if (existing) {
-        if (existing.channel_kind !== 'lead_report' || existing.recipient_session_id !== args.leadSessionId) {
-          return {
-            ok: false,
-            errorCode: 'REQUEST_ID_CONFLICT',
-            existingMessage: toMessageRecord(existing),
-            message: 'Report ID conflicts with an existing message record',
-          };
-        }
-        return { ok: true, deduplicated: true, message: toMessageRecord(existing) };
+        return {
+          ok: false,
+          errorCode: 'REQUEST_ID_CONFLICT',
+          existingMessage: toMessageRecord(existing),
+          message: 'Report ID conflicts with an existing message record',
+        };
       }
 
       const adoptedMessageIds = normalizeIdList(args.adoptedMessageIds);
@@ -1532,8 +1549,8 @@ export function runOrcaPeerCollabTransaction(
             r.delivery_status === 'merged' && r.merged_into_message_id === args.survivorMessageId;
           const okAbsorbed =
             r.delivery_status === 'queued'
-            || (args.allowAlreadyMerged && r.delivery_status === 'pending')
-            || (args.allowAlreadyMerged && alreadyMergedIntoSurvivor);
+            || alreadyMergedIntoSurvivor
+            || (args.allowAlreadyMerged && r.delivery_status === 'pending');
           if (!okAbsorbed) {
             return { ok: false, errorCode: 'NOT_QUEUED', message: `Absorbed message ${String(r.id)} is not queued` };
           }
@@ -1544,6 +1561,9 @@ export function runOrcaPeerCollabTransaction(
       }
 
       if (unmergedAbsorbedIds.length === 0) {
+        if (!args.allowAlreadyMerged) {
+          return { ok: false, errorCode: 'NOT_QUEUED', message: 'No unmerged queued messages to merge' };
+        }
         return {
           ok: true,
           survivor: toMessageRecord(survivor),
@@ -1736,11 +1756,19 @@ export function runOrcaPeerCollabTransaction(
   }
 
   if (args.action === 'getLeadReportByReportId') {
-    const row = db
-      .prepare(
-        `SELECT * FROM orca_team_messages WHERE team_id = ? AND channel_kind = 'lead_report' AND request_id = ? LIMIT 1`,
-      )
-      .get(args.teamId, args.reportId) as Record<string, unknown> | undefined;
+    const row = args.reporterSessionId
+      ? (db
+          .prepare(
+            `SELECT * FROM orca_team_messages
+             WHERE team_id = ? AND channel_kind = 'lead_report' AND sender_session_id = ? AND request_id = ?
+             LIMIT 1`,
+          )
+          .get(args.teamId, args.reporterSessionId, args.reportId) as Record<string, unknown> | undefined)
+      : (db
+          .prepare(
+            `SELECT * FROM orca_team_messages WHERE team_id = ? AND channel_kind = 'lead_report' AND request_id = ? LIMIT 1`,
+          )
+          .get(args.teamId, args.reportId) as Record<string, unknown> | undefined);
     if (!row) {
       return { ok: true, message: null, adoptedMessages: [], correctionsByAdoptedId: {} };
     }

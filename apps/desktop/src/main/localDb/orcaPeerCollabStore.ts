@@ -173,6 +173,7 @@ export interface OrcaPeerCollabStore {
   getLeadReportByReportId(params: {
     teamId: string;
     reportId: string;
+    reporterSessionId?: string;
   }): Promise<{
     report: OrcaTeamMessageRecord | null;
     adoptedMessages: OrcaTeamMessageRecord[];
@@ -383,6 +384,7 @@ export function createOrcaPeerCollabStore(
         action: 'getLeadReportByReportId',
         teamId: params.teamId,
         reportId: params.reportId,
+        ...(params.reporterSessionId ? { reporterSessionId: params.reporterSessionId } : {}),
       });
       return res.ok
         ? {

@@ -172,6 +172,7 @@ export interface OrcaPeerCollabHub {
   getLeadReportAdoption(params: {
     teamId: string;
     reportId: string;
+    reporterSessionId?: string;
   }): Promise<{
     ok: boolean;
     errorCode?: string;
@@ -1122,7 +1123,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     };
   }
 
-  async function getLeadReportAdoption(params: { teamId: string; reportId: string }) {
+  async function getLeadReportAdoption(params: { teamId: string; reportId: string; reporterSessionId?: string }) {
     if (!checkEnabled()) {
       return {
         ok: false,

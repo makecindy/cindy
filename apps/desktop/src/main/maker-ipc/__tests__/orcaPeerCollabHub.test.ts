@@ -3953,4 +3953,155 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
     expect(h2.deliveredTurns.get('sess-b')?.[0]?.text).not.toContain('MERGED_V1_STALE_SNAPSHOT');
     expect(h2.deliveredTurns.get('sess-c')?.[0]?.text).toContain('INC_MERGED_FROM_SNAPSHOT');
   });
+
+  it('codex review r4: extends an already-merged queued message with adjacent C and enforces team-wide reportId uniqueness with reporter scoping', async () => {
+    const h = createDesktopHubHarness();
+    activeDisposers.push(() => h.dispose(true));
+
+    seedTeam(h.rawDb, 'team-r4-ext', 'lead-r4-ext', [
+      { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+      { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+      { workerId: 'w-c', sessionId: 'sess-c', label: 'Carol' },
+    ]);
+    await h.hub.setTeamLinks({
+      teamId: 'team-r4-ext',
+      actor: 'lead',
+      changes: [
+        { memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' },
+        { memberASessionId: 'sess-c', memberBSessionId: 'sess-b', action: 'connect' },
+      ],
+    });
+
+    h.setBusy('sess-b', true);
+    const mA = await h.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'ext-a',
+      body: 'EXT_A',
+    });
+    const mB = await h.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'ext-b',
+      body: 'EXT_B',
+    });
+    const mC = await h.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'ext-c',
+      body: 'EXT_C',
+    });
+    expect(mA.ok && mB.ok && mC.ok).toBe(true);
+    if (!mA.ok || !mB.ok || !mC.ok) throw new Error('expected mA, mB, mC ok');
+
+    const firstMerge = await h.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sess-a',
+      targetSessionId: 'sess-b',
+      messageIds: [mA.message.id, mB.message.id],
+      mergedBody: 'MERGED_AB',
+    });
+    expect(firstMerge.ok).toBe(true);
+    if (!firstMerge.ok) throw new Error('expected first merge ok');
+    expect(firstMerge.survivor.id).toBe(mA.message.id);
+    expect(firstMerge.survivor.revision).toBe(2);
+
+    const secondMerge = await h.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sess-a',
+      targetSessionId: 'sess-b',
+      messageIds: [mA.message.id, mC.message.id],
+      mergedBody: 'MERGED_ABC',
+    });
+    expect(secondMerge.ok).toBe(true);
+    if (!secondMerge.ok) throw new Error('expected second merge ok');
+    expect(secondMerge.survivor.id).toBe(mA.message.id);
+    expect(secondMerge.survivor.body).toBe('MERGED_ABC');
+    expect(secondMerge.survivor.revision).toBe(3);
+
+    const rowB = await readMessageRecord(h.store, {
+      teamId: 'team-r4-ext',
+      messageId: mB.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    const rowC = await readMessageRecord(h.store, {
+      teamId: 'team-r4-ext',
+      messageId: mC.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    expect(rowB.message?.deliveryStatus).toBe('merged');
+    expect(rowB.message?.revision).toBe(2);
+    expect(rowC.message?.deliveryStatus).toBe('merged');
+    expect(rowC.message?.mergedIntoMessageId).toBe(mA.message.id);
+
+    const noopMerge = await h.store.mergeMessages({
+      teamId: 'team-r4-ext',
+      survivorMessageId: mA.message.id,
+      absorbedMessageIds: [mB.message.id],
+      callerSessionId: 'sess-a',
+      mergedBody: 'SHOULD_NOT_OVERWRITE',
+    });
+    expect(noopMerge.ok).toBe(false);
+    if (!noopMerge.ok) expect(noopMerge.errorCode).toBe('NOT_QUEUED');
+
+    h.setBusy('sess-b', false);
+    await settleUntil(() => (h.deliveredTurns.get('sess-b')?.length ?? 0) === 1, 'extended merge delivered once');
+    expect(h.deliveredTurns.get('sess-b')?.[0]?.text).toContain('MERGED_ABC');
+
+    const mForC = await h.hub.sendPeerMessage({
+      senderSessionId: 'sess-c',
+      recipientSessionId: 'sess-b',
+      requestId: 'ext-rep-c',
+      body: 'EVIDENCE_FOR_CAROL',
+    });
+    expect(mForC.ok).toBe(true);
+    if (!mForC.ok) throw new Error('expected mForC ok');
+
+    const repA = await h.hub.recordLeadReportAdoption({
+      teamId: 'team-r4-ext',
+      reporterSessionId: 'sess-a',
+      leadSessionId: 'lead-r4-ext',
+      reportId: 'shared-report-id',
+      adoptedMessageIds: [mA.message.id],
+      summary: 'Alice report',
+    });
+    expect(repA.ok).toBe(true);
+
+    const repADedup = await h.hub.recordLeadReportAdoption({
+      teamId: 'team-r4-ext',
+      reporterSessionId: 'sess-a',
+      leadSessionId: 'lead-r4-ext',
+      reportId: 'shared-report-id',
+      adoptedMessageIds: [mA.message.id],
+      summary: 'Alice report',
+    });
+    expect(repADedup.ok && repADedup.deduplicated).toBe(true);
+
+    const repCConflict = await h.hub.recordLeadReportAdoption({
+      teamId: 'team-r4-ext',
+      reporterSessionId: 'sess-c',
+      leadSessionId: 'lead-r4-ext',
+      reportId: 'shared-report-id',
+      adoptedMessageIds: [mForC.message.id],
+      summary: 'Carol colliding report',
+    });
+    expect(repCConflict.ok).toBe(false);
+    if (!repCConflict.ok) expect(repCConflict.errorCode).toBe('REQUEST_ID_CONFLICT');
+
+    const lookupMatch = await h.hub.getLeadReportAdoption({
+      teamId: 'team-r4-ext',
+      reportId: 'shared-report-id',
+      reporterSessionId: 'sess-a',
+    });
+    expect(lookupMatch.report?.senderSessionId).toBe('sess-a');
+    expect(lookupMatch.adoptedMessages.map((m) => m.id)).toEqual([mA.message.id]);
+
+    const lookupWrongReporter = await h.hub.getLeadReportAdoption({
+      teamId: 'team-r4-ext',
+      reportId: 'shared-report-id',
+      reporterSessionId: 'sess-c',
+    });
+    expect(lookupWrongReporter.report).toBeNull();
+    expect(lookupWrongReporter.adoptedMessages).toEqual([]);
+  });
 });

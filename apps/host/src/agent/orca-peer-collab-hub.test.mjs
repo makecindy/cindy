@@ -3035,3 +3035,143 @@ test('host codex review: preserves newer DB edit on already-recorded merge acros
     else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;
   }
 });
+
+test('host codex review r4: extends already-merged queued message with adjacent C and enforces team-wide reportId uniqueness with reporter scoping', async () => {
+  const prevFlag = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  try {
+    const h = await openHostHubEnv();
+    seedTeam(h.rawDb, 'team-hr4-ext', 'lead-hr4-ext', [
+      { workerId: 'wh-a', sessionId: 'sh-a', label: 'Alice' },
+      { workerId: 'wh-b', sessionId: 'sh-b', label: 'Bob' },
+      { workerId: 'wh-c', sessionId: 'sh-c', label: 'Carol' },
+    ]);
+    await h.hub.setTeamLinks({
+      teamId: 'team-hr4-ext',
+      actor: 'lead',
+      changes: [
+        { memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' },
+        { memberASessionId: 'sh-c', memberBSessionId: 'sh-b', action: 'connect' },
+      ],
+    });
+
+    await h.setBusy('sh-b', true);
+    const mA = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hext-a',
+      body: 'HOST_EXT_A',
+    });
+    const mB = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hext-b',
+      body: 'HOST_EXT_B',
+    });
+    const mC = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hext-c',
+      body: 'HOST_EXT_C',
+    });
+    assert.equal(mA.ok && mB.ok && mC.ok, true);
+
+    const firstMerge = await h.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sh-a',
+      targetSessionId: 'sh-b',
+      messageIds: [mA.message.id, mB.message.id],
+      mergedBody: 'HOST_MERGED_AB',
+    });
+    assert.equal(firstMerge.ok, true);
+    assert.equal(firstMerge.survivor.revision, 2);
+
+    const secondMerge = await h.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sh-a',
+      targetSessionId: 'sh-b',
+      messageIds: [mA.message.id, mC.message.id],
+      mergedBody: 'HOST_MERGED_ABC',
+    });
+    assert.equal(secondMerge.ok, true);
+    assert.equal(secondMerge.survivor.body, 'HOST_MERGED_ABC');
+    assert.equal(secondMerge.survivor.revision, 3);
+
+    const rowB = await h.store.getMessageById({
+      teamId: 'team-hr4-ext',
+      messageId: mB.message.id,
+      callerSessionId: 'sh-a',
+      callerRole: 'worker',
+    });
+    const rowC = await h.store.getMessageById({
+      teamId: 'team-hr4-ext',
+      messageId: mC.message.id,
+      callerSessionId: 'sh-a',
+      callerRole: 'worker',
+    });
+    assert.equal(rowB.message?.deliveryStatus, 'merged');
+    assert.equal(rowB.message?.revision, 2);
+    assert.equal(rowC.message?.deliveryStatus, 'merged');
+    assert.equal(rowC.message?.mergedIntoMessageId, mA.message.id);
+
+    const noopMerge = await h.store.mergeMessages({
+      teamId: 'team-hr4-ext',
+      survivorMessageId: mA.message.id,
+      absorbedMessageIds: [mB.message.id],
+      callerSessionId: 'sh-a',
+      mergedBody: 'SHOULD_NOT_OVERWRITE',
+    });
+    assert.equal(noopMerge.ok, false);
+    assert.equal(noopMerge.errorCode, 'NOT_QUEUED');
+
+    await h.setBusy('sh-b', false);
+    await settleUntil(() => (h.deliveredTurns.get('sh-b')?.length ?? 0) === 1, 'host extended merge delivered once');
+    assert.ok(h.deliveredTurns.get('sh-b')[0].text.includes('HOST_MERGED_ABC'));
+
+    const mForC = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-c',
+      recipientSessionId: 'sh-b',
+      requestId: 'hext-rep-c',
+      body: 'HOST_EVIDENCE_FOR_CAROL',
+    });
+    assert.equal(mForC.ok, true);
+
+    const repA = await h.hub.recordLeadReportAdoption({
+      teamId: 'team-hr4-ext',
+      reporterSessionId: 'sh-a',
+      leadSessionId: 'lead-hr4-ext',
+      reportId: 'host-shared-report-id',
+      adoptedMessageIds: [mA.message.id],
+      summary: 'Alice host report',
+    });
+    assert.equal(repA.ok, true);
+
+    const repCConflict = await h.hub.recordLeadReportAdoption({
+      teamId: 'team-hr4-ext',
+      reporterSessionId: 'sh-c',
+      leadSessionId: 'lead-hr4-ext',
+      reportId: 'host-shared-report-id',
+      adoptedMessageIds: [mForC.message.id],
+      summary: 'Carol colliding host report',
+    });
+    assert.equal(repCConflict.ok, false);
+    assert.equal(repCConflict.errorCode, 'REQUEST_ID_CONFLICT');
+
+    const lookupMatch = await h.hub.getLeadReportAdoption({
+      teamId: 'team-hr4-ext',
+      reportId: 'host-shared-report-id',
+      reporterSessionId: 'sh-a',
+    });
+    assert.equal(lookupMatch.report?.senderSessionId, 'sh-a');
+    assert.deepEqual(lookupMatch.adoptedMessages.map((m) => m.id), [mA.message.id]);
+
+    const lookupWrong = await h.hub.getLeadReportAdoption({
+      teamId: 'team-hr4-ext',
+      reportId: 'host-shared-report-id',
+      reporterSessionId: 'sh-c',
+    });
+    assert.equal(lookupWrong.report, null);
+    assert.deepEqual(lookupWrong.adoptedMessages, []);
+  } finally {
+    if (prevFlag === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;
+  }
+});
