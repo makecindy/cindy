@@ -148,7 +148,6 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
     if (!readableThreadId || !Number.isFinite(at) || !isCurrent()) return;
     const attempt = ++readAttempt.current;
     markBotRead(botDmThreadReadKey(readableThreadId), at);
-    // A persisted reply can predate the live timestamp already recorded as read.
     const covers = (latest: number | null | undefined) => typeof latest === 'number'
       && Number.isFinite(latest) && latest > 0 && at >= latest;
     if (isManualUnreadHeld(readableThreadId)) return;
