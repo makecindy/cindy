@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createIpcError } from '../../../../../shared/ipc-errors';
 import { ProjectFilterUndoContext } from '../HideProjectMenuItem';
 import { SidebarFilterPopover } from '../SidebarFilterPopover';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
@@ -218,11 +219,14 @@ describe('sidebar display settings menu', () => {
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
   });
 
-  it.each(['desktop', 'web', 'still hidden', 'stale owner', 'rejected', 'http'])('hides only the confirmed directory and handles undo: %s', async (outcome) => {
+  it.each(['desktop', 'web', 'still hidden', 'stale owner', 'rejected', 'http', 'hide write', 'undo write', 'other internal'])('hides only the confirmed directory and handles undo: %s', async (outcome) => {
     hiddenToast.mockClear();
     errorToast.mockClear();
     const logToMain = vi.fn();
     const setProjectHidden = vi.fn().mockResolvedValue(true);
+    const persistenceError = createIpcError('INTERNAL', 'failed to persist sidebar settings');
+    const warnings = () => logToMain.mock.calls.filter(([, scope]) => scope === 'HideProjectMenuItem');
+    if (outcome === 'hide write') setProjectHidden.mockRejectedValueOnce(persistenceError);
     const loadSnapshot = () => ({
       ...setProjectHidden.mock.calls[0][2],
       ...(outcome === 'stale owner' ? { ownerGeneration: -1 } : {}),
@@ -267,11 +271,20 @@ describe('sidebar display settings menu', () => {
     fireEvent.click(within(await openConfirmation()).getByRole('button', { name: '隐藏项目' }));
     await act(async () => {});
     expect(setProjectHidden).toHaveBeenCalledTimes(1);
+    if (outcome === 'hide write') {
+      expect(hiddenToast).not.toHaveBeenCalled();
+      expect(errorToast).toHaveBeenCalledTimes(1);
+      expect(warnings()).toEqual([]);
+      return;
+    }
     expect(hiddenToast).toHaveBeenCalledTimes(1);
     expect(capture).toHaveBeenCalledWith('local:/archive/demo');
     expect(restore).not.toHaveBeenCalled();
     expect(hiddenToast.mock.calls[0][1].duration).toBe(8000);
     if (outcome === 'rejected') setProjectHidden.mockRejectedValueOnce(new TypeError('private /archive/demo'));
+    else if (outcome === 'undo write') {
+      setProjectHidden.mockRejectedValueOnce(new Error(`Error invoking remote method 'sidebar-settings:set-project-hidden': ${persistenceError}`));
+    } else if (outcome === 'other internal') setProjectHidden.mockRejectedValueOnce(new Error('[INTERNAL] private /archive/demo'));
     else if (outcome === 'http') {
       setProjectHidden.mockRejectedValueOnce(Object.assign(new Error('private /archive/demo'), { code: 'HTTP_503' }));
     } else if (outcome !== 'desktop') setProjectHidden.mockResolvedValueOnce(false);
@@ -279,11 +292,10 @@ describe('sidebar display settings menu', () => {
     await act(async () => { await Promise.all([undo(), undo()]); });
     expect(setProjectHidden).toHaveBeenCalledTimes(2);
     expect(restore).toHaveBeenCalledTimes(outcome === 'desktop' || outcome === 'web' ? 1 : 0);
-    if (outcome === 'rejected' || outcome === 'http') {
+    if (['rejected', 'http', 'undo write', 'other internal'].includes(outcome)) {
       expect(errorToast).toHaveBeenCalledTimes(1);
-      const warnings = logToMain.mock.calls.filter(([, scope]) => scope === 'HideProjectMenuItem');
-      const code = outcome === 'http' ? 'HTTP_503' : 'REQUEST_FAILED';
-      expect(warnings).toEqual([['warn', 'HideProjectMenuItem', 'undoHideProject unhide ' + code]]);
+      const code = outcome === 'http' ? 'HTTP_503' : outcome === 'other internal' ? 'INTERNAL' : 'REQUEST_FAILED';
+      expect(warnings()).toEqual(outcome === 'undo write' ? [] : [['warn', 'HideProjectMenuItem', 'undoHideProject unhide ' + code]]);
       setProjectHidden.mockResolvedValueOnce(false);
       await act(async () => { await errorToast.mock.calls[0][1].action.onClick(); });
       expect(restore).toHaveBeenCalledTimes(1);

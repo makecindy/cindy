@@ -7,17 +7,20 @@ import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
-import { isIpcError } from '../../../../shared/ipc-errors';
+import { extractIpcError } from '@/utils/ipcError';
 import { isProjectHidden } from '../lib/sidebarProjectVisibility';
 import type { ProjectNode } from '../lib/projectGrouping';
 import { MENU_ITEM_CLASS } from './menuStyles';
 
 const log = createLogger('HideProjectMenuItem');
 
-function projectVisibilityErrorCode(error: unknown) {
-  if (isIpcError(error)) return error.code;
+function logVisibilityFailure(stage: string, error: unknown) {
+  const ipc = extractIpcError(error);
+  if ((stage === 'hide' || stage === 'unhide') && ipc?.code === 'INTERNAL' &&
+      ipc.message.replace(/^\[INTERNAL\]\s*/, '') === 'failed to persist sidebar settings') return;
   const code = error instanceof Error && 'code' in error ? error.code : undefined;
-  return typeof code === 'string' && /^HTTP_[45]\d{2}$/.test(code) ? code : 'REQUEST_FAILED';
+  const fallback = typeof code === 'string' && /^HTTP_[45]\d{2}$/.test(code) ? code : 'REQUEST_FAILED';
+  log.warn(stage === 'hide' ? 'hideProject' : 'undoHideProject', stage, ipc?.code ?? fallback);
 }
 
 export const ProjectFilterUndoContext = createContext<((key: string) => (() => void | Promise<void>) | undefined) | null>(null);
@@ -64,7 +67,7 @@ export function HideProjectMenuItem({ project, compact = false }: { project: Pro
           stage = 'restoreFilter';
           await restoreFilter();
         } catch (error) {
-          log.warn('undoHideProject', stage, projectVisibilityErrorCode(error));
+          logVisibilityFailure(stage, error);
           if (!isDataOwnerGenerationCurrent(owner)) return;
           if (canRetry && stage === 'unhide') {
             toast.error(t('ipcError.INTERNAL'), {
@@ -87,7 +90,7 @@ export function HideProjectMenuItem({ project, compact = false }: { project: Pro
         },
       });
     } catch (error) {
-      log.warn('hideProject', 'hide', projectVisibilityErrorCode(error));
+      logVisibilityFailure('hide', error);
       if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ccAgent.sidebar.projectAction.hideProjectFailed'));
     }
   };
