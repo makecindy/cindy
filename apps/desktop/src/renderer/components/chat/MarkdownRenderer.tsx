@@ -267,10 +267,36 @@ const REPAIRED_FENCE_PLUGINS: PluggableList = STREAMING_REHYPE_PLUGINS.map((plug
   plugin === rehypeHighlightStreaming ? [rehypeHighlightStreaming, { syntheticCloser: true }] : plugin,
 );
 
+function wrapRawMultilineJson(content: string): string | null {
+  const trimmed = content.trim();
+  if (!trimmed.includes('\n') && !trimmed.includes('\r')) return null;
+  const first = trimmed[0];
+  const last = trimmed[trimmed.length - 1];
+  if (!((first === '{' && last === '}') || (first === '[' && last === ']'))) return null;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object') return null;
+  } catch {
+    return null;
+  }
+  const normalized = content.replace(/\r\n?/g, '\n');
+  let maxBackticks = 2;
+  for (const match of normalized.matchAll(/`+/g)) {
+    if (match[0].length > maxBackticks) maxBackticks = match[0].length;
+  }
+  const fence = '`'.repeat(maxBackticks + 1);
+  const body = normalized.endsWith('\n') ? normalized : `${normalized}\n`;
+  return `${fence}json\n${body}${fence}`;
+}
+
 export function normalizeMarkdownRendererContent(
   content: string,
   preserveLineCount = false,
 ): string {
+  if (!preserveLineCount) {
+    const fencedJson = wrapRawMultilineJson(content);
+    if (fencedJson !== null) return fencedJson;
+  }
   const normalized = normalizeMathDelimiters(content, { preserveLineCount });
   return preserveLineCount ? normalized : normalizeDisplayMathFences(normalized);
 }

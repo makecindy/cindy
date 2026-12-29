@@ -10,6 +10,11 @@ import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import {
   readOutputTailForSession, readWorkflowProgressForTask, type BackgroundTaskReadSources,
 } from '../backgroundTaskReadsCore.js';
+import { createBackgroundCommandAccess } from '../sessionBackgroundTasksSnapshot.js';
+import { registerStopAgentTaskHandler } from '../stopAgentTaskHandler.js';
+import { registerStopSessionBackgroundTasksHandler } from '../stopSessionBackgroundTasksHandler.js';
+import { MAKER_INVOKE } from '../channels.js';
+import { IpcHarness } from './helpers/ipcHarness.js';
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
@@ -53,6 +58,79 @@ function sources(overrides: Partial<BackgroundTaskReadSources> = {}) {
 }
 
 describe('background task read core shared by Desktop and Host', () => {
+  it('keeps held commands visible and controllable between runtimes without exposing another session’s output', async () => {
+    const { src } = sources();
+    const output = src.getLiveSession('live')!.listBackgroundTasks()[0].outputFile;
+    const held = {
+      listActiveBackgroundTasks: () => [{ taskId: 'bash-1', outputFile: output }],
+      findBackgroundTaskOutputFile: (id: string) => id === 'bash-1' ? output : undefined,
+      stopBackgroundTask: vi.fn(() => true),
+    };
+    const discardHeldCommands = vi.fn(async () => {});
+    const closeSession = vi.fn(async () => {});
+    const commands = createBackgroundCommandAccess({
+      getLiveSession: () => undefined,
+      getHeldCommands: id => id === 'row' || id === 'remote' ? held : undefined,
+      discardHeldCommands, closeSession,
+    });
+    expect(commands.snapshot('row')).toMatchObject({ tasks: [{ taskId: 'bash-1' }], pendingContinuations: 0 });
+    expect(commands.snapshot('other').tasks).toEqual([]);
+    await expect(readOutputTailForSession(src, 'row', 'bash-1', commands.getLiveSession))
+      .resolves.toMatchObject({ ok: true, text: 'tail\n' });
+    for (const id of ['other', 'remote']) {
+      await expect(readOutputTailForSession(src, id, 'bash-1', commands.getLiveSession))
+        .resolves.toEqual({ ok: false, reason: 'unavailable' });
+    }
+    const ipc = new IpcHarness();
+    registerStopAgentTaskHandler(ipc, commands);
+    registerStopSessionBackgroundTasksHandler(ipc, {
+      closeSession: commands.closeSession, noteSessionReset: vi.fn(), notifyGoalStop: vi.fn(), clearBackgroundActivity: vi.fn(),
+    });
+    await ipc.invoke(MAKER_INVOKE.STOP_AGENT_TASK, 'row', 'bash-1');
+    expect(held.stopBackgroundTask).toHaveBeenCalledExactlyOnceWith('bash-1');
+    await ipc.invoke(MAKER_INVOKE.STOP_SESSION_BACKGROUND_TASKS, 'row');
+    expect(discardHeldCommands).toHaveBeenCalledExactlyOnceWith('row');
+    expect(closeSession).toHaveBeenCalledExactlyOnceWith('row');
+  });
+
+  it('combines live and held tasks and stops the current owner if the command moves during lookup', async () => {
+    const live = {
+      listBackgroundTasks: () => [{ taskId: 'held' }, { taskId: 'live' }],
+      countPendingWakeContinuations: () => 2,
+      findBackgroundTaskOutputFile: () => undefined,
+      stopBackgroundTask: vi.fn(async () => {}),
+    };
+    const held = {
+      listActiveBackgroundTasks: () => [{ taskId: 'held' }],
+      findBackgroundTaskOutputFile: () => undefined,
+      stopBackgroundTask: vi.fn(() => true),
+    };
+    let moved = false;
+    const commands = createBackgroundCommandAccess({
+      getLiveSession: () => live, getHeldCommands: () => moved ? undefined : held,
+      discardHeldCommands: vi.fn(), closeSession: vi.fn(),
+    });
+    expect(commands.snapshot('row')).toEqual({
+      tasks: [{ taskId: 'held' }, { taskId: 'live' }], pendingContinuations: 2,
+    });
+    const ipc = new IpcHarness();
+    let owner = 1;
+    registerStopAgentTaskHandler(ipc, {
+      getLiveSession: id => {
+        const startOwner = owner;
+        return commands.captureStopTarget(id, () => startOwner === owner);
+      },
+      stopDetachedTask: async () => { moved = true; return false; },
+    });
+    await ipc.invoke(MAKER_INVOKE.STOP_AGENT_TASK, 'row', 'held');
+    expect(live.stopBackgroundTask).toHaveBeenCalledExactlyOnceWith('held');
+    expect(held.stopBackgroundTask).not.toHaveBeenCalled();
+    const stale = ipc.invoke(MAKER_INVOKE.STOP_AGENT_TASK, 'row', 'held');
+    owner++;
+    await stale;
+    expect(live.stopBackgroundTask).toHaveBeenCalledTimes(1);
+  });
+
   it('tails only local live sessions and maps failures to the renderer reasons', async () => {
     const { src } = sources();
     await expect(readOutputTailForSession(src, 'live', 'bash-1')).resolves.toMatchObject({ ok: true, text: 'tail\n', size: 5 });

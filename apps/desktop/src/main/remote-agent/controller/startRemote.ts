@@ -1,3 +1,4 @@
+import { closingCommandHandoff, retryHeldCommands, type SharedCommandHandoff } from './sharedBackgroundHandoff.js';
 import { isOrcaWorkerVendorOptions } from '@cindy/maker-shared/session-identity';
 import { readModelGroupReserveForDispatch } from '../../model-groups/sessionBindings.js';
 import type { ProviderGroupBinding } from '../../provider-group/bindings.js';
@@ -140,6 +141,7 @@ export async function probeSharedReconnectQuota(
 }
 
 interface SharedReconnectHandoff {
+  commands?: SharedCommandHandoff;
   signal?: AbortSignal;
   onOpened(nativeId: string | null): void;
   assertCurrent(): void;
@@ -174,6 +176,7 @@ export interface PreparedRemoteMcp {
 }
 
 export interface StartRemoteAgentDeps {
+  commandShareId?: string;
   runtimeSelectionDeviceId?: string;
   readProviderGroupBinding?(sessionId: string): ProviderGroupBinding | null;
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
@@ -572,7 +575,7 @@ async function prepareAndStartRemoteAgentSession(
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
   let providerId = opts.providerId;
-  const backgroundNotifier = !hostToolsOnly && opts.sessionId && deps.backgroundContinuation
+  let backgroundNotifier = !hostToolsOnly && opts.sessionId && deps.backgroundContinuation
     ? new RemoteExecBackgroundNotifier({
         sessionId: opts.sessionId,
         continuation: deps.backgroundContinuation,
@@ -598,14 +601,14 @@ async function prepareAndStartRemoteAgentSession(
       : {}),
     ...(backgroundNotifier
       ? {
-          backgroundNotificationEpoch: () => backgroundNotifier.currentEpoch(),
-          onBackgroundJobExit: (event, startedEpoch) => backgroundNotifier.onJobExited(event, startedEpoch),
-          onBackgroundJobObserved: (id) => backgroundNotifier.onJobObserved(id),
+          backgroundNotificationEpoch: () => backgroundNotifier!.currentEpoch(),
+          onBackgroundJobExit: (event, startedEpoch) => backgroundNotifier!.onJobExited(event, startedEpoch),
+          onBackgroundJobObserved: (id) => backgroundNotifier!.onJobObserved(id),
           ...(reportBackgroundWork ? { onBackgroundWorkChanged: reportBackgroundWork } : {}),
         }
       : {}),
     onBackgroundTaskUpdate: (update) => {
-      controller?.emitLocalEvent({
+      const event: AgentEvent = {
         type: 'agent_task_update',
         ...(pluginEngine ? {} : { source: builtinKind }),
         data: {
@@ -619,7 +622,8 @@ async function prepareAndStartRemoteAgentSession(
           ...(update.summary ? { summary: update.summary } : {}),
           outputFile: update.outputFile,
         },
-      });
+      };
+      if (!pendingCommands?.publishHeldUpdate(executor, event)) controller?.emitLocalEvent(event);
     },
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
     ...(pluginEngine && opts.sessionId && deps.readTaskMedia
@@ -678,11 +682,18 @@ async function prepareAndStartRemoteAgentSession(
     }) : undefined;
   let preparedMcp: PreparedRemoteMcp | undefined;
   let executorDisposal: Promise<void> | undefined;
+  let pendingCommands: SharedCommandHandoff | undefined;
   const disposePreparation = async (): Promise<void> => {
-    backgroundNotifier?.dispose();
     const prepared = preparedMcp;
     preparedMcp = undefined;
-    executorDisposal ??= Promise.resolve().then(() => executor.close());
+    if (!executorDisposal) {
+      if (pendingCommands?.hold(executor, opts.workingDir, backgroundNotifier, deps.commandShareId)) {
+        executorDisposal = Promise.resolve();
+      } else {
+        backgroundNotifier?.dispose();
+        executorDisposal = Promise.resolve().then(() => executor.close());
+      }
+    }
     const results = await Promise.allSettled([
       executorDisposal, Promise.resolve().then(() => prepared?.dispose()), Promise.resolve().then(() => attachments?.dispose()),
     ]);
@@ -1816,7 +1827,16 @@ async function prepareAndStartRemoteAgentSession(
           backgroundNotifier?.onAbort();
           executor.syncBackgroundWork();
         },
-        listLocalBackgroundTasks: () => executor.listActiveBackgroundTasks(),
+        listLocalBackgroundTasks: () => {
+          const tasks = executor.listActiveBackgroundTasks();
+          const closing = closingCommandHandoff(opts.sessionId!);
+          if (tasks.length && kind === 'claude-code' && deps.recoverSharedReconnect
+            && closing && closing.sessionId === opts.sessionId) {
+            pendingCommands = closing;
+            return [];
+          }
+          return tasks;
+        },
         stopLocalBackgroundTask: (taskId) => executor.stopBackgroundTask(taskId),
         findLocalBackgroundTaskOutputFile: (taskId) => executor.findBackgroundTaskOutputFile(taskId),
         ...(pluginEngine ? {
@@ -1904,6 +1924,19 @@ async function prepareAndStartRemoteAgentSession(
         log: deps.log,
       });
       deps.registerActiveTurnCheck?.(controller.hasActiveTurn);
+      const commands = kind === 'claude-code' && deps.recoverSharedReconnect && opts.sessionId
+        ? startupHandoff?.sessionId === opts.sessionId ? startupHandoff.commands
+          : !sharedReconnectQuotaProbe.getStore() ? retryHeldCommands(opts.sessionId, opts.workingDir, deps.commandShareId) : undefined
+        : undefined;
+      if (commands) {
+        startupHandoff?.assertCurrent();
+        commands.prepare(executor, opts.workingDir, deps.commandShareId, previous => {
+          if (!backgroundNotifier) throw new Error('Shared command notifications unavailable');
+          backgroundNotifier.dispose();
+          backgroundNotifier = previous;
+        });
+        if (commands.released) commands.commit();
+      }
     });
   } catch (error) {
     await disposeLocal();
