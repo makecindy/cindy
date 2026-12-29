@@ -14451,8 +14451,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           modelChoiceCommit: await prepareSameEngineModelChoice(sid, model, providerId, options.modelChoiceCommit),
         } : options),
     }),
-    onPendingSwitchChanged: (sessionId, intent) => {
-      if (intent && !intent.preparation) recordUserSessionRuntimeMutation(sessionId);
+    onPendingSwitchChanged: (sessionId, intent, runtimeOptions) => {
+      if (intent && !intent.preparation) recordUserSessionRuntimeMutation(sessionId, runtimeOptions);
       broadcastSessionPatched(sessionId, { agentSwitchIntent: intent });
       if (peekModelGroupSessionBinding(sessionId)) {
         void broadcastSessionRuntimeProjection(sessionId).catch(() => {});
