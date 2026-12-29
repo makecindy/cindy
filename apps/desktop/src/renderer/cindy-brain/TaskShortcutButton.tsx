@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { Gamepad2, Globe, LoaderCircle, PanelsTopLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -6,7 +6,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { isGhostCardPendingLocking } from '@cindy/maker-shared/ghost-card-action';
+import { ghostCardPendingNotice, isGhostCardPendingLocking } from '@cindy/maker-shared/ghost-card-action';
 import { dispatchGhostCardAction, dispatchRemoteTaskShortcut } from './ghostCardActions';
 import { getGhostCardPending, subscribeGhostCards } from './ghostCardStore';
 import type { LocalTaskShortcut, RemoteTaskShortcut, TaskShortcuts } from './taskShortcuts';
@@ -35,6 +35,41 @@ const isOpeningHere = (item: LocalTaskShortcut | RemoteTaskShortcut) => {
   return isGhostCardPendingLocking(getGhostCardPending(item.callId));
 };
 
+function watchLocalShortcut(item: LocalTaskShortcut, showNotice: (notice: NonNullable<ReturnType<typeof ghostCardPendingNotice>>) => void) {
+  const previousClickId = getGhostCardPending(item.callId)?.clickId;
+  let clickId: string | undefined;
+  let notice: ReturnType<typeof ghostCardPendingNotice> = null;
+  let delivered = false;
+  let closed = false;
+  const unsubscribe = subscribeGhostCards(() => {
+    const pending = getGhostCardPending(item.callId);
+    if (clickId && pending?.clickId !== clickId) {
+      unsubscribe();
+      return;
+    }
+    if (!pending || pending.clickId === previousClickId || pending.actionId !== item.actionId) return;
+    clickId = pending.clickId;
+    notice = ghostCardPendingNotice(pending);
+    if (!notice) return;
+    unsubscribe();
+    if (delivered) showNotice(notice);
+  });
+  return {
+    finish(result: { ok: boolean; pending?: true }): boolean {
+      if (closed) return false;
+      delivered = result.ok;
+      if (!delivered || !clickId) unsubscribe();
+      if (!notice || result.pending) return false;
+      showNotice(notice);
+      return true;
+    },
+    close() {
+      closed = true;
+      unsubscribe();
+    },
+  };
+}
+
 export function TaskShortcutButton({ shortcuts, className }: {
   shortcuts: TaskShortcuts;
   className?: string;
@@ -42,15 +77,26 @@ export function TaskShortcutButton({ shortcuts, className }: {
   const { t } = useTranslation();
   const { items, isCurrent, refresh } = shortcuts;
   const key = JSON.stringify([items[0].deviceId, items[0].sessionId]);
+  const localClick = useRef<ReturnType<typeof watchLocalShortcut> | null>(null);
+  useEffect(() => () => localClick.current?.close(), [key]);
   const sending = useSyncExternalStore(subscribe, () => sendingTasks.has(key));
   const opening = useSyncExternalStore(subscribeGhostCards, () => items.some(isOpeningHere));
   const busy = sending || opening;
   const open = async (item: LocalTaskShortcut | RemoteTaskShortcut) => {
     if (sendingTasks.has(key) || !isCurrent() || items.some(isOpeningHere)) return;
+    localClick.current?.close();
+    const watched = item.deviceId === null ? watchLocalShortcut(item, notice => {
+      if (!isCurrent()) return;
+      toast.error(notice.kind === 'rejected'
+        ? notice.note ?? t('chat.ghostCall.actionRejected')
+        : t('chat.ghostCall.actionUnconfirmed'));
+    }) : null;
+    localClick.current = watched;
     setSending(key, true);
     try {
       const result = await sendShortcut(item, isCurrent);
-      if (!result.ok && !result.pending && isCurrent()) {
+      const reported = watched?.finish(result);
+      if (!reported && !result.ok && !result.pending && isCurrent()) {
         toast.error(t('chat.ghostCall.actionNotSent'));
         refresh?.();
       }

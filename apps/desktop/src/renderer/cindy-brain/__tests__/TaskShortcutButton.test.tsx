@@ -602,4 +602,48 @@ describe('local task shortcuts', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
     expect(mocks.error).toHaveBeenCalledWith('chat.ghostCall.actionNotSent');
   });
+
+  it.each([
+    { phase: 'rejected', note: 'Preview cannot start', ok: true, early: false, message: 'Preview cannot start' },
+    { phase: 'unconfirmed', ok: true, early: false, message: 'chat.ghostCall.actionUnconfirmed' },
+    { phase: 'rejected', ok: false, early: true, message: 'chat.ghostCall.actionRejected' },
+  ])('reports $phase once when delivery returns $ok and the terminal event is early=$early', async ({ phase, note, ok, early, message }) => {
+    const host = stubLocal();
+    const delivery = Promise.withResolvers<{ ok: boolean }>();
+    const pending = { clickId: 'new-click', actionId: 'play', label: 'Opening', phase: 'pending' };
+    host.dispatchCardAction.mockReturnValueOnce(delivery.promise);
+    render(<LocalHeader />);
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Play · Orbit' });
+    fireEvent.click(button);
+    host.pending('one', pending);
+    if (early) host.pending('one', { ...pending, phase, note });
+    expect(mocks.error).not.toHaveBeenCalled();
+    await act(async () => delivery.resolve({ ok }));
+    if (!early) {
+      expect(button.disabled).toBe(true);
+      host.pending('one', { ...pending, phase, note });
+    }
+    expect(button.disabled).toBe(false);
+    host.pending('one', { ...pending, phase, note });
+    expect(mocks.error.mock.calls).toEqual([[message]]);
+  });
+
+  it('ignores older notices, other card actions and results after switching tasks', async () => {
+    const host = stubLocal({ game: [localCard()], another: [localCard('two')] });
+    const old = { clickId: 'old-click', actionId: 'play', phase: 'rejected', note: 'Old error' };
+    const pending = { clickId: 'new-click', actionId: 'play', label: 'Opening', phase: 'pending' };
+    const view = render(<LocalHeader />);
+    const button = await screen.findByRole('button', { name: 'Play · Orbit' });
+    host.pending('one', old);
+    host.dispatchCardAction.mockImplementationOnce(async () => {
+      host.pending('one', old);
+      host.pending('one', { clickId: 'stop-click', actionId: 'stop', phase: 'rejected' });
+      host.pending('one', pending);
+      return { ok: true };
+    });
+    await act(async () => { fireEvent.click(button); });
+    await act(async () => { view.rerender(<LocalHeader task="another" />); });
+    host.pending('one', { ...pending, phase: 'rejected' });
+    expect(mocks.error).not.toHaveBeenCalled();
+  });
 });
