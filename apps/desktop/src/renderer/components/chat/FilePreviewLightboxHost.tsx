@@ -43,7 +43,9 @@ export type FilePreviewRequest =
       sessionId: string | undefined;
       filePath: string;
       fileName?: string;
+      initialLine?: number;
       triggerRef?: RefObject<HTMLElement | null>;
+      file: ChatSessionFileContextValue;
     }
   | {
       kind: 'diff';
@@ -75,46 +77,63 @@ export function FileChangedBadge({ onClick }: { onClick(): void }) {
 }
 
 export function FilePreviewLightboxProvider({ children }: { children?: ReactNode }) {
-  const { workingDir } = useChatSessionFile();
+  const hostFileContext = useChatSessionFile();
   const [preview, setPreview] = useState<FilePreviewRequest | null>(null);
   const [changed, setChanged] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const changeGen = useRef(0);
-  const refreshGen = useRef(0);
+  const refreshAttempt = useRef<{ token: number; changeGen: number | null }>({ token: 0, changeGen: null });
 
   const open = useCallback((request: FilePreviewRequest) => {
+    refreshAttempt.current.changeGen = null;
     setPreview(request);
     setChanged(false);
     setRefreshToken(0);
   }, []);
 
   const close = useCallback(() => {
+    refreshAttempt.current.changeGen = null;
     setPreview(null);
     setChanged(false);
   }, []);
 
   const refresh = useCallback(() => {
-    refreshGen.current = changeGen.current;
-    setRefreshToken((token) => token + 1);
+    const token = refreshAttempt.current.token + 1;
+    refreshAttempt.current = { token, changeGen: changeGen.current };
+    setRefreshToken(token);
   }, []);
 
-  const handleRefreshed = useCallback((fresh: boolean) => {
-    if (fresh && changeGen.current === refreshGen.current) setChanged(false);
+  const handleRefreshed = useCallback((fresh: boolean, token?: number) => {
+    const attempt = refreshAttempt.current;
+    if (fresh && (token === undefined || token === attempt.token) && changeGen.current === attempt.changeGen) {
+      setChanged(false);
+    }
   }, []);
 
   const documentPath = preview?.kind === 'document' ? preview.filePath : null;
+  const documentFileContext = useMemo<ChatSessionFileContextValue | null>(() => {
+    if (preview?.kind !== 'document') return null;
+    if (preview.file.sessionId === undefined || preview.file.sessionId !== hostFileContext.sessionId) {
+      return preview.file;
+    }
+    return {
+      ...hostFileContext,
+      disableFileSidebar: preview.file.disableFileSidebar ?? hostFileContext.disableFileSidebar,
+    };
+  }, [preview, hostFileContext]);
+  const documentWorkingDir = documentFileContext?.workingDir ?? hostFileContext.workingDir;
 
   useEffect(() => {
     const sessionId = preview?.sessionId;
     if (!sessionId || !documentPath) return;
-    const target = absoluteToWorkdirRelative(documentPath, workingDir);
+    const target = absoluteToWorkdirRelative(documentPath, documentWorkingDir);
     if (!target) return;
 
     const inFlight = new Map<string, string[]>();
     const known = new Set<string>();
     for (const message of makerChatStore.getSnapshot(sessionId).messages) {
       known.add(message.clientId);
-      const paths = editedPathsOfToolCall(message, workingDir);
+      const paths = editedPathsOfToolCall(message, documentWorkingDir);
       if (paths.length && message.toolUseId) inFlight.set(message.toolUseId, paths);
     }
 
@@ -132,7 +151,7 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
       let changed = false;
       for (const message of fresh) {
         if (message.role === 'tool_use') {
-          const paths = editedPathsOfToolCall(message, workingDir);
+          const paths = editedPathsOfToolCall(message, documentWorkingDir);
           if (paths.length && message.toolUseId) inFlight.set(message.toolUseId, paths);
           continue;
         }
@@ -148,7 +167,7 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
       }
     };
     return makerChatStore.subscribe(sessionId, check);
-  }, [preview?.sessionId, documentPath, workingDir]);
+  }, [preview?.sessionId, documentPath, documentWorkingDir]);
 
   const value = useMemo(() => ({ open }), [open]);
 
@@ -172,15 +191,18 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
           </AttachmentCollectionContext.Provider>
         </ChatSessionFileProvider>
       ) : preview ? (
-        <TextLightbox
-          filePath={preview.filePath}
-          fileName={preview.fileName}
-          triggerRef={preview.triggerRef}
-          onClose={close}
-          refreshToken={refreshToken}
-          onRefreshed={handleRefreshed}
-          changedBadge={changed ? <FileChangedBadge onClick={refresh} /> : undefined}
-        />
+        <ChatSessionFileProvider value={documentFileContext ?? preview.file}>
+          <TextLightbox
+            filePath={preview.filePath}
+            fileName={preview.fileName}
+            initialLine={preview.initialLine}
+            triggerRef={preview.triggerRef}
+            onClose={close}
+            refreshToken={refreshToken}
+            onRefreshed={handleRefreshed}
+            changedBadge={changed ? <FileChangedBadge onClick={refresh} /> : undefined}
+          />
+        </ChatSessionFileProvider>
       ) : null}
     </FilePreviewLightboxContext.Provider>
   );

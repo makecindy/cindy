@@ -113,7 +113,7 @@ export async function listGhostCardsBySession(
 
 export async function listTaskShortcutCards(sessionId: string, db: GhostCardDb = defaultDb()) {
   const recent = db.select({ callId: ghostCards.callId }).from(ghostCards)
-    .where(eq(ghostCards.sessionId, sessionId)).orderBy(desc(ghostCards.updatedAt)).limit(256);
+    .where(eq(ghostCards.sessionId, sessionId)).orderBy(desc(ghostCards.updatedAt), desc(sql`rowid`)).limit(256);
   return db.select({
     callId: ghostCards.callId, ghostId: ghostCards.ghostId, sessionId: ghostCards.sessionId, html: ghostCards.html,
   }).from(ghostCards).where(and(
