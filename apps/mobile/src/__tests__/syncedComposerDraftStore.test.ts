@@ -305,4 +305,31 @@ describe('synced draft presence after a cold load', () => {
     expect((await readSyncedComposerDraft('desktop-a', 'account-a-session'))?.text).toBe('draft');
     expect(await hasSyncedComposerDraft('account-a-session')).toBe(true);
   });
+
+  it('orders a cold read behind a queued removal after an immediate write', async () => {
+    save('reopened', 'desktop-b');
+    writeSyncedComposerDraft('desktop-b', 'reopened', null);
+
+    expect(await readSyncedComposerDraft('desktop-b', 'reopened')).toBeUndefined();
+    expect(readSyncedComposerDraftSync('desktop-b', 'reopened')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('reopened')).toBe(false);
+  });
+
+  it('waits for a delayed entry write and queued removal before completing a cold read', async () => {
+    let releaseFirstWrite!: () => void;
+    const firstWriteGate = new Promise<void>((resolve) => { releaseFirstWrite = resolve; });
+    vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+      await firstWriteGate;
+      disk.set(key, value);
+    });
+
+    save('delayed-clear', 'desktop-b');
+    writeSyncedComposerDraft('desktop-b', 'delayed-clear', null);
+    const reading = readSyncedComposerDraft('desktop-b', 'delayed-clear');
+
+    releaseFirstWrite();
+    expect(await reading).toBeUndefined();
+    expect(readSyncedComposerDraftSync('desktop-b', 'delayed-clear')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('delayed-clear', 'desktop-b')).toBe(false);
+  });
 });
