@@ -92,6 +92,7 @@
       ],
       "./plugins/with-android-release-optimization",
       "./plugins/with-android-text-bounds",
+      "./plugins/with-android-discarded-saved-state",
       [
         "expo-splash-screen",
         {
@@ -115,6 +116,7 @@
       "./plugins/with-communication-notifications",
       "./plugins/with-notification-content",
       "./plugins/with-usage-widgets",
+      "./plugins/with-file-download-background",
       "./plugins/with-shortcuts",
       "expo-secure-store",
       "expo-web-browser",

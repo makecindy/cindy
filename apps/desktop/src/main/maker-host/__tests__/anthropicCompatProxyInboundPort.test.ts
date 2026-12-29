@@ -356,3 +356,170 @@ describe('Claude request dispatch timestamps across local bridge and subagent ho
     }
   });
 });
+
+it('honors reasoningOverride omit on a custom Claude Code openai-chat model matched by providerModelRecord', async () => {
+  const { buildUserProvider } = await import('@cindy/model-providers');
+  const { setCustomProviders, setLocalCatalogOverrides } = await import('../active-catalog.js');
+  const { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } = await import('../model-plane/localCatalogOverrides.js');
+  const { setCustomProviderKeyReader } = await import('../provider-route.js');
+  const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+  const { setSessionEffort } = await import('../session-effort-store.js');
+  const { Writable } = await import('node:stream');
+  const provider = buildUserProvider({
+    id: 'custom-cerebras-cc',
+    name: 'Custom Cerebras CC',
+    runtimes: {
+      'claude-code': {
+        baseUrl: 'https://api.cerebras.ai/v1',
+        wireProtocol: 'openai-chat',
+        requestPath: '/chat/completions',
+        models: [{ id: 'gpt-oss-120b', name: 'gpt-oss-120b' }],
+      },
+    },
+  });
+  let outbound: Record<string, unknown> | undefined;
+  const hostPorts: AnthropicCompatProxyHostPorts = {
+    ...ports(),
+    outboundFetch: async (_url, init) => {
+      outbound = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        'data: {"id":"chat-1","model":"gpt-oss-120b","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"}}]}\n\n' +
+        'data: {"id":"chat-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\n' +
+        'data: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    },
+  };
+  setCustomProviders([provider]);
+  setLocalCatalogOverrides(sanitizeModelCatalogOverrides({
+    version: 1,
+    patches: {
+      [`${encodeURIComponent(provider.id)}:gpt-oss-120b`]: {
+        perAgent: { 'claude-code': { reasoningOverride: 'omit' } },
+      },
+    },
+  }).overrides);
+  setCustomProviderKeyReader(() => 'fixture-key');
+  setSessionProvider('session-cerebras-cc-omit', provider.id);
+  setSessionEffort('session-cerebras-cc-omit', 'high');
+  const proxy = createAnthropicCompatProxyHost(hostPorts);
+  proxy.setClaudeProxySessionIdResolver(sdkId => sdkId === 'sdk-cc-omit' ? 'session-cerebras-cc-omit' : null);
+  try {
+    await proxy.ensureAnthropicCompatProxyReady();
+    const body = { model: 'gpt-oss-120b', stream: true, max_tokens: 1024, messages: [{ role: 'user', content: 'hello' }] };
+    const ctx = { reqId: 901, method: 'POST', url: '/v1/messages', headers: { 'x-claude-code-session-id': 'sdk-cc-omit' } };
+    const decision = await proxy.createModelRoutingTransform()(body, ctx);
+    if (!decision?.localHandler) throw new Error('expected Claude provider bridge handler');
+    const chunks: string[] = [];
+    const res = Object.assign(new Writable({
+      write(chunk, _encoding, callback) { chunks.push(chunk.toString('utf8')); callback(); },
+    }), {
+      headersSent: false,
+      writeHead() { this.headersSent = true; return this; },
+      setHeader() { return this; },
+    });
+    await decision.localHandler({ rawBody: Buffer.from(JSON.stringify(body)), parsedBody: body, ctx, res: res as never });
+    expect(chunks.join('')).toContain('message_stop');
+    expect(outbound).toBeDefined();
+    for (const field of ['reasoning_effort', 'reasoning', 'thinking', 'enable_thinking', 'think', 'chat_template_kwargs']) {
+      expect(outbound).not.toHaveProperty(field);
+    }
+  } finally {
+    await proxy.disposeAnthropicCompatProxy();
+    setSessionEffort('session-cerebras-cc-omit', null);
+    clearSessionProvider('session-cerebras-cc-omit');
+    setCustomProviderKeyReader(() => null);
+    setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+    setCustomProviders([]);
+  }
+});
+
+it('preserves reasoning_content replay without thinking fields for DeepSeek omit on a custom Claude Code requestPath route', async () => {
+  const { buildUserProvider } = await import('@cindy/model-providers');
+  const { setCustomProviders, setLocalCatalogOverrides } = await import('../active-catalog.js');
+  const { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } = await import('../model-plane/localCatalogOverrides.js');
+  const { setCustomProviderKeyReader } = await import('../provider-route.js');
+  const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+  const { setSessionEffort } = await import('../session-effort-store.js');
+  const { Writable } = await import('node:stream');
+  const provider = buildUserProvider({
+    id: 'custom-deepseek-cc',
+    name: 'Custom DeepSeek CC',
+    runtimes: {
+      'claude-code': {
+        baseUrl: 'https://api.deepseek.com',
+        wireProtocol: 'openai-chat',
+        requestPath: '/chat/completions',
+        models: [{ id: 'deepseek-flash', name: 'deepseek-flash' }],
+      },
+    },
+  });
+  let outbound: Record<string, unknown> | undefined;
+  const hostPorts: AnthropicCompatProxyHostPorts = {
+    ...ports(),
+    outboundFetch: async (_url, init) => {
+      outbound = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        'data: {"id":"chat-ds-1","model":"deepseek-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"}}]}\n\n' +
+        'data: {"id":"chat-ds-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\n' +
+        'data: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    },
+  };
+  setCustomProviders([provider]);
+  setLocalCatalogOverrides(sanitizeModelCatalogOverrides({
+    version: 1,
+    patches: {
+      [`${encodeURIComponent(provider.id)}:deepseek-flash`]: {
+        perAgent: { 'claude-code': { reasoningOverride: 'omit' } },
+      },
+    },
+  }).overrides);
+  setCustomProviderKeyReader(() => 'fixture-key');
+  setSessionProvider('session-deepseek-cc-omit', provider.id);
+  setSessionEffort('session-deepseek-cc-omit', 'high');
+  const proxy = createAnthropicCompatProxyHost(hostPorts);
+  proxy.setClaudeProxySessionIdResolver(sdkId => sdkId === 'sdk-ds-omit' ? 'session-deepseek-cc-omit' : null);
+  try {
+    await proxy.ensureAnthropicCompatProxyReady();
+    const body = {
+      model: 'deepseek-flash',
+      stream: true,
+      max_tokens: 1024,
+      messages: [
+        { role: 'user', content: 'run tool' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'read', input: { path: 'a.txt' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' }] },
+      ],
+    };
+    const ctx = { reqId: 902, method: 'POST', url: '/v1/messages', headers: { 'x-claude-code-session-id': 'sdk-ds-omit' } };
+    const decision = await proxy.createModelRoutingTransform()(body, ctx);
+    if (!decision?.localHandler) throw new Error('expected Claude provider bridge handler');
+    const chunks: string[] = [];
+    const res = Object.assign(new Writable({
+      write(chunk, _encoding, callback) { chunks.push(chunk.toString('utf8')); callback(); },
+    }), {
+      headersSent: false,
+      writeHead() { this.headersSent = true; return this; },
+      setHeader() { return this; },
+    });
+    await decision.localHandler({ rawBody: Buffer.from(JSON.stringify(body)), parsedBody: body, ctx, res: res as never });
+    expect(chunks.join('')).toContain('message_stop');
+    expect(outbound).toBeDefined();
+    for (const field of ['reasoning_effort', 'reasoning', 'thinking', 'enable_thinking', 'think', 'chat_template_kwargs']) {
+      expect(outbound).not.toHaveProperty(field);
+    }
+    const messages = outbound!.messages as Array<Record<string, unknown>>;
+    const toolTurn = messages.find(message => message.role === 'assistant' && Array.isArray(message.tool_calls));
+    expect(toolTurn).toBeDefined();
+    expect(toolTurn).toHaveProperty('reasoning_content', '');
+  } finally {
+    await proxy.disposeAnthropicCompatProxy();
+    setSessionEffort('session-deepseek-cc-omit', null);
+    clearSessionProvider('session-deepseek-cc-omit');
+    setCustomProviderKeyReader(() => null);
+    setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+    setCustomProviders([]);
+  }
+});

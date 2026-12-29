@@ -19,6 +19,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { OutboxCreationError } from '@/device-link/remoteStatus';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
+import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { createMobileOutboxCreationHandlers } from '@/session/mobileOutboxCreation';
 import { buildNewSessionProjectOptions } from '@/session/newSession';
 import { buildOutboxItem } from '@/session/sessionOutbox';
@@ -71,7 +72,7 @@ function makeRecord(
   };
 }
 
-function makeMockHarness(initial: DurableOutboxRecord) {
+function makeMockHarness(initial: DurableOutboxRecord, isCurrent = () => true) {
   let stored: DurableOutboxRecord = initial;
   const sessionStore = {
     getSessions: vi.fn<() => RemoteSession[]>(() => []),
@@ -187,7 +188,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
 
   const handlers = createMobileOutboxCreationHandlers({
     ownerAccountKey: 'official:user-1',
-    isCurrent: () => true,
+    isCurrent,
     canRun: () => true,
     hidden: () => false,
     getRecords: () => [stored],
@@ -263,6 +264,38 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(atomic).toHaveBeenCalledTimes(shouldTry ? 1 : 0);
     if (!shouldTry) expect(harness.updateRecord).not.toHaveBeenCalled();
   });
+
+  it.each(['account switch', 'cancellation'] as const)(
+    'does not restore an accepted task after %s during worktree cleanup',
+    async (change) => {
+      const record = makeRecord({
+        worktree: {
+          workingDir: '/repo/app', recoveryKey: 'recovery-key-1234567890', worktreeAccountId: 'official:user-1',
+        },
+      });
+      let current = true;
+      const harness = makeMockHarness(record, () => current);
+      Object.assign(harness.host, {
+        createSessionAndEnqueue: async () => ({
+          status: 'accepted', sessionId: 'sess-1',
+          session: { id: 'sess-1', status: 'active', workingDir: '/repo/app' },
+        }),
+      });
+      harness.forgetPrecreatedWorktree.mockImplementationOnce(async () => {
+        if (change === 'account switch') current = false;
+        else harness.stored = { ...harness.stored, cancelRequested: true };
+        return undefined;
+      });
+
+      const result = await harness.handlers.createSessionAndEnqueue(record,
+        { clientId: record.item.clientId, text: 'hello' } as QueuedRemoteMessage, harness.updateRecord);
+
+      expect(harness.forgetPrecreatedWorktree).toHaveBeenCalledOnce();
+      expect(harness.sessionStore.upsertDeviceSession).not.toHaveBeenCalled();
+      expect(harness.sessionStore.applySessionPatch).not.toHaveBeenCalled();
+      expect(result.kind).toBe('paused');
+    },
+  );
 
   describe('accepted task times', () => {
     const optimisticAt = '2026-01-01T00:00:00.000Z';
@@ -825,5 +858,101 @@ describe('createMobileOutboxCreationHandlers', () => {
       recoveryKey: 'retired-deleted-key-1234',
       createdAt: 7_777,
     });
+  });
+
+  it('tracks atomicEnqueueStarted across ambiguous failures and clears it on confirmed pre-enqueue exits unless already set', async () => {
+    const firstMessage = { clientId: 'client-1', text: 'hello' } as QueuedRemoteMessage;
+
+    const ambiguous = makeMockHarness(makeRecord());
+    const atomicAmbiguous = vi.fn(async () => {
+      throw new DeviceLinkError('INVOKE_TIMEOUT', 'response lost');
+    });
+    ambiguous.maker.mockImplementation(() => ({ ...ambiguous.host, createSessionAndEnqueue: atomicAmbiguous }) as unknown as MobileMakerTransport);
+    trackLateVoiceRefinement(ambiguous.stored.item, { submittedText: 'hello', refinedText: Promise.resolve('Hello.') });
+    await Promise.resolve();
+    await expect(
+      ambiguous.handlers.createSessionAndEnqueue(ambiguous.stored, firstMessage, ambiguous.updateRecord, 1_000),
+    ).rejects.toThrow('response lost');
+    expect(ambiguous.stored.creation?.hostCreateStarted).toBe(true);
+    expect(ambiguous.stored.creation?.atomicEnqueueStarted).toBe(true);
+    expect(lateVoiceRefinementPatch(ambiguous.stored)).toBeUndefined();
+
+    const unsupported = makeMockHarness(makeRecord());
+    unsupported.maker.mockImplementation(() => ({
+      ...unsupported.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw new Error('UNSUPPORTED_CAPABILITY');
+      }),
+    }) as unknown as MobileMakerTransport);
+    expect(
+      await unsupported.handlers.createSessionAndEnqueue(unsupported.stored, firstMessage, unsupported.updateRecord, 1_000),
+    ).toEqual({ kind: 'unsupported' });
+    expect(unsupported.stored.creation?.atomicEnqueueStarted).toBeUndefined();
+
+    const authRejected = makeMockHarness(makeRecord());
+    authRejected.maker.mockImplementation(() => ({
+      ...authRejected.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw new Error('[AUTH_REQUIRED] login needed');
+      }),
+    }) as unknown as MobileMakerTransport);
+    await expect(
+      authRejected.handlers.createSessionAndEnqueue(authRejected.stored, firstMessage, authRejected.updateRecord, 1_000),
+    ).rejects.toThrow(OutboxCreationError);
+    expect(authRejected.stored.creation?.atomicEnqueueStarted).toBeUndefined();
+
+    const worktreeRejected = makeMockHarness(makeRecord());
+    worktreeRejected.maker.mockImplementation(() => ({
+      ...worktreeRejected.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw new Error('[WORKTREE_UNAVAILABLE] no worktree');
+      }),
+    }) as unknown as MobileMakerTransport);
+    await expect(
+      worktreeRejected.handlers.createSessionAndEnqueue(worktreeRejected.stored, firstMessage, worktreeRejected.updateRecord, 1_000),
+    ).rejects.toThrow(OutboxCreationError);
+    expect(worktreeRejected.stored.creation?.atomicEnqueueStarted).toBeUndefined();
+
+    const preSendBackpressure = makeMockHarness(makeRecord());
+    preSendBackpressure.maker.mockImplementation(() => ({
+      ...preSendBackpressure.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw new DeviceLinkError('BACKPRESSURE', 'queue busy');
+      }),
+    }) as unknown as MobileMakerTransport);
+    trackLateVoiceRefinement(preSendBackpressure.stored.item, { submittedText: 'hello', refinedText: Promise.resolve('Hello.') });
+    await Promise.resolve();
+    await expect(
+      preSendBackpressure.handlers.createSessionAndEnqueue(preSendBackpressure.stored, firstMessage, preSendBackpressure.updateRecord, 1_000),
+    ).rejects.toThrow('queue busy');
+    expect(preSendBackpressure.stored.creation?.atomicEnqueueStarted).toBeUndefined();
+    expect(lateVoiceRefinementPatch(preSendBackpressure.stored)?.item?.text).toBe('Hello.');
+
+    const inFlightBackpressure = makeMockHarness(makeRecord());
+    inFlightBackpressure.maker.mockImplementation(() => ({
+      ...inFlightBackpressure.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw Object.assign(new DeviceLinkError('BACKPRESSURE', 'queue busy'), { inFlight: true });
+      }),
+    }) as unknown as MobileMakerTransport);
+    trackLateVoiceRefinement(inFlightBackpressure.stored.item, { submittedText: 'hello', refinedText: Promise.resolve('Hello.') });
+    await Promise.resolve();
+    await expect(
+      inFlightBackpressure.handlers.createSessionAndEnqueue(inFlightBackpressure.stored, firstMessage, inFlightBackpressure.updateRecord, 1_000),
+    ).rejects.toThrow('queue busy');
+    expect(inFlightBackpressure.stored.creation?.atomicEnqueueStarted).toBe(true);
+    expect(lateVoiceRefinementPatch(inFlightBackpressure.stored)).toBeUndefined();
+
+    const sticky = makeMockHarness(makeRecord({ hostCreateStarted: true, atomicEnqueueStarted: true }));
+    sticky.maker.mockImplementation(() => ({
+      ...sticky.host,
+      createSessionAndEnqueue: vi.fn(async () => {
+        throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel not allowed');
+      }),
+    }) as unknown as MobileMakerTransport);
+    expect(
+      await sticky.handlers.createSessionAndEnqueue(sticky.stored, firstMessage, sticky.updateRecord, 1_000),
+    ).toEqual({ kind: 'unsupported' });
+    expect(sticky.stored.creation?.atomicEnqueueStarted).toBe(true);
   });
 });

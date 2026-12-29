@@ -95,6 +95,14 @@ export function useSessionMessageNavigation(
           current,
         );
         if (!current()) return false;
+        if (!result && clientId.startsWith('cloud-history:') && locateCloudMessage) {
+          const found = await locateCloudMessage(clientId);
+          if (!current()) return false;
+          if (found) {
+            changeReadingLocation(null);
+            return true;
+          }
+        }
         if (!result) {
           toast.error(t('ccAgent.search.jumpFailed'));
           return false;
@@ -109,7 +117,7 @@ export function useSessionMessageNavigation(
         return false;
       }
     },
-    [sessionId, searchBoundary, changeReadingLocation, t],
+    [sessionId, searchBoundary, changeReadingLocation, locateCloudMessage, t],
   );
   const resumeTimeline = useCallback(async () => {
     const reading = readingRef.current;
@@ -201,8 +209,8 @@ export function useSessionMessageNavigation(
           });
         return;
       }
-      changeReadingLocation(null);
       if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+        changeReadingLocation(null);
         requestFocusMessage(clientId);
         return;
       }
@@ -211,6 +219,7 @@ export function useSessionMessageNavigation(
         .then((message) => {
           if (!current()) return;
           if (message || hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+            changeReadingLocation(null);
             requestFocusMessage(message?.clientId ?? clientId);
             return;
           }
@@ -219,6 +228,7 @@ export function useSessionMessageNavigation(
         .catch((err) => {
           if (!current()) return;
           if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+            changeReadingLocation(null);
             requestFocusMessage(clientId);
             return;
           }

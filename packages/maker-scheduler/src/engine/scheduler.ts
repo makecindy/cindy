@@ -41,7 +41,7 @@ import {
 } from '../precheck-transient.js';
 import { isLegalPhaseTransition } from './attemptLifecycle.js';
 import type { InterruptedRunClaim, ScheduleStorage } from '../interfaces/schedule-storage.js';
-import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON } from '../interfaces/schedule-runner.js';
+import { omitScheduleRemoteSource, ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON } from '../interfaces/schedule-runner.js';
 import type {
   ChildRunInput,
   FireContext,
@@ -101,6 +101,10 @@ function replanKey(scheduleId: string): string {
 
 const SWEEP_REQUEST_KEY = 'sweep';
 
+function sameFireTiming(a: Schedule, b: Schedule): boolean {
+  return a.cronExpr === b.cronExpr && a.timezone === b.timezone && a.intervalMs === b.intervalMs;
+}
+
 function sameSingleWatchedPr(schedule: Schedule, trigger?: ScheduleRunTrigger): boolean {
   if (trigger?.kind !== 'watch' || trigger.source !== 'pr-status' || !trigger.detail) return false;
   if (schedule.webhookTrigger) return false;
@@ -151,7 +155,7 @@ export interface RunNowOptions {
   webhook?: FireContext['webhook'];
   trigger?: ScheduleRunTrigger;
   mrObservation?: ScheduleRun['mrObservation'];
-  onRunCreated?: () => Promise<void>;
+  onRunCreated?: (runId: string) => Promise<void>;
 }
 
 export type ScheduleDispatchEvent =
@@ -351,7 +355,7 @@ export interface SchedulerOptions {
   createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
   runInBackground?: <T>(work: () => T) => T;
   canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean | 'sleep-catch-up';
-  assertScheduleAvailable?: (schedule: Schedule) => void;
+  assertScheduleAvailable?: (schedule: Schedule, operation?: 'create' | 'resume' | 'update', previous?: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
   beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
@@ -381,6 +385,7 @@ export interface SchedulerOptions {
     runId: string;
     errorMsg: string;
     autoPaused?: boolean;
+    permissionBlocks?: { count: number; tools: string[] };
   }) => Promise<void> | void;
   instanceId?: string;
   processId?: number;
@@ -1761,7 +1766,7 @@ export class Scheduler extends EventEmitter {
       if (!timed && recovery && !dispatch.isTurnAccepted() && !this.abandonedRuns.has(runId)) throw err;
       runError = err instanceof Error ? err.message : String(err);
       queueInterrupted = err instanceof ScheduleQueueInterruptedError;
-      if (timed) this.logger?.warn?.('schedule fire failed', { scheduleId: schedule.id, runId, error: runError });
+      if (timed) this.logger?.warn?.('schedule fire failed', { scheduleId: schedule.id, runId, error: omitScheduleRemoteSource(runError) });
     } finally {
       knownSessionId = this.resolveTerminalSessionId(runId, sessionId, schedule.targetSessionId);
       this.unregisterInflight(schedule.id, runId);
@@ -2157,7 +2162,12 @@ export class Scheduler extends EventEmitter {
           current.scheduleRevision === persistentBackoff.expectedScheduleRevision) &&
         (persistentBackoff.expectedUpdatedAt === undefined ||
           current.updatedAt === persistentBackoff.expectedUpdatedAt);
-      if (ownsSchedule) {
+      const rescheduledOnce = current.status === 'active' && !current.recurring && !current.manual &&
+        current.nextFireAt !== undefined &&
+        (!sameFireTiming(schedule, current) || (source === 'recovery' && schedule.nextFireAt !== undefined));
+      if (ownsSchedule && rescheduledOnce) {
+        patch.lastFiredAt = undefined;
+      } else if (ownsSchedule) {
         patch.lastFiredAt = interruptedAutomaticRun
           ? Math.max(current.lastFiredAt ?? firedAt, firedAt)
           : firedAt;
@@ -2427,7 +2437,7 @@ export class Scheduler extends EventEmitter {
     }
     if (!recovery && options?.onRunCreated) {
       try {
-        await options.onRunCreated();
+        await options.onRunCreated(runId);
       } catch (error) {
         await this.storage.deleteRun(runId).catch(() => undefined);
         throw error;
@@ -2476,6 +2486,11 @@ export class Scheduler extends EventEmitter {
     if ((await this.storage.get(scheduleId))?.source === 'bot')
       throw new Error(`Schedule not found: ${scheduleId}`);
     return this.storage.listRuns(scheduleId, limit);
+  }
+
+  async findRun(scheduleId: string, runId: string): Promise<ScheduleRun | null> {
+    if (this.storage.getRun) return this.storage.getRun(runId);
+    return (await this.listRuns(scheduleId, Number.MAX_SAFE_INTEGER)).find(run => run.id === runId) ?? null;
   }
 
   async deleteRun(runId: string): Promise<void> {
@@ -2572,7 +2587,7 @@ export class Scheduler extends EventEmitter {
     if (schedule.targetSessionId) {
       await this.validateTargetSession?.(schedule.targetSessionId, 'create', schedule);
     }
-    this.assertScheduleAvailable?.(schedule);
+    this.assertScheduleAvailable?.(schedule, 'create');
     await this.validateModelSelection?.(schedule);
     this.assertWorkingDirNotFenced(schedule);
     const inserted = await this.trackScheduleWrite(() => this.storage.insert(schedule));
@@ -2720,7 +2735,7 @@ export class Scheduler extends EventEmitter {
     if (candidate.targetSessionId) {
       await this.validateTargetSession?.(candidate.targetSessionId, 'update', candidate);
     }
-    this.assertScheduleAvailable?.(candidate);
+    this.assertScheduleAvailable?.(candidate, 'update', existing);
     await this.validateModelSelection?.(candidate, existing);
     const shouldReactivateExpired =
       existing.status === 'expired' && !candidate.manual && !hasExpired(candidate, now) &&
@@ -2748,7 +2763,10 @@ export class Scheduler extends EventEmitter {
     let recomputeFromTo: { from: number | undefined; to: number | undefined } | null = null;
     if (needsRecompute) {
       const merged: Schedule = { ...existing, ...updates };
-      if (merged.manual) {
+      const keepOnceClaim = existing.status === 'active' && !existing.manual && !existing.recurring &&
+        !merged.recurring && !merged.manual && existing.nextFireAt === undefined && sameFireTiming(existing, merged) &&
+        (this.inflightByschedule.has(id) || await this.hasUnfinishedOnceClaim(existing));
+      if (merged.manual || keepOnceClaim) {
         updates.nextFireAt = undefined;
       } else if (
         patch.cronExpr !== undefined ||
@@ -2909,7 +2927,7 @@ export class Scheduler extends EventEmitter {
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(expected, existing);
-    if (this.canManageAutomaticSchedule?.(existing) !== false) this.assertScheduleAvailable?.(existing);
+    if (this.canManageAutomaticSchedule?.(existing) !== false) this.assertScheduleAvailable?.(existing, 'resume');
     const now = this.clock.now();
     nextCronOrMonthlyFire(existing.cronExpr, now, existing.timezone);
     const next = existing.manual
@@ -4754,7 +4772,7 @@ export class Scheduler extends EventEmitter {
       consecutivePermissionBlocks: count,
       tools,
     });
-    void this.notifyForcedFailure(schedule.id, runId, reason, { autoPaused: true });
+    void this.notifyForcedFailure(schedule.id, runId, reason, { autoPaused: true, permissionBlocks: { count, tools } });
     return true;
   }
 
@@ -4766,7 +4784,7 @@ export class Scheduler extends EventEmitter {
     scheduleId: string,
     runId: string,
     errorMsg: string,
-    extra?: { autoPaused?: boolean },
+    extra?: { autoPaused: true; permissionBlocks: { count: number; tools: string[] } },
   ): Promise<void> {
     if (!this.notifyForcedFailureHook) return;
     try {
@@ -4774,7 +4792,7 @@ export class Scheduler extends EventEmitter {
         scheduleId,
         runId,
         errorMsg,
-        ...(extra?.autoPaused ? { autoPaused: true } : {}),
+        ...extra,
       }));
     } catch (err) {
       this.logger?.warn?.('scheduler: notifyForcedFailure hook threw', {

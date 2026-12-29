@@ -63,6 +63,7 @@ const archive = 'maker:worker:archive';
 const generate = 'maker:schedule:generate-pre-run-hook';
 const generateV2 = 'maker:schedule:generate-pre-run-hook:v2';
 const testHook = 'maker:schedule:test-pre-run-hook';
+const testHookV2 = 'maker:schedule:test-pre-run-hook:v2';
 const workerPref = 'maker:worker-permission-preference';
 const rolesApply = 'maker:worker-roles:apply';
 const rolesGet = 'maker:worker-roles:get';
@@ -80,7 +81,7 @@ async function fixture(t: TestContext) {
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   process.env.CINDY_HOST_APP_DATA_DIR = root;
   const state = { held: false, generation: 0, device: false, current: true, entered() {}, afterCommit() {}, beforeWrite() {},
-    generatedScript: 'process.stdout.write("generated");',
+    generatedScript: 'process.stdout.write("generated");', clearedHandoffs: [] as string[],
     request: undefined as HostIpcHandlerContext | undefined };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.ok(state.current, 'cutover'); },
@@ -200,6 +201,7 @@ async function fixture(t: TestContext) {
     agentGraph: { maker }, currentGateway: () => ({ endpoint, credential: 'fixture' }), listProviders: async () => ({ providers: [] }),
     layout, hostLog: logger, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: auxiliary, generatedImages: {},
     interactionBroker: {}, profileHolds: {}, ownerBoundary: {}, assertHostIpcWritable: lease.assertCurrent,
+    pendingHandoff: { clear: (id: string) => state.clearedHandoffs.push(id) },
   } as unknown as Parameters<typeof hostAssemblySources>[0] & Parameters<typeof batchTwoSources>[0];
   const batch = batchOneSources(services as unknown as Parameters<typeof batchOneSources>[0], {
     current,
@@ -474,11 +476,15 @@ test('all mounted actions reject missing streams, wrong windows, web, device and
   const worker = { leadSessionId: sessionId, workerId: 'w' };
   const files = { sessionId, targets: [{ path: 'test.txt', source: 'unstaged', oldPath: null }] };
   const commands: [string, unknown[]][] = [
-    ['git-review:discard-all', [files]], ['git-review:discard-file', [files]],
+    ['git-review:discard-all', [files]],
+    ['git-review:discard-all:v2', [files]],
+    ['git-review:discard-file', [files]],
+    ['git-review:discard-file:v2', [files]],
     ['git-review:discard-hunk', [{ sessionId, diff: {}, hunkIndex: 1 }]], ['git-review:push', [{ sessionId }]],
     [generate, [{ description: 'forbidden', workingDir: f.workDir }]],
     [generateV2, [{ description: 'forbidden', workingDir: f.workDir, agentKind: 'pi' }]],
     [testHook, [{ targetSessionId: sessionId, command: 'echo forbidden' }]],
+    [testHookV2, [{ targetSessionId: sessionId, command: 'echo forbidden' }]],
     [disable, [sessionId]],
     [dirs, [sessionId, [f.root]]],
     [workerPref, []],
@@ -513,6 +519,34 @@ test('all mounted actions reject missing streams, wrong windows, web, device and
   assert.equal((await a.retire()).status, 200);
   assert.equal((await a.renew()).status, 403);
   assert.equal((await a.send(dirs, ['lead', []])).status, 403);
+});
+
+test('the rewind writer refuses a busy or replaced task and admits the one its own rewind stopped or closed', async t => {
+  const f = await fixture(t);
+  const engine = f.second.engine()!;
+  const maker = engine.getMaker()!;
+  engine.assertWritable(undefined, 'lead');
+  const start = () => (maker as Maker).createSession({ id: 'lead', agentKind: 'codex', workingDir: f.workDir, model: 'local' });
+  const session = await start();
+  engine.assertWritable(session, 'lead');
+  assert.throws(() => engine.assertWritable(undefined, 'lead'));
+  const running = t.mock.method(session, 'isTurnRunning', () => true);
+  assert.throws(() => engine.assertWritable(session, 'lead'), { code: 'SESSION_RUNNING' });
+  running.mock.restore();
+  await f.queue.ensureQueueRestored('lead');
+  f.queue.orcaCoordinator().setInteractionLock('lead', 'editing', true);
+  await f.queue.enqueue('lead', { clientId: 'waiting', text: 'waiting' });
+  assert.equal(f.queue.hasPendingQueuedWork('lead'), true);
+  assert.throws(() => engine.assertWritable(session, 'lead'), { code: 'SESSION_RUNNING' });
+  await f.queue.historyExecutor().withInputStopped('lead', () => {}, async () => engine.assertWritable(session, 'lead'));
+  assert.throws(() => engine.assertWritable(session, 'lead'), { code: 'SESSION_RUNNING' });
+  await f.queue.remove('lead', 'waiting');
+  await maker.getSession('lead')!.close();
+  engine.assertWritable(session, 'lead');
+  await engine.publish(session, ['waiting'], () => {});
+  assert.deepEqual(f.state.clearedHandoffs, ['lead']);
+  await start();
+  assert.throws(() => engine.assertWritable(session, 'lead'));
 });
 
 test('a transient hold before the guarded directory update prevents any persistence', async t => {
@@ -829,4 +863,104 @@ test('test-pre-run-hook proxy validates CINDY_PRECHECK_OK, skip nextCheckAt, prC
     { code: 'RESULT_UNKNOWN' },
   );
   assert.equal(proxyAttempts, 1);
+});
+
+test('test-pre-run-hook proxy keeps recheckPending from a saved hook that asks for a recheck', async t => {
+  const f = await fixture(t);
+  const a = await f.openWindow();
+  const signal = new AbortController().signal;
+  const stream = { id: a.connection, instance: 'host', owner: f.owner, signal };
+  const doc = { id: randomUUID(), signal };
+  const proxy = createHostIpcProxy({
+    baseUrl: f.url, token: f.token, instanceId: stream.instance, modelConnection: () => stream,
+    readOwner: () => ({ ...f.owner, canEnterApp: true }), applyAuthState() { assert.fail(); },
+  });
+  const testEntry = findHostIpcEntry(testHook)!;
+  const testV2Entry = findHostIpcEntry(testHookV2)!;
+  assert.ok(testV2Entry, 'maker:schedule:test-pre-run-hook:v2 must be registered');
+  const scheduleStorage = new DrizzleScheduleStorage(() => f.client.drizzle, () => {});
+  const file = path.join(f.workDir, 'recheck-next-run.mjs');
+  fs.writeFileSync(file, 'console.log("CINDY_RECHECK_PENDING=test");\nprocess.exit(0);\n');
+  const command = 'cindy-node-script "recheck-next-run.mjs"';
+  await scheduleStorage.insert({
+    id: 'recheck-hook',
+    name: 'recheck-hook',
+    prompt: 'p',
+    kind: 'cron',
+    cronExpr: '0 * * * *',
+    timezone: 'UTC',
+    recurring: true,
+    manual: false,
+    agentKind: 'codex',
+    workspaceKind: 'project',
+    workingDir: f.workDir,
+    useWorktree: false,
+    targetSessionId: 'lead',
+    source: 'user',
+    preRunHook: { command },
+    notify: { desktop: false, feishu: false },
+    status: 'active',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const result = await proxy.invoke(testEntry, [{ targetSessionId: 'lead', command }], doc) as {
+    status: string; decision: string; recheckPending?: true;
+  };
+  assert.equal(result.status, 'passed');
+  assert.equal(result.decision, 'run');
+  assert.equal(result.recheckPending, true);
+  assert.equal(checkHostIpcValue(testV2Entry.result, result), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, result), null);
+
+  const legacyResult = await a.invoke(testHook, { targetSessionId: 'lead', command }) as Record<string, unknown>;
+  assert.equal(legacyResult.status, 'passed');
+  assert.equal(legacyResult.decision, 'run');
+  assert.equal('recheckPending' in legacyResult, false);
+  assert.equal(checkHostIpcValue(testEntry.result, legacyResult), null);
+});
+
+test('test-pre-run-hook negotiates v2 only when supported and preserves the legacy v1 fingerprint', async t => {
+  const testEntry = findHostIpcEntry(testHook)!;
+  const testV2Entry = findHostIpcEntry(testHookV2)!;
+  assert.ok(testV2Entry, 'maker:schedule:test-pre-run-hook:v2 must be registered');
+  const legacyOffer: readonly [string, string] = [testHook, 'c635d93607a71fdb'];
+  const currentOffer: readonly [string, string] = [testHookV2, hostIpcFingerprint(testV2Entry)];
+  const baseResult = {
+    status: 'passed', decision: 'run', exitCode: 0, durationMs: 1,
+    stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+    timedOut: false, aborted: false,
+  };
+  const v2Result = { ...baseResult, recheckPending: true as const };
+  const owner = { dataOwnerId: 'owner', ownerGeneration: 1, canEnterApp: true };
+  for (const scenario of [
+    { name: 'legacy', offered: [legacyOffer], expectedChannel: testHook, expectedResult: baseResult },
+    { name: 'current', offered: [legacyOffer, currentOffer], expectedChannel: testHookV2, expectedResult: v2Result },
+    { name: 'newer', offered: [legacyOffer, [testHookV2, 'unknown'] as const], expectedChannel: testHook, expectedResult: baseResult },
+  ]) {
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const stream = { id: 'stream', instance: 'host', owner, signal: controller.signal };
+    const calls: string[] = [];
+    const proxy = createHostIpcProxy({
+      baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: stream.instance,
+      readOwner: () => owner, applyAuthState() { assert.fail(); }, modelConnection: () => stream,
+      fetch: async (url) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname === '/control/ipc-manifest') {
+          return Response.json({
+            protocol: 1,
+            instanceId: stream.instance,
+            entries: scenario.offered.map(([channel, fingerprint]) => ({ channel, fingerprint })),
+          });
+        }
+        if (pathname === '/api/ipc/internal%3Adocument-lifetime') return Response.json({ ok: true, result: 'ticket' });
+        const channel = decodeURIComponent(pathname.slice('/api/ipc/'.length));
+        calls.push(channel);
+        return Response.json({ ok: true, result: channel === testHookV2 ? v2Result : baseResult });
+      },
+    });
+    const actual = await proxy.invoke(testEntry, [{ targetSessionId: 'lead', command: 'echo ok' }], { id: 'window', signal: controller.signal });
+    assert.deepEqual(actual, scenario.expectedResult, scenario.name);
+    assert.deepEqual(calls, [scenario.expectedChannel], scenario.name);
+  }
 });

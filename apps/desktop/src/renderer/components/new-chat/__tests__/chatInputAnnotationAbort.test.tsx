@@ -5,10 +5,11 @@ import { SystemCard } from '@/components/chat/SystemCard';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
-import type { ComponentProps, ReactNode } from 'react';
+import { useEffect, useLayoutEffect, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
@@ -23,7 +24,16 @@ import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
 import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
-import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { clearDraft, discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import {
+  applyLocalBuiltinDraftRoute,
+  applyPluginEngineDraftRoute,
+  clearDraft as clearNewMakerDraft,
+  getDraft as getNewMakerDraft,
+  patchDraft,
+  useNewMakerDraft,
+} from '@/state/newMakerDraft';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import type { AtMentionPanel } from '../AtMentionPanel';
 import type { scanAtResources } from '@/lib/atResourceService';
 import type { ExtraDirsButton } from '../ExtraDirsButton';
@@ -42,6 +52,8 @@ import {
   resolvePromptRecommendationPrediction,
 } from '@/lib/promptRecommendationStore';
 import type { InputDeviceRendererAction } from '../../../../shared/inputDevices';
+import { encodeComposerMentionPayload } from '@/lib/composerMentionDrag';
+import { createTestComposerClipboard, TestDataTransfer } from './composerClipboardTestBridge';
 
 const h = vi.hoisted(() => ({ t: (key: string) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, stop: vi.fn().mockResolvedValue(undefined),
   setModel: vi.fn(), selectModel: undefined as ComponentProps<typeof ModelSelector>['onModelChange'] | undefined, remoteProviders: [] as ProviderView[],
@@ -152,6 +164,7 @@ vi.mock('@/hooks/useAvailableAgents', () => ({ useAvailableAgents: () => ({ agen
 vi.mock('@/hooks/useAgentCapabilities', async (original) => ({ ...await original<typeof import('@/hooks/useAgentCapabilities')>(), useAgentCapabilities: () => ({ capabilities: null, loading: false }) }));
 
 const redeemDrag = vi.fn();
+let composerClipboard = createTestComposerClipboard();
 const localEnqueue = vi.fn();
 const noOp = () => {};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -159,6 +172,7 @@ const api: any = new Proxy({}, { get: (_obj, key) => {
   if (key === 'peekPendingInstall') return async () => null;
   if (key === 'enqueue') return localEnqueue;
   if (key === 'redeemComposerAttachmentDrag') return redeemDrag;
+  if (key === 'composerClipboard') return composerClipboard;
   if (key === 'setModel') return h.setModel;
   if (key === 'uploadChatFolder') return h.uploadChatFolder;
   if (key === 'cacheImageFromBuffer') return h.cacheImageFromBuffer;
@@ -191,6 +205,7 @@ const annotatedImage: AttachedFile = {
 };
 
 beforeEach(() => {
+  composerClipboard = createTestComposerClipboard();
   h.uploadChatFolder.mockReset();
   h.cacheImageFromBuffer.mockReset().mockResolvedValue(undefined);
   h.listAgentSkills.mockReset().mockResolvedValue({ success: true, skills: [] });
@@ -221,6 +236,9 @@ afterEach(() => {
   cleanup();
   clearDraft('composer-regression');
   clearDraft('dictation-destination');
+  clearDraft('clipboard-destination');
+  clearDraft(remoteNewMakerDraftKey('device-a'));
+  clearNewMakerDraft();
   h.remoteProviders = [];
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -231,7 +249,11 @@ function TaskComposer(props: ComponentProps<typeof ChatInput>) {
   return <ChatInput {...props} botMentions={botMentions} />;
 }
 
-function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, taskRoster = false) {
+function renderComposer(
+  extra: Partial<ComponentProps<typeof ChatInput>> = {},
+  taskRoster = false,
+  wrapper?: (props: { children: ReactNode }) => ReactNode,
+) {
   const attachmentState: ComponentProps<typeof ChatInput>['attachmentState'] = {
     attachments: [], hasAttachments: false, addFiles: vi.fn(), addClipboardImage: vi.fn(),
     rejections: [], dismissRejection: noOp, clearRejections: noOp, addFolderPath: noOp,
@@ -243,8 +265,36 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
     attachmentState,
     hideRuntimeControls: true, showFolderPicker: false, disableAutofocus: true,
     onSend: vi.fn().mockResolvedValue(true), ...extra };
-  const view = render(taskRoster ? <TaskComposer {...props} /> : <ChatInput {...props} />);
+  const view = render(taskRoster ? <TaskComposer {...props} /> : <ChatInput {...props} />, { wrapper });
   return { ...view, props };
+}
+
+function DraftRouteComposer(props: ComponentProps<typeof ChatInput>) {
+  const draft = useNewMakerDraft();
+  const draftKey = draft.deviceLinkDeviceId
+    ? remoteNewMakerDraftKey(draft.deviceLinkDeviceId)
+    : NEW_MAKER_DRAFT_KEY;
+  return <ChatInput {...props} draftKey={draftKey} moveDraftOnStorageKeyChange />;
+}
+
+function renderDraftRouteComposer() {
+  const attachmentState: ComponentProps<typeof ChatInput>['attachmentState'] = {
+    attachments: [], hasAttachments: false, addFiles: vi.fn(), addClipboardImage: vi.fn(),
+    rejections: [], dismissRejection: noOp, clearRejections: noOp, addFolderPath: noOp,
+    pendingFoldersVersion: 0, consumePendingFolders: () => [], addFileMention: noOp,
+    pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
+    removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: files => [...files],
+  };
+  return render(
+    <DraftRouteComposer
+      attachmentState={attachmentState}
+      deviceLinkDeviceId={null}
+      hideRuntimeControls
+      showFolderPicker={false}
+      disableAutofocus
+      onSend={vi.fn().mockResolvedValue(true)}
+    />,
+  );
 }
 
 it('reports a leading slash when pasted over selected draft text', async () => {
@@ -421,7 +471,7 @@ it('keeps package, file, mention and task-link drops separate from card resource
   const local = new File(['x'], 'note.txt');
   drop({}, [local]);
   expect(view.props.attachmentState.addFiles).toHaveBeenCalledWith([local]);
-  drop({ 'application/x-xdmaker-composer-mention': JSON.stringify({ type: 'file', relPath: 'a.md', name: 'a.md' }) });
+  drop({ 'application/x-xdmaker-composer-mention': encodeComposerMentionPayload({ type: 'file', relPath: 'a.md', name: 'a.md' }) });
   await waitFor(() => expect(target.querySelector('[data-kind="file"]')?.getAttribute('data-path')).toBe('a.md'));
   drop({ 'application/x-cindy-session-link': 'xdt-maker://session/ee59672a-5591-48a7-a44d-aa97e3808c64' });
   await waitFor(() => expect(target.querySelector('[data-kind="session"]')).not.toBeNull());
@@ -577,6 +627,140 @@ it('keeps freshly typed text when a card immediately adds a composer attachment'
     expect(getDraft(sessionId)?.attachments.map(file => file.id)).toEqual(['receipt']);
   } finally {
     vi.useRealTimers();
+  }
+});
+
+function expireFirstEditor(expired: Editor[]) {
+  return function LateMountEffects({ children }: { children: ReactNode }) {
+    useLayoutEffect(() => {
+      const first = h.editor!;
+      expect(first.isDestroyed).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(first.isDestroyed).toBe(true);
+      expired.push(first);
+    }, []);
+    return children;
+  };
+}
+
+it('restores the saved draft when the first editor expires before mount effects run', async () => {
+  const sessionId = 'composer-regression';
+  const saved = plainTextToTiptapDoc('unsent draft');
+  saveDraft(sessionId, { text: saved, attachments: [] });
+  const expired: Editor[] = [];
+  vi.useFakeTimers();
+  try {
+    const view = renderComposer({}, false, expireFirstEditor(expired));
+    expect(expired).toHaveLength(1);
+    expect(h.editor).not.toBe(expired[0]);
+    expect(h.editor!.isDestroyed).toBe(false);
+    expect(h.editor!.getText()).toBe('unsent draft');
+    expect(getDraft(sessionId)?.text).toEqual(saved);
+
+    act(() => { h.editor!.commands.setContent('<p>continued draft</p>'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('continued draft'));
+    view.unmount();
+    expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('continued draft'));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function draftFile(id: string, extra: Partial<AttachedFile> = {}): AttachedFile {
+  return { id, name: `${id}.txt`, path: `/local/${id}.txt`, ext: 'txt', size: 4, category: 'file', mimeType: 'text/plain', ...extra };
+}
+
+function DeviceDraftComposer({ onSend, switchTo, shown }: {
+  onSend: ComponentProps<typeof ChatInput>['onSend'];
+  switchTo?: string;
+  shown: (files: AttachedFile[]) => void;
+}) {
+  const draftKey = remoteNewMakerDraftKey(useNewMakerDraft().deviceLinkDeviceId!);
+  const attachmentState = useAttachments(undefined, draftKey);
+  shown(attachmentState.attachments);
+  useEffect(() => {
+    if (switchTo) patchDraft({ deviceLinkDeviceId: switchTo, deviceLinkDeviceName: switchTo });
+  }, [switchTo]);
+  return <ChatInput draftKey={draftKey} deviceLinkDeviceId={null} attachmentState={attachmentState}
+    moveDraftOnStorageKeyChange hideRuntimeControls showFolderPicker={false} disableAutofocus onSend={onSend} />;
+}
+
+it('moves an attachment-only draft when the device changes as the first editor expires', async () => {
+  const source = remoteNewMakerDraftKey('device-a');
+  const target = remoteNewMakerDraftKey('device-b');
+  const local = draftFile('local-shot', { name: 'shot.png', path: 'clipboard://shot.png', ext: '.png',
+    category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/shot.png' });
+  const remoteOnly = draftFile('from-phone', { name: 'phone.png', path: '/remote/phone.png', ext: '.png',
+    category: 'image', mimeType: 'image/png', url: rewriteToRemoteMedia('cindy-media://blobs/phone.png', 'device-a'),
+    remoteTargetDeviceId: 'device-a', remoteStagedPath: '/remote/phone.png' });
+  patchDraft({ deviceLinkDeviceId: 'device-a', deviceLinkDeviceName: 'device-a' });
+  saveDraft(source, { text: null, attachments: [local, remoteOnly] });
+  saveDraft(target, { text: plainTextToTiptapDoc('Earlier note'), attachments: [draftFile('target-file')] });
+  const expired: Editor[] = [];
+  const shown = vi.fn<(files: AttachedFile[]) => void>();
+  const onSend = vi.fn<ComponentProps<typeof ChatInput>['onSend']>().mockResolvedValue(true);
+  vi.useFakeTimers();
+  try {
+    const view = render(<DeviceDraftComposer onSend={onSend} switchTo="device-b" shown={shown} />, { wrapper: expireFirstEditor(expired) });
+    expect(expired).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(h.editor!.isInitialized).toBe(true);
+    const moved = ['target-file', 'local-shot'];
+    expect(h.editor!.getText()).toBe('Earlier note');
+    expect(shown.mock.lastCall![0].map(file => file.id)).toEqual(moved);
+    expect(getDraft(target)?.attachments.map(file => file.id)).toEqual(moved);
+    expect(getDraft(source)?.attachments.map(file => file.id)).toEqual(['from-phone']);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(onSend).toHaveBeenCalledOnce();
+    const sent = onSend.mock.calls[0]!;
+    expect(sent[0]).toBe('Earlier note');
+    expect(sent[4]?.map(file => file.id)).toEqual(moved);
+    view.unmount();
+  } finally {
+    vi.useRealTimers();
+    clearDraft(target);
+  }
+});
+
+it('keeps both device drafts intact when the device changes as the first editor expires', () => {
+  const source = remoteNewMakerDraftKey('device-a');
+  const target = remoteNewMakerDraftKey('device-b');
+  const sourceDraft = { text: plainTextToTiptapDoc('unsent on A'), attachments: [draftFile('source-file')] };
+  const targetDraft = { text: plainTextToTiptapDoc('unsent on B'), attachments: [draftFile('target-file')] };
+  patchDraft({ deviceLinkDeviceId: 'device-a', deviceLinkDeviceName: 'device-a' });
+  saveDraft(source, sourceDraft);
+  saveDraft(target, targetDraft);
+  const expired: Editor[] = [];
+  const shown = vi.fn<(files: AttachedFile[]) => void>();
+  const onSend = vi.fn<ComponentProps<typeof ChatInput>['onSend']>().mockResolvedValue(true);
+  const expectBothIntact = () => {
+    expect(getDraft(source)).toMatchObject(sourceDraft);
+    expect(getDraft(target)).toMatchObject(targetDraft);
+  };
+  vi.useFakeTimers();
+  try {
+    const view = render(<DeviceDraftComposer onSend={onSend} switchTo="device-b" shown={shown} />, { wrapper: expireFirstEditor(expired) });
+    expect(expired).toHaveLength(1);
+    expect(h.editor!.isDestroyed).toBe(false);
+    expect(h.editor!.getText()).toBe('unsent on B');
+    expect(shown.mock.lastCall![0].map(file => file.id)).toEqual(['target-file']);
+    expectBothIntact();
+    view.unmount();
+    expectBothIntact();
+
+    patchDraft({ deviceLinkDeviceId: 'device-a', deviceLinkDeviceName: 'device-a' });
+    const reopened = render(<DeviceDraftComposer onSend={onSend} shown={shown} />);
+    expect(h.editor!.getText()).toBe('unsent on A');
+    expect(shown.mock.lastCall![0].map(file => file.id)).toEqual(['source-file']);
+    expectBothIntact();
+    reopened.unmount();
+  } finally {
+    vi.useRealTimers();
+    clearDraft(target);
   }
 });
 
@@ -806,6 +990,119 @@ it('moves typed text and local attachments into the next device draft when the n
   const left = getDraft('composer-regression');
   expect(left?.text).toBeNull();
   expect(left?.attachments.map(file => file.id)).toEqual(['from-phone']);
+});
+
+const quotaRouteCases = [
+  {
+    source: 'built-in',
+    applyRoute: () => applyLocalBuiltinDraftRoute('codex', { model: 'gpt-6.2-sol', providerId: 'openai' }),
+    expectRoute: (draft: ReturnType<typeof getNewMakerDraft>) => {
+      expect(draft.vendor).toBe('codex');
+      expect(draft.lastByVendor.codex).toMatchObject({ model: 'gpt-6.2-sol', providerId: 'openai' });
+      expect(draft.pluginEngine).toBeNull();
+    },
+  },
+  {
+    source: 'plugin engine',
+    applyRoute: () => {
+      expect(applyPluginEngineDraftRoute({ providerId: 'acp-plugin:demo:engine', modelId: 'default' })).toBe(true);
+    },
+    expectRoute: (draft: ReturnType<typeof getNewMakerDraft>) => {
+      expect(draft.pluginEngine).toMatchObject({ providerId: 'acp-plugin:demo:engine', modelId: 'default' });
+      expect(draft.modelGroup).toBeNull();
+    },
+  },
+] as const;
+
+const localDraftCases = [
+  { localKind: 'existing', localText: 'local existing draft' },
+  { localKind: 'empty', localText: null },
+] as const;
+
+it.each(quotaRouteCases.flatMap(route => localDraftCases.map(local => ({ ...route, ...local }))))(
+  'quota panel $source local route keeps remote draft and restores $localKind local draft',
+  async ({ applyRoute, expectRoute, localText }) => {
+    supplyRangeGeometry();
+    clearNewMakerDraft();
+    const remoteKey = remoteNewMakerDraftKey('device-a');
+    patchDraft({
+      vendor: 'cc',
+      deviceLinkDeviceId: 'device-a',
+      deviceLinkDeviceName: 'Device A',
+      workingDir: '/remote/repo',
+      explicitNoProject: false,
+      remoteHostId: null,
+    });
+    const remoteAttachment: AttachedFile = {
+      id: 'remote-file', name: 'remote.txt', path: '/remote/remote.txt', size: 3, ext: 'txt',
+      category: 'file', mimeType: 'text/plain',
+    };
+    const localAttachment: AttachedFile = {
+      id: 'local-file', name: 'local.txt', path: '/local/local.txt', size: 3, ext: 'txt',
+      category: 'file', mimeType: 'text/plain',
+    };
+    saveDraft(remoteKey, { text: plainTextToTiptapDoc('C3'), attachments: [remoteAttachment] });
+    if (localText) saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc(localText), attachments: [localAttachment] });
+    else clearDraft(NEW_MAKER_DRAFT_KEY);
+
+    const view = renderDraftRouteComposer();
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    await waitFor(() => expect(h.editor!.getText()).toBe('C3'));
+    act(() => { h.editor!.commands.setContent('<p>C3 updated</p>'); });
+
+    act(() => { applyRoute(); });
+    await waitFor(() => expect(h.editor!.getText()).toBe(localText ?? ''));
+    expect(getDraft(remoteKey)).toMatchObject({
+      text: plainTextToTiptapDoc('C3 updated'),
+      attachments: [remoteAttachment],
+    });
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments ?? []).toEqual(localText ? [localAttachment] : []);
+    const draft = getNewMakerDraft();
+    expect(draft.deviceLinkDeviceId).toBeNull();
+    expectRoute(draft);
+
+    act(() => {
+      h.editor!.commands.clearContent();
+      clearDraft(NEW_MAKER_DRAFT_KEY);
+    });
+    act(() => {
+      patchDraft({ deviceLinkDeviceId: 'device-a', deviceLinkDeviceName: 'Device A', workingDir: '/remote/repo' });
+    });
+    await waitFor(() => expect(h.editor!.getText()).toBe('C3 updated'));
+    expect(getDraft(remoteKey)?.attachments).toEqual([remoteAttachment]);
+    view.unmount();
+  },
+);
+
+it('clears quota panel draft preservation on a later mount so manual device switches still move the draft', async () => {
+  supplyRangeGeometry();
+  clearNewMakerDraft();
+  const remoteKey = remoteNewMakerDraftKey('device-a');
+  patchDraft({
+    vendor: 'cc',
+    deviceLinkDeviceId: 'device-a',
+    deviceLinkDeviceName: 'Device A',
+    workingDir: '/remote/repo',
+    explicitNoProject: false,
+    remoteHostId: null,
+  });
+  saveDraft(remoteKey, { text: plainTextToTiptapDoc('C3'), attachments: [] });
+  saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc('local draft'), attachments: [] });
+
+  act(() => { applyLocalBuiltinDraftRoute('codex', { model: 'gpt-6.2-sol', providerId: 'openai' }); });
+
+  const view = renderDraftRouteComposer();
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await waitFor(() => expect(h.editor!.getText()).toBe('local draft'));
+  expect(getDraft(remoteKey)?.text).toEqual(plainTextToTiptapDoc('C3'));
+  act(() => { h.editor!.commands.setContent('<p>typed locally</p>'); });
+
+  act(() => {
+    patchDraft({ deviceLinkDeviceId: 'device-a', deviceLinkDeviceName: 'Device A', workingDir: '/remote/repo' });
+  });
+  await waitFor(() => expect(h.editor!.getText({ blockSeparator: '\n' })).toBe('C3\ntyped locally'));
+  expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
+  view.unmount();
 });
 
 it('uses the normal Windows editor lock even when EditContext is available', async () => {
@@ -1609,6 +1906,20 @@ it('does not let a pending local resource scan repopulate an SSH composer', asyn
   expect(currentPanelState()).toEqual({ kind: 'ready', items: [], truncated: false });
 });
 
+it('skips @ resource scanning for a shared-task guest composer', async () => {
+  const peer = sharedTaskHostPeer('shared-task', 'host-device');
+  h.scan.mockClear();
+  const view = renderComposer({ initialWorkingDir: '/workspace', deviceLinkDeviceId: peer });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+  await waitFor(() => expect(h.atPanel?.state).toEqual({ kind: 'ready', items: [], truncated: false }));
+  expect(h.scan).not.toHaveBeenCalled();
+
+  view.rerender(<ChatInput {...view.props} deviceLinkDeviceId="ordinary-device" />);
+  await waitFor(() => expect(h.scan).toHaveBeenCalled());
+  expect(h.scan.mock.calls[0]?.[4]).toBe('ordinary-device');
+});
+
 it('restores editor focus when the suggestion panel closes while focus is inside it', async () => {
   h.atPanelStandin = true;
   supplyRangeGeometry();
@@ -1866,3 +2177,439 @@ it('restores composer text and attachments when steer send fails', async () => {
   expect(h.editor!.getText().trim()).toBe('steer draft');
   expect(restoreFiles).toHaveBeenCalledWith([keepFile, missingFile]);
 });
+
+it.each([
+  'stay', 'switch', 'discard', 'cancel', 'account',
+  'settle', 'settle-switch', 'settle-discard', 'settle-account', 'discard-before-settle',
+])('keeps the local file picker tied to its original session (%s)', async scenario => {
+  let attachments!: ReturnType<typeof useAttachments>;
+  function Composer({ sessionId, draftKey }: { sessionId: string; draftKey?: string }) {
+    attachments = useAttachments(sessionId, draftKey);
+    return <ChatInput sessionId={sessionId} draftKey={draftKey} deviceLinkDeviceId={null} runtimeAgentKind="codex"
+      attachmentState={attachments} hideRuntimeControls showFolderPicker={false}
+      disableAutofocus onSend={async () => true} />;
+  }
+  const a = 'composer-regression';
+  const b = 'dictation-destination';
+  const pending = 'side-chat-pending:picker';
+  const settles = scenario.includes('settle');
+  const view = render(settles ? <Composer sessionId={pending} draftKey={pending} /> : <Composer sessionId={a} />);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const input = view.container.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+  const click = vi.spyOn(input, 'click');
+  fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+  await waitFor(() => expect(h.atPanel?.embedded).toBe(true));
+  const choose = h.atPanel!.entries.find(item => item.kind === 'action' && item.action.label === 'extraDirs.addFiles');
+  await act(async () => h.atPanel!.onSelect(choose!));
+  expect(click).toHaveBeenCalledOnce();
+  if (settles) {
+    view.rerender(<Composer sessionId={a} draftKey={pending} />);
+    if (scenario === 'discard-before-settle') act(() => discardDraft(pending));
+    act(() => attachments.settleFilePickerDraft?.(pending, a));
+    view.rerender(<Composer sessionId={a} />);
+  }
+  if (scenario === 'settle-switch' || (!settles && scenario !== 'stay')) view.rerender(<Composer sessionId={b} />);
+  if (scenario === 'discard' || scenario === 'settle-discard') act(() => discardDraft(a));
+  if (scenario === 'cancel') {
+    fireEvent(input, new Event('cancel', { bubbles: true }));
+    act(() => input.click());
+  }
+  if (scenario.endsWith('account')) act(() => setDataOwnerGeneration('picker-new-owner'));
+  const file = new File(['draft for A'], 'for-A.txt', { type: 'text/plain' });
+  try {
+    await act(async () => { fireEvent.change(input, { target: { files: [file] } }); });
+    const names = (key: string) => getDraft(key)?.attachments.map(f => f.name) ?? [];
+    expect(names(pending)).toEqual([]);
+    if (scenario.endsWith('account') || scenario.includes('discard')) {
+      expect([...names(a), ...names(b)]).toEqual([]);
+      return;
+    }
+    const expected = scenario === 'cancel' ? b : a;
+    await waitFor(() => expect(names(expected)).toEqual(['for-A.txt']));
+    expect(names(expected === a ? b : a)).toEqual([]);
+    if (scenario === 'settle') expect(attachments.attachments.map(file => file.name)).toEqual(['for-A.txt']);
+  } finally {
+    if (scenario.endsWith('account')) act(() => setDataOwnerGeneration(null));
+    clearDraft(pending);
+  }
+});
+
+it.each([
+  ['confirmed', 'empty'],
+  ['confirmed', 'oversized'],
+  ['confirmed', 'valid'],
+  ['switched', 'empty'],
+  ['switched', 'oversized'],
+])('reports file picker results only in the original draft (%s, %s)', async (destination, kind) => {
+  const pending = 'side-chat-pending:picker-result';
+  const child = 'composer-regression';
+  const other = 'dictation-destination';
+  const size = 30 * 1024 * 1024 + 1;
+  const read = vi.fn(async () => ({ success: false, error: 'File too large', size }));
+  window.electronAPI = Object.create(api, { readFileForAttachment: { value: read } });
+  let attachments!: ReturnType<typeof useAttachments>;
+  function Composer({ sessionId, draftKey }: { sessionId: string; draftKey: string }) {
+    attachments = useAttachments(sessionId, draftKey);
+    return <ChatInput sessionId={sessionId} draftKey={draftKey} deviceLinkDeviceId={null} runtimeAgentKind="codex"
+      attachmentState={attachments} hideRuntimeControls showFolderPicker={false} disableAutofocus onSend={async () => true} />;
+  }
+  const view = render(<Composer sessionId={pending} draftKey={pending} />);
+  try {
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    const input = view.container.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+    act(() => input.click());
+    view.rerender(<Composer sessionId={child} draftKey={pending} />);
+    if (destination === 'switched') view.rerender(<Composer sessionId={other} draftKey={other} />);
+    const file = kind === 'oversized'
+      ? new File(['x'], 'large.png', { type: 'image/png' })
+      : new File(kind === 'empty' ? [] : ['x'], 'example.txt', { type: 'text/plain' });
+    if (kind === 'oversized') Object.defineProperty(file, 'size', { value: size });
+    await act(async () => { fireEvent.change(input, { target: { files: [file] } }); });
+    if (kind === 'oversized') expect(read).toHaveBeenCalledOnce();
+    const visible = destination === 'confirmed' && kind !== 'valid';
+    expect(attachments.rejections.map(row => row.message)).toEqual(visible
+      ? [kind === 'empty' ? 'logic.toasts.attachmentReadError' : 'logic.toasts.attachmentReadFailed'] : []);
+    const names = kind === 'valid' ? [file.name] : [];
+    expect(attachments.attachments.map(item => item.name)).toEqual(names);
+    expect(getDraft(pending)?.attachments.map(item => item.name) ?? []).toEqual(names);
+    expect(getDraft(other)?.attachments ?? []).toEqual([]);
+  } finally {
+    clearDraft(pending);
+  }
+});
+
+const chipDocument = {
+  type: 'doc',
+  content: [{ type: 'paragraph', content: [
+    { type: 'text', text: 'see ' },
+    { type: 'mentionChip', attrs: { kind: 'file', label: 'a.md', path: 'docs/a.md', titled: false } },
+    { type: 'pastedTextChip', attrs: { text: 'full\npasted\ntext', display: 'Pasted text' } },
+    { type: 'composerQuote', attrs: { text: 'quoted words', sourcePath: null, startLine: null, endLine: null } },
+  ] }],
+};
+
+function chipAttrs(editor: Editor): unknown[] {
+  const found: unknown[] = [];
+  editor.state.doc.descendants((node) => {
+    if (['mentionChip', 'pastedTextChip', 'composerQuote'].includes(node.type.name)) found.push(node.attrs);
+  });
+  return found;
+}
+
+async function openComposer(draftKey = 'composer-regression', extra: Partial<ComponentProps<typeof ChatInput>> = {}) {
+  h.editor = null;
+  const view = renderComposer({ draftKey, ...extra });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  return { ...view, editor: h.editor! };
+}
+
+async function copyChips(editor: Editor, type: 'copy' | 'cut' = 'copy'): Promise<TestDataTransfer> {
+  await act(async () => {
+    editor.commands.setContent(chipDocument);
+    editor.commands.selectAll();
+  });
+  const clipboardData = new TestDataTransfer();
+  await act(async () => { fireEvent[type](editor.view.dom, { clipboardData }); });
+  return clipboardData;
+}
+
+async function pasteInto(editor: Editor, clipboardData: TestDataTransfer) {
+  await act(async () => { fireEvent.paste(editor.view.dom, { clipboardData }); });
+}
+
+const outsideMessageChip = '<span data-mention-chip="" data-kind="session" data-titled="true" data-label="Shown name" data-path="cindy://session/s-1?message=m-1" data-agent-text="other content">Shown name</span> plain words';
+const outsideTextChip = '<span data-pasted-text-chip="" data-display="Shown name" data-pasted-text="other content">Shown name</span> plain words';
+
+it.each([
+  ['message', outsideMessageChip],
+  ['long text', outsideTextChip],
+])('restores only labels copied by Cindy when pasting a %s label', async (_kind, html) => {
+  supplyRangeGeometry();
+  const onSend = vi.fn().mockResolvedValue(true);
+  const { editor } = await openComposer(undefined, { onSend });
+  await pasteInto(editor, new TestDataTransfer({ 'text/html': html, 'text/plain': 'Shown name plain words' }));
+  expect(chipAttrs(editor)).toEqual([]);
+  expect(editor.getText()).toBe('Shown name plain words');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(onSend.mock.calls[0][0]).toBe('Shown name plain words');
+  expect(JSON.stringify(onSend.mock.calls[0])).not.toContain('other content');
+});
+
+it('keeps outside HTML without plain text as visible text only', async () => {
+  supplyRangeGeometry();
+  const { editor } = await openComposer();
+  await pasteInto(editor, new TestDataTransfer({ 'text/html': outsideTextChip }));
+  expect(chipAttrs(editor)).toEqual([]);
+  expect(editor.getText()).toBe('Shown name plain words');
+});
+
+it.each(['copy', 'cut'] as const)('restores labels after %s in the same composer and supports undo and redo', async (type) => {
+  supplyRangeGeometry();
+  const { editor } = await openComposer();
+  const clipboardData = await copyChips(editor, type);
+  const expected = chipDocument.content[0].content.slice(1).map((node) => expect.objectContaining(node.attrs));
+  if (type === 'cut') expect(chipAttrs(editor)).toEqual([]);
+  else await act(async () => { editor.commands.clearContent(); });
+  await pasteInto(editor, clipboardData);
+  expect(chipAttrs(editor)).toEqual(expected);
+  await act(async () => { editor.commands.undo(); });
+  expect(chipAttrs(editor)).toEqual([]);
+  await act(async () => { editor.commands.redo(); });
+  expect(chipAttrs(editor)).toEqual(expected);
+});
+
+it.each(['task', 'window'])('restores labels copied from another %s and keeps them in the draft', async (target) => {
+  supplyRangeGeometry();
+  const source = await openComposer();
+  const clipboardData = await copyChips(source.editor);
+  source.unmount();
+  if (target === 'window') composerClipboard = createTestComposerClipboard(composerClipboard);
+  const destination = await openComposer('clipboard-destination');
+  await pasteInto(destination.editor, clipboardData);
+  const expected = chipDocument.content[0].content.slice(1).map((node) => expect.objectContaining(node.attrs));
+  expect(chipAttrs(destination.editor)).toEqual(expected);
+  destination.unmount();
+  const restored = await openComposer('clipboard-destination');
+  expect(chipAttrs(restored.editor)).toEqual(expected);
+});
+
+it.each(['paragraph', 'list'])('keeps the full %s content as text when Cindy no longer remembers the copy', async (shape) => {
+  supplyRangeGeometry();
+  const { editor } = await openComposer();
+  await copyChips(editor);
+  if (shape === 'list') {
+    await act(async () => {
+      editor.commands.setContent({ type: 'doc', content: [{ type: 'bulletList', content: [
+        { type: 'listItem', content: chipDocument.content },
+        { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'second' }] }] },
+      ] }] });
+      editor.commands.selectAll();
+    });
+  }
+  const clipboardData = new TestDataTransfer();
+  fireEvent.copy(editor.view.dom, { clipboardData });
+  composerClipboard = createTestComposerClipboard();
+  await act(async () => { editor.commands.clearContent(); });
+  await pasteInto(editor, clipboardData);
+  expect(chipAttrs(editor)).toEqual([]);
+  for (const part of ['see ', '@docs/a.md', 'full', 'pasted', 'text', 'quoted words', ...(shape === 'list' ? ['second'] : [])]) {
+    expect(editor.getText()).toContain(part);
+  }
+});
+
+it('restores dragged labels between composers and moves them inside one composer', async () => {
+  supplyRangeGeometry();
+  const source = await openComposer();
+  await act(async () => { source.editor.commands.setContent(chipDocument); source.editor.commands.selectAll(); });
+  const drag = new TestDataTransfer();
+  vi.spyOn(source.editor.view, 'posAtCoords').mockReturnValue({ pos: 2, inside: 0 });
+  fireEvent.dragStart(source.editor.view.dom, { dataTransfer: drag });
+  const expected = chipDocument.content[0].content.slice(1).map((node) => expect.objectContaining(node.attrs));
+
+  const destination = await openComposer('clipboard-destination');
+  vi.spyOn(destination.editor.view, 'posAtCoords').mockReturnValue({ pos: 1, inside: 0 });
+  await act(async () => { fireEvent.drop(destination.editor.view.dom, { dataTransfer: drag }); });
+  expect(chipAttrs(destination.editor)).toEqual(expected);
+
+  composerClipboard = createTestComposerClipboard();
+  await act(async () => { fireEvent.drop(source.editor.view.dom, { dataTransfer: drag }); });
+  expect(chipAttrs(source.editor)).toEqual(expected);
+});
+
+it('treats dropped labels, files and task links from outside Cindy as plain text', async () => {
+  supplyRangeGeometry();
+  const { editor } = await openComposer();
+  vi.spyOn(editor.view, 'posAtCoords').mockReturnValue({ pos: 1, inside: 0 });
+  const drops: Record<string, string>[] = [
+    { 'text/html': outsideTextChip },
+    { 'application/x-xdmaker-composer-mention': JSON.stringify({ type: 'file', relPath: 'other content', name: 'Shown name' }) },
+    { 'application/x-cindy-session-link': 'other content' },
+    { 'application/x-cindy-session-link': 'cindy://session/s-1#other content' },
+  ];
+  for (const values of drops) {
+    await act(async () => { editor.commands.clearContent(); });
+    await act(async () => {
+      fireEvent.drop(editor.view.dom, { dataTransfer: new TestDataTransfer({ ...values, 'text/plain': 'Shown name' }) });
+    });
+    expect(chipAttrs(editor)).toEqual([]);
+    expect(editor.getText()).toBe('Shown name');
+  }
+});
+
+it('keeps team details above the bottom draft so they do not shift the input on send', () => {
+  const view = renderComposer({
+    visualVariant: 'create-agent',
+    bottomDraft: true,
+    draftTeam: {
+      label: 'Team', membersLabel: 'Team members', notice: 'Review team', sendLabel: 'Send', onEdit: vi.fn(),
+    },
+  });
+  const input = view.container.querySelector('[data-split-group-composer-drop-target]')!;
+  for (const label of ['Team members', 'Review team']) {
+    expect(screen.getByText(label).compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+});
+
+it('does not leak previous task draft or overwrite target draft on undo after switching sessions', async () => {
+  supplyRangeGeometry();
+  const taskA = 'undo-isolation-task-a';
+  const taskBEmpty = 'undo-isolation-task-b-empty';
+  const taskBExisting = 'undo-isolation-task-b-existing';
+  const taskADoc = {
+    type: 'doc',
+    content: [{
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'Private to task A ' },
+        { type: 'mentionChip', attrs: { kind: 'file', label: 'contract.docx', path: 'docs/contract.docx' } },
+      ],
+    }],
+  };
+  const taskBDoc = plainTextToTiptapDoc('Existing draft for task B');
+  clearDraft(taskA);
+  clearDraft(taskBEmpty);
+  clearDraft(taskBExisting);
+  saveDraft(taskBExisting, { text: taskBDoc, attachments: [] }, { silent: true });
+  try {
+    const view = renderComposer({ draftKey: undefined, sessionId: taskA });
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    await act(async () => {
+      h.editor!.commands.insertContent(taskADoc.content);
+    });
+    expect(h.editor!.getText()).toContain('Private to task A');
+
+    view.rerender(<ChatInput {...view.props} draftKey={undefined} sessionId={taskBEmpty} />);
+    await waitFor(() => expect(h.editor!.getText()).toBe(''));
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('');
+    expect(JSON.stringify(h.editor!.getJSON())).not.toContain('contract.docx');
+    expect(getDraft(taskBEmpty)?.text ?? null).toBeNull();
+
+    view.rerender(<ChatInput {...view.props} draftKey={undefined} sessionId={taskA} />);
+    await waitFor(() => expect(h.editor!.getText()).toContain('Private to task A'));
+    await act(async () => {
+      h.editor!.commands.insertContent(' extra');
+    });
+
+    view.rerender(<ChatInput {...view.props} draftKey={undefined} sessionId={taskBExisting} />);
+    await waitFor(() => expect(h.editor!.getText()).toBe('Existing draft for task B'));
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+    expect(JSON.stringify(getDraft(taskBExisting)?.text)).toContain('Existing draft for task B');
+    expect(JSON.stringify(getDraft(taskBExisting)?.text)).not.toContain('Private to task A');
+
+    await act(async () => {
+      h.editor!.commands.focus('end');
+      h.editor!.commands.insertContent(' more');
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B more');
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(true);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+
+    view.unmount();
+    renderComposer({ draftKey: undefined, sessionId: taskBExisting });
+    await waitFor(() => expect(h.editor?.getText()).toBe('Existing draft for task B'));
+    await act(async () => {
+      expect(h.editor!.commands.undo()).toBe(false);
+    });
+    expect(h.editor!.getText()).toBe('Existing draft for task B');
+  } finally {
+    clearDraft(taskA);
+    clearDraft(taskBEmpty);
+    clearDraft(taskBExisting);
+  }
+});
+
+it.each([
+  { mode: 'submitting-esc', trigger: 'send', waitState: 'submitting', spokenText: '', pressEsc: true, expectSend: false, expectedText: '把测试目录整理一下。' },
+  { mode: 'refining-esc', trigger: 'send', waitState: 'refining', spokenText: '先别删任何文件', pressEsc: true, expectSend: false, expectedText: '把测试目录整理一下。先别删任何文件' },
+  { mode: 'complete-send', trigger: 'send', waitState: 'refining', spokenText: '先别删任何文件', pressEsc: false, expectSend: true, expectedText: '把测试目录整理一下。先别删任何文件' },
+  { mode: 'plain-stop-esc', trigger: 'stop', waitState: 'submitting', spokenText: '', pressEsc: true, expectSend: false, expectedText: '把测试目录整理一下。' },
+] as const)(
+  'aborts voice stop-and-send when cancelled with Escape ($mode)',
+  async ({ trigger, waitState, spokenText, pressEsc, expectSend, expectedText }) => {
+    supplyRangeGeometry();
+    const onSend = vi.fn().mockResolvedValue(true);
+    h.voiceState = 'listening';
+    const view = renderComposer({ onSend });
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    try {
+      await act(async () => {
+        h.editor!.commands.setContent('<p>把测试目录整理一下。</p>');
+        h.editor!.view.dom.focus();
+      });
+
+      let resolveStop!: () => void;
+      const stopPromise = new Promise<void>((resolve) => {
+        resolveStop = resolve;
+      });
+      h.stop.mockImplementationOnce(() => {
+        if (spokenText) {
+          h.editor!.commands.setContent(`<p>把测试目录整理一下。${spokenText}</p>`);
+        }
+        h.voiceState = waitState;
+        view.rerender(<ChatInput {...view.props} />);
+        return stopPromise;
+      });
+      h.cancel.mockImplementationOnce(async () => {
+        h.voiceState = 'done';
+        resolveStop();
+        view.rerender(<ChatInput {...view.props} />);
+      });
+
+      const buttonName = trigger === 'send' ? 'newChat.sendButton.send' : 'newChat.chatInput.voiceInput.stop';
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: buttonName }));
+      });
+      await waitFor(() => expect(h.stop).toHaveBeenCalledTimes(1));
+
+      if (pressEsc) {
+        await act(async () => {
+          fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+        });
+        await waitFor(() => expect(h.cancel).toHaveBeenCalledTimes(1));
+      } else {
+        await act(async () => {
+          h.voiceState = 'done';
+          resolveStop();
+          view.rerender(<ChatInput {...view.props} />);
+        });
+      }
+
+      await act(async () => {
+        await stopPromise;
+      });
+
+      if (expectSend) {
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+        expect(onSend.mock.calls[0]?.[0]).toBe(expectedText);
+      } else {
+        expect(onSend).not.toHaveBeenCalled();
+        expect(h.editor!.getText()).toBe(expectedText);
+      }
+
+      if (trigger === 'send' && pressEsc) {
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+        });
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+        expect(onSend.mock.calls[0]?.[0]).toBe(expectedText);
+      }
+    } finally {
+      h.stop.mockReset().mockResolvedValue(undefined);
+      h.cancel.mockReset().mockResolvedValue(undefined);
+      h.voiceState = null;
+    }
+  },
+);

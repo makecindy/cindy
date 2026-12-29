@@ -79,7 +79,7 @@ vi.mock('@/hooks/useProviders', () => ({
     ],
   }),
 }));
-vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => ({}), useLocalProviderGroupsState: () => ({}) }));
+vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => ({}), useLocalProviderGroupsState: () => ({ groups: {} }) }));
 vi.mock('@/features/provider-group/useProviderGroup', () => ({ useProviderGroup: () => ({ view: null, save: vi.fn() }) }));
 
 const namesOf = (candidate: { model: string; providerId: string }) => ({
@@ -122,7 +122,7 @@ vi.mock('@/features/model-groups/modelGroupsClient', async () => {
 });
 
 import { refreshModelGroups, saveModelGroups } from '@/features/model-groups/modelGroupsClient';
-import { ReservePercentRow } from '../ModelGroupRowControls';
+import { ReservePercentRow, RouteNoteRow } from '../ModelGroupRowControls';
 import { ModelGroupsSection } from '../ModelGroupsSection';
 
 beforeEach(() => {
@@ -254,6 +254,52 @@ describe('Model route source switches', () => {
 });
 
 describe('ModelGroupsSection route type selector', () => {
+  it.each([
+    ['name', 'Unsaved edit'],
+    ['note', 'Unsaved edit'],
+    ['reservePercent', '17'],
+    ['reservePercent', '0'],
+    ['reservePercent', ''],
+    ['weight', '17'],
+  ] as const)('retains a local route %s draft %j after a version conflict and saves on retry', async (field, draft) => {
+    h.config = { routes: [{ id: 'r-1', name: 'Original', strategy: 'weighted', reservePercent: 25, candidates: [
+      { providerId: 'openai', model: 'gpt-5', agentKind: 'codex' },
+    ] }] };
+    h.useRealSaveQueue = true;
+    await refreshModelGroups();
+    const set = vi.mocked(window.electronAPI.modelGroups.set);
+    set.mockImplementationOnce(async () => {
+      const route = h.config.routes[0]!;
+      h.config = { routes: [{ ...route, name: 'Other name', note: 'Other note', reservePercent: 12,
+        candidates: [{ ...route.candidates[0]!, weight: 3 }] }] };
+      for (const listener of h.listeners) listener();
+      throw new Error("Error invoking remote method 'model-groups:set': Error: [REVISION_CONFLICT] changed");
+    });
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(screen.getByTestId('model-group-route-detail'));
+    if (field === 'name') fireEvent.click(detail.getByRole('button', { name: 'modelGroups.settings.name' }));
+    const label = field === 'weight' ? 'weightAria' : field === 'reservePercent' ? 'reservePercent.title' : field;
+    const input = detail.getByRole('textbox', { name: 'modelGroups.settings.' + label });
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: draft } });
+    await act(async () => { fireEvent.blur(input); });
+    expect(h.toastError).toHaveBeenCalledWith('modelGroups.settings.saveConflict');
+    expect((input as HTMLInputElement).value).toBe(draft || '0');
+    expect(set).toHaveBeenCalledOnce();
+    await act(async () => { fireEvent.focus(input); fireEvent.blur(input); });
+    expect(set).toHaveBeenCalledTimes(2);
+    const route = h.config.routes[0]!;
+    if (field === 'reservePercent') {
+      expect(route.reservePercent ?? 0).toBe(Number(draft));
+      expect(route.name).toBe('Other name');
+    } else if (field === 'weight') {
+      expect(route.candidates[0]?.weight).toBe(Number(draft));
+    } else {
+      expect(route[field]).toBe(draft);
+    }
+  });
+
   it.each(['model', 'provider'] as const)('keeps the editor visible when a %s conversion publishes before save returns', async (from) => {
     const route = { id: 'r-1', name: 'New route', strategy: 'order' as const };
     h.config = from === 'model'
@@ -1193,5 +1239,77 @@ describe('ModelGroupsSection route type selector', () => {
 
     const slider = within(autoDetail).getByRole('slider', { name: 'modelGroups.settings.reservePercent.sliderAria' });
     expect(slider.getAttribute('aria-valuenow')).toBe('21');
+  });
+});
+
+describe('Model route note save failures', () => {
+  function renderNote(value: string) {
+    const resolvers: Array<(saved: boolean) => void> = [];
+    const onCommit = vi.fn((_next: string | undefined) => new Promise<boolean>((resolve) => {
+      resolvers.push(resolve);
+    }));
+    const row = (current: string) => (
+      <RouteNoteRow value={current} label="note" hint="hint" placeholder="placeholder" onCommit={onCommit} />
+    );
+    const view = render(row(value));
+    return {
+      onCommit,
+      input: screen.getByRole('textbox', { name: 'note' }) as HTMLTextAreaElement,
+      settle: (index: number, saved: boolean) => act(async () => { resolvers[index]!(saved); }),
+      setValue: (next: string) => view.rerender(row(next)),
+    };
+  }
+
+  it('keeps the typed note after a rejected save and stores it when the unchanged text is submitted again', async () => {
+    h.useRealSaveQueue = true;
+    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy: 'order', note: 'old note', candidates: [] }] };
+    await refreshModelGroups();
+    const set = vi.mocked(window.electronAPI.modelGroups.set);
+    set.mockRejectedValueOnce(new Error('write failed'));
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const input = detail.getByRole('textbox', { name: 'modelGroups.settings.note' }) as HTMLTextAreaElement;
+
+    fireEvent.change(input, { target: { value: 'new note' } });
+    await act(async () => { fireEvent.blur(input); });
+    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('modelGroups.settings.saveFailed'));
+    expect(input.value).toBe('new note');
+    expect(h.config.routes[0]?.note).toBe('old note');
+
+    await act(async () => { fireEvent.blur(input); });
+    await waitFor(() => expect(h.config.routes[0]?.note).toBe('new note'));
+    expect(set).toHaveBeenCalledTimes(2);
+    expect(input.value).toBe('new note');
+    expect(h.toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps edits made while a save is pending when that save fails', async () => {
+    const { input, onCommit, settle } = renderNote('old note');
+    fireEvent.change(input, { target: { value: 'first draft' } });
+    fireEvent.blur(input);
+    fireEvent.change(input, { target: { value: 'second draft' } });
+    await settle(0, false);
+    expect(input.value).toBe('second draft');
+
+    fireEvent.blur(input);
+    expect(onCommit).toHaveBeenCalledTimes(2);
+    expect(onCommit).toHaveBeenLastCalledWith('second draft');
+  });
+
+  it('keeps a failed draft until the stored note changes and then follows the stored note', async () => {
+    const { input, onCommit, settle, setValue } = renderNote('old note');
+    fireEvent.change(input, { target: { value: 'failed draft' } });
+    fireEvent.blur(input);
+    fireEvent.blur(input);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    await settle(0, false);
+    setValue('old note');
+    expect(input.value).toBe('failed draft');
+
+    setValue('external note');
+    expect(input.value).toBe('external note');
+    fireEvent.blur(input);
+    expect(onCommit).toHaveBeenCalledTimes(1);
   });
 });

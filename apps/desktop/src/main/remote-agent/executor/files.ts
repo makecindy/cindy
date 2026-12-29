@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -68,9 +68,20 @@ export async function rawReadFile(absPath: string): Promise<Buffer> {
   return fsp.readFile(absPath);
 }
 
-function textOrNull(data: Buffer): string | null {
+function utf8OrNull(data: Buffer): string | null {
   const text = data.toString('utf8');
-  return data.includes(0) || !Buffer.from(text, 'utf8').equals(data) ? null : text;
+  return Buffer.from(text, 'utf8').equals(data) ? text : null;
+}
+
+function textOrNull(data: Buffer): string | null {
+  return data.includes(0) ? null : utf8OrNull(data);
+}
+
+function notUtf8Result(displayPath: string): ToolResult {
+  return textResult(
+    `Cannot edit ${displayPath}: the file is not valid UTF-8, so editing it as text would damage its contents. Use Bash with a tool that keeps the file's original encoding instead.`,
+    true,
+  );
 }
 
 export async function readExistingText(absPath: string): Promise<string | null> {
@@ -162,9 +173,10 @@ export interface RipgrepRunner {
   (args: string[], cwd: string, opts: { maxLines: number; signal?: AbortSignal }): Promise<string[]>;
 }
 
-export function createRipgrepRunner(rgPath: string): RipgrepRunner {
+export function createRipgrepRunner(rgPath: string, onLocalProcess?: (child: ChildProcess) => void): RipgrepRunner {
   return (args, cwd, { maxLines, signal }) => new Promise((resolve, reject) => {
     const child = spawn(rgPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], signal, windowsHide: true });
+    onLocalProcess?.(child);
     const lines: string[] = [];
     let stderr = '';
     let stopped = false;
@@ -593,6 +605,39 @@ function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
+function restoreEditEndings(original: string, text: string, needle: string, replacement: string, updated: string): string {
+  const endings = original.match(/\r?\n/g)!;
+  if (!endings.includes('\n')) return updated.replace(/\n/g, '\r\n');
+  const before = needle.split('\n').slice(0, -1);
+  const after = replacement.split('\n').slice(0, -1);
+  let prefix = 0;
+  let suffix = 0;
+  const shared = Math.min(before.length, after.length);
+  while (prefix < shared && before[prefix] === after[prefix]) prefix++;
+  while (prefix + suffix < shared && before.at(-1 - suffix) === after.at(-1 - suffix)) suffix++;
+
+  const output: string[] = [];
+  let start = 0;
+  let line = 0;
+  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, start)) {
+    const first = line + countOccurrences(text.slice(start, at), '\n');
+    while (line < first) output.push(endings[line++]);
+    const end = first + before.length;
+    const adjacent = endings[first] ?? endings[first - 1];
+    for (let i = 0; i < after.length; i++) {
+      const source = i >= after.length - suffix
+        ? end - (after.length - i)
+        : Math.min(first + i, end - suffix - 1);
+      output.push(source >= first ? endings[source] : adjacent);
+    }
+    line = end;
+    start = at + needle.length;
+  }
+  while (line < endings.length) output.push(endings[line++]);
+  let index = 0;
+  return updated.replace(/\n/g, () => output[index++]);
+}
+
 export async function ccEdit(
   absPath: string,
   input: CcEditInput,
@@ -617,7 +662,8 @@ export async function ccEdit(
   }
   const problem = await readState.check(absPath);
   if (problem) return textResult(problem, true);
-  const original = await fsp.readFile(absPath, 'utf8');
+  const original = utf8OrNull(await fsp.readFile(absPath));
+  if (original === null) return notUtf8Result(displayPath);
   const crlf = original.includes('\r\n');
   const originalText = crlf ? original.replace(/\r\n/g, '\n') : original;
   const edit = mapEdit?.(oldString, newString, originalText) ?? { oldString, newString };
@@ -643,8 +689,9 @@ export async function ccEdit(
   }
   const updated = input.replace_all ? text.split(needle).join(replacement) : text.replace(needle, () => replacement);
   const restored = edit.restore?.(updated) ?? updated;
+  const content = crlf ? restoreEditEndings(original, text, needle, replacement, restored) : restored;
   await hooks.beforeWrite(absPath);
-  await fsp.writeFile(absPath, crlf ? restored.replace(/\n/g, '\r\n') : restored, 'utf8');
+  await fsp.writeFile(absPath, content, 'utf8');
   readState.record(absPath, (await fsp.stat(absPath)).mtimeMs);
   return textResult(`The file ${displayPath} has been updated successfully.`);
 }
@@ -682,6 +729,7 @@ export async function ccNotebookEdit(
   readState: ReadStateTracker,
   hooks: FileWriteHooks,
   mapSource: (source: string, original?: string) => string = (source) => source,
+  displayPath = absPath,
 ): Promise<ToolResult> {
   if (path.extname(absPath).toLowerCase() !== '.ipynb') {
     return textResult('File must be a Jupyter notebook (.ipynb file). For editing other file types, use the Edit tool.', true);
@@ -690,7 +738,8 @@ export async function ccNotebookEdit(
   if (!stat) return textResult('Notebook file does not exist.', true);
   const problem = await readState.check(absPath);
   if (problem) return textResult(problem, true);
-  const raw = await fsp.readFile(absPath, 'utf8');
+  const raw = utf8OrNull(await fsp.readFile(absPath));
+  if (raw === null) return notUtf8Result(displayPath);
   let notebook: Notebook;
   try {
     notebook = JSON.parse(raw) as Notebook;

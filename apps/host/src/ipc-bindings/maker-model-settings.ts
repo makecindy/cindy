@@ -19,6 +19,7 @@ import type {
 } from '../../../desktop/src/shared/modelPriceOverride.js';
 import type { ModelPriceQuote } from '../../../desktop/src/shared/regionalMoney.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
+import { supportsRemoteProviderInvocation } from '../../../desktop/src/shared/piGoogleAiUltra.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import {
@@ -43,7 +44,7 @@ import {
 } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import {
   getCustomProvider,
-  updateCustomProvider,
+  renameCustomProvider,
 } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
 import {
   readModelCatalogOverrides,
@@ -57,6 +58,10 @@ import {
   setProviderDisabled,
   setProviderHidden,
 } from '../../../desktop/src/main/maker-host/model-disable-store.js';
+import {
+  createModelDisableAvailabilityGate,
+  type ModelDisableWriteKind,
+} from '../../../desktop/src/main/maker-ipc/modelDisableAvailabilityCore.js';
 import { syncModelVisibilityMirrorForOwner } from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { setProviderOrder } from '../../../desktop/src/main/maker-host/provider-order-store.js';
 import {
@@ -547,6 +552,7 @@ export function makerModelSettingsIpcBindings(
   deps: MakerModelSettingsDeps,
 ): Record<string, HostIpcBinding> {
   const { enqueueDisableWrite } = deps.providerSettingsQueues ?? createProviderSettingsQueues();
+  const modelDisableAvailabilityGate = createModelDisableAvailabilityGate();
 
   let priceMutationTail: Promise<unknown> = Promise.resolve();
   const enqueuePriceMutation = <T>(run: () => T | Promise<T>): Promise<T> => {
@@ -718,10 +724,15 @@ export function makerModelSettingsIpcBindings(
         }
       };
 
-      const run = async (): Promise<{ ok: true }> => {
+      const run = async (context: {
+        activeModelIds: readonly string[];
+        isSuperseded(): boolean;
+        commitSupersede(): void;
+      }): Promise<{ ok: true }> => {
         assertCanWrite(ownerAtIngress, 'active account changed before persisting model disable override');
         if (i.kind === 'reset') {
           persist(() => clearProviderDisableOverrides(i.providerId as string));
+          context.commitSupersede();
           deps.broadcastProviderChanged();
           return { ok: true };
         }
@@ -754,18 +765,34 @@ export function makerModelSettingsIpcBindings(
             }
           }
           assertCanWrite(ownerAtIngress, 'active account changed before persisting model disable override');
-          persist(() => setModelsDisabled(i.providerId as string, modelIds, i.disabled as boolean));
+          if (context.isSuperseded()) return { ok: true };
+          const targetModelIds = i.disabled ? context.activeModelIds : modelIds;
+          persist(() => setModelsDisabled(i.providerId as string, targetModelIds, i.disabled as boolean));
+          context.commitSupersede();
         } else {
           if (i.disabled) await requireCatalogProviderOrRemotePlugin(i.providerId as string);
           assertCanWrite(ownerAtIngress, 'active account changed before persisting model disable override');
+          if (context.isSuperseded()) return { ok: true };
           persist(() => setProviderDisabled(disableKey, i.disabled as boolean));
+          context.commitSupersede();
         }
         deps.broadcastProviderChanged();
         return { ok: true };
       };
 
-      if (i.kind === 'provider-hidden') return enqueueDisableWrite(run);
-      return deps.withAvailabilityPolicyMutation(disableKey, () => enqueueDisableWrite(run));
+      return modelDisableAvailabilityGate.run({
+        request: {
+          kind: i.kind as ModelDisableWriteKind,
+          providerId: i.providerId as string,
+          disableKey,
+          ...(typeof i.disabled === 'boolean' ? { disabled: i.disabled } : {}),
+          ...(Array.isArray(i.modelIds) ? { modelIds: i.modelIds as string[] } : {}),
+          ...(typeof i.remoteDeviceId === 'string' ? { remoteDeviceId: i.remoteDeviceId } : {}),
+        },
+        enqueue: enqueueDisableWrite,
+        withAvailabilityPolicyMutation: deps.withAvailabilityPolicyMutation,
+        execute: run,
+      });
     },
 
     'maker:model-image-input:get': ([input]) => {
@@ -1099,6 +1126,11 @@ export function makerModelSettingsIpcBindings(
             assertCanWrite(ownerScope, 'active account changed before persisting provider presentation');
             assertRequestedOwner(requestedOwner.dataOwnerId, requestedOwner.ownerGeneration);
           };
+          const isSameRequestedOwner = () =>
+            !isAppSessionBoundaryPending()
+            && activeOwnerScopeKey() === ownerScope
+            && getActiveDataOwnerPushStamp().dataOwnerId === requestedOwner.dataOwnerId
+            && getActiveDataOwnerPushStamp().ownerGeneration === requestedOwner.ownerGeneration;
           if (provider.source === 'builtin') {
             await setProviderPresentation(providerId, { name }, { assertWritable: assertPresentationWritable });
           } else {
@@ -1120,15 +1152,11 @@ export function makerModelSettingsIpcBindings(
             if (name && current.name !== name) {
               try {
                 assertPresentationWritable();
-                if (!(await updateCustomProvider(id, { ...current, name }, Date.now(), { assertWritable: assertPresentationWritable }))) {
+                if (!(await renameCustomProvider(id, name, Date.now(), { assertWritable: assertPresentationWritable }))) {
                   throwIpcError('NOT_FOUND', 'Provider not found');
                 }
               } catch (error) {
-                if (
-                  !deps.isProfileHeld()
-                  && !isAppSessionBoundaryPending()
-                  && activeOwnerScopeKey() === ownerScope
-                ) {
+                if (!deps.isProfileHeld() && isSameRequestedOwner()) {
                   if (icon !== undefined) {
                     await setProviderConnectionIcon(
                       providerId,
@@ -1139,11 +1167,7 @@ export function makerModelSettingsIpcBindings(
                 }
                 throw error;
               }
-              const sameOwnerAfterCommit =
-                !isAppSessionBoundaryPending()
-                && activeOwnerScopeKey() === ownerScope
-                && getActiveDataOwnerPushStamp().dataOwnerId === requestedOwner.dataOwnerId
-                && getActiveDataOwnerPushStamp().ownerGeneration === requestedOwner.ownerGeneration;
+              const sameOwnerAfterCommit = isSameRequestedOwner();
               if (sameOwnerAfterCommit && !deps.isProfileHeld() && provider.auth?.method === 'oauth') {
                 await setProviderPresentation(
                   providerId,
@@ -1213,6 +1237,9 @@ export function makerModelSettingsIpcBindings(
       if (!provider) throwIpcError('INVALID_PARAMS', `unknown providerId "${value.providerId}"`);
       if (provider.subscriptionPoolAlias) {
         throwIpcError('PRECONDITION_FAILED', 'provider is merged into an account pool');
+      }
+      if (value.enabled && !supportsRemoteProviderInvocation(provider.id)) {
+        throwIpcError('PRECONDITION_FAILED', 'provider does not support remote access');
       }
       try {
         await deps.setRemoteProviderInvocationEnabled(value.providerId, value.enabled);
