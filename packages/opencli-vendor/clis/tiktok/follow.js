@@ -36,32 +36,45 @@ function buildFollowScript(username) {
   ensureLoggedInOrThrow();
   ensureNoRateLimitOrThrow();
 
-  const FOLLOW_LABELS = ['Follow', '关注', 'フォロー'];
+  const FOLLOW_LABELS = ['Follow', 'Follow back', '关注', '回关', 'フォロー', 'フォローバック'];
   const FOLLOWING_LABELS = ['Following', '已关注', 'フォロー中'];
   const FRIENDS_LABELS = ['Friends', '互关', 'フレンド'];
-  const ALREADY_LABELS = FOLLOWING_LABELS.concat(FRIENDS_LABELS);
+  const REQUESTED_LABELS = ['Requested', 'Pending', '已申请', '已请求', '请求中', '待通过', 'リクエスト済み'];
+  const ALREADY_LABELS = FOLLOWING_LABELS.concat(FRIENDS_LABELS, REQUESTED_LABELS);
 
-  // Idempotent fast path: already in target state.
-  if (buttonExists(FRIENDS_LABELS)) {
+  const getHeaderRoot = () => findProfileHeaderRoot(username);
+  const headerRoot = getHeaderRoot();
+  if (!headerRoot) {
+    const unavailable = detectUnavailableProfileMessage();
+    throw new Error(
+      unavailable
+        ? 'BUTTON_NOT_FOUND: Profile for @' + username + ' is unavailable (' + unavailable + ')'
+        : 'BUTTON_NOT_FOUND: Profile header for @' + username + ' not found (account may not exist, be banned, or page did not load)'
+    );
+  }
+
+  if (profileButtonExists(FRIENDS_LABELS, headerRoot, username)) {
     return [{ username, url: ${JSON.stringify(TIKTOK_HOST)} + '/@' + encodeURIComponent(username), result: 'already-friends' }];
   }
-  if (buttonExists(FOLLOWING_LABELS)) {
+  if (profileButtonExists(FOLLOWING_LABELS, headerRoot, username) || profileButtonExists(REQUESTED_LABELS, headerRoot, username)) {
     return [{ username, url: ${JSON.stringify(TIKTOK_HOST)} + '/@' + encodeURIComponent(username), result: 'already-following' }];
   }
 
-  const followBtn = findButtonByText(FOLLOW_LABELS);
+  const followBtn = findProfileButtonByText(FOLLOW_LABELS, headerRoot, username);
   if (!followBtn) {
-    throw new Error('BUTTON_NOT_FOUND: Follow button not on profile page (logged out, private account, or selectors changed)');
+    throw new Error('BUTTON_NOT_FOUND: Follow button for @' + username + ' not found in profile header (logged out, private/unavailable account, or selectors changed)');
   }
 
   const target = followBtn.closest('button') || followBtn.closest('[role="button"]') || followBtn;
   target.click();
 
-  // State verification: button text should flip to Following / 已关注 etc.
-  const flipped = await waitFor(() => buttonExists(ALREADY_LABELS), { timeoutMs: 5000 });
+  const flipped = await waitFor(() => {
+    const root = getHeaderRoot() || headerRoot;
+    return profileButtonExists(ALREADY_LABELS, root, username);
+  }, { timeoutMs: 5000 });
   if (!flipped) {
     ensureNoRateLimitOrThrow();
-    throw new Error('STATE_VERIFY_FAIL: follow button did not flip to Following within 5s; relation may not have been recorded');
+    throw new Error('STATE_VERIFY_FAIL: follow button for @' + username + ' did not flip to Following/Requested within 5s; relation may not have been recorded');
   }
 
   // Re-check rate limit AFTER click — TikTok sometimes flashes captcha

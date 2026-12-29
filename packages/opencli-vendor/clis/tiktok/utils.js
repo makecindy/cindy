@@ -456,9 +456,11 @@ function checkLoggedIn() {
   return found;
 }
 
-function findButtonByText(texts) {
+function findButtonByText(texts, root) {
+  const scope = root === undefined ? document : root;
+  if (!scope || typeof scope.querySelectorAll !== 'function') return null;
   const targets = new Set(texts);
-  const buttons = Array.from(document.querySelectorAll('button, [role="button"]'));
+  const buttons = Array.from(scope.querySelectorAll('button, [role="button"]'));
   for (const btn of buttons) {
     const text = (btn.textContent || '').trim();
     if (targets.has(text)) return btn;
@@ -466,8 +468,181 @@ function findButtonByText(texts) {
   return null;
 }
 
-function buttonExists(texts) {
-  return findButtonByText(texts) !== null;
+function buttonExists(texts, root) {
+  return findButtonByText(texts, root) !== null;
+}
+
+const PROFILE_EXCLUDED_SELECTOR = [
+  'nav',
+  'aside',
+  '[role="navigation"]',
+  '[role="complementary"]',
+  '[role="dialog"]',
+  '[data-e2e="suggest-accounts"]',
+  '[data-e2e="recommend-list-item-container"]',
+  '[data-e2e="user-card"]',
+  '[data-e2e="user-post-item-list"]',
+  '[data-e2e="user-post-item"]',
+  '[data-e2e="search-user-container"]',
+  '[data-e2e="nav-following"]',
+  '[data-e2e="nav-foryou"]',
+  '[data-e2e="nav-friends"]',
+  '[data-e2e="nav-explore"]',
+].join(', ');
+
+function normalizeTikTokHandle(text) {
+  return String(text || '').trim().replace(/^@+/, '').toLowerCase();
+}
+
+function isInsideExcludedProfileSection(el, boundary) {
+  if (!el || typeof el.closest !== 'function') return false;
+  const excluded = el.closest(PROFILE_EXCLUDED_SELECTOR);
+  if (!excluded) return false;
+  if (boundary && typeof boundary.contains === 'function' && !boundary.contains(excluded)) {
+    return false;
+  }
+  return excluded !== boundary;
+}
+
+function extractTikTokHandleFromHref(href) {
+  const match = String(href || '').match(/\\/@([A-Za-z0-9._-]+)(?:[/?#]|$)/);
+  return match ? match[1].toLowerCase() : '';
+}
+
+function hasOtherUserHandle(el, targetLower, boundary) {
+  if (!el || !targetLower) return false;
+  const ariaLabel = String(el.getAttribute && el.getAttribute('aria-label') || '');
+  const mentionMatches = ariaLabel.match(/(?:^|[^A-Za-z0-9._-])@([A-Za-z0-9._-]+)/g);
+  if (mentionMatches && mentionMatches.length > 0) {
+    const matchedTarget = mentionMatches.some((token) => normalizeTikTokHandle(token.slice(token.lastIndexOf('@'))) === targetLower);
+    if (!matchedTarget) return true;
+  }
+  if (typeof el.closest === 'function') {
+    const card = el.closest('li, article, [data-e2e*="card"], [data-e2e*="item"]');
+    if (card && card !== boundary && (!boundary || (typeof boundary.contains === 'function' && boundary.contains(card))) && typeof card.querySelectorAll === 'function') {
+      const links = Array.from(card.querySelectorAll('a[href*="/@"]'));
+      const handles = links.map((a) => extractTikTokHandleFromHref(a.getAttribute && a.getAttribute('href'))).filter(Boolean);
+      if (handles.length > 0 && !handles.includes(targetLower)) return true;
+    }
+  }
+  return false;
+}
+
+function detectUnavailableProfileMessage() {
+  const errEl = document.querySelector('[data-e2e="user-page-error"], [data-e2e="error-page"]');
+  if (errEl) {
+    const msg = cleanText(errEl.textContent || '', 160);
+    if (msg) return msg;
+  }
+  const main = document.querySelector('[data-e2e="user-page"], main');
+  if (main) {
+    const text = cleanText(main.textContent || '', 400);
+    if (/couldn['’]t find this account|account not found|account (?:is )?banned|user not found|找不到此账[号户]|此账[号户]不存在|账[号户]已被封禁|无法找到该账[号户]/i.test(text)) {
+      return text.slice(0, 120);
+    }
+  }
+  return '';
+}
+
+function findProfileHeaderRoot(username) {
+  const target = normalizeTikTokHandle(username);
+  if (!target) return null;
+
+  const titleCandidates = Array.from(
+    document.querySelectorAll('[data-e2e="user-title"], [data-e2e="user-page"] h1, main h1')
+  ).filter((el) => !isInsideExcludedProfileSection(el, null));
+
+  let matchedTitle = null;
+  for (const el of titleCandidates) {
+    if (normalizeTikTokHandle(el.textContent) === target) {
+      matchedTitle = el;
+      break;
+    }
+  }
+
+  const explicitTitles = Array.from(document.querySelectorAll('[data-e2e="user-title"]'))
+    .filter((el) => !isInsideExcludedProfileSection(el, null));
+  if (explicitTitles.length > 0 && !matchedTitle) {
+    return null;
+  }
+
+  const explicitHeaderSelectors = [
+    '[data-e2e="user-page-header"]',
+    '[data-e2e="user-info"]',
+    '[data-e2e="user-page"] header',
+    'main header',
+  ];
+  for (const sel of explicitHeaderSelectors) {
+    const candidates = Array.from(document.querySelectorAll(sel))
+      .filter((el) => !isInsideExcludedProfileSection(el, null));
+    for (const header of candidates) {
+      if (matchedTitle && typeof header.contains === 'function' && header.contains(matchedTitle)) {
+        return header;
+      }
+      if (!matchedTitle && typeof header.querySelector === 'function') {
+        const innerTitle = header.querySelector('[data-e2e="user-title"], h1');
+        if (innerTitle && normalizeTikTokHandle(innerTitle.textContent) === target) {
+          return header;
+        }
+      }
+    }
+  }
+
+  if (matchedTitle) {
+    let current = matchedTitle.parentElement;
+    for (let depth = 0; depth < 5 && current; depth++) {
+      const tag = String(current.tagName || '').toLowerCase();
+      if (tag === 'body' || tag === 'html') break;
+      const e2e = current.getAttribute ? String(current.getAttribute('data-e2e') || '') : '';
+      const isPageShell = tag === 'main' || e2e === 'user-page';
+      const hasExplicitFollowBtn = typeof current.querySelectorAll === 'function'
+        && Array.from(current.querySelectorAll('[data-e2e="follow-button"]'))
+          .some((btn) => !isInsideExcludedProfileSection(btn, current) && !hasOtherUserHandle(btn, target, current));
+      if (hasExplicitFollowBtn) {
+        return current;
+      }
+      if (isPageShell) break;
+      if (typeof current.querySelector === 'function' && current.querySelector(PROFILE_EXCLUDED_SELECTOR)) {
+        break;
+      }
+      const hasActionBtn = typeof current.querySelectorAll === 'function'
+        && Array.from(current.querySelectorAll('button, [role="button"]'))
+          .some((btn) => !isInsideExcludedProfileSection(btn, current) && !hasOtherUserHandle(btn, target, current));
+      if (hasActionBtn || tag === 'header' || e2e === 'user-page-header' || e2e === 'user-info') {
+        return current;
+      }
+      current = current.parentElement;
+    }
+    return matchedTitle.parentElement || matchedTitle;
+  }
+
+  return null;
+}
+
+function findProfileButtonByText(texts, root, username) {
+  if (!root || typeof root.querySelectorAll !== 'function') return null;
+  const targetLower = normalizeTikTokHandle(username);
+  const targets = new Set(texts);
+  const explicitButtons = Array.from(root.querySelectorAll('[data-e2e="follow-button"]'))
+    .filter((btn) => !isInsideExcludedProfileSection(btn, root) && !hasOtherUserHandle(btn, targetLower, root));
+  const candidates = explicitButtons.length > 0
+    ? explicitButtons
+    : Array.from(root.querySelectorAll('button, [role="button"]'))
+        .filter((btn) => !isInsideExcludedProfileSection(btn, root) && !hasOtherUserHandle(btn, targetLower, root));
+  for (const btn of candidates) {
+    const text = (btn.textContent || '').trim();
+    if (text) {
+      if (targets.has(text)) return btn;
+    } else {
+      const aria = String(btn.getAttribute && btn.getAttribute('aria-label') || '').trim();
+      if (aria && targets.has(aria)) return btn;
+    }
+  }
+  return null;
+}
+
+function profileButtonExists(texts, root, username) {
+  return findProfileButtonByText(texts, root, username) !== null;
 }
 
 function detectRateLimitPopup() {

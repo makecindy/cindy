@@ -233,6 +233,750 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  type FakeDomSpec = {
+    tag: string;
+    attrs?: Record<string, string>;
+    text?: string;
+    children?: FakeDomSpec[];
+    onClick?: (el: FakeDomEl) => void;
+  };
+  type FakeDomEl = {
+    tagName: string;
+    attrs: Record<string, string>;
+    textContent: string;
+    innerText: string;
+    parentElement: FakeDomEl | null;
+    children: FakeDomEl[];
+    getAttribute: (name: string) => string | null;
+    setAttribute: (name: string, value: string) => void;
+    removeAttribute: (name: string) => void;
+    matches: (selector: string) => boolean;
+    closest: (selector: string) => FakeDomEl | null;
+    contains: (node: FakeDomEl | null) => boolean;
+    querySelectorAll: (selector: string) => FakeDomEl[];
+    querySelector: (selector: string) => FakeDomEl | null;
+    click: () => void;
+  };
+  const buildFakeDom = (spec: FakeDomSpec, parent: FakeDomEl | null = null): FakeDomEl => {
+    const matchesSimple = (el: FakeDomEl, raw: string): boolean => {
+      const part = raw.trim();
+      if (!part) return false;
+      const tagMatch = part.match(/^[a-zA-Z0-9-]+/);
+      let rest = part;
+      if (tagMatch) {
+        if (el.tagName.toLowerCase() !== tagMatch[0].toLowerCase()) return false;
+        rest = part.slice(tagMatch[0].length);
+      }
+      const attrRe = /\[([a-zA-Z0-9_-]+)(?:([*^$]?=)"([^"]*)")?\]/g;
+      let consumed = '';
+      for (const m of rest.matchAll(attrRe)) {
+        consumed += m[0];
+        const actual = el.getAttribute(m[1]);
+        if (actual === null) return false;
+        if (m[2] === '=') { if (actual !== m[3]) return false; }
+        else if (m[2] === '$=') { if (!actual.endsWith(m[3])) return false; }
+        else if (m[2] === '^=') { if (!actual.startsWith(m[3])) return false; }
+        else if (m[2] === '*=') { if (!actual.includes(m[3])) return false; }
+      }
+      return consumed === rest;
+    };
+    const matchesOneSelector = (el: FakeDomEl, selector: string): boolean => {
+      const parts = selector.trim().split(/\s+/).filter(Boolean);
+      if (!parts.length || !matchesSimple(el, parts[parts.length - 1])) return false;
+      let cursor = el.parentElement;
+      for (let i = parts.length - 2; i >= 0; i--) {
+        while (cursor && !matchesSimple(cursor, parts[i])) cursor = cursor.parentElement;
+        if (!cursor) return false;
+        cursor = cursor.parentElement;
+      }
+      return true;
+    };
+    const matchesSelector = (el: FakeDomEl, selector: string): boolean =>
+      selector.split(',').some(part => matchesOneSelector(el, part));
+    const el: FakeDomEl = {
+      tagName: spec.tag.toUpperCase(),
+      attrs: { ...(spec.attrs ?? {}) },
+      textContent: spec.text ?? '',
+      innerText: spec.text ?? '',
+      parentElement: parent,
+      children: [],
+      getAttribute(name: string) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; },
+      setAttribute(name: string, value: string) { this.attrs[name] = value; },
+      removeAttribute(name: string) { delete this.attrs[name]; },
+      matches(selector: string) { return matchesSelector(this, selector); },
+      closest(selector: string) {
+        let cur: FakeDomEl | null = this;
+        while (cur) {
+          if (matchesSelector(cur, selector)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      contains(node: FakeDomEl | null) {
+        let cur = node;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      querySelectorAll(selector: string) {
+        const found: FakeDomEl[] = [];
+        const walk = (node: FakeDomEl) => {
+          for (const child of node.children) {
+            if (matchesSelector(child, selector)) found.push(child);
+            walk(child);
+          }
+        };
+        walk(this);
+        return found;
+      },
+      querySelector(selector: string) { return this.querySelectorAll(selector)[0] ?? null; },
+      click() { spec.onClick?.(this); },
+    };
+    el.children = (spec.children ?? []).map(child => buildFakeDom(child, el));
+    if (!spec.text && el.children.length) {
+      const joined = el.children.map(child => child.textContent).filter(Boolean).join(' ');
+      el.textContent = joined;
+      el.innerText = joined;
+    }
+    return el;
+  };
+
+  it('scopes Twitter follow, unfollow, and follow-batch to the target profile button in primaryColumn', async () => {
+    const createTwitterPage = (treesByUser: Record<string, () => FakeDomEl>) => {
+      let currentDoc: FakeDomEl | null = null;
+      return {
+        goto: async (url: string) => {
+          const user = new URL(url).pathname.replace(/^\/+/, '').toLowerCase();
+          currentDoc = treesByUser[user]?.() ?? buildFakeDom({ tag: 'body' });
+        },
+        wait: async () => {},
+        getCookies: async () => [{ name: 'ct0', value: 'fixture-ct0' }],
+        evaluate: async (js: string) => {
+          const doc = currentDoc!;
+          const document = {
+            body: doc,
+            querySelector: (selector: string) => doc.querySelector(selector),
+            querySelectorAll: (selector: string) => doc.querySelectorAll(selector),
+          };
+          return runInNewContext(js, { document, setTimeout: (run: () => void) => run() });
+        },
+      } as unknown as IPage;
+    };
+
+    const clickedSuspended: string[] = [];
+    const suspendedPage = createTwitterPage({
+      alice: () => buildFakeDom({
+        tag: 'body',
+        children: [
+          {
+            tag: 'div',
+            attrs: { 'data-testid': 'sidebarColumn' },
+            children: [{
+              tag: 'button',
+              attrs: { 'data-testid': '999-follow', 'aria-label': 'Follow @bob' },
+              text: 'Follow',
+              onClick: el => {
+                clickedSuspended.push('bob');
+                el.setAttribute('data-testid', '999-unfollow');
+                el.setAttribute('aria-label', 'Following @bob');
+              },
+            }],
+          },
+          {
+            tag: 'div',
+            attrs: { 'data-testid': 'primaryColumn' },
+            children: [
+              { tag: 'div', attrs: { 'data-testid': 'emptyState' }, text: 'Account suspended' },
+              {
+                tag: 'div',
+                attrs: { 'data-testid': 'UserCell' },
+                children: [{
+                  tag: 'button',
+                  attrs: { 'data-testid': '222-follow', 'aria-label': 'Follow @carol' },
+                  text: 'Follow',
+                  onClick: el => {
+                    clickedSuspended.push('carol');
+                    el.setAttribute('data-testid', '222-unfollow');
+                    el.setAttribute('aria-label', 'Following @carol');
+                  },
+                }],
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    await expect(executeAdapter('twitter/follow', { username: 'alice' }, suspendedPage)).rejects.toThrow(/unavailable|suspended/i);
+    await expect(executeAdapter('twitter/unfollow', { username: 'alice' }, suspendedPage)).rejects.toThrow(/unavailable|suspended/i);
+    expect(clickedSuspended).toEqual([]);
+
+    const clickedUnfollow: string[] = [];
+    const unfollowPage = createTwitterPage({
+      alice: () => {
+        const root = buildFakeDom({
+          tag: 'body',
+          children: [
+            {
+              tag: 'div',
+              attrs: { 'data-testid': 'sidebarColumn' },
+              children: [{
+                tag: 'button',
+                attrs: { 'data-testid': '999-follow', 'aria-label': 'Follow @bob' },
+                text: 'Follow',
+                onClick: () => { clickedUnfollow.push('bob'); },
+              }],
+            },
+            {
+              tag: 'div',
+              attrs: { 'data-testid': 'primaryColumn' },
+              children: [
+                {
+                  tag: 'div',
+                  attrs: { 'data-testid': 'placementTracking' },
+                  children: [{
+                    tag: 'button',
+                    attrs: { 'data-testid': '111-unfollow', 'aria-label': 'Following @Alice' },
+                    text: 'Following',
+                    onClick: el => {
+                      clickedUnfollow.push('alice-open');
+                      const confirm = buildFakeDom({
+                        tag: 'button',
+                        attrs: { 'data-testid': 'confirmationSheetConfirm' },
+                        text: 'Unfollow',
+                        onClick: () => {
+                          clickedUnfollow.push('alice-confirm');
+                          el.setAttribute('data-testid', '111-follow');
+                          el.setAttribute('aria-label', 'Follow @Alice');
+                          el.textContent = 'Follow';
+                        },
+                      }, root);
+                      root.children.push(confirm);
+                    },
+                  }],
+                },
+                {
+                  tag: 'div',
+                  attrs: { 'data-testid': 'UserCell' },
+                  children: [{
+                    tag: 'button',
+                    attrs: { 'data-testid': '222-follow', 'aria-label': 'Follow @carol' },
+                    text: 'Follow',
+                    onClick: () => { clickedUnfollow.push('carol'); },
+                  }],
+                },
+              ],
+            },
+          ],
+        });
+        return root;
+      },
+    });
+    const unfollowRes = await executeAdapter('twitter/unfollow', { username: 'alice' }, unfollowPage);
+    expect(unfollowRes).toEqual([{ status: 'success', message: 'Successfully unfollowed @alice.' }]);
+    expect(clickedUnfollow).toEqual(['alice-open', 'alice-confirm']);
+
+    const clickedUnconfirmedUnfollow: string[] = [];
+    const unconfirmedUnfollowPage = createTwitterPage({
+      alice: () => {
+        const root = buildFakeDom({
+          tag: 'body',
+          children: [
+            {
+              tag: 'div',
+              attrs: { 'data-testid': 'sidebarColumn' },
+              children: [{
+                tag: 'button',
+                attrs: { 'data-testid': '999-follow', 'aria-label': 'Follow @bob' },
+                text: 'Follow',
+              }],
+            },
+            {
+              tag: 'div',
+              attrs: { 'data-testid': 'primaryColumn' },
+              children: [{
+                tag: 'button',
+                attrs: { 'data-testid': '111-unfollow', 'aria-label': 'Following @alice' },
+                text: 'Following',
+                onClick: () => {
+                  clickedUnconfirmedUnfollow.push('alice-open');
+                  root.children.push(buildFakeDom({
+                    tag: 'button',
+                    attrs: { 'data-testid': 'confirmationSheetConfirm' },
+                    text: 'Unfollow',
+                    onClick: () => { clickedUnconfirmedUnfollow.push('alice-confirm'); },
+                  }, root));
+                },
+              }],
+            },
+          ],
+        });
+        return root;
+      },
+    });
+    await expect(executeAdapter('twitter/unfollow', { username: 'alice' }, unconfirmedUnfollowPage)).rejects.toThrow();
+    expect(clickedUnconfirmedUnfollow).toEqual(['alice-open', 'alice-confirm']);
+
+    const clickedBatch: string[] = [];
+    const batchPage = createTwitterPage({
+      alice: () => buildFakeDom({
+        tag: 'body',
+        children: [
+          {
+            tag: 'div',
+            attrs: { 'data-testid': 'sidebarColumn' },
+            children: [{
+              tag: 'button',
+              attrs: { 'data-testid': '999-follow', 'aria-label': 'Follow @bob' },
+              text: 'Follow',
+              onClick: el => {
+                clickedBatch.push('bob-on-alice');
+                el.setAttribute('data-testid', '999-unfollow');
+                el.setAttribute('aria-label', 'Following @bob');
+              },
+            }],
+          },
+          {
+            tag: 'div',
+            attrs: { 'data-testid': 'primaryColumn' },
+            children: [{ tag: 'div', attrs: { 'data-testid': 'emptyState' }, text: 'Account suspended' }],
+          },
+        ],
+      }),
+      dave: () => buildFakeDom({
+        tag: 'body',
+        children: [
+          {
+            tag: 'div',
+            attrs: { 'data-testid': 'sidebarColumn' },
+            children: [
+              {
+                tag: 'button',
+                attrs: { 'data-testid': '888-unfollow', 'aria-label': 'Following @stranger' },
+                text: 'Following',
+                onClick: () => { clickedBatch.push('stranger'); },
+              },
+              {
+                tag: 'button',
+                attrs: { 'data-testid': '999-follow', 'aria-label': 'Follow @bob' },
+                text: 'Follow',
+                onClick: () => { clickedBatch.push('bob-on-dave'); },
+              },
+            ],
+          },
+          {
+            tag: 'div',
+            attrs: { 'data-testid': 'primaryColumn' },
+            children: [{
+              tag: 'div',
+              attrs: { 'data-testid': 'placementTracking' },
+              children: [{
+                tag: 'button',
+                attrs: { 'data-testid': '444-follow', 'aria-label': 'Follow @Dave' },
+                text: 'Follow',
+                onClick: el => {
+                  clickedBatch.push('dave');
+                  el.setAttribute('data-testid', '444-unfollow');
+                  el.setAttribute('aria-label', 'Following @Dave');
+                },
+              }],
+            }],
+          },
+        ],
+      }),
+    });
+    const batchRes = await executeAdapter('twitter/follow-batch', { usernames: 'alice,dave', 'delay-ms': 0 }, batchPage);
+    expect(batchRes).toEqual([
+      expect.objectContaining({ username: 'alice', status: 'failed' }),
+      { username: 'dave', status: 'success', message: 'Successfully followed @dave.' },
+    ]);
+    expect(clickedBatch).toEqual(['dave']);
+
+    const clickedNormal: string[] = [];
+    const normalFollowPage = createTwitterPage({
+      alice: () => buildFakeDom({
+        tag: 'body',
+        children: [
+          {
+            tag: 'div',
+            attrs: { 'data-testid': 'sidebarColumn' },
+            children: [{
+              tag: 'button',
+              attrs: { 'data-testid': '888-unfollow', 'aria-label': 'Following @stranger' },
+              text: 'Following',
+              onClick: () => { clickedNormal.push('stranger'); },
+            }],
+          },
+          {
+            tag: 'div',
+            attrs: { 'data-testid': 'primaryColumn' },
+            children: [
+              {
+                tag: 'button',
+                attrs: { 'data-testid': '333-follow', 'aria-label': 'Follow @alice_fan' },
+                text: 'Follow',
+                onClick: () => { clickedNormal.push('alice_fan'); },
+              },
+              {
+                tag: 'button',
+                attrs: { 'data-testid': '111-follow', 'aria-label': 'Follow @Alice' },
+                text: 'Follow',
+                onClick: el => {
+                  clickedNormal.push('alice');
+                  el.setAttribute('data-testid', '111-unfollow');
+                  el.setAttribute('aria-label', 'Following @Alice');
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    const normalFollowRes = await executeAdapter('twitter/follow', { username: 'alice' }, normalFollowPage);
+    expect(normalFollowRes).toEqual([{ status: 'success', message: 'Successfully followed @alice.' }]);
+    expect(clickedNormal).toEqual(['alice']);
+
+    const unconfirmedFollowPage = createTwitterPage({
+      alice: () => buildFakeDom({
+        tag: 'body',
+        children: [
+          {
+            tag: 'div',
+            attrs: { 'data-testid': 'sidebarColumn' },
+            children: [{
+              tag: 'button',
+              attrs: { 'data-testid': '888-unfollow', 'aria-label': 'Following @stranger' },
+              text: 'Following',
+            }],
+          },
+          {
+            tag: 'div',
+            attrs: { 'data-testid': 'primaryColumn' },
+            children: [{
+              tag: 'button',
+              attrs: { 'data-testid': '111-follow', 'aria-label': 'Follow @alice' },
+              text: 'Follow',
+            }],
+          },
+        ],
+      }),
+    });
+    await expect(executeAdapter('twitter/follow', { username: 'alice' }, unconfirmedFollowPage)).rejects.toThrow();
+  });
+
+  it('scopes TikTok follow and unfollow to the target profile header and respects Requested state', async () => {
+    const createTikTokPage = (treeFactory: () => FakeDomEl) => {
+      let currentDoc: FakeDomEl | null = null;
+      return {
+        goto: async () => { currentDoc = treeFactory(); },
+        wait: async () => {},
+        evaluate: async (js: string) => {
+          const doc = currentDoc!;
+          let now = 1_700_000_000_000;
+          const document = {
+            cookie: 'sessionid=fixture-session',
+            body: doc,
+            querySelector: (selector: string) => doc.querySelector(selector),
+            querySelectorAll: (selector: string) => doc.querySelectorAll(selector),
+          };
+          const FakeDate = Object.assign((...args: ConstructorParameters<typeof Date>) => new Date(...args), {
+            now: () => now,
+          });
+          return runInNewContext(js, {
+            document,
+            Date: FakeDate,
+            setTimeout: (run: () => void, ms = 0) => {
+              now += Math.max(Number(ms) || 0, 1);
+              run();
+            },
+          });
+        },
+      } as unknown as IPage;
+    };
+
+    for (const label of ['Requested', '已申请']) {
+      const clickedRequested: string[] = [];
+      const requestedPage = createTikTokPage(() => buildFakeDom({
+        tag: 'body',
+        children: [
+          {
+            tag: 'div',
+            attrs: { 'data-e2e': 'user-page' },
+            children: [
+              {
+                tag: 'header',
+                attrs: { 'data-e2e': 'user-page-header' },
+                children: [
+                  { tag: 'h1', attrs: { 'data-e2e': 'user-title' }, text: 'alice' },
+                  { tag: 'button', attrs: { 'data-e2e': 'follow-button' }, text: label, onClick: () => { clickedRequested.push('alice'); } },
+                ],
+              },
+              {
+                tag: 'section',
+                attrs: { 'data-e2e': 'suggest-accounts' },
+                children: [{
+                  tag: 'div',
+                  attrs: { 'data-e2e': 'user-card' },
+                  children: [
+                    { tag: 'a', attrs: { href: '/@bob' }, text: '@bob' },
+                    {
+                      tag: 'button',
+                      text: 'Follow',
+                      onClick: el => {
+                        clickedRequested.push('bob');
+                        el.textContent = 'Following';
+                      },
+                    },
+                  ],
+                }],
+              },
+            ],
+          },
+        ],
+      }));
+      const requestedRes = await executeAdapter('tiktok/follow', { username: 'alice' }, requestedPage);
+      expect(requestedRes).toEqual([{ username: 'alice', url: 'https://www.tiktok.com/@alice', result: 'already-following' }]);
+      expect(clickedRequested).toEqual([]);
+    }
+
+    const clickedNotFollowing: string[] = [];
+    const notFollowingPage = createTikTokPage(() => buildFakeDom({
+      tag: 'body',
+      children: [
+        {
+          tag: 'nav',
+          children: [{
+            tag: 'button',
+            text: 'Following',
+            onClick: el => {
+              clickedNotFollowing.push('nav-following');
+              el.textContent = 'Follow';
+            },
+          }],
+        },
+        {
+          tag: 'aside',
+          attrs: { 'data-e2e': 'suggest-accounts' },
+          children: [{
+            tag: 'div',
+            attrs: { 'data-e2e': 'user-card' },
+            children: [
+              { tag: 'a', attrs: { href: '/@carol' }, text: '@carol' },
+              {
+                tag: 'button',
+                text: 'Following',
+                onClick: el => {
+                  clickedNotFollowing.push('carol');
+                  el.textContent = 'Follow';
+                },
+              },
+            ],
+          }],
+        },
+        {
+          tag: 'div',
+          attrs: { 'data-e2e': 'user-page' },
+          children: [{
+            tag: 'header',
+            attrs: { 'data-e2e': 'user-page-header' },
+            children: [
+              { tag: 'h1', attrs: { 'data-e2e': 'user-title' }, text: 'alice' },
+              { tag: 'button', attrs: { 'data-e2e': 'follow-button' }, text: 'Follow', onClick: () => { clickedNotFollowing.push('alice'); } },
+            ],
+          }],
+        },
+      ],
+    }));
+    const notFollowingRes = await executeAdapter('tiktok/unfollow', { username: 'alice' }, notFollowingPage);
+    expect(notFollowingRes).toEqual([{ username: 'alice', url: 'https://www.tiktok.com/@alice', result: 'already-not-following' }]);
+    expect(clickedNotFollowing).toEqual([]);
+
+    const clickedNormalFollow: string[] = [];
+    const normalTikTokFollowPage = createTikTokPage(() => buildFakeDom({
+      tag: 'body',
+      children: [
+        { tag: 'nav', children: [{ tag: 'button', text: 'Following' }] },
+        {
+          tag: 'aside',
+          attrs: { 'data-e2e': 'suggest-accounts' },
+          children: [{
+            tag: 'button',
+            text: 'Follow',
+            onClick: () => { clickedNormalFollow.push('bob'); },
+          }],
+        },
+        {
+          tag: 'div',
+          attrs: { 'data-e2e': 'user-page' },
+          children: [{
+            tag: 'div',
+            children: [
+              { tag: 'h1', attrs: { 'data-e2e': 'user-title' }, text: 'Alice' },
+              {
+                tag: 'button',
+                attrs: { 'data-e2e': 'follow-button' },
+                text: 'Follow',
+                onClick: el => {
+                  clickedNormalFollow.push('alice');
+                  el.textContent = 'Following';
+                },
+              },
+            ],
+          }],
+        },
+      ],
+    }));
+    const normalTikTokFollowRes = await executeAdapter('tiktok/follow', { username: 'alice' }, normalTikTokFollowPage);
+    expect(normalTikTokFollowRes).toEqual([{ username: 'alice', url: 'https://www.tiktok.com/@alice', result: 'followed' }]);
+    expect(clickedNormalFollow).toEqual(['alice']);
+
+    const clickedPrivateFollow: string[] = [];
+    const privateTikTokFollowPage = createTikTokPage(() => buildFakeDom({
+      tag: 'body',
+      children: [{
+        tag: 'div',
+        attrs: { 'data-e2e': 'user-page' },
+        children: [{
+          tag: 'header',
+          attrs: { 'data-e2e': 'user-page-header' },
+          children: [
+            { tag: 'h1', attrs: { 'data-e2e': 'user-title' }, text: 'alice' },
+            {
+              tag: 'button',
+              attrs: { 'data-e2e': 'follow-button' },
+              text: 'Follow',
+              onClick: el => {
+                clickedPrivateFollow.push('alice');
+                el.textContent = 'Requested';
+              },
+            },
+          ],
+        }],
+      }],
+    }));
+    const privateTikTokFollowRes = await executeAdapter('tiktok/follow', { username: 'alice' }, privateTikTokFollowPage);
+    expect(privateTikTokFollowRes).toEqual([{ username: 'alice', url: 'https://www.tiktok.com/@alice', result: 'followed' }]);
+    expect(clickedPrivateFollow).toEqual(['alice']);
+
+    const clickedNormalUnfollow: string[] = [];
+    const normalTikTokUnfollowPage = createTikTokPage(() => {
+      const root = buildFakeDom({
+        tag: 'body',
+        children: [
+          {
+            tag: 'aside',
+            attrs: { 'data-e2e': 'suggest-accounts' },
+            children: [
+              { tag: 'button', text: 'Follow', onClick: () => { clickedNormalUnfollow.push('bob'); } },
+              { tag: 'button', text: 'Following', onClick: () => { clickedNormalUnfollow.push('carol'); } },
+            ],
+          },
+          {
+            tag: 'div',
+            attrs: { 'data-e2e': 'user-page' },
+            children: [{
+              tag: 'header',
+              attrs: { 'data-e2e': 'user-page-header' },
+              children: [
+                { tag: 'h1', attrs: { 'data-e2e': 'user-title' }, text: 'alice' },
+                {
+                  tag: 'button',
+                  attrs: { 'data-e2e': 'follow-button' },
+                  text: 'Following',
+                  onClick: el => {
+                    clickedNormalUnfollow.push('alice-open');
+                    const dialog = buildFakeDom({
+                      tag: 'div',
+                      attrs: { role: 'dialog' },
+                      children: [{
+                        tag: 'button',
+                        text: 'Unfollow',
+                        onClick: () => {
+                          clickedNormalUnfollow.push('alice-confirm');
+                          el.textContent = 'Follow';
+                        },
+                      }],
+                    }, root);
+                    root.children.push(dialog);
+                  },
+                },
+              ],
+            }],
+          },
+        ],
+      });
+      return root;
+    });
+    const normalTikTokUnfollowRes = await executeAdapter('tiktok/unfollow', { username: 'alice' }, normalTikTokUnfollowPage);
+    expect(normalTikTokUnfollowRes).toEqual([{ username: 'alice', url: 'https://www.tiktok.com/@alice', result: 'unfollowed' }]);
+    expect(clickedNormalUnfollow).toEqual(['alice-open', 'alice-confirm']);
+
+    const clickedMissing: string[] = [];
+    const missingTikTokPage = createTikTokPage(() => buildFakeDom({
+      tag: 'body',
+      children: [
+        {
+          tag: 'div',
+          attrs: { 'data-e2e': 'user-page' },
+          children: [
+            { tag: 'div', attrs: { 'data-e2e': 'user-page-error' }, text: "Couldn't find this account" },
+            {
+              tag: 'section',
+              attrs: { 'data-e2e': 'suggest-accounts' },
+              children: [
+                { tag: 'button', text: 'Follow', onClick: () => { clickedMissing.push('bob'); } },
+                { tag: 'button', text: 'Following', onClick: () => { clickedMissing.push('carol'); } },
+              ],
+            },
+          ],
+        },
+      ],
+    }));
+    await expect(executeAdapter('tiktok/follow', { username: 'alice' }, missingTikTokPage)).rejects.toThrow(/unavailable|find this account/i);
+    await expect(executeAdapter('tiktok/unfollow', { username: 'alice' }, missingTikTokPage)).rejects.toThrow(/unavailable|find this account/i);
+    expect(clickedMissing).toEqual([]);
+
+    const clickedWrongProfile: string[] = [];
+    const wrongProfileTikTokPage = createTikTokPage(() => buildFakeDom({
+      tag: 'body',
+      children: [{
+        tag: 'div',
+        attrs: { 'data-e2e': 'user-page' },
+        children: [{
+          tag: 'header',
+          attrs: { 'data-e2e': 'user-page-header' },
+          children: [
+            { tag: 'h1', attrs: { 'data-e2e': 'user-title' }, text: 'otheruser' },
+            { tag: 'button', attrs: { 'data-e2e': 'follow-button' }, text: 'Follow', onClick: () => { clickedWrongProfile.push('otheruser'); } },
+          ],
+        }],
+      }],
+    }));
+    await expect(executeAdapter('tiktok/follow', { username: 'alice' }, wrongProfileTikTokPage)).rejects.toThrow(/not found/i);
+    expect(clickedWrongProfile).toEqual([]);
+
+    const unconfirmedTikTokFollowPage = createTikTokPage(() => buildFakeDom({
+      tag: 'body',
+      children: [
+        { tag: 'nav', children: [{ tag: 'button', text: 'Following' }] },
+        {
+          tag: 'div',
+          attrs: { 'data-e2e': 'user-page' },
+          children: [{
+            tag: 'header',
+            attrs: { 'data-e2e': 'user-page-header' },
+            children: [
+              { tag: 'h1', attrs: { 'data-e2e': 'user-title' }, text: 'alice' },
+              { tag: 'button', attrs: { 'data-e2e': 'follow-button' }, text: 'Follow' },
+            ],
+          }],
+        },
+      ],
+    }));
+    await expect(executeAdapter('tiktok/follow', { username: 'alice' }, unconfirmedTikTokFollowPage)).rejects.toThrow(/STATE_VERIFY_FAIL/);
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');

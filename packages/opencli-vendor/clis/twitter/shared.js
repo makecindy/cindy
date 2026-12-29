@@ -112,6 +112,64 @@ export function buildTwitterArticleScopeSource(tweetId) {
     `;
 }
 
+export function buildTwitterProfileFollowScopeSource(username) {
+    const escapedTarget = String(username).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const mentionPattern = `(?:^|[^A-Za-z0-9_])@${escapedTarget}(?![A-Za-z0-9_])`;
+    return `
+        const __twTargetUsername = ${JSON.stringify(username)};
+        const __twTargetLower = __twTargetUsername.toLowerCase();
+        const __twMentionRe = new RegExp(${JSON.stringify(mentionPattern)}, 'i');
+        const __twAnyMentionRe = /(?:^|[^A-Za-z0-9_])@[A-Za-z0-9_]{1,15}(?![A-Za-z0-9_])/;
+        const __twGetPrimary = () => document.querySelector('[data-testid="primaryColumn"]');
+        const __twGetTestIdPrefix = (btn) => {
+            const testId = String(btn?.getAttribute?.('data-testid') || '');
+            const match = testId.match(/^(.+)-(follow|unfollow|pending)$/i);
+            return match ? match[1].toLowerCase() : null;
+        };
+        const __twIsTargetFollowButton = (btn, expectedPrefix) => {
+            if (!btn) return false;
+            if (typeof btn.closest === 'function' && btn.closest('[data-testid="UserCell"], article, aside, [data-testid="sidebarColumn"]')) {
+                return false;
+            }
+            const prefix = __twGetTestIdPrefix(btn);
+            if (expectedPrefix && prefix && prefix !== expectedPrefix) {
+                return false;
+            }
+            const ariaLabel = String(btn.getAttribute?.('aria-label') || '').trim();
+            if (ariaLabel) {
+                if (__twMentionRe.test(ariaLabel)) return true;
+                if (__twAnyMentionRe.test(ariaLabel)) return false;
+            }
+            if (prefix && prefix === __twTargetLower) return true;
+            return false;
+        };
+        const __twFindTargetButton = (kind, expectedPrefix) => {
+            const primary = __twGetPrimary();
+            if (!primary) return null;
+            const selector = kind === 'follow'
+                ? '[data-testid$="-follow"]'
+                : kind === 'pending'
+                    ? '[data-testid$="-pending"]'
+                    : '[data-testid$="-unfollow"]';
+            const buttons = Array.from(primary.querySelectorAll(selector));
+            return buttons.find((btn) => __twIsTargetFollowButton(btn, expectedPrefix)) || null;
+        };
+        const __twFindTargetFollowingOrPending = (expectedPrefix) =>
+            __twFindTargetButton('unfollow', expectedPrefix) || __twFindTargetButton('pending', expectedPrefix);
+        const __twDetectProfileUnavailable = () => {
+            const primary = __twGetPrimary();
+            if (!primary) return null;
+            const emptyState = primary.querySelector('[data-testid="emptyState"]');
+            if (!emptyState) return null;
+            const text = String(emptyState.textContent || emptyState.innerText || '').trim();
+            if (/account suspended|doesn['’]t exist|does not exist|suspended|unavailable|冻结|停用|不存在|已暂停/i.test(text)) {
+                return text;
+            }
+            return null;
+        };
+    `;
+}
+
 export function sanitizeQueryId(resolved, fallbackId) {
     return typeof resolved === 'string' && QUERY_ID_PATTERN.test(resolved) ? resolved : fallbackId;
 }

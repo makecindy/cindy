@@ -37,44 +37,60 @@ function buildUnfollowScript(username) {
   ensureLoggedInOrThrow();
   ensureNoRateLimitOrThrow();
 
-  const FOLLOW_LABELS = ['Follow', '关注', 'フォロー'];
+  const FOLLOW_LABELS = ['Follow', 'Follow back', '关注', '回关', 'フォロー', 'フォローバック'];
   const FOLLOWING_LABELS = ['Following', '已关注', 'フォロー中'];
   const FRIENDS_LABELS = ['Friends', '互关', 'フレンド'];
-  const RELATION_LABELS = FOLLOWING_LABELS.concat(FRIENDS_LABELS);
-  const CONFIRM_LABELS = ['Unfollow', '取消关注'];
+  const REQUESTED_LABELS = ['Requested', 'Pending', '已申请', '已请求', '请求中', '待通过', 'リクエスト済み'];
+  const RELATION_LABELS = FOLLOWING_LABELS.concat(FRIENDS_LABELS, REQUESTED_LABELS);
+  const CONFIRM_LABELS = ['Unfollow', '取消关注', 'フォロー解除'];
 
-  // Idempotent fast path: not currently following.
-  if (!buttonExists(RELATION_LABELS) && buttonExists(FOLLOW_LABELS)) {
+  const getHeaderRoot = () => findProfileHeaderRoot(username);
+  const headerRoot = getHeaderRoot();
+  if (!headerRoot) {
+    const unavailable = detectUnavailableProfileMessage();
+    throw new Error(
+      unavailable
+        ? 'BUTTON_NOT_FOUND: Profile for @' + username + ' is unavailable (' + unavailable + ')'
+        : 'BUTTON_NOT_FOUND: Profile header for @' + username + ' not found (account may not exist, be banned, or page did not load)'
+    );
+  }
+
+  if (!profileButtonExists(RELATION_LABELS, headerRoot, username) && profileButtonExists(FOLLOW_LABELS, headerRoot, username)) {
     return [{ username, url: ${JSON.stringify(TIKTOK_HOST)} + '/@' + encodeURIComponent(username), result: 'already-not-following' }];
   }
 
-  const relationBtn = findButtonByText(RELATION_LABELS);
+  const relationBtn = findProfileButtonByText(RELATION_LABELS, headerRoot, username);
   if (!relationBtn) {
-    // Neither Follow nor Following — page may not have rendered, or
-    // private account / blocked: refuse to silently succeed.
-    throw new Error('BUTTON_NOT_FOUND: neither Follow nor Following button found (page not rendered, blocked, or selectors changed)');
+    throw new Error('BUTTON_NOT_FOUND: neither Follow nor Following button found in profile header for @' + username + ' (page not rendered, blocked, or selectors changed)');
   }
 
   const target = relationBtn.closest('button') || relationBtn.closest('[role="button"]') || relationBtn;
   target.click();
 
-  // TikTok shows a confirm-unfollow dialog. Wait for it to render.
-  const dialogShown = await waitFor(() => buttonExists(CONFIRM_LABELS), { timeoutMs: 3000 });
-  if (dialogShown) {
-    const confirmBtn = findButtonByText(CONFIRM_LABELS);
-    if (!confirmBtn) {
-      throw new Error('BUTTON_NOT_FOUND: confirm-unfollow dialog detected but confirm button could not be located');
+  let confirmBtn = null;
+  await waitFor(() => {
+    const root = getHeaderRoot() || headerRoot;
+    if (profileButtonExists(FOLLOW_LABELS, root, username) && !profileButtonExists(RELATION_LABELS, root, username)) {
+      return true;
     }
+    const dialogRoot = document.querySelector('[role="dialog"]');
+    confirmBtn = findButtonByText(CONFIRM_LABELS, dialogRoot || document);
+    return confirmBtn !== null;
+  }, { timeoutMs: 3000 });
+  if (confirmBtn) {
     confirmBtn.click();
   }
 
   const flipped = await waitFor(
-    () => buttonExists(FOLLOW_LABELS) && !buttonExists(RELATION_LABELS),
+    () => {
+      const root = getHeaderRoot() || headerRoot;
+      return profileButtonExists(FOLLOW_LABELS, root, username) && !profileButtonExists(RELATION_LABELS, root, username);
+    },
     { timeoutMs: 5000 },
   );
   if (!flipped) {
     ensureNoRateLimitOrThrow();
-    throw new Error('STATE_VERIFY_FAIL: relation did not flip back to Follow within 5s; unfollow may not have been recorded');
+    throw new Error('STATE_VERIFY_FAIL: relation for @' + username + ' did not flip back to Follow within 5s; unfollow may not have been recorded');
   }
 
   ensureNoRateLimitOrThrow();

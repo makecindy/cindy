@@ -1,5 +1,6 @@
 import { CommandExecutionError, TimeoutError } from '@jackwener/opencli/errors';
 import { cli, Strategy } from '@jackwener/opencli/registry';
+import { buildTwitterProfileFollowScopeSource } from './shared.js';
 cli({
     site: 'twitter',
     name: 'follow',
@@ -15,43 +16,54 @@ cli({
     func: async (page, kwargs) => {
         if (!page)
             throw new CommandExecutionError('Browser session required for twitter follow');
-        const username = kwargs.username.replace(/^@/, '');
+        const username = String(kwargs.username ?? '').trim().replace(/^@+/, '');
+        if (!username)
+            throw new CommandExecutionError('Twitter username is required');
         await page.goto(`https://x.com/${username}`);
         await page.wait({ selector: '[data-testid="primaryColumn"]' });
         const result = await page.evaluate(`(async () => {
         let writeStarted = false;
         try {
+            ${buildTwitterProfileFollowScopeSource(username)}
             let attempts = 0;
             let followBtn = null;
-            let unfollowTestId = null;
+            if (!__twGetPrimary()) {
+                return { ok: false, message: 'Could not find profile surface for @' + __twTargetUsername + '. Are you logged in?' };
+            }
 
             while (attempts < 20) {
-                // Check if already following (button shows screen_name-unfollow)
-                unfollowTestId = document.querySelector('[data-testid$="-unfollow"]');
-                if (unfollowTestId) {
-                    return { ok: true, message: 'Already following @${username}.' };
+                if (!__twGetPrimary()) {
+                    return { ok: false, message: 'Could not find profile surface for @' + __twTargetUsername + '. Are you logged in?' };
+                }
+                const existingBtn = __twFindTargetFollowingOrPending();
+                if (existingBtn) {
+                    return { ok: true, message: 'Already following @' + __twTargetUsername + '.' };
                 }
 
-                // Look for the Follow button
-                followBtn = document.querySelector('[data-testid$="-follow"]');
+                followBtn = __twFindTargetButton('follow');
                 if (followBtn) break;
+
+                const unavailable = __twDetectProfileUnavailable();
+                if (unavailable) {
+                    return { ok: false, message: 'Account @' + __twTargetUsername + ' is unavailable: ' + unavailable };
+                }
 
                 await new Promise(r => setTimeout(r, 500));
                 attempts++;
             }
 
             if (!followBtn) {
-                return { ok: false, message: 'Could not find Follow button. Are you logged in?' };
+                return { ok: false, message: 'Could not find Follow button for @' + __twTargetUsername + '. Account may not exist, be suspended, or you may not be logged in.' };
             }
 
+            const clickedPrefix = __twGetTestIdPrefix(followBtn);
             writeStarted = true;
             followBtn.click();
             await new Promise(r => setTimeout(r, 1500));
 
-            // Verify
-            const verify = document.querySelector('[data-testid$="-unfollow"]');
+            const verify = __twFindTargetFollowingOrPending(clickedPrefix);
             if (verify) {
-                return { ok: true, message: 'Successfully followed @${username}.' };
+                return { ok: true, message: 'Successfully followed @' + __twTargetUsername + '.' };
             } else {
                 return { ok: false, unconfirmed: true, message: 'Follow action initiated but UI did not update.' };
             }

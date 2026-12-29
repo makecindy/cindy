@@ -1,6 +1,6 @@
 import { ArgumentError, AuthRequiredError, CommandExecutionError } from '@jackwener/opencli/errors';
 import { cli, Strategy } from '@jackwener/opencli/registry';
-import { unwrapBrowserResult } from './shared.js';
+import { buildTwitterProfileFollowScopeSource, unwrapBrowserResult } from './shared.js';
 
 const USERNAME_RE = /^[A-Za-z0-9_]{1,15}$/;
 const DEFAULT_DELAY_MS = 3000;
@@ -35,16 +35,28 @@ export function parseBatchUsernames(input) {
 async function readFollowState(page, username) {
     return unwrapBrowserResult(await page.evaluate(`(async () => {
         try {
+            ${buildTwitterProfileFollowScopeSource(username)}
+            if (!__twGetPrimary()) {
+                return { ok: false, followButtonVisible: false, message: 'Could not find profile surface for @' + __twTargetUsername + '. Are you logged in?' };
+            }
             let attempts = 0;
             while (attempts < 20) {
-                const unfollowBtn = document.querySelector('[data-testid$="-unfollow"]');
-                if (unfollowBtn) {
-                    return { ok: true, status: 'noop', message: 'Already following @${username}.' };
+                if (!__twGetPrimary()) {
+                    return { ok: false, followButtonVisible: false, message: 'Could not find profile surface for @' + __twTargetUsername + '. Are you logged in?' };
+                }
+                const existingBtn = __twFindTargetFollowingOrPending();
+                if (existingBtn) {
+                    return { ok: true, status: 'noop', message: 'Already following @' + __twTargetUsername + '.' };
                 }
 
-                const followBtn = document.querySelector('[data-testid$="-follow"]');
+                const followBtn = __twFindTargetButton('follow');
                 if (followBtn) {
                     return { ok: false, followButtonVisible: true };
+                }
+
+                const unavailable = __twDetectProfileUnavailable();
+                if (unavailable) {
+                    return { ok: false, followButtonVisible: false, message: 'Account @' + __twTargetUsername + ' is unavailable: ' + unavailable };
                 }
 
                 await new Promise(r => setTimeout(r, 500));
@@ -61,17 +73,19 @@ async function readFollowState(page, username) {
 async function clickFollowAndVerify(page, username) {
     return unwrapBrowserResult(await page.evaluate(`(async () => {
         try {
-            const followBtn = document.querySelector('[data-testid$="-follow"]');
+            ${buildTwitterProfileFollowScopeSource(username)}
+            const followBtn = __twFindTargetButton('follow');
             if (!followBtn) {
-                return { ok: false, retryAfterRefresh: true, message: 'Could not find Follow button after loading profile.' };
+                return { ok: false, retryAfterRefresh: true, message: 'Could not find Follow button for @' + __twTargetUsername + ' after loading profile.' };
             }
 
+            const clickedPrefix = __twGetTestIdPrefix(followBtn);
             followBtn.click();
             for (let attempts = 0; attempts < 20; attempts++) {
                 await new Promise(r => setTimeout(r, 500));
-                const verify = document.querySelector('[data-testid$="-unfollow"]');
+                const verify = __twFindTargetFollowingOrPending(clickedPrefix);
                 if (verify) {
-                    return { ok: true, status: 'success', message: 'Successfully followed @${username}.' };
+                    return { ok: true, status: 'success', message: 'Successfully followed @' + __twTargetUsername + '.' };
                 }
             }
 
@@ -99,7 +113,7 @@ export async function followOne(page, username) {
         }
     }
     if (!result.ok && !result.message) {
-        result = { ...result, message: 'Could not find Follow button. Are you logged in?' };
+        result = { ...result, message: `Could not find Follow button for @${username}. Account may not exist, be suspended, or you may not be logged in.` };
     }
 
     if (result.ok) {

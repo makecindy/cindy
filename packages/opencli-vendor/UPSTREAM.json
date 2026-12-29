@@ -303,6 +303,27 @@
     },
     "clis/twitter/reply-dm.js": {
       "upstreamSha256": "05b84cbb7c32c5ef0abd6011e14ae87f4e555befce37e646a45d101d1fa75302"
+    },
+    "clis/twitter/shared.js": {
+      "upstreamSha256": "42b2b9300223584ec079a9fa4010b23c0d75b737de1803d084c8a3f716f6e2cc"
+    },
+    "clis/twitter/follow.js": {
+      "upstreamSha256": "bf9ede982c272722cb06d857e48b90547577d34b7e5db6af1222c1fd578ad062"
+    },
+    "clis/twitter/unfollow.js": {
+      "upstreamSha256": "5865af9795ffadbd03643ed6fa3b2aacc9e8dbc541fa1beb0cb27a9ec58332e2"
+    },
+    "clis/twitter/follow-batch.js": {
+      "upstreamSha256": "217e6b582fe157131eabf416b5ae70af8d792ec88588b804026633d41e3bd97d"
+    },
+    "clis/tiktok/utils.js": {
+      "upstreamSha256": "e10184044ac795d4148a86cc268cc0972f3193add7be0ffa07022ab9757b2fe0"
+    },
+    "clis/tiktok/follow.js": {
+      "upstreamSha256": "eaff248725bacb95f3430ba1a27ad727abcc720f89c10d39b633c545ad39aa67"
+    },
+    "clis/tiktok/unfollow.js": {
+      "upstreamSha256": "5af93d10b20aac16be3fa6885613f36a7dd3211e5f7f0512cb1146a2bf3c5d8c"
     }
   },
   "files": {
@@ -1304,7 +1325,7 @@
     "clis/tiktok/comment.js": "47b0e838b5b2fcce4c49234ebcb7060798a3d4efd2ee952947872e2938daeae0",
     "clis/tiktok/creator-videos.js": "d4a190e4f9747ee2eaba62d7437bdf14c1d02a2e2da82e4265aa9423a0a8dd7c",
     "clis/tiktok/explore.js": "9400960d279912d7f301a3d31aacbe9d3b1cb24bfb8c6605d12f81f0a64f2686",
-    "clis/tiktok/follow.js": "eaff248725bacb95f3430ba1a27ad727abcc720f89c10d39b633c545ad39aa67",
+    "clis/tiktok/follow.js": "d1840f017e170a990b900450f6097184c3a33147edd5c7bf53deb3bfcfe506ad",
     "clis/tiktok/following.js": "a7f118d18aad591a032d26ceb90ee299e9168609a82feeadd42edfdc2a1821a9",
     "clis/tiktok/friends.js": "111efc00bcc679557d1c94e2fb2d32974b6e16bd45ebec59d5f0cfc64cce4844",
     "clis/tiktok/like.js": "17e8e35790f699fd42ddb14b9b28c05eca6a720595e9a36878cfc15e13579cb5",
@@ -1313,11 +1334,11 @@
     "clis/tiktok/profile.js": "65d7632b4e790d8edf810f1b0b28bfe21ee70a0cd1400d98f5e64ec4ec0529f6",
     "clis/tiktok/save.js": "3855377b4258580600ae8ac5dd2888d6ea13d090460e71754ba838d84a088cc0",
     "clis/tiktok/search.js": "3ff09c17df589d014ec94fef4febd4018cd597f5512c6e0f8ba88601ff712309",
-    "clis/tiktok/unfollow.js": "5af93d10b20aac16be3fa6885613f36a7dd3211e5f7f0512cb1146a2bf3c5d8c",
+    "clis/tiktok/unfollow.js": "b1c10e2190091b881540f96980cb7a38f9e91b16d0c884c6b403c2b899e006c9",
     "clis/tiktok/unlike.js": "25290cfd85f504481640d33b82464e4fe105870f50750ad189077f897372e6df",
     "clis/tiktok/unsave.js": "2bb82f75083ea2e0378d7efe956c32c40084222f3ba01db932f5f9614c0009f9",
     "clis/tiktok/user.js": "e1f18e4b455abb3725b54d846511d5572f436c4968810eaa1ca69269e999cf80",
-    "clis/tiktok/utils.js": "e10184044ac795d4148a86cc268cc0972f3193add7be0ffa07022ab9757b2fe0",
+    "clis/tiktok/utils.js": "566c8882a1d6e8892de1bb24052d36293a2b4937c9bef117f71a94bcbeddb29a",
     "clis/toutiao/articles.js": "b8e6bbdc0e235d56b8d84abd648afb30e3dfa95fc39538567e8291ad573bc058",
     "clis/toutiao/auth.js": "d72f98bdb447b0eb957649c5ed82f342edbdd2ab0a526bbe7dba9adbb4d1b08b",
     "clis/toutiao/hot.js": "6a3c1710a605e1fbcf41ed628eb55ad38f42181d19e130bb7e0149bb2114a75b",
@@ -1352,8 +1373,8 @@
     "clis/twitter/delete.js": "a705c98df94f952e35b4d85da1b40a1227e6dd71e6fc488043c4364b7cb0857a",
     "clis/twitter/device-follow.js": "9034f37c6f71fb7c56a1f6f505e3aeeb02b4fb833c55e4380381ba8f5d113889",
     "clis/twitter/download.js": "58ca0d21ff3ef97254c606e1a816f8ac1d6756dcfc02c58a9f8a1837fe22d3d4",
-    "clis/twitter/follow-batch.js": "217e6b582fe157131eabf416b5ae70af8d792ec88588b804026633d41e3bd97d",
-    "clis/twitter/follow.js": "bf9ede982c272722cb06d857e48b90547577d34b7e5db6af1222c1fd578ad062",
+    "clis/twitter/follow-batch.js": "14c05cde9a849be8aa6eb78a65e1947a60a40e6deaf9668f829bc6e09efab40b",
+    "clis/twitter/follow.js": "71b9c66008b8f1d690f62590419e594781484b2dee858014d4183dea6b091716",
     "clis/twitter/followers.js": "666a49f696a51db75661018adca569dca6a899c948434c340ce555c9a58fe33c",
     "clis/twitter/following.js": "8837ea224c0e3619594c6109396d6831bc52451c150232ebba12b7989dfc8aa6",
     "clis/twitter/hide-reply.js": "c4fa23b98b57ea345c702dd6075ae1dc09961dffaf13e58f4cf88ed312db02b2",
@@ -1379,14 +1400,14 @@
     "clis/twitter/reply.js": "fde66524f411fe431cb0582cd7fdec7aa9b8bdd972393760017e5018c403bb3d",
     "clis/twitter/retweet.js": "ba2b5924d3a847e2865c1ba5b3ba1e90b7e30561e5b6d6531ad4bb1ce9f68042",
     "clis/twitter/search.js": "4934ccd483c965cb6849b2cf8f97785dc2d6a564beb231919ebc7973f4b78193",
-    "clis/twitter/shared.js": "42b2b9300223584ec079a9fa4010b23c0d75b737de1803d084c8a3f716f6e2cc",
+    "clis/twitter/shared.js": "90cbaaedce3b60d992cfa09825761ff26ec60b7eb5deef7271aa2642b7fd4839",
     "clis/twitter/thread.js": "93e704176abdda8437accc95464af02adf1582a8f9eba48428d7ecde9bf1c525",
     "clis/twitter/timeline.js": "483e6e78dc121a2eef0d12d7836239888a8e14e3e405c23d0239dbb916b3c9dc",
     "clis/twitter/trending.js": "1ad0d7114b23787ad5c7677dc718460e06c81151e2081525f2478522426c43e5",
     "clis/twitter/tweets.js": "c1d710e5d76a9b3b7ed9f62c95b10a689cd5e0cc3be30e51cd610ec0111ee169",
     "clis/twitter/unblock.js": "96c56e8c5d6b77db0e819c36314cb583a93d87e3c34688a4b3d3243cda1cae47",
     "clis/twitter/unbookmark.js": "9cf4cac2130a3fddeeee559940184536f05ca647a2aaf347f16c23bc5507b574",
-    "clis/twitter/unfollow.js": "5865af9795ffadbd03643ed6fa3b2aacc9e8dbc541fa1beb0cb27a9ec58332e2",
+    "clis/twitter/unfollow.js": "7fbe33528036fc129c7b558d128274e6bb322a1d6c6405a560af5931d1638a98",
     "clis/twitter/unlike.js": "183aaf8d883fe57d504e28f41ad46aaaa6e639d7d7c562b87a06f3852fc525c9",
     "clis/twitter/unretweet.js": "207a14240eb519b1be6c5e35ded2a9c3002f3cc42d8ad96d9315df88f706bdaf",
     "clis/twitter/user-timeline.js": "d80d311ca4090a7c63a7ff8c6b33d612f51d7132a6f289665957bcebda321b00",
