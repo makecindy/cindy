@@ -683,6 +683,11 @@ export async function rewriteOutboundMedia(channel: string, args: unknown[], exi
       const att = (mutation as { attachment?: unknown }).attachment;
       if (att && typeof att === 'object' && !Array.isArray(att)) {
         const src = att as Record<string, unknown>;
+        if (src.remoteMaterializedOnTarget === true) {
+          const nextAtt: Record<string, unknown> = { ...src };
+          delete nextAtt.remoteMaterializedOnTarget;
+          return [{ ...(mutation as Record<string, unknown>), attachment: nextAtt }, ...args.slice(1)];
+        }
         if (!src.remoteRef && (src.mediaUrl || src.stagedPath || src.path)) {
           const ref = await uploadDraftAttachment({
             url: src.mediaUrl,

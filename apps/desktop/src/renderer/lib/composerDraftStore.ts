@@ -358,6 +358,8 @@ export function mergeIncomingAttachments(
   spills?: ReadonlyMap<string, DraftImageGeneration>,
   order?: LocalAttachmentOrder,
   unconfirmedLocalAttachmentIds?: ReadonlySet<string>,
+  preserveLocalAnnotationIds?: ReadonlySet<string>,
+  hostAuthoritativeAnnotationIds?: ReadonlySet<string>,
 ): AttachedFile[] {
   const existingById = new Map(existing.map((item) => [item.id, item]));
   const mergedIncoming = incoming.map((item) => {
@@ -395,11 +397,14 @@ export function mergeIncomingAttachments(
     ) {
       return prev;
     }
-    if (
-      !prev.annotated &&
-      (prev.annotationStrokes?.length ?? 0) > 0 &&
-      (sameUnderlying || (!prev.remoteMediaUrl && prev.size === item.size))
-    ) {
+    const hasLocalUnburnedStrokes = !prev.annotated && (prev.annotationStrokes?.length ?? 0) > 0;
+    const incomingHasStrokes = (item.annotationStrokes?.length ?? 0) > 0;
+    const shouldPreserveLocalAnnotations =
+      hasLocalUnburnedStrokes &&
+      (sameUnderlying || (!prev.remoteMediaUrl && prev.size === item.size)) &&
+      (preserveLocalAnnotationIds?.has(item.id) ||
+        (!incomingHasStrokes && !hostAuthoritativeAnnotationIds?.has(item.id)));
+    if (shouldPreserveLocalAnnotations) {
       return {
         ...merged,
         annotationStrokes: prev.annotationStrokes,
@@ -408,6 +413,17 @@ export function mergeIncomingAttachments(
         ...(prev.annotationRegions ? { annotationRegions: prev.annotationRegions } : {}),
         ...(prev.annotationCrop ? { annotationCrop: prev.annotationCrop } : {}),
         ...(prev.baseAnnotated ? { baseAnnotated: prev.baseAnnotated } : {}),
+      };
+    }
+    if (
+      incomingHasStrokes &&
+      !merged.annotationImageSize &&
+      prev.annotationImageSize &&
+      JSON.stringify(prev.annotationStrokes ?? null) === JSON.stringify(item.annotationStrokes ?? null)
+    ) {
+      return {
+        ...merged,
+        annotationImageSize: prev.annotationImageSize,
       };
     }
     return merged;
@@ -574,6 +590,8 @@ const syncBridge = createComposerDraftSyncBridge({
               update.targetDeviceId ? undefined : draftImageGenerations.get(key),
               order,
               update.unconfirmedLocalAttachmentIds,
+              update.preserveLocalAnnotationIds,
+              update.hostAuthoritativeAnnotationIds,
             )
           : update.attachments
         : existingAttachments;

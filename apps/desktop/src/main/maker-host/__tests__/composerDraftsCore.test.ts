@@ -1777,4 +1777,92 @@ describe('composerDraftsCore', () => {
       configureUserDataDir(previousUserDataDir);
     }
   });
+
+  it('persists image annotation strokes and crop across reload and supports remote annotation updates without re-materializing', async () => {
+    const strokes = [
+      { points: [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.6 }] },
+      { kind: 'crop' as const, points: [{ x: 0.15, y: 0.15 }, { x: 0.85, y: 0.85 }] },
+    ];
+    const imageSize = { width: 1600, height: 900 };
+    const materialize = vi.fn(async () => ({
+      mediaUrl: BLOB_A,
+      mimeType: 'image/png',
+      size: 2048,
+      ext: '.png',
+    }));
+    const store = makeStore({ materializeAttachment: materialize });
+
+    const initial = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-annot-persist',
+        attachment: {
+          id: 'img-1',
+          name: 'secret.png',
+          mimeType: 'image/png',
+          size: 2048,
+          ext: '.png',
+          category: 'image',
+          remoteRef: buildAttachmentOssRef({
+            ossKey: 'cindy/device-link/att/secret.png',
+            mimeType: 'image/png',
+            originalName: 'secret.png',
+            size: 2048,
+            sha256: 'a'.repeat(64),
+          }),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'laptop-a' },
+    );
+    expect(initial.applied).toBe(true);
+    expect(materialize).toHaveBeenCalledTimes(1);
+
+    const annotated = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-annot-persist',
+        attachment: {
+          id: 'img-1',
+          name: 'secret.png',
+          mimeType: 'image/png',
+          size: 2048,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: BLOB_A,
+          annotationStrokes: strokes,
+          annotationImageSize: imageSize,
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'laptop-a' },
+    );
+    expect(annotated.applied).toBe(true);
+    expect(materialize).toHaveBeenCalledTimes(1);
+    expect(annotated.attachment?.annotationStrokes).toEqual(strokes);
+    expect(annotated.attachment?.annotationImageSize).toEqual(imageSize);
+
+    const reloaded = makeStore();
+    const fetched = await reloaded.get('sess-annot-persist');
+    expect(fetched.draft?.attachments[0]?.annotationStrokes).toEqual(strokes);
+    expect(fetched.draft?.attachments[0]?.annotationImageSize).toEqual(imageSize);
+
+    const cleared = await reloaded.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-annot-persist',
+        attachment: {
+          id: 'img-1',
+          name: 'secret.png',
+          mimeType: 'image/png',
+          size: 2048,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: BLOB_A,
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'laptop-a' },
+    );
+    expect(cleared.applied).toBe(true);
+    expect(cleared.attachment?.annotationStrokes).toBeUndefined();
+    expect((await makeStore().get('sess-annot-persist')).draft?.attachments[0]?.annotationStrokes).toBeUndefined();
+  });
 });

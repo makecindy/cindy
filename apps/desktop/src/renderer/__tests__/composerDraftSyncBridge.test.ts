@@ -53,6 +53,7 @@ import {
 } from '@/lib/composerDraftStore';
 import { isRemoteMediaUrl, parseRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { needsAnnotationMaterialize } from '@/lib/annotationBurnIn';
 
 describe('composerDraftSyncBridge', () => {
   let ownerId = 'user-1';
@@ -5289,10 +5290,11 @@ describe('composerDraftSyncBridge', () => {
     ]);
   });
 
-  it('does not re-upload synced clipboard or unburned annotated images when host metadata matches', async () => {
+  it('syncs unburned image annotation changes without duplicating identical metadata and strips strokes after burn-in', async () => {
     const initialBlob = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     const burnedBlob = `cindy-media://blobs/${'b'.repeat(64)}.png`;
     const sessionKey = 'session-clipboard-image';
+    const strokes = [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 }] }];
     const clipboardImage: AttachedFile = {
       id: 'clip-1',
       name: 'paste.png',
@@ -5306,34 +5308,26 @@ describe('composerDraftSyncBridge', () => {
     localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
       if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: 1 };
       const revision = localMutate.mock.calls.length;
+      const persistedAtt: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: mutation.attachment.mediaUrl,
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        ...(mutation.attachment.annotationImageSize ? { annotationImageSize: mutation.attachment.annotationImageSize } : {}),
+        addedAt: 1000 + revision,
+      };
       return {
         applied: true,
         revision,
-        attachment: {
-          id: mutation.attachment.id,
-          name: mutation.attachment.name,
-          mimeType: mutation.attachment.mimeType,
-          size: mutation.attachment.size,
-          ext: mutation.attachment.ext,
-          category: mutation.attachment.category,
-          mediaUrl: mutation.attachment.mediaUrl,
-          addedAt: 1000 + revision,
-        },
+        attachment: persistedAtt,
         draft: {
           sessionKey,
           text: '',
-          attachments: [
-            {
-              id: mutation.attachment.id,
-              name: mutation.attachment.name,
-              mimeType: mutation.attachment.mimeType,
-              size: mutation.attachment.size,
-              ext: mutation.attachment.ext,
-              category: mutation.attachment.category,
-              mediaUrl: mutation.attachment.mediaUrl,
-              addedAt: 1000 + revision,
-            },
-          ],
+          attachments: [persistedAtt],
           revision,
           updatedAt: 1000 + revision,
         },
@@ -5372,19 +5366,13 @@ describe('composerDraftSyncBridge', () => {
     };
     localPushCb?.(syncedEvent, { dataOwnerId: ownerId, ownerGeneration: 1 });
 
-    await bridge.syncAttachmentDiff(sessionKey, [
-      {
-        ...clipboardImage,
-        annotationStrokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 }] }],
-      },
-    ]);
+    await bridge.syncAttachmentDiff(sessionKey, [clipboardImage]);
     expect(localMutate).toHaveBeenCalledTimes(1);
 
     await bridge.syncAttachmentDiff(sessionKey, [
       {
         ...clipboardImage,
-        url: burnedBlob,
-        annotated: true,
+        annotationStrokes: strokes,
       },
     ]);
     expect(localMutate).toHaveBeenCalledTimes(2);
@@ -5392,15 +5380,42 @@ describe('composerDraftSyncBridge', () => {
       expect.objectContaining({
         op: 'addAttachment',
         sessionKey,
-        attachment: expect.objectContaining({ id: clipboardImage.id, mediaUrl: burnedBlob }),
+        attachment: expect.objectContaining({
+          id: clipboardImage.id,
+          mediaUrl: initialBlob,
+          annotationStrokes: strokes,
+        }),
       }),
     );
+
+    await bridge.syncAttachmentDiff(sessionKey, [
+      {
+        ...clipboardImage,
+        annotationStrokes: strokes,
+      },
+    ]);
+    expect(localMutate).toHaveBeenCalledTimes(2);
+
+    await bridge.syncAttachmentDiff(sessionKey, [
+      {
+        ...clipboardImage,
+        url: burnedBlob,
+        annotated: true,
+        annotationStrokes: strokes,
+      },
+    ]);
+    expect(localMutate).toHaveBeenCalledTimes(3);
+    const burnedMutation = localMutate.mock.calls[2]![0] as Extract<ComposerDraftMutation, { op: 'addAttachment' }>;
+    expect(burnedMutation.attachment.id).toBe(clipboardImage.id);
+    expect(burnedMutation.attachment.mediaUrl).toBe(burnedBlob);
+    expect(burnedMutation.attachment.annotationStrokes).toBeUndefined();
   });
 
-  it('includes cindy-media stagedPath in remote attachment signatures so updated remote blob paths still upload', async () => {
+  it('includes cindy-media stagedPath and annotations in remote attachment signatures so updated paths and annotations sync', async () => {
     const firstPath = `cindy-media://blobs/${'1'.repeat(64)}.png`;
     const secondPath = `cindy-media://blobs/${'2'.repeat(64)}.png`;
     const remoteKey = remoteNewMakerDraftKey('mac-mini');
+    const strokes = [{ points: [{ x: 0.2, y: 0.2 }, { x: 0.5, y: 0.5 }] }];
     remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
       const mutation = args[0] as ComposerDraftMutation;
@@ -5417,6 +5432,7 @@ describe('composerDraftSyncBridge', () => {
           ext: mutation.attachment.ext,
           category: mutation.attachment.category,
           mediaUrl: `cindy-media://blobs/${String(revision).repeat(64)}.png`,
+          ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
           addedAt: 1000 + revision,
         },
         draft: null,
@@ -5439,18 +5455,13 @@ describe('composerDraftSyncBridge', () => {
     await bridge.syncAttachmentDiff(remoteKey, [baseAttachment]);
     expect(remoteInvoke).toHaveBeenCalledTimes(1);
 
-    await bridge.syncAttachmentDiff(remoteKey, [
-      {
-        ...baseAttachment,
-        annotationStrokes: [{ points: [{ x: 0.2, y: 0.2 }, { x: 0.5, y: 0.5 }] }],
-      },
-    ]);
+    await bridge.syncAttachmentDiff(remoteKey, [baseAttachment]);
     expect(remoteInvoke).toHaveBeenCalledTimes(1);
 
     await bridge.syncAttachmentDiff(remoteKey, [
       {
         ...baseAttachment,
-        path: secondPath,
+        annotationStrokes: strokes,
       },
     ]);
     expect(remoteInvoke).toHaveBeenCalledTimes(2);
@@ -5458,8 +5469,424 @@ describe('composerDraftSyncBridge', () => {
       expect.objectContaining({
         op: 'addAttachment',
         sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        attachment: expect.objectContaining({
+          id: baseAttachment.id,
+          stagedPath: firstPath,
+          annotationStrokes: strokes,
+        }),
+      }),
+    ]);
+
+    await bridge.syncAttachmentDiff(remoteKey, [
+      {
+        ...baseAttachment,
+        path: secondPath,
+      },
+    ]);
+    expect(remoteInvoke).toHaveBeenCalledTimes(3);
+    expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({
+        op: 'addAttachment',
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
         attachment: expect.objectContaining({ id: baseAttachment.id, stagedPath: secondPath }),
       }),
     ]);
+  });
+
+  it('persists image annotation strokes and crop across restart so restored attachments still require burn-in', async () => {
+    const blobUrl = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    const sessionKey = 'session-annot-restart';
+    const strokes = [
+      { points: [{ x: 0.1, y: 0.2 }, { x: 0.4, y: 0.5 }] },
+      { kind: 'crop' as const, points: [{ x: 0.1, y: 0.1 }, { x: 0.7, y: 0.7 }] },
+    ];
+    const imageSize = { width: 1000, height: 800 };
+    const storedDrafts = new Map<string, ComposerDraftRecord>();
+    let rev = 0;
+
+    localList.mockImplementation(async () => ({
+      drafts: [...storedDrafts.values()],
+      revision: rev,
+    }));
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: ++rev };
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        ...(mutation.attachment.mediaUrl ? { mediaUrl: mutation.attachment.mediaUrl } : {}),
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        ...(mutation.attachment.annotationImageSize ? { annotationImageSize: mutation.attachment.annotationImageSize } : {}),
+        addedAt: 1000 + ++rev,
+      };
+      const record: ComposerDraftRecord = {
+        sessionKey: mutation.sessionKey,
+        text: '',
+        attachments: [att],
+        revision: rev,
+        updatedAt: 1000 + rev,
+      };
+      storedDrafts.set(mutation.sessionKey, record);
+      return { applied: true, revision: rev, draft: record, attachment: att };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'img-restart-1',
+      name: 'private.png',
+      path: 'clipboard://private.png',
+      ext: '.png',
+      size: 2048,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+    };
+    saveDraft(sessionKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => expect(storedDrafts.get(sessionKey)?.attachments).toHaveLength(1));
+
+    saveDraft(sessionKey, {
+      text: null,
+      attachments: [{ ...baseImage, annotationStrokes: strokes, annotationImageSize: imageSize }],
+    });
+    await vi.waitFor(() => {
+      expect(storedDrafts.get(sessionKey)?.attachments[0]?.annotationStrokes).toEqual(strokes);
+    });
+
+    resetComposerDraftSyncForTest();
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const restored = getDraft(sessionKey)?.attachments[0];
+    expect(restored).toBeDefined();
+    expect(restored?.annotationStrokes).toEqual(strokes);
+    expect(restored?.annotationImageSize).toEqual(imageSize);
+    expect(needsAnnotationMaterialize(restored ? [restored] : [])).toBe(true);
+    resetComposerDraftSyncForTest();
+  });
+
+  it('syncs remote image annotation additions and removals using target mediaUrl without re-uploading image bytes', async () => {
+    resetComposerDraftSyncForTest();
+    const localBlob = `cindy-media://blobs/${'1'.repeat(64)}.png`;
+    const remoteBlob = `cindy-media://blobs/${'2'.repeat(64)}.png`;
+    const remoteKey = remoteNewMakerDraftKey('mac-mini');
+    const strokes = [
+      { points: [{ x: 0.2, y: 0.2 }, { x: 0.6, y: 0.6 }] },
+      { kind: 'crop' as const, points: [{ x: 0.1, y: 0.1 }, { x: 0.8, y: 0.8 }] },
+    ];
+    const imageSize = { width: 1280, height: 720 };
+    let rev = 0;
+
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
+      const mutation = args[0] as ComposerDraftMutation;
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: ++rev };
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: remoteBlob,
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        ...(mutation.attachment.annotationImageSize ? { annotationImageSize: mutation.attachment.annotationImageSize } : {}),
+        addedAt: 1000 + rev,
+      };
+      return {
+        applied: true,
+        revision: rev,
+        attachment: att,
+        draft: {
+          sessionKey: mutation.sessionKey,
+          text: '',
+          attachments: [att],
+          revision: rev,
+          updatedAt: 1000 + rev,
+        },
+      };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const getAddAttachmentMutations = () =>
+      remoteInvoke.mock.calls
+        .filter(
+          ([, ch, args]) =>
+            ch === COMPOSER_DRAFT_MUTATE_CHANNEL &&
+            (args as ComposerDraftMutation[])[0]?.op === 'addAttachment',
+        )
+        .map(([, , args]) => (args as Array<{ op: 'addAttachment'; sessionKey: string; attachment: Record<string, unknown> }>)[0]!);
+
+    const baseImage: AttachedFile = {
+      id: 'remote-annot-1',
+      name: 'shot.png',
+      path: 'clipboard://shot.png',
+      ext: '.png',
+      size: 1024,
+      category: 'image',
+      mimeType: 'image/png',
+      url: localBlob,
+    };
+    saveDraft(remoteKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => {
+      expect(getDraft(remoteKey)?.attachments[0]?.remoteMediaUrl).toBe(remoteBlob);
+    });
+    expect(getAddAttachmentMutations()).toHaveLength(1);
+
+    const materialized = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...materialized, annotationStrokes: strokes, annotationImageSize: imageSize }],
+    });
+    await vi.waitFor(() => expect(getAddAttachmentMutations()).toHaveLength(2));
+    expect(getAddAttachmentMutations()[1]).toMatchObject({
+      op: 'addAttachment',
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      attachment: {
+        id: 'remote-annot-1',
+        mediaUrl: remoteBlob,
+        remoteMaterializedOnTarget: true,
+        annotationStrokes: strokes,
+        annotationImageSize: imageSize,
+      },
+    });
+
+    const annotated = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...annotated, annotationStrokes: undefined, annotationImageSize: undefined }],
+    });
+    await vi.waitFor(() => expect(getAddAttachmentMutations()).toHaveLength(3));
+    const lastMutation = getAddAttachmentMutations()[2]!;
+    expect(lastMutation.op).toBe('addAttachment');
+    expect(lastMutation.attachment.mediaUrl).toBe(remoteBlob);
+    expect(lastMutation.attachment.remoteMaterializedOnTarget).toBe(true);
+    expect(lastMutation.attachment.annotationStrokes).toBeUndefined();
+    resetComposerDraftSyncForTest();
+  });
+
+  it('degrades cleanly without looping when a legacy remote host ignores annotationStrokes', async () => {
+    resetComposerDraftSyncForTest();
+    const localBlob = `cindy-media://blobs/${'3'.repeat(64)}.png`;
+    const remoteBlob = `cindy-media://blobs/${'4'.repeat(64)}.png`;
+    const remoteKey = remoteNewMakerDraftKey('legacy-mac');
+    const strokes = [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.5, y: 0.5 }] }];
+    let rev = 0;
+
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
+      const mutation = args[0] as ComposerDraftMutation;
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: ++rev };
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: remoteBlob,
+        addedAt: 1000 + rev,
+      };
+      return {
+        applied: true,
+        revision: rev,
+        attachment: att,
+        draft: {
+          sessionKey: mutation.sessionKey,
+          text: '',
+          attachments: [att],
+          revision: rev,
+          updatedAt: 1000 + rev,
+        },
+      };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'legacy-annot-1',
+      name: 'shot.png',
+      path: 'clipboard://shot.png',
+      ext: '.png',
+      size: 512,
+      category: 'image',
+      mimeType: 'image/png',
+      url: localBlob,
+    };
+    saveDraft(remoteKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => {
+      expect(getDraft(remoteKey)?.attachments[0]?.remoteMediaUrl).toBe(remoteBlob);
+    });
+
+    const materialized = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...materialized, annotationStrokes: strokes }],
+    });
+    await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(2));
+
+    remotePushCb?.({
+      deviceId: 'legacy-mac',
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'addAttachment',
+        revision: 2,
+        updatedAt: 1002,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: '',
+          attachments: [
+            {
+              id: 'legacy-annot-1',
+              name: 'shot.png',
+              mimeType: 'image/png',
+              size: 512,
+              ext: '.png',
+              category: 'image',
+              mediaUrl: remoteBlob,
+              addedAt: 1002,
+            },
+          ],
+          revision: 2,
+          updatedAt: 1002,
+        },
+      },
+    });
+
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(strokes);
+    saveDraft(remoteKey, {
+      text: plainTextToComposerDocument('still typing'),
+      attachments: getDraft(remoteKey)!.attachments,
+    });
+    await Promise.resolve();
+    const addAttachmentCalls = remoteInvoke.mock.calls.filter(
+      ([, ch, args]) =>
+        ch === COMPOSER_DRAFT_MUTATE_CHANNEL &&
+        (args as ComposerDraftMutation[])[0]?.op === 'addAttachment',
+    );
+    expect(addAttachmentCalls).toHaveLength(2);
+    resetComposerDraftSyncForTest();
+  });
+
+  it('applies annotation updates and clears pushed from another window once local annotations are synced', async () => {
+    resetComposerDraftSyncForTest();
+    const blobUrl = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+    const sessionKey = 'session-other-window-annot';
+    const firstStrokes = [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] }];
+    const secondStrokes = [
+      { points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] },
+      { kind: 'crop' as const, points: [{ x: 0.2, y: 0.2 }, { x: 0.8, y: 0.8 }] },
+    ];
+    let rev = 0;
+
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: ++rev };
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: mutation.attachment.mediaUrl,
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        addedAt: 1000 + rev,
+      };
+      return {
+        applied: true,
+        revision: rev,
+        attachment: att,
+        draft: {
+          sessionKey: mutation.sessionKey,
+          text: '',
+          attachments: [att],
+          revision: rev,
+          updatedAt: 1000 + rev,
+        },
+      };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'shared-win-img',
+      name: 'shot.png',
+      path: blobUrl,
+      ext: '.png',
+      size: 512,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+      annotationStrokes: firstStrokes,
+    };
+    saveDraft(sessionKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(1));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    localPushCb?.({
+      sessionKey,
+      op: 'addAttachment',
+      revision: 2,
+      updatedAt: 2000,
+      draft: {
+        sessionKey,
+        text: '',
+        attachments: [
+          {
+            id: 'shared-win-img',
+            name: 'shot.png',
+            mimeType: 'image/png',
+            size: 512,
+            ext: '.png',
+            category: 'image',
+            mediaUrl: blobUrl,
+            annotationStrokes: secondStrokes,
+            addedAt: 2000,
+          },
+        ],
+        revision: 2,
+        updatedAt: 2000,
+      },
+    });
+    expect(getDraft(sessionKey)?.attachments[0]?.annotationStrokes).toEqual(secondStrokes);
+
+    localPushCb?.({
+      sessionKey,
+      op: 'addAttachment',
+      revision: 3,
+      updatedAt: 3000,
+      draft: {
+        sessionKey,
+        text: '',
+        attachments: [
+          {
+            id: 'shared-win-img',
+            name: 'shot.png',
+            mimeType: 'image/png',
+            size: 512,
+            ext: '.png',
+            category: 'image',
+            mediaUrl: blobUrl,
+            addedAt: 3000,
+          },
+        ],
+        revision: 3,
+        updatedAt: 3000,
+      },
+    });
+    expect(getDraft(sessionKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+    resetComposerDraftSyncForTest();
   });
 });

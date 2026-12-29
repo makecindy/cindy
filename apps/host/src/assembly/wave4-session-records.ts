@@ -22,7 +22,8 @@ const draftFields = {
 const attachmentFields = {
   id: 'required', name: 'required', mimeType: 'required', size: 'required', ext: 'required', category: 'required',
   mediaUrl: 'optional', stagedPath: 'optional', originalName: 'optional', cacheUrlShared: 'optional',
-  stagedPathShared: 'optional', addedAt: 'required', sourceDeviceId: 'optional',
+  stagedPathShared: 'optional', annotationStrokes: 'optional', annotationImageSize: 'optional',
+  addedAt: 'required', sourceDeviceId: 'optional',
 } satisfies ResultFields<ComposerDraftAttachment>;
 
 const jobFields = {
