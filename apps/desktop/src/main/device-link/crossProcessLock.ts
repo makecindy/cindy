@@ -1261,14 +1261,18 @@ async function isRecordOwnerActive(
   lockCreatedAtMs: number | null,
   observe?: (code: LockFailureCode) => void,
 ): Promise<boolean> {
+  let killPermissionDenied = false;
   try {
     process.kill(record.pid, 0);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ESRCH') return false;
     if (code === 'EPERM' || code === 'EACCES') {
-      observe?.('owner-liveness-unverified');
-      return true;
+      if (!record.processStartIdentity) {
+        observe?.('owner-liveness-unverified');
+        return true;
+      }
+      killPermissionDenied = true;
     }
   }
   const identityProbe = processIdentityProbeOverride
@@ -1285,7 +1289,7 @@ async function isRecordOwnerActive(
     if (active) observe?.('owner-active-stale-heartbeat');
     return active;
   }
-  observe?.('owner-active-stale-heartbeat');
+  observe?.(killPermissionDenied ? 'owner-liveness-unverified' : 'owner-active-stale-heartbeat');
   if (record.pid === process.pid) return true;
   return true;
 }

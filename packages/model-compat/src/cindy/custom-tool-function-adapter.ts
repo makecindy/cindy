@@ -3,6 +3,7 @@ import { Transform, type TransformCallback } from 'node:stream';
 import { TextDecoder } from 'node:util';
 
 import { unwrapFreeformToolInput } from '../upstream/responses/apply-patch-envelope.js';
+import { nextSseBlock } from '../upstream/server/sse-payload-rewrite.js';
 import { shortenResponsesItemId } from './proxy/transform.js';
 import { ChatBridgeToolContext, type ChatBridgeToolSpec } from './tool-context.js';
 import type { ChatBridgeLogger, ResponsesRequest } from './types.js';
@@ -156,6 +157,7 @@ class CustomToolResponseTransform extends Transform {
   private pending = '';
   private responseArgumentBytes = 0;
   private completedInputBytes = 0;
+  private lastArgumentDeltaAt: number | null = null;
 
   constructor(
     private readonly specs: ReadonlyMap<string, ChatBridgeToolSpec>,
@@ -164,6 +166,13 @@ class CustomToolResponseTransform extends Transform {
     private readonly logger: Pick<ChatBridgeLogger, 'warn'> | undefined,
   ) {
     super();
+  }
+
+  responseStreamDiagnostics(): Record<string, unknown> {
+    return {
+      execArgumentBytes: this.responseArgumentBytes,
+      lastExecArgumentDeltaAt: this.lastArgumentDeltaAt,
+    };
   }
 
   private restoreInput(argumentsText: unknown, spec: ChatBridgeToolSpec, callId: unknown): string {
@@ -288,13 +297,15 @@ class CustomToolResponseTransform extends Transform {
     const conflictsWithActive = argumentItemId !== undefined && active?.itemId !== undefined && argumentItemId !== active.itemId;
     const call = conflictsWithActive ? undefined : active;
     if (event.type === 'response.function_call_arguments.delta' && call) {
-      if (!call.hasExplicitCompletion && typeof event.delta === 'string') {
+      if (!call.hasExplicitCompletion && typeof event.delta === 'string' && event.delta !== '') {
         const deltaBytes = Buffer.byteLength(event.delta, 'utf8');
         if (this.responseArgumentBytes + deltaBytes > MAX_RESPONSE_ARGUMENT_BYTES) {
           throw new Error('adapted custom tool response arguments exceed the 16 MiB limit');
         }
         call.arguments += event.delta;
         this.responseArgumentBytes += deltaBytes;
+        this.lastArgumentDeltaAt = Date.now();
+        return [customToolEvent(event)];
       }
       return [];
     }
@@ -374,14 +385,10 @@ class CustomToolResponseTransform extends Transform {
     )).join('');
   }
   private drainFrames(): void {
-    for (;;) {
-      const lf = this.pending.indexOf('\n\n');
-      const crlf = this.pending.indexOf('\r\n\r\n');
-      const index = lf < 0 ? crlf : crlf < 0 ? lf : Math.min(lf, crlf);
-      if (index < 0) return;
-      const delimiter = index === crlf ? '\r\n\r\n' : '\n\n';
-      this.push(this.rewriteFrame(this.pending.slice(0, index), delimiter));
-      this.pending = this.pending.slice(index + delimiter.length);
+    let frame;
+    while ((frame = nextSseBlock(this.pending))) {
+      this.pending = frame.rest;
+      this.push(this.rewriteFrame(frame.block, frame.delimiter));
     }
   }
   override _transform(chunk: Buffer, _encoding: string, callback: TransformCallback): void {

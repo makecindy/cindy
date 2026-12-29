@@ -176,6 +176,78 @@ function makeHarness(opts?: {
 const tick = (ms = 0): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('host transport policy', () => {
+  it.each(['new patch', 'retry timer'])('discards pending presence when policy denies a %s', async (trigger) => {
+    vi.useFakeTimers();
+    let allowed = true;
+    const transportAllowed = vi.fn(() => allowed);
+    const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const h = makeHarness({ transportAllowed, logger, timing: { pingIntervalMs: 60_000, presenceRetryIntervalMs: 50 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+      const sent = ws.sent.length;
+      const timers = vi.getTimerCount();
+      ws.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
+      h.client.sendPresence({ busy: true });
+      expect(vi.getTimerCount()).toBe(timers + 1);
+
+      allowed = false;
+      ws.bufferedAmount = 0;
+      transportAllowed.mockClear();
+      logger.warn.mockClear();
+      if (trigger === 'new patch') h.client.sendPresence({ remoteControlEnabled: false });
+      else await vi.advanceTimersByTimeAsync(50);
+      expect(vi.getTimerCount()).toBe(timers);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(transportAllowed).toHaveBeenCalledTimes(1);
+      h.client.sendPresence({ remoteDesktopEnabled: false });
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(ws.sent).toHaveLength(sent);
+      expect(h.client.getStatus()).toBe('online');
+
+      allowed = true;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(ws.sent).toHaveLength(sent);
+      h.client.sendPresence({ remoteControlEnabled: true });
+      expect(ws.sent.slice(sent)).toEqual([
+        { v: PROTOCOL_VERSION, kind: 'presence-set', payload: { remoteControlEnabled: true } },
+      ]);
+      allowed = false;
+      h.client.sendPresence({ busy: false });
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+      expect(ws.sent).toHaveLength(sent + 1);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles a last-moment presence denial but propagates unrelated socket errors', async () => {
+    vi.useFakeTimers();
+    const transportAllowed = vi.fn(() => true);
+    const h = makeHarness({ transportAllowed });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+      const sent = ws.sent.length;
+      transportAllowed.mockReturnValueOnce(true).mockReturnValueOnce(false);
+      h.client.sendPresence({ busy: true });
+      expect(ws.sent).toHaveLength(sent);
+      const send = vi.spyOn(ws, 'send');
+      for (const error of [new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'unrelated'), new Error('socket failed')]) {
+        send.mockImplementationOnce(() => { throw error; });
+        expect(() => h.client.sendPresence({ busy: false })).toThrow(error);
+      }
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('blocks an already open socket immediately, including late inbound frames', async () => {
     let allowed = true;
     const h = makeHarness({ transportAllowed: () => allowed, timing: { pingIntervalMs: 60_000 } });

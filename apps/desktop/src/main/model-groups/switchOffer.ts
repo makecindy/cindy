@@ -15,6 +15,7 @@ import {
   providerGroupLocalAccountKey,
   providerGroupMemberKey,
 } from '../../shared/providerGroup.js';
+import type { ModelGroupRecoveryStop, RecoveryCandidateReason } from '../../shared/modelGroupRecoveryStop.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { usageModelSelection } from '../../shared/usageModelLabel.js';
@@ -94,6 +95,11 @@ export interface ModelGroupRecoveryRequest {
   discardUnavailableOnNull?: true;
   unavailableDeviceId?: string;
   overrideSelection?: ModelGroupSessionBinding['selection'];
+  diagnostics?: {
+    failureReason: RecoveryCandidateReason;
+    failures: Map<string, RecoveryCandidateReason>;
+    recordStop(result: ModelGroupRecoveryStop): void;
+  };
   recordExhaustion?(result: {
     stop: 'candidates-exhausted';
     candidates: readonly string[];
@@ -255,13 +261,25 @@ export async function computeModelGroupSwitchOffer(
           .filter((model): model is string => Boolean(model)),
       ])
     : null;
+  const diagnostics = recovery?.diagnostics;
+  const failureReasonFor = (key: string, { failures, failureReason }: NonNullable<typeof diagnostics>) => {
+    if (key === currentKey) return failureReason;
+    return failures.get(key) ?? (failureReason === 'retryLimit' ? 'unavailable' : failureReason);
+  };
   const pendingUnavailable: ModelGroupRoute['candidates'] = [];
+  const markFailed = (candidate: ModelGroupRoute['candidates'][number]) => {
+    if (diagnostics && !candidate.off) {
+      const key = modelGroupCandidateKey(candidate);
+      diagnostics.failures.set(key, failureReasonFor(key, diagnostics));
+    }
+    recovery?.recordUnavailable(candidate);
+  };
   const recordUnavailable = (candidate: ModelGroupRoute['candidates'][number]) => {
     if (recovery?.discardUnavailableOnNull) {
       pendingUnavailable.push(candidate);
       return;
     }
-    recovery?.recordUnavailable(candidate);
+    markFailed(candidate);
   };
   const skipReasons: Array<string | undefined> = [];
   const eligible: ModelGroupRoute = {
@@ -301,8 +319,26 @@ export async function computeModelGroupSwitchOffer(
       return skip && !candidate.off ? { ...candidate, off: true } : candidate;
     }),
   };
+  const recordExhaustion = (reasons: string[], facts?: ModelGroupCandidateFacts[]) => {
+    recovery?.recordExhaustion?.({ stop: 'candidates-exhausted', candidates: reasons });
+    if (!diagnostics) return;
+    diagnostics.recordStop({
+      stop: 'candidates-exhausted',
+      candidates: route.candidates.map((candidate, index) => {
+        const modelName = facts?.[index]?.modelName || candidate.model;
+        const why = reasons[index];
+        const key = modelGroupCandidateKey(candidate);
+        const reason = why === 'failed' ? failureReasonFor(key, diagnostics)
+          : why === 'visited' ? diagnostics.failures.get(key) ?? 'visited'
+          : why === 'location-blocked' ? 'location'
+          : why === 'off' || why === 'limited' || why === 'belowReserve' || why === 'noVision' ? why
+          : 'unavailable';
+        return { modelName, reason };
+      }),
+    });
+  };
   if (!eligible.candidates.some((candidate) => !candidate.off)) {
-    recovery?.recordExhaustion?.({ stop: 'candidates-exhausted', candidates: skipReasons.map(reason => reason ?? 'off') });
+    recordExhaustion(skipReasons.map(reason => reason ?? 'off'));
     return null;
   }
 
@@ -331,17 +367,14 @@ export async function computeModelGroupSwitchOffer(
     coolingRoutes: recovery?.manual ? undefined : recovery?.coolingRoutes,
   });
   if (!picked || picked.index === null) {
-    if (recovery?.recordExhaustion) {
+    if (recovery?.recordExhaustion || diagnostics) {
       const { trace } = pickModelGroupCandidate(eligible, facts, { now, lastPickedKey, needsImage: context?.hasImages, context });
-      recovery.recordExhaustion({
-        stop: 'candidates-exhausted',
-        candidates: trace.map((entry, index) => skipReasons[index]
-          ?? ('limitedUntilMs' in entry ? 'limited' : entry.state === 'picked' ? 'ineligible' : entry.why)),
-      });
+      recordExhaustion(trace.map((entry, index) => skipReasons[index]
+        ?? ('limitedUntilMs' in entry ? 'limited' : entry.state === 'picked' ? 'ineligible' : entry.why)), facts);
     }
     return null;
   }
-  for (const failedCandidate of pendingUnavailable) recovery?.recordUnavailable(failedCandidate);
+  for (const failedCandidate of pendingUnavailable) markFailed(failedCandidate);
   const entry = picked.trace[picked.index];
   const candidate = route.candidates[picked.index];
   const fromKey = blockedDelegatedOrigin && groupOriginBaseKey ? groupOriginBaseKey : currentKey;

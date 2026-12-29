@@ -127,6 +127,7 @@ let foreignDeviceLocalSignOut = false;
 let coldStartAuthInFlight = null;
 let localSessionBlock, coldStartRecoveryActive = false;
 let coldStartGateTimedOut = false;
+let coldStartRefreshAccepted = false;
 let coldStartRecoveryStopped = false;
 let coldStartRetryState = null;
 let coldStartRetryWait = null;
