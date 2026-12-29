@@ -1496,16 +1496,20 @@ function botsReconcileCanonicalLink(
   const p = asRecord(args, 'bots.reconcileCanonicalLink args');
   const botId = expectString(p.botId, 'botId');
   const now = expectNumber(p.now, 'now');
+  const restoreArchived = p.restoreArchived !== false;
   return db.transaction(() => {
     const bot = db.prepare(`SELECT canonical_session_id AS canonicalSessionId,
-      current_version AS currentVersion FROM bot_profiles WHERE id = ?`).get(botId) as { canonicalSessionId: string | null; currentVersion: number } | undefined;
+      current_version AS currentVersion, status FROM bot_profiles WHERE id = ?`).get(botId) as {
+      canonicalSessionId: string | null; currentVersion: number; status: string;
+    } | undefined;
     if (!bot) throw Object.assign(new Error('Bot 不存在'), { code: 'NOT_FOUND' });
 
-    const links = db.prepare(`SELECT id, session_id AS sessionId, profile_version AS profileVersion
-      FROM bot_session_links WHERE bot_id = ? AND role = 'canonical'`).all(botId) as Array<{
+    const links = db.prepare(`SELECT id, session_id AS sessionId, profile_version AS profileVersion,
+      archived_at AS archivedAt FROM bot_session_links WHERE bot_id = ? AND role = 'canonical'`).all(botId) as Array<{
       id: string;
       sessionId: string;
       profileVersion: number;
+      archivedAt: number | null;
     }>;
     if (links.length > 1) {
       throw Object.assign(new Error('Bot 存在多个 canonical link，拒绝自动选择'), {
@@ -1513,14 +1517,68 @@ function botsReconcileCanonicalLink(
       });
     }
 
+    let sessionColumns: Set<string> | undefined;
+    type CanonicalSessionState = {
+      status: string;
+      source: string;
+      orcaRole: string | null;
+      orcaRemoteLead: string | null;
+      sideChatClosePending: number;
+    };
+    const readSessionState = (sessionId: string): CanonicalSessionState | undefined => {
+      sessionColumns ??= sqliteTableColumnNames(db, 'sessions');
+      return db.prepare(`SELECT status, source,
+        ${sessionColumns.has('orca_role') ? 'orca_role' : 'NULL'} AS orcaRole,
+        ${sessionColumns.has('orca_remote_lead') ? 'orca_remote_lead' : 'NULL'} AS orcaRemoteLead,
+        ${sessionColumns.has('side_chat_close_pending') ? 'side_chat_close_pending' : '0'} AS sideChatClosePending
+        FROM sessions WHERE id = ?`).get(sessionId) as CanonicalSessionState | undefined;
+    };
+    const restoreArchivedCanonical = (
+      sessionId: string,
+      linkArchivedAt: number | null,
+      session: CanonicalSessionState | undefined,
+    ) => {
+      if (!restoreArchived || !session || bot.status !== 'active' || linkArchivedAt !== null
+        || session.status !== 'archived' || session.source !== 'bot'
+        || session.orcaRole === 'worker' || session.orcaRemoteLead || session.sideChatClosePending) return;
+      sessionColumns ??= sqliteTableColumnNames(db, 'sessions');
+      const guards = [
+        "status = 'archived'",
+        "source = 'bot'",
+        ...(sessionColumns.has('orca_role') ? ["orca_role IS NOT 'worker'"] : []),
+        ...(sessionColumns.has('orca_remote_lead') ? ['orca_remote_lead IS NULL'] : []),
+        ...(sessionColumns.has('side_chat_close_pending') ? ['side_chat_close_pending = 0'] : []),
+      ];
+      const assignments = [
+        "status = 'active'",
+        ...(sessionColumns.has('archived_at') ? ['archived_at = NULL'] : []),
+        ...(sessionColumns.has('snoozed_until') ? ['snoozed_until = NULL'] : []),
+        ...(sessionColumns.has('snoozed_at') ? ['snoozed_at = NULL'] : []),
+        'updated_at = ?',
+      ];
+      const restored = db.prepare(
+        `UPDATE sessions SET ${assignments.join(', ')} WHERE id = ? AND ${guards.join(' AND ')}`,
+      ).run(now, sessionId);
+      if (!restored.changes) return;
+      db.prepare(`INSERT INTO bot_lifecycle_events
+        (id, bot_id, session_id, event_type, payload_json, created_at)
+        VALUES (?, ?, ?, 'canonical-restored-from-archive', ?, ?)`).run(
+          `${botId}:canonical-restored-from-archive:${sessionId}:${now}`,
+          botId,
+          sessionId,
+          JSON.stringify({ linkArchivedAt }),
+          now,
+        );
+    };
+
     const authoritative = links[0]?.sessionId ?? null;
     if (authoritative) {
-      const session = db.prepare('SELECT status FROM sessions WHERE id = ?').get(authoritative) as
-        { status: string } | undefined;
+      const session = readSessionState(authoritative);
       if (!session || session.status === 'deleted') {
         return { status: 'missing-session' as const, canonicalSessionId: null };
       }
       if (bot.canonicalSessionId === authoritative) {
+        restoreArchivedCanonical(authoritative, links[0]!.archivedAt, session);
         return { status: 'unchanged' as const, canonicalSessionId: authoritative };
       }
       db.prepare('UPDATE bot_profiles SET canonical_session_id = ?, updated_at = ? WHERE id = ?')
@@ -1534,6 +1592,7 @@ function botsReconcileCanonicalLink(
           JSON.stringify({ previousCanonicalSessionId: bot.canonicalSessionId }),
           now,
         );
+      restoreArchivedCanonical(authoritative, links[0]!.archivedAt, session);
       return { status: 'repaired-mirror' as const, canonicalSessionId: authoritative };
     }
 
@@ -1541,8 +1600,7 @@ function botsReconcileCanonicalLink(
       return { status: 'missing-pointer' as const, canonicalSessionId: null };
     }
 
-    const legacySession = db.prepare(`SELECT source, status FROM sessions WHERE id = ?`)
-      .get(bot.canonicalSessionId) as { source: string; status: string } | undefined;
+    const legacySession = readSessionState(bot.canonicalSessionId);
     if (!legacySession || legacySession.status === 'deleted') {
       return { status: 'missing-session' as const, canonicalSessionId: null };
     }
@@ -1573,6 +1631,7 @@ function botsReconcileCanonicalLink(
         JSON.stringify({ profileVersion: bot.currentVersion }),
         now,
       );
+    restoreArchivedCanonical(bot.canonicalSessionId, null, legacySession);
     return { status: 'migrated' as const, canonicalSessionId: bot.canonicalSessionId };
   })();
 }

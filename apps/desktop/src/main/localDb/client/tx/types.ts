@@ -705,6 +705,7 @@ export interface BotsReplaceCanonicalSessionArgs {
 export interface BotsReconcileCanonicalLinkArgs {
   botId: string;
   now: number;
+  restoreArchived?: boolean;
 }
 
 export interface BotsReconcileCanonicalLinkResult {

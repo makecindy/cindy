@@ -15,6 +15,7 @@ import { createMessage } from '../messages';
 import { projectStoredMessageContent, serializeMessageContent } from '../../mapper';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
 import { restoreArchivedTaskForSend } from '../../archivedTaskRestore';
+import { restoreArchivedSessionForSend } from '../sessions';
 import type { ProviderView } from '@cindy/model-providers';
 import { createHash } from 'node:crypto';
 import { createCompanionCloudHost } from '../../../companion-cloud/host';
@@ -2879,6 +2880,51 @@ describe('Bot canonical Session lifecycle', () => {
     ).toBe('active');
   });
 
+  it('restores an archived main task on direct send without creating a second canonical session', async () => {
+    const channel = 'local-db:bots:create-canonical-session';
+    const profile = { botId: 'bot-1', expectedProfileVersion: 1 };
+    const { session } = await invoke(channel, { ...profile, expectedCanonicalSessionId: null });
+    h.sqlite!.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+      VALUES ('prior', 'prior', ?, 'user', '"prior message"', 1)`).run(session.id);
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', archived_at = 2 WHERE id = ?").run(session.id);
+    const patchSessionMetaInDb = vi.fn();
+    const checkSend = () => restoreArchivedTaskForSend(session.id, {}, {
+      patchSessionMetaInDb, captureOwnerScope: () => h.ownerScopeKey, isOwnerScopeCurrent: key => key === h.ownerScopeKey,
+    });
+
+    await expect(checkSend()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(restoreArchivedSessionForSend(session.id)).resolves.toBeUndefined();
+    await expect(restoreArchivedSessionForSend(session.id)).resolves.toBeUndefined();
+    await expect(checkSend()).resolves.toBeUndefined();
+    expect(patchSessionMetaInDb).not.toHaveBeenCalled();
+    expect(h.sqlite!.prepare('SELECT id, status, archived_at FROM sessions').all())
+      .toEqual([{ id: session.id, status: 'active', archived_at: null }]);
+    expect(h.sqlite!.prepare('SELECT session_id, content FROM messages').all())
+      .toEqual([{ session_id: session.id, content: '"prior message"' }]);
+    expect(h.sqlite!.prepare("SELECT session_id FROM bot_session_links WHERE role = 'canonical'").pluck().all())
+      .toEqual([session.id]);
+    expect(h.sqlite!.prepare('SELECT canonical_session_id FROM bot_profiles WHERE id = ?').pluck().get('bot-1'))
+      .toBe(session.id);
+    await expect(invoke(channel, { ...profile, expectedCanonicalSessionId: session.id })).resolves.toMatchObject({
+      created: false, canonicalSessionId: session.id, session: { id: session.id, status: 'active' },
+    });
+    expect(h.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['profile paused', "UPDATE bot_profiles SET status = 'paused'"],
+    ['link archived', 'UPDATE bot_session_links SET archived_at = 3'],
+    ['link retired', "UPDATE bot_session_links SET role = 'history', archived_at = 3"],
+  ])('keeps refusing direct send for an archived main task after %s', async (_, change) => {
+    const { session } = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', archived_at = 2 WHERE id = ?").run(session.id);
+    h.sqlite!.exec(change);
+    await expect(restoreArchivedSessionForSend(session.id)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get(session.id)).toBe('archived');
+  });
+
   it('reopens the archived main task once with its history and passes the ordinary send guard', async () => {
     const channel = 'local-db:bots:create-canonical-session';
     const profile = { botId: 'bot-1', expectedProfileVersion: 1 };
@@ -2891,7 +2937,6 @@ describe('Bot canonical Session lifecycle', () => {
     const checkSend = () => restoreArchivedTaskForSend(session.id, {}, {
       patchSessionMetaInDb, captureOwnerScope: () => h.ownerScopeKey, isOwnerScopeCurrent: key => key === h.ownerScopeKey,
     });
-    await expect(checkSend()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     await expect(invoke(channel, { ...request, recoverMissingOnly: true }))
       .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     await expect(invoke(channel, { ...profile, expectedCanonicalSessionId: null }))

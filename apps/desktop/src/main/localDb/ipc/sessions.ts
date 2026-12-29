@@ -177,7 +177,7 @@ import { withSessionRouteLock, withSessionRouteLocks } from '../sessionRouteLock
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { COMMITTED_SIDE_CHAT_WORKER_SQL } from '../sessionDeleteTarget.js';
 import { noteSessionsRestoring } from '../sessionRestoreRetention.js';
-import { assertGenericSessionLifecycleAllowed, restoreArchivedTaskForSend } from '../archivedTaskRestore.js';
+import { assertGenericSessionLifecycleAllowed, restoreArchivedBotCanonicalForSend, restoreArchivedTaskForSend } from '../archivedTaskRestore.js';
 import { applyAgentSwitchResumeFallbackAtomicallyWithPorts, applyAgentSwitchToSessionRowWithPorts, readLatestAgentSwitchAttribution, type AgentSwitchRowPatch, type AgentSwitchWriteAdmission } from '../agentSwitchRows.js';
 import { clearSessionRuntimeRouteChange } from '../../maker-ipc/sessionRuntimeControl.js';
 import { cleanupSessionRuntimeForTerminalStatus, notifySessionTerminalStatusAdmitted } from '../sessionRuntimeCleanup.js';
@@ -1870,6 +1870,10 @@ export async function restoreArchivedSessionForSend(
   sessionId: string,
   options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void } = {},
 ): Promise<void> {
+  const ownerScope = captureOwnerScope();
+  await restoreArchivedBotCanonicalForSend(sessionId, {
+    ownerCurrent: () => isOwnerScopeCurrent(ownerScope),
+  });
   await restoreArchivedTaskForSend(sessionId, options, { patchSessionMetaInDb, captureOwnerScope, isOwnerScopeCurrent });
 }
 

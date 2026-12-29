@@ -59,11 +59,13 @@ export async function reconcileBotCanonicalLink(
   client: ReturnType<typeof getDbClient>,
   warn: CanonicalPorts['warn'],
   assertWritable?: () => void,
+  options?: { restoreArchived?: boolean },
 ): Promise<CanonicalLinkReconciliation> {
   try {
     return await client.tx<CanonicalLinkReconciliation>('bots.reconcileCanonicalLink', {
       botId,
       now: Date.now(),
+      ...(options?.restoreArchived === false ? { restoreArchived: false } : {}),
     }, undefined, assertWritable);
   } catch (error) {
     assertWritable?.();
@@ -108,7 +110,9 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       throwIpcError('PRECONDITION_FAILED', `Bot 当前状态为 ${profile.status}`);
     }
     owner.assertCurrent();
-    const canonicalResolution = await reconcileBotCanonicalLink(botId, client, ports.warn, owner.assertWritable);
+    const canonicalResolution = await reconcileBotCanonicalLink(
+      botId, client, ports.warn, owner.assertWritable, { restoreArchived: false },
+    );
     const authoritativeCanonicalSessionId = canonicalResolution.canonicalSessionId;
     const recoverableCompatibilityMirror =
       input.recoverMissingOnly === true &&
@@ -217,7 +221,9 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     hostOptions?: CreateBotCanonicalSessionHostOptions,
   ) => {
     owner.assertCurrent();
-    await reconcileBotCanonicalLink(input.botId, owner.client, ports.warn, owner.assertWritable);
+    await reconcileBotCanonicalLink(
+      input.botId, owner.client, ports.warn, owner.assertWritable, { restoreArchived: false },
+    );
     owner.assertCurrent();
     const previousSessionId = input.expectedCanonicalSessionId;
     if (!previousSessionId) return createBotCanonicalSessionUnlocked(input, owner, beforeCommit, hostOptions);
