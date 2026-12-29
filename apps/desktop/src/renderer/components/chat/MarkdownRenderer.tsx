@@ -1160,7 +1160,7 @@ function useResolvedMarkdownTarget(
     return resolveLocalPath(target.href, workingDir) || '';
   }, [isStreaming, target, workingDir, remoteOrigin, remoteHomePath]);
 
-  const [, setCacheGen] = useState(0);
+  const [cacheGen, setCacheGen] = useState(0);
   useEffect(() => {
     if (!remoteAbsPath || !remoteOrigin) return;
     const mine = remotePathVerdictKey(remoteOrigin, workingDir, remoteAbsPath);
@@ -1207,7 +1207,7 @@ function useResolvedMarkdownTarget(
     return () => {
       cancelled = true;
     };
-  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, pendingHref]);
+  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, pendingHref, cacheGen]);
 
   const resolved = resolveFromCache();
   if (remoteOrigin && disableFileSidebar && resolved?.kind === 'resolved-local' && resolved.localKind === 'directory') {
