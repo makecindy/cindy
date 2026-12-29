@@ -328,22 +328,136 @@ describe('instructions injection transform', () => {
     ['previous_response_id', { previous_response_id: 'resp_prev' }],
     ['conversation id', { conversation: 'conv_prev' }],
     ['conversation object', { conversation: { id: 'conv_prev' } }],
-  ])('skips injection for linked response history using %s', (_label, link) => {
+  ])('injects the first request with an unseeded %s link', (_label, link) => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
-    const logger = makeLogger();
-    const transform = createInstructionsInjectionTransform({ registry, logger });
+    const transform = createInstructionsInjectionTransform({ registry });
     const body = {
       instructions: 'BASE',
       ...link,
       input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'continue' }] }],
     };
 
-    expect(transform(body, ctx({ 'thread-id': 'thread-1' }))).toBeNull();
+    expect(transform(body, ctx({ 'thread-id': 'thread-1' }))).toEqual({
+      ...body,
+      input: [developerMessage('PRODUCT_PROMPT'), ...body.input],
+    });
+  });
+
+  it('skips linked previous_response_id continuations after the thread has a seeded injection', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const logger = makeLogger();
+    const transform = createInstructionsInjectionTransform({ registry, logger });
+    const first = {
+      instructions: 'BASE',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+    };
+    expect(transform(first, ctx({ 'thread-id': 'thread-1' }))).toEqual({
+      ...first,
+      input: [developerMessage('PRODUCT_PROMPT'), ...first.input],
+    });
+
+    const continuation = {
+      instructions: 'BASE',
+      previous_response_id: 'resp_prev',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'continue' }] }],
+    };
+    expect(transform(continuation, ctx({ 'thread-id': 'thread-1' }))).toBeNull();
     expect(logger.debugEntries.at(-1)).toMatchObject({
       event: 'codex_proxy_injection',
       registryHit: true,
       appended: false,
       alreadyPresent: true,
+    });
+  });
+
+  it.each([
+    ['conversation id', { conversation: 'conv_prev' }],
+    ['conversation object', { conversation: { id: 'conv_prev' } }],
+  ])('skips linked %s continuations after the conversation was seeded', (_label, link) => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const first = {
+      instructions: 'BASE',
+      ...link,
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+    };
+    expect(transform(first, ctx({ 'thread-id': 'thread-1' }))).toEqual({
+      ...first,
+      input: [developerMessage('PRODUCT_PROMPT'), ...first.input],
+    });
+
+    const continuation = {
+      instructions: 'BASE',
+      ...link,
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'continue' }] }],
+    };
+    expect(transform(continuation, ctx({ 'thread-id': 'thread-1' }))).toBeNull();
+  });
+
+  it('remembers a conversation seeded by an existing developer message', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const first = {
+      instructions: 'BASE',
+      conversation: { id: 'conv_seen' },
+      input: [
+        developerMessage('PRODUCT_PROMPT'),
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+      ],
+    };
+    expect(transform(first, ctx({ 'thread-id': 'thread-1' }))).toBeNull();
+
+    const continuation = {
+      instructions: 'BASE',
+      conversation: { id: 'conv_seen' },
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'continue' }] }],
+    };
+    expect(transform(continuation, ctx({ 'thread-id': 'thread-1' }))).toBeNull();
+  });
+
+  it('does not treat top-level instructions as seeded linked history', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const first = {
+      instructions: 'PRODUCT_PROMPT',
+      conversation: 'conv_instructions',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+    };
+    expect(transform(first, ctx({ 'thread-id': 'thread-1' }))).toBeNull();
+
+    const continuation = {
+      instructions: 'BASE',
+      conversation: 'conv_instructions',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'continue' }] }],
+    };
+    expect(transform(continuation, ctx({ 'thread-id': 'thread-1' }))).toEqual({
+      ...continuation,
+      input: [developerMessage('PRODUCT_PROMPT'), ...continuation.input],
+    });
+  });
+
+  it('injects updated product instructions after a conversation was seeded with the previous prompt', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const first = {
+      instructions: 'BASE',
+      conversation: 'conv_updated',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+    };
+    expect(transform(first, ctx({ 'thread-id': 'thread-1' }))).toEqual({
+      ...first,
+      input: [developerMessage('PRODUCT_PROMPT'), ...first.input],
+    });
+
+    registry.set('thread-1', 'UPDATED_PRODUCT_PROMPT');
+    const continuation = {
+      instructions: 'BASE',
+      conversation: 'conv_updated',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'continue' }] }],
+    };
+    expect(transform(continuation, ctx({ 'thread-id': 'thread-1' }))).toEqual({
+      ...continuation,
+      input: [developerMessage('UPDATED_PRODUCT_PROMPT'), ...continuation.input],
     });
   });
 

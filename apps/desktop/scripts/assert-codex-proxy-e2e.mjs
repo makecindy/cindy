@@ -327,10 +327,17 @@ function assertInjections(events, opts) {
   }
 
   const byThread = new Map();
+  const seededThreads = new Set();
   for (const event of selected) {
     const threadId = String(event.selectedThreadId ?? '');
     if (!threadId) fail(`Injection event missing selectedThreadId in ${event.file}`);
     byThread.set(threadId, (byThread.get(threadId) ?? 0) + 1);
+    if (event.appended === true) seededThreads.add(threadId);
+  }
+  for (const threadId of new Set([...threadIds, ...byThread.keys()])) {
+    if (!seededThreads.has(threadId)) {
+      fail(`Thread ${threadId} has no appended injection seed (appended=true)`);
+    }
   }
   if (byThread.size < opts.minThreads) {
     fail(`Expected at least ${opts.minThreads} distinct threads, got ${byThread.size}`);

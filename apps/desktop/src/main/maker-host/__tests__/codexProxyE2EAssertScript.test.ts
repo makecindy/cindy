@@ -222,6 +222,78 @@ describe('assert-codex-proxy-e2e script', () => {
       .toContain('bodies=1');
   });
 
+  it('requires an appended injection seed for every expected thread', () => {
+    const bodyDump = path.join(tempDir, 'bodies.ndjson');
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'worker-thread',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 200,
+          inputDeveloperCount: 1,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+      {
+        ts: 2,
+        seq: 2,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'other-thread',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 0,
+          appended: false,
+          alreadyPresent: true,
+        }),
+      },
+    ]);
+    fs.writeFileSync(
+      bodyDump,
+      [
+        {
+          threadId: 'worker-thread',
+          body: {
+            instructions: 'BASE',
+            input: [
+              {
+                role: 'developer',
+                content: [{ type: 'input_text', text: 'WORKER_SENTINEL' }],
+              },
+            ],
+          },
+        },
+        {
+          threadId: 'other-thread',
+          body: {
+            instructions: 'BASE',
+            previous_response_id: 'resp_previous',
+            input: [{ type: 'function_call_output', call_id: 'call_1', output: 'done' }],
+          },
+        },
+      ].map((record) => JSON.stringify(record)).join('\n') + '\n',
+      'utf8',
+    );
+
+    expect(() => runScript([
+      '--expect', 'worker-thread:WORKER_SENTINEL',
+      '--expect', 'other-thread:OTHER_SENTINEL',
+      '--body-dump', bodyDump,
+    ])).toThrow(/Thread other-thread has no appended injection seed/);
+  });
+
   it('fails when the session sentinel appears in both instructions and a developer input', () => {
     const bodyDump = path.join(tempDir, 'bodies.ndjson');
     writeAgentLog([
