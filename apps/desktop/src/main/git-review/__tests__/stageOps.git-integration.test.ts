@@ -12,7 +12,8 @@ vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
 import { readDiffs, readFileDiff } from '../diffReader';
-import { runGit, runLocalGit, runLocalGitBuffer, withGitExecutionBackend, withGitReviewDispatchCheck } from '../gitRunner';
+import { GitRunError, runGit, runLocalGit, runLocalGitBuffer, withGitExecutionBackend, withGitReviewDispatchCheck } from '../gitRunner';
+import { createReviewWriteCommands } from '../reviewWriteCommandsCore';
 import { applyFileBatch, applyHunkSelection, GitReviewStageError } from '../stageOps';
 import { readStatus } from '../statusReader';
 import type { DiffSelection, FileDiff, ReviewDiffReadOptions, ReviewFileTarget, ReviewScope } from '../types';
@@ -156,6 +157,80 @@ describe('git-review stageOps', () => {
     expect(summary.failed).toHaveLength(0);
     expect((await status()).stagedCount).toBe(0);
     expect((await status()).unstagedCount).toBe(1);
+  });
+
+  it.each([
+    ['stages a renamed file', 'stage', false],
+    ['unstages a file', 'unstage', false],
+    ['unstages a file when git restore is unavailable', 'unstage', true],
+    ['discards a file', 'discard', false],
+    ['stages a hunk', 'stage-hunk', false],
+  ] as const)('%s while a hook background process keeps running', async (_name, action, restoreUnavailable) => {
+    const renamed = action === 'stage';
+    if (renamed) {
+      await runGit(['mv', 'file.txt', 'renamed.txt'], { cwd: repoPath });
+      await runGit(['reset', '-q'], { cwd: repoPath });
+      await runGit(['add', '-N', 'renamed.txt'], { cwd: repoPath });
+    } else {
+      await fs.writeFile(path.join(repoPath, 'file.txt'), 'one\nTWO\nthree\n');
+      if (action === 'unstage') await runGit(['add', 'file.txt'], { cwd: repoPath });
+    }
+    const diff = (await diffs())[action === 'unstage' ? 'staged' : 'unstaged'][0];
+    const finished = path.join(repoPath, '.git', 'hook-finished');
+    await fs.writeFile(path.join(repoPath, '.git', 'hooks', 'post-index-change'), `#!/bin/sh
+(i=0; while [ ! -f .git/hook-release ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
+touch .git/hook-finished) &
+`, { mode: 0o755 });
+
+    const commands = createReviewWriteCommands({ resolveScope: async () => scope(), readStatus, readDiffs });
+    const { operation } = await withGitExecutionBackend({
+      runBuffer: runLocalGitBuffer,
+      run: async (args, opts) => {
+        if (restoreUnavailable && args[0] === 'restore') {
+          throw new GitRunError({ args, exitCode: 1, stdout: '', stderr: 'restore unavailable' });
+        }
+        return runLocalGit(args, opts);
+      },
+    }, async () => action === 'stage-hunk'
+      ? commands.runReviewHunkStageOperation('s1', 'stage', diff, 0)
+      : commands.runReviewFileStageOperation('s1', action, [target(diff)]));
+
+    await expect(fs.access(finished)).rejects.toMatchObject({ code: 'ENOENT' });
+    await fs.writeFile(path.join(repoPath, '.git', 'hook-release'), '');
+    await vi.waitFor(() => fs.access(finished), { timeout: 5_000 });
+    expect(operation.failed).toEqual([]);
+    const changed = (await runGit(['status', '--porcelain'], { cwd: repoPath })).stdout;
+    expect(changed).toBe({
+      stage: 'R  file.txt -> renamed.txt\n',
+      unstage: ' M file.txt\n',
+      discard: '',
+      'stage-hunk': 'M  file.txt\n',
+    }[action]);
+  });
+
+  it('reads diffs while a hook background process started by the index refresh keeps running', async () => {
+    const file = path.join(repoPath, 'file.txt');
+    await fs.writeFile(path.join(repoPath, 'other.txt'), 'other\n');
+    await runGit(['add', 'other.txt'], { cwd: repoPath });
+    await runGit(['commit', '-m', 'other'], { cwd: repoPath });
+    await fs.writeFile(path.join(repoPath, 'other.txt'), 'other\nadded\n');
+    const before = await readStatus(scope());
+    await fs.utimes(file, 1, 1);
+    const started = path.join(repoPath, '.git', 'hook-started');
+    const finished = path.join(repoPath, '.git', 'hook-finished');
+    await fs.writeFile(path.join(repoPath, '.git', 'hooks', 'post-index-change'), `#!/bin/sh
+touch .git/hook-started
+(i=0; while [ ! -f .git/hook-release ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
+touch .git/hook-finished) &
+`, { mode: 0o755 });
+
+    const { unstaged } = await readDiffs(scope(), before);
+
+    await fs.access(started);
+    await expect(fs.access(finished)).rejects.toMatchObject({ code: 'ENOENT' });
+    await fs.writeFile(path.join(repoPath, '.git', 'hook-release'), '');
+    await vi.waitFor(() => fs.access(finished), { timeout: 5_000 });
+    expect(unstaged).toMatchObject([{ path: 'other.txt', additions: 1, deletions: 0 }]);
   });
 
   it('stages and unstages hunks in the correct direction without losing worktree changes', async () => {
@@ -803,6 +878,39 @@ try {
       await expect(fs.readFile(inRepo('config'), 'utf8')).resolves.toBe('committed\n');
       await expectTargetKept();
       await expect(asideNames()).resolves.toEqual([]);
+    });
+
+    it('puts the link back only after a failing filter\'s background job has finished', async () => {
+      await commitFile('config', 'committed\n');
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'git-review-outside-'));
+      try {
+        await fs.writeFile(path.join(outside, 'keep.txt'), 'kept\n');
+        await fs.unlink(inRepo('config'));
+        await fs.symlink(outside, inRepo('config'), 'junction');
+        const linked = await fs.readlink(inRepo('config'));
+        await fs.writeFile(inRepo('.git', 'smudge.sh'), `cat >/dev/null
+(i=0; while [ $i -lt 20 ]; do
+  if [ -e config/keep.txt ]; then echo changed > config/keep.txt; break; fi
+  sleep 0.1; i=$((i+1))
+done
+touch .git/job-finished) >/dev/null &
+exit 1
+`);
+        await fs.writeFile(inRepo('.git', 'info', 'attributes'), 'config filter=probe\n');
+        await runGit(['config', 'filter.probe.clean', 'cat'], { cwd: repoPath });
+        await runGit(['config', 'filter.probe.smudge', 'sh .git/smudge.sh'], { cwd: repoPath });
+        await runGit(['config', 'filter.probe.required', 'true'], { cwd: repoPath });
+
+        const summary = await discardTracked('config');
+
+        await vi.waitFor(() => fs.access(inRepo('.git', 'job-finished')), { timeout: 10_000 });
+        await expect(fs.readFile(path.join(outside, 'keep.txt'), 'utf8')).resolves.toBe('kept\n');
+        await expect(fs.readlink(inRepo('config'))).resolves.toBe(linked);
+        await expect(asideNames()).resolves.toEqual([]);
+        expect(summary.failed).toMatchObject([{ path: 'config', error: expect.stringContaining('smudge filter') }]);
+      } finally {
+        await fs.rm(outside, { recursive: true, force: true });
+      }
     });
 
     it('keeps a submodule checked out through a junction connected', async () => {
