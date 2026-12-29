@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
-import { groupAssistantSessionIndexKey, withGroupChatOriginSessions } from '@/features/bots/botFollowScopes';
-import { collectGroupChatOriginSessions } from '@/features/bots/useBotWorkspaceData';
+import { groupAssistantSessionIndexKey } from '@/features/bots/botFollowScopes';
 import {
   DIALOGUE_FILTER_KEY,
   getSidebarFilterChangeSnapshot,
@@ -415,7 +414,7 @@ describe('isSessionHiddenBySidebarRules', () => {
       source: 'desktop',
       createdBySession: { kind: 'session', sessionId: 'bot-group-lane', botId: 'b1', groupName: 'Product' },
     });
-    const groupBotGrandchild = makeSession({
+    const unownedGrandchild = makeSession({
       id: 'bot-group-grandchild',
       source: 'desktop',
       createdBySession: { kind: 'session', sessionId: 'bot-group-child' },
@@ -426,6 +425,11 @@ describe('isSessionHiddenBySidebarRules', () => {
       source: 'desktop',
       createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'group-1', groupName: 'Product' },
     });
+    const groupCindyGrandchild = makeSession({
+      id: 'group-cindy-grandchild',
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-child', groupId: 'group-1' },
+    });
     const privateBuddyChild = makeSession({
       id: 'private-buddy-child',
       source: 'desktop',
@@ -435,24 +439,24 @@ describe('isSessionHiddenBySidebarRules', () => {
     const allTasks = [
       groupBotLane,
       groupBotChild,
-      groupBotGrandchild,
+      unownedGrandchild,
       groupCindyMain,
       groupCindyChild,
+      groupCindyGrandchild,
       privateBuddyChild,
       ordinaryTask,
     ];
 
-    const baseIndex = new Map<string, ReadonlySet<string>>([
+    const creatorIndex = new Map<string, ReadonlySet<string>>([
       [groupAssistantSessionIndexKey(groupCindyMain.id, null), new Set(['group-1'])],
     ]);
-    const creatorIndex = withGroupChatOriginSessions(baseIndex, collectGroupChatOriginSessions(allTasks));
 
     const kept = filterSidebarTasks(
       allTasks,
       { hideAutomations: false, hideIm: false, hideTaskCreated: false, hideGroupChat: true, creators: 'all', lastActivity: 'all' },
       creatorIndex,
     );
-    expect(kept.map((s) => s.id)).toEqual(['private-buddy-child', 'ordinary']);
+    expect(kept.map((s) => s.id)).toEqual(['bot-group-grandchild', 'private-buddy-child', 'ordinary']);
 
     const pinnedGroupTask = makeSession({
       id: 'pinned-group-task',

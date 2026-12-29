@@ -7,7 +7,6 @@ export interface HomeTaskFilterMetadata {
   ownedSharedSessions: ReadonlySet<string>;
   teammateKey?: (session: RemoteSession) => string | undefined;
   isGroupAssistant?: (session: RemoteSession) => boolean;
-  isGroupChatDerived?: (session: RemoteSession) => boolean;
   scheduleIndex?: ReadonlyMap<string, RemoteSessionScheduleInfo>;
   autoRuns?: (session: RemoteSession) => readonly AutoRunTiming[] | undefined;
 }
@@ -30,7 +29,6 @@ export function publishHomeTaskFilterMetadata(
       published.metadata.ownedSharedSessions === metadata.ownedSharedSessions &&
       published.metadata.teammateKey === metadata.teammateKey &&
       published.metadata.isGroupAssistant === metadata.isGroupAssistant &&
-      published.metadata.isGroupChatDerived === metadata.isGroupChatDerived &&
       published.metadata.scheduleIndex === metadata.scheduleIndex &&
       published.metadata.autoRuns === metadata.autoRuns) return;
   published = { owner, surfaceId, metadata };

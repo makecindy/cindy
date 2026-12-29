@@ -143,7 +143,6 @@ import {
   createMobileTeammateKeyResolver,
   collectMobileOrcaLeadFollowingKeys,
   groupAssistantSessionKeysOf,
-  groupChatDerivedSessionKeysOf,
   groupHomeTeammateTasks,
   mobileSessionIdentityKey,
   useStableTeammateTaskGrouping,
@@ -3054,10 +3053,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       teammateKeyResolver.isExplicitPartnerSession,
     ).claimedByGroup;
   }, [effectiveTeammateFilter, hideGroupChat, sessions, teammateKeyResolver, visibleGroupRows]);
-  const leadGroupChatDerivedSessionKeys = useMemo<ReadonlySet<string>>(
-    () => (hideGroupChat ? groupChatDerivedSessionKeysOf(sessions) : EMPTY_STRING_SET),
-    [hideGroupChat, sessions],
-  );
   const isOrcaLeadVisible = useMemo(() => createOrcaLeadHomeVisibilityPredicate({
     selectedDeviceId,
     filters: {
@@ -3075,7 +3070,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     ownedSharedSessions,
     teammateKey: homeTeammateKey,
     isGroupAssistantSession: (row) => leadGroupAssistantSessionKeys.has(mobileSessionIdentityKey(row)),
-    isGroupChatDerivedSession: (row) => leadGroupChatDerivedSessionKeys.has(mobileSessionIdentityKey(row)),
     readLiveActivity: (row) => liveActivityIndex.get(row.id) ?? remoteSessionStore.getSessionLiveActivity(row.id, row.deviceLinkDeviceId),
     readPendingInteractionCount: (row) => remoteSessionStore.getPendingInteractions(row.id, row.deviceLinkDeviceId).length,
     readScheduleInfo: (row) => effectiveScheduleIndex.get(row.id),
@@ -3094,7 +3088,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     ownedSharedSessions,
     homeTeammateKey,
     leadGroupAssistantSessionKeys,
-    leadGroupChatDerivedSessionKeys,
     liveActivityIndex,
     effectiveScheduleIndex,
   ]);
@@ -3404,14 +3397,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     (before, after) => before.size === after.size && [...before].every(key => after.has(key)));
   const isHomeGroupAssistant = useCallback((session: RemoteSession) =>
     groupAssistantSessionKeys.has(mobileSessionIdentityKey(session)), [groupAssistantSessionKeys]);
-  const groupChatDerivedSessionKeysRaw = useMemo(
-    () => groupChatDerivedSessionKeysOf(homeSessions),
-    [homeSessions],
-  );
-  const groupChatDerivedSessionKeys = useStableValue(groupChatDerivedSessionKeysRaw,
-    (before, after) => before.size === after.size && [...before].every(key => after.has(key)));
-  const isHomeGroupChatDerived = useCallback((session: RemoteSession) =>
-    groupChatDerivedSessionKeys.has(mobileSessionIdentityKey(session)), [groupChatDerivedSessionKeys]);
   const filterOwner = useMemo(() => getMobileAuthOwner(), [accountGeneration]);
   useLayoutEffect(() => {
     if (filterOwner.accountId !== user?.id) return;
@@ -3419,11 +3404,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       ownedSharedSessions,
       teammateKey: homeTeammateKey,
       isGroupAssistant: isHomeGroupAssistant,
-      isGroupChatDerived: isHomeGroupChatDerived,
       scheduleIndex: effectiveScheduleIndex,
       autoRuns: homeAutoRuns,
     });
-  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, ownedSharedSessions, homeTeammateKey, isHomeGroupAssistant, isHomeGroupChatDerived, effectiveScheduleIndex, homeAutoRuns]);
+  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, ownedSharedSessions, homeTeammateKey, isHomeGroupAssistant, effectiveScheduleIndex, homeAutoRuns]);
   const contentFilters = useMemo<HomeContentFilters>(() => ({
     hideAutomations,
     hideIm,
@@ -3435,10 +3419,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     teammates: effectiveTeammateFilter,
     teammateKey: readItemSession(homeTeammateKey),
     isGroupAssistantSession: readItemSession(isHomeGroupAssistant),
-    isGroupChatDerivedSession: readItemSession(isHomeGroupChatDerived),
     wasWaitingBeforeOffline: sessionId => offlineInboxSignals.get(sessionId)?.waiting === true,
     vendor: vendorFilter,
-  }), [hideAutomations, hideIm, hideTaskCreated, hideGroupChat, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, homeTeammateKey, isHomeGroupAssistant, isHomeGroupChatDerived, offlineInboxSignals, vendorFilter]);
+  }), [hideAutomations, hideIm, hideTaskCreated, hideGroupChat, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, homeTeammateKey, isHomeGroupAssistant, offlineInboxSignals, vendorFilter]);
   const filteredSharedRows = useMemo(
     () => filterSharedHomeRows(sharedGroup.rows, contentFilters, filterTick || Date.now()),
     [contentFilters, filterTick, sharedGroup.rows],

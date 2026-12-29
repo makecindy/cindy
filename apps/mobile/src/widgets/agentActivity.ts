@@ -168,8 +168,7 @@ export function createMobileLiveActivityScopeMatcher(
       liveActivity: options?.readActivity?.(session) ?? null,
       pendingInteractionCount: options?.pendingInteractionCount?.(session) ?? 0,
     }, () => options?.homeMetadata?.teammateKey?.(session) ?? taskCreatorTeammateKey(session, cloudIds, cindyIds),
-    () => options?.homeMetadata?.isGroupAssistant?.(session) === true,
-    () => options?.homeMetadata?.isGroupChatDerived?.(session) === true);
+    () => options?.homeMetadata?.isGroupAssistant?.(session) === true);
   };
 }
 

@@ -288,25 +288,6 @@ export function groupAssistantSessionIndexKey(id: string, deviceId?: string | nu
   return JSON.stringify(['group-assistant', deviceId ?? null, id]);
 }
 
-export function groupChatOriginSessionIndexKey(id: string, deviceId?: string | null): string {
-  return JSON.stringify(['group-chat-origin', deviceId ?? null, id]);
-}
-
-export function withGroupChatOriginSessions(
-  base: ReadonlyMap<string, ReadonlySet<string>>,
-  sessions: readonly Pick<Session, 'id' | 'deviceLinkDeviceId'>[],
-): ReadonlyMap<string, ReadonlySet<string>> {
-  if (sessions.length === 0) return base;
-  const next = new Map<string, ReadonlySet<string>>(base);
-  for (const session of sessions) {
-    const key = groupChatOriginSessionIndexKey(session.id, session.deviceLinkDeviceId);
-    if (!next.has(key)) {
-      next.set(key, new Set(['group-chat']));
-    }
-  }
-  return next;
-}
-
 export function withGroupAssistantSessions(
   base: ReadonlyMap<string, ReadonlySet<string>>,
   sessionsByGroup: ReadonlyMap<string, readonly Pick<Session, 'id' | 'deviceLinkDeviceId'>[]>,
@@ -397,9 +378,7 @@ export function isGroupChatTaskSession(
 ): boolean {
   if (isGroupChatSidebarSession(session)) return true;
   const groupAssistant = index.get(groupAssistantSessionIndexKey(session.id, session.deviceLinkDeviceId));
-  if (groupAssistant && groupAssistant.size > 0) return true;
-  const groupOrigin = index.get(groupChatOriginSessionIndexKey(session.id, session.deviceLinkDeviceId));
-  return Boolean(groupOrigin && groupOrigin.size > 0);
+  return Boolean(groupAssistant && groupAssistant.size > 0);
 }
 
 export function matchesTaskCreators(

@@ -53,7 +53,6 @@ export function createHomeTaskContentPredicate(filters: HomeContentFilters, nowM
     row: HomeTaskFilterRow,
     teammateKey: () => string | undefined,
     isGroupAssistant?: () => boolean,
-    isGroupChatDerived?: () => boolean,
   ) => {
     const { session, lastActivityAt } = row;
     if (filters.hideAutomations && isAutomationHiddenSidebarSession(session)) return false;
@@ -61,7 +60,7 @@ export function createHomeTaskContentPredicate(filters: HomeContentFilters, nowM
     if (filters.hideTaskCreated && isTaskCreatedSession(session)
       && !isTaskCreatedRowWaitingOrError(row) && !filters.wasWaitingBeforeOffline?.(session.id)) return false;
     if (filters.hideGroupChat && !isSharedTaskPeer(session.deviceLinkDeviceId)
-      && (isGroupChatSidebarSession(session) || isGroupAssistant?.() || isGroupChatDerived?.())) return false;
+      && (isGroupChatSidebarSession(session) || isGroupAssistant?.())) return false;
     if (filters.teammates === 'none') {
       if (!isSharedTaskPeer(session.deviceLinkDeviceId)
         && (teammateKey() || session.createdBySession?.groupId || isGroupAssistant?.())) return false;
@@ -92,7 +91,6 @@ export function createHomeContentFilter(
     item,
     () => filters.teammateKey?.(item),
     () => filters.isGroupAssistantSession?.(item) === true,
-    () => filters.isGroupChatDerivedSession?.(item) === true,
   );
   let translate: ReturnType<typeof createSessionListTranslator> | null = null;
   return (item) => {
@@ -172,7 +170,6 @@ export function createOrcaLeadHomeVisibilityPredicate(options: {
   ownedSharedSessions?: ReadonlySet<string>;
   teammateKey?: (session: RemoteSession) => string | undefined;
   isGroupAssistantSession?: (session: RemoteSession) => boolean;
-  isGroupChatDerivedSession?: (session: RemoteSession) => boolean;
   readLiveActivity?: (session: RemoteSession) => RemoteSessionLiveActivity | null | undefined;
   readPendingInteractionCount?: (session: RemoteSession) => number;
   readScheduleInfo?: (session: RemoteSession) => RemoteSessionListItem['scheduleInfo'] | undefined;
@@ -201,7 +198,6 @@ export function createOrcaLeadHomeVisibilityPredicate(options: {
       },
       () => options.teammateKey?.(session),
       () => options.isGroupAssistantSession?.(session) === true,
-      () => options.isGroupChatDerivedSession?.(session) === true,
     );
   };
 }

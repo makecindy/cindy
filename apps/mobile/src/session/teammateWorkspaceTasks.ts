@@ -12,7 +12,7 @@ import {
   type PartnerTasksSummary,
 } from '@cindy/maker-shared/partner-workspace-tasks';
 import { getSessionInboxActivityAt } from '@cindy/maker-shared/session-activity';
-import { isGroupChatSidebarSession, type RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
+import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
@@ -334,47 +334,6 @@ export function groupAssistantSessionKeysOf(input: {
   cindyIds: ReadonlySet<string>;
 }): ReadonlySet<string> {
   return partitionGroupAssistantSessions({ ...input, groups: input.groups ?? [] }).claimedByGroup;
-}
-
-export function groupChatDerivedSessionKeysOf(
-  sessions: readonly RemoteSession[],
-): ReadonlySet<string> {
-  const groupKeys = new Set<string>();
-  const candidates: RemoteSession[] = [];
-  for (const session of sessions) {
-    if (session.status === 'deleted') continue;
-    const key = mobileSessionIdentityKey(session);
-    if (isGroupChatSidebarSession(session)) {
-      groupKeys.add(key);
-    } else if (session.createdBySession?.sessionId && isTaskListSession(session)) {
-      candidates.push(session);
-    }
-  }
-  if (groupKeys.size === 0 || candidates.length === 0) return new Set();
-  const derived = new Set<string>();
-  for (let hop = 0; hop < 3; hop += 1) {
-    let changed = false;
-    for (const session of candidates) {
-      const key = mobileSessionIdentityKey(session);
-      if (groupKeys.has(key)) continue;
-      const origin = session.createdBySession;
-      if (!origin?.sessionId) continue;
-      const parsedOrigin = parseMobileQualifiedSessionRef(
-        origin.sessionId,
-        origin.deviceId ?? session.deviceLinkDeviceId ?? '',
-      );
-      const parentMatched =
-        groupKeys.has(`${parsedOrigin.deviceId}:${parsedOrigin.sessionId}`)
-        || groupKeys.has(`${session.deviceLinkDeviceId ?? ''}:${parsedOrigin.sessionId}`);
-      if (parentMatched) {
-        groupKeys.add(key);
-        derived.add(key);
-        changed = true;
-      }
-    }
-    if (!changed) break;
-  }
-  return derived;
 }
 
 export function groupHomeTeammateTasks(input: {

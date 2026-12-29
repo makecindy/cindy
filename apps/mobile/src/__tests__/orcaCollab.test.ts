@@ -857,7 +857,6 @@ describe('remote Worker pending rows on mobile task lists', () => {
         ownedSharedSessions: new Set<string>(),
         homeTeammateKey: () => undefined,
         leadGroupAssistantSessionKeys: new Set<string>(),
-        leadGroupChatDerivedSessionKeys: new Set<string>(),
         mobileSessionIdentityKey,
         liveActivityIndex: new Map(),
         remoteSessionStore,
