@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 import { assertBotHome, captureWorkspaceWithIdentity } from '../workspace-migration/service.js';
+import { createLogger } from '../logger.js';
 import { workspaceEntryIdentity } from '../workspace-migration/tree.js';
 import { pinDirectory } from '../utils/pinnedDirectory.js';
 import { isNetworkOrDevicePath } from './chatServerReplyAttachments.js';
@@ -60,8 +61,25 @@ function reject(code: string): never {
 }
 class AttachmentError extends Error {}
 
-function failure(error: unknown) {
-  return { ok: false as const, errorCode: error instanceof AttachmentError ? error.message : 'ATTACHMENT_UNAVAILABLE' };
+const log = createLogger('teammate-attachment');
+const diagnosticCodes = new Set([
+  'EACCES', 'EPERM', 'ENOENT', 'ELOOP', 'ENOTDIR', 'EIO', 'EMFILE',
+  'MODULE_NOT_FOUND', 'ERR_DLOPEN_FAILED', 'PRECONDITION_FAILED',
+]);
+const lastWarning = new Map<string, number>();
+
+function failure(error: unknown, stage: 'issue' | 'resolve' | 'summary') {
+  if (error instanceof AttachmentError) return { ok: false as const, errorCode: error.message };
+  const raw = error instanceof Error ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
+  const code = typeof raw === 'string' && diagnosticCodes.has(raw) ? raw : 'UNKNOWN';
+  const key = stage + ':' + code;
+  const now = Date.now();
+  const previous = lastWarning.get(key);
+  if (previous === undefined || now - previous >= 60_000) {
+    lastWarning.set(key, now);
+    log.warn('Attachment operation failed', { stage, code });
+  }
+  return { ok: false as const, errorCode: 'ATTACHMENT_UNAVAILABLE' };
 }
 
 function insideCanonicalRoot(root: string, file: string) {
@@ -177,7 +195,7 @@ export async function issueAttachmentRef(input: AttachmentTarget & { source: Sou
     setTimeout(() => entries.delete(receipt.ref), lifetime).unref();
     return { ok: true as const, ...receipt };
   } catch (error) {
-    return failure(error);
+    return failure(error, 'issue');
   }
 }
 
@@ -219,7 +237,7 @@ export async function resolveAttachmentRefs(input: AttachmentTarget & { refs: re
     if (selected.some(entry => entry.receipt.expiresAt <= Date.now())) reject('ATTACHMENT_EXPIRED');
     return { ok: true as const, files };
   } catch (error) {
-    return failure(error);
+    return failure(error, 'resolve');
   }
 }
 
@@ -243,6 +261,6 @@ export async function attachmentSummary(sessionId: string, thread: boolean, args
     };
     return { ok: true as const, summary };
   } catch (error) {
-    return failure(error);
+    return failure(error, 'summary');
   }
 }

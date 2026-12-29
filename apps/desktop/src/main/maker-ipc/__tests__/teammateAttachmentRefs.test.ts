@@ -8,6 +8,12 @@ import { provisionDecoupledWorkspace } from '../../workspace-migration/service.j
 import * as directories from '../../utils/pinnedDirectory.js';
 import { attachmentSummary, issueAttachmentRef, resolveAttachmentRefs } from '../teammateAttachmentRefs.js';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return { ...actual, createLogger: (scope: string) => ({ ...actual.createLogger(scope), warn }) };
+});
+
 const target = { sessionId: 'task', teammateId: 'bot', groupId: 'group', threadRootId: 'thread' };
 const pdf = Buffer.from('%PDF-1.4');
 const limit = 25 * 1024 * 1024;
@@ -24,6 +30,22 @@ describe('teammate PDF attachments', () => {
   afterAll(async () => { await fs.rm(root, { recursive: true, force: true }); });
 
   const issue = (file: string) => issueAttachmentRef({ ...target, source: { kind: 'workspace', workingDir, path: file } });
+
+  it('logs only bounded diagnostics for repeated attachment failures', async () => {
+    warn.mockClear();
+    const fail = (code: string) => issueAttachmentRef({
+      ...target, source: { kind: 'private', name: 'report.pdf', read: async () => {
+        throw Object.assign(new Error('sensitive details'), { code, path: '/private/report.pdf' });
+      } },
+    });
+    for (const code of ['EACCES', 'EACCES', 'sensitive details']) {
+      expect(await fail(code)).toEqual({ ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE' });
+    }
+    expect(warn.mock.calls).toEqual([
+      ['Attachment operation failed', { stage: 'issue', code: 'EACCES' }],
+      ['Attachment operation failed', { stage: 'issue', code: 'UNKNOWN' }],
+    ]);
+  });
 
   it.each([false, true])('accepts only a recorded workspace link and target identity (linked profile: %s)', async linked => {
     const previous = getUserDataDir();
