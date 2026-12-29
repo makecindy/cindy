@@ -176,7 +176,7 @@ interface VoiceInputCollapsibleTextareaProps {
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
   value: string;
-  onChange: (value: string) => void;
+  onChange: (value: string) => Promise<boolean> | void;
   maxLength: number;
   rows: number;
   ariaLabel: string;
@@ -1154,8 +1154,18 @@ function VoiceInputCollapsibleTextarea({
   const hasUnsavedEditRef = useRef(false);
   const isComposingRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
+  const saveAttemptRef = useRef(0);
+  const inFlightSaveRef = useRef<Promise<void> | null>(null);
+  const isMountedRef = useRef(true);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const clearSaveTimer = useCallback(() => {
     if (saveTimerRef.current !== null) {
@@ -1164,29 +1174,58 @@ function VoiceInputCollapsibleTextarea({
     }
   }, []);
 
-  const flushDraft = useCallback((reason: 'debounce' | 'blur' | 'commit') => {
+  const flushDraft = useCallback((reason: 'debounce' | 'blur' | 'commit'): Promise<void> => {
     clearSaveTimer();
-    if (reason === 'debounce' && isComposingRef.current) return;
+    if (reason === 'debounce' && isComposingRef.current) return Promise.resolve();
     if (reason !== 'debounce') {
       isComposingRef.current = false;
     }
-    if (!hasUnsavedEditRef.current) return;
+    if (!hasUnsavedEditRef.current) {
+      return inFlightSaveRef.current ?? Promise.resolve();
+    }
     const next = draftRef.current;
-    if (reason === 'debounce' && next.trim().length === 0) return;
+    if (reason === 'debounce' && next.trim().length === 0) return Promise.resolve();
     hasUnsavedEditRef.current = false;
-    if (next !== lastCommittedRef.current) {
-      lastCommittedRef.current = next;
-      onChangeRef.current(next);
+    if (next === lastCommittedRef.current) {
+      return inFlightSaveRef.current ?? Promise.resolve();
     }
-    if (
-      reason !== 'debounce' &&
-      next.trim().length === 0 &&
-      persistedValueRef.current === DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS
-    ) {
-      draftRef.current = persistedValueRef.current;
-      lastCommittedRef.current = persistedValueRef.current;
-      setDraft(persistedValueRef.current);
+    const attemptId = ++saveAttemptRef.current;
+    lastCommittedRef.current = next;
+    let saveOutcome: Promise<boolean>;
+    try {
+      saveOutcome = Promise.resolve(onChangeRef.current(next)).then(
+        (saved) => saved !== false,
+        () => false,
+      );
+    } catch {
+      saveOutcome = Promise.resolve(false);
     }
+    const pending = saveOutcome.then((saved) => {
+      if (saveAttemptRef.current !== attemptId) return;
+      if (!saved) {
+        lastCommittedRef.current = persistedValueRef.current;
+        hasUnsavedEditRef.current = draftRef.current !== persistedValueRef.current;
+        return;
+      }
+      if (
+        reason !== 'debounce' &&
+        next.trim().length === 0 &&
+        persistedValueRef.current === DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS &&
+        draftRef.current === next &&
+        isMountedRef.current
+      ) {
+        draftRef.current = persistedValueRef.current;
+        lastCommittedRef.current = persistedValueRef.current;
+        setDraft(persistedValueRef.current);
+      }
+    });
+    inFlightSaveRef.current = pending;
+    void pending.finally(() => {
+      if (inFlightSaveRef.current === pending) {
+        inFlightSaveRef.current = null;
+      }
+    });
+    return pending;
   }, [clearSaveTimer]);
 
   const scheduleSave = useCallback(() => {
@@ -1195,7 +1234,7 @@ function VoiceInputCollapsibleTextarea({
     if (draftRef.current.trim().length === 0) return;
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      flushDraft('debounce');
+      void flushDraft('debounce');
     }, VOICE_INPUT_TEXTAREA_SAVE_DELAY_MS);
   }, [clearSaveTimer, flushDraft]);
 
@@ -1212,9 +1251,25 @@ function VoiceInputCollapsibleTextarea({
   useEffect(() => {
     if (!expanded) return;
     return () => {
-      flushDraft('commit');
+      void flushDraft('commit');
     };
   }, [expanded, flushDraft]);
+
+  useEffect(() => {
+    const handleUnloadFlush = () => {
+      void flushDraft('commit');
+    };
+    window.addEventListener('pagehide', handleUnloadFlush);
+    window.addEventListener('beforeunload', handleUnloadFlush);
+    const unsubscribeQuitFlush = window.electronAPI?.voiceInput?.onFlushPendingSettings?.(
+      () => flushDraft('commit'),
+    );
+    return () => {
+      window.removeEventListener('pagehide', handleUnloadFlush);
+      window.removeEventListener('beforeunload', handleUnloadFlush);
+      unsubscribeQuitFlush?.();
+    };
+  }, [flushDraft]);
 
   const applyDraft = useCallback((next: string, composing: boolean) => {
     draftRef.current = next;
@@ -1273,7 +1328,9 @@ function VoiceInputCollapsibleTextarea({
             const composing = 'isComposing' in event.nativeEvent && Boolean(event.nativeEvent.isComposing);
             applyDraft(event.currentTarget.value, composing);
           }}
-          onBlur={() => flushDraft('blur')}
+          onBlur={() => {
+            void flushDraft('blur');
+          }}
           maxLength={maxLength}
           rows={rows}
           aria-label={ariaLabel}

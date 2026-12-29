@@ -2263,6 +2263,7 @@ interface ElectronAPI {
     updateHistoryEntry: (id: string, text: string, rawText?: string) => void;
     deleteHistoryEntry: (id: string) => void;
     onDataChanged: (callback: (payload: VoiceInputDataSnapshot) => void) => () => void;
+    onFlushPendingSettings?: (callback: () => Promise<unknown> | void) => () => void;
     /** 「识别我的声音」:模型与声纹都留在本机,Renderer 只拿到状态。 */
     speakerFilter: {
       getStatus: () => Promise<VoiceSpeakerFilterStatusData>;

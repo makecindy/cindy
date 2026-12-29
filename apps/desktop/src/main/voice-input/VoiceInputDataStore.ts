@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { app, BrowserWindow, ipcMain, MessageChannelMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -20,6 +20,7 @@ import {
 } from '@cindy/voice-input-core';
 
 import { createLogger } from '../logger.js';
+import { onQuit } from '../lifecycle.js';
 import { ownerScopedUserDataPath, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionStable } from '../appSessionState.js';
 import { requireNonNegativeInt, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent, isTrustedTopLevelCindyRendererEvent } from '../security/trustedAppRenderer.js';
@@ -118,7 +119,10 @@ export function inspectVoiceInputSettings(ownerRoot: string, platform = process.
 
 const log = createLogger('voice-input:data-store');
 const DATA_FILE_NAME = 'voice-input-data.v1.json';
+const VOICE_INPUT_QUIT_FLUSH_CHANNEL = 'voice-input:flush-pending-settings';
+const VOICE_INPUT_QUIT_FLUSH_TIMEOUT_MS = 500;
 let ipcRegistered = false;
+const flushableRenderers = new Set<WebContents>();
 
 type StoredVoiceInputData = VoiceInputDataSnapshot & {
   version: 1;
@@ -846,11 +850,74 @@ export function sanitizeDictionaryLearningActions(input: unknown): DictationDict
   return actions;
 }
 
+function requestRendererVoiceInputFlush(sender: WebContents, timeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (
+      typeof MessageChannelMain !== 'function' ||
+      sender.isDestroyed() ||
+      typeof sender.postMessage !== 'function'
+    ) {
+      resolve();
+      return;
+    }
+    const { port1, port2 } = new MessageChannelMain();
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (typeof sender.removeListener === 'function') {
+        sender.removeListener('destroyed', finish);
+      }
+      port1.close();
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref?.();
+    if (typeof sender.once === 'function') {
+      sender.once('destroyed', finish);
+    }
+    port1.once('message', finish);
+    port1.start();
+    try {
+      sender.postMessage(VOICE_INPUT_QUIT_FLUSH_CHANNEL, null, [port2]);
+    } catch {
+      port2.close();
+      finish();
+    }
+  });
+}
+
+export async function flushPendingVoiceInputRendererEdits(
+  timeoutMs = VOICE_INPUT_QUIT_FLUSH_TIMEOUT_MS,
+): Promise<void> {
+  const targets = [...flushableRenderers].filter((sender) => !sender.isDestroyed());
+  if (targets.length === 0) return;
+  await Promise.all(targets.map((sender) => requestRendererVoiceInputFlush(sender, timeoutMs)));
+}
+
 export function registerVoiceInputDataStoreIpc(isOverlaySender: (sender: WebContents) => boolean): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
+  onQuit('voice-input-pending-settings', () => flushPendingVoiceInputRendererEdits(), 'async');
+
   ipcMain.on('voice-input:data:get', (event) => {
+    const sender = event.sender;
+    if (
+      sender &&
+      typeof sender.isDestroyed === 'function' &&
+      !sender.isDestroyed() &&
+      !isOverlaySender(sender) &&
+      !flushableRenderers.has(sender)
+    ) {
+      flushableRenderers.add(sender);
+      if (typeof sender.once === 'function') {
+        sender.once('destroyed', () => {
+          flushableRenderers.delete(sender);
+        });
+      }
+    }
     event.returnValue = voiceInputDataStore.getSnapshot();
   });
 

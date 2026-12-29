@@ -211,7 +211,7 @@ export function useVoiceInputSettings(): {
   setComposerLongPressEnabled: (enabled: boolean) => void;
   resetComposerLongPressEnabled: () => Promise<boolean>;
   setRefinementEnabled: (enabled: boolean) => void;
-  setRefinementInstructions: (instructions: string) => void;
+  setRefinementInstructions: (instructions: string) => Promise<boolean>;
   setAutoDictionaryEnabled: (enabled: boolean) => void;
   setDictionarySyncEnabled: (enabled: boolean) => void;
   resetDictionarySyncEnabled: () => Promise<boolean>;
@@ -233,54 +233,70 @@ export function useVoiceInputSettings(): {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<VoiceInputSettings>(getVoiceInputSettings);
 
-  const updateSettings = useCallback((patch: VoiceInputSettingsPatch) => {
+  const updateSettings = useCallback((patch: VoiceInputSettingsPatch): Promise<boolean> => {
     const previousShortcut = getVoiceInputSettings().shortcut;
-    void window.electronAPI.voiceInput
+    return window.electronAPI.voiceInput
       .updateSettings(patch)
       .then((next) => {
         setSettings(next);
         if (!areVoiceInputShortcutsEqual(previousShortcut, next.shortcut)) {
           void syncVoiceInputGlobalShortcut(next.shortcut);
         }
+        return true;
       })
       .catch((error) => {
         log.warn('voice input settings update failed:', error instanceof Error ? error.message : String(error));
         toast.error(formatVoiceInputPersistenceError(t, error));
+        return false;
       });
   }, [t]);
 
   const setLanguage = useCallback(
-    (language: VoiceInputLanguage) => updateSettings({ language }),
+    (language: VoiceInputLanguage) => {
+      void updateSettings({ language });
+    },
     [updateSettings],
   );
 
   const setMicrophoneDeviceId = useCallback(
-    (microphoneDeviceId: string | null) => updateSettings({ microphoneDeviceId }),
+    (microphoneDeviceId: string | null) => {
+      void updateSettings({ microphoneDeviceId });
+    },
     [updateSettings],
   );
 
   const setMuteSystemAudio = useCallback(
-    (muteSystemAudio: boolean) => updateSettings({ muteSystemAudio }),
+    (muteSystemAudio: boolean) => {
+      void updateSettings({ muteSystemAudio });
+    },
     [updateSettings],
   );
 
   const setPlayInteractionSound = useCallback(
-    (playInteractionSound: boolean) => updateSettings({ playInteractionSound }),
+    (playInteractionSound: boolean) => {
+      void updateSettings({ playInteractionSound });
+    },
     [updateSettings],
   );
 
   const setFastActivationEnabled = useCallback(
-    (fastActivationEnabled: boolean) => updateSettings({ fastActivationEnabled }),
+    (fastActivationEnabled: boolean) => {
+      void updateSettings({ fastActivationEnabled });
+    },
     [updateSettings],
   );
 
   const setComposerLongPressEnabled = useCallback(
-    (composerLongPressEnabled: boolean) => updateSettings({ composerLongPressEnabled }),
+    (composerLongPressEnabled: boolean) => {
+      void updateSettings({ composerLongPressEnabled });
+    },
     [updateSettings],
   );
 
   const setRefinementEnabled = useCallback(
-    (refinementEnabled: boolean) => updateSettings({ refinementEnabled }),
+    (refinementEnabled: boolean) => {
+      void updateSettings({ refinementEnabled });
+    },
     [updateSettings],
   );
 
@@ -290,12 +306,16 @@ export function useVoiceInputSettings(): {
   );
 
   const setAutoDictionaryEnabled = useCallback(
-    (autoDictionaryEnabled: boolean) => updateSettings({ autoDictionaryEnabled }),
+    (autoDictionaryEnabled: boolean) => {
+      void updateSettings({ autoDictionaryEnabled });
+    },
     [updateSettings],
   );
 
   const setDictionarySyncEnabled = useCallback(
-    (dictionarySyncEnabled: boolean) => updateSettings({ dictionarySyncEnabled }),
+    (dictionarySyncEnabled: boolean) => {
+      void updateSettings({ dictionarySyncEnabled });
+    },
     [updateSettings],
   );
 
@@ -329,22 +349,30 @@ export function useVoiceInputSettings(): {
   );
 
   const setSpeakerFilterEnabled = useCallback(
-    (speakerFilterEnabled: boolean) => updateSettings({ speakerFilterEnabled }),
+    (speakerFilterEnabled: boolean) => {
+      void updateSettings({ speakerFilterEnabled });
+    },
     [updateSettings],
   );
 
   const setOfflineAsrEnabled = useCallback(
-    (offlineAsrEnabled: boolean) => updateSettings({ offlineAsrEnabled }),
+    (offlineAsrEnabled: boolean) => {
+      void updateSettings({ offlineAsrEnabled });
+    },
     [updateSettings],
   );
 
   const setOfflineAsrAlwaysLocal = useCallback(
-    (offlineAsrAlwaysLocal: boolean) => updateSettings({ offlineAsrAlwaysLocal }),
+    (offlineAsrAlwaysLocal: boolean) => {
+      void updateSettings({ offlineAsrAlwaysLocal });
+    },
     [updateSettings],
   );
 
   const setSpeakerFilterStrictness = useCallback(
-    (speakerFilterStrictness: SpeakerGateStrictness) => updateSettings({ speakerFilterStrictness }),
+    (speakerFilterStrictness: SpeakerGateStrictness) => {
+      void updateSettings({ speakerFilterStrictness });
+    },
     [updateSettings],
   );
 

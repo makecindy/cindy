@@ -33,6 +33,7 @@ vi.mock('../../components/settings/VoiceOfflineAsrCard', () => ({ VoiceOfflineAs
 type DeferredUpdate = {
   patch: VoiceInputSettingsPatch;
   resolve: () => void;
+  reject: (error: Error) => void;
 };
 
 function createModelSelectionStub(): ReturnType<typeof useVoiceInputModelSelection> {
@@ -60,6 +61,7 @@ function createModelSelectionStub(): ReturnType<typeof useVoiceInputModelSelecti
 let persistedSettings: VoiceInputSettings;
 let pendingUpdates: DeferredUpdate[];
 let dataChangedListeners: Array<(snapshot: { settings: VoiceInputSettings; history: [] }) => void>;
+let flushPendingSettingsListeners: Array<() => Promise<unknown> | void>;
 let updateSettingsMock: Mock<(patch: VoiceInputSettingsPatch) => Promise<VoiceInputSettings>>;
 
 function flushNextUpdate(): Promise<void> {
@@ -67,6 +69,16 @@ function flushNextUpdate(): Promise<void> {
   if (!next) return Promise.resolve();
   return act(async () => {
     next.resolve();
+    await Promise.resolve();
+  });
+}
+
+function rejectNextUpdate(message = 'disk full'): Promise<void> {
+  const next = pendingUpdates.shift();
+  if (!next) return Promise.resolve();
+  return act(async () => {
+    next.reject(new Error(message));
+    await Promise.resolve();
     await Promise.resolve();
   });
 }
@@ -117,12 +129,13 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   pendingUpdates = [];
   dataChangedListeners = [];
+  flushPendingSettingsListeners = [];
   persistedSettings = {
     ...getDefaultVoiceInputSettings('darwin'),
     refinementEnabled: true,
     refinementInstructions: '去掉语气词',
   };
-  updateSettingsMock = vi.fn((patch: VoiceInputSettingsPatch) => new Promise<VoiceInputSettings>((resolve) => {
+  updateSettingsMock = vi.fn((patch: VoiceInputSettingsPatch) => new Promise<VoiceInputSettings>((resolve, reject) => {
     pendingUpdates.push({
       patch,
       resolve: () => {
@@ -132,6 +145,7 @@ beforeEach(() => {
         );
         resolve(persistedSettings);
       },
+      reject,
     });
   }));
 
@@ -152,6 +166,12 @@ beforeEach(() => {
           dataChangedListeners.push(listener);
           return () => {
             dataChangedListeners = dataChangedListeners.filter((item) => item !== listener);
+          };
+        },
+        onFlushPendingSettings: (listener: () => Promise<unknown> | void) => {
+          flushPendingSettingsListeners.push(listener);
+          return () => {
+            flushPendingSettingsListeners = flushPendingSettingsListeners.filter((item) => item !== listener);
           };
         },
         getHistory: () => [],
@@ -376,5 +396,81 @@ describe('VoiceInputSection refinement instructions editor', () => {
       }
     });
     expect(textarea.value).toBe('本地草稿');
+  });
+
+  it('keeps draft dirty after a failed save so blur and re-entering the same text can retry', async () => {
+    const { textarea } = await renderAndExpandEditor();
+    textarea.focus();
+
+    fireEvent.change(textarea, { target: { value: '改为书面语' } });
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(updateSettingsMock).toHaveBeenCalledTimes(1);
+
+    await rejectNextUpdate('disk full');
+    expect(textarea.value).toBe('改为书面语');
+    expect(persistedSettings.refinementInstructions).toBe('去掉语气词');
+
+    fireEvent.blur(textarea);
+    expect(updateSettingsMock).toHaveBeenCalledTimes(2);
+    expect(updateSettingsMock).toHaveBeenLastCalledWith({
+      refinementInstructions: '改为书面语',
+    });
+
+    await rejectNextUpdate('still failing');
+    fireEvent.change(textarea, { target: { value: '' } });
+    fireEvent.change(textarea, { target: { value: '改为书面语' } });
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(updateSettingsMock).toHaveBeenCalledTimes(3);
+
+    await flushAllUpdates();
+    expect(persistedSettings.refinementInstructions).toBe('改为书面语');
+  });
+
+  it('flushes cleared or pending drafts on application quit and pagehide before exit completes', async () => {
+    const { textarea } = await renderAndExpandEditor();
+    textarea.focus();
+
+    fireEvent.change(textarea, { target: { value: '' } });
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(updateSettingsMock).not.toHaveBeenCalled();
+    expect(flushPendingSettingsListeners.length).toBeGreaterThan(0);
+
+    let quitFlushResolved = false;
+    const quitFlushPromise = Promise.all(
+      flushPendingSettingsListeners.map((listener) => Promise.resolve(listener())),
+    ).then(() => {
+      quitFlushResolved = true;
+    });
+
+    expect(updateSettingsMock).toHaveBeenCalledExactlyOnceWith({
+      refinementInstructions: '',
+    });
+    await Promise.resolve();
+    expect(quitFlushResolved).toBe(false);
+
+    await flushAllUpdates();
+    await quitFlushPromise;
+    expect(quitFlushResolved).toBe(true);
+    expect(persistedSettings.refinementInstructions).toBe(DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS);
+
+    fireEvent.change(textarea, { target: { value: '窗口关闭前保存' } });
+    expect(updateSettingsMock).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    await flushAllUpdates();
+
+    expect(updateSettingsMock).toHaveBeenCalledTimes(2);
+    expect(updateSettingsMock).toHaveBeenLastCalledWith({
+      refinementInstructions: '窗口关闭前保存',
+    });
+    expect(persistedSettings.refinementInstructions).toBe('窗口关闭前保存');
   });
 });
