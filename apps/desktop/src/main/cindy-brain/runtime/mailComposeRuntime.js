@@ -1598,6 +1598,11 @@ var cindyMail = (function () {
             edit.error = recordFailure(failedRecord.state);
             return edit.error;
           }
+          const storedPending = Array.isArray(failedRecord?.pendingAttachments) ? failedRecord.pendingAttachments : [];
+          if (storedPending.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment))) {
+            scheduleMailSave(key, record.callId, copy.failed);
+            return { ok: true, accepted: true };
+          }
           await rollbackAttachment(copy.failed);
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
@@ -1665,6 +1670,11 @@ var cindyMail = (function () {
             edit.error = recordFailure(failedRecord.state);
             return edit.error;
           }
+          const storedPending = Array.isArray(failedRecord?.pendingAttachments) ? failedRecord.pendingAttachments : [];
+          if (storedPending.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment))) {
+            scheduleMailSave(key, record.callId, copy.failed);
+            return { ok: true, accepted: true };
+          }
           await rollbackAttachment(copy.failed);
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
@@ -1674,6 +1684,12 @@ var cindyMail = (function () {
           return { ok: true, accepted: true };
         if (handoff === 'error') {
           const currentError = edit.error;
+          if (edit.revision === attachmentRevision) edit.revision = Math.max(previousRevision, edit.savedRevision);
+          edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
+          if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
+          if (attachmentImagePattern && typeof edit.fields.bodyHtml === 'string')
+            edit.fields.bodyHtml = edit.fields.bodyHtml.replace(attachmentImagePattern, '');
+          await showMailDraft({ callId: record.callId }, selected, edit.readBack, currentError?.message || copy.failed, key, edit.fields, true, false, undefined, () => liveForAttachment(), copy);
           return { ok: false, execution: currentError?.execution || 'not_executed', message: currentError?.message || copy.failed };
         }
         if (handoff !== 'pending')

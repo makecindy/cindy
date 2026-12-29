@@ -45,6 +45,7 @@ function fixture({
     clock = 100000,
     flow;
   let hostMessageHandler;
+  let loseNextMutateResponse = false;
   const cards = [],
     receipts = [],
     continuations = [],
@@ -180,7 +181,12 @@ function fixture({
           return { ok: true };
         }
         if (card.type === 'mail-draft-records') {
-          return mailCardHost.handleRecords('mail-plugin', copy(card), () => true);
+          const response = mailCardHost.handleRecords('mail-plugin', copy(card), () => true);
+          if (loseNextMutateResponse && card.op === 'mutate') {
+            loseNextMutateResponse = false;
+            throw new Error('record response lost');
+          }
+          return response;
         }
         if (card.type === 'mail-draft-read') {
           const stored = cards.findLast(c => c.draft && c.callId === card.callId);
@@ -320,6 +326,7 @@ function fixture({
     current: () => copy(current),
     kv: () => copy(kv),
     records: () => copy(hostRecordDoc?.records ?? {}),
+    loseNextRecordMutateResponse: () => { loseNextMutateResponse = true; },
     relocate: () => {
       current.locator = { ...current.locator, uid: current.locator.uid + 10 };
     },
@@ -3940,4 +3947,82 @@ test('a rejected attachment that cancelled a send restores the draft view', asyn
   const last = f.cards.at(-1);
   assert.equal(last.draft?.state, 'error');
   assert.equal(last.draft?.pendingSend, undefined);
+});
+
+test('a handoff error rolls back the unsaved attachment markup before rejecting', async () => {
+  let holdRecordRead = false;
+  let holdToolRead = false;
+  const recordReadHeld = Promise.withResolvers();
+  const releaseRecordRead = Promise.withResolvers();
+  const toolReadHeld = Promise.withResolvers();
+  const releaseToolRead = Promise.withResolvers();
+  const f = fixture({
+    richText: true,
+    sendCard: async (card) => {
+      if (card.type !== 'mail-draft-records' || card.op !== 'read') return;
+      if (holdRecordRead) {
+        holdRecordRead = false;
+        recordReadHeld.resolve();
+        await releaseRecordRead.promise;
+      } else if (holdToolRead) {
+        holdToolRead = false;
+        toolReadHeld.resolve();
+        await releaseToolRead.promise;
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.cardValues(), body: 'Local change', bodyHtml: '<p>Local change</p>' });
+  holdRecordRead = true;
+  holdToolRead = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-handoff-error',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'handoff.txt', bytes: 8, contentId: 'cid-handoff' },
+  });
+  await recordReadHeld.promise;
+  f.externalEdit({ body: 'Remote conflict', bodyHtml: '<p>Remote conflict</p>' });
+  const getting = f.tool('get');
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseRecordRead.resolve();
+  await toolReadHeld.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseToolRead.resolve();
+  await pending;
+  await getting;
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-handoff-error');
+  assert.equal(receipt?.status, 'rejected');
+  const shown = f.cards.findLast((card) => card.draft).draft.fields;
+  const bodyHtml = shown.find((field) => field.name === 'bodyHtml')?.value ?? '';
+  assert.equal(bodyHtml.includes('cid-handoff'), false);
+});
+
+test('a committed pending handoff with a lost response is accepted and saved once', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  f.loseNextRecordMutateResponse();
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-lost-response',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'once.txt', bytes: 5, contentId: 'cid-once' },
+  });
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-lost-response');
+  assert.equal(receipt?.status, 'accepted');
+  await f.advance(2000);
+  assert.equal(f.records()[key]?.pendingAttachments, undefined);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'once.txt').length, 1);
+  f.restart();
+  const read = await f.tool('get');
+  assert.equal(read?.ok, true);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'once.txt').length, 1);
 });
