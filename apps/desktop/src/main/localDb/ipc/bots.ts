@@ -338,17 +338,17 @@ function createTopicActivityReader(
   rosterSeeds?: Record<string, number>,
 ) {
   let positions = knownPositions;
-  let settlementSnapshot: ReturnType<typeof assistantSamplingSettlements.list> | undefined;
   const readPositions = () => positions ??= mergeHostReadPositions(new Map());
   return {
     readPositions,
     async read(topicSessionIds: readonly string[], assertCurrent: () => void): Promise<ReadonlyMap<string, BotTopicActivity>> {
       if (!topicSessionIds.length) return new Map();
+      const positionSnapshot = readPositions();
       const pendingItemIdsByTopic = Object.fromEntries(
         topicSessionIds.map(id => [id, getPendingAssistantSamplingItemIds(id)]),
       );
       const topicIds = new Set(topicSessionIds);
-      const settlements = (settlementSnapshot ??= assistantSamplingSettlements.list()).filter(entry => topicIds.has(entry.sessionId));
+      const settlements = assistantSamplingSettlements.list().filter(entry => topicIds.has(entry.sessionId));
       const unsettledClientIdsByTopic: Record<string, string[]> = {};
       for (const entry of settlements) (unsettledClientIdsByTopic[entry.sessionId] ??= []).push(entry.persistId);
       for (const id of new Set(settlements.map(entry => entry.sessionId))) {
@@ -357,7 +357,7 @@ function createTopicActivityReader(
       assertCurrent();
       const missingReadPositions = rosterSeeds ?? {};
       const activity = await readBotTopicActivity(client.drizzle, topicSessionIds, {
-        readPositions: readPositions(), isTurnRunning: isBotTurnRunning,
+        readPositions: positionSnapshot, isTurnRunning: isBotTurnRunning,
         pendingItemIds: id => pendingItemIdsByTopic[id] ?? [],
         unsettledClientIdsByTopic,
         assertCurrent, missingReadPositions,
