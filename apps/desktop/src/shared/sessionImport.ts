@@ -130,14 +130,12 @@ export interface OriginalSessionList {
   sessions: OriginalSession[];
   truncated: boolean;
   issue: OriginalSessionIssue | null;
-  detail: string | null;
 }
 
 export interface OriginalSessionOpening {
   taskId: string | null;
   history: 'shown' | 'unavailable' | null;
   issue: OriginalSessionIssue | null;
-  detail: string | null;
 }
 
 export const IMPORT_CONFIRM_COUNT = 50;

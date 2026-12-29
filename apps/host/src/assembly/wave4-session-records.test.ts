@@ -605,10 +605,10 @@ test('original engine sessions answer through the Host contract and create nothi
   const { a, count } = await imported(t);
   const providerId = 'acp-plugin:missing:main';
   assert.deepEqual(await result(a.call(prefix + 'list-original', [{ providerId, cwd: '/work' }])), {
-    listable: false, canContinue: false, sessions: [], truncated: false, issue: 'engine-unavailable', detail: null,
+    listable: false, canContinue: false, sessions: [], truncated: false, issue: 'engine-unavailable',
   });
   assert.deepEqual(await result(a.call(prefix + 'open-original', [{ providerId, id: 'native' }])), {
-    taskId: null, history: null, issue: 'engine-unavailable', detail: null,
+    taskId: null, history: null, issue: 'engine-unavailable',
   });
   assert.equal((await a.call(prefix + 'open-original', [{ providerId }])).status, 400);
   assert.equal(count(), 0);

@@ -10,7 +10,6 @@ import {
   type AcpNativeSessionInfo,
   type Maker,
 } from '@cindy/maker-core';
-import { redactDiagnosticText } from '@cindy/maker-shared/diagnostic-events';
 
 import { parsePluginEngineProviderId } from '../../shared/pluginEngineProviderId.js';
 import { offersOriginalSessions, PLUGIN_ENGINE_AGENT_KIND, type PluginEngineView } from '../../shared/pluginEngines.js';
@@ -30,7 +29,6 @@ import type { NormalizedMessage } from './types.js';
 import { createMessageSink, runImportTx, writeImportCards } from './writer.js';
 
 const log = createLogger('original-sessions');
-const DETAIL_MAX_CHARS = 200;
 
 export interface OriginalSessionsPorts {
   maker(): Pick<Maker, 'listPluginEngineSessions' | 'attachPluginEngineSession'> | null;
@@ -58,20 +56,22 @@ class OriginalSessionError extends Error {
   }
 }
 
-function describeFailure(error: unknown, action: 'list' | 'open'): { issue: OriginalSessionIssue; detail: string | null } {
+function describeFailure(error: unknown, action: 'list' | 'open'): OriginalSessionIssue {
   const issue = error instanceof OriginalSessionError ? error.issue
     : error instanceof AcpAuthRequiredError ? 'signed-out'
       : error instanceof AcpRequestTimeoutError ? 'timeout'
         : error instanceof AcpNativeSessionUnsupportedError ? 'cannot-continue' : 'failed';
-  log.warn('original session request failed', { action, issue, errorType: error instanceof Error ? error.name : typeof error });
-  const detail = error instanceof AcpRpcError && error.peerMessage
-    ? redactDiagnosticText(error.peerMessage, DETAIL_MAX_CHARS) || null : null;
-  return { issue, detail };
+  log.warn('original session request failed', {
+    action, issue, errorType: error instanceof Error ? error.name : typeof error,
+    ...(error instanceof AcpRpcError ? { code: error.code } : {}),
+  });
+  return issue;
 }
 
-async function findEngine(ports: OriginalSessionsPorts, providerId: string) {
+async function findEngine(ports: OriginalSessionsPorts, request: ImportRequest, providerId: string) {
   const ref = parsePluginEngineProviderId(providerId);
   const engines = ref && !ref.suffix && !ref.hostProviderId ? await ports.engines(providerId) : [];
+  request.preSend();
   const engine = engines.find(view => view.providerId === providerId);
   const maker = ports.maker();
   const pool = engine && effectivePluginEnginePool(engine.key);
@@ -119,7 +119,7 @@ export async function listOriginalSessions(
 ): Promise<OriginalSessionList> {
   const request = captureImportRequest();
   try {
-    const { engine, maker } = await findEngine(ports, input.providerId);
+    const { engine, maker } = await findEngine(ports, request, input.providerId);
     const result = await maker.listPluginEngineSessions(input);
     request.preSend();
     const known = listedSessions(request, input.providerId);
@@ -140,11 +140,10 @@ export async function listOriginalSessions(
         copied: copies.has(session.sessionId),
       })).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)),
       issue: null,
-      detail: null,
     };
   } catch (error) {
     request.preSend();
-    return { listable: false, canContinue: false, sessions: [], truncated: false, ...describeFailure(error, 'list') };
+    return { listable: false, canContinue: false, sessions: [], truncated: false, issue: describeFailure(error, 'list') };
   }
 }
 
@@ -165,11 +164,11 @@ function toRow(message: AcpHistoryMessage, index: number): NormalizedMessage {
 }
 
 async function attach(ports: OriginalSessionsPorts, request: ImportRequest, providerId: string, id: string): Promise<OriginalSessionOpening> {
-  const { ref, engine, engines, maker } = await findEngine(ports, providerId);
+  const { ref, engine, engines, maker } = await findEngine(ports, request, providerId);
   const { tasks, inBackground } = await readTaskLinks(request, engine, new Set([id]));
   request.preSend();
   const existing = tasks.get(id);
-  if (existing) return { taskId: existing, history: null, issue: null, detail: null };
+  if (existing) return { taskId: existing, history: null, issue: null };
   const session = listedSessions(request, providerId).get(id);
   if (!session || inBackground.has(id)) throw new OriginalSessionError('not-listed');
   if ((boundAccount(engine, id) ?? 'default') !== 'default') throw new OriginalSessionError('other-account');
@@ -243,7 +242,7 @@ async function attach(ports: OriginalSessionsPorts, request: ImportRequest, prov
   request.preSend();
   invalidateImportScan();
   importRuntime().sessionCreated(taskId);
-  return { taskId, history: shown ? 'shown' : 'unavailable', issue: null, detail: null };
+  return { taskId, history: shown ? 'shown' : 'unavailable', issue: null };
 }
 
 export async function openOriginalSession(
@@ -256,7 +255,7 @@ export async function openOriginalSession(
   if (active) return active;
   const work = withImportRequest(request, () => attach(ports, request, providerId, id)).catch((error: unknown) => {
     request.preSend();
-    return { taskId: null, history: null, ...describeFailure(error, 'open') };
+    return { taskId: null, history: null, issue: describeFailure(error, 'open') };
   }).finally(() => opening.delete(key));
   opening.set(key, work);
   return work;

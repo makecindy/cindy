@@ -100,7 +100,7 @@ it('opens the original conversation once, shows its history in order and finds t
   ]);
 
   expect((await f.list()).sessions[0]).toMatchObject({ taskId });
-  expect(await f.open()).toEqual({ taskId, history: null, issue: null, detail: null });
+  expect(await f.open()).toEqual({ taskId, history: null, issue: null });
   expect(f.maker.attachPluginEngineSession).toHaveBeenCalledOnce();
   expect(f.created).toEqual([taskId]);
   expect(f.messages(taskId)).toEqual(rows);
@@ -168,7 +168,7 @@ it('keeps the record of the task that moved on when reopening fails, and replace
 it('does not open a session that belongs to another account of the engine', async () => {
   await writePluginEngineBindings(engine.key, ['native:n1'], newPluginEngineAccountId());
   await f.list();
-  expect(await f.open()).toEqual({ taskId: null, history: null, issue: 'other-account', detail: null });
+  expect(await f.open()).toEqual({ taskId: null, history: null, issue: 'other-account' });
   expect(f.maker.attachPluginEngineSession).not.toHaveBeenCalled();
   expect(f.count()).toBe(0);
 });
@@ -212,12 +212,12 @@ it('says when the engine gave no history but still links the original', async ()
 });
 
 it.each([
-  { name: 'the engine refuses', fail: () => { throw new AcpRpcError('session/load', -32002, 'session is gone'); }, issue: 'failed', detail: 'session is gone' },
-  { name: 'the engine is signed out', fail: () => { throw new AcpAuthRequiredError([]); }, issue: 'signed-out', detail: null },
-])('creates no task when $name', async ({ fail, issue, detail }) => {
+  { name: 'the engine refuses', fail: () => { throw new AcpRpcError('session/load', -32002, 'session is gone'); }, issue: 'failed' },
+  { name: 'the engine is signed out', fail: () => { throw new AcpAuthRequiredError([]); }, issue: 'signed-out' },
+])('creates no task when $name', async ({ fail, issue }) => {
   f.maker.attachPluginEngineSession.mockImplementationOnce(async () => fail());
   await f.list();
-  expect(await f.open()).toEqual({ taskId: null, history: null, issue, detail });
+  expect(await f.open()).toEqual({ taskId: null, history: null, issue });
   expect(f.count()).toBe(0);
 });
 
@@ -241,6 +241,12 @@ it('only opens listed sessions in folders that exist, on engines that are turned
   expect(await f.open()).toMatchObject({ issue: 'engine-unavailable' });
   expect(await f.list()).toMatchObject({ issue: 'engine-unavailable', sessions: [] });
   expect(f.maker.attachPluginEngineSession).not.toHaveBeenCalled();
+});
+
+it('does not ask the next account\'s engine when the account changes while engines are being read', async () => {
+  f.engines.mockImplementationOnce(async () => { commitVolatileAppSession('cloud', 'bob'); return [engine]; });
+  await expect(f.list()).rejects.toThrow('account changed');
+  expect(f.maker.listPluginEngineSessions).not.toHaveBeenCalled();
 });
 
 it('does not announce the task to the next account when the account changes during the last save', async () => {

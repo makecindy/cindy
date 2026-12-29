@@ -35,7 +35,7 @@ const scan = {
   },
 } as const;
 
-const originalFailure = { issue: nullableText, detail: nullableText } as const;
+const originalFailure = { issue: nullableText } as const;
 
 const outboxWrite = { ...local, awaitsAcceptedWork: 'write' } as const;
 const outboxSession = { ...text, nonBlank: true, maxLength: 160 } as const;

@@ -17,15 +17,12 @@ import type { OriginalSession, OriginalSessionList, OriginalSessionOpening } fro
 
 const PAGE_SIZE = 50;
 
-type Issue = Pick<OriginalSessionList, 'issue' | 'detail'>;
-
-function IssueText({ issue, detail }: Issue) {
+function IssueText({ issue }: Pick<OriginalSessionList, 'issue'>) {
   const { t } = useTranslation();
   if (!issue) return null;
   return (
     <p role="alert" className="py-2 pl-10 pr-4 text-12 leading-[1.5] text-[var(--error-fg)] [overflow-wrap:anywhere]">
       {t(`settings.sessionImport.original.issue.${issue}`)}
-      {detail && <span className="block text-[var(--text-secondary)] select-text">{detail}</span>}
     </p>
   );
 }
@@ -42,7 +39,7 @@ function EngineSessions({ engine, cwd, onOpenTask }: {
   const [shown, setShown] = useState(PAGE_SIZE);
   const [confirming, setConfirming] = useState<OriginalSession | null>(null);
   const [opening, setOpening] = useState(false);
-  const [openIssue, setOpenIssue] = useState<Issue | null>(null);
+  const [openIssue, setOpenIssue] = useState<Pick<OriginalSessionList, 'issue'> | null>(null);
   const loadingRef = useRef(false);
 
   const load = async () => {
@@ -54,10 +51,10 @@ function EngineSessions({ engine, cwd, onOpenTask }: {
       const next = await window.electronAPI.localDb.sessionImport.listOriginal({
         providerId: engine.providerId, ...(cwd ? { cwd } : {}),
       });
-      setList(previous => (next.issue && previous ? { ...previous, issue: next.issue, detail: next.detail } : next));
+      setList(previous => (next.issue && previous ? { ...previous, issue: next.issue } : next));
     } catch {
       setList(previous => ({
-        ...(previous ?? { listable: false, canContinue: false, sessions: [], truncated: false }), issue: 'failed', detail: null,
+        ...(previous ?? { listable: false, canContinue: false, sessions: [], truncated: false }), issue: 'failed',
       }));
     } finally {
       loadingRef.current = false;
@@ -77,7 +74,7 @@ function EngineSessions({ engine, cwd, onOpenTask }: {
     try {
       result = await window.electronAPI.localDb.sessionImport.openOriginal({ providerId: engine.providerId, id: session.id });
     } catch {
-      result = { taskId: null, history: null, issue: 'failed', detail: null };
+      result = { taskId: null, history: null, issue: 'failed' };
     }
     setOpening(false);
     setConfirming(null);
@@ -129,8 +126,8 @@ function EngineSessions({ engine, cwd, onOpenTask }: {
         ))}
       </div>
       <Collapse open={open}>
-        {list && <IssueText issue={list.issue} detail={list.detail} />}
-        {openIssue && <IssueText issue={openIssue.issue} detail={openIssue.detail} />}
+        {list && <IssueText issue={list.issue} />}
+        {openIssue && <IssueText issue={openIssue.issue} />}
         {hint && <p className="py-2 pl-10 pr-4 text-12 leading-[1.5] text-[var(--text-secondary)]">{hint}</p>}
         {list?.sessions.slice(0, shown).map((session) => {
           const updated = session.updatedAt ? new Date(session.updatedAt).toISOString() : undefined;

@@ -2,6 +2,7 @@ import { ipcMain } from 'electron';
 
 import { getMaker } from '../maker-host/index.js';
 import { listPluginEngineViewsForAdmission } from '../maker-ipc/pluginEnginesIpc.js';
+import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   cancelImport,
@@ -62,14 +63,16 @@ export function registerSessionImportIpc(): void {
     return cancelImport(request.requestId);
   });
 
-  ipcMain.handle('local-db:session-import:list-original', async (_e, request: { providerId?: unknown; cwd?: unknown }): Promise<OriginalSessionList> => {
+  ipcMain.handle('local-db:session-import:list-original', async (event, request: { providerId?: unknown; cwd?: unknown }): Promise<OriginalSessionList> => {
+    assertTrustedAppRendererEvent(event);
     if (typeof request?.providerId !== 'string') throwIpcError('INVALID_PARAMS', 'providerId is required');
     return listOriginalSessions(originals, {
       providerId: request.providerId, ...(typeof request.cwd === 'string' && request.cwd ? { cwd: request.cwd } : {}),
     });
   });
 
-  ipcMain.handle('local-db:session-import:open-original', async (_e, request: { providerId?: unknown; id?: unknown }): Promise<OriginalSessionOpening> => {
+  ipcMain.handle('local-db:session-import:open-original', async (event, request: { providerId?: unknown; id?: unknown }): Promise<OriginalSessionOpening> => {
+    assertTrustedAppRendererEvent(event);
     if (typeof request?.providerId !== 'string' || typeof request.id !== 'string') {
       throwIpcError('INVALID_PARAMS', 'providerId and id are required');
     }

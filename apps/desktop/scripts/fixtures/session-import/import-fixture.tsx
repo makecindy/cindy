@@ -88,7 +88,7 @@ mountPage({
       cancel: forbid('localDb.sessionImport.cancel'),
       relocate: forbid('localDb.sessionImport.relocate'),
       listOriginal: async ({ providerId }: { providerId: string }) => ({
-        listable: true, canContinue: providerId === ENGINES[0]!.providerId, truncated: false, issue: null, detail: null,
+        listable: true, canContinue: providerId === ENGINES[0]!.providerId, truncated: false, issue: null,
         sessions: providerId === ENGINES[0]!.providerId ? ORIGINALS : ORIGINALS.slice(0, 1),
       }),
       openOriginal: forbid('localDb.sessionImport.openOriginal'),

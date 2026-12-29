@@ -571,7 +571,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'localDb.sessionImport.cancel': () => null,
     'localDb.sessionImport.relocate': () => null,
     'localDb.sessionImport.listOriginal': () => ({
-      listable: false, canContinue: false, sessions: STATIC.emptyList, truncated: false, issue: 'engine-unavailable', detail: null,
+      listable: false, canContinue: false, sessions: STATIC.emptyList, truncated: false, issue: 'engine-unavailable',
     }),
     'localDb.sessionImport.openOriginal': () => unsupported('localDb.sessionImport.openOriginal'),
     'maker.gitSafetyGet': () => STATIC.gitSafetyOff,

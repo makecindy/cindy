@@ -20,7 +20,7 @@ const engine = (name: string, extra = {}) => ({
 const session = (id: string, extra: Partial<OriginalSession> = {}): OriginalSession =>
   ({ id, title: `Title ${id}`, cwd: `/work/${id}`, updatedAt: 1, taskId: null, copied: false, ...extra });
 const listing = (extra: Partial<OriginalSessionList> = {}): OriginalSessionList =>
-  ({ listable: true, canContinue: true, sessions: [session('a')], truncated: false, issue: null, detail: null, ...extra });
+  ({ listable: true, canContinue: true, sessions: [session('a')], truncated: false, issue: null, ...extra });
 
 function show(result: OriginalSessionList, opening?: OriginalSessionOpening, cwd: string | null = null) {
   const listOriginal = vi.fn(async () => result);
@@ -53,7 +53,7 @@ it('shows only engines that can be used and asks one only when it is expanded or
 it('explains the write-back before opening and goes straight to a task that is already linked', async () => {
   h.engines = [engine('Sample')];
   const f = show(listing({ sessions: [session('a', { copied: true }), session('b', { taskId: 'task-b' })] }),
-    { taskId: 'task-a', history: 'shown', issue: null, detail: null });
+    { taskId: 'task-a', history: 'shown', issue: null });
   await expand();
   expect(screen.getAllByText(`${key}copied`)).toHaveLength(1);
   await click(await screen.findByRole('button', { name: `${key}openTask` }));
@@ -78,11 +78,11 @@ it('lists without an open action when the engine cannot continue its sessions', 
 
 it('keeps the list visible and gives the reason when opening or refreshing fails', async () => {
   h.engines = [engine('Sample')];
-  const f = show(listing(), { taskId: null, history: null, issue: 'failed', detail: 'session is gone' });
+  const f = show(listing(), { taskId: null, history: null, issue: 'failed' });
   await expand();
   await click(await screen.findByRole('button', { name: `${key}open` }));
   await click(Array.from(screen.getByRole('alertdialog').querySelectorAll('button')).find(button => button.textContent === `${key}open`)!);
-  expect((await screen.findByRole('alert')).textContent).toBe(`${key}issue.failedsession is gone`);
+  expect((await screen.findByRole('alert')).textContent).toBe(`${key}issue.failed`);
   expect(f.onOpenTask).not.toHaveBeenCalled();
   f.listOriginal.mockResolvedValueOnce(listing({ sessions: [], issue: 'timeout' }));
   await click(screen.getByRole('button', { name: `${key}refresh` }));

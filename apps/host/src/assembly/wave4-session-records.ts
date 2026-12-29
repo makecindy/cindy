@@ -52,7 +52,7 @@ export const wave4SessionRecords = {
     'local-db:session-import:relocate': { result: { ok: 'required' } },
     'local-db:session-import:list-original': {
       result: {
-        listable: 'required', canContinue: 'required', sessions: 'required', truncated: 'required', issue: 'required', detail: 'required',
+        listable: 'required', canContinue: 'required', sessions: 'required', truncated: 'required', issue: 'required',
       } satisfies ResultFields<OriginalSessionList>,
       'result.sessions[]': {
         id: 'required', title: 'required', cwd: 'required', updatedAt: 'required', taskId: 'required', copied: 'required',
@@ -60,7 +60,7 @@ export const wave4SessionRecords = {
     },
     'local-db:session-import:open-original': {
       result: {
-        taskId: 'required', history: 'required', issue: 'required', detail: 'required',
+        taskId: 'required', history: 'required', issue: 'required',
       } satisfies ResultFields<OriginalSessionOpening>,
     },
     'local-db:session-import:start': jobFields,
