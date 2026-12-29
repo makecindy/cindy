@@ -10,6 +10,7 @@ import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/local
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
+import { readManagedCodexLinks } from './managedCodexLinksCore.js';
 import { readManagedSkillLinks } from './managedSkillLinksCore.js';
 import type { LockedWalIndex, ProfileCutover, RetirementEvidence } from './handover-admission.js';
 
@@ -224,7 +225,10 @@ async function verifyManagedRemoteDaemonLink(
 }
 
 async function scanSharedProfile(root: string, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex) {
-  const managedLinks = await readManagedSkillLinks(root);
+  const [managedLinks, managedCodexLinks] = await Promise.all([
+    readManagedSkillLinks(root),
+    readManagedCodexLinks(root),
+  ]);
   const shm = new Map<string, string>();
   const hash = createHash('sha256').update('shared-profile-business-state-v3\0');
   const logs = join(root, 'logs');
@@ -321,6 +325,12 @@ async function scanSharedProfile(root: string, fencedRegistry?: string, original
       if (managedTarget !== null) {
         hash.update(encodeFields(path, stat));
         hash.update(JSON.stringify(['managed-skill-link', path, managedTarget]));
+        continue;
+      }
+      const managedCodexTarget = path !== logs ? await managedCodexLinks.verify(path, stat) : null;
+      if (managedCodexTarget !== null) {
+        hash.update(encodeFields(path, stat));
+        hash.update(JSON.stringify(['managed-codex-link', path, managedCodexTarget]));
         continue;
       }
       if ((path === logs && !stat.isDirectory()) || (!stat.isDirectory() && !stat.isFile())) throw new AdmissionError('HANDOVER_UNVERIFIED');
