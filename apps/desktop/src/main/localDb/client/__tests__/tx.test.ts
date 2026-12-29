@@ -21,7 +21,7 @@ import type { SkillUsageApplyMutationArgs } from '../tx/types.js';
 import * as currentDb from '../current.js';
 import { readAgentHandoffHistoryPage } from '../../agentHandoffHistory.js';
 import { buildHandoffText } from '../../../maker-ipc/agentHandoff.js';
-import { ARCHIVE_CANDIDATE_SELECT } from '../../../task-management/eligibility.js';
+import { ARCHIVE_CANDIDATE_SELECT, IDLE_ARCHIVE_CANDIDATE_SELECT } from '../../../task-management/eligibility.js';
 
 const INIT_SQL = `
 CREATE TABLE mcp_app_view_states (
@@ -497,10 +497,11 @@ describe('db worker tx handlers', () => {
       const archive = () => client.tx('sessions.setTerminalStatus', { sessionId: 'idle', status: 'archived', idleArchiveCutoff: 200 });
       const handoff = { silentInput: true, origin: { kind: 'session' } };
       await client.exec("INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES ('handoff', 'handoff', 'idle', 'user', 'work', ?, 150)", [JSON.stringify(handoff)]);
-      const candidate = () => client.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = 'idle'`);
+      const candidate = () => client.queryOne(`${IDLE_ARCHIVE_CANDIDATE_SELECT} WHERE s.id = 'idle'`);
       expect(await candidate()).toMatchObject({ lastActivityAt: 100 });
       await client.exec("UPDATE messages SET agent_meta = ? WHERE id = 'handoff'", [JSON.stringify({ ...handoff, silentHandoffCompletedAt: 300 })]);
       expect(await candidate()).toMatchObject({ lastActivityAt: 300 });
+      expect(await client.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = 'idle'`)).toMatchObject({ lastActivityAt: 100 });
       await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(await client.queryOne("SELECT last_activity_at FROM sessions WHERE id = 'idle'")).toEqual({ last_activity_at: 100 });
       await client.exec("UPDATE messages SET rewind_at = 301 WHERE id = 'handoff'");

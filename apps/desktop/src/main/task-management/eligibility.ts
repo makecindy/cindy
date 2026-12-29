@@ -186,17 +186,10 @@ export function safeArchiveSkipReason(
   return null;
 }
 
-export const ARCHIVE_CANDIDATE_SELECT = `SELECT s.id, s.status, s.updated_at AS updatedAt,
-  MAX(COALESCE(s.last_activity_at, s.user_send_at, s.updated_at, s.created_at),
-    CASE WHEN s.source = 'desktop' THEN COALESCE((
-      SELECT MAX(CASE WHEN json_valid(m.agent_meta) THEN CASE
-        WHEN json_type(m.agent_meta, '$.silentInput') = 'true'
-          AND json_extract(m.agent_meta, '$.origin.kind') = 'session'
-          AND json_type(m.agent_meta, '$.silentHandoffCompletedAt') = 'integer'
-        THEN json_extract(m.agent_meta, '$.silentHandoffCompletedAt') END END)
-      FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.rewind_at IS NULL
-        AND m.created_at >= COALESCE(s.cleared_at, 0)
-    ), 0) ELSE 0 END) AS lastActivityAt,
+const listActivitySql = 'COALESCE(s.last_activity_at, s.user_send_at, s.updated_at, s.created_at)';
+
+const archiveCandidateSelect = (activitySql: string) => `SELECT s.id, s.status, s.updated_at AS updatedAt,
+  ${activitySql} AS lastActivityAt,
   s.pinned_at AS pinnedAt, s.snoozed_until AS snoozedUntil, s.snoozed_at AS snoozedAt,
   s.user_send_at AS userSendAt, s.hidden_at AS hiddenAt, s.source, s.worktree_path AS worktreePath,
   s.remote_host_id AS remoteHostId, s.agent_device_id AS agentDeviceId, s.orca_role AS orcaRole,
@@ -212,7 +205,20 @@ export const ARCHIVE_CANDIDATE_SELECT = `SELECT s.id, s.status, s.updated_at AS 
     EXISTS(SELECT 1 FROM im_bindings b WHERE b.target_session_id = s.id)) AS attached
   FROM sessions s`;
 
-export const IDLE_ARCHIVE_GUARD_SQL = `SELECT id FROM (${ARCHIVE_CANDIDATE_SELECT})
+export const ARCHIVE_CANDIDATE_SELECT = archiveCandidateSelect(listActivitySql);
+
+export const IDLE_ARCHIVE_CANDIDATE_SELECT = archiveCandidateSelect(`MAX(${listActivitySql},
+    CASE WHEN s.source = 'desktop' THEN COALESCE((
+      SELECT MAX(CASE WHEN json_valid(m.agent_meta) THEN CASE
+        WHEN json_type(m.agent_meta, '$.silentInput') = 'true'
+          AND json_extract(m.agent_meta, '$.origin.kind') = 'session'
+          AND json_type(m.agent_meta, '$.silentHandoffCompletedAt') = 'integer'
+        THEN json_extract(m.agent_meta, '$.silentHandoffCompletedAt') END END)
+      FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.rewind_at IS NULL
+        AND m.created_at >= COALESCE(s.cleared_at, 0)
+    ), 0) ELSE 0 END)`);
+
+export const IDLE_ARCHIVE_GUARD_SQL = `SELECT id FROM (${IDLE_ARCHIVE_CANDIDATE_SELECT})
   WHERE id = ? AND status = 'active' AND lastActivityAt <= ?
     AND pinnedAt IS NULL AND hiddenAt IS NULL AND source IN ('desktop', 'scheduler', 'plugin', 'shared')
     AND (snoozedUntil IS NULL OR snoozedUntil <= ? OR (snoozedAt IS NOT NULL AND userSendAt IS NOT NULL AND userSendAt > snoozedAt))
