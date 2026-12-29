@@ -1,3 +1,4 @@
+import { ACP_SPEED_UNAVAILABLE_CODE } from '@cindy/maker-shared/error-redaction';
 import { acpCompanyTokens, parseAcpTurnUsage } from '../../usage/acpPromptUsage.js';
 import { recordCompanyPiRoots } from '../../usage/companyPiReceipts.js';
 import { companyExecutionReporting, companyModelTokens, type CaptureCompanyUsage } from '../../usage/companyTokenFacts.js';
@@ -21,6 +22,10 @@ import {
 } from '../sharedTurnRejection';
 import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistoryCheckpointSnapshot, type NativeHistoryTransferContext } from '../nativeHistoryTransfer';
 import { isProductTurnDoneEvent, isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
+import {
+  adaptProviderShareToExecutionSubject,
+  deriveExecutionActor,
+} from '@cindy/maker-shared/execution-policy';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
 import { pluginEngineFailureCause } from '../../plugin-engine-accounts/runtime.js';
@@ -2152,7 +2157,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (file.up > segments.length - 1) continue;
       let dir = shadowDir;
       for (let level = 0; level < file.up; level += 1) dir = path.dirname(dir);
-      if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) continue;
+      if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) {
+        if (workspaceSegments !== LEGACY_WORKSPACE_SEGMENTS || kind !== 'claude-code') continue;
+        if (file.name !== 'CLAUDE.md' && file.name !== 'CLAUDE.local.md') continue;
+      }
       if (!inside(dir, mirrorRoot)) continue;
       const data = projectBytes(Buffer.from(file.data, 'base64'), '../'.repeat(file.up) + file.name);
       await writeNew(path.join(dir, file.name), instructionBytes(data, dir));
@@ -3941,6 +3949,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         callArgs = [args[0], { ...opts, providerId: relay.member.providerId }, ...args.slice(2)];
       }
+      if (run.trust === 'guest' && (method === 'send' || method === 'steer')) {
+        const rawOpts = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? args[1] as Record<string, unknown> : {};
+        const rawCindy = rawOpts.cindy && typeof rawOpts.cindy === 'object' && !Array.isArray(rawOpts.cindy)
+          ? rawOpts.cindy as Record<string, unknown>
+          : {};
+        const guestActor = deriveExecutionActor(
+          adaptProviderShareToExecutionSubject({ isGuest: true, sessionId: run.sessionId }),
+        );
+        callArgs = [args[0], { ...rawOpts, cindy: { ...rawCindy, executionActor: guestActor } }, ...args.slice(2)];
+      }
       if (method === 'send') sendInvoked = true;
       const value = await relay.client.callWithId(callId, method, callArgs);
       if (method === 'send') run.terminalOwnership?.acceptSend(callId);
@@ -4277,6 +4295,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           || !deps.pluginEngines?.isOffered(run.providerId, run.controller, targetModel)) failProviderNotAllowed();
         deps.pluginEngines?.assertBudget?.(run.providerId, run.controller);
       }
+      if (pluginEngineRun && run.trust === 'guest' && method === 'setFastMode' && args[0] !== false) {
+        fail('UNSUPPORTED_CAPABILITY', `${ACP_SPEED_UNAVAILABLE_CODE} Shared plugin engines run at Standard speed.`);
+      }
       const access = pluginEngineRun ? undefined : deps.providerAccess;
       if (access && (method === 'send' || method === 'steer') && run.providerId
         && !access.isAllowed(run.providerId, run.controller, run.authorizedModel, run.sessionId)) {
@@ -4417,7 +4438,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           writeAttachment: (data, ext) => writeAttachment(run, data, ext),
         });
         isAsyncQuestionAnswer = opts[ASYNC_QUESTION_ANSWER] === true;
-        callArgs = [message, opts];
+        const effectiveOpts = run.trust === 'guest'
+          ? {
+              ...opts,
+              executionActor: deriveExecutionActor(
+                adaptProviderShareToExecutionSubject({ isGuest: true, sessionId: run.sessionId }),
+              ),
+            }
+          : opts;
+        callArgs = [message, effectiveOpts];
       }
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
       if (!delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
@@ -5827,6 +5856,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             fail('REMOTE_AGENT_UNSUPPORTED', 'shared users need the virtual workspace; update Cindy on the other computer');
           }
           payload = sanitizeGuestOpenPayload(payload);
+          if (pluginEngine) payload = { ...payload, options: { ...payload.options, fastMode: false } };
           const resumeId = payload.options.resumeSessionId;
           if (resumeId && !(await guestOwnsSession(controller, relayKey, resumeId))) {
             fail('REMOTE_AGENT_INVALID', 'this conversation cannot be resumed on this computer');

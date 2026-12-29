@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { autoReviewUnavailablePromptLine, permissionPromptDescription } from '../autoReviewUnavailablePrompt';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import { setMainLocale } from '../../../i18n.desktop';
 
 import {
@@ -21,6 +22,13 @@ import {
 
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
+
+it('preserves explicit Codex model access denial in terminal notices', () => {
+  expect(terminalErrorText({
+    message: CODEX_MODEL_ACCESS_DENIED_MESSAGE,
+    reason: 'model_unavailable', errorStatus: 403,
+  })).toContain('无权访问此模型');
+});
 
 it.each([undefined, 'budget', 'rate-limit', 'session-breaker', 'dispatch-not-accepted', 'dispatch-error'])(
   'uses neutral silent-stop IM copy for cause %s', silentStopFailureCause => {

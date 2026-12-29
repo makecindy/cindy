@@ -105,6 +105,17 @@ it('validates and lists offered local plugin engines even without a connected bu
   expect(await validateTaskModel(plugin)).toBe(false);
 });
 
+it('settles a saved engine speed that is no longer offered instead of rejecting the model', async () => {
+  const saved = { harness: 'acp' as const, providerId: 'acp-plugin:sample:engine', model: 'chosen', effort: '', fastMode: true };
+  const engine = (speeds?: string[]) => [{ providerId: saved.providerId, name: 'Sample', availability: { state: 'available' },
+    models: [{ id: 'chosen', displayName: 'Chosen', ...(speeds ? { speeds } : {}) }] }];
+  host.pluginEngines.mockReturnValue(engine(['standard', 'fast']));
+  expect(await resolveAvailableTaskModels([saved])).toEqual([saved]);
+  host.pluginEngines.mockReturnValue(engine());
+  expect(await validateTaskModel(saved)).toBe(true);
+  expect(await resolveAvailableTaskModels([saved])).toEqual([{ ...saved, fastMode: false }]);
+});
+
 it('offers this computer\'s available non-hidden plugin engines for both app defaults and teammate chains', async () => {
   host.pluginEngines.mockReturnValue([
     { providerId: 'acp-plugin:agy:agy', name: 'Antigravity', availability: { state: 'available' },
