@@ -695,7 +695,7 @@ const LATEX_COMMAND_RENDERERS: Record<string, LatexCommandRenderer> = {
   overset: { arity: 2, skip: 0, render: ([a = '', b = '']) => latexScriptAbove(b, a) },
   stackrel: { arity: 2, skip: 0, render: ([a = '', b = '']) => latexScriptAbove(b, a) },
   underset: { arity: 2, skip: 0, render: ([a = '', b = '']) => latexScriptBelow(b, a) },
-  color: { arity: 2, skip: 1, render: ([content = '']) => content },
+  color: { arity: 1, skip: 1, render: () => '' },
   textcolor: { arity: 2, skip: 1, render: ([content = '']) => content },
   tag: { arity: 1, skip: 1, render: () => '' },
   'tag*': { arity: 1, skip: 1, render: () => '' },
@@ -919,7 +919,7 @@ function replaceLatexStructures(source: string, depth: number): string {
       if (scanOnly) return remember({ text: source.slice(start, cursor), end: cursor });
       const delimiters = getOwnRecordValue(LATEX_ENV_DELIMITERS, env);
       return remember({
-        text: delimiters ? escapeLatexBraces(name === 'begin' ? delimiters[0] : delimiters[1]) : '',
+        text: delimiters ? escapeLatexBraces(name === 'begin' ? delimiters[0] : delimiters[1]) : '{}',
         end: cursor,
       });
     }

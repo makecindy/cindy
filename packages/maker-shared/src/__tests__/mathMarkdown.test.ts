@@ -752,6 +752,9 @@ describe('命令参数不丢结构(#27779 review)', () => {
   it.each([
     ['textcolor 参数里的符号不与后面的字母粘连', '\\textcolor{red}{\\alpha}x', 'αx'],
     ['color 参数里的符号不与后面的字母粘连', '\\color{red}{\\pi}r^2', 'πr²'],
+    ['color 声明只吃颜色参数，后面的分数上标不被孤立', '\\color{red}\\frac{a}{b}^2', '(a/b)²'],
+    ['无括号环境标记不吞掉前面命令的边界', '\\alpha\\begin{matrix}x\\end{matrix}', 'αx'],
+    ['array 环境标记不吞掉前后命令的边界', '\\begin{array}{c}\\beta\\end{array}v', 'βv'],
     ['多字符上标注解不被拆到基线上', '\\overset{def}{=}', '=^(def)'],
     ['多字符下标注解不被拆到基线上', '\\underset{n\\to\\infty}{\\lim}', 'lim_(n→∞)'],
   ])('%s', (_label, source, expected) => {
