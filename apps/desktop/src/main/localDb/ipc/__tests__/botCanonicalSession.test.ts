@@ -6117,7 +6117,50 @@ describe('Bots list unread projection', () => {
     expect(await unread()).toEqual([0, 1]);
     const file = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
     expect(file.positions[`thread:${first}`]).toBe(3001);
-    expect(Object.keys(file.positions)).toHaveLength(2002);
+    expect(file.positions[`thread:${second}`]).toBe(1);
+    expect(Object.keys(file.positions)).toHaveLength(2003);
+    expect(Object.keys(file.acknowledgedPositions)).toHaveLength(2002);
+  });
+
+  it('seeds pre-existing unseeded topics as read on first scan and counts only subsequent replies', async () => {
+    const { main, row, read } = await topicsFor('legacy-historical-topic', 0);
+    const historicalId = 'legacy-topic-with-replies';
+    const emptyHistoricalId = 'legacy-topic-empty';
+    for (const [index, id] of [historicalId, emptyHistoricalId].entries()) {
+      insertMessage(main, { id: `legacy-root-${index}`, role: 'user', content: { text: `Legacy root ${index}` }, createdAt: 100 + index });
+      h.sqlite!.prepare('INSERT INTO sessions (id, title, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, id, 'bot', 'active', 200 + index, 200 + index);
+      h.sqlite!.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(`link-${id}`, 'bot-1', id, 'thread', `dm-thread:${main}:legacy-root-${index}`, 200 + index);
+    }
+    insertMessage(historicalId, { id: 'hist-1', role: 'assistant', content: 'Old reply 1', createdAt: 1000, agentMeta: { turnCompleted: true } });
+    insertMessage(historicalId, { id: 'hist-2', role: 'assistant', content: 'Old reply 2', createdAt: 2000, agentMeta: { turnCompleted: true } });
+    markBotReadPositions({ 'bot-1': 500 });
+
+    const [listed] = await invoke('local-db:bots:list', undefined);
+    const listedById = new Map<string, { unreadCount?: number; lastMessagePreview?: string | null; lastMessageAt?: number | null }>(
+      listed.sessions.map((session: { id: string; unreadCount?: number; lastMessagePreview?: string | null; lastMessageAt?: number | null }) => [session.id, session]),
+    );
+    expect(listedById.get(historicalId)).toMatchObject({ unreadCount: 0, lastMessagePreview: 'Old reply 2', lastMessageAt: 2000 });
+    expect(listedById.get(emptyHistoricalId)).toMatchObject({ unreadCount: 0, lastMessagePreview: null, lastMessageAt: null });
+    expect(await row()).toMatchObject({ unreadCount: 0, topicUnreadCount: 0 });
+    const seededFile = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
+    expect(seededFile.positions[`thread:${historicalId}`]).toBe(2000);
+    expect(seededFile.positions[`thread:${emptyHistoricalId}`]).toBe(1);
+    expect(seededFile.acknowledgedPositions[`thread:${historicalId}`]).toBeUndefined();
+
+    insertMessage(historicalId, { id: 'hist-3', role: 'assistant', content: 'New reply after upgrade', createdAt: 3000, agentMeta: { turnCompleted: true } });
+    insertMessage(emptyHistoricalId, { id: 'empty-1', role: 'assistant', content: 'First reply in old empty topic', createdAt: 3100, agentMeta: { turnCompleted: true } });
+    expect(await row()).toMatchObject({ unreadCount: 0, topicUnreadCount: 2, topicPreview: 'First reply in old empty topic', topicTimestamp: 3100 });
+    const [afterNewReply] = await invoke('local-db:bots:list', { lastReadAtByBotId: { 'bot-1': 9000 } });
+    const afterById = new Map<string, number | undefined>(
+      afterNewReply.sessions.map((session: { id: string; unreadCount?: number }) => [session.id, session.unreadCount]),
+    );
+    expect(afterById.get(historicalId)).toBe(1);
+    expect(afterById.get(emptyHistoricalId)).toBe(1);
+
+    await expect(read(historicalId, 9000)).resolves.toEqual({ effects: [], lastReadAt: 3000 });
+    expect(await row()).toMatchObject({ unreadCount: 0, topicUnreadCount: 1 });
   });
 
   it('offers a topic line only while it is newer than the latest private-chat message', async () => {

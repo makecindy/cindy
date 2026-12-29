@@ -260,7 +260,7 @@ export function createBotReadStateProjection(deps: Dependencies) {
     const row = mergePosition(records.get(key), pending.get(key) ?? { identity });
     return effectiveBotReadAt(row);
   }
-  function write(identity: BotReadIdentity, at: number, initial: boolean): boolean {
+  function write(identity: BotReadIdentity, at: number, initial: boolean, batched = false): boolean {
     ensureOwner();
     if (!owner.dataOwnerId || !validIdentity(identity) || !validAt(at)) return false;
     const key = botReadIdentityKey(identity);
@@ -275,6 +275,7 @@ export function createBotReadStateProjection(deps: Dependencies) {
       && at <= Math.max(existing.ackAt ?? 0, existing.legacyFloor ?? 0)) return false;
     pending.set(key, mergePosition(pending.get(key), { identity, ...(initial ? { initialAt: at } : { ackAt: at }) }));
     const changed = before !== read(identity);
+    if (batched) return changed;
     if (changed) emit();
     request();
     return changed;
@@ -284,6 +285,13 @@ export function createBotReadStateProjection(deps: Dependencies) {
     read,
     ack: (identity: BotReadIdentity, at: number) => write(identity, at, false),
     seed: (identity: BotReadIdentity, at: number) => write(identity, at, true),
+    seedMany(positions: readonly [BotReadIdentity, number][]) {
+      let changed = false;
+      for (const [identity, at] of positions) changed = write(identity, at, true, true) || changed;
+      if (!changed) return;
+      emit();
+      request();
+    },
     localMap(): Record<string, number> {
       ensureOwner();
       const map: Record<string, number> = {};

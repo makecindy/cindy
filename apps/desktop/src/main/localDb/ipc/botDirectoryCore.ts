@@ -223,6 +223,7 @@ export async function readBotTopicActivity(
     readPositions: ReadonlyMap<string, number>;
     isTurnRunning(id: string): boolean;
     assertCurrent(): void;
+    missingReadPositions?: Record<string, number>;
   },
 ): Promise<Map<string, BotTopicActivity>> {
   const picked = alias(messages, 'picked');
@@ -287,7 +288,16 @@ export async function readBotTopicActivity(
       offset += limit;
       limit = CANONICAL_PREVIEW_SCAN;
     }
-    const unreadIds = batch.filter(id => (activity.get(id)?.lastMessageAt ?? 0) > (options.readPositions.get(botTopicReadKey(id)) ?? 0));
+    const unreadIds = batch.filter(id => {
+      const key = botTopicReadKey(id);
+      const readAt = options.readPositions.get(key);
+      const latest = activity.get(id)?.lastMessageAt ?? 0;
+      if (readAt === undefined && options.missingReadPositions) {
+        options.missingReadPositions[key] = Math.max(1, latest);
+        return false;
+      }
+      return latest > (readAt ?? 0);
+    });
     const counted = unreadIds.length ? await db.select({
       topicId: sessions.id,
       unreadCount: sql<number>`(SELECT COUNT(*) FROM (SELECT 1 ${rowsOf(true, true)} LIMIT ${CANONICAL_UNREAD_SCAN}))`,

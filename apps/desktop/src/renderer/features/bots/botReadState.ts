@@ -20,6 +20,11 @@ function applyHostState(state: HostReadState | undefined): void {
     if (key.startsWith(LEGACY_GROUP_FAILURE_READ_PREFIX)) continue;
     if (Number.isSafeInteger(at) && at > 0) botReadStateProjection.ack(localBotReadIdentity(key), at);
   }
+  if (!state.acknowledgedPositions) return;
+  botReadStateProjection.seedMany(Object.entries(state.positions)
+    .filter(([key, at]) => key.startsWith('thread:') && !key.startsWith(LEGACY_GROUP_FAILURE_READ_PREFIX)
+      && Number.isSafeInteger(at) && at > 0 && state.acknowledgedPositions?.[key] === undefined)
+    .map(([key, at]) => [localBotReadIdentity(key), at]));
 }
 async function reportToHost(body: { mark?: Record<string, number>; seed?: Record<string, number> }): Promise<HostReadState | undefined> {
   const api = hostApi(); const requestOwner = getDataOwnerGeneration();

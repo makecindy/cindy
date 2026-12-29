@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  botGroupReadKey, botGroupUnreadCount, isBotGroupUnread, seedBotGroupReadState,
+  botGroupReadKey, botGroupUnreadCount, isBotDmThreadUnread, isBotGroupUnread, seedBotGroupReadState,
   getBotLastReadAt, getBotLastReadAtMap, markBotRead, pruneBotReadState,
   resetBotReadStateForTests, seedMissingBotReadState, setBotReadStateOwner, subscribeBotReadState,
   startBotReadStateSync, getBotReadStateSyncStatus,
@@ -277,6 +277,15 @@ describe('Bot read positions', () => {
     oldFinish({ ownerId: 'owner-1', positions: { 'group:g': 99_000 } });
     await Promise.resolve();
     expect(getBotLastReadAt('group:g')).toBe(150);
+    const changed = vi.fn();
+    const off = subscribeBotReadState(changed);
+    push?.({ ownerId: 'owner-1', positions: { 'thread:legacy': 500, 'thread:fresh': 1 }, acknowledgedPositions: {} });
+    off();
+    expect(changed).toHaveBeenCalledOnce();
+    expect(getBotLastReadAt('thread:legacy')).toBe(500);
+    expect(isBotDmThreadUnread({ sessionId: 'legacy', lastAssistantAt: 500 })).toBe(false);
+    expect(isBotDmThreadUnread({ sessionId: 'legacy', lastAssistantAt: 600 })).toBe(true);
+    expect(isBotDmThreadUnread({ sessionId: 'fresh', lastAssistantAt: 10 })).toBe(true);
   });
 
   it('stops focus and write retries on PERMISSION_DENIED and recovers on an authorized push or owner change', async () => {

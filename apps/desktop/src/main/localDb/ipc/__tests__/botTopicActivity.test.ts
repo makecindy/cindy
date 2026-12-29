@@ -227,6 +227,22 @@ describe('topic unread projection', () => {
     expect(topicOf(await read({ 'thread:t1': 40 }), 't1')?.unreadCount).toBe(1);
   });
 
+  it('collects only missing topic positions and preserves previews and newer replies', async () => {
+    addTopic('historical'); addTopic('fresh');
+    say('historical', 40, 'old first'); say('historical', 50, 'old second');
+    say('fresh', 40, 'new reply');
+    const missingReadPositions = {};
+    const activity = await readBotTopicActivity(store, ['historical', 'fresh'], {
+      readPositions: new Map([['thread:fresh', 1]]),
+      isTurnRunning: id => running.has(id),
+      assertCurrent() {},
+      missingReadPositions,
+    });
+    expect(missingReadPositions).toEqual({ 'thread:historical': 50 });
+    expect(activity.get('historical')).toEqual({ unreadCount: 0, lastMessagePreview: 'old second', lastMessageAt: 50 });
+    expect(activity.get('fresh')).toEqual({ unreadCount: 1, lastMessagePreview: 'new reply', lastMessageAt: 40 });
+  });
+
   it.each([['same millisecond', 50], ['written with an earlier time', 45]])(
     'cannot see a later write %s as the read position', async (_name, at) => {
       addTopic('t1');

@@ -15,6 +15,8 @@ import {
   normalizeBotReadState,
   onBotReadStateChanged,
   pruneBotReadPositions,
+  readAcknowledgedBotReadPosition,
+  readBotReadPosition,
   seedBotReadPositions,
 } from '../botReadStateStore';
 import { applyBotReadStateUpdateAt } from '../botReadStateStoreCore';
@@ -92,12 +94,15 @@ it('reads the original electron-store file and never promotes a new seed to an a
     seedBotReadPositions({ fresh: 200 });
     expect(loadBotReadState()).toEqual({ legacy: 90, fresh: 200 });
     expect(loadAcknowledgedBotReadState()).toEqual({ legacy: 90 });
+    expect(readBotReadPosition('fresh')).toBe(200);
+    expect(readAcknowledgedBotReadPosition('fresh')).toBeNull();
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({
       positions: { legacy: 90, fresh: 200 },
       acknowledgedPositions: { legacy: 90 },
     });
     markBotReadPositions({ fresh: 150 });
     expect(loadAcknowledgedBotReadState()).toEqual({ legacy: 90, fresh: 150 });
+    expect(readAcknowledgedBotReadPosition('fresh')).toBe(150);
     expect(loadBotReadState().fresh).toBe(200);
     expect(changed).toHaveBeenCalledTimes(2);
   } finally { off(); }

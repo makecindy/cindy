@@ -70,6 +70,7 @@ vi.mock('../../../maker-ipc/botReadStateStore.js', () => ({
   loadBotReadState: () => ({}),
   loadAcknowledgedBotReadState: () => ({}),
   readBotReadPosition: () => null,
+  seedBotReadPositions: vi.fn(),
 }));
 vi.mock('../../../maker-ipc/botReadStateIpc.js', () => ({ registerBotReadStateIpc: vi.fn() }));
 vi.mock('../../../maker-ipc/botRemoteResourceInvalidation.js', () => ({ broadcastBotRemoteResourceChanged: vi.fn() }));

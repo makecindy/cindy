@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { getSystemErrorMap } from 'node:util';
+import { createLogger } from '../logger.js';
 
 export type BotReadStateMap = Record<string, number>;
 
@@ -16,6 +18,22 @@ const KEY_PATTERN = /^(?:group:|thread:)?[A-Za-z0-9_.-]{1,160}$/;
 const LEGACY_GROUP_FAILURE_READ_PREFIX = 'thread:failure.';
 const FILE = 'bot-read-state.json';
 const MAX_PRUNE_IDS = 5000;
+const log = createLogger('bot-read-state');
+let lastSeedFailure: string | undefined;
+
+export function seedTopicReadPositions(positions: BotReadStateMap, persist: (positions: BotReadStateMap) => void): void {
+  if (!Object.keys(positions).length) return;
+  try {
+    persist(positions);
+    if (lastSeedFailure) log.info('topic read position initialization recovered');
+    lastSeedFailure = undefined;
+  } catch (error) {
+    const errno = (error as NodeJS.ErrnoException | null)?.errno;
+    const code = (typeof errno === 'number' && getSystemErrorMap().get(errno)?.[0]) || 'UNKNOWN';
+    if (lastSeedFailure !== code) log.warn('topic read position initialization failed', { code });
+    lastSeedFailure = code;
+  }
+}
 
 export function isBotReadStateKey(key: unknown): key is string {
   return typeof key === 'string' && KEY_PATTERN.test(key);
@@ -260,6 +278,7 @@ export function createBotReadStateLedger(getDir: () => string) {
     load: () => loadBotReadStateAt(getDir()),
     loadAcknowledged: () => loadAcknowledgedBotReadStateAt(getDir()),
     readPosition: (key: string): number | null => loadBotReadStateAt(getDir())[key] ?? null,
+    readAcknowledgedPosition: (key: string): number | null => loadAcknowledgedBotReadStateAt(getDir())[key] ?? null,
     mark: (positions: unknown): string[] => {
       const changed = markBotReadPositionsAt(getDir(), positions);
       if (changed.length) notify(changed);
