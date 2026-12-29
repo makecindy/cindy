@@ -105,7 +105,6 @@ interface Live {
   relinking: boolean;
   connecting: boolean;
   socketWaiters: Set<(socket: AgentNetAppSocket | null) => void>;
-  deferredWakeTimer?: ReturnType<typeof setTimeout>;
   wakeRenew?: () => void;
   offIssue?: () => void;
 }
@@ -197,10 +196,6 @@ function stopLive(live: Live): void {
   const hadSocket = live.socket !== undefined;
   live.offIssue?.();
   live.offIssue = undefined;
-  if (live.deferredWakeTimer) {
-    clearTimeout(live.deferredWakeTimer);
-    live.deferredWakeTimer = undefined;
-  }
   live.connecting = false;
   live.wakeRenew = undefined;
   live.client?.stop(); live.lease.close();
@@ -1138,7 +1133,6 @@ function install(s: State, link: JoinedLink): void {
       reconnectMaxMs: TRANSIENT_BACKOFF_LADDER_MS[TRANSIENT_BACKOFF_LADDER_MS.length - 1],
     },
     getWsUrl: () => route.server.replace(/^http/, 'ws') + '/api/agent-net/guest/ws',
-    connectAllowed: () => { try { guard(); return s.hostOnline.get(link.shareId) !== false; } catch { return false; } },
     transportAllowed: () => { try { guard(); return true; } catch { return false; } },
     getToken: async () => { guard(); return 'agent-net-scoped-node'; },
     createWebSocket: async () => {
@@ -1270,29 +1264,9 @@ function install(s: State, link: JoinedLink): void {
 }
 
 function wakeLiveShare(live: Live, reason: 'host-online' | 'network-changed' | 'system-resume' | 'agent-net-ready'): void {
-  const s = currentState();
-  if (reason !== 'host-online' && s?.hostOnline.get(live.link.shareId) === false) return;
-  if (live.deferredWakeTimer) {
-    clearTimeout(live.deferredWakeTimer);
-    live.deferredWakeTimer = undefined;
-  }
   const now = Date.now();
-  const serverWaitMs = Math.max(0, live.serverRetryUntil - now);
-  const floorWaitMs = reason === 'host-online' ? Math.max(0, HOST_RECONNECT_WAKE_FLOOR_MS - (now - live.lastWakeAt)) : 0;
-  const deferMs = Math.max(serverWaitMs, floorWaitMs);
-  if (deferMs > 0) {
-    if (s && !live.socket && s.hostOnline.get(live.link.shareId) !== false && live.client?.getConnectionIssue()?.kind !== 'device-removed') {
-      const timer = setTimeout(() => {
-        if (live.deferredWakeTimer === timer) live.deferredWakeTimer = undefined;
-        const latest = currentState();
-        if (!latest || latest.live.get(live.link.shareId) !== live || latest.hostOnline.get(live.link.shareId) === false) return;
-        wakeLiveShare(live, reason);
-      }, deferMs);
-      timer.unref?.();
-      live.deferredWakeTimer = timer;
-    }
-    return;
-  }
+  if (live.serverRetryUntil > now) return;
+  if (reason === 'host-online' && now - live.lastWakeAt < HOST_RECONNECT_WAKE_FLOOR_MS) return;
   live.lastWakeAt = now;
   if (live.socket) {
     if (reason === 'system-resume') {
@@ -1427,8 +1401,7 @@ export function linkReceivedProviderShares(input: {
   s.lastPoll = input;
   for (const share of input.received) {
     if (share.hostDeviceId) s.hostDevices.set(share.shareId, share.hostDeviceId);
-    const reportedOnline = share.hostDeviceOnline ?? share.hostOnline;
-    if (typeof reportedOnline === 'boolean') noteHostPresence(s, share.shareId, reportedOnline);
+    noteHostPresence(s, share.shareId, Boolean(share.hostDeviceOnline ?? share.hostOnline));
   }
   for (const shareId of staleJoinedShareIds(s.vault.joined, input.received, input.confirmedShareIds)) forgetJoined(s, shareId);
   if (!guestEligible()) return;
