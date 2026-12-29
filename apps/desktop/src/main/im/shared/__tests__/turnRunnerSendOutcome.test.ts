@@ -9073,6 +9073,172 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       },
     );
 
+    it.each([
+      ['unsupported-agent-exhausted', false],
+      ['unsupported-agent-cannot-switch', false],
+      ['mode-conflict', false],
+      ['unsupported-agent-exhausted', true],
+      ['unsupported-agent-cannot-switch', true],
+    ] as const)(
+      'handles overload retry policy rejection (%s, stop during persistence=%s)',
+      async (scenario, stopDuringPersistence) => {
+        const handle = {
+          messageId: `stream-overload-policy-terminal-${scenario}`,
+          append: vi.fn(),
+          replace: vi.fn(),
+          finalize: vi.fn(),
+          close: vi.fn(),
+        };
+        mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+        const primaryHarness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+        const isModeConflict = scenario === 'mode-conflict';
+        const secondHarness = createSessionHarness(
+          async () => {
+            throw new TurnPermissionPolicyUnsupportedError(
+              isModeConflict ? 'codex' : 'acp',
+              'bypassPermissions',
+            );
+          },
+          SESSION_ID,
+          {
+            capabilities: {
+              turnPermissionPolicy: {
+                supported: isModeConflict
+                  ? { supported: true }
+                  : { supported: false, reason: 'sdk-missing' },
+                unsupportedPermissionModes: ['bypassPermissions'],
+              },
+            } as unknown as Capabilities,
+          },
+        );
+        let activeSession = primaryHarness.session;
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => activeSession),
+          createSession: vi.fn(async () => activeSession),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        let canSwitchCalls = 0;
+        const canUseModelGroupOverloadFallback = vi.fn(async () => {
+          canSwitchCalls += 1;
+          return scenario === 'unsupported-agent-cannot-switch' ? canSwitchCalls === 1 : true;
+        });
+        let switchCount = 0;
+        const tryModelGroupOverloadFallback = vi.fn(async () => {
+          switchCount += 1;
+          if (switchCount === 1) {
+            activeSession = secondHarness.session;
+            return {
+              outcome: 'switched' as const,
+              sourceSwitch: { from: 'Claude Opus', to: isModeConflict ? 'Codex' : 'Antigravity' },
+            };
+          }
+          return { outcome: 'exhausted' as const };
+        });
+        const writeGate = deferred<void>();
+        const persistDispatchError = vi.fn(async () => {
+          if (stopDuringPersistence) await writeGate.promise;
+        });
+        const restoreBinding = bindImRuntimeFixture({
+          maker: getMaker,
+          createSession: options => getMaker().createSession(options),
+          sessionControl: control,
+          listProviders: mocks.listProviders,
+          persistDispatchError,
+          persistUserMessage,
+          readGatewayKey: readXdGatewayApiKey,
+          interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+          pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+          resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+        });
+        const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+          canSwitchAccount: vi.fn(async () => false),
+          canUseModelGroupOverloadFallback,
+          tryModelGroupOverloadFallback,
+        });
+        const onTurnComplete = vi.fn();
+        try {
+          await localRunner.runAgentTurn({
+            botContextId: BOT_ID,
+            userId: USER_ID,
+            text: '过载切换终态权限错误透出测试',
+            attachments: [],
+            userMessageId: `msg-overload-policy-terminal-${scenario}`,
+            turnPermissionPolicy: {
+              origin: { kind: 'im', channel: 'telegram' },
+              confirmationSurface: 'channel',
+              forceConfirmToolCall: () => true,
+            },
+            onTurnComplete,
+          });
+          primaryHarness.emit({
+            type: 'error',
+            data: { message: "You've hit your weekly limit", isTerminal: true },
+          });
+          if (stopDuringPersistence) {
+            await vi.waitFor(() => expect(persistDispatchError).toHaveBeenCalledOnce());
+            expect(await localRunner.stopActiveTurn({ botContextId: BOT_ID, userId: USER_ID }))
+              .toEqual({ stopped: true, droppedQueued: 0 });
+            writeGate.resolve();
+            secondHarness.send.mockResolvedValueOnce({ accepted: true });
+            await localRunner.runAgentTurn({
+              botContextId: BOT_ID,
+              userId: USER_ID,
+              text: '停止后的下一条消息',
+              attachments: [],
+              userMessageId: 'msg-after-policy-stop',
+            });
+            expect(onTurnComplete).toHaveBeenCalledOnce();
+            expect(handle.finalize).toHaveBeenCalledOnce();
+            expect(secondHarness.send).toHaveBeenCalledTimes(2);
+            secondHarness.emit({ type: 'done', data: {} });
+            return;
+          }
+          await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+          const expectedCopy = isModeConflict
+            ? ui.error.permissionModeUnsupported()
+            : ui.error.agentUnsupported;
+          const finalText = String(handle.finalize.mock.calls[0]?.[0] ?? '');
+          expect(finalText).toContain(expectedCopy);
+          expect(finalText).not.toContain('weekly limit');
+          if (isModeConflict) {
+            expect(persistDispatchError).not.toHaveBeenCalled();
+          } else {
+            expect(persistDispatchError).toHaveBeenCalledExactlyOnceWith(
+              SESSION_ID,
+              expect.objectContaining({
+                reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:bypassPermissions',
+                message: ui.error.agentUnsupported,
+              }),
+            );
+          }
+        } finally {
+          writeGate.resolve();
+          await localRunner.disposeAllSessions();
+          restoreBinding();
+          bindImRuntimeFixture({
+            maker: getMaker,
+            createSession: options => getMaker().createSession(options),
+            sessionControl: control,
+            listProviders: mocks.listProviders,
+            persistDispatchError: mocks.persistDispatchError,
+            persistUserMessage,
+            recordStartupError,
+            readGatewayKey: readXdGatewayApiKey,
+            interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+            pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+            readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
+            resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+          });
+        }
+      },
+    );
+
     it('triggers Smart Routing fallback when session.send throws a plain Error with 401 auth signal', async () => {
       const handle = {
         messageId: 'stream-send-throw-401',
