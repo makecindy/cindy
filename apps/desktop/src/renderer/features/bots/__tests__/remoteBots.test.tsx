@@ -2170,26 +2170,26 @@ describe('topic replies of a companion on another computer', () => {
     published = { lastReplyAt: 200, lastReadAt: 100, unreadCount: 1, topicUnreadCount: 4 };
     const { writer } = await follow();
     const mainReadAt = writer().readAt;
-    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
     expect(topicReads()).toEqual([{ at: 300, threadSessionId: 'topic-1' }]);
     expect(writer()).toMatchObject({ readAt: mainReadAt, topicUnreadCount: 4 });
     published = { ...published, topicUnreadCount: 3 };
     await reread();
     expect(writer().topicUnreadCount).toBe(3);
-    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
-    await act(async () => markRemoteBotRead('a', 'same-bot', 200, 'topic-1'));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 200, 'topic-1', 200));
     expect(topicReads()).toHaveLength(1);
-    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-2'));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-2', 300));
     expect(topicReads()).toHaveLength(2);
   });
 
   it('keeps the number when the link drops and re-reports only what was seen after reconnecting', async () => {
     const { writer } = await follow();
     answerRead = () => { throw new Error('offline'); };
-    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
     act(() => h.status({ status: 'reconnecting' }));
     expect(writer()).toMatchObject({ online: false, topicUnreadCount: 1 });
-    await act(async () => markRemoteBotRead('a', 'same-bot', 400, 'topic-1'));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 400, 'topic-1', 400));
     expect(topicReads()).toHaveLength(1);
     published = { ...published, topicUnreadCount: 2 };
     answerRead = ({ at }) => { published = { ...published, topicUnreadCount: 1 }; return { effects: [], lastReadAt: at }; };
@@ -2204,19 +2204,33 @@ describe('topic replies of a companion on another computer', () => {
   it('accepts another report when the home computer held the position before an unfinished reply', async () => {
     await follow();
     answerRead = () => ({ effects: [], lastReadAt: 299 });
-    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
     await reread();
     expect(topicReads()).toHaveLength(1);
     answerRead = ({ at }) => ({ effects: [], lastReadAt: at });
-    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
-    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
     expect(topicReads()).toHaveLength(2);
+  });
+
+  it.each([
+    ['nothing when no reply is known to be finished', 0, []],
+    ['the last finished reply when a later one is not', 200, [{ at: 200, threadSessionId: 'topic-1' }]],
+  ])('sends the seen position at once and after a failure re-reports %s', async (_label, finishedAt, expected) => {
+    await follow();
+    answerRead = () => { throw new Error('timeout'); };
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', finishedAt));
+    expect(topicReads()).toEqual([{ at: 300, threadSessionId: 'topic-1' }]);
+    answerRead = ({ at }) => ({ effects: [], lastReadAt: at });
+    await reread();
+    await reread();
+    expect(topicReads().slice(1)).toEqual(expected);
   });
 
   it('stops re-reporting a topic the home computer no longer has', async () => {
     await follow();
     answerRead = () => { throw new Error('[NOT_FOUND] Topic unavailable'); };
-    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
     await reread();
     expect(topicReads()).toHaveLength(1);
   });
@@ -2225,7 +2239,7 @@ describe('topic replies of a companion on another computer', () => {
     published = { lastReplyAt: 200, lastReadAt: 100 };
     const { writer } = await follow();
     const mainReadAt = writer().readAt;
-    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
     await reread();
     expect(topicReads()).toEqual([]);
     expect(writer().readAt).toBe(mainReadAt);
@@ -2234,7 +2248,7 @@ describe('topic replies of a companion on another computer', () => {
   it('drops a waiting topic report when the computer comes back with an older version', async () => {
     await follow();
     answerRead = () => { throw new Error('offline'); };
-    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
     expect(topicReads()).toHaveLength(1);
     published = { lastReplyAt: 100, lastReadAt: 100 };
     await reread();
@@ -2282,7 +2296,7 @@ describe('topic replies of a companion on another computer', () => {
 
     it.each(reconnects)('sends nothing and drops the report for an older version after %s', async (_label, reconnect) => {
       const { answer } = await reconnectWithoutAnswer(reconnect);
-      await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+      await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
       expect(topicReads()).toEqual([]);
       await answer(oldVersion);
       await reread();
@@ -2294,7 +2308,7 @@ describe('topic replies of a companion on another computer', () => {
 
     it.each(reconnects)('reports once when topics are still supported after %s', async (_label, reconnect) => {
       const { answer } = await reconnectWithoutAnswer(reconnect);
-      await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+      await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
       expect(topicReads()).toEqual([]);
       await answer(withTopics);
       await waitFor(() => expect(topicReads()).toEqual([{ at: 300, threadSessionId: 'topic-1' }]));
@@ -2308,7 +2322,7 @@ describe('topic replies of a companion on another computer', () => {
     const view = await follow();
     let settle!: (value: unknown) => void;
     answerRead = () => new Promise(resolve => { settle = resolve; });
-    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+    await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300));
     expect(topicReads('b')).toEqual([]);
     h.owner = `${h.owner}-next`;
     act(() => { setDataOwnerGeneration(h.owner); view.rerender(); });
@@ -2332,10 +2346,10 @@ describe('topic replies of a companion on another computer', () => {
     const passOn = async ([key, newValue]: [string, string]) => act(async () => {
       window.dispatchEvent(new StorageEvent('storage', { key, newValue }));
     });
-    const seenInSidebarWindow = (at: number, topic: string) => {
+    const seenInSidebarWindow = (at: number, topic: string, finishedAt = at) => {
       const saved = writes();
       window.history.replaceState({}, '', '/?sidebarWindow=1');
-      markRemoteBotRead('a', 'same-bot', at, topic);
+      markRemoteBotRead('a', 'same-bot', at, topic, finishedAt);
       window.history.replaceState({}, '', '/');
       expect(saved).toHaveLength(1);
       expect(localStorage.getItem(saved[0]![0])).toBeNull();
@@ -2352,6 +2366,17 @@ describe('topic replies of a companion on another computer', () => {
       answerRead = ({ at }) => ({ effects: [], lastReadAt: at });
       await reread();
       await waitFor(() => expect(topicReads()).toHaveLength(2));
+    });
+
+    it('does not keep a reply that is not known to be finished', async () => {
+      const message = seenInSidebarWindow(300, 'topic-1', 0);
+      await follow();
+      answerRead = () => { throw new Error('offline'); };
+      await passOn(message);
+      expect(topicReads()).toEqual([{ at: 300, threadSessionId: 'topic-1' }]);
+      answerRead = ({ at }) => ({ effects: [], lastReadAt: at });
+      await reread();
+      expect(topicReads()).toHaveLength(1);
     });
 
     it('waits like the main window while a new connection has not answered yet', async () => {

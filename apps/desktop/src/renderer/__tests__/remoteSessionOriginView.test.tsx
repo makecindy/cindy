@@ -4,7 +4,8 @@ import { transferableAbortController } from 'node:util';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, MemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
 import * as focusScroll from '@/components/chat/animateFocusScroll';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -31,6 +32,9 @@ import type { ModelGroupSwitchOffer } from '../../shared/modelGroups';
 import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '@/lib/ccAgent.types';
 import type { BotProfile } from '@/features/bots/botStore';
+import { BotDmThreadPanel } from '@/features/bots/BotDmThreadViews';
+import { useRemoteBotSync } from '@/features/bots/useRemoteBots';
+import { getRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
 import { toast } from '@/lib/toast';
 import i18n from '@/i18n';
 
@@ -44,7 +48,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('@/contexts/AuthContext', async original => ({
   ...await original<typeof import('@/contexts/AuthContext')>(),
-  useAuth: () => ({ dataOwnerId: h.owner, dataOwnerGeneration: getDataOwnerGeneration().generation }),
+  useAuth: () => ({ dataOwnerId: h.owner, isAuthenticated: true, dataOwnerGeneration: getDataOwnerGeneration().generation }),
 }));
 vi.mock('@/hooks/useAgentCapabilities', async original => ({
   ...await original<typeof import('@/hooks/useAgentCapabilities')>(),
@@ -824,4 +828,172 @@ it.each([
     detail.resolve(row);
     sessionsStore.reset();
   }
+});
+
+describe('a companion topic of another computer that loses the connection', () => {
+  const topicId = 'remote-topic';
+  const at = (second: number) => new Date(Date.UTC(2026, 11, 11, 0, 0, second)).toISOString();
+  const row = (clientId: string, role: string, content: string, second: number, turnCompleted?: boolean) => ({
+    id: `row-${clientId}`, sessionId: topicId, clientId, role, content, createdAt: at(second),
+    ...(turnCompleted === undefined ? {} : { agentMeta: { turnCompleted } }),
+  });
+  const question = row('ask', 'user', 'Question', 1);
+  const reply = (content: string, turnCompleted?: boolean) => row('reply', 'assistant', content, 2, turnCompleted);
+  const listeners = new Set<(state: { status: string }) => void>();
+  let messages: Array<ReturnType<typeof row>>;
+  let unread: number;
+  let linked: boolean;
+  let holdHistory: Promise<void> | null;
+  let holdRoster: Promise<void> | null;
+  let readFails: boolean;
+  let invoke: ReturnType<typeof installSessionViewApi>['invoke'];
+  const reports = () => (invoke.mock.calls as unknown as Array<[string, string, Array<{ input: unknown }>]>)
+    .filter(([, channel]) => channel === REMOTE_RESOURCE_INVOKE_CHANNEL).map(([, , args]) => args[0]!.input);
+  const seen = { at: Date.parse(at(2)), threadSessionId: topicId };
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
+  const link = async (up: boolean) => {
+    linked = up;
+    act(() => { for (const notify of [...listeners]) notify({ status: up ? 'online' : 'reconnecting' }); });
+    await settle();
+  };
+  function Roster() { useRemoteBotSync(); return null; }
+  const screenWith = (open: boolean) => (
+    <ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter>
+        <Roster />
+        {open ? <BotDmThreadPanel bot={{ id: 'writer', name: 'Writer', deviceId: 'new-home' }} deviceId="new-home"
+          rootSessionId="migrated-canonical" rootClientId="root" state={{ kind: 'ready', sessionId: topicId }}
+          mentions={[]} onRetry={() => {}} onClose={() => {}} /> : null}
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>
+  );
+  const openTopic = async (text: string) => {
+    const view = render(screenWith(true));
+    await screen.findByText(text);
+    await waitFor(() => expect(getRemoteBotsSnapshot()[0]).toMatchObject({ online: true, topicUnreadCount: 1 }));
+    await settle();
+    return { leave: async () => { view.rerender(screenWith(false)); await settle(); } };
+  };
+
+  beforeEach(async () => {
+    listeners.clear();
+    messages = [question];
+    unread = 1;
+    linked = true;
+    holdHistory = null;
+    holdRoster = null;
+    readFails = false;
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const topic = { ...session('Topic'), id: topicId };
+    ({ invoke } = installSessionViewApi(undefined, topic));
+    const base = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device: string, channel: string, ...rest: unknown[]) => {
+      if (!linked) throw new Error('offline');
+      if (channel === REMOTE_RESOURCE_LIST_CHANNEL) {
+        await holdRoster;
+        return { collectionId: 'teammates', items: [{
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+          display: { title: 'Writer', lastReplyAt: 1, lastReadAt: 1, unreadCount: 0, topicUnreadCount: unread },
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'migrated-canonical' } }],
+        }] };
+      }
+      if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL) {
+        if (readFails) throw new Error('timeout');
+        const { input } = (rest[0] as Array<{ input: { at: number } }>)[0]!;
+        unread = 0;
+        return { effects: [], lastReadAt: input.at };
+      }
+      if (channel === 'local-db:messages:list') {
+        await holdHistory;
+        return (rest[0] as unknown[])[0] === topicId ? messages : [];
+      }
+      return base(device, channel);
+    });
+    Object.assign(window.electronAPI.deviceLink, {
+      onStatusChanged: (listener: (state: { status: string }) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      onAccessRevoked: () => () => {}, onOwnershipChanged: () => () => {}, onPeerLinkReopened: () => () => {},
+    });
+    remoteProjectsStore.setDeviceSessions('new-home', 'New home', [topic]);
+    await i18n.changeLanguage('en');
+  });
+  afterEach(() => {
+    cleanup();
+    makerChatStore.purgeSession(topicId);
+    vi.restoreAllMocks();
+  });
+
+  const unreadHere = () => getRemoteBotsSnapshot()[0]?.topicUnreadCount;
+  const lookAway = () => vi.mocked(document.hasFocus).mockReturnValue(false);
+  const lookBack = async () => {
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await settle();
+  };
+
+  it('reports a normally stopped reply at once while connected', async () => {
+    messages = [question, reply('Stopped here', false)];
+    await openTopic('Stopped here');
+    expect(reports()).toEqual([seen]);
+  });
+
+  it('keeps a half reply unread when its ending arrives after the topic was left', async () => {
+    messages = [question, reply('Half of', false)];
+    readFails = true;
+    const { leave } = await openTopic('Half of');
+    expect(reports()).toEqual([seen]);
+    await link(false);
+    await leave();
+    messages = [question, reply('Half of the whole reply', false)];
+    readFails = false;
+    await link(true);
+    await link(false);
+    await link(true);
+    expect(reports()).toEqual([seen]);
+    expect(unreadHere()).toBe(1);
+  });
+
+  it.each([
+    ['history', 'roster'],
+    ['roster', 'history'],
+  ])('reports once by itself after the ending is on screen when %s comes back before %s', async (first) => {
+    messages = [question, reply('Half of', false)];
+    readFails = true;
+    await openTopic('Half of');
+    await link(false);
+    const sent = reports().length;
+    messages = [question, reply('Half of the whole reply', false)];
+    readFails = false;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    if (first === 'history') holdRoster = held;
+    else holdHistory = held;
+    await link(true);
+    expect(reports()).toHaveLength(sent);
+    await act(async () => release());
+    await screen.findByText('Half of the whole reply');
+    await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+    expect(reports().at(-1)).toEqual(seen);
+    await settle();
+    expect(reports()).toHaveLength(sent + 1);
+  });
+
+  it.each([
+    ['reports a finished reply once', true, [seen]],
+    ['leaves an unfinished reply unread', false, []],
+  ])('%s after reconnecting when it was read offline and the topic was left', async (_label, turnCompleted, expected) => {
+    lookAway();
+    messages = [question, reply('Answer', turnCompleted)];
+    const { leave } = await openTopic('Answer');
+    await link(false);
+    await lookBack();
+    await leave();
+    expect(reports()).toEqual([]);
+    await link(true);
+    await link(false);
+    await link(true);
+    expect(reports()).toEqual(expected);
+  });
 });

@@ -1706,11 +1706,11 @@ describe('remote companion topic list', () => {
       setRoster(writer(1));
       await openOlder();
       const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
-      act(() => shownTopic().onBotReadThrough(400, 300));
+      act(() => shownTopic().onBotReadThrough(400, 300, 200));
       expect(h.markRead).not.toHaveBeenCalled();
       focused.mockReturnValue(true);
-      act(() => shownTopic().onBotReadThrough(400, 300));
-      expect(h.markRead.mock.calls).toEqual([['home', 'writer', 300, 'older']]);
+      act(() => shownTopic().onBotReadThrough(400, 300, 200));
+      expect(h.markRead.mock.calls).toEqual([['home', 'writer', 300, 'older', 200]]);
       await showWindow('hidden');
       expect(shownTopic().onBotReadThrough).toBeUndefined();
       expect(markBotRead).not.toHaveBeenCalled();
@@ -1720,10 +1720,10 @@ describe('remote companion topic list', () => {
     it('reports nothing while the home computer has not saved any reply on screen', async () => {
       setRoster(writer(1));
       await openOlder();
-      act(() => shownTopic().onBotReadThrough(400, 0));
+      act(() => shownTopic().onBotReadThrough(400, 0, 0));
       expect(h.markRead).not.toHaveBeenCalled();
-      act(() => shownTopic().onBotReadThrough(400, 400));
-      expect(h.markRead.mock.calls).toEqual([['home', 'writer', 400, 'older']]);
+      act(() => shownTopic().onBotReadThrough(400, 400, 0));
+      expect(h.markRead.mock.calls).toEqual([['home', 'writer', 400, 'older', 0]]);
     });
 
     it('does not report after the topic was left or the account changed', async () => {
@@ -1731,14 +1731,14 @@ describe('remote companion topic list', () => {
       await openOlder();
       const seen = shownTopic().onBotReadThrough;
       fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
-      act(() => seen(300, 300));
+      act(() => seen(300, 300, 300));
       expect(h.markRead).not.toHaveBeenCalled();
       cleanup();
       h.view.mockClear();
       await openOlder();
       const beforeSwitch = shownTopic().onBotReadThrough;
       act(() => setDataOwnerGeneration('next-owner'));
-      act(() => beforeSwitch(300, 300));
+      act(() => beforeSwitch(300, 300, 300));
       expect(h.markRead).not.toHaveBeenCalled();
     });
 
