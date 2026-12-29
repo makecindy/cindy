@@ -96,7 +96,6 @@ async function probeSessionGitHead(
       label: 'git context probe',
       maxOutputBytes: 1_024,
     });
-    // ssh2 can close the channel without an exit status after a disconnect.
     if ('exitCode' in result && result.exitCode !== 0) return 'failed';
     const line = result.stdout.trim().split('\n', 1)[0] ?? '';
     if (line.startsWith('branch:')) {
