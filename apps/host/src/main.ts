@@ -3640,6 +3640,7 @@ const hostScheduler = createHostScheduler({
     modelGroupStart: {
       prepare: (...args) => hostModelGroups.sessionStart.prepare(...args),
       attach: (...args) => { hostModelGroups.sessionStart.attach(...args); },
+      readSourceBinding: (...args) => hostModelGroups.readActiveBinding(...args),
     },
     broadcastCreated: (sessionId) => sessionDraftPorts.emitSessionCreated(sessionId),
   }),

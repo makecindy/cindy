@@ -53,7 +53,18 @@ export function useNewSessionHostDefaults({
   draft: NewSessionDraft;
 }) {
   const selectedDeviceRef = useRef(selectedDeviceId);
-  selectedDeviceRef.current = selectedDeviceId;
+  const deviceSelectionSeqRef = useRef(0);
+  if (selectedDeviceRef.current !== selectedDeviceId) {
+    selectedDeviceRef.current = selectedDeviceId;
+    deviceSelectionSeqRef.current += 1;
+  }
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [hostDraftDefaults, setHostDraftDefaults] = useState<NewSessionHostDefaults | null>(
     () => getNewSessionHostDefaults(selectedDeviceId),
   );
@@ -218,6 +229,10 @@ export function useNewSessionHostDefaults({
       && isExpandedModelGroupId(hostDraftDefaultsRef.current.selectedModelGroup.id)
       ? hostDraftDefaultsRef.current.selectedModelGroup
       : null;
+    const attachedModelGroupSeq = modelGroupUpdateSeqRef.current;
+    const ownerAtWrite = outboxOwner;
+    const deviceIdAtWrite = selectedDeviceId;
+    const deviceSeqAtWrite = deviceSelectionSeqRef.current;
     const clearModelGroup = hostChoiceRequest.markModelChoice && !modelGroupUpdatedAfterRequest;
     void maker.applyNewMakerDraftPref({
       agent: agentKind,
@@ -229,7 +244,17 @@ export function useNewSessionHostDefaults({
       fast: fastMode,
       ...(clearModelGroup ? { modelGroup: null } : {}),
     }).then(() => {
-      if (!attachedSourceGroup) return;
+      if (
+        !attachedSourceGroup
+        || !mountedRef.current
+        || modelGroupUpdateSeqRef.current !== attachedModelGroupSeq
+        || hostChoiceOwnerRef.current !== ownerAtWrite
+        || selectedDeviceRef.current !== deviceIdAtWrite
+        || deviceSelectionSeqRef.current !== deviceSeqAtWrite
+        || !isMobileAuthOwnerCurrent(ownerAtWrite)
+      ) {
+        return;
+      }
       return maker.applyNewMakerDraftPref({
         active: true,
         modelGroup: attachedSourceGroup,

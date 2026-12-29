@@ -441,7 +441,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
       token: 'tok-dedicated-1',
     }));
     const attach = vi.fn();
-    const h = makeHarness({ modelGroupStart: { prepare, attach } });
+    const h = makeHarness({ modelGroupStart: { prepare, attach, readSourceBinding: vi.fn(async () => null) } });
 
     const res = await h.provision({
       sourceSessionId: 'src-mg',
@@ -490,7 +490,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     });
     const prepare = vi.fn(async () => ({ token: 'tok-unavailable' }));
     const attach = vi.fn();
-    const h = makeHarness({ modelGroupStart: { prepare, attach } });
+    const h = makeHarness({ modelGroupStart: { prepare, attach, readSourceBinding: vi.fn(async () => null) } });
 
     const res = await h.provision({
       sourceSessionId: 'src-mg-fallback',
@@ -836,7 +836,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     expect(readSourceBinding).toHaveBeenCalledOnce();
     expect(prepare).toHaveBeenCalledWith('src:merged:neon', expect.objectContaining({
       scheduled: true,
-      context: { effort: 'high' },
+      context: { effort: 'high', taskEffort: true },
     }));
     expect(attach).not.toHaveBeenCalled();
     res.commit?.();

@@ -45,7 +45,7 @@ export interface DedicatedScheduleSessionPorts {
   deleteUnsentSessionRow?: typeof deleteUnsentSessionRow;
   removeEmptyDialogueDir?: typeof removeEmptyDialogueDir;
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'> & {
-    readSourceBinding?: ActiveModelGroupBindingReader;
+    readSourceBinding: ActiveModelGroupBindingReader;
   };
   broadcastCreated: (sessionId: string) => void;
   createId?: () => string;
@@ -388,13 +388,15 @@ export function createDedicatedScheduleSessionProvisioner(
 
     let requestedGroupId = request.modelGroup?.trim() || undefined;
     let inheritedBindingEffort: string | undefined;
-    if (!requestedGroupId && !request.modelRoute && ports.modelGroupStart?.readSourceBinding) {
+    let inheritedTaskEffort = false;
+    if (!requestedGroupId && !request.modelRoute && ports.modelGroupStart) {
       const parentBinding = await ports.modelGroupStart.readSourceBinding(sourceRow.id, sourceRow).catch(() => null);
       await checkCurrent();
       if (parentBinding?.selection.type === 'route' && !parentBinding.selection.deviceId) {
         requestedGroupId = parentBinding.selection.id;
         if (parentBinding.taskEffort) {
           inheritedBindingEffort = parentBinding.taskEffortLevel ?? (sourceRow.effort || undefined);
+          inheritedTaskEffort = inheritedBindingEffort !== undefined;
         }
       }
     }
@@ -403,6 +405,7 @@ export function createDedicatedScheduleSessionProvisioner(
       const routeContext = resolvedEffort || request.modelRoute?.fastMode
         ? {
             ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+            ...(!request.modelRoute?.effort && inheritedTaskEffort ? { taskEffort: true as const } : {}),
             ...(request.modelRoute?.fastMode ? { fastMode: request.modelRoute.fastMode } : {}),
           }
         : undefined;

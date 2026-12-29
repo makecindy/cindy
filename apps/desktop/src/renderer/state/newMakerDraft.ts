@@ -1774,6 +1774,7 @@ export function applyRemoteDraftModelGroupPreference(
       currentDraft.modelGroup?.type === 'route'
       && currentDraft.modelGroup.id === valid.id
       && !currentDraft.modelGroup.deviceId
+      && currentDraft.pluginModel === null
       && currentDraft.sourcePinned === false
       && !currentDraft.pluginEngineSourcePinned
       && (!remoteChoice || remoteChoice.sourcePinned === false)
@@ -1783,6 +1784,7 @@ export function applyRemoteDraftModelGroupPreference(
     const next: NewMakerDraft = {
       ...currentDraft,
       modelGroup: valid,
+      pluginModel: null,
       sourcePinned: false,
       pluginEngineSourcePinned: false,
       defaultTupleCustomized: true,
