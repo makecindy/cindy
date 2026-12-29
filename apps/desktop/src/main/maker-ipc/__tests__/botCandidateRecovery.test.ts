@@ -1780,4 +1780,7 @@ it('classifies connection-unreachable, billing depletion, and revoked-key errors
     expect(modelGroupFailureScope({ reason: 'LAZY_CREATE_FAILED', message: localGateMessage })).toBeNull();
     expect(modelGroupFailureCooldown({ reason: 'LAZY_CREATE_FAILED', message: localGateMessage })).toBeNull();
   }
+  const policyRefusal = { reason: 'acp-policy-refusal', message: 'HTTP 529 overloaded_error. Policy blocked.' };
+  expect(isBotCandidateUnavailable(policyRefusal)).toBe(false);
+  expect(modelGroupFailureScope(policyRefusal)).toBeNull();
 });

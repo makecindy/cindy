@@ -281,7 +281,7 @@ describe('questionsLookLikeGoalClarification', () => {
 class FakeSession implements SessionLike {
   readonly id: string;
   readonly agentKind: SessionLike['agentKind'];
-  readonly sends: Array<{ content: string; originKind?: string }> = [];
+  readonly sends: Array<{ content: string; originKind?: string; executionActor?: unknown }> = [];
   private listener: ((event: AgentEvent) => void) | null = null;
   running = false;
   generation = 0;
@@ -297,10 +297,10 @@ class FakeSession implements SessionLike {
 
   async send(
     message: { type: 'user'; content: string } | string,
-    opts?: { origin?: { kind?: string }; onDispatching?: () => void; onAccepted?: () => void | Promise<void>; signal?: AbortSignal },
+    opts?: { origin?: { kind?: string }; executionActor?: unknown; onDispatching?: () => void; onAccepted?: () => void | Promise<void>; signal?: AbortSignal },
   ): Promise<SessionSendResult> {
     const content = typeof message === 'string' ? message : message.content;
-    this.sends.push({ content, originKind: opts?.origin?.kind });
+    this.sends.push({ content, originKind: opts?.origin?.kind, executionActor: opts?.executionActor });
     opts?.onDispatching?.();
     const accepted = opts?.onAccepted?.();
     if (accepted) await accepted;
@@ -5799,6 +5799,45 @@ describe('GoalController', () => {
       await local.controller.resumeRestoredQuota(async () => true);
       expect(tryModelGroupRecovery).not.toHaveBeenCalled();
       expect(session.sends).toHaveLength(1);
+      expect(session.sends[0]?.executionActor).toEqual({
+        version: 1,
+        kind: 'automation',
+        surface: 'session-handoff',
+      });
+    } finally {
+      await local.controller.dispose();
+    }
+  });
+
+  it.each([
+    'Policy denied due to quota rule',
+    'Policy denied: rate limit policy triggered',
+    'Policy denied: request timeout or overloaded_error',
+    'Policy cancelled and stopped this guest turn',
+  ])('blocks a goal without pausing or retrying on acp-policy-refusal: %s', async (message) => {
+    const session = new FakeSession('s1', 'acp');
+    const tryModelGroupRecovery = vi.fn(async () => true);
+    const local = makeController({ getSession: () => session, ensureSession: async () => session, tryModelGroupRecovery });
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'Check the workspace' });
+      session.emit({
+        type: 'error', turnOrigin: { kind: 'goal' },
+        data: {
+          type: 'acp/prompt_end', isTerminal: true, reason: 'acp-policy-refusal', message,
+        },
+      });
+      await tick();
+      expect(await local.storage.get('s1')).toMatchObject({
+        status: 'blocked', turnsUsed: 1, lastReason: `turn failed: ${message}`, usageResetAt: null,
+      });
+      await local.controller.resumeRestoredQuota(async () => true);
+      expect(tryModelGroupRecovery).not.toHaveBeenCalled();
+      expect(session.sends).toHaveLength(1);
+      expect(session.sends[0]?.executionActor).toEqual({
+        version: 1,
+        kind: 'automation',
+        surface: 'session-handoff',
+      });
     } finally {
       await local.controller.dispose();
     }
