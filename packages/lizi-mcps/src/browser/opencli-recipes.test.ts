@@ -233,6 +233,259 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  it('verifies target identity before deleting a Douyin work card', async () => {
+    vi.useFakeTimers();
+    interface FakeCardSpec {
+      id: string;
+      title: string;
+      href?: string;
+      coverSrc?: string;
+    }
+    interface FakeWorkSpec {
+      aweme_id: string;
+      desc: string;
+    }
+    interface FakeNode {
+      tagName: string;
+      attrs: Record<string, string>;
+      children: FakeNode[];
+      text?: string;
+      parent?: FakeNode;
+      onClick?: () => void;
+      readonly innerText: string;
+      readonly textContent: string;
+      getAttribute(name: string): string | null;
+      contains(other: unknown): boolean;
+      closest(selector: string): FakeNode | null;
+      querySelectorAll(selector: string): FakeNode[];
+      click(): void;
+    }
+    const matchesSelector = (node: FakeNode, selector: string): boolean => {
+      if (selector === '*') return true;
+      return selector.split(',').some(part => {
+        const token = part.trim();
+        if (token === '[class*="video-card"]') return (node.attrs.class ?? '').includes('video-card');
+        if (token === '[role="button"]') return node.attrs.role === 'button';
+        return node.tagName.toLowerCase() === token.toLowerCase();
+      });
+    };
+    const createNode = (
+      tagName: string,
+      attrs: Record<string, string> = {},
+      text?: string,
+      onClick?: () => void,
+    ): FakeNode => {
+      const node: FakeNode = {
+        tagName: tagName.toUpperCase(),
+        attrs,
+        children: [],
+        text,
+        onClick,
+        get innerText() {
+          return [this.text ?? '', ...this.children.map(child => child.innerText)].filter(Boolean).join(' ');
+        },
+        get textContent() {
+          return this.innerText;
+        },
+        getAttribute(name: string) {
+          return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+        },
+        contains(other: unknown) {
+          let cursor = other as FakeNode | undefined;
+          while (cursor) {
+            if (cursor === this) return true;
+            cursor = cursor.parent;
+          }
+          return false;
+        },
+        closest(selector: string) {
+          let cursor: FakeNode | undefined = this;
+          while (cursor) {
+            if (matchesSelector(cursor, selector)) return cursor;
+            cursor = cursor.parent;
+          }
+          return null;
+        },
+        querySelectorAll(selector: string) {
+          const found: FakeNode[] = [];
+          const visit = (current: FakeNode) => {
+            for (const child of current.children) {
+              if (matchesSelector(child, selector)) found.push(child);
+              visit(child);
+            }
+          };
+          visit(this);
+          return found;
+        },
+        click() {
+          this.onClick?.();
+        },
+      };
+      return node;
+    };
+    const append = (parent: FakeNode, child: FakeNode) => {
+      child.parent = parent;
+      parent.children.push(child);
+      return child;
+    };
+    const runDeleteScenario = async (works: FakeWorkSpec[], cards: FakeCardSpec[], targetId: string) => {
+      let liveWorks = works.map(work => ({ ...work }));
+      const clickedCards: string[] = [];
+      const confirmedCards: string[] = [];
+      let pendingCard: string | null = null;
+      let fallbackPosted = false;
+      const root = createNode('div');
+      append(root, createNode('button', {}, '全部作品'));
+      for (const spec of cards) {
+        const card = append(root, createNode('div', { class: 'video-card-item' }));
+        if (spec.href) append(card, createNode('a', { href: spec.href }, '查看'));
+        if (spec.coverSrc) append(card, createNode('img', { src: spec.coverSrc }));
+        append(card, createNode('div', { class: 'info-title' }, spec.title));
+        append(card, createNode('button', {}, '继续编辑'));
+        append(card, createNode('button', {}, '删除作品', () => {
+          clickedCards.push(spec.id);
+          pendingCard = spec.id;
+        }));
+      }
+      append(root, createNode('button', { role: 'button' }, '确认', () => {
+        if (!pendingCard) return;
+        confirmedCards.push(pendingCard);
+        liveWorks = liveWorks.filter(work => work.aweme_id !== pendingCard);
+        pendingCard = null;
+      }));
+      const document = {
+        querySelectorAll: (selector: string) => root.querySelectorAll(selector),
+      };
+      const fetch = async (url: string, init?: { method?: string }) => {
+        if (String(url).includes('/web/api/media/aweme/delete/')) {
+          fallbackPosted = true;
+          return { ok: true, status: 200, text: async () => JSON.stringify({ status_code: 0 }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status_code: 0, aweme_list: liveWorks }),
+          text: async () => JSON.stringify({ status_code: 0, aweme_list: liveWorks }),
+        };
+      };
+      const page = {
+        goto: async () => {},
+        evaluate: async (js: string) => runInNewContext(js, {
+          document,
+          fetch,
+          URL,
+          AbortController,
+          setTimeout: (run: () => void) => run(),
+          clearTimeout: () => {},
+        }),
+      } as unknown as IPage;
+      const running = executeAdapter('douyin/delete', { aweme_id: targetId }, page)
+        .then(result => ({ ok: true as const, result }))
+        .catch(error => ({ ok: false as const, error }));
+      await vi.advanceTimersByTimeAsync(10_000);
+      const outcome = await running;
+      return { outcome, clickedCards, confirmedCards, remainingIds: liveWorks.map(work => work.aweme_id), fallbackPosted };
+    };
+
+    const reordered = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }, { aweme_id: '1003', desc: '丙' }],
+      [{ id: '1003', title: '丙' }, { id: '1001', title: '甲' }, { id: '1002', title: '乙' }],
+      '1001',
+    );
+    expect(reordered.clickedCards).toEqual(['1001']);
+    expect(reordered.confirmedCards).toEqual(['1001']);
+    expect(reordered.remainingIds).toEqual(['1002', '1003']);
+    expect(reordered.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+
+    const aligned = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }, { aweme_id: '1003', desc: '丙' }],
+      [{ id: '1001', title: '甲' }, { id: '1002', title: '乙' }, { id: '1003', title: '丙' }],
+      '1001',
+    );
+    expect(aligned.clickedCards).toEqual(['1001']);
+    expect(aligned.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+
+    const byCoverId = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '相同标题' }, { aweme_id: '1002', desc: '相同标题' }],
+      [
+        { id: '1002', title: '相同标题', href: 'https://www.douyin.com/video/1002' },
+        { id: '1001', title: '相同标题', coverSrc: 'https://p3.douyinpic.com/cover/1001.jpg' },
+      ],
+      '1001',
+    );
+    expect(byCoverId.clickedCards).toEqual(['1001']);
+    expect(byCoverId.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+
+    const emptyTitleWithId = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '' }, { aweme_id: '1002', desc: '乙' }],
+      [
+        { id: '1002', title: '乙' },
+        { id: '1001', title: '', href: 'https://www.douyin.com/video/1001' },
+      ],
+      '1001',
+    );
+    expect(emptyTitleWithId.clickedCards).toEqual(['1001']);
+    expect(emptyTitleWithId.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+
+    const emptyTitleNoId = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '' }, { aweme_id: '1002', desc: '乙' }],
+      [{ id: '1001', title: '' }, { id: '1002', title: '乙' }],
+      '1001',
+    );
+    expect(emptyTitleNoId.clickedCards).toEqual([]);
+    expect(emptyTitleNoId.fallbackPosted).toBe(false);
+    expect(emptyTitleNoId.outcome.ok).toBe(false);
+    if (!emptyTitleNoId.outcome.ok) expect(String(emptyTitleNoId.outcome.error)).toContain('card_identity_unverifiable');
+
+    const duplicateTitleNoId = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '重复标题' }, { aweme_id: '1002', desc: '重复标题' }],
+      [{ id: '1001', title: '重复标题' }, { id: '1002', title: '重复标题' }],
+      '1001',
+    );
+    expect(duplicateTitleNoId.clickedCards).toEqual([]);
+    expect(duplicateTitleNoId.fallbackPosted).toBe(false);
+    expect(duplicateTitleNoId.outcome.ok).toBe(false);
+    if (!duplicateTitleNoId.outcome.ok) expect(String(duplicateTitleNoId.outcome.error)).toContain('card_match_not_unique');
+
+    const substringOnly = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '甲的续集' }],
+      [{ id: '1002', title: '甲的续集' }],
+      '1001',
+    );
+    expect(substringOnly.clickedCards).toEqual([]);
+    expect(substringOnly.fallbackPosted).toBe(false);
+    expect(substringOnly.outcome.ok).toBe(false);
+    if (!substringOnly.outcome.ok) expect(String(substringOnly.outcome.error)).toContain('card_not_found');
+
+    const conflictingId = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }],
+      [{ id: '1002', title: '甲', href: 'https://www.douyin.com/video/1002' }],
+      '1001',
+    );
+    expect(conflictingId.clickedCards).toEqual([]);
+    expect(conflictingId.fallbackPosted).toBe(false);
+    expect(conflictingId.outcome.ok).toBe(false);
+    if (!conflictingId.outcome.ok) expect(String(conflictingId.outcome.error)).toContain('card_not_found');
+
+    const duplicateOnPageOnly = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }],
+      [{ id: '9999', title: '甲' }, { id: '1001', title: '甲' }, { id: '1002', title: '乙' }],
+      '1001',
+    );
+    expect(duplicateOnPageOnly.clickedCards).toEqual([]);
+    expect(duplicateOnPageOnly.fallbackPosted).toBe(false);
+    expect(duplicateOnPageOnly.outcome.ok).toBe(false);
+    if (!duplicateOnPageOnly.outcome.ok) expect(String(duplicateOnPageOnly.outcome.error)).toContain('card_match_not_unique');
+
+    const fewerCardsOnPage = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }, { aweme_id: '1003', desc: '丙' }],
+      [{ id: '1003', title: '丙' }, { id: '1001', title: '甲' }],
+      '1001',
+    );
+    expect(fewerCardsOnPage.clickedCards).toEqual(['1001']);
+    expect(fewerCardsOnPage.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');

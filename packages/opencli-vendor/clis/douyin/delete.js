@@ -32,6 +32,32 @@ async function deleteViaCreatorManage(page, workId) {
       const textOf = (node) => (node && (node.innerText || node.textContent) || '').trim();
       const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
 
+      const titleOfItem = (entry) => normalize(entry && (entry.desc || entry.caption || entry.title || entry.item_title) || '');
+      const idsOfItem = (entry) => [entry && entry.aweme_id, entry && entry.item_id]
+        .map((value) => String(value ?? '').trim())
+        .filter(Boolean);
+      const regexMeta = new Set('.*+?^$(){}[]|\\\\'.split(''));
+      const escapeRegExp = (value) => Array.from(value, (ch) => (regexMeta.has(ch) ? '\\\\' + ch : ch)).join('');
+      const hasBoundedToken = (text, id) => {
+        if (!text || !id) return false;
+        const escaped = escapeRegExp(id);
+        const pattern = /^[0-9]+$/.test(id)
+          ? new RegExp('(?:^|[^0-9])' + escaped + '(?:$|[^0-9])')
+          : new RegExp('(?:^|[^A-Za-z0-9_~.-])' + escaped + '(?:$|[^A-Za-z0-9_~.-])');
+        return pattern.test(text);
+      };
+      const extractStyleUrls = (styleText) => {
+        const text = String(styleText || '');
+        const urls = [];
+        const regex = /url\\(\\s*(?:"([^"]+)"|'([^']+)'|([^)\\s'"]+))\\s*\\)/gi;
+        let match;
+        while ((match = regex.exec(text)) !== null) {
+          const found = match[1] || match[2] || match[3];
+          if (found) urls.push(found);
+        }
+        return urls;
+      };
+
       async function loadTarget() {
         const res = await fetch(${JSON.stringify(WORK_LIST_URL)}, { credentials: 'include' });
         const payload = await res.json();
@@ -46,8 +72,18 @@ async function deleteViaCreatorManage(page, workId) {
           return { ok: false, reason: 'target_not_unique', count: matches.length };
         }
         const { entry: item, index } = matches[0];
-        const title = normalize(item.desc || item.caption || item.title || item.item_title || '');
-        return { ok: true, item, index, listCount: list.length, title };
+        const title = titleOfItem(item);
+        const targetIds = Array.from(new Set([targetId, ...idsOfItem(item)]));
+        const otherIds = Array.from(new Set(
+          list
+            .filter((_, i) => i !== index)
+            .flatMap((entry) => idsOfItem(entry))
+            .filter((id) => !targetIds.includes(id))
+        ));
+        const titleCountInList = title
+          ? list.filter((entry) => titleOfItem(entry) === title).length
+          : 0;
+        return { ok: true, item, index, listCount: list.length, title, targetIds, otherIds, titleCountInList };
       }
 
       function visibleWorkCards() {
@@ -59,6 +95,133 @@ async function deleteViaCreatorManage(page, workId) {
         return candidates.filter((candidate) => !candidates.some((other) => other !== candidate && other.contains(candidate)));
       }
 
+      function cardTitleValues(card) {
+        const values = [];
+        const addValue = (raw) => {
+          const normalized = normalize(raw);
+          if (normalized) values.push(normalized);
+        };
+        if (card && typeof card.getAttribute === 'function') {
+          addValue(card.getAttribute('title'));
+          addValue(card.getAttribute('aria-label'));
+        }
+        const childNodes = card && card.childNodes ? Array.from(card.childNodes) : [];
+        for (const node of childNodes) {
+          if (node && node.nodeType === 3) {
+            addValue(node.nodeValue);
+          }
+        }
+        const elements = card && typeof card.querySelectorAll === 'function'
+          ? Array.from(card.querySelectorAll('*'))
+          : [];
+        for (const element of elements) {
+          if (!element) continue;
+          const tag = String(element.tagName || '').toUpperCase();
+          const role = typeof element.getAttribute === 'function' ? String(element.getAttribute('role') || '') : '';
+          const closestButton = typeof element.closest === 'function' ? element.closest('button,[role="button"]') : null;
+          const isButton = tag === 'BUTTON' || role === 'button'
+            || Boolean(closestButton && closestButton !== card && (typeof card.contains !== 'function' || card.contains(closestButton)));
+          if (isButton) continue;
+          if (typeof element.getAttribute === 'function') {
+            addValue(element.getAttribute('title'));
+            addValue(element.getAttribute('alt'));
+          }
+          const text = normalize(textOf(element));
+          if (!text) continue;
+          const className = typeof element.getAttribute === 'function'
+            ? String(element.getAttribute('class') || '')
+            : String(element.className || '');
+          if ((text === '删除作品' || text === '继续编辑') && !/title|caption|desc/i.test(className)) {
+            continue;
+          }
+          values.push(text);
+        }
+        return values;
+      }
+
+      function inspectCard(card, target) {
+        const targetIdSet = new Set(target.targetIds);
+        const otherIdSet = new Set(target.otherIds);
+        let matchedTargetId = false;
+        let matchedOtherId = false;
+
+        const checkExplicitId = (raw, numericOnlyMismatch) => {
+          const value = String(raw ?? '').trim();
+          if (!value) return;
+          if (targetIdSet.has(value)) {
+            matchedTargetId = true;
+          } else if (otherIdSet.has(value) || (numericOnlyMismatch && /^[0-9]+$/.test(value))) {
+            matchedOtherId = true;
+          }
+        };
+
+        const checkUrl = (rawUrl) => {
+          const value = String(rawUrl ?? '').trim();
+          if (!value) return;
+          let parsed;
+          try {
+            parsed = new URL(value, 'https://creator.douyin.com');
+          } catch {
+            return;
+          }
+          for (const key of ['aweme_id', 'item_id', 'work_id', 'video_id', 'group_id', 'id']) {
+            for (const paramValue of parsed.searchParams.getAll(key)) {
+              checkExplicitId(paramValue, key === 'aweme_id' || key === 'video_id' || key === 'work_id');
+            }
+          }
+          const pathAndHash = parsed.pathname + (parsed.hash || '');
+          let decoded = pathAndHash;
+          try {
+            decoded = decodeURIComponent(pathAndHash);
+          } catch {}
+          const videoPathMatch = decoded.match(/\\/(?:video|note)\\/([0-9]+)(?:$|[/?#])/);
+          if (videoPathMatch) {
+            checkExplicitId(videoPathMatch[1], true);
+          }
+          for (const id of targetIdSet) {
+            if (hasBoundedToken(pathAndHash, id) || (decoded !== pathAndHash && hasBoundedToken(decoded, id))) {
+              matchedTargetId = true;
+            }
+          }
+          for (const id of otherIdSet) {
+            if (hasBoundedToken(pathAndHash, id) || (decoded !== pathAndHash && hasBoundedToken(decoded, id))) {
+              matchedOtherId = true;
+            }
+          }
+        };
+
+        const nodes = [card, ...(typeof card.querySelectorAll === 'function' ? Array.from(card.querySelectorAll('*')) : [])];
+        for (const el of nodes) {
+          if (!el) continue;
+          if (typeof el.getAttribute === 'function') {
+            checkExplicitId(el.getAttribute('data-aweme-id'), true);
+            checkExplicitId(el.getAttribute('data-video-id'), true);
+            checkExplicitId(el.getAttribute('data-work-id'), true);
+            checkExplicitId(el.getAttribute('data-item-id'), false);
+            checkUrl(el.getAttribute('href'));
+            checkUrl(el.getAttribute('src'));
+            checkUrl(el.getAttribute('data-src'));
+            checkUrl(el.getAttribute('poster'));
+            for (const url of extractStyleUrls(el.getAttribute('style'))) checkUrl(url);
+          }
+          if (el.dataset) {
+            checkExplicitId(el.dataset.awemeId, true);
+            checkExplicitId(el.dataset.videoId, true);
+            checkExplicitId(el.dataset.workId, true);
+            checkExplicitId(el.dataset.itemId, false);
+          }
+          if (typeof el.href === 'string') checkUrl(el.href);
+          if (typeof el.src === 'string') checkUrl(el.src);
+          if (typeof el.poster === 'string') checkUrl(el.poster);
+          if (el.style && typeof el.style.backgroundImage === 'string') {
+            for (const url of extractStyleUrls(el.style.backgroundImage)) checkUrl(url);
+          }
+        }
+
+        const matchedTitle = Boolean(target.title) && !matchedOtherId && cardTitleValues(card).includes(target.title);
+        return { card, matchedTargetId, matchedOtherId, matchedTitle };
+      }
+
       const target = await loadTarget();
       if (!target.ok) return target;
 
@@ -66,31 +229,63 @@ async function deleteViaCreatorManage(page, workId) {
         .find((element) => /^全部作品$/.test(normalize(textOf(element))));
       allTab?.click();
       await sleep(1000);
+      let prevCardCount = -1;
+      let lastFailure = null;
       for (let attempt = 0; attempt < 20; attempt += 1) {
         const cards = visibleWorkCards();
-        if (cards.length >= target.listCount && cards[target.index]) {
-          const card = cards[target.index];
-          const deleteButton = Array.from(card.querySelectorAll('button,[role="button"],span,div'))
-            .find((element) => /^删除作品$/.test(normalize(textOf(element))));
-          if (!deleteButton) return { ok: false, reason: 'delete_button_not_found', aweme_id: target.item.aweme_id, item_id: target.item.item_id, index: target.index, cardCount: cards.length };
-          deleteButton.click();
-          await sleep(800);
-          const confirmButton = Array.from(document.querySelectorAll('button,[role="button"]'))
-            .find((element) => ['确定', '确认', '删除'].includes(normalize(textOf(element))));
-          if (!confirmButton) return { ok: false, reason: 'confirm_button_not_found', aweme_id: target.item.aweme_id, item_id: target.item.item_id };
-          confirmButton.click();
-          for (let wait = 0; wait < 20; wait += 1) {
-            await sleep(500);
-            const after = await loadTarget();
-            if (!after.ok && after.reason === 'not_found') {
-              return { ok: true, aweme_id: target.item.aweme_id, item_id: target.item.item_id, title: target.title };
+        if (cards.length > 0) {
+          const inspected = cards.map((card) => inspectCard(card, target));
+          const idMatches = inspected.filter((entry) => entry.matchedTargetId);
+          if (idMatches.length > 1 || idMatches.some((entry) => entry.matchedOtherId)) {
+            return { ok: false, reason: 'card_match_not_unique', matchBy: 'id', matchCount: idMatches.length, aweme_id: target.item.aweme_id, item_id: target.item.item_id, cardCount: cards.length };
+          }
+          let matchedCard = idMatches.length === 1 ? idMatches[0].card : null;
+          if (!matchedCard) {
+            if (!target.title) {
+              lastFailure = { ok: false, reason: 'card_identity_unverifiable', aweme_id: target.item.aweme_id, item_id: target.item.item_id, cardCount: cards.length, listCount: target.listCount };
+              if (cards.length >= target.listCount) return lastFailure;
+            } else if (target.titleCountInList > 1) {
+              lastFailure = { ok: false, reason: 'card_match_not_unique', matchBy: 'title', listTitleCount: target.titleCountInList, aweme_id: target.item.aweme_id, item_id: target.item.item_id, title: target.title, cardCount: cards.length, listCount: target.listCount };
+              if (cards.length >= target.listCount) return lastFailure;
+            } else {
+              const titleMatches = inspected.filter((entry) => entry.matchedTitle);
+              if (titleMatches.length > 1) {
+                return { ok: false, reason: 'card_match_not_unique', matchBy: 'title', matchCount: titleMatches.length, aweme_id: target.item.aweme_id, item_id: target.item.item_id, title: target.title, cardCount: cards.length };
+              }
+              if (titleMatches.length === 1) {
+                if (cards.length >= target.listCount || cards.length === prevCardCount) {
+                  matchedCard = titleMatches[0].card;
+                }
+              } else {
+                lastFailure = { ok: false, reason: 'card_not_found', aweme_id: target.item.aweme_id, item_id: target.item.item_id, title: target.title, cardCount: cards.length, listCount: target.listCount };
+              }
             }
           }
-          return { ok: false, reason: 'delete_not_confirmed', aweme_id: target.item.aweme_id, item_id: target.item.item_id };
+          prevCardCount = cards.length;
+          if (matchedCard) {
+            const card = matchedCard;
+            const deleteButton = Array.from(card.querySelectorAll('button,[role="button"],span,div'))
+              .find((element) => /^删除作品$/.test(normalize(textOf(element))));
+            if (!deleteButton) return { ok: false, reason: 'delete_button_not_found', aweme_id: target.item.aweme_id, item_id: target.item.item_id, index: target.index, cardCount: cards.length };
+            deleteButton.click();
+            await sleep(800);
+            const confirmButton = Array.from(document.querySelectorAll('button,[role="button"]'))
+              .find((element) => ['确定', '确认', '删除'].includes(normalize(textOf(element))));
+            if (!confirmButton) return { ok: false, reason: 'confirm_button_not_found', aweme_id: target.item.aweme_id, item_id: target.item.item_id };
+            confirmButton.click();
+            for (let wait = 0; wait < 20; wait += 1) {
+              await sleep(500);
+              const after = await loadTarget();
+              if (!after.ok && after.reason === 'not_found') {
+                return { ok: true, aweme_id: target.item.aweme_id, item_id: target.item.item_id, title: target.title };
+              }
+            }
+            return { ok: false, reason: 'delete_not_confirmed', aweme_id: target.item.aweme_id, item_id: target.item.item_id };
+          }
         }
         await sleep(500);
       }
-      return { ok: false, reason: 'card_not_found', aweme_id: target.item.aweme_id, item_id: target.item.item_id, index: target.index, listCount: target.listCount };
+      return lastFailure || { ok: false, reason: 'card_not_found', aweme_id: target.item.aweme_id, item_id: target.item.item_id, index: target.index, listCount: target.listCount };
     })()
   `), '抖音后台管理删除响应异常');
 
