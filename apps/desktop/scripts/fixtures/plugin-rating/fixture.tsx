@@ -35,17 +35,16 @@ const detail: PluginMarketDetail = {
 };
 setDataOwnerGeneration('fixture-owner', 1);
 
-function InstalledReviewShortcut({ update }: { update: boolean }) {
-  const [view, setView] = useState<'list' | 'reviews' | 'detail'>('list');
+function InstalledReviewFlow({ update }: { update: boolean }) {
+  const [view, setView] = useState<'list' | 'detail'>('list');
   const ghost = { ...ghosts[0], enabled: true };
   const market = { ...detail, enabled: true, ratingStatistics: publishedSummary };
   if (view === 'list') return <div className="plugin-management-layout-root">
     <GhostPluginCard item={{ ...toGhostPluginListItem(ghost), canUse: true }}
       updateVersion={update ? '1.1.0' : undefined} onUpdate={noop}
-      marketItem={market} onPrimary={noop} onManage={() => setView('detail')} onReviews={() => setView('reviews')} />
+      marketItem={market} onPrimary={noop} onManage={() => setView('detail')} />
   </div>;
   return <GhostPluginDetailView ghost={ghost} detail={toGhostPluginDetail(ghost)} marketItem={market}
-    onShowDetails={view === 'reviews' ? () => setView('detail') : undefined}
     panelStatus={null} toggleDisabled={false} onBack={() => setView('list')} onToggle={noop} onUse={noop}
     onUpdate={noop} onUpdateFromFile={noop} onUninstall={noop} />;
 }
@@ -117,7 +116,7 @@ void mountPage({
     <p className="px-4 pt-3 text-11 text-[var(--text-tertiary)]">验收样本 · 模拟评价数据</p>
     {mode === 'list' ? <div className="grid gap-3 p-4 min-[640px]:grid-cols-2">
       {[detail, { ...detail, pluginId: 'without-rating', name: 'No ratings', ratingStatistics: undefined }].map(item => <MarketPluginCard key={item.pluginId} item={item} busy={false} onSelect={noop} onInstall={noop} onIconLoadError={noop} />)}
-    </div> : mode.startsWith('shortcut') ? <InstalledReviewShortcut update={mode === 'shortcut-update'} />
+    </div> : mode.startsWith('shortcut') ? <InstalledReviewFlow update={mode === 'shortcut-update'} />
       : mode === 'market' ? <MarketPluginDetailView detail={{ ...detail, installState: 'not-installed' }} busy={false}
       onBack={noop} onInstall={ctx.case.includes('-detail') ? noop : undefined} onIconLoadError={noop} />
       : <GhostPluginDetailView ghost={ghosts[0]} detail={toGhostPluginDetail(ghosts[0])}
