@@ -281,7 +281,7 @@ async function fetchTrackingBranchForPush(
         target.remote,
         `+refs/heads/${target.remoteBranch}:${target.trackingRef}`,
       ],
-      { cwd: repoRoot, timeoutMs: 60_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES },
+      { cwd: repoRoot, timeoutMs: 60_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES, settleAfterExit: true },
     );
     return true;
   } catch {

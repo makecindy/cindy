@@ -7,7 +7,7 @@ import { GHOST_COMPOSER_STATE_TOPIC, isHostUiPosition, isInlineComposerAction, i
 import { allowsRemotePluginStatus, getApprovedGhostHostUi, ghostInstallApprovalToken, ghostTaskEventApproved, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
-import { usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
+import { usePluginUiControl, usePluginUiControlChange, usePluginUiControlStates } from './pluginUiControls';
 import { PLUGIN_UI_INTEREST_LIMIT, type PluginActionMessage, type PluginUiControlItem, type PluginUiControlState } from '../../shared/pluginUi';
 import { MESSAGE_ACTION_BUTTON_CLASS, MESSAGE_ACTION_ICON_CLASS } from '@/components/chat/chatChrome';
 import { useMessageAction } from './PluginMessageSurface';
@@ -363,17 +363,23 @@ const HEADER_OVERFLOW_MAX_WIDTH = 416;
 const HEADER_TOOLTIP_CLASS = 'max-w-[min(20rem,calc(100vw-1rem))]';
 
 function createPendingActions() {
-  const keys = new Set<string>();
+  const actions = new Map<string, { scope?: object }>();
   const listeners = new Set<() => void>();
   const emit = () => { for (const changed of listeners) changed(); };
   return {
-    has: (key: string) => keys.has(key),
-    begin(key: string) {
-      if (keys.has(key)) return false;
-      keys.add(key); emit();
-      return true;
+    has: (key: string, scope?: object) => !!actions.get(key) && actions.get(key)?.scope === scope,
+    begin(key: string, scope?: object) {
+      const active = actions.get(key);
+      if (active && active.scope === scope) return null;
+      const action = { scope };
+      actions.set(key, action);
+      emit();
+      return () => {
+        if (actions.get(key) !== action) return;
+        actions.delete(key);
+        emit();
+      };
     },
-    end(key: string) { keys.delete(key); emit(); },
     subscribe(changed: () => void) {
       listeners.add(changed);
       return () => { listeners.delete(changed); };
@@ -382,15 +388,15 @@ function createPendingActions() {
 }
 const PendingActionsContext = createContext<ReturnType<typeof createPendingActions> | null>(null);
 
-function usePendingAction(entry: PluginUiEntry, sessionId: string | null, clientId?: string) {
+function usePendingAction(entry: PluginUiEntry, sessionId: string | null, clientId?: string, scope?: object) {
   const shared = useContext(PendingActionsContext);
   const [local] = useState(createPendingActions);
   const store = shared ?? local;
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, sessionId, getStickySessionDeviceId(sessionId) ?? null,
     entry.deviceId ?? null, entry.instanceId, entry.contribution.id, clientId ?? null, entry.item?.id ?? null]);
-  const pending = useSyncExternalStore(store.subscribe, () => store.has(key));
-  const begin = () => store.begin(key) ? () => store.end(key) : null;
+  const pending = useSyncExternalStore(store.subscribe, () => store.has(key, scope));
+  const begin = () => store.begin(key, scope);
   return [pending, begin] as const;
 }
 
@@ -626,7 +632,6 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const { t } = useTranslation();
   const task = sessionId ?? '';
   const popoverTarget = JSON.stringify([task, entry.deviceId ?? null]);
-  const [pending, beginPending] = usePendingAction(entry, sessionId, clientId);
   const [values, setValues] = useState<Readonly<Record<string, string>>>({});
   const value = values[popoverTarget] ?? '';
   const { open, setOpen, onCloseAutoFocus } = useTaskPopover(popoverTarget);
@@ -634,8 +639,10 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const interest = useMemo(() => ({ instanceId: entry.instanceId, id: action.id, sessionId,
     ...(entry.deviceId ? { deviceId: entry.deviceId } : {}),
     ...(clientId ? { clientId } : {}) }), [entry.instanceId, action.id, sessionId, clientId, entry.deviceId]);
-  const observedState = usePluginUiControl(interest, entry.ghost, active && !entry.item);
-  const { prepare, state } = useMessageAction(entry, sessionId, clientId, active, entry.itemState ?? observedState);
+  const observed = usePluginUiControlChange(interest, entry.ghost, active && !entry.item);
+  const { prepare, state, restoration } = useMessageAction(entry, sessionId, clientId, active,
+    entry.itemState ?? observed?.state, observed?.revision);
+  const [pending, beginPending] = usePendingAction(entry, sessionId, clientId, restoration);
   const visible = state?.visible ?? action.visible ?? !entry.inlineComposerAction;
   useEffect(() => { if (!active || state?.disabled || !visible) setOpen(false); }, [active, state?.disabled, visible]);
   const run = async (next?: string) => {
