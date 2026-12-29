@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import { getSidebarTabWindowsState, isTabPoppedOut } from '@/lib/sidebarTabWindowState';
-import { setActiveGlobalTabId } from '../globalTabs';
+import { clearGlobalSelectionForSession } from '../globalTabs';
 import { buildTabAvailabilities, projectAvailableTabs } from '../tabAvailability';
 import {
   DEFAULT_TAB_GROUP,
@@ -87,7 +87,7 @@ export interface OpenBotGlanceTabOptions {
 export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<string> {
   const { sessionId, bot, cloudHome, selectedTaskId, selectedTaskDeviceId, userInitiated = true } =
     opts;
-  setActiveGlobalTabId(null);
+  if (userInitiated) clearGlobalSelectionForSession(sessionId);
   requestRightSidebarVisibility('open', { sessionId, userInitiated, partnerScope: true });
 
   const bucketBefore = getBucket(sessionId);

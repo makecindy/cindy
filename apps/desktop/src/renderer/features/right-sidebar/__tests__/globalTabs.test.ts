@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
@@ -60,6 +60,36 @@ afterEach(() => {
 });
 
 describe('globalTabs', () => {
+  it('throttles sanitized read and write failures independently without losing the live selection', () => {
+    const tab = addGlobalPluginTab('private-plugin')!;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const storage = window.sessionStorage;
+    const secret = 'private-session';
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage) {
+      if (this === storage) throw new DOMException(secret, 'SecurityError');
+      return null;
+    });
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException(secret, 'QuotaExceededError');
+    });
+    try {
+      for (const id of [secret, 'other']) {
+        setActiveSidebarSessionId(id, { restoreSelection: true });
+        expect(getActiveGlobalTabId()).toBeNull();
+        setActiveGlobalTabId(tab.id);
+        expect(getActiveGlobalTabId()).toBe(tab.id);
+      }
+      expect(warn.mock.calls).toEqual([
+        [expect.any(String), 'sidebar selection storage unavailable', { operation: 'read', reason: 'access' }],
+        [expect.any(String), 'sidebar selection storage unavailable', { operation: 'write', reason: 'quota' }],
+      ]);
+    } finally {
+      get.mockRestore();
+      set.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it('drops a missing global selection without reactivating a later installation', () => {
     const tab = addGlobalPluginTab('alpha')!;
     setActiveSidebarSessionId('a', { restoreSelection: true });

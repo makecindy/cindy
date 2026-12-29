@@ -486,19 +486,45 @@ export function getActiveGlobalTabId(): string | null {
   return activeGlobalTabId;
 }
 
+const selectionWarnings = new Map<'read' | 'write', number>();
+
+function warnSelectionStorage(operation: 'read' | 'write', error: unknown): void {
+  const now = Date.now();
+  const previous = selectionWarnings.get(operation);
+  if (previous !== undefined && now - previous < 60_000) return;
+  selectionWarnings.set(operation, now);
+  const reason = error instanceof DOMException && error.name === 'QuotaExceededError'
+    ? 'quota'
+    : error instanceof DOMException && error.name === 'SecurityError' ? 'access' : 'unknown';
+  log.warn('sidebar selection storage unavailable', { operation, reason });
+}
+
+function persistGlobalSelection(sessionId: string, tabId: string | null): void {
+  try {
+    const key = globalSelectionKey(sessionId);
+    if (tabId) window.sessionStorage.setItem(key, tabId);
+    else window.sessionStorage.removeItem(key);
+  } catch (error) {
+    warnSelectionStorage('write', error);
+  }
+}
+
+function applyGlobalSelection(next: string | null): void {
+  if (next === activeGlobalTabId) return;
+  activeGlobalTabId = next;
+  notify();
+}
+
 export function setActiveGlobalTabId(tabId: string | null): void {
   const next = tabId && isGlobalTabId(tabId) ? tabId : null;
   if (next === activeGlobalTabId) return;
-  activeGlobalTabId = next;
-  if (activeSidebarSessionId) {
-    try {
-      const key = globalSelectionKey(activeSidebarSessionId);
-      if (next) window.sessionStorage.setItem(key, next);
-      else window.sessionStorage.removeItem(key);
-    } catch {
-    }
-  }
-  notify();
+  if (activeSidebarSessionId) persistGlobalSelection(activeSidebarSessionId, next);
+  applyGlobalSelection(next);
+}
+
+export function clearGlobalSelectionForSession(sessionId: string): void {
+  persistGlobalSelection(sessionId, null);
+  if (activeSidebarSessionId === sessionId) applyGlobalSelection(null);
 }
 
 export function getActiveSidebarSessionId(): string | null | undefined {
@@ -523,15 +549,15 @@ export function setActiveSidebarSessionId(
   if (!options?.restoreSelection || !sessionId) return;
   let remembered: string | null = null;
   try {
-    const key = globalSelectionKey(sessionId);
-    remembered = window.sessionStorage.getItem(key);
-    if (remembered && !isGlobalTabId(remembered)) {
-      window.sessionStorage.removeItem(key);
-      remembered = null;
-    }
-  } catch {
+    remembered = window.sessionStorage.getItem(globalSelectionKey(sessionId));
+  } catch (error) {
+    warnSelectionStorage('read', error);
   }
-  setActiveGlobalTabId(remembered);
+  if (remembered && !isGlobalTabId(remembered)) {
+    persistGlobalSelection(sessionId, null);
+    remembered = null;
+  }
+  applyGlobalSelection(remembered);
 }
 
 type SidebarSessionLeaveListener = (sessionId: string) => void;
@@ -583,5 +609,6 @@ export function __resetGlobalTabsForTest(): void {
   cacheOwnerKey = null;
   activeGlobalTabId = null;
   activeSidebarSessionId = undefined;
+  selectionWarnings.clear();
   subscribers.clear();
 }

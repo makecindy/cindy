@@ -1211,6 +1211,36 @@ describe('RightSidebarShell empty state', () => {
     expect(tabsIpc.close).not.toHaveBeenCalled();
   });
 
+  it.each(['disabled', 'removed'])('synchronizes the displayed fallback after the active plugin is %s', async status => {
+    const ghost = {
+      manifest: { id: 'alpha', name: 'Alpha', taskView: { html: 'task.html', title: 'Task Page' } },
+      enabled: true, dir: '/fixture/alpha',
+    };
+    installedGhostsMock.list = [ghost];
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'files', kind: 'file-browser', state: null },
+        { id: 'task', kind: 'plugin-task', state: { instanceId: 'alpha' } },
+      ], activeTabId: 'task',
+    });
+    const displayed = vi.fn();
+    const shell = (deviceLinkDeviceId?: null) => createElement(RightSidebarShell, {
+      sessionId: 's1', workdir: '/repo', remoteHostId: null, isMac: true,
+      deviceLinkDeviceId, subagentsAvailable: false, onActiveTabChange: displayed,
+    });
+    const view = render(shell());
+    await waitFor(() => expect(displayed).toHaveBeenLastCalledWith('task'));
+    installedGhostsMock.list = status === 'removed' ? [] : [{ ...ghost, enabled: false }];
+    view.rerender(shell());
+    expect(getBucket('s1').activeTabId).toBe('task');
+    expect(tabsIpc.setActive).not.toHaveBeenCalled();
+    view.rerender(shell(null));
+    await waitFor(() => expect(getBucket('s1').activeTabId).toBe('files'));
+    expect(displayed).toHaveBeenLastCalledWith('files');
+    expect(tabsIpc.setActive).toHaveBeenCalledWith({ sessionId: 's1', id: 'files' });
+    expect(tabsIpc.close).not.toHaveBeenCalled();
+  });
+
   it('keeps a persisted Subagents-only sidebar intact while Pi eligibility is loading', async () => {
     const onAllTabsClosed = vi.fn();
     tabsIpc.list.mockResolvedValueOnce({
