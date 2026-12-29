@@ -999,13 +999,15 @@
       "visibilityTitle": "Informações compartilhadas",
       "visibilityNote": "Aplica-se a todos que usam este provedor compartilhado. Desativar as permissões de visualização não afeta o uso dos modelos.",
       "allowQuota": "Permitir visualizar cota restante",
+      "allowQuotaDescription": "Os convidados podem ver a cota restante de cada conta anônima. Se compartilharem este provedor em um grupo, outras pessoas também poderão ver essas cotas.",
       "allowUsage": "Permitir visualizar detalhes de uso",
       "saveFailed": "Não foi possível salvar as permissões de compartilhamento",
       "quotaTitle": "Cota restante",
       "quotaNote": "Esta cota é compartilhada pela conta, não reservada para você.",
-      "groupNote": "As contas são exibidas separadamente; os percentuais não são somados. Algumas contas podem ser omitidas. Contas emprestadas por outras pessoas são excluídas, e a mesma conta em vários computadores pode aparecer mais de uma vez.",
+      "groupNote": "As contas são anônimas e os percentuais são exibidos separadamente. Uma conta usada em vários computadores pode aparecer mais de uma vez.",
       "account": "Conta {{number}}",
-      "noOwnAccounts": "Este grupo não possui contas próprias cuja cota possa ser compartilhada",
+      "partialQuota": "Algumas cotas não foram compartilhadas ou estão temporariamente indisponíveis.",
+      "noQuota": "Não há cotas de conta para exibir no momento.",
       "usageNote": "O histórico de uso inclui o proprietário e os usuários atuais. Os valores são estimativas.",
       "relayNote": "O uso retransmitido é agrupado separadamente porque os usuários finais são desconhecidos. Ele não é contabilizado como uso próprio do proprietário.",
       "relay": "Uso retransmitido",
@@ -1096,6 +1098,12 @@
           "computer": "Computador do grupo",
           "parties": "Pessoas"
         }
+      },
+      "search": {
+        "party": "Buscar pessoas",
+        "computer": "Buscar computadores",
+        "model": "Buscar modelos",
+        "empty": "Nenhum resultado"
       },
       "stack": {
         "aria": "Colorir as barras por",

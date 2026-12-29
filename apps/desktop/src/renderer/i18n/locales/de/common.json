@@ -989,13 +989,15 @@
       "visibilityTitle": "Geteilte Informationen",
       "visibilityNote": "Gilt für alle, die diesen freigegebenen Anbieter nutzen. Das Deaktivieren der Anzeigeberechtigungen hat keine Auswirkungen auf die Modellnutzung.",
       "allowQuota": "Anzeige des verbleibenden Kontingents erlauben",
+      "allowQuotaDescription": "Eingeladene Personen sehen das verbleibende Kontingent pro anonymem Konto. Wenn sie den Anbieter in einer Gruppe weitergeben, können auch andere diese Kontingente sehen.",
       "allowUsage": "Anzeige der Nutzungsdetails erlauben",
       "saveFailed": "Freigabeberechtigungen konnten nicht gespeichert werden",
       "quotaTitle": "Verbleibendes Kontingent",
       "quotaNote": "Dieses Kontingent wird vom gesamten Konto geteilt und ist nicht für dich reserviert.",
-      "groupNote": "Konten werden separat ausgewiesen; Prozentsätze werden nicht addiert. Einige Konten werden möglicherweise nicht angezeigt. Von anderen geliehene Konten sind ausgeschlossen, und dasselbe Konto auf mehreren Computern kann mehrfach erscheinen.",
+      "groupNote": "Konten werden anonym und Prozentwerte einzeln angezeigt. Dasselbe Konto kann mehrmals erscheinen, wenn es auf mehreren Computern verwendet wird.",
       "account": "Konto {{number}}",
-      "noOwnAccounts": "Diese Gruppe hat keine eigenen Konten, deren Kontingent geteilt werden kann",
+      "partialQuota": "Einige Kontingente wurden nicht freigegeben oder sind vorübergehend nicht verfügbar.",
+      "noQuota": "Derzeit sind keine Kontingente einsehbar.",
       "usageNote": "Die bisherige Nutzung umfasst den Eigentümer und die aktuellen Benutzer. Die Werte sind Schätzungen.",
       "relayNote": "Weitergeleitete Nutzung wird separat gruppiert, da die Endnutzer unbekannt sind. Sie zählt nicht als eigene Nutzung des Eigentümers.",
       "relay": "Weitergeleitete Nutzung",
@@ -1086,6 +1088,12 @@
           "computer": "Computer in der Gruppe",
           "parties": "Personen"
         }
+      },
+      "search": {
+        "party": "Personen suchen",
+        "computer": "Computer suchen",
+        "model": "Modelle suchen",
+        "empty": "Keine Treffer"
       },
       "stack": {
         "aria": "Balken einfärben nach",

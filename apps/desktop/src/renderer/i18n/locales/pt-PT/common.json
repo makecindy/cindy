@@ -999,13 +999,15 @@
       "visibilityTitle": "Informações partilhadas",
       "visibilityNote": "Aplica-se a todas as pessoas que utilizam este fornecedor partilhado. Desativar as permissões de visualização não afeta a utilização dos modelos.",
       "allowQuota": "Permitir ver quota restante",
+      "allowQuotaDescription": "Os convidados podem ver a quota restante de cada conta anónima. Se partilharem este fornecedor num grupo, outras pessoas também poderão ver estas quotas.",
       "allowUsage": "Permitir ver detalhes de utilização",
       "saveFailed": "Não foi possível guardar as permissões de partilha",
       "quotaTitle": "Quota restante",
       "quotaNote": "Esta quota é partilhada pela conta, não está reservada para si.",
-      "groupNote": "As contas são apresentadas separadamente; as percentagens não são somadas. Algumas contas podem ser omitidas. As contas emprestadas por outras pessoas são excluídas e a mesma conta em vários computadores pode aparecer mais do que uma vez.",
+      "groupNote": "As contas são anónimas e as percentagens são apresentadas em separado. Uma conta usada em vários computadores pode aparecer mais do que uma vez.",
       "account": "Conta {{number}}",
-      "noOwnAccounts": "Este grupo não tem contas próprias cuja quota possa ser partilhada",
+      "partialQuota": "Algumas quotas não foram partilhadas ou estão temporariamente indisponíveis.",
+      "noQuota": "De momento, não há quotas de conta para apresentar.",
       "usageNote": "O histórico de utilização inclui o proprietário e os utilizadores atuais. Os montantes são estimativas.",
       "relayNote": "A utilização reencaminhada é agrupada separadamente porque os utilizadores finais são desconhecidos. Não é contabilizada como utilização do próprio proprietário.",
       "relay": "Utilização reencaminhada",
@@ -1096,6 +1098,12 @@
           "computer": "Computador do grupo",
           "parties": "Pessoas"
         }
+      },
+      "search": {
+        "party": "Pesquisar pessoas",
+        "computer": "Pesquisar computadores",
+        "model": "Pesquisar modelos",
+        "empty": "Sem resultados"
       },
       "stack": {
         "aria": "Colorir as barras por",
