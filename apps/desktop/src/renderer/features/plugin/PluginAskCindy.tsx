@@ -82,9 +82,10 @@ function AskButton(props: PluginQuestion) {
     }
     const messages = fresh?.thread?.items.filter(item => item.status === 'approved') ?? [];
     const discussion = messages.map(item => {
-      const role = item.role === 'author' ? 'authorLabel' : item.role === 'cindy' ? 'cindySays' : 'reviewerLabel';
-      return [t('settings.ghosts.reviews.' + role),
-        item.quote && '“' + item.quote + '”', item.text].filter(Boolean).join(' · ');
+      const speaker = item.role === 'user'
+        ? (item.author || t('settings.ghosts.reviews.anonymous'))
+        : t('settings.ghosts.reviews.' + (item.role === 'author' ? 'authorLabel' : item.role === 'cindy' ? 'cindySays' : 'reviewerLabel'));
+      return [speaker, item.text].filter(Boolean).join(' · ');
     }).join('\n');
     const version = (key: string, value?: string | null) => value && `${t(key)} v${value.replace(/^v/i, '')}`;
     const title = [props.name, props.ghostId].filter(Boolean).join(' · ');
