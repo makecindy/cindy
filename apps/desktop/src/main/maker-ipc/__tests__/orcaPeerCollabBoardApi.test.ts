@@ -4364,7 +4364,16 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
           h.coordinator.move('s-b', m1, 1);
           h.coordinator.setEditLock('s-b', m1, true);
           expect(h.coordinator.getProjection('s-b').queueEditLocks).not.toContain(m1);
-          await expect(h.coordinator.acquirePendingEdit('s-b', m1, 'holder-1')).rejects.toThrow();
+          await expect(h.coordinator.acquirePendingEdit('s-b', m1, {
+            document: 'doc-1',
+            desktopInstance: 'desk-1',
+            desktopGeneration: 1,
+            ownerGeneration: 1,
+            pid: 1,
+            startedAt: 1,
+            acquisition: 'acq-1',
+            revision: 1,
+          })).rejects.toThrow();
         } else if (op === 'hold') {
           h.coordinator.hold('s-b', m1);
         } else if (op === 'stopKeepTrueFast' || op === 'stopKeepTrueDelayed') {
