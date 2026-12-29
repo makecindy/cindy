@@ -827,3 +827,55 @@ test('reading facts writes nothing to the profile or account directories', async
     afterLogin.filter(row => !row.startsWith(path.join('logins', 'codex-a'))));
   assert.equal((await f.source.facts('anthropic', claudeId, ok))?.identity, 'new@example.invalid');
 });
+
+test('cacheOnly facts validate local identity without probing live usage, drop stale quota on switch, and let subsequent live reads probe immediately', async t => {
+  const f = await fixture(t, { anthropic: [{}] });
+  const id = f.ids.anthropic0!;
+  const dir = path.join(os.homedir(), `.claude-${id}`);
+  const resetsAt = Math.floor((START + 3_600_000) / 1000);
+  f.state.claude.set(dir, { loggedIn: true, email: 'alice@example.invalid', subscriptionType: 'pro' });
+  f.state.claudeUsage.set(dir, { rateLimits: { five_hour: { utilization: 25, resets_at: resetsAt } } } as unknown as ClaudeUsage);
+
+  const coldCached = await f.source.facts('anthropic', id, ok, { cacheOnly: true });
+  assert.equal(coldCached?.authenticated, true);
+  assert.equal(coldCached?.identity, 'alice@example.invalid');
+  assert.equal(coldCached?.usage, undefined);
+  assert.deepEqual(f.state.usageCalls, []);
+
+  const live = await f.source.facts('anthropic', id, ok);
+  assert.equal(live?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(f.state.usageCalls.length, 1);
+
+  f.state.now = START + 15 * 60_000;
+  const idleCached = await f.source.facts('anthropic', id, ok, { cacheOnly: true });
+  assert.equal(idleCached?.identity, 'alice@example.invalid');
+  assert.equal(idleCached?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(f.state.usageCalls.length, 1);
+
+  const secondIdle = await f.source.facts('anthropic', id, ok, { cacheOnly: true });
+  assert.equal(secondIdle?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(f.state.usageCalls.length, 1);
+
+  const liveAfterIdle = await f.source.facts('anthropic', id, ok);
+  assert.equal(liveAfterIdle?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(f.state.usageCalls.length, 2);
+
+  f.state.now = START + 30 * 60_000;
+  const gate = deferred<ClaudeStatus>();
+  f.state.claude.set(dir, gate.promise);
+  const inFlightCacheOnly = f.source.facts('anthropic', id, ok, { cacheOnly: true });
+  const concurrentLive = f.source.facts('anthropic', id, ok);
+  gate.resolve({ loggedIn: true, email: 'alice@example.invalid', subscriptionType: 'pro' });
+  f.state.claude.set(dir, { loggedIn: true, email: 'alice@example.invalid', subscriptionType: 'pro' });
+  const [cachedResult, liveResult] = await Promise.all([inFlightCacheOnly, concurrentLive]);
+  assert.equal(cachedResult?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(liveResult?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(f.state.usageCalls.length, 3);
+
+  f.state.now = START + 45 * 60_000;
+  f.state.claude.set(dir, { loggedIn: true, email: 'bob@example.invalid', subscriptionType: 'max' });
+  const switched = await f.source.facts('anthropic', id, ok, { cacheOnly: true });
+  assert.equal(switched?.identity, 'bob@example.invalid');
+  assert.equal(switched?.usage, undefined);
+  assert.equal(f.state.usageCalls.length, 3);
+});

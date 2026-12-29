@@ -59,7 +59,12 @@ export interface SubscriptionAccountFactsOwner {
 }
 
 export interface HostSubscriptionAccountFactsSource {
-  facts(provider: SubscriptionProvider, accountId: string, check: Check): Promise<HostSubscriptionAccountFacts | null>;
+  facts(
+    provider: SubscriptionProvider,
+    accountId: string,
+    check: Check,
+    options?: { cacheOnly?: boolean },
+  ): Promise<HostSubscriptionAccountFacts | null>;
   known(provider: SubscriptionProvider, accountId: string): HostSubscriptionAccountFacts | null;
   credentialOf?(provider: SubscriptionProvider, accountId: string): string | undefined;
   invalidate(provider: SubscriptionProvider, accountId: string | null, reason: Exclude<SubscriptionAccountChangeReason, 'token-invalidated'>): void;
@@ -79,6 +84,7 @@ interface Entry {
   retryDelayMs?: number;
   usageAt?: number;
   usageRetryAt?: number;
+  usageSkipped?: boolean;
   credential?: string;
   plan?: string;
   stamp: Stamp;
@@ -128,7 +134,7 @@ export function createHostSubscriptionAccountFacts(
   scope: SubscriptionAccountFactsOwner,
 ): HostSubscriptionAccountFactsSource {
   const cache = new Map<string, Entry>();
-  const flights = new Map<string, { stamp: Stamp; promise: Promise<Entry | null> }>();
+  const flights = new Map<string, { stamp: Stamp; cacheOnly: boolean; promise: Promise<Entry | null> }>();
   const accounts = new Map<string, number>();
   const rejected = new Map<string, Set<string>>();
   const rejectedUntil = new Map<string, number>();
@@ -162,7 +168,13 @@ export function createHostSubscriptionAccountFacts(
     }
   };
 
-  async function read(provider: SubscriptionProvider, accountId: string, key: string, stamp: Stamp): Promise<Entry | null> {
+  async function read(
+    provider: SubscriptionProvider,
+    accountId: string,
+    key: string,
+    stamp: Stamp,
+    cacheOnly: boolean,
+  ): Promise<Entry | null> {
     const prev = cache.get(key);
     const account = readers.pool(provider)?.accounts.find(entry => entry.id === accountId);
     if (accountId !== 'default' && !account) return null;
@@ -192,7 +204,8 @@ export function createHostSubscriptionAccountFacts(
       let usageRetryAt = known?.usageRetryAt;
       const reuse = !!known && ((usageRetryAt ?? 0) > now()
         || (usageAt !== undefined && now() - usageAt < SUBSCRIPTION_USAGE_TTL_MS));
-      if (auth.authenticated && !reuse) {
+      const usageSkipped = cacheOnly && auth.authenticated && !reuse;
+      if (!cacheOnly && auth.authenticated && !reuse) {
         const value = await readers.readUsage(provider, accountId).catch(() => undefined);
         if (!current(key, stamp)) return null;
         if (value && !(provider === 'anthropic' && value.claudeUsage === null)) {
@@ -222,7 +235,8 @@ export function createHostSubscriptionAccountFacts(
         ...(auth.authenticated && raw.credential ? { credential: raw.credential } : {}),
         ...(auth.authenticated && plan ? { plan } : {}),
         ...(auth.authenticated && usageAt !== undefined ? { usageAt } : {}),
-        ...(auth.authenticated && usageRetryAt !== undefined ? { usageRetryAt } : {}) };
+        ...(auth.authenticated && usageRetryAt !== undefined ? { usageRetryAt } : {}),
+        ...(usageSkipped ? { usageSkipped: true } : {}) };
     } catch (error) {
       if (!current(key, stamp)) return null;
       const identity = (provider === 'anthropic' ? account?.reloginIdentity ?? account?.lastConfirmedIdentity : undefined)
@@ -250,15 +264,23 @@ export function createHostSubscriptionAccountFacts(
     if (last !== undefined && last !== mark) emit({ provider, accountId, reason: 'account-switch' });
   }
 
-  function flight(provider: SubscriptionProvider, accountId: string, key: string): { stamp: Stamp; promise: Promise<Entry | null> } {
+  function flight(
+    provider: SubscriptionProvider,
+    accountId: string,
+    key: string,
+    cacheOnly: boolean,
+  ): { stamp: Stamp; cacheOnly: boolean; promise: Promise<Entry | null> } {
     const pending = flights.get(key);
-    if (pending && current(key, pending.stamp)) return pending;
+    if (pending && current(key, pending.stamp) && (cacheOnly || !pending.cacheOnly)) return pending;
     const stamp = stampOf(key);
-    const promise = read(provider, accountId, key, stamp).then(entry => {
+    const start = () => read(provider, accountId, key, stamp, cacheOnly).then(entry => {
       if (entry && current(key, stamp)) settle(provider, accountId, key, entry);
       return entry;
     });
-    const next = { stamp, promise };
+    const promise = pending && current(key, pending.stamp)
+      ? pending.promise.catch(() => null).then(() => (current(key, stamp) ? start() : null))
+      : start();
+    const next = { stamp, cacheOnly, promise };
     flights.set(key, next);
     void promise.finally(() => { if (flights.get(key) === next) flights.delete(key); }).catch(() => {});
     return next;
@@ -268,9 +290,10 @@ export function createHostSubscriptionAccountFacts(
     readers.signingIn(provider, accountId) ? { ...facts, signingIn: true } : { ...facts };
 
   return {
-    async facts(provider, accountId, check) {
+    async facts(provider, accountId, check, options) {
       check();
       live();
+      const cacheOnly = options?.cacheOnly === true;
       const key = keyOf(provider, accountId);
       if (accountId === 'default' && !readers.defaultBound(provider)) return withSigningIn(provider, accountId, { authenticated: false });
       if (readers.signingIn(provider, accountId)) {
@@ -278,9 +301,11 @@ export function createHostSubscriptionAccountFacts(
         return { ...(cached && current(key, cached.stamp) ? cached.facts : { authenticated: false }), signingIn: true };
       }
       const cached = cache.get(key);
-      if (cached && current(key, cached.stamp) && now() - cached.at < cached.ttl) return withSigningIn(provider, accountId, cached.facts);
+      if (cached && current(key, cached.stamp) && now() - cached.at < cached.ttl && (cacheOnly || !cached.usageSkipped)) {
+        return withSigningIn(provider, accountId, cached.facts);
+      }
       for (let attempt = 0; attempt < 2; attempt++) {
-        const { stamp, promise } = flight(provider, accountId, key);
+        const { stamp, promise } = flight(provider, accountId, key, cacheOnly);
         const entry = await promise;
         check();
         live();

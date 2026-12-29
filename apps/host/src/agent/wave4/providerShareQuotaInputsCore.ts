@@ -77,7 +77,7 @@ export interface ShareQuotaInputs extends Pick<SharePolicyInputs, 'lifecycle' | 
   modelAccessApiBaseUrl(): string;
   deviceLinkApiBaseUrl(): string;
   quotaGeneration(): number;
-  prepareLogins(providerId: string, check: () => void): Promise<void>;
+  prepareLogins(providerId: string, check: () => void, options?: ProviderShareQuotaReadOptions): Promise<void>;
   standaloneLogin(providerId: string): ReturnType<SharePoolPlacement['login']> | 'not-applicable';
   pluginEngineSuspended: ProviderShareQuotaAccountPorts['pluginEngineSuspended'];
   pluginEnginePoolUsages: ProviderShareQuotaAccountPorts['pluginEnginePoolUsages'];
@@ -221,12 +221,13 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
     providerId: string,
     read: (quota: ProviderShareQuotaAccounts) => Promise<T>,
     fallback: () => T,
+    options?: ProviderShareQuotaReadOptions,
   ): Promise<T> {
     const { check } = captureSharePolicyRuntime(inputs);
     const plugin = pluginEngineKeyFromProviderId(providerId);
     const prepare = async () => {
       if (plugin) return;
-      await inputs.prepareLogins(providerId, check);
+      await inputs.prepareLogins(providerId, check, options);
       check();
     };
     await prepare();
@@ -254,7 +255,7 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
       return readGuarded(providerId, quota => quota.result(providerId), () => emptyProviderShareQuotaAccount('unavailable'));
     },
     accounts(providerId: string, options?: ProviderShareQuotaReadOptions): Promise<ProviderShareQuotaAccount[]> {
-      return readGuarded(providerId, quota => quota.accounts(providerId, options), () => [emptyProviderShareQuotaAccount('unavailable')]);
+      return readGuarded(providerId, quota => quota.accounts(providerId, options), () => [emptyProviderShareQuotaAccount('unavailable')], options);
     },
   };
 }

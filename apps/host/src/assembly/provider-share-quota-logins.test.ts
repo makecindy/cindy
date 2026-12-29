@@ -115,6 +115,7 @@ function world(t: TestContext) {
   setCurrentDbClient(client, state.owner);
 
   const factReads: string[] = [];
+  const factUsageReads: string[] = [];
   const usageReads: string[] = [];
   const signedIn = (kind: SubscriptionProvider, id: string) => {
     const auth = state.auth.get(`${kind}:${id}`);
@@ -137,6 +138,7 @@ function world(t: TestContext) {
       return auth;
     },
     async readUsage(kind, id) {
+      factUsageReads.push(`${kind}:${id}`);
       const identity = signedIn(kind, id);
       if (!identity || !state.poolUsage.has(identity)) return undefined;
       const used = state.used.get(identity)!;
@@ -237,8 +239,9 @@ function world(t: TestContext) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   return {
-    state, facts, logins, grok, factReads, usageReads, xaiReads, xaiUsage,
+    state, facts, logins, grok, factReads, factUsageReads, usageReads, xaiReads, xaiUsage,
     quota: (id: string) => quota.result(id),
+    accounts: (id: string, options?: { cacheOnly?: boolean }) => quota.accounts(id, options),
     login(kind: SubscriptionProvider, id: string, identity: string, used: number, live = false) {
       state.auth.set(`${kind}:${id}`, { authenticated: true, identity, ...(kind === 'openai' ? { accountKey: 'key-' + identity } : {}) });
       state.used.set(identity, used);
@@ -762,4 +765,33 @@ test('two xAI accounts keep separate logins and never expose the account name', 
   w.xaiLogin(XAI_EXTRA, 'token-c', 12, 'c@example.invalid');
   assert.deepEqual(w.logins.standaloneLogin('xai'), untouched);
   assert.notDeepEqual(w.logins.standaloneLogin(XAI_EXTRA), stamps[1]);
+});
+
+test('idle cacheOnly Host pool quota reads preserve cached quota after usage TTL without probing live usage and drop stale quota on account switch', async t => {
+  clock(t);
+  const w = world(t);
+  const [slot] = await w.pool('anthropic', 'member');
+  w.state.bound.delete('anthropic');
+  w.login('anthropic', slot!, 'alice@example.invalid', 20, true);
+  assert.deepEqual(shown(await w.quota('anthropic')), ['ready', 80]);
+  assert.deepEqual(w.factUsageReads, [`anthropic:${slot}`]);
+  w.factUsageReads.length = 0;
+
+  t.mock.timers.tick(15 * 60_000);
+  const idle = await w.accounts('anthropic', { cacheOnly: true });
+  assert.equal(idle.length, 1);
+  assert.equal(idle[0]?.state, 'ready');
+  assert.equal(idle[0]?.windows[0]?.remainingPercent, 80);
+  assert.deepEqual(w.factUsageReads, []);
+
+  w.login('anthropic', slot!, 'bob@example.invalid', 50, true);
+  t.mock.timers.tick(31_000);
+  const switched = await w.accounts('anthropic', { cacheOnly: true });
+  assert.equal(switched.length, 1);
+  assert.equal(switched[0]?.state, 'unavailable');
+  assert.deepEqual(w.factUsageReads, []);
+
+  const liveAfterSwitch = await w.quota('anthropic');
+  assert.deepEqual(shown(liveAfterSwitch), ['ready', 50]);
+  assert.deepEqual(w.factUsageReads, [`anthropic:${slot}`]);
 });

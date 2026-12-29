@@ -486,13 +486,17 @@ test('disconnected primary and empty account pools never reuse standalone window
   assert.equal(f.count(), 1);
 });
 
-test('accounts() forwards cacheOnly to Claude, xAI, Codex cache, plugin engines, and enterprise XD without triggering live refreshes', async () => {
+test('accounts() forwards cacheOnly to login preparation, Claude, xAI, Codex cache, plugin engines, and enterprise XD without triggering live refreshes', async () => {
   const f = fixture();
+  const prepareOptions: Array<{ providerId: string; options: { cacheOnly?: boolean } | undefined }> = [];
   const pluginOptions: Array<{ cacheOnly?: boolean } | undefined> = [];
   const claudeOptions: Array<{ fresh?: boolean; background?: boolean; cacheOnly?: boolean } | undefined> = [];
   const xaiOptions: Array<{ fresh?: boolean; cacheOnly?: boolean } | undefined> = [];
   let codexLiveCalls = 0;
   let codexCacheCalls = 0;
+  f.inputs.prepareLogins = async (providerId, _check, options) => {
+    prepareOptions.push({ providerId, options });
+  };
   f.inputs.usageService.readClaudeSubscription = async (_id, options) => {
     claudeOptions.push(options);
     return subscription();
@@ -518,6 +522,10 @@ test('accounts() forwards cacheOnly to Claude, xAI, Codex cache, plugin engines,
   assert.equal(claudeCached.length, 1);
   assert.equal(claudeCached[0]?.windows[0]?.remainingPercent, 80);
   assert.deepEqual(claudeOptions, [{ cacheOnly: true }]);
+  assert.deepEqual(prepareOptions.slice(0, 2), [
+    { providerId: 'anthropic', options: { cacheOnly: true } },
+    { providerId: 'anthropic', options: { cacheOnly: true } },
+  ]);
 
   const xaiCached = await f.quota.accounts('xai', { cacheOnly: true });
   assert.equal(xaiCached.length, 1);
@@ -543,4 +551,8 @@ test('accounts() forwards cacheOnly to Claude, xAI, Codex cache, plugin engines,
   const xdActive = await f.quota.accounts('xd', { cacheOnly: false });
   assert.equal(xdActive[0]?.balance?.remaining, 60);
   assert.equal(f.calls.includes('org:false'), true);
+  assert.deepEqual(prepareOptions.slice(-2), [
+    { providerId: 'xd', options: { cacheOnly: false } },
+    { providerId: 'xd', options: { cacheOnly: false } },
+  ]);
 });

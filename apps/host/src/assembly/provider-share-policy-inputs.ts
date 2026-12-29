@@ -15,7 +15,12 @@ import {
 
 export interface HostShareQuotaInputs extends
   Omit<ShareQuotaInputs, 'pluginEngineSuspended' | 'pluginEnginePoolUsages' | 'prepareLogins' | 'pool' | 'liveUsage' | 'readUsage' | 'legacyCodexProvider' | 'codexCachedUsage'> {
-  prepareLogin(kind: SubscriptionProvider, accountId: string, check: () => void): Promise<void>;
+  prepareLogin(
+    kind: SubscriptionProvider,
+    accountId: string,
+    check: () => void,
+    options?: { cacheOnly?: boolean },
+  ): Promise<void>;
   subscriptionLogin: SharePoolPlacement['login'];
   subscriptionUsage(
     kind: SubscriptionProvider, accountId: string, login: NonNullable<ReturnType<SharePoolPlacement['login']>>,
@@ -50,9 +55,12 @@ export function createHostShareQuotaInputs(inputs: HostShareQuotaInputs) {
     ...inputs,
     pluginEngineSuspended: key => readPluginEnginePrefs(key).suspended === true,
     pluginEnginePoolUsages: readPluginEnginePoolAccountUsages,
-    async prepareLogins(id, check) {
+    async prepareLogins(id, check, options) {
       const targets = shareQuotaLoginTargets(id, placement);
-      if (targets) await Promise.all(targets.accountIds.map(accountId => inputs.prepareLogin(targets.kind, accountId, check)));
+      if (targets) {
+        const loginOptions = options?.cacheOnly ? { cacheOnly: true } : undefined;
+        await Promise.all(targets.accountIds.map(accountId => inputs.prepareLogin(targets.kind, accountId, check, loginOptions)));
+      }
     },
     pool: id => readShareQuotaPool(id, placement),
     liveUsage: (kind, { id, identity, generation }) => inputs.subscriptionUsage(kind, id, { usageFingerprint: identity, generation }),
