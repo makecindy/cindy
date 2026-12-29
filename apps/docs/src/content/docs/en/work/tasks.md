@@ -96,7 +96,7 @@ sources:
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
 verified: 2026-12-28
-verifiedRevision: 6622d1dd91b072059a47a9a3c08323cb03cccc9c
+verifiedRevision: 31f82dc4d71aa2349e250d0d563c798ec771f90b
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
