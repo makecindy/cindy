@@ -319,6 +319,7 @@ interface TurnState extends MediaCollection {
   firstBeatCatalogRecovery: boolean;
   hadInTurnOverloadRetry: boolean;
   sameSourceOverloadRetryCount: number;
+  sameSourceOverloadRetryLimit?: number;
   overloadRetryCount: number;
   overloadRetryPending: boolean;
   overloadRetryTimer: ReturnType<typeof setTimeout> | null;
@@ -349,6 +350,11 @@ interface TurnState extends MediaCollection {
   preWireSourceSwitchNotice?: string | null;
   terminalPromise: Promise<ImTurnTerminal>;
   resolveTerminal: ((terminal: ImTurnTerminal) => void) | null;
+}
+
+function resetSameSourceOverloadRetries(turn: TurnState) {
+  turn.sameSourceOverloadRetryCount = 0;
+  turn.sameSourceOverloadRetryLimit = undefined;
 }
 
 interface QueuedSend {
@@ -2194,7 +2200,7 @@ export function createTurnRunner(
         return false;
       }
       item.turn.overloadRetryCount += 1;
-      item.turn.sameSourceOverloadRetryCount = 0;
+      resetSameSourceOverloadRetries(item.turn);
       releaseTurnInteractionRoute(item.turn, 'overload_retry');
       item.turn.releaseHeadlessSetupTurn?.();
       item.turn.releaseHeadlessSetupTurn = null;
@@ -2870,7 +2876,7 @@ export function createTurnRunner(
             !state.disposalIntent
           ) {
             item.turn.overloadRetryCount += 1;
-            item.turn.sameSourceOverloadRetryCount = 0;
+            resetSameSourceOverloadRetries(item.turn);
             releaseTurnInteractionRoute(item.turn, 'overload_retry');
             item.turn.releaseHeadlessSetupTurn?.();
             item.turn.releaseHeadlessSetupTurn = null;
@@ -5422,8 +5428,10 @@ export function createTurnRunner(
       state.providerId = resolvedProviderId;
     }
     const decision = decideChannelFallbackRecovery({
+      channel,
       errorData: errData,
       sameSourceAttempt: turn.sameSourceOverloadRetryCount,
+      maxSameSourceAttempts: turn.sameSourceOverloadRetryLimit,
       totalAttempt: turn.overloadRetryCount,
       hasOutput: turn.hadOutput,
       hasRecoverableSessionContext:
@@ -5471,6 +5479,7 @@ export function createTurnRunner(
       return;
     }
     turn.sameSourceOverloadRetryCount = decision.attempt;
+    if (decision.supplementalRetry) turn.sameSourceOverloadRetryLimit = decision.maxAttempts;
     const delayMs = decision.delayMs;
     log.warn(
       `[${channel}/turn] hit upstream-overload; scheduling retry (session=...${rowId.slice(-8)}, attempt=${decision.attempt}/${decision.maxAttempts}, hasOutput=${turn.hadOutput}, canSwitchAccount=${canSwitchAccount}, delayMs=${delayMs})`,
@@ -5573,7 +5582,7 @@ export function createTurnRunner(
           await handleTurnErrorAsync(state, userId, errData);
           return;
         }
-        turn.sameSourceOverloadRetryCount = 0;
+        resetSameSourceOverloadRetries(turn);
         sourceSwitch = fallbackResult.sourceSwitch;
         showRecoveryNotice(turn, formatChannelSourceSwitchNotice(
           plan.turnPolicyUnsupported ? undefined : sourceSwitch, plan.cause,
