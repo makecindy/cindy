@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { convertHooks } from '../converters/hooks.js';
 import { detect } from '../detector.js';
@@ -13,6 +13,7 @@ beforeEach(async () => {
   wd = await fs.mkdtemp(path.join(os.tmpdir(), 'xagent-hooks-'));
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await fs.rm(wd, { recursive: true, force: true });
 });
 
@@ -406,6 +407,193 @@ describe('convertHooks — to-codex', () => {
 });
 
 describe('convertHooks — to-claude', () => {
+  const sessionStart = commandGroup('sh .codex/hooks/new.sh');
+  const convertedStart = commandGroup('sh .claude/hooks/new.sh');
+  const existing = {
+    permissions: { allow: ['Read'] }, env: { KEEP: 'yes' }, hooks: { Stop: commandGroup('echo stop') },
+  };
+
+  async function seedClaudeImport() {
+    await writeConfig('.codex/hooks.json', JSON.stringify({ hooks: { SessionStart: sessionStart } }));
+    await writeConfig('.codex/hooks/new.sh', 'echo new');
+  }
+
+  it('does not infer absent Claude settings from an access error', async () => {
+    await seedClaudeImport();
+    const target = toClaudeItem().target;
+    const original = JSON.stringify(existing);
+    await writeConfig('.claude/settings.json', original);
+    const access = fs.access.bind(fs);
+    let first = true;
+    vi.spyOn(fs, 'access').mockImplementation(async (file, mode) => {
+      if (String(file) === target && first) {
+        first = false;
+        throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+      }
+      return access(file, mode);
+    });
+    const outcome = await convertHooks(toClaudeItem());
+    if (outcome.status === 'failed') {
+      expect(await fs.readFile(target, 'utf8')).toBe(original);
+      await expect(fs.lstat(path.join(wd, '.claude/hooks/new.sh'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } else {
+      expect(outcome.status).toBe('success');
+      expect(JSON.parse(await fs.readFile(target, 'utf8'))).toEqual({
+        ...existing, hooks: { ...existing.hooks, SessionStart: convertedStart },
+      });
+    }
+  });
+
+  it('does not copy scripts when reading the existing Claude settings fails', async () => {
+    await seedClaudeImport();
+    const target = toClaudeItem().target;
+    const original = JSON.stringify(existing);
+    await writeConfig('.claude/settings.json', original);
+    const read = fs.readFile.bind(fs);
+    const probe = vi.spyOn(fs, 'readFile').mockImplementation(((file, options) => {
+      if (String(file) === target) return Promise.reject(Object.assign(new Error('read denied'), { code: 'EACCES' }));
+      return read(file, options);
+    }) as typeof fs.readFile);
+    expect(await convertHooks(toClaudeItem())).toMatchObject({ status: 'failed', detail: 'read denied' });
+    probe.mockRestore();
+    expect(await fs.readFile(target, 'utf8')).toBe(original);
+    await expect(fs.lstat(path.join(wd, '.claude/hooks/new.sh'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['create', 'edit'])('preserves a concurrent %s of the Claude settings', async action => {
+    await seedClaudeImport();
+    const target = toClaudeItem().target;
+    if (action === 'edit') await writeConfig('.claude/settings.json', JSON.stringify(existing));
+    const current = {
+      ...existing, env: { KEEP: 'from another program' }, hooks: { Stop: commandGroup('echo external') },
+    };
+    const external = JSON.stringify(current, null, 1);
+    const write = fs.writeFile.bind(fs);
+    const open = fs.open.bind(fs);
+    let injected = false;
+    const writeProbe = vi.spyOn(fs, 'writeFile').mockImplementation(async (file, data, options) => {
+      if (!injected && (String(file) === target || String(file).startsWith(target + '.'))) {
+        injected = true;
+        await write(target, external, 'utf8');
+      }
+      return write(file, data, options);
+    });
+    const openProbe = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+      if (!injected && String(file).startsWith(target + '.') && String(file).endsWith('.tmp')) {
+        injected = true;
+        await write(target, external, 'utf8');
+      }
+      return open(file, flags, mode);
+    });
+    const outcome = await convertHooks(toClaudeItem());
+    writeProbe.mockRestore();
+    openProbe.mockRestore();
+    expect(injected).toBe(true);
+    expect(outcome.status).toBe('failed');
+    expect(await fs.readFile(target, 'utf8')).toBe(external);
+    expect((await convertHooks(toClaudeItem())).status).toBe('success');
+    expect(JSON.parse(await fs.readFile(target, 'utf8'))).toEqual({
+      ...current, hooks: { ...current.hooks, SessionStart: convertedStart },
+    });
+    expect((await convertHooks(toClaudeItem())).status).toBe('skipped');
+    expect((await fs.readdir(path.dirname(target))).filter(name => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('rejects a read-only Claude settings file before copying scripts while allowing a writable 0600 file', async () => {
+    await seedClaudeImport();
+    const target = toClaudeItem().target;
+    const original = JSON.stringify(existing);
+    await writeConfig('.claude/settings.json', original);
+    await fs.chmod(target, 0o444);
+    try {
+      const outcome = await convertHooks(toClaudeItem());
+      expect(outcome.status).toBe('failed');
+      expect(await fs.readFile(target, 'utf8')).toBe(original);
+      expect(Number((await fs.lstat(target, { bigint: true })).mode & 0o777n)).toBe(0o444);
+      await expect(fs.lstat(path.join(wd, '.claude/hooks/new.sh'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+      await fs.chmod(target, 0o600);
+      const writableMode = Number((await fs.lstat(target, { bigint: true })).mode & 0o777n);
+      if (process.platform !== 'win32') expect(writableMode).toBe(0o600);
+      const writableOutcome = await convertHooks(toClaudeItem());
+      expect(writableOutcome.status).toBe('success');
+      expect(Number((await fs.lstat(target, { bigint: true })).mode & 0o777n)).toBe(writableMode);
+      expect(JSON.parse(await fs.readFile(target, 'utf8'))).toEqual({
+        ...existing, hooks: { ...existing.hooks, SessionStart: convertedStart },
+      });
+    } finally {
+      await fs.chmod(target, 0o600).catch(() => undefined);
+    }
+  });
+
+  it('does not delete a pre-existing staging file on EEXIST and removes its own partial temp file on write error', async () => {
+    await seedClaudeImport();
+    const target = toClaudeItem().target;
+    const original = JSON.stringify(existing);
+    await writeConfig('.claude/settings.json', original);
+
+    const open = fs.open.bind(fs);
+    const write = fs.writeFile.bind(fs);
+    let collidedTemp = '';
+    const collideOpenProbe = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+      if (!collidedTemp && String(file).startsWith(target + '.') && String(file).endsWith('.tmp')) {
+        collidedTemp = String(file);
+        await write(collidedTemp, 'external-temp', 'utf8');
+      }
+      return open(file, flags, mode);
+    });
+    const collideWriteProbe = vi.spyOn(fs, 'writeFile').mockImplementation(async (file, data, options) => {
+      if (!collidedTemp && String(file).startsWith(target + '.') && String(file).endsWith('.tmp')) {
+        collidedTemp = String(file);
+        await write(collidedTemp, 'external-temp', 'utf8');
+      }
+      return write(file, data, options);
+    });
+    const collidedOutcome = await convertHooks(toClaudeItem());
+    collideOpenProbe.mockRestore();
+    collideWriteProbe.mockRestore();
+    expect(collidedTemp).not.toBe('');
+    expect(collidedOutcome.status).toBe('failed');
+    expect(await fs.readFile(collidedTemp, 'utf8')).toBe('external-temp');
+    expect(await fs.readFile(target, 'utf8')).toBe(original);
+    await fs.rm(collidedTemp, { force: true });
+
+    let createdTemp = '';
+    let existedBeforeFail = false;
+    const writeFailProbe = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+      const handle = await open(file, flags, mode);
+      if (!createdTemp && String(file).startsWith(target + '.') && String(file).endsWith('.tmp')) {
+        createdTemp = String(file);
+        existedBeforeFail = (await fs.lstat(createdTemp, { bigint: true })).isFile();
+        vi.spyOn(handle, 'writeFile').mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
+      }
+      return handle;
+    });
+    const writeFailOutcome = await convertHooks(toClaudeItem());
+    writeFailProbe.mockRestore();
+    expect(createdTemp).not.toBe('');
+    expect(existedBeforeFail).toBe(true);
+    expect(writeFailOutcome.status).toBe('failed');
+    expect(await fs.readFile(target, 'utf8')).toBe(original);
+    expect((await fs.readdir(path.dirname(target))).filter(name => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('cannot overwrite a settings file created immediately before exclusive publication', async () => {
+    await seedClaudeImport();
+    const target = toClaudeItem().target;
+    const external = JSON.stringify(existing);
+    const link = fs.link.bind(fs);
+    const probe = vi.spyOn(fs, 'link').mockImplementationOnce(async (from, to) => {
+      await fs.writeFile(target, external, { flag: 'wx' });
+      return link(from, to);
+    });
+    const result = await convertHooks(toClaudeItem());
+    expect(probe).toHaveBeenCalledOnce();
+    expect(result.status).toBe('failed');
+    expect(await fs.readFile(target, 'utf8')).toBe(external);
+    expect((await fs.readdir(path.dirname(target))).filter(name => name.endsWith('.tmp'))).toEqual([]);
+  });
+
   it('writes settings.json hooks section + copies scripts; event name passes through', async () => {
     const codexHooks = path.join(wd, '.codex', 'hooks');
     const codexJson = path.join(wd, '.codex', 'hooks.json');

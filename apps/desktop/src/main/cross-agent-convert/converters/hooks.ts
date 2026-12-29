@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { planCodexHooks } from '../codexHookPlan.js';
-import { replacePinnedSibling } from '../../utils/pinnedDirectory.js';
+import { publishPinnedSibling, replacePinnedSibling } from '../../utils/pinnedDirectory.js';
 import { replaceFile } from '../../utils/replaceFile.js';
 import { readBoundedFileNoFollow } from '../../utils/readBoundedFile.js';
 
@@ -118,7 +118,7 @@ async function convertToCodex(item: MigrationItem, assertBeforeWrite?: () => voi
       if (plan.targetMode === undefined) {
         if (!await publishNewFile(staged, target, assertBeforeWrite)) return { status: 'skipped' };
       } else {
-        if (!(await fs.lstat(target)).isFile() || !isDeepStrictEqual(plan.previous, await readHookJson(target))) {
+        if (!(await fs.lstat(target, { bigint: true })).isFile() || !isDeepStrictEqual(plan.previous, await readHookJson(target))) {
           return { status: 'skipped' };
         }
         if (assertBeforeWrite && process.platform === 'win32') {
@@ -135,6 +135,98 @@ async function convertToCodex(item: MigrationItem, assertBeforeWrite?: () => voi
     }
   }
   return { status: 'success' };
+}
+
+async function readClaudeSettings(file: string) {
+  const stat = await fs.lstat(file, { bigint: true }).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!stat) return null;
+  if (!stat.isFile()) throw new Error('Claude 配置不是普通文件');
+  const raw = await fs.readFile(file);
+  const after = await fs.lstat(file, { bigint: true });
+  if (!after.isFile() || stat.dev !== after.dev || stat.ino !== after.ino ||
+      stat.size !== after.size || stat.mtimeNs !== after.mtimeNs || stat.ctimeNs !== after.ctimeNs) {
+    throw new Error('Claude 配置已变更，请重试导入');
+  }
+  return { raw, mode: stat.mode, dev: stat.dev, ino: stat.ino, modified: stat.mtimeNs, changed: stat.ctimeNs };
+}
+
+async function verifyWritableFile(
+  file: string,
+  expected: NonNullable<Awaited<ReturnType<typeof readClaudeSettings>>>,
+): Promise<void> {
+  const handle = await fs.open(file, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (
+      !opened.isFile() ||
+      opened.mode !== expected.mode ||
+      opened.dev !== expected.dev ||
+      opened.ino !== expected.ino ||
+      opened.size !== BigInt(expected.raw.length) ||
+      opened.mtimeNs !== expected.modified ||
+      opened.ctimeNs !== expected.changed
+    ) {
+      throw new Error('Claude 配置已变更，请重试导入');
+    }
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+async function writeClaudeSettings(
+  file: string,
+  settings: Record<string, unknown>,
+  previous: Awaited<ReturnType<typeof readClaudeSettings>>,
+  assertBeforeWrite?: () => void,
+): Promise<void> {
+  const staged = file + '.' + randomUUID() + '.tmp';
+  assertBeforeWrite?.();
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  assertBeforeWrite?.();
+  let createdStaged = false;
+  let movedStaged = false;
+  try {
+    const mode = previous ? Number(previous.mode & 0o777n) : 0o600;
+    const handle = await fs.open(
+      staged,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0),
+      mode,
+    );
+    createdStaged = true;
+    let writeFailed = false;
+    try {
+      await handle.writeFile(JSON.stringify(settings, null, 2), 'utf8');
+      if (previous && process.platform !== 'win32') await handle.chmod(mode);
+    } catch (error) {
+      writeFailed = true;
+      throw error;
+    } finally {
+      if (writeFailed) await handle.close().catch(() => undefined);
+      else await handle.close();
+    }
+    const pinned = assertBeforeWrite && process.platform === 'win32'
+      ? await fs.lstat(staged, { bigint: true }) : null;
+    if (!isDeepStrictEqual(await readClaudeSettings(file), previous)) {
+      throw new Error('Claude 配置已变更，请重试导入');
+    }
+    if (previous) await verifyWritableFile(file, previous);
+    assertBeforeWrite?.();
+    if (!previous) {
+      if (pinned) await publishPinnedSibling(staged, file, pinned.ino);
+      else await fs.link(staged, file);
+    } else if (pinned) {
+      await replacePinnedSibling(staged, file, pinned.ino, true);
+      movedStaged = true;
+    } else {
+      await replaceFile(staged, file);
+      movedStaged = true;
+    }
+  } finally {
+    if (createdStaged && !movedStaged) await fs.rm(staged, { force: true });
+  }
 }
 
 async function convertToClaude(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {
@@ -154,17 +246,18 @@ async function convertToClaude(item: MigrationItem, assertBeforeWrite?: () => vo
   const tomlEvents = await readCodexTomlHooks(path.dirname(codexHooksJson));
   codexHooks = appendHookEvents(codexHooks, missingHookEvents(tomlEvents, [codexHooks]));
 
-  let settings: Record<string, unknown> = {};
-  const hadSettings = await exists(claudeSettingsPath);
-  if (hadSettings) {
-    const parsed = await readHookJson(claudeSettingsPath);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      settings = parsed as Record<string, unknown>;
-    }
-  }
+  const previous = await readClaudeSettings(claudeSettingsPath);
+  const raw = previous?.raw.toString('utf8').trim();
+  const settings: unknown = raw ? JSON.parse(raw) : {};
+  if (!isPlainObject(settings)) throw new Error('Claude 配置格式无效');
   const rawHooks = isPlainObject(settings.hooks) ? settings.hooks : {};
   const existingHooks = unwrapNestedClaudeHooks(rawHooks);
   const repaired = existingHooks !== rawHooks;
+  const additions = missingHookEvents(codexHooks, [existingHooks], 'to-claude');
+  const added = Object.keys(additions).length;
+  if (previous && (added > 0 || repaired)) {
+    await verifyWritableFile(claudeSettingsPath, previous);
+  }
 
   let scriptResult = { copied: 0, skipped: 0 };
   try {
@@ -174,8 +267,6 @@ async function convertToClaude(item: MigrationItem, assertBeforeWrite?: () => vo
     return { status: 'failed', detail: `脚本复制失败: ${err instanceof Error ? err.message : String(err)}` };
   }
 
-  const additions = missingHookEvents(codexHooks, [existingHooks], 'to-claude');
-  const added = Object.keys(additions).length;
   const skipped = Object.keys(codexHooks).length - added;
   if (added === 0 && scriptResult.copied === 0 && !repaired) {
     return { status: 'skipped', detail: '所有 hook 已存在' };
@@ -183,10 +274,7 @@ async function convertToClaude(item: MigrationItem, assertBeforeWrite?: () => vo
 
   if (added > 0 || repaired) {
     settings.hooks = appendHookEvents(existingHooks, additions);
-    assertBeforeWrite?.();
-    await fs.mkdir(path.dirname(claudeSettingsPath), { recursive: true });
-    assertBeforeWrite?.();
-    await fs.writeFile(claudeSettingsPath, JSON.stringify(settings, null, 2), 'utf8');
+    await writeClaudeSettings(claudeSettingsPath, settings, previous, assertBeforeWrite);
   }
 
   const parts: string[] = [];
