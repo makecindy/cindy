@@ -4338,6 +4338,11 @@
     "after": "${JSON.stringify(conv.user)}"
   },
   {
+    "file": "src/pipeline/steps/transform.ts",
+    "before": "  return [...data].sort((a, b) => {\n    const left = isRecord(a) ? a[key] : undefined;\n    const right = isRecord(b) ? b[key] : undefined;\n    const cmp = String(left ?? '').localeCompare(String(right ?? ''), undefined, { numeric: true });\n    return reverse ? -cmp : cmp;\n  });",
+    "after": "  const numericMode = data.every(item => {\n    const value = isRecord(item) ? item[key] : undefined;\n    return value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value));\n  });\n  return [...data].sort((a, b) => {\n    const left = isRecord(a) ? a[key] : undefined;\n    const right = isRecord(b) ? b[key] : undefined;\n    let cmp: number;\n    if (numericMode) {\n      const leftEmpty = left === undefined || left === null;\n      const rightEmpty = right === undefined || right === null;\n      if (leftEmpty && rightEmpty) cmp = 0;\n      else if (leftEmpty) cmp = -1;\n      else if (rightEmpty) cmp = 1;\n      else cmp = (left as number) < (right as number) ? -1 : (left as number) > (right as number) ? 1 : 0;\n    } else {\n      cmp = String(left ?? '').localeCompare(String(right ?? ''), undefined, { numeric: true });\n    }\n    return reverse ? -cmp : cmp;\n  });"
+  },
+  {
     "file": "src/pipeline/template.ts",
     "before": "    sandbox.data = sanitizeContext(ctx.data);\n    sandbox.root = sanitizeContext(ctx.root);",
     "after": "    sandbox.data = /\\bdata\\b/.test(expr) ? sanitizeContext(ctx.data) : undefined;\n    sandbox.root = /\\broot\\b/.test(expr) ? sanitizeContext(ctx.root) : undefined;"

@@ -26,6 +26,16 @@ test('recognizes every help spelling and keeps the requested topic', () => {
   assert.deepEqual(resolveHelpRequest(['nope', '--help']), { topic: 'nope' });
 });
 
+test('both help flags show the same topic as help <command> for every registered command', () => {
+  for (const { name } of HOST_CLI_COMMANDS) {
+    for (const flag of ['--help', '-h']) {
+      const request = resolveHelpRequest([name, flag]);
+      assert.ok(request);
+      assert.deepEqual(formatHostHelp(request.topic), formatHostHelp(name), `${name} ${flag}`);
+    }
+  }
+});
+
 test('overview lists every command once under a group and points to per-command help', () => {
   const { text, exitCode } = formatHostHelp(null);
   assert.equal(exitCode, 0);
