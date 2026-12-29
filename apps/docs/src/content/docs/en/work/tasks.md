@@ -310,6 +310,8 @@ If a gray message in a desktop group chat says delivery hasn’t been confirmed 
 
 In a desktop chat with a buddy, hover over your message or your buddy’s reply and click **Start a thread**. If it already has replies, click **View thread** to continue the discussion. Start a thread on another message for a separate discussion.
 
+To give a thread a clearer name, right-click it in the thread list and choose **Rename**. On your phone, touch and hold it and choose **Rename topic**. Both devices show the same name, and its messages and position stay the same.
+
 Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
 
 ## Change a buddy’s main computer
