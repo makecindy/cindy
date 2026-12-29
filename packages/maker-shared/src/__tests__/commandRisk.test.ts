@@ -11,6 +11,67 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    '[[ "$(declare -a a; declare -n ref=\'a[$(true; git push)0]\'; ref=x)" == ok ]]',
+    '[[ "$(declare -a a; typeset -n ref=\'a[$(true; git push)0]\'; ref=x)" == ok ]]',
+    '[[ "$(declare -a a; local -n ref=\'a[$(true; git push)0]\'; ref=x)" == ok ]]',
+    '[[ "$(declare -a a; declare -n ref; ref=\'a[$(true; git push)0]\'; ref=x)" == ok ]]',
+    '[[ "$(declare -a a; declare -n ref=\'a[$(true; git push)0]\'; printf -v ref %s x)" == ok ]]',
+    '[[ "$(declare -a a; declare -n ref=\'a[$(true; git push)0]\'; echo "$ref")" == ok ]]',
+    '[[ "$(declare -a a; declare -n r1=\'a[$(true; git push)0]\'; declare -n r2=r1; r2=x)" == ok ]]',
+    '[[ "$(declare -a a; target=\'a[$(true; git push)0]\'; declare -n ref="$target"; ref=x)" == ok ]]',
+    '[[ "$(declare -a a; expr=\'$(true; git push)\'; declare -n ref=\'a[expr]\'; ref=x)" == ok ]]',
+  ])('tracks indexed nameref targets on subsequent dereference: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(declare -a a; declare -n ref=\'a[0]\'; ref=x; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(declare -n ref=other; ref=x; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(declare -a a; declare -n ref=\'a[$(echo ok)0]\'; ref=x; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(declare -a a; declare -n ref=\'a[$(true; sudo id)0]\'; declare +n ref; ref=x)" == ok ]]',
+    '[[ "$(declare -a a; declare -n ref=\'a[$(true; sudo id)0]\'; unset -n ref; ref=x)" == ok ]]',
+  ])('leaves harmless or unbound nameref targets alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(v0=v1; v1=v2; v2=v3; v3=v4; v4=v5; v5=\'arr[$(true; git push)0]\'; ((v0)))" == ok ]]',
+    '[[ "$(v0=v1; v1=v2; v2=v3; v3=v4; v4=v5; v5=\'arr[$(true; git push)0]\'; echo $((v0)))" == ok ]]',
+    `[[ "$(${Array.from({ length: 40 }, (_, i) => `v${i}=v${i + 1}; `).join('')}v40='arr[$(true; git push)0]'; ((v0)))" == ok ]]`,
+  ])('preserves risk across deep arithmetic variable reference chains: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(v0=v1; v1=v2; v2=v3; v3=v4; v4=v5; v5=0; ((v0)); echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(v0=v1; v1=v2; v2=v3; v3=v4; v4=v5; v5=safe; ((v0)); echo \'true; sudo id\')" == ok ]]',
+  ])('leaves harmless multi-hop arithmetic variable chains alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'rm $(echo --) -r file',
+    'rm -f $(echo --) -r file',
+    'rm "$(echo --)" -r file',
+    'rm $(echo -n --) -r file',
+    'rm $(echo -n -)$(echo -n -) -r file',
+    'rm $(echo -- -r) file',
+    'chmod $(echo --) -R 755 dir',
+    'git reset $(echo --) --hard',
+  ])('honors option terminators reconstructed from printed output: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'rm $(echo -r --) file',
+    'rm -f $(echo -r) $(echo --) file',
+    'rm "$(echo -- -r)" -r file',
+    'rm $(echo --) $(git push)',
+  ])('still flags options before or outside reconstructed option terminators: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     'rm -f $(echo -n -)$(echo -n r) dist',
     'rm -f $(echo -n --)$(echo -n recursive) dist',
     'rm -f $(echo -n -f)$(echo -n r) dist',
