@@ -107,6 +107,14 @@
 
 新增事件沿用原有开关、同意状态、账号隔离、脱敏及重试机制。同一错误码每分钟最多记录一次。事件只带受控码、固定说明和数值或状态摘要，排查时不补传聊天正文、设备名、文件名和媒体地址。
 
+电脑的 `SYNC_NOT_CONNECTED` 先看 `meta.code`，不要按 `reason` 筛：经过文案映射的同类失败没有 `reason`。没有 `meta.code` 的是其他链路错误（如 `reason=LINK_NOT_OPEN`）或旧版本。`LOCAL_LINK_DOWN` 是本机连接断开，`PEER_UNREACHABLE` 是没有确认对方离线、且拨不通（本机到中继断开时无法确认对方是否离线，也归在这里，因此 `disposition=relay-down` 时不能当作对方在线的证据），`OTHER` 是其余情况。只有 `PEER_UNREACHABLE` 带下列字段，取值都来自固定清单：
+
+- `phase`：最近 120 秒内最后一次失败拨号的原因。对方连进来或拨通后记录即清除。`NO_RECENT_DIAL_FAILURE` 表示没有这样的记录，`unknown` 表示取不到拨号状态，两者都不能当作拨号正常。`NATIVE_CONNECT_TIMEOUT` 只说明拨号没有成功完成：期限内没有应答、连接已建立但本机初始化超时，或期限未到但连接已从本机引擎消失，都会报它，不能据此判断问题在哪一侧。`NATIVE_CONNECTION_CLOSED` 也包括本机不再接受该对端的情况。`CONNECTION_LIMIT`、`STREAM_LIMIT`、`PEER_NOT_ADMITTED`、`CONNECT_FAILED` 等由本机引擎直接返回，先查本机。`OTHER` 是清单外的原因。
+- `disposition`：本机到中继的状态。`relay-down` 表示那次拨号失败时已断开；`relay-udp`／`relay-websocket` 是当时主进程最近收到的通路，切换前后可能差一拍，刚连上中继、还没收到通路状态时也会记成 `relay-websocket`，要看多次失败是否一致，不能凭单条判断。没有近期失败记录时取上报时的状态。它只描述本机一侧，不代表对方到中继的通路，也不代表那次拨号实际走了这条通路（可能先试局域网，或在本机就被拒绝）。
+- `connection`：上报时本机是否还连着别的设备。`no-other-peer-linked` 也可能只是没有别的设备在线，不能单独说明本机有问题；`other-peer-linked` 也可能只是局域网直连，不能排除本机外网断开或对这一台的连接出错。
+- `attempt`：那次失败时未成功拨号的累计次数，取分档下界（1、5、20、100），不是严格的连续失败次数：拨号途中已由其他连接接通的也计入；连接建立或目录不再显示对方在线时清零。
+- 10 秒内相邻的同类记录会合并，只更新时间和 `repeatCount`，`attempt` 和 `connection` 沿用第一条的取值；`phase` 或 `disposition` 不同的不会合并。
+
 手机的 `sync phase failed` 先看 `reason`，外层错误码会把多种原因并在一起：`SYNC_FAILED` 可能是 `SYNC_NOT_FOUND`（电脑上没有这个任务）、`SYNC_UNRESPONSIVE` 等，只有 `reason` 也是 `SYNC_FAILED` 才是未识别的错误。这类事件按错误码、阶段和 `reason` 的组合限频，通常每种组合每分钟最多一条；限频表只保留最近记录的 32 种组合，超出后最早的会被淘汰，同一分钟内可能再记一次。原因分得更细后，条数也会变，不能直接和旧版本比。外层为 `SYNC_CHANNEL_NOT_ALLOWED` 时，`reason` 只按固定文案区分来源：
 
 - `SYNC_ENCRYPTION_REQUIRED`：电脑要求使用加密连接，拒绝了从旧连接发来的请求；不代表加密连接已经建好。
