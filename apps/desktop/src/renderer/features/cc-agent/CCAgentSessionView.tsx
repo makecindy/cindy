@@ -6281,8 +6281,9 @@ function CCAgentSessionContent({
       handoffRestoredRef.current = restoreKey;
       clearComposerVoiceDictation(sessionId);
       saveComposerDraft(sessionId, {
-        text: plainTextToTiptapDoc(payload.text),
-        attachments: [],
+        text: payload.draft?.text ?? plainTextToTiptapDoc(payload.text),
+        attachments: payload.draft?.attachments ?? [],
+        ...(payload.draft?.browserComments?.length ? { browserComments: payload.draft.browserComments } : {}),
         builtInSkillIntent: payload.builtInSkillIntent,
       });
       toast.info(
@@ -6296,7 +6297,15 @@ function CCAgentSessionContent({
 
   const pendingConsumedRef = useRef(false);
   useEffect(() => {
-    if (awaitingCreation || creationPreview?.dispatching || !sessionId || !historyLoaded || !session) return;
+    if (
+      awaitingCreation ||
+      creationPreview?.dispatching ||
+      worktreeCreation?.status === 'creating' ||
+      worktreeCreation?.status === 'handing-off-first-input' ||
+      !sessionId ||
+      !historyLoaded ||
+      !session
+    ) return;
     const workingDir = session.workingDir;
     if (!workingDir) return;
     if (pendingConsumedRef.current) return;
@@ -6384,14 +6393,14 @@ function CCAgentSessionContent({
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
         pendingText = slashDispatch.message;
         if (slashDispatch.handled) {
-          if (newTaskTeam) orcaTeamEnableRuns.captureLeadInputRejection(sessionId)?.();
+          if (newTaskTeam || pending.teamLeadInputPending) orcaTeamEnableRuns.captureLeadInputRejection(sessionId)?.();
           if (!slashDispatch.accepted) {
             restoreRemoteOptimisticDraft(sessionId, {
               clientId: `pending-review:${pending.createdAt}`,
-              text: plainTextToTiptapDoc(pending.text),
+              text: pending.recoveryDraftDoc ?? plainTextToTiptapDoc(pending.text),
               builtInSkillIntent: pending.builtInSkillIntent,
               attachments: pending.files ?? [],
-              browserComments: [],
+              browserComments: pending.browserComments ?? [],
             });
           }
           await deliverRecoverableHandoff(sessionId, () => true);
@@ -6539,6 +6548,7 @@ function CCAgentSessionContent({
     sendMessage,
     session,
     sessionId,
+    worktreeCreation?.status,
   ]);
 
   const pendingGoalConsumedRef = useRef(false);
@@ -7966,6 +7976,7 @@ function CCAgentSessionContent({
                   </div>
                 ) : pendingPlanReview ? (
                   <PlanReviewCards
+                    key={sessionId}
                     pending={pendingPlanReview}
                     onAnnotationsChange={setPlanReviewAnnotations}
                     viewerState={planViewerState}

@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
@@ -78,6 +79,7 @@ import { scanWorkspaceFileResources } from './shared/palette-scanner.js';
 import type { AutoReviewDelegate, AutoReviewDecision, AutoReviewRequest } from './shared/auto-review-decision.js';
 import type { ReviewableAction } from './shared/auto-review.js';
 import type { ClaudeSubagentModelAccessResult } from './claude-code/subagent-model-access.js';
+import type { AcpAttachedNativeSession, AcpNativeSessionList, AttachNativeSessionInput, ListNativeSessionsInput } from './acp/native-sessions.js';
 
 export type CodexLocalAuthPolicyResolution = 'isolated' | 'legacy-shared' | {
   policy: 'isolated' | 'legacy-shared';
@@ -1497,6 +1499,7 @@ export interface SendOptions {
   turnAttemptToken?: number;
   turnPermissionPolicy?: TurnPermissionPolicy;
   toolsDisabled?: boolean;
+  executionActor?: ExecutionActor;
 }
 
 export type TurnPermissionOrigin =
@@ -1662,6 +1665,8 @@ export interface AgentSessionHandle {
   steer(message: UserMessage, opts?: SendOptions): Promise<void>;
 
   abort(): Promise<void>;
+
+  wasStopRejected?(): boolean;
 
   requestGracefulStop?(opts?: { signal?: AbortSignal }): Promise<void>;
 
@@ -1896,6 +1901,8 @@ export abstract class BaseAgent {
     return { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
   }
 
+  listNativeSessions?(input: ListNativeSessionsInput): Promise<AcpNativeSessionList>;
+  attachNativeSession?(input: AttachNativeSessionInput): Promise<AcpAttachedNativeSession>;
 
   async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
     void opts;
