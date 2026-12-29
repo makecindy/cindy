@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:fork-strip-encrypted",
+  "row": "| `maker:fork-strip-encrypted` | invoke | contract | — | 0 | `maker-ipc/fork.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

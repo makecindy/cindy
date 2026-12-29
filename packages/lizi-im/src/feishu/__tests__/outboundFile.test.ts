@@ -1,3 +1,4 @@
+import { movieFixture } from '../../__tests__/movieFixture.js';
 import fsSync from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as childProcess from 'node:child_process';
@@ -298,7 +299,7 @@ describe('Feishu parent-chat file reuse', () => {
     });
   });
 
-  it.each(['report.txt', 'image.png'])('reconciles a pre-upgrade per-content receipt for %s', async (filename) => {
+  it.each(['report.txt', 'image.png', 'clip.mp4'])('reconciles a pre-upgrade per-content receipt for %s', async (filename) => {
     const stored = new Map<string, string>();
     const host = { secrets: {
       readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
@@ -617,7 +618,7 @@ describe('Feishu parent-chat file reuse', () => {
     });
   });
 
-  it.each(['response', 'throw', 'ambiguous', 'receipt'].flatMap(outcome => ['md', 'png'].map(ext => ({ outcome, ext }))))('preserves definitive topic rejection without replaying unknown sends (%j)', async ({ outcome, ext }) => {
+  it.each(['response', 'throw', 'ambiguous', 'receipt'].flatMap(outcome => ['md', 'png', 'mp4'].map(ext => ({ outcome, ext }))))('preserves definitive topic rejection without replaying unknown sends (%j)', async ({ outcome, ext }) => {
     const secrets = new Map<string, string>();
     const host = { secrets: {
       readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
@@ -638,7 +639,7 @@ describe('Feishu parent-chat file reuse', () => {
         expect(await send()).toMatchObject({ ok: false, reason: definitive ? 'SEND_REJECTED:230072' : 'DELIVERY_UNKNOWN' });
         const raw = [...secrets.entries()].find(([key]) => key.endsWith('feishu_reply_file_deliveries_v1'))![1];
         expect(JSON.parse(raw).entries[0].state).toBe(definitive ? 'pending' : 'uncertain');
-        mocks.getMessage.mockResolvedValue({ code: 0, data: { items: [{ message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic', msg_type: ext === 'png' ? 'image' : 'file' }] } });
+        mocks.getMessage.mockResolvedValue({ code: 0, data: { items: [{ message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic', msg_type: ext === 'png' ? 'image' : ext === 'mp4' ? 'media' : 'file' }] } });
         if (definitive) {
           expect(await send()).toMatchObject({ ok: true });
           expect(mocks.replyMessage).toHaveBeenCalledTimes(2);
@@ -1028,6 +1029,26 @@ describe('Feishu parent-chat file reuse', () => {
       fsSync.closeSync(fileFd);
       fsSync.closeSync(rootFd);
     }
+  });
+
+  it.each([false, true])('reuses the video file key and respects asDocument=%s', async asDocument => {
+    const absPath = await fileFixture('clip.mp4', '');
+    const bytes = movieFixture(512 * 1024);
+    await fs.writeFile(absPath, bytes);
+    stubWindowsPathHelper(absPath);
+    const primary = await outbound.sendFile('ou_owner', absPath, '年度回顾', { asDocument });
+    expect(primary.reusableMessage).toEqual({
+      msgType: asDocument ? 'file' : 'media', content: JSON.stringify({ file_key: 'file-key' }),
+    });
+    const data = mocks.createFile.mock.calls[0]![0].data;
+    expect(data.duration).toBe(asDocument ? undefined : 51750);
+    expect(data.file.bytesRead).toBe(bytes.length);
+    await expect(outbound.sendFileToChat('oc_group', primary.reusableMessage!, 'video-id'))
+      .resolves.toEqual({ ok: true, messageId: 'om_sent' });
+    expect(mocks.createFile).toHaveBeenCalledOnce();
+    expect(mocks.createMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ msg_type: asDocument ? 'file' : 'media' }),
+    }));
   });
 
   it('uploads an image once and reuses its image_key for the parent chat', async () => {

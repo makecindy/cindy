@@ -6,10 +6,11 @@ import { mergeCompanionWorkbench, readCompanionWorkbench } from '../../maker-ipc
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { importBotSkillDirectory, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
-import { CompanionRestoreBlockedError, importCloudHistoryDetailed, materializeCompanion } from '../materialize.js';
+import { CompanionRestoreBlockedError, importCloudHistoryDetailed, importCloudHistoryMessages, materializeCompanion } from '../materialize.js';
+import { createCompanionMirror, type CompanionMirrorCursor } from '../mirror.js';
 import { createCompanionCloudState } from '../state.js';
 import { createCompanionStore, storedValueHash } from '../store.js';
-import { COMPANION_WORKBENCH_KEY, createCompanionUploader, valueHash } from '../uploader.js';
+import { COMPANION_SESSION_CLEAR_KEY, COMPANION_WORKBENCH_KEY, createCompanionUploader, valueHash } from '../uploader.js';
 import { fakeApi, fakeLocal, memoryState } from './fakes.js';
 
 const ROOM = '10000000-0000-4000-8000-000000000001';
@@ -30,6 +31,59 @@ function cloud(prefs: Array<{ key: string; value: unknown }>, room: unknown[] = 
 const profilePref = { key: 'companion.profile.v1', value: { name: 'Mia', description: 'helper', soul: 'I am Mia', systemPrompt: 'custom', user: 'Owner likes tea' } };
 
 describe('materializeCompanion', () => {
+  it('defers takeover while the receiving clock is behind the confirmed clear', async () => {
+    const { api } = cloud([profilePref, { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: Date.now() + 60_000 } }],
+      [roomMessage('old', 1, 'human', 'old', 200)]);
+    const local = fakeLocal();
+    const { state } = memoryState();
+    await expect(materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM }))
+      .rejects.toThrow('COMPANION_STILL_CHANGING');
+    expect(state.isDemoted(actor.externalId)).toBe(true);
+    expect(local.host.applySessionClearedAt).not.toHaveBeenCalled();
+    expect(local.host.insertHistory).not.toHaveBeenCalled();
+  });
+
+  it('keeps a pending context rebuild through a failed import and a restart after the clear was saved', async () => {
+    const { api } = cloud([profilePref, { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 150 } }]);
+    const local = fakeLocal();
+    local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    const { state, files } = memoryState();
+    await expect(materializeCompanion({ api, host: local.host, actor, state,
+      roomId: async () => { throw new Error('OFFLINE'); } })).rejects.toThrow('OFFLINE');
+    expect(state.isDemoted(actor.externalId)).toBe(true);
+    const restored = memoryState(files.get('state.json')).state;
+    const result = await materializeCompanion({ api, host: local.host, actor, state: restored, roomId: async () => ROOM });
+    expect(result).toMatchObject({ inserted: 0, rebuild: 'rebuilt' });
+    expect(local.host.applySessionClearedAt).toHaveBeenCalledOnce();
+    expect(restored.bot(actor.externalId)?.pendingRebuild).toBeUndefined();
+  });
+
+  it.each([undefined, null, -1, '500', 150, Number.MAX_SAFE_INTEGER])('preserves a newer local clear with cloud time %s', async clearedAt => {
+    const { api } = cloud([profilePref, ...(clearedAt === undefined ? [] : [{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: clearedAt } }])],
+      [roomMessage('old', 1, 'human', 'old', 200), roomMessage('new', 2, actor.id, 'new', 201)]);
+    const local = fakeLocal({ sessionClearedAt: async () => 200 });
+    await materializeCompanion({ api, host: local.host, actor, state: memoryState().state, roomId: async () => ROOM });
+    expect(local.host.applySessionClearedAt).not.toHaveBeenCalled();
+    expect(local.rows.map(row => row.content)).toEqual(['new']);
+  });
+
+  it('carries a clear across homes before downloading attachments, including the exact boundary', async () => {
+    const at = Date.now() - 100;
+    const room = [-1, 0, 1].map((offset, index) => ({
+      ...roomMessage(`m${index}`, index + 1, 'human', '', at + offset),
+      content: [{ type: 'text', text: `text ${offset}` }, { type: 'media', mediaId: `image-${index}`, caption: 'sample.png' }],
+    }));
+    const { api } = cloud([profilePref, { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: at } }], room);
+    const local = fakeLocal();
+    const download = vi.fn(async (_room: string, mediaId: string) =>
+      ({ name: 'sample.png', category: 'image', mimeType: 'image/png', size: 3, url: mediaId, path: null }));
+    const result = await materializeCompanion({ api, state: memoryState().state, host: local.host, actor, roomId: async () => ROOM, download });
+    expect(result.inserted).toBe(1);
+    expect(download.mock.calls).toEqual([[ROOM, 'image-2']]);
+    expect(local.rows.map(row => row.content)).toEqual(['text 1']);
+    expect(local.host.rebuildContext).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['cindy-default', null, 'cindy://avatar/preset/cindy'],
     ['cindy-default', '🦊', '🦊'],
@@ -176,6 +230,58 @@ describe('materializeCompanion', () => {
     }
   });
 
+  it('completes V2 take-over when target project_*.md files lack required frontmatter or cloud contains legacy frontmatter', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-cloud-v2-memory-'));
+    try {
+      const destinationDir = path.join(dir, 'destination');
+      const destination = new MemoryStorage(destinationDir, DEFAULT_MEMORY_CONFIG, undefined, true);
+      await destination.init(dir);
+      await fs.writeFile(path.join(destinationDir, 'project_plan.md'), '---\ntitle: Local draft\n---\nold local content\n', 'utf8');
+      await fs.writeFile(path.join(destinationDir, 'project_notes.md'), '# Unstructured local note\nlocal text\n', 'utf8');
+
+      const cloudPlan = '---\ntitle: Project Plan\ndescription: Active plan\ntype: project\nupdatedAt: "2026-12-24T00:00:00.000Z"\n---\nSynced plan from computer A\n';
+      const cloudNotes = '---\ntitle: Project Notes\ndescription: Active notes\ntype: project\nupdatedAt: "2026-12-24T00:00:00.000Z"\n---\nSynced notes from computer A\n';
+      const cloudLegacy = '---\ntitle: Legacy Entry\n---\nHistorical cloud memory without description or type\n';
+      const prefs: Array<{ key: string; value: unknown }> = [
+        profilePref,
+        { key: 'companion.memory.v1:project_plan.md', value: { filename: 'project_plan.md', content: cloudPlan } },
+        { key: 'companion.memory.v1:project_notes.md', value: { filename: 'project_notes.md', content: cloudNotes } },
+        { key: 'companion.memory.v1:project_legacy.md', value: { filename: 'project_legacy.md', content: cloudLegacy } },
+      ];
+      const service = createBotMemoryService({
+        getStore: async () => destination as unknown as MakerMemoryStore,
+        readBot: async () => ({ scopeKey: 'proj:bot_mia', canonicalSessionId: null }),
+        requestRefresh: async () => undefined,
+      });
+      const restoreMemory = vi.fn((id: string, filename: string, raw: string) => service.restoreRaw(id, filename, raw));
+      const local = fakeLocal({
+        readMemory: (_id, filename) => fs.readFile(path.join(destinationDir, filename), 'utf8').catch(error => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        }),
+        restoreMemory,
+        removeMemory: (id, filename) => service.removeRaw(id, filename),
+      });
+      const log = { warn: vi.fn(), info: vi.fn() };
+      const { api } = cloud(prefs);
+      const { state } = memoryState();
+      state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
+
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM, log });
+      expect(state.isDemoted(actor.externalId)).toBe(false);
+      expect(log.warn).not.toHaveBeenCalledWith('Companion content could not be restored', expect.anything());
+      expect(await fs.readFile(path.join(destinationDir, 'project_plan.md'), 'utf8')).toBe(cloudPlan);
+      expect(await fs.readFile(path.join(destinationDir, 'project_notes.md'), 'utf8')).toBe(cloudNotes);
+      expect(await fs.readFile(path.join(destinationDir, 'project_legacy.md'), 'utf8')).toBe(cloudLegacy);
+
+      restoreMemory.mockClear();
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM, log });
+      expect(restoreMemory).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('updates an existing companion from the cloud; a tombstone deletes the local file whatever it holds', async () => {
     const { api } = cloud([profilePref,
       { key: 'companion.memory.v1:user_old.md', value: null },
@@ -306,8 +412,8 @@ describe('materializeCompanion', () => {
     const { state } = memoryState();
     const result = await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
     expect(vi.mocked(local.host.insertHistory).mock.calls.map(call => call[1])).toEqual([
-      { clientId: 'cloud-history:m2', role: 'user', text: 'question on laptop', createdAt: mirroredAt + 1000 },
-      { clientId: 'cloud-history:m3', role: 'assistant', text: 'reply from laptop', createdAt: mirroredAt + 2000 },
+      { clientId: 'cloud-history:m2', role: 'user', text: 'question on laptop', createdAt: mirroredAt + 1000, expectedClearBoundaryMs: null },
+      { clientId: 'cloud-history:m3', role: 'assistant', text: 'reply from laptop', createdAt: mirroredAt + 2000, expectedClearBoundaryMs: null },
     ]);
     expect(result).toMatchObject({ inserted: 2, rebuild: 'rebuilt' });
     expect(local.host.rebuildContext).toHaveBeenCalledOnce();
@@ -642,6 +748,171 @@ describe('materializeCompanion', () => {
     expect(state.bot('bot_mia')?.mirror).toMatchObject({ id: 'own-last', createdAt: 1_600_000_000_000 });
   });
 
+  describe('messages written here while another computer ran the companion', () => {
+    const HOUR = 60 * 60_000;
+    const sentAt = 1_700_000_000_000;
+    const own = (id: string, createdAt: number) => ({ id, clientId: `c-${id}`, role: 'user', content: id, agentMeta: null, createdAt });
+
+    async function takeBack(prefs: Array<{ key: string; value: unknown }> = [], clearedHereAt?: number) {
+      const imported: string[] = [];
+      const { api } = fakeApi((route, method, data) => {
+        if (route === '/preferences' && method === 'GET') return [profilePref, ...prefs].map((p, i) => ({ ...p, revision: i + 1 }));
+        if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+          return [roomMessage('elsewhere', 2, 'actor-1', 'reply from laptop', sentAt + 9 * HOUR), roomMessage('sent-copy', 1, 'human', 'sent', sentAt)];
+        }
+        if (route === `/conversations/${ROOM}/import`) {
+          imported.push(...(data as { messages: Array<{ sourceId: string }> }).messages.map(message => message.sourceId));
+          return {};
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      });
+      const local = fakeLocal();
+      local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+      local.rows.push(own('sent', sentAt), own('offline-1', sentAt + HOUR), own('offline-2', sentAt + 2 * HOUR), own('offline-3', sentAt + 8 * HOUR));
+      if (clearedHereAt !== undefined) await local.host.applySessionClearedAt('session-1', clearedHereAt, { assertCurrent: () => undefined });
+      const { state } = memoryState();
+      state.update('bot_mia', actor.id, entry => {
+        entry.roomId = ROOM;
+        entry.demoted = true;
+        entry.mirror = { sessionId: 'session-1', createdAt: sentAt, id: 'sent', recent: ['sent'] };
+        entry.backfill = { sessionId: 'session-1', createdAt: sentAt, id: 'sent', done: true };
+      });
+      const materialize = () => materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
+      await materialize();
+      const ordered = () => [...local.rows].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      const mirror = createCompanionMirror({ api, state, humanActorId: () => 'human', canonicalSession: async () => 'session-1',
+        rowsAfter: async (_sessionId, cursor: CompanionMirrorCursor, limit) => ordered()
+          .filter(row => row.createdAt > cursor.createdAt || (row.createdAt === cursor.createdAt && row.id > cursor.id)).slice(0, limit),
+        latestRows: async (sessionId, limit) => local.host.latestRows(sessionId, limit),
+        sessionClearedAt: async sessionId => local.host.sessionClearedAt(sessionId) });
+      const sync = () => mirror.syncBot('bot_mia', actor.id, 'Mia');
+      return { imported, local, state, materialize, sync };
+    }
+
+    it('uploads every one of them exactly once after the companion comes back', async () => {
+      const t = await takeBack();
+      expect(t.local.rows.some(row => row.clientId === 'cloud-history:elsewhere')).toBe(true);
+      await t.sync();
+      expect(t.imported).toEqual(['cindy:session-1:offline-1', 'cindy:session-1:offline-2', 'cindy:session-1:offline-3']);
+      await t.sync();
+      await t.materialize();
+      await t.sync();
+      expect(t.imported).toHaveLength(3);
+    });
+
+    it.each([
+      ['on the other computer', [{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: sentAt + 2 * HOUR } }], undefined],
+      ['on this computer', [], sentAt + 2 * HOUR],
+    ] as const)('does not upload the ones the owner had cleared %s', async (_where, prefs, clearedHereAt) => {
+      const t = await takeBack([...prefs], clearedHereAt);
+      await t.sync();
+      expect(t.imported).toEqual(['cindy:session-1:offline-3']);
+    });
+  });
+
+  describe('offline messages uploaded after newer room messages', () => {
+    const DAY = 24 * 60 * 60_000;
+    type RoomRow = ReturnType<typeof roomMessage>;
+
+    function statefulRoom(room: RoomRow[]) {
+      const imported: string[] = [];
+      const { api } = fakeApi((route, method, data) => {
+        if (route === '/preferences' && method === 'GET') return [{ ...profilePref, revision: 1 }];
+        if (route === `/conversations/${ROOM}/import`) {
+          for (const message of (data as { messages: Array<{ sourceId: string; authorId: string; createdAt: string; content: Array<{ text: string }> }> }).messages) {
+            imported.push(message.sourceId);
+            const seq = room.length + 1;
+            room.push(roomMessage(`copy-${seq}`, seq, message.authorId, message.content[0]!.text, Date.parse(message.createdAt)));
+          }
+          return {};
+        }
+        if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+          const query = new URLSearchParams(route.split('?')[1]);
+          const before = Number(query.get('before') ?? Number.POSITIVE_INFINITY);
+          return room.filter(message => Number(message.seq) < before).slice(-Number(query.get('limit')));
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      });
+      return { api, imported };
+    }
+
+    function computer(api: ReturnType<typeof fakeApi>['api']) {
+      const local = fakeLocal();
+      local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+      const { state } = memoryState();
+      const mirror = createCompanionMirror({ api, state, humanActorId: () => 'human', canonicalSession: async () => 'session-1',
+        rowsAfter: async (_sessionId, cursor: CompanionMirrorCursor, limit) => [...local.rows]
+          .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+          .filter(row => row.createdAt > cursor.createdAt || (row.createdAt === cursor.createdAt && row.id > cursor.id)).slice(0, limit),
+        latestRows: async (sessionId, limit) => local.host.latestRows(sessionId, limit) });
+      return { local, state,
+        comeHome: async () => {
+          state.update('bot_mia', actor.id, entry => { entry.roomId = ROOM; entry.demoted = true; });
+          await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
+        },
+        sync: () => mirror.syncBot('bot_mia', actor.id, 'Mia') };
+    }
+
+    const recent = (count: number, now: number) => Array.from({ length: count }, (_, i) =>
+      roomMessage(`away-${i}`, i + 1, 'human', `away ${i}`, now - 10 * DAY + i * 60_000));
+    const offline = (count: number, now: number) => Array.from({ length: count }, (_, i) => ({ id: `offline-${String(i).padStart(4, '0')}`,
+      clientId: `c-offline-${i}`, role: 'user', content: `offline ${i}`, agentMeta: null, createdAt: now - 40 * DAY + i * 60_000 }));
+
+    it('uploads them once and never brings them back as copies when the companion returns again', async () => {
+      const now = Date.now();
+      const { api, imported } = statefulRoom(recent(400, now));
+      const t = computer(api);
+      t.local.rows.push(...offline(60, now));
+      t.state.update('bot_mia', actor.id, entry => {
+        entry.mirror = { sessionId: 'session-1', createdAt: now - 41 * DAY, id: 'sent' };
+        entry.backfill = { sessionId: 'session-1', createdAt: now - 41 * DAY, id: 'sent', done: true };
+      });
+      await t.comeHome();
+      await t.sync();
+      expect(imported).toEqual(Array.from({ length: 60 }, (_, i) => `cindy:session-1:offline-${String(i).padStart(4, '0')}`));
+      await t.comeHome();
+      await t.sync();
+      expect(imported).toHaveLength(60);
+      expect(t.local.rows.filter(row => row.content.startsWith('offline'))).toHaveLength(60);
+      expect(new Set(t.local.rows.map(row => row.content)).size).toBe(t.local.rows.length);
+    });
+
+    it('uploads an offline message that sits behind more imported history than one pass reads', async () => {
+      const now = Date.now();
+      const away = recent(3_000, now);
+      const room = away.slice(0, 1_000);
+      const { api, imported } = statefulRoom(room);
+      const t = computer(api);
+      t.local.rows.push({ ...offline(1, now)[0]!, createdAt: now - 60_000 });
+      t.state.update('bot_mia', actor.id, entry => {
+        entry.mirror = { sessionId: 'session-1', createdAt: now - 41 * DAY, id: 'sent' };
+        entry.backfill = { sessionId: 'session-1', createdAt: now - 41 * DAY, id: 'sent', done: true };
+      });
+      await t.comeHome();
+      for (const end of [2_000, 3_000]) {
+        room.push(...away.slice(end - 1_000, end));
+        await t.comeHome();
+      }
+      expect(t.local.rows).toHaveLength(3_001);
+      await t.sync();
+      await t.sync();
+      expect(imported).toEqual(['cindy:session-1:offline-0000']);
+    });
+
+    it('leaves no gap in the recent history of the next computer', async () => {
+      const now = Date.now();
+      const room = recent(500, now);
+      for (const row of offline(60, now)) room.push(roomMessage(`copy-${row.id}`, room.length + 1, 'human', row.content, row.createdAt));
+      const { api } = statefulRoom(room);
+      const next = computer(api);
+      await next.comeHome();
+      const boundary = next.state.bot('bot_mia')?.localPrunedBefore ?? 0;
+      const here = new Set(next.local.rows.map(row => row.content));
+      const missing = room.filter(message => Date.parse(message.createdAt) >= boundary && !here.has(message.content[0]!.text));
+      expect(missing.map(message => message.id)).toEqual([]);
+    });
+  });
+
   it('stays demoted when the context rebuild fails, until a retry rebuilds it', async () => {
     const { api } = cloud([profilePref], [roomMessage('m1', 1, 'human', 'hello', 1_700_000_000_000)]);
     const local = fakeLocal({ rebuildContext: vi.fn(async (): Promise<'rebuilt' | 'busy'> => { throw new Error('RECOVERY_FAILED'); }) });
@@ -957,6 +1228,36 @@ describe('skill files on take-over', () => {
     expect(full.hasMoreOlder).toBe(false);
   });
 
+  it('selects the hot window by message time when older backfilled history is at newer cloud sequences', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const recent = Array.from({ length: 200 }, (_, index) => {
+      const seq = index + 1;
+      return roomMessage(`recent-${seq}`, seq, 'human', `recent ${seq}`, now - (200 - seq) * 10 * 60_000);
+    });
+    const backfilled = Array.from({ length: 300 }, (_, index) => {
+      const seq = 201 + index;
+      return roomMessage(`old-${seq}`, seq, 'human', `old ${seq}`, now - (400 - index) * dayMs);
+    });
+    const room = [...backfilled, ...recent].sort((a, b) => Number(b.seq) - Number(a.seq));
+    const { api } = fakeApi((route, method) => {
+      if (route === '/preferences' && method === 'GET') return [{ ...profilePref, revision: 1 }];
+      if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+        const before = /before=(\d+)/.exec(route)?.[1];
+        return room.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    });
+    const local = fakeLocal();
+    const { state } = memoryState();
+    const result = await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
+    expect(result.inserted).toBe(300);
+    expect(local.rows.some(row => row.clientId === 'cloud-history:recent-200')).toBe(true);
+    expect(local.rows.some(row => row.clientId === 'cloud-history:recent-1')).toBe(true);
+    expect(local.rows.some(row => row.clientId === 'cloud-history:old-201')).toBe(false);
+    expect(state.bot('bot_mia')?.localPrunedBefore).toBe(Date.parse(backfilled[200]!.createdAt));
+  });
+
   it('imports only messages after sinceCreatedAt in incremental mode without resurrecting older pruned rows', async () => {
     const now = 1_800_000_000_000;
     const room = [
@@ -998,5 +1299,338 @@ describe('skill files on take-over', () => {
     expect(write).toHaveBeenCalledOnce();
     expect(local.host.insertHistory).not.toHaveBeenCalled();
     expect(state.bot(actor.externalId)).toBeNull();
+  });
+
+  it('rechecks a clear that completes during attachment download and preserves later messages', async () => {
+    const now = 1_800_000_000_000;
+    const { api } = cloud([], [
+      roomMessage('after-clear', 2, 'actor-1', 'keep', now + 1),
+      { ...roomMessage('old', 1, 'human', 'old attachment', now - 1),
+        content: [{ type: 'media', mediaId: 'old-photo', caption: 'old photo' }] },
+    ]);
+    const enteredDownload = Promise.withResolvers<void>();
+    const resumeDownload = Promise.withResolvers<void>();
+    let clearedAt: number | null = null;
+    const local = fakeLocal({ sessionClearedAt: async () => clearedAt });
+    const pending = importCloudHistoryDetailed({
+      api, host: local.host, sessionId: 'session-1', botActorId: actor.id, roomId: ROOM, mode: 'full',
+      download: async () => {
+        enteredDownload.resolve();
+        await resumeDownload.promise;
+        return { name: 'old.jpg', category: 'image', mimeType: 'image/jpeg', size: 10, url: 'cindy-media://old', path: null };
+      },
+    });
+    await enteredDownload.promise;
+    clearedAt = now;
+    resumeDownload.resolve();
+    expect(await pending).toEqual({ inserted: 1, hasMoreOlder: false, maxInsertedCreatedAt: now + 1 });
+    expect(local.host.insertHistory).toHaveBeenCalledOnce();
+    expect(local.host.insertHistory).toHaveBeenCalledWith('session-1', expect.objectContaining({
+      clientId: 'cloud-history:after-clear', expectedClearBoundaryMs: now,
+    }), expect.anything());
+  });
+
+  it('does not count a historical insert rejected by a newer clear boundary at commit', async () => {
+    const now = 1_800_000_000_000;
+    const { api } = cloud([], [roomMessage('old', 1, 'human', 'before clear', now - 1)]);
+    let clearedAt: number | null = null;
+    const insert = vi.fn(async () => {
+      clearedAt = now;
+      throw Object.assign(new Error('clear boundary changed'), { code: 'REMOTE_OPTIMISTIC_INPUT_CLEARED' });
+    });
+    const local = fakeLocal({ sessionClearedAt: async () => clearedAt, insertHistory: insert });
+    const outcome = await importCloudHistoryDetailed({
+      api, host: local.host, sessionId: 'session-1', botActorId: actor.id, roomId: ROOM, mode: 'full',
+    });
+    expect(outcome).toEqual({ inserted: 0, hasMoreOlder: false, maxInsertedCreatedAt: null });
+    expect(insert).toHaveBeenCalledWith('session-1', expect.objectContaining({ expectedClearBoundaryMs: null }), expect.anything());
+  });
+
+  it('skips messages at or before sessionClearedAt and reports maxInsertedCreatedAt in full import mode', async () => {
+    const now = 1_800_000_000_000;
+    const room = [
+      roomMessage('m3', 3, 'actor-1', 'after clear', now),
+      roomMessage('m2', 2, 'human', 'at clear boundary', now - 10_000),
+      roomMessage('m1', 1, 'human', 'before clear', now - 20_000),
+    ];
+    const { api } = cloud([], room);
+    const local = fakeLocal();
+    const outcome = await importCloudHistoryDetailed({
+      api,
+      host: {
+        ...local.host,
+        sessionClearedAt: async () => now - 10_000,
+      },
+      sessionId: 'session-1',
+      botActorId: actor.id,
+      roomId: ROOM,
+      mode: 'full',
+    });
+    expect(outcome).toEqual({
+      inserted: 1,
+      hasMoreOlder: false,
+      maxInsertedCreatedAt: now,
+    });
+    expect(vi.mocked(local.host.insertHistory).mock.calls.map(call => call[1].clientId)).toEqual([
+      'cloud-history:m3',
+    ]);
+  });
+
+  it('retries a post-clear message with the refreshed clear boundary after a concurrent clear race', async () => {
+    const now = 1_800_000_000_000;
+    const { api } = cloud([], [
+      roomMessage('after-clear', 2, 'actor-1', 'new message after clear', now + 5_000),
+      roomMessage('before-clear', 1, 'human', 'old message before clear', now - 5_000),
+    ]);
+    let clearedAt: number | null = null;
+    const seenBoundaries: Array<number | null | undefined> = [];
+    const insert = vi.fn(async (_sessionId: string, entry: { clientId: string; expectedClearBoundaryMs?: number | null }) => {
+      seenBoundaries.push(entry.expectedClearBoundaryMs);
+      if (entry.expectedClearBoundaryMs === null) {
+        clearedAt = now;
+        throw Object.assign(new Error('clear boundary changed'), { code: 'REMOTE_OPTIMISTIC_INPUT_CLEARED' });
+      }
+    });
+    const local = fakeLocal({ sessionClearedAt: async () => clearedAt, insertHistory: insert });
+    const outcome = await importCloudHistoryDetailed({
+      api,
+      host: local.host,
+      sessionId: 'session-1',
+      botActorId: actor.id,
+      roomId: ROOM,
+      mode: 'full',
+    });
+    expect(outcome).toEqual({
+      inserted: 1,
+      hasMoreOlder: false,
+      maxInsertedCreatedAt: now + 5_000,
+    });
+    expect(seenBoundaries).toEqual([null, now]);
+    expect(insert).toHaveBeenCalledTimes(2);
+    expect(insert).toHaveBeenLastCalledWith('session-1', expect.objectContaining({
+      clientId: 'cloud-history:after-clear',
+      expectedClearBoundaryMs: now,
+    }), expect.anything());
+  });
+
+  it('applies cloud clear boundary before importing history on cross-device takeover, skips pre-clear images, and drops stale localPrunedBefore', async () => {
+    const now = Date.now();
+    const clearAt = now - 5_000;
+    const order: string[] = [];
+    let localClearedAt: number | null = null;
+    const download = vi.fn(async () => ({
+      id: 'media-old',
+      name: 'old.png',
+      category: 'image' as const,
+      mimeType: 'image/png',
+      size: 3,
+      url: 'cindy-media://blobs/old',
+      path: null,
+    }));
+    const preClearWithImage = {
+      id: 'pre-img',
+      seq: '1',
+      authorId: 'human',
+      origin: 'chat',
+      deleted: false,
+      threadRootId: null,
+      createdAt: iso(now - 20_000),
+      content: [
+        { type: 'text', text: 'old prompt' },
+        { type: 'image', mediaId: 'media-old', mime: 'image/png', filename: 'old.png' },
+      ],
+    };
+    const atClear = roomMessage('at-clear', 2, 'actor-1', 'old reply', clearAt);
+    const postClearUser = roomMessage('post-user', 3, 'human', 'after clear prompt', now - 2_000);
+    const postClearReply = roomMessage('post-reply', 4, 'actor-1', 'after clear reply', now);
+    const { api } = cloud(
+      [profilePref, { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: clearAt } }],
+      [postClearReply, postClearUser, atClear, preClearWithImage],
+    );
+    const { state } = memoryState();
+    state.update(actor.externalId, actor.id, entry => { entry.localPrunedBefore = clearAt - 1_000; });
+    const local = fakeLocal({
+      sessionClearedAt: async () => localClearedAt,
+      applySessionClearedAt: vi.fn(async (_sessionId: string, ms: number) => {
+        order.push(`clear:${ms}`);
+        localClearedAt = ms;
+        return true;
+      }),
+      insertHistory: vi.fn(async (_sessionId: string, entry: { clientId: string; expectedClearBoundaryMs?: number | null }) => {
+        order.push(`insert:${entry.clientId}:${entry.expectedClearBoundaryMs}`);
+      }),
+    });
+
+    const result = await materializeCompanion({
+      api,
+      state,
+      host: local.host,
+      actor,
+      roomId: async () => ROOM,
+      download,
+    });
+
+    expect(result.inserted).toBe(2);
+    expect(result.rebuild).toBe('rebuilt');
+    expect(order).toEqual([
+      `clear:${clearAt}`,
+      `insert:cloud-history:post-user:${clearAt}`,
+      `insert:cloud-history:post-reply:${clearAt}`,
+    ]);
+    expect(download).not.toHaveBeenCalled();
+    expect(state.bot(actor.externalId)?.localPrunedBefore).toBeUndefined();
+    expect(state.bot(actor.externalId)?.prefs[COMPANION_SESSION_CLEAR_KEY]).toMatchObject({
+      local: true,
+      clearedAtMs: clearAt,
+    });
+  });
+
+  it('triggers context rebuild and drops stale localPrunedBefore when cloud clear advances with zero post-clear messages', async () => {
+    const now = Date.now();
+    const clearAt = now - 1_000;
+    let localClearedAt: number | null = null;
+    const { api } = cloud(
+      [profilePref, { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: clearAt } }],
+      [roomMessage('old-1', 1, 'human', 'before clear', now - 10_000)],
+    );
+    const { state } = memoryState();
+    state.update(actor.externalId, actor.id, entry => { entry.localPrunedBefore = clearAt; });
+    const local = fakeLocal({
+      sessionClearedAt: async () => localClearedAt,
+      applySessionClearedAt: vi.fn(async (_sessionId: string, ms: number) => {
+        localClearedAt = ms;
+        return true;
+      }),
+    });
+
+    const result = await materializeCompanion({
+      api,
+      state,
+      host: local.host,
+      actor,
+      roomId: async () => ROOM,
+    });
+
+    expect(result.inserted).toBe(0);
+    expect(result.rebuild).toBe('rebuilt');
+    expect(local.host.insertHistory).not.toHaveBeenCalled();
+    expect(local.host.rebuildContext).toHaveBeenCalledTimes(1);
+    expect(state.bot(actor.externalId)?.localPrunedBefore).toBeUndefined();
+  });
+
+  it('skips spurious rebuild on idempotent re-takeover when local clear boundary already covers cloud clear', async () => {
+    const clearAt = 1_800_000_000_000;
+    const { api } = cloud(
+      [profilePref, { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: clearAt } }],
+      [roomMessage('old-1', 1, 'human', 'before clear', clearAt - 5_000)],
+    );
+    const { state } = memoryState();
+    const local = fakeLocal({
+      sessionClearedAt: async () => clearAt + 5_000,
+      applySessionClearedAt: vi.fn(async () => false),
+    });
+
+    const result = await materializeCompanion({
+      api,
+      state,
+      host: local.host,
+      actor,
+      roomId: async () => ROOM,
+    });
+
+    expect(result.inserted).toBe(0);
+    expect(result.rebuild).toBe('skipped');
+    expect(local.host.rebuildContext).not.toHaveBeenCalled();
+  });
+
+  it('aborts takeover before importing any cloud history if applySessionClearedAt fails', async () => {
+    const clearAt = Date.now();
+    const { api } = cloud(
+      [profilePref, { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: clearAt } }],
+      [roomMessage('old-1', 1, 'human', 'before clear', clearAt - 5_000)],
+    );
+    const local = fakeLocal({
+      applySessionClearedAt: vi.fn(async () => { throw new Error('CLEAR_DB_FAILED'); }),
+    });
+
+    await expect(materializeCompanion({
+      api,
+      state: memoryState().state,
+      host: local.host,
+      actor,
+      roomId: async () => ROOM,
+    })).rejects.toThrow('CLEAR_DB_FAILED');
+    expect(local.host.insertHistory).not.toHaveBeenCalled();
+  });
+
+  it('imports newer incremental messages even when preceded by a full page of backfilled older rows', async () => {
+    const now = 1_800_000_000_000;
+    const backfilled = Array.from({ length: 100 }, (_, i) =>
+      roomMessage(`old-${200 - i}`, 200 - i, 'human', 'backfilled old', now - (90 + i) * 86_400_000));
+    const fresh = [
+      roomMessage('report-new', 100, actor.id, 'private report', now - 30_000),
+      roomMessage('recent-user', 99, 'human', 'recent question', now - 60_000),
+    ];
+    const room = [...backfilled, ...fresh];
+    const { api, calls } = fakeApi((route, method) => {
+      if (route === '/preferences' && method === 'GET') return [{ ...profilePref, revision: 1 }];
+      if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+        const before = /before=(\d+)/.exec(route)?.[1];
+        return room.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    });
+    const local = fakeLocal();
+    const outcome = await importCloudHistoryDetailed({
+      api,
+      host: local.host,
+      sessionId: 'session-1',
+      botActorId: actor.id,
+      roomId: ROOM,
+      mode: 'incremental',
+      sinceCreatedAt: now - 600_000,
+    });
+    expect(calls.map(call => call.route)).toEqual([
+      `/conversations/${ROOM}/messages?limit=100`,
+      `/conversations/${ROOM}/messages?limit=100&before=101`,
+    ]);
+    expect(outcome.inserted).toBe(2);
+    expect(outcome.hasMoreOlder).toBe(false);
+    expect(vi.mocked(local.host.insertHistory).mock.calls.map(call => call[1].clientId)).toEqual([
+      'cloud-history:recent-user',
+      'cloud-history:report-new',
+    ]);
+  });
+
+  it('logs only controlled error codes when attachment download fails during history import', async () => {
+    const now = 1_800_000_000_000;
+    const local = fakeLocal();
+    const log = { warn: vi.fn(), info: vi.fn() };
+    const inserted = await importCloudHistoryMessages({
+      host: local.host,
+      sessionId: 'session-1',
+      roomId: ROOM,
+      messages: [{
+        id: 'm-att-1',
+        role: 'assistant',
+        text: 'hello',
+        createdAt: now,
+        attachments: [
+          { mediaId: 'med-1', name: 'a.png' },
+          { mediaId: 'med-2', name: 'b.png' },
+        ],
+      }],
+      download: async (_roomId, mediaId) => {
+        if (mediaId === 'med-1') {
+          throw Object.assign(new Error('ENOSPC: no space left on /Users/secret/blob'), { code: 'ENOSPC' });
+        }
+        throw new Error('failed writing /Users/secret/other.png');
+      },
+      log,
+    });
+    expect(inserted).toBe(1);
+    expect(log.warn).toHaveBeenNthCalledWith(1, 'Companion history attachment not brought over', { code: 'ENOSPC' });
+    expect(log.warn).toHaveBeenNthCalledWith(2, 'Companion history attachment not brought over', { code: 'ATTACHMENT_DOWNLOAD_FAILED' });
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain('/Users/secret');
   });
 });

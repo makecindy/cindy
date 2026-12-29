@@ -13,12 +13,15 @@ import {
   withWorkspaceMoveDeletion,
   withWorkspaceMaintenanceReceipt,
 } from '../service.js';
+import { prepareWorkspaceProfile } from '../ownerRoot.js';
+import { ownerScopedPath } from '../../dataOwnerPath.js';
 import { copyTree, directoryIdentity, inspectTree } from '../tree.js';
 import {
   getWorkspaceMigrationStartupProgress,
   subscribeWorkspaceMigrationStartupProgress,
 } from '../startupState.js';
 import * as processIdentity from '../../desktopProcessIdentity.js';
+import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 
 let temporary: string;
 let owner: string;
@@ -110,7 +113,6 @@ describe('offline workspace relocation', () => {
     saved.value.pid = 2147483000;
     saved.value.processToken = saved.value.processToken.replace(/:[^:]+$/, ':previous-process');
     await fs.writeFile(saved.file, JSON.stringify(saved.value));
-    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
     await expect(recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {
       throw new Error('stale proof');
     })).rejects.toThrow('stale proof');
@@ -124,8 +126,72 @@ describe('offline workspace relocation', () => {
     expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
     const done = await receipt();
     await fs.writeFile(done.file, JSON.stringify({ ...done.value, backupRemaining: true }));
-    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+    await expect(recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {
+      throw new Error('stale proof');
+    })).rejects.toThrow('stale proof');
     expect((await receipt()).value.backupRemaining).toBe(true);
+  });
+
+  it('holds a managed receipt without exit proof and runs it once the Host verifies a handover proven by the old tree exit', async () => {
+    await requestWorkspaceMove(owner, bot, target, current, undefined, async () => {});
+    const hold = vi.fn(async () => 'hold' as const);
+    const verified = vi.fn(async () => {});
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, hold);
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('pending');
+    const saved = await receipt();
+    const livePeer = { ...saved.value, pid: process.ppid, processToken: saved.value.processToken.replace(/:[^:]+$/, ':live-peer') };
+    await fs.writeFile(saved.file, JSON.stringify(livePeer));
+    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, verified);
+    expect((await receipt()).value).toEqual(livePeer);
+    await recoverWorkspaceMovesAtStartup(owner, false, undefined, hold);
+    expect((await receipt()).value).toEqual(livePeer);
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    const exited = { ...livePeer, pid: 2147483000 };
+    await fs.writeFile(saved.file, JSON.stringify(exited));
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, hold);
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await receipt()).value).toEqual(exited);
+    expect(await workspaceMoveStatus(owner, bot)).toMatchObject({
+      phase: 'pending',
+      startupWarning: 'MIGRATION_WAITING_FOR_EXCLUSIVE_STARTUP',
+      workspaceAvailable: true,
+    });
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, verified);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
+    await fs.writeFile(path.join(target, 'after-move.txt'), 'kept');
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, hold);
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await receipt()).value.phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'after-move.txt'), 'utf8')).toBe('kept');
+  });
+
+  it('keeps an interrupted managed move and its backup untouched until a verified handover arrives, then recovers it like an ordinary receipt', async () => {
+    await requestWorkspaceMove(owner, bot, target, current, undefined, async () => {});
+    const saved = await receipt();
+    const interrupted = {
+      ...saved.value,
+      pid: 2147483000,
+      processToken: saved.value.processToken.replace(/:[^:]+$/, ':crashed-successor'),
+      phase: 'copying',
+    };
+    await fs.writeFile(saved.file, JSON.stringify(interrupted));
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await receipt()).value).toEqual(interrupted);
+    expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {});
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
+    const done = await receipt();
+    const retained = { ...done.value, backupRemaining: true };
+    await fs.writeFile(done.file, JSON.stringify(retained));
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => 'hold' as const);
+    expect((await receipt()).value).toEqual(retained);
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {});
+    expect((await receipt()).value.backupRemaining).toBe(false);
   });
 
   it('cancels only a provably deleted, untouched orphan and remains cancelled on restart', async () => {
@@ -242,6 +308,145 @@ describe('offline workspace relocation', () => {
     await previousProcess();
     await recoverWorkspaceMovesAtStartup(owner, true);
   }
+
+  describe.each(['root', 'ancestor'])('approved %s junction', (layout) => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    let physicalSource: string;
+
+    beforeEach(async () => {
+      const previous = getUserDataDir();
+      const physical = await fs.realpath(path.join(temporary, 'profile'));
+      const alias = path.join(temporary, 'alias');
+      await fs.symlink(layout === 'root' ? physical : path.dirname(physical), alias, linkType);
+      const profile = layout === 'root' ? alias : path.join(alias, 'profile');
+      const physicalOwner = ownerScopedPath(physical, 'test-owner');
+      await fs.rename(owner, physicalOwner);
+      owner = ownerScopedPath(profile, 'test-owner');
+      source = path.join(owner, 'bots', bot, 'workspace');
+      physicalSource = await fs.realpath(source);
+      configureUserDataDir(profile);
+      const binding = prepareWorkspaceProfile(profile, physical, 'test-owner');
+      binding.bind();
+      return () => {
+        binding.discard();
+        configureUserDataDir(previous);
+      };
+    });
+
+    async function linkSkills() {
+      await fs.symlink(path.join(source, '.cindy', 'memory'), path.join(source, 'skills'), linkType);
+    }
+
+    async function expectMoved() {
+      const status = await workspaceMoveStatus(owner, bot);
+      expect(status.error).toBeUndefined();
+      expect(status).toMatchObject({ phase: 'completed', backupRemaining: false });
+      expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+      expect(await fs.readFile(path.join(source, 'skills', 'fts.db'), 'utf8')).toBe('database-and-wal-sample');
+    }
+
+    it.runIf(process.platform !== 'win32')('preserves parent traversal through an external symlink', async () => {
+      const external = path.join(temporary, 'external');
+      const subdir = path.join(external, 'subdir');
+      await fs.mkdir(subdir, { recursive: true });
+      await fs.writeFile(path.join(external, 'script.js'), 'external-script');
+      await fs.symlink(subdir, path.join(source, 'bridge'));
+      await fs.symlink(`${source}/bridge/../script.js`, path.join(source, 'linked-script'));
+      await moveTo(target);
+      expect(await fs.readFile(path.join(target, 'linked-script'), 'utf8')).toBe('external-script');
+    });
+
+    it('moves an internal absolute junction out and back through the profile alias', async () => {
+      await linkSkills();
+      await moveTo(target);
+      await expectMoved();
+      expect(await fs.realpath(source)).toBe(await fs.realpath(target));
+      await fs.unlink(path.join(target, 'skills'));
+      await linkSkills();
+      await moveTo(source);
+      await expectMoved();
+      expect(await fs.realpath(source)).toBe(physicalSource);
+      await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it.runIf(process.platform !== 'win32')('cleans a pre-upgrade backup with external and dangling alias links', async () => {
+      const external = path.join(temporary, 'external');
+      await fs.mkdir(external);
+      await fs.writeFile(path.join(external, 'in.js'), 'external-script');
+      await linkSkills();
+      await fs.symlink(external, path.join(source, 'bridge'));
+      await requestWorkspaceMove(owner, bot, target, current);
+      const { backup } = await workspaceMoveStatus(owner, bot);
+      await copyTree(physicalSource, target);
+      for (const dir of [source, target]) {
+        await fs.symlink(path.join(source, 'bridge', 'in.js'), path.join(dir, 'external-link'));
+        await fs.symlink(path.join(source, 'none', 'x'), path.join(dir, 'dangling-link'));
+      }
+      const { digest } = await inspectTree(target);
+      const targetIdentity = await directoryIdentity(target);
+      await fs.rename(source, backup!);
+      await fs.symlink(target, source, linkType);
+      await previousProcess({ phase: 'switching', digest, targetIdentity });
+      await recoverWorkspaceMovesAtStartup(owner, true);
+      await expectMoved();
+      await expect(fs.lstat(backup!)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readFile(path.join(target, 'external-link'), 'utf8')).toBe('external-script');
+    });
+
+    it.runIf(process.platform !== 'win32')('moves an internal link through another internal alias link', async () => {
+      await linkSkills();
+      await fs.symlink(path.join(source, 'skills', 'fts.db'), path.join(source, 'extra'));
+      await moveTo(target);
+      await expectMoved();
+      expect(await fs.readFile(path.join(target, 'extra'), 'utf8')).toBe('database-and-wal-sample');
+    });
+
+    it.runIf(process.platform !== 'win32')('moves an internal alias link whose parent traversal stays inside the workspace', async () => {
+      await linkSkills();
+      await fs.symlink(`${source}/.cindy/../script.js`, path.join(source, 'extra'));
+      await moveTo(target);
+      await expectMoved();
+      expect(await fs.readFile(path.join(target, 'extra'), 'utf8')).toBe('original-script');
+    });
+
+    it('cleans a pre-upgrade backup with a self-referencing alias link', async () => {
+      await linkSkills();
+      await moveTo(target);
+      await expectMoved();
+      const second = path.join(path.dirname(target), 'second-move');
+      await requestWorkspaceMove(owner, bot, second, current);
+      const saved = await receipt();
+      const backup = path.join(path.dirname(physicalSource), `.workspace-before-move-${saved.value.id}`);
+      await copyTree(target, second, false, undefined, physicalSource, second);
+      for (const dir of [target, second]) {
+        await fs.symlink(source, path.join(dir, 'self'), linkType);
+      }
+      const { digest } = await inspectTree(second, physicalSource);
+      const targetIdentity = await directoryIdentity(second);
+      await fs.rename(physicalSource, backup);
+      await fs.symlink(second, physicalSource, linkType);
+      await previousProcess({ phase: 'switching', digest, targetIdentity });
+      await recoverWorkspaceMovesAtStartup(owner, true);
+      await expectMoved();
+      await expect(fs.lstat(backup)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readlink(path.join(second, 'self'))).toBe(source);
+    });
+
+    it('cleans an unchanged backup after a crash following cutover', async () => {
+      await linkSkills();
+      await requestWorkspaceMove(owner, bot, target, current);
+      const { backup } = await workspaceMoveStatus(owner, bot);
+      await copyTree(physicalSource, target);
+      const digest = (await inspectTree(physicalSource)).digest;
+      const targetIdentity = await directoryIdentity(target);
+      await fs.rename(source, backup!);
+      await fs.symlink(target, source, linkType);
+      await previousProcess({ phase: 'switching', digest, targetIdentity });
+      await recoverWorkspaceMovesAtStartup(owner, true);
+      await expectMoved();
+      await expect(fs.lstat(backup!)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
 
   it('moves a buddy to a second location, back to default, and away again', async () => {
     await moveTo(target);
@@ -780,6 +985,29 @@ describe('offline workspace relocation', () => {
       expect(events.at(-1)).toBeNull();
     } finally {
       unsubscribe();
+    }
+  });
+
+  it('writes workspace migration journals under a startup-approved linked userData root', async () => {
+    const previousUserDataDir = getUserDataDir();
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const physicalRoot = path.join(temporary, 'linked-physical');
+    const linkedRoot = path.join(temporary, 'linked-userdata');
+    const linkedOwner = path.join(linkedRoot, 'owners', 'linked-owner');
+    const linkedTarget = path.join(temporary, 'data-disk', 'linked-buddy');
+    await fs.mkdir(path.join(physicalRoot, 'owners', 'linked-owner', 'bots', bot, 'workspace'), { recursive: true });
+    await fs.writeFile(path.join(physicalRoot, 'owners', 'linked-owner', 'bots', bot, 'workspace', 'script.js'), 'linked-script');
+    await fs.symlink(physicalRoot, linkedRoot, linkType);
+    configureUserDataDir(linkedRoot);
+    try {
+      const requested = await requestWorkspaceMove(linkedOwner, bot, linkedTarget, current);
+      expect(requested.phase).toBe('pending');
+      expect((await workspaceMoveStatus(linkedOwner, bot)).phase).toBe('pending');
+      const journalDir = path.join(physicalRoot, 'owners', 'linked-owner', 'workspace-migrations');
+      const files = (await fs.readdir(journalDir)).filter((name) => name.endsWith('.json'));
+      expect(files).toHaveLength(1);
+    } finally {
+      configureUserDataDir(previousUserDataDir);
     }
   });
 });

@@ -35,6 +35,8 @@ export interface PdfPreviewProps {
   relPath: string;
   size: number;
   mtimeMs: number;
+  cached?: boolean;
+  onRenderStateChange?: (state: 'rendered' | 'error') => void;
 }
 
 type RenderState =
@@ -173,15 +175,19 @@ function PdfPage({
         if (cancelled || renderTaskRef.current !== task) return;
         renderTaskRef.current = null;
         setRenderState('rendered');
-        const container = textRef.current;
-        if (container) {
-          container.replaceChildren();
-          container.style.setProperty('--scale-factor', String(viewport.scale));
-          container.style.setProperty('--total-scale-factor', String(viewport.scale));
+        const textHost = textRef.current;
+        if (textHost) {
+          textHost.replaceChildren();
           const textContentSource = await page.getTextContent();
           if (cancelled) return;
+          const container = document.createElement('div');
+          container.className = 'textLayer';
+          container.style.setProperty('--scale-factor', String(viewport.scale));
+          container.style.setProperty('--total-scale-factor', String(viewport.scale));
           textTask = new pdfjs.TextLayer({ textContentSource, container, viewport });
           await textTask.render();
+          if (cancelled) return;
+          textHost.replaceChildren(container);
         }
       } catch (error) {
         if (
@@ -235,7 +241,7 @@ function PdfPage({
           }}
         />
       )}
-      <div ref={textRef} className="textLayer" />
+      <div ref={textRef} />
       {renderState !== 'rendered' && (
         <div
           className="absolute inset-0 border border-[var(--border-default)] bg-white"
@@ -246,7 +252,17 @@ function PdfPage({
   );
 }
 
-export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps) {
+export function PdfPreview({
+  workdir,
+  relPath,
+  size,
+  mtimeMs,
+  cached,
+  onRenderStateChange,
+}: PdfPreviewProps) {
+  const localVersion = cached ? null : `${size}:${mtimeMs}`;
+  const onRenderStateChangeRef = useRef(onRenderStateChange);
+  onRenderStateChangeRef.current = onRenderStateChange;
   const { t } = useTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pagesHostRef = useRef<HTMLDivElement>(null);
@@ -415,6 +431,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
         error: String(error),
       });
       setState({ kind: 'error', message: String(error) });
+      onRenderStateChangeRef.current?.('error');
     },
     [relPath],
   );
@@ -451,9 +468,9 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
         if (cancelled) return;
         loadingTask = pdfjs.getDocument({
           data: bytes,
-          cMapUrl: '/pdfjs/cmaps/',
+          cMapUrl: new URL('./pdfjs/cmaps/', document.baseURI).href,
           cMapPacked: true,
-          standardFontDataUrl: '/pdfjs/standard_fonts/',
+          standardFontDataUrl: new URL('./pdfjs/standard_fonts/', document.baseURI).href,
         });
         loadingTask.onPassword = (update: (password: string) => void) => {
           if (!cancelled) {
@@ -470,12 +487,14 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
         setPdfDoc(pdf);
         setPageCount(pdf.numPages);
         setState({ kind: 'rendered', pageCount: pdf.numPages });
+        onRenderStateChangeRef.current?.('rendered');
       } catch (err) {
         if (cancelled) return;
         log.warn('pdf render failed', { relPath, error: String(err) });
         setPdfDoc(null);
         setPageCount(0);
         setState({ kind: 'error', message: String(err) });
+        onRenderStateChangeRef.current?.('error');
       }
     })();
 
@@ -485,7 +504,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
       passwordReply.current = null;
       void loadingTask?.destroy();
     };
-  }, [workdir, relPath, size, mtimeMs, retry]);
+  }, [workdir, relPath, localVersion, retry]);
 
   useEffect(() => {
     const host = pagesHostRef.current;

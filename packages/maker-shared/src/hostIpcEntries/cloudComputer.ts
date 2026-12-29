@@ -115,4 +115,8 @@ export const CLOUD_COMPUTER_IPC: readonly HostIpcEntry[] = [
     params: [{ type: 'object', properties: { computerId: text } }],
     result: { type: 'object', properties: { expiresAt: text } },
   },
+  {
+    ...localRenderer, channel: 'device-link:cloud-computer-restored-model', access: 'read', params: [text],
+    result: { type: 'object', properties: { deviceId: nullableText } },
+  },
 ];

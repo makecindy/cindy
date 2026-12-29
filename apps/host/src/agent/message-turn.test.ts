@@ -158,6 +158,54 @@ test('failed media cleanup can sweep the original database without removing a sh
   } finally { await other.dispose(); }
 });
 
+test('deletion scrubs Subagents of the verified round after an earlier legacy tombstone and keeps adjacent rounds', async t => {
+  const r = await fixture(t);
+  await r.db.exec("UPDATE messages SET created_at = 100 WHERE id = 'keep'");
+  await r.db.exec("UPDATE messages SET created_at = 200, tool_use_id = 'spawn-host' WHERE id = 'remove'");
+  for (const [id, role, createdAt, content, meta, rewindAt] of [
+    ['old-user', 'user', 50, JSON.stringify('old question'), null, null],
+    ['old-assistant', 'assistant', 60, JSON.stringify('old answer'), null, null],
+    ['legacy', 'message_tombstone', 70, 'null', null, 80],
+    ['next-user', 'user', 300, JSON.stringify('next question'), null, null],
+  ] as const) {
+    await r.db.exec('INSERT INTO messages (id,client_id,session_id,role,content,created_at,agent_meta,rewind_at) VALUES (?,?,?,?,?,?,?,?)',
+      [id, id, r.sid, role, content, createdAt, meta, rewindAt]);
+  }
+  for (const [id, parent, startedAt] of [
+    ['linked', 'spawn-host', 200],
+    ['parentless-target', null, 250],
+    ['parentless-earlier', null, 90],
+    ['parentless-next', null, 300],
+  ] as const) {
+    await r.db.exec(
+      `INSERT INTO subagent_runs
+        (id, session_id, provider, logical_agent_id, parent_tool_use_id, title, description, summary, activity, started_at, updated_at)
+       VALUES (?, ?, 'pi', ?, ?, ?, ?, ?, '[{"sequence":1,"summary":"act"}]', ?, ?)`,
+      [id, r.sid, id, parent, id + ' title', id + ' prompt', id + ' result', startedAt, startedAt + 5],
+    );
+    await r.db.exec("INSERT INTO subagent_transcript_entries (run_id, event_id, revision, entry) VALUES (?, 'entry', 1, 'private output')", [id]);
+  }
+
+  await r.erase(r.sid, 'remove');
+
+  const deletedAt = (await r.db.queryOne<{ updated_at: number }>("SELECT updated_at FROM sessions WHERE id='task'"))!.updated_at;
+  assert.ok(deletedAt > 0);
+  assert.deepEqual(await r.db.query('SELECT id, title, description, summary, activity, deleted_at FROM subagent_runs ORDER BY id'), [
+    { id: 'linked', title: null, description: null, summary: null, activity: '[]', deleted_at: deletedAt },
+    { id: 'parentless-earlier', title: 'parentless-earlier title', description: 'parentless-earlier prompt', summary: 'parentless-earlier result', activity: '[{"sequence":1,"summary":"act"}]', deleted_at: null },
+    { id: 'parentless-next', title: 'parentless-next title', description: 'parentless-next prompt', summary: 'parentless-next result', activity: '[{"sequence":1,"summary":"act"}]', deleted_at: null },
+    { id: 'parentless-target', title: null, description: null, summary: null, activity: '[]', deleted_at: deletedAt },
+  ]);
+  assert.deepEqual(await r.db.query('SELECT run_id FROM subagent_transcript_entries ORDER BY run_id'), [
+    { run_id: 'parentless-earlier' },
+    { run_id: 'parentless-next' },
+  ]);
+  assert.deepEqual(
+    r.events.filter(event => event.type === 'subagent_runs_changed').map(event => event.runId).sort(),
+    ['linked', 'parentless-target'],
+  );
+});
+
 function turnRoute(r: Awaited<ReturnType<typeof fixture>>) {
   const partial = { messageTurn: r, profileHoldGeneration: () => r.state.generation } satisfies Pick<HostAssemblyContext, 'messageTurn' | 'profileHoldGeneration'>;
   const ctx = partial as unknown as HostAssemblyContext;

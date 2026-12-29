@@ -85,6 +85,30 @@ describe('BotGroupMessageAttachments order', () => {
     expect(onRetryAttachment).toHaveBeenCalledWith(failed);
   });
 
+  it('lets a file that failed to arrive be fetched again without opening the row around it', () => {
+    const onRetryAttachment = vi.fn();
+    const onRow = vi.fn();
+    const failed = pending('failed-file', 'report.pdf', 'unavailable');
+    const attachments = [pending('loading-file', 'notes.txt', 'loading'), failed, file('ready-file', 'ready.txt')];
+    const row = (retry?: (attachment: BotGroupAttachment) => void) => (
+      <Tooltip.Provider>
+        <div onClick={onRow} onKeyDown={onRow}>
+          <BotGroupMessageAttachments attachments={attachments} align="start" onRetryAttachment={retry} />
+        </div>
+      </Tooltip.Provider>
+    );
+    const { rerender } = render(row(onRetryAttachment));
+    const retryButton = screen.getByRole('button', { name: 'commonUi.retry', description: 'report.pdf' });
+    expect(screen.getAllByRole('button', { name: /commonUi\.retry/ })).toEqual([retryButton]);
+    fireEvent.keyDown(retryButton, { key: 'Enter' });
+    fireEvent.click(retryButton);
+    expect(onRetryAttachment).toHaveBeenCalledExactlyOnceWith(failed);
+    expect(onRow).not.toHaveBeenCalled();
+    rerender(row());
+    expect(screen.queryByRole('button', { name: /commonUi\.retry/ })).toBeNull();
+    expect(screen.getByText('report.pdf')).toBeTruthy();
+  });
+
   it('opens matching inline attachment links, retries unavailable ones, and keeps unknown ids as plain text', async () => {
     const openFileInBrowser = vi.fn().mockResolvedValue({ success: true });
     const onRetryAttachment = vi.fn();
@@ -140,5 +164,38 @@ describe('BotGroupMessageAttachments order', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('places a single share-excluded inline read tail on the last attachment row without remounting images', () => {
+    const firstImg = image('img-1', 'first.png');
+    const secondImg = image('img-2', 'second.png');
+    const doc = file('doc-1', 'notes.txt');
+    const { container, rerender } = render(
+      <Tooltip.Provider>
+        <BotGroupMessageAttachments attachments={[firstImg, secondImg]} align="start" readTail={false} />
+      </Tooltip.Provider>,
+    );
+    expect(container.querySelectorAll('[data-read-tail]')).toHaveLength(0);
+    const secondImageEl = screen.getByAltText('second.png');
+
+    rerender(
+      <Tooltip.Provider>
+        <BotGroupMessageAttachments attachments={[firstImg, secondImg]} align="start" readTail />
+      </Tooltip.Provider>,
+    );
+    const pictureTails = container.querySelectorAll('[data-read-tail]');
+    expect(pictureTails).toHaveLength(1);
+    expect(pictureTails[0]?.hasAttribute('data-share-exclude')).toBe(true);
+    expect(screen.getByAltText('second.png')).toBe(secondImageEl);
+
+    rerender(
+      <Tooltip.Provider>
+        <BotGroupMessageAttachments attachments={[firstImg, doc]} align="start" readTail />
+      </Tooltip.Provider>,
+    );
+    const chipTails = container.querySelectorAll('[data-read-tail]');
+    expect(chipTails).toHaveLength(1);
+    expect(chipTails[0]?.hasAttribute('data-share-exclude')).toBe(true);
+    expect(chipTails[0]?.parentElement?.contains(screen.getByRole('button', { name: 'notes.txt' }))).toBe(true);
   });
 });

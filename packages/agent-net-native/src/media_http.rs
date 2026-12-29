@@ -5,6 +5,7 @@ use crate::{bytes, crypto::NativeCrypto, encoded, text};
 
 const BLOCK: u64 = 1024 * 1024;
 const CLIENT_LIMIT: usize = 4;
+const HEADER_LIMIT: usize = 8192;
 const DISCONNECT_POLL: Duration = Duration::from_millis(250);
 const SEEK_RECHECK: Duration = Duration::from_millis(25);
 const CLIENT_WAIT: Duration = Duration::from_millis(500);
@@ -91,7 +92,8 @@ impl MediaHttp {
                         if worker.stopped.load(Ordering::Acquire) { break; }
                         if clients.len() >= CLIENT_LIMIT {
                             drop(clients);
-                            let _ = stream.write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); continue;
+                            let _ = reject_busy(stream);
+                            continue;
                         }
                         let client_id = worker.sequence.fetch_add(1, Ordering::Relaxed);
                         let Ok(copy) = stream.try_clone() else { continue; };
@@ -167,13 +169,22 @@ fn block_end(start: u64, end: u64, prefix: u64, block: u64) -> u64 {
     if start < prefix { return end.min(prefix - 1); }
     end.min(start + block - 1 - (start - prefix) % block)
 }
+fn reject_busy(mut stream: TcpStream) -> std::io::Result<()> {
+    stream.write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+    stream.shutdown(Shutdown::Write)?;
+    stream.set_nonblocking(true)?;
+    match std::io::copy(&mut stream.take(HEADER_LIMIT as u64), &mut std::io::sink()) {
+        Err(error) if error.kind() != std::io::ErrorKind::WouldBlock => Err(error),
+        _ => Ok(()),
+    }
+}
 fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &str, prefix: u64, block: u64) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut bytes = Vec::new();
     while !bytes.windows(4).any(|v| v == b"\r\n\r\n") {
         let mut buffer = [0; 1024]; let n = stream.read(&mut buffer)?;
-        if n == 0 || bytes.len() + n > 8192 { return Ok(()); } bytes.extend_from_slice(&buffer[..n]);
+        if n == 0 || bytes.len() + n > HEADER_LIMIT { return Ok(()); } bytes.extend_from_slice(&buffer[..n]);
     }
     let Ok(header) = std::str::from_utf8(&bytes) else { return Ok(()); };
     let mut lines = header.split("\r\n"); let parts: Vec<_> = lines.next().unwrap_or("").split(' ').collect();
@@ -237,6 +248,7 @@ mod tests {
         socket
     }
 
+    #[track_caller]
     fn status(socket: &mut TcpStream) -> u16 {
         let mut bytes = Vec::new();
         while !bytes.ends_with(b"\r\n\r\n") {
@@ -257,14 +269,18 @@ mod tests {
         check_seek_replaces_client(0, DISCONNECT_POLL + Duration::from_millis(15));
     }
 
+    fn fill_clients(server: &MediaHttp, path: &str) -> Vec<TcpStream> {
+        (0..4).map(|i| {
+            let mut socket = open_range(server, path, i * 1024);
+            assert_eq!(status(&mut socket), 206);
+            socket
+        }).collect()
+    }
+
     fn check_seek_replaces_client(index: usize, delay: Duration) {
         let (server, info) = MediaHttp::start(&json!({"size":1048576,"contentType":"video/mp4"})).unwrap();
         let path = info["url"].as_str().unwrap().rsplit('/').next().unwrap();
-        let mut open: Vec<_> = (0..4).map(|i| {
-            let mut socket = open_range(&server, path, i * 1024);
-            assert_eq!(status(&mut socket), 206);
-            socket
-        }).collect();
+        let mut open = fill_clients(&server, path);
         let mut next = open_range(&server, path, 8192);
         thread::sleep(delay);
         drop(open.remove(index));
@@ -272,7 +288,23 @@ mod tests {
         assert!(server.shared.clients.lock().unwrap().len() <= 4);
         let mut busy = open_range(&server, path, 16384);
         assert_eq!(status(&mut busy), 503);
+        assert_eq!(busy.read(&mut [0; 1]).unwrap(), 0);
         assert!(server.shared.tickets.lock().unwrap().len() <= 4);
+    }
+
+    #[test]
+    fn incomplete_busy_request_does_not_block_the_next_seek() {
+        let (server, info) = MediaHttp::start(&json!({"size":1048576,"contentType":"video/mp4"})).unwrap();
+        let path = info["url"].as_str().unwrap().rsplit('/').next().unwrap();
+        let mut open = fill_clients(&server, path);
+        let mut partial = TcpStream::connect(server.address).unwrap();
+        partial.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        write!(partial, "GET /{path} HTTP/1.1\r\nX-Padding: {}", "a".repeat(4096)).unwrap();
+        assert_eq!(status(&mut partial), 503);
+        assert_eq!(partial.read(&mut [0; 1]).unwrap(), 0);
+        drop(open.pop());
+        let mut next = open_range(&server, path, 8192);
+        assert_eq!(status(&mut next), 206);
     }
 
     #[test]

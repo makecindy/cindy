@@ -30,11 +30,16 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { bindInputTextEdit } from './input-text-edit.js';
 import { bindInputQueue } from './wave4-input-queue.js';
 import { batchAccount, batchOneSources, createSessionControlAdmission } from './wiring/services.js';
 
 const lifetime = 'internal:document-lifetime';
-const entries = HOST_IPC_FAMILIES['wave4-input-queue']!;
+const entries = [...HOST_IPC_FAMILIES['wave4-input-queue']!, ...HOST_IPC_FAMILIES['input-text-edit']!];
+
+function bindQueueEdits(capture: Parameters<typeof bindInputQueue>[0]) {
+  return { ...bindInputQueue(capture), ...bindInputTextEdit(capture) };
+}
 type Projection = { pendingQueue: { clientId: string; text: string }[]; queueEditLocks: string[]; queueInteractionLocks: string[]; turnInProgress?: boolean };
 type Reply = { status: number; body: { result?: Projection; error?: { code?: string } } };
 
@@ -87,6 +92,7 @@ async function fixture(context: TestContext) {
   const sessionControlAdmission = createSessionControlAdmission(lease, readOwner, onAppSessionInvalidated)!;
   t.after(() => sessionControlAdmission.dispose());
   const hooks = { readSession: async () => {}, persist: async () => {}, admitted() {} };
+  const clearedNotifications: Array<{ id: string; boundary: number }> = [];
   const queue = createInputQueue({
     getMaker: () => maker, statDirectory: async () => ({ isDirectory: () => true }), hub: events,
     async readSession(id: string) {
@@ -95,6 +101,7 @@ async function fixture(context: TestContext) {
         providerId: 'xd', permissionMode: 'ask', planModeEnabled: false };
     },
     persistMessage: async () => {}, readAuthorizationHistory: async () => [], sent() {}, admitLocalRoute: async () => {},
+    onSessionCleared: (id: string, boundary: number) => { clearedNotifications.push({ id, boundary }); },
     sessionControlAdmission, readOwnerStamp: readOwner, loadQueueSnapshot: loadAgentInputQueueSnapshot,
     async persistQueueSnapshot(...args: Parameters<typeof saveAgentInputQueueSnapshot>) {
       await saveAgentInputQueueSnapshot(...args);
@@ -141,7 +148,7 @@ async function fixture(context: TestContext) {
   (await owners.beginStartup())({ current: () => true, rotate: () => assert.fail('rotate'), im: { official: () => null }, batch });
   t.after(owners.retire);
   const instance = 'host-a', token = randomUUID();
-  const ipcRoute = createHostIpcRoute({ entries, bindings: bindInputQueue(req => owners.capture(req)), instanceId: instance,
+  const ipcRoute = createHostIpcRoute({ entries, bindings: bindQueueEdits(req => owners.capture(req)), instanceId: instance,
     readOwnerStamp: readOwner, assertWritable: () => { assert.ok(!state.held); lease.assertCurrent(); } });
   const server = createHostServer({ instanceId: instance, token, ipcRoute, events: createEventHub(),
     nativeWindowPublicKey: await pairedKey(instance), readSessionOwnerStamp: readOwner,
@@ -208,7 +215,7 @@ async function fixture(context: TestContext) {
     assert.ok(delayTrace && delayTrace.first.some(ms => ms > 0));
     t.diagnostic('positive fs delay ms=' + Math.max(...delayTrace.first));
   }
-  return { t, state, queue, maker, owners, registered, hooks, cancelled, cancelGate, window, session, stored, clearedAt,
+  return { t, state, queue, maker, owners, registered, hooks, cancelled, cancelGate, clearedNotifications, opened, window, session, stored, clearedAt,
     projection: (id: string) => queue.projection(id) as Projection };
 }
 
@@ -403,12 +410,139 @@ test('cancel usage-limit wait rechecks its original window before taking the sto
   }
 });
 
+test('update text keeps the message reference device, ignores local trusted contexts and stamps a local edit', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'text-refs';
+  await f.session(id);
+  const message = { sessionId: 's2', messageClientId: 'm1', deviceId: 'dev-B' };
+  await f.queue.enqueue(id, { clientId: 'row', text: 'see cindy://session/s2?message=m1', sessionRefs: [message],
+    fromMobileClient: true, sourceDevice: { id: 'phone', name: 'Phone' } });
+  const a = await f.window('main');
+  const text = 'edited: see cindy://session/s2?message=m1 and cindy://session/s3';
+  const forged = [{ sessionId: 's2', messageClientId: 'm1', deviceId: 'dev-B', forged: 'trusted-context-marker' }];
+  ok(await a.call('maker:input:update-text', id, 'row', text, [message], forged, { sessionRefDevices: { s3: 'dev-C' } }));
+  const [row] = await loadAgentInputQueueSnapshot(id);
+  assert.equal(row?.text, text);
+  assert.deepEqual(row?.sessionRefs, [message]);
+  assert.deepEqual(row?.sessionRefDevices, { s3: 'dev-C' });
+  assert.equal(row?.fromMobileClient, undefined);
+  assert.equal(row?.sourceDevice, undefined);
+  assert.ok(!JSON.stringify(row).includes('trusted-context-marker'));
+  ok(await a.call('maker:input:update-text', id, 'row', 'legacy edit cindy://session/s2?message=m1'));
+  const [legacy] = await loadAgentInputQueueSnapshot(id);
+  assert.equal(legacy?.text, 'legacy edit cindy://session/s2?message=m1');
+  assert.deepEqual(legacy?.sessionRefs, [message]);
+  ok(await a.call('maker:input:update-text', id, 'row', 'gap edit cindy://session/s3', null, null, { sessionRefDevices: { s3: 'dev-C' } }));
+  const [gap] = await loadAgentInputQueueSnapshot(id);
+  assert.equal(gap?.text, 'gap edit cindy://session/s3');
+  assert.equal(gap?.sessionRefs, undefined);
+  assert.deepEqual(gap?.sessionRefDevices, { s3: 'dev-C' });
+  ok(await a.call('maker:input:update-text', id, 'row', '   '));
+  assert.deepEqual(await f.stored(id), ['gap edit cindy://session/s3']);
+});
+
+test('update text refuses malformed references and unknown rows without persisting', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'text-params';
+  await f.session(id, ['row']);
+  const a = await f.window('main');
+  const many = Array.from({ length: 9 }, (_, index) => ({ sessionId: 's' + index }));
+  for (const args of [
+    [id, 'row', 1], [id, 'row', 'x', many], [id, 'row', 'x', [{ sessionId: 's' }, { sessionId: 's' }]],
+    [id, 'row', 'x', [{ sessionId: 's', deviceId: '' }]], [id, 'row', 'x', [{ sessionId: 's', messageClientId: 7 }]],
+    ['', 'row', 'x'], [id, '', 'x'],
+  ]) {
+    const reply = await a.call('maker:input:update-text', ...args);
+    refused(reply);
+    assert.equal(reply.body.error?.code, 'INVALID_PARAMS', JSON.stringify(args));
+  }
+  assert.deepEqual(ok(await a.call('maker:input:update-text', id, 'missing', 'ghost')).pendingQueue.map(row => row.text), ['row']);
+  assert.deepEqual(await f.stored(id), ['row']);
+});
+
+test('update text commits only while its window, writer and owner stay current and two windows serialize', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'text-loss';
+  await f.session(id, ['row', 'other']);
+  const a = await f.window('main'), b = await f.window('secondary');
+  (await Promise.all([a.call('maker:input:update-text', id, 'row', 'from-a'), b.call('maker:input:update-text', id, 'row', 'from-b')])).forEach(ok);
+  assert.deepEqual(await f.stored(id), ['from-b', 'other']);
+  for (const loss of ['window', 'hold', 'owner'] as const) {
+    const g = gate();
+    f.hooks.readSession = g.wait;
+    const page = loss === 'window' ? a : b;
+    const ahead = page.call('maker:input:update-content', id, 'other', { clientId: 'other', text: 'ahead-' + loss });
+    await g.entered;
+    const admitted = Promise.withResolvers<void>();
+    f.hooks.admitted = admitted.resolve;
+    const pending = page.call('maker:input:update-text', id, 'row', 'lost-' + loss, [{ sessionId: 's2', messageClientId: 'm1', deviceId: 'dev-B' }]);
+    try {
+      assert.equal(await Promise.race([admitted.promise.then(() => 'admitted' as const),
+        pending.then(() => 'settled' as const, () => 'settled' as const)]), 'admitted', loss);
+    } catch (error) {
+      g.release();
+      await Promise.allSettled([ahead, pending]);
+      throw error;
+    } finally {
+      f.hooks.admitted = () => {};
+    }
+    if (loss === 'window') ok(await a.retire());
+    if (loss === 'hold') f.state.generation++;
+    if (loss === 'owner') commitVolatileAppSession('cloud', 'successor');
+    g.release();
+    refused(await ahead);
+    refused(await pending);
+    assert.deepEqual(await f.stored(id), ['from-b', 'other'], loss);
+    f.hooks.readSession = async () => {};
+  }
+});
+
 test('input queue controls refuse device-link callers before reading the queue', async () => {
-  const bindings = bindInputQueue(() => assert.fail('owner captured'));
+  const bindings = bindQueueEdits(() => assert.fail('owner captured'));
   const req = { owner: { dataOwnerId: 'fixture', ownerGeneration: 1 } } as unknown as HostIpcHandlerContext;
   for (const [channel, binding] of Object.entries(bindings)) {
     await assert.rejects(async () => runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel }, () => binding(['s'], req)),
       { code: 'PERMISSION_DENIED' }, channel);
   }
   assert.equal(Object.keys(bindings).sort().join(), entries.map(entry => entry.channel).sort().join());
+});
+
+test('companion clear boundary advances monotonically, preserves later session state on repeat, and clearSession notifies companion sync', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'companion-clear';
+  await f.session(id, ['queued-before-clear']);
+  f.opened.db.prepare('UPDATE sessions SET sdk_session_id = ?, list_preview = ?, list_message_count = ? WHERE id = ?')
+    .run('sdk-old', 'old preview', 4, id);
+
+  await assert.rejects(
+    () => f.queue.applyCompanionClearBoundary(id, 5_000, () => { throw new Error('HOME_LOST'); }),
+    /HOME_LOST/,
+  );
+  assert.equal(f.clearedAt(id), null);
+
+  const first = await f.queue.applyCompanionClearBoundary(id, 5_000, () => {});
+  assert.equal(first, true);
+  assert.equal(f.clearedAt(id), 5_000);
+  assert.deepEqual(await f.stored(id), []);
+  const afterFirst = f.opened.db.prepare('SELECT sdk_session_id, list_preview, list_message_count FROM sessions WHERE id = ?').get(id) as { sdk_session_id: string | null; list_preview: string | null; list_message_count: number | null };
+  assert.equal(afterFirst.sdk_session_id, null);
+  assert.equal(afterFirst.list_preview, null);
+  assert.equal(afterFirst.list_message_count, null);
+
+  f.opened.db.prepare('UPDATE sessions SET sdk_session_id = ?, list_preview = ?, list_message_count = ? WHERE id = ?')
+    .run('sdk-new', 'post-clear preview', 9, id);
+  const repeated = await f.queue.applyCompanionClearBoundary(id, 5_000, () => {});
+  assert.equal(repeated, false);
+  const older = await f.queue.applyCompanionClearBoundary(id, 3_000, () => {});
+  assert.equal(older, false);
+  const preserved = f.opened.db.prepare('SELECT sdk_session_id, list_preview, list_message_count FROM sessions WHERE id = ?').get(id) as { sdk_session_id: string | null; list_preview: string | null; list_message_count: number | null };
+  assert.equal(preserved.sdk_session_id, 'sdk-new');
+  assert.equal(preserved.list_preview, 'post-clear preview');
+  assert.equal(preserved.list_message_count, 9);
+
+  const win = await f.window('main');
+  const nextAt = new Date(10_000).toISOString();
+  ok(await win.call('maker:input:clear-session', id, nextAt));
+  assert.equal(f.clearedAt(id), 10_000);
+  assert.deepEqual(f.clearedNotifications, [{ id, boundary: 10_000 }]);
 });

@@ -1,3 +1,4 @@
+import type { StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -12,7 +13,7 @@ import {
   evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, isManagedStartFailure, profileWitnessScope,
   sameCheckpointRecord, spawnNotStartedError, verifyAdoptedRebootRoute, type RecoveryWitness,
 } from './profileHandoverRecoveryCore.js';
-import { AdmissionError, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
+import { AdmissionError, admissionDiagnosticCode, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import {
   authenticateCutoverClient, cutoverScope, probeIncompatibleHost, retirementFileIdentity, type CutoverEndpoint,
 } from './host-cutover-launch.js';
@@ -29,6 +30,7 @@ import {
   resolveVerifiedWindowsPhysicalPath,
   sameVerifiedWindowsPhysicalPath,
 } from './windowsPhysicalPathCore.js';
+import { isWindowsUpdateRunning } from './windowsUpdateLock.js';
 
 type Context = Readonly<{
   packaged: boolean;
@@ -504,12 +506,12 @@ function verifyLinuxTarget(paths: LinuxPaths, allowPending: boolean): 'sealed' |
   }
 }
 
-export async function managedRoute(input: Installation, result?: string) {
+export async function managedRoute(input: Installation, result?: string, diagnostic?: StartupDiagnostic) {
   const { paths, target, file } = locations(input);
   if (result && result !== 'CLIENT') {
     if (result === 'REBOOT') {
       const checkpoint = loadCheckpoint(input);
-      if (isHostProfileAdopted(target)) {
+      if (isHostProfileAdopted(target, diagnostic)) {
         requireMatch(input.platform !== 'linux');
         const expectedRelease = expectedReleaseFor(input);
         const probe = await probeHostEndpoint(target, expectedRelease);
@@ -546,7 +548,7 @@ export async function managedRoute(input: Installation, result?: string) {
     if (result === 'BUSY') throw recoveryFailure('BUSY');
     throw recoveryFailure('VERIFY');
   }
-  if (isHostProfileAdopted(target)) {
+  if (isHostProfileAdopted(target, diagnostic)) {
     if (input.platform === 'linux' && verifyLinuxTarget(paths, !result) === 'pending') return 'coordinate';
     const probe = await probeHostEndpoint(target, expectedReleaseFor(input));
     if (probe.status === 'live') return 'attach';
@@ -623,13 +625,15 @@ export async function enterManagedDesktop(
   resources: string,
   verify: () => Promise<(() => void) & { readonly release?: CutoverReleaseIdentity }>,
   result?: string,
+  diagnostic?: StartupDiagnostic,
 ) {
   try {
+    if (input.platform === 'win32' && isWindowsUpdateRunning(input)) return 'coordinate';
     const check = await verify();
     const verifiedInput: Installation = check.release && input.commit === undefined
       ? { ...input, commit: check.release.commit }
       : input;
-    const route = await managedRoute(verifiedInput, result);
+    const route = await managedRoute(verifiedInput, result, diagnostic);
     check();
     if (route === 'attach') return route;
     assertSamePhysicalFile(process.execPath, bundle(resources, input).desktop, input.platform);
@@ -643,6 +647,7 @@ export async function enterManagedDesktop(
     return route;
   } catch (error) {
     if (error instanceof AdmissionError) throw error;
+    diagnostic?.('managed-route', admissionDiagnosticCode(error));
     throw recoveryFailure('VERIFY');
   }
 }

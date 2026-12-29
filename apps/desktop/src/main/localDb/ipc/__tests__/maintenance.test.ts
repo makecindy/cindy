@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DbClient } from '../../client/DbClient';
+import type { ScanAggregateRow } from '../../dbSlimmingProcessProtocol';
 import { archiveCutoffForAge, createDbMaintenanceCommands } from '../maintenance';
 import {
   dbSlimmingRequestPath,
@@ -39,7 +40,7 @@ function createHarness() {
   let owner = { ownerId: 'owner-1', scopeKey: 'scope-1' };
   let dbClientOwnerId: string | null = owner.ownerId;
   let canSchedule = true;
-  const scanDatabase = vi.fn(async () => ({
+  const scanDatabase = vi.fn(async (): Promise<ScanAggregateRow> => ({
     activeTaskCount: 0,
     deletedTaskCount: 1,
     archivedTaskCount: 2,
@@ -435,5 +436,27 @@ describe('local database maintenance IPC', () => {
       '[PRECONDITION_FAILED]',
     );
     expect(harness.scanDatabase).not.toHaveBeenCalled();
+  });
+
+  it('forwards auxReclaimable counts and allows scheduling when only auxiliary cleanup targets exist', async () => {
+    const harness = createHarness();
+    harness.scanDatabase.mockResolvedValueOnce({
+      activeTaskCount: 0,
+      deletedTaskCount: 0,
+      archivedTaskCount: 0,
+      messageCount: 0,
+      estimatedMessageBytes: 0,
+      auxReclaimableCount: 12,
+      auxReclaimableBytes: 40_960,
+    });
+
+    const scan = await harness.handlers.scan({ archiveAgeMonths: '7-days' });
+    expect(scan.auxReclaimableCount).toBe(12);
+    expect(scan.auxReclaimableBytes).toBe(40_960);
+
+    await expect(
+      harness.handlers.schedule({ scanId: scan.scanId, backupEnabled: true }),
+    ).resolves.toEqual({ scheduled: true });
+    expect(harness.relaunch).toHaveBeenCalledTimes(1);
   });
 });

@@ -10,7 +10,11 @@ it('captures ownership before storage, emits only successful write and consolida
     write = vi.fn(async () => ({ ok: true, filename: 'feedback_test.md' }));
   const context = { sessionId: 'origin', memoryScopeKey: 'bot:test', workingDir: '/unused' };
   const beginWrite = vi.fn(() => receipt);
-  const store = { write, consolidate: write, read: async () => ({}), resolveFilename: async () => 'feedback_test.md' };
+  const store = {
+    write, consolidate: write,
+    read: async (filename: string) => ({ filename, frontmatter: { updatedAt: '2026-01-01T00:00:00Z' } }),
+    resolveFilename: async () => 'feedback_test.md',
+  };
   const deps = {
     beginWrite,
     workdir: '/unused',
@@ -59,7 +63,7 @@ it('emits a receipt for a write to another project, without claiming it is the t
     consolidate: async () => ({ ok: true, filename: 'feedback_test.md', deletedSources: [source] }),
     read: async (filename: string) => {
       if (filename !== source) throw new MemoryError('not-found', filename);
-      return { filename };
+      return { filename, frontmatter: { updatedAt: '2026-01-01T00:00:00Z' } };
     },
     list: async () => [],
     resolveFilename: async () => 'feedback_test.md',

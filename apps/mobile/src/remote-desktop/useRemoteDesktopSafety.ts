@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
-import type {
-  ClipboardSyncIntent,
-  RemoteDesktopCapabilities,
-  RemoteDesktopLease,
-  RemoteDesktopRequest,
+import { AppState, Platform } from "react-native";
+import {
+  supportsRemoteDesktopPrivacyStart,
+  type ClipboardSyncIntent,
+  type RemoteDesktopCapabilities,
+  type RemoteDesktopLease,
+  type RemoteDesktopRequest,
 } from "@cindy/device-link";
 import { remotePresentation } from "../../modules/cindy-remote-presentation/src";
 import { useRemoteDesktopPreference } from "./useLockOnExitPreference";
@@ -33,6 +34,8 @@ export function useRemoteDesktopSafety(
   ) => Promise<T>,
   lockOnExit = false,
   singleWindow = false,
+  viewOnly = false,
+  viewOnlyRef?: { readonly current: boolean },
 ) {
   const [privacy, setPrivacy, privacyLoaded, readPrivacy] = useRemoteDesktopPreference(
     deviceId,
@@ -63,8 +66,9 @@ export function useRemoteDesktopSafety(
     );
     return () => listener.remove();
   }, []);
-  const latest = useRef({ lease, focused, connected });
-  latest.current = { lease, focused, connected };
+  const isViewOnly = () => viewOnlyRef?.current ?? viewOnly;
+  const latest = useRef({ lease, focused, connected, viewOnly });
+  latest.current = { lease, focused, connected, viewOnly: isViewOnly() };
   const syncSupported =
     caps?.clipboardSync === true &&
     !!remotePresentation?.clipboardVersion &&
@@ -92,6 +96,18 @@ export function useRemoteDesktopSafety(
     localPermissionDenied.current = false;
     setClipboardNotice(null);
   }, [deviceId]);
+  useEffect(() => {
+    if (!viewOnly) return;
+    syncBaseline.current.value = { local: "", remote: "" };
+    const enabledLease = hostEnabledLease.current;
+    if (!enabledLease) return;
+    hostEnabledLease.current = null;
+    void request({
+      op: "clipboardSync",
+      lease: enabledLease,
+      enabled: false,
+    }).catch(() => {});
+  }, [viewOnly, request]);
   useEffect(() => {
     if (!lease?.controlling || !connected || !syncSupported)
       hostEnabledLease.current = null;
@@ -183,6 +199,7 @@ export function useRemoteDesktopSafety(
       !lease ||
       !connected ||
       !lease.controlling ||
+      isViewOnly() ||
       !focused ||
       !foreground ||
       !syncSupported
@@ -195,6 +212,7 @@ export function useRemoteDesktopSafety(
       manualDepth.current === 0 &&
       latest.current.lease?.lease === lease.lease &&
       latest.current.lease.controlling &&
+      !isViewOnly() &&
       latest.current.connected &&
       latest.current.focused &&
       AppState.currentState === "active";
@@ -228,6 +246,7 @@ export function useRemoteDesktopSafety(
           } else if (
             stage === "computer-to-phone-complete" ||
             stage === "unchanged-content" ||
+            stage === "content-cleared" ||
             stage === "content-empty"
           )
             setClipboardNotice((value) =>
@@ -240,8 +259,12 @@ export function useRemoteDesktopSafety(
         request: guardedRequest,
         localVersion: () => remotePresentation!.clipboardVersion!(),
         readLocal: () => remotePresentation!.readClipboard!(),
-        writeLocal: (json, version) =>
-          remotePresentation!.syncClipboard!(json, version),
+        writeLocal: (json, version) => {
+          check();
+          return remotePresentation!.syncClipboard!(json, version);
+        },
+        localEmptyIsCleared: Platform.OS === "ios",
+        remoteClear: caps?.clipboardClear === true,
       },
       syncBaseline.current.value,
     );
@@ -331,11 +354,13 @@ export function useRemoteDesktopSafety(
     deviceId,
     lease?.lease,
     lease?.controlling,
+    viewOnly,
     connected,
     focused,
     foreground,
     syncSupported,
     caps?.clipboardInline,
+    caps?.clipboardClear,
     request,
   ]);
   const syncClipboardNow = useCallback(async (intent?: ClipboardSyncIntent) => {
@@ -360,6 +385,8 @@ export function useRemoteDesktopSafety(
           localWritten: undefined,
           remoteWritten: undefined,
           localDenied: undefined,
+          localConcealed: undefined,
+          syncedCopy: undefined,
           initial: undefined,
         });
         return result;
@@ -374,7 +401,9 @@ export function useRemoteDesktopSafety(
     privacy,
     requirePrivacy,
     privacyActive: protectedDesktop ? lease?.privacyActive === true : privacyActive,
-    privacyAvailable: privacyLoaded && caps?.privacyScreen === true,
+    privacyAvailable: privacyLoaded && (protectedDesktop
+      ? supportsRemoteDesktopPrivacyStart(caps)
+      : caps?.privacyScreen === true),
     onPrivacy: setPrivacy,
     clipboardSyncSupported: syncSupported,
     syncClipboardNow,

@@ -27,7 +27,7 @@ export function GhostMediaLightboxHost({
 
   if (media == null) return null;
   if (media.kind === 'video') {
-    return <VideoLightbox src={media.src} onClose={() => setMedia(null)} />;
+    return <VideoLightbox src={media.src} sessionId={media.originSessionId} onClose={() => setMedia(null)} />;
   }
   return (
     <ImageLightbox src={media.src} onClose={() => setMedia(null)} sessionId={media.originSessionId}

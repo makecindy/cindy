@@ -26,6 +26,7 @@ import {
   patchBuildGradleSigning,
   patchGradlePropertiesMemory,
 } from './lib/android-local.mjs';
+import { archiveNativeSymbols } from './lib/android-native-symbols.mjs';
 import { resolveJavaRuntimeEnv } from './java-runtime-env.mjs';
 import { clearBundlerCache } from './lib/bundler-cache.mjs';
 import {
@@ -167,6 +168,7 @@ function buildAndroidArtifacts(env, region, artifactKinds) {
 
   const artifacts = {};
   const mappings = {};
+  const variants = [];
   if (artifactKinds.includes('apk')) {
     const apkVariant = region.authRegion === 'global' ? 'websiteRelease' : 'release';
     artifacts.apk = findSingleArtifact(
@@ -175,6 +177,7 @@ function buildAndroidArtifacts(env, region, artifactKinds) {
       '.apk',
       region.authRegion === 'global' ? 'assembleWebsiteRelease' : 'assembleRelease',
     );
+    variants.push(apkVariant);
     const apkMapping = join(androidDir, 'app/build/outputs/mapping', apkVariant, 'mapping.txt');
     if (existsSync(apkMapping)) mappings[apkVariant] = apkMapping;
   }
@@ -184,10 +187,11 @@ function buildAndroidArtifacts(env, region, artifactKinds) {
       '.aab',
       'bundlePlayRelease',
     );
+    variants.push('playRelease');
     const aabMapping = join(androidDir, 'app/build/outputs/mapping/playRelease/mapping.txt');
     if (existsSync(aabMapping)) mappings.playRelease = aabMapping;
   }
-  return { androidDir, artifacts, mappings, javaEnv };
+  return { androidDir, artifacts, mappings, variants, javaEnv };
 }
 
 function locateAapt2() {
@@ -441,6 +445,15 @@ async function main() {
   }
   const runtimeVersion = uniqueRuntimeVersions[0];
   if (region.authRegion === 'global') validateDistributionPermissions(built.artifacts);
+
+  const symbols = resolve(MOBILE_DIR, 'artifacts/android-native-symbols', rawRegion, String(versionCode));
+  try {
+    const { archived, missing, dynamic } = archiveNativeSymbols(built.androidDir, built.variants, symbols);
+    log(`  Native 符号归档 ${archived} 个库，其中仅动态符号 ${dynamic} 个，缺失或已剥离 ${missing} 项，私有目录 ${symbols}`);
+    if (!archived) log('  警告：本次无可用 Native 符号，请检查 NDK 和 Gradle 中间产物。');
+  } catch {
+    log('  警告：Native 符号归档未完成，请检查 ANDROID_NDK_HOME 和归档目录。');
+  }
 
   const finalArtifacts = { ...built.artifacts };
   const finalMappings = { ...built.mappings };

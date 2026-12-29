@@ -1,4 +1,4 @@
-import { classifyVisionCapability, findCatalogModel, type AgentKind, type Catalog } from '@cindy/model-providers';
+import { classifyVisionCapability, findCatalogModel, type AgentKind, type Catalog, type CatalogModel } from '@cindy/model-providers';
 import type { EngineKind, UserMessage } from '@cindy/maker-core';
 import { createModelImageInputUnsupportedError } from '../../shared/inputError.js';
 import { sessionModelInterface } from './session-model-interface.js';
@@ -25,6 +25,37 @@ export interface SessionImageInputDeps {
 
 export function userMessageContainsImage(message: UserMessage): boolean {
   return Array.isArray(message.content) && message.content.some((block) => block.type === 'image');
+}
+
+function declaredImageInput(metadata: Partial<Pick<CatalogModel, 'supportsImageInput' | 'modalities'>>): boolean | undefined {
+  return metadata.supportsImageInput ?? metadata.modalities?.input.includes('image');
+}
+
+export function isTextOnlyCodexRoute(input: {
+  sessionId: string;
+  providerId: string;
+  model: string;
+  catalog: Pick<Catalog, 'providers' | 'modelRegistry'>;
+}): boolean {
+  const provider = input.catalog.providers.find((entry) => entry.id === input.providerId);
+  const model = findCatalogModel(provider, input.model, 'codex', { exact: true });
+  if (!model) return false;
+  try {
+    const pinned = sessionModelInterface(
+      input.sessionId,
+      input.providerId,
+      'codex',
+      model,
+      input.catalog.modelRegistry,
+      undefined,
+      { pinnedOnly: true },
+    );
+    if (declaredImageInput(pinned?.defaults ?? model) !== false) return false;
+    return pinned !== undefined || !model.availableInterfaces?.some(({ defaults, profileId }) =>
+      profileId !== model.selectedInterface?.profileId && declaredImageInput(defaults) !== false);
+  } catch {
+    return false;
+  }
 }
 
 export function resolveSessionSupportsImageInput(input: {
@@ -58,16 +89,12 @@ export function resolveSessionSupportsImageInput(input: {
         undefined,
         { readOnly: true },
       );
-      if (selected?.defaults.supportsImageInput !== undefined) {
-        return selected.defaults.supportsImageInput;
-      }
-      if (selected?.defaults.modalities) {
-        return selected.defaults.modalities.input.includes('image');
-      }
+      const selectedImageInput = selected ? declaredImageInput(selected.defaults) : undefined;
+      if (selectedImageInput !== undefined) return selectedImageInput;
     } catch {
     }
-    if (catalogModel.supportsImageInput !== undefined) return catalogModel.supportsImageInput;
-    if (catalogModel.modalities) return catalogModel.modalities.input.includes('image');
+    const catalogImageInput = declaredImageInput(catalogModel);
+    if (catalogImageInput !== undefined) return catalogImageInput;
     const capability = classifyVisionCapability(catalogModel.id);
     return capability === 'unknown' ? null : capability === 'vision';
   }

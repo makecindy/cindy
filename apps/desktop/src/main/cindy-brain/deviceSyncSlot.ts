@@ -9,7 +9,7 @@ import {
   decryptDeviceSyncBytes,
   isValidDeviceSyncPublicKey,
 } from '../device-sync-keys/crypto.js';
-import type { DeviceSyncKeyStore } from '../device-sync-keys/keyStore.js';
+import type { DeviceSyncKeyStore } from '../device-sync-keys/keyStoreCore.js';
 
 const MAX_BYTES = PLUGIN_SYNC_MAX_BYTES;
 const TIMEOUT_MS = 30_000;

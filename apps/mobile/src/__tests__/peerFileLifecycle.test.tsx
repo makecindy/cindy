@@ -3,13 +3,15 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentNetSessionLinks, type SessionHandle } from "@cindy/agent-net/portable";
+import { BACKGROUND_STOP_GRACE_MS } from "@/device-link/backgroundConnection";
 import { PeerFileTransport } from "@/device-link/peerFileTransport";
 import { createMediaReadWindow } from "@/device-link/peerReadWindow";
 import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
-import { createDirectRuntimeBridge, parseFilePeerRequest, readDeviceFile } from "@cindy/device-link";
+import { createDirectRuntimeBridge, parseFilePeerRequest, parsePeerAttachmentRef, readDeviceFile } from "@cindy/device-link";
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { installMobileAgentNetMedia } from "@/device-link/agentNetMediaRegistry";
 import { installPeerStreamTransport, PEER_FILE_DISK_RESERVE_BYTES, resetMobilePeer } from "@/device-link/peerFileRegistry";
+import { revokedDevicesStore } from "@/device-link/revokedDevicesStore";
 import { setActiveSelfHostedRelay } from "@/device-link/selfHostedRelayRouting";
 import { parseAttachmentOssRef } from "@/session/attachmentOssRef";
 import { uploadMobileAttachmentFromFile } from "@/session/mobileAttachmentUpload";
@@ -20,6 +22,9 @@ const state = vi.hoisted(() => ({
   diskSpace: 10 * 1024 ** 3,
   sessionBound: true,
   accountGeneration: 1,
+  isAuthenticated: true,
+  realm: "global",
+  userCloseEpoch: 0,
   status: "online",
   connectionEpoch: 1,
   mounted: false,
@@ -28,7 +33,8 @@ const state = vi.hoisted(() => ({
   upload: undefined as any,
   read: undefined as any,
   download: undefined as any,
-  cache: { read: vi.fn(), store: vi.fn(), prune: vi.fn(), invalidate: vi.fn() },
+  cache: { read: vi.fn(), store: vi.fn(), prune: vi.fn(), invalidate: vi.fn() } as Record<string, ReturnType<typeof vi.fn>>,
+  adopt: vi.fn(),
   deleted: vi.fn(),
   reset: undefined as any,
   commands: [] as any[],
@@ -36,6 +42,7 @@ const state = vi.hoisted(() => ({
   open: vi.fn(),
   stats: vi.fn(),
   holdReceive: false,
+  rejectReadOnClose: null as (() => void) | null,
   rangeFile: undefined as any,
   debug: false,
   log: vi.fn(),
@@ -75,6 +82,10 @@ vi.mock("react-native-webview", async () => {
           const message = JSON.parse(match[1]);
           state.commands.push(message);
           if (message.action === "receive" && state.holdReceive) return;
+          if (message.action === "close" && state.rejectReadOnClose) {
+            state.rejectReadOnClose();
+            state.rejectReadOnClose = null;
+          }
           const reply = (value: string) => {
             props.onMessage({
               nativeEvent: {
@@ -147,6 +158,7 @@ vi.mock("expo-file-system", () => ({
   File: class {
     uri = "/staging";
     exists = true;
+    get size() { return state.written.reduce((sum, n) => sum + n, 0); }
     create() {}
     open() {
       let currentOffset = 0;
@@ -168,12 +180,13 @@ vi.mock("expo-file-system", () => ({
   Paths: { cache: "/cache", get availableDiskSpace() { return state.diskSpace; } },
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `id-${++state.sequence}` }));
+vi.mock("@/device-link/videoRangeCache", () => ({ adoptDownloadPrefix: state.adopt }));
 vi.mock("@/device-link/peerFileCache", () => ({
   createPeerFileCache: async () => state.cache,
 }));
 vi.mock("@/auth/AuthContext", () => ({
   useAuth: () => ({
-    isAuthenticated: true,
+    isAuthenticated: state.isAuthenticated,
     user: { id: "a" },
     accountGeneration: state.accountGeneration,
   }),
@@ -184,12 +197,13 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
     status: state.status,
     invoke: state.rpc,
     openLink: state.open,
+    getUserCloseEpoch: (deviceId: string) => deviceId === "device" ? state.userCloseEpoch : 0,
   }),
 }));
 vi.mock("@/config/env", () => ({
   DEVICE_LINK_API_BASE_URL: "https://example.test",
   getOfficialDeviceLinkApiBaseUrl: () => "https://example.test",
-  getActiveMobileSessionRealm: () => "global",
+  getActiveMobileSessionRealm: () => state.realm,
   setDeviceLinkApiBaseOverride: () => {},
 }));
 vi.mock("@cindy/device-link", async (original) => ({
@@ -247,12 +261,16 @@ beforeEach(() => {
   state.diskSpace = 10 * 1024 ** 3;
   state.sessionBound = true;
   state.accountGeneration = 1;
+  state.isAuthenticated = true;
+  state.realm = "global";
+  state.userCloseEpoch = 0;
   state.status = "online";
   state.connectionEpoch = 1;
   state.mounted = false;
   state.app = "active";
   state.commands = [];
   state.holdReceive = false;
+  state.rejectReadOnClose = null;
   state.rangeFile = undefined;
   state.debug = false;
   state.written = [];
@@ -326,14 +344,14 @@ it("opens lazily, keeps negotiated connection idle and releases the host on back
   expect(offers()).toHaveLength(1);
   act(() => { state.app = "inactive"; state.change("inactive"); });
   expect(await read()).toEqual({ ok: true, result: "preview" });
-  act(() => { state.app = "background"; state.change("background"); vi.advanceTimersByTime(2499); });
+  act(() => { state.app = "background"; state.change("background"); vi.advanceTimersByTime(BACKGROUND_STOP_GRACE_MS - 1); });
   act(() => { state.app = "active"; state.change("active"); });
   expect(await read()).toEqual({ ok: true, result: "preview" });
   expect(offers()).toHaveLength(1);
   act(() => {
     state.app = "background";
     state.change("background");
-    vi.advanceTimersByTime(2500);
+    vi.advanceTimersByTime(BACKGROUND_STOP_GRACE_MS);
   });
   expect(closes()).toHaveLength(1);
   expect(state.read).toBeUndefined();
@@ -417,7 +435,7 @@ it.each(["background", "reset", "owner-change", "abort"] as const)("guards a lat
     if (cause === "background") {
       state.app = "background";
       state.change("background");
-      vi.advanceTimersByTime(2500);
+      vi.advanceTimersByTime(BACKGROUND_STOP_GRACE_MS);
     } else if (cause === "owner-change") {
       state.accountGeneration++;
       root.render(createElement(PeerFileTransport));
@@ -463,7 +481,7 @@ it.each([
     if (cause === "background") {
       state.app = "background";
       state.change("background");
-      vi.advanceTimersByTime(2500);
+      vi.advanceTimersByTime(BACKGROUND_STOP_GRACE_MS);
     } else if (cause === "offline") {
       state.status = "reconnecting";
       root.render(createElement(PeerFileTransport));
@@ -588,6 +606,47 @@ it("releases a cache hit invalidated just before its promise resumes", async () 
   expect(state.open).not.toHaveBeenCalled();
 });
 
+it.each([
+  { rateKiB: 4, remainingKiB: 257, fallback: true },
+  { rateKiB: 32, remainingKiB: 257, fallback: false },
+  { rateKiB: 4, remainingKiB: 256, fallback: false },
+])("checks sustained $rateKiB KiB/s with $remainingKiB KiB remaining after 15 seconds", async ({ rateKiB, remainingKiB, fallback }) => {
+  state.holdReceive = true;
+  const size = (15 * rateKiB + remainingKiB) * 1024;
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((...args) => args[2][0].action === "open"
+    ? Promise.resolve({ ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "text/html" })
+    : normal(...args));
+  const controller = new AbortController();
+  const progress = vi.fn();
+  const settled = vi.fn();
+  const transfer = state.download("device", "url", controller.signal, undefined, undefined, progress);
+  void transfer.then(settled, settled);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const receive = state.commands.find(c => c.action === "receive");
+    const bytes = rateKiB * 1024;
+    const chunk = Buffer.alloc(bytes).toString("base64");
+    for (let second = 0; second < 15; second++) {
+      act(() => message({ type: "write", id: `write-${second}`, args: [receive.args[0], second * bytes, chunk] }));
+      expect(progress).toHaveBeenLastCalledWith((second + 1) * bytes, size);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    if (fallback) {
+      expect(settled).toHaveBeenCalledWith(null);
+      expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "slow" }));
+      expect(closes()).toHaveLength(1);
+    } else {
+      expect(settled).not.toHaveBeenCalled();
+      expect(closes()).toHaveLength(0);
+    }
+  } finally {
+    controller.abort();
+    await transfer.catch(() => {});
+  }
+});
+
 it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths after %s without interrupting progress, then detects a stall", async (initial) => {
   state.holdReceive = true;
   state.debug = initial === "debug-enabled";
@@ -642,6 +701,184 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
   }
 });
 
+it("cools down queued downloads after an initial write followed by silence", async () => {
+  state.holdReceive = true;
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((...args) => args[2][0].action === "open"
+    ? Promise.resolve({ ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size: 1024 * 1024, mimeType: "text/html" })
+    : normal(...args));
+  const settled = vi.fn();
+  const queue = [1, 2, 3].map(n => state.download("device", `file-${n}`).then(settled));
+  const results = Promise.allSettled(queue);
+  await vi.advanceTimersByTimeAsync(1000);
+  const receive = state.commands.find(c => c.action === "receive");
+  act(() => message({ type: "write", id: "initial", args: [receive.args[0], 0, Buffer.alloc(65536).toString("base64")] }));
+  await vi.advanceTimersByTimeAsync(15999);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(settled).toHaveBeenCalledTimes(3);
+  await results;
+  expect(settled.mock.calls).toEqual([[null], [null], [null]]);
+  expect(state.commands.filter(c => c.action === "receive")).toHaveLength(1);
+  expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "stalled" }));
+});
+
+it.each(["alone", "queued", "pending read"])("finishes a slow playback range while bytes keep arriving (%s)", async mode => {
+  const queued = mode !== "alone";
+  let pendingRead: Promise<unknown> | undefined;
+  state.holdReceive = true;
+  const size = 1024 * 1024, version = "a".repeat(64);
+  state.rangeFile = { ticket: "b".repeat(36), size, mimeType: "video/mp4", version };
+  const range = { start: size, end: 2 * size - 1, version };
+  const progress = vi.fn();
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((...args) => args[2][0].action === "open"
+    ? Promise.resolve({ ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "text/html" })
+    : normal(...args));
+  const download = queued && state.download("device", "url");
+  await vi.advanceTimersByTimeAsync(0);
+  const pending = state.download("device", "video", undefined, undefined, undefined, progress, range);
+  await vi.advanceTimersByTimeAsync(0);
+  if (queued) {
+    const first = state.commands.find(c => c.action === "receive");
+    const bytes = 20 * 1024;
+    const chunk = Buffer.alloc(bytes).toString("base64");
+    for (let second = 0; second < 15; second++) {
+      if (mode === "pending read" && second === 13) {
+        state.invokeHandler = () => new Promise((_, reject) => { state.rejectReadOnClose = reject; });
+        pendingRead = read();
+        await vi.advanceTimersByTimeAsync(0);
+        state.invokeHandler = null;
+      }
+      act(() => message({ type: "write", id: `write-${second}`, args: [first.args[0], second * bytes, chunk] }));
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    await expect(download).resolves.toBeNull();
+    if (mode === "pending read") await expect(pendingRead).resolves.toBeNull();
+    expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "slow" }));
+  }
+  const receive = state.commands.filter(c => c.action === "receive")[queued ? 1 : 0];
+  expect(receive).toBeDefined();
+  for (let offset = 0; offset < size; offset += 20 * 1024) {
+    const bytes = Math.min(20 * 1024, size - offset);
+    const chunk = Buffer.alloc(bytes).toString("base64");
+    act(() => message({ type: "write", id: `range-${offset}`, args: [receive.args[0], offset, chunk] }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(progress).toHaveBeenLastCalledWith(offset + bytes, size);
+  }
+  act(() => message({ type: "reply", id: receive.id, ok: true, result: null }));
+  await expect(pending).resolves.toMatchObject({ size, version });
+});
+
+it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice", "cancelled"])("recovers only a matching interrupted mobile stream once (%s)", async mode => {
+  const delayed = mode === "near-end" || mode === "slow";
+  const size = delayed ? (64 + 64 + 64 + 256) * 1024 + Number(mode === "slow") : 256 * 1024;
+  const version = "a".repeat(64), abort = new AbortController();
+  const ranges: unknown[] = [], progress: number[] = [];
+  let disconnected = false, opens = 0;
+  const off = installPeerStreamTransport(() => mode !== "offline" || !disconnected, () => "direct", () => 320);
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") return { version: 1, streaming: true, sessionBound: true, rangeReads: true, streamTransport: true };
+    if (request.action === "stream-open") return { connection: String(++opens).repeat(36) };
+    if (request.action === "open") return { ticket: "a".repeat(36), version, size, mimeType: "video/mp4" };
+    if (request.action === "stream-rpc") {
+      const range = JSON.parse(request.payload).args[0].range;
+      ranges.push(range);
+      return JSON.stringify({ ok: true, result: { ticket: "b".repeat(36), size: size - range.start,
+        mimeType: "video/mp4", version: mode === "changed" ? "f".repeat(64) : version } });
+    }
+    if (request.action === "stream-read") {
+      if ((!disconnected && request.offset === 65536) || (disconnected && mode === "twice")) {
+        disconnected = true;
+        if (mode === "cancelled") abort.abort();
+        throw Object.assign(new Error("interrupted"), { code: mode === "revoked" ? "ACCESS_REVOKED" : "DEVICE_OFFLINE" });
+      }
+      if (delayed && request.ticket === "b".repeat(36)) {
+        if (request.offset === 65536) await new Promise(resolve => setTimeout(resolve, 14500));
+        if (request.offset >= 131072) await new Promise(resolve => setTimeout(resolve, 15500));
+      }
+      const remaining = size - (request.ticket === "b".repeat(36) ? 65536 : 0) - request.offset;
+      return Buffer.alloc(Math.min(request.maxBytes, remaining), 7).toString("base64");
+    }
+    return { ok: true };
+  });
+  try {
+    const job = state.download("device", "cindy-file://unit/resume.mp4", abort.signal, 1, undefined, (n: number) => progress.push(n));
+    if (mode === "cancelled") {
+      await expect(job).rejects.toThrow("FILE_PEER_CANCELLED");
+      expect(opens).toBe(1);
+      return;
+    }
+    if (delayed) await vi.advanceTimersByTimeAsync(16000);
+    const result = await job;
+    if (mode === "slow")
+      expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "slow" }));
+    if (mode === "resume" || mode === "near-end") {
+      expect(result).toMatchObject({ size, version });
+      expect(state.written.reduce((sum, n) => sum + n, 0)).toBe(size);
+      expect(progress).toEqual([...progress].sort((a, b) => a - b));
+    } else expect(result).toBeNull();
+    if (mode === "revoked" || mode === "offline") {
+      expect(ranges).toEqual([]);
+      expect(opens).toBe(1);
+    } else {
+      expect(ranges).toEqual([{ start: 65536, end: size - 1, version }]);
+      expect(opens).toBe(2);
+    }
+  } finally { off(); }
+});
+
+it.each(["gives way", "interrupted", "cancelled"])("keeps a large download that is %s and continues only the missing part", async mode => {
+  const MB = 1024 * 1024, size = 16 * MB, version = "a".repeat(64), key = `${"d".repeat(64)}-${version}-${size}`;
+  const metadata = { ossKey: "", size, mimeType: "application/zip", version, yieldsToReads: true };
+  const off = installPeerStreamTransport(() => true, () => "direct", () => 5);
+  const abort = new AbortController();
+  const opened: string[] = [];
+  let preview: Promise<unknown> | undefined;
+  let partial = false;
+  state.adopt.mockReset().mockImplementation(() => { partial = true; return true; });
+  Object.assign(state.cache, {
+    partialKey: vi.fn(async (_device: string, _url: string, file: { size: number }) => file.size === size ? key : undefined),
+    hasPartial: vi.fn(() => partial),
+    resumeDownload: vi.fn(async (_device, _url, _file, _active, _fetch, _progress, turn) => {
+      await turn(async () => { opened.push("range"); });
+      return { ossKey: "", size, mimeType: "application/zip", version };
+    }),
+  });
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") return { version: 1, streaming: true, sessionBound: true, rangeReads: true, streamTransport: true };
+    if (request.action === "stream-open") return { connection: "c".repeat(36) };
+    if (request.action === "open") {
+      const small = request.url.endsWith("preview.png");
+      opened.push(small ? "preview" : "download");
+      return { ticket: (small ? "b" : "a").repeat(36), version, size: small ? 4 : size, mimeType: small ? "image/png" : "application/zip" };
+    }
+    if (request.action === "stream-read") {
+      const total = request.ticket === "b".repeat(36) ? 4 : size;
+      if (total === size && request.offset >= 6 * MB) {
+        if (mode === "cancelled") abort.abort();
+        if (mode !== "gives way") throw Object.assign(new Error("interrupted"), { code: "DEVICE_OFFLINE" });
+        preview ??= state.download("device", "cindy-file://unit/preview.png", undefined, 2);
+      }
+      return Buffer.alloc(Math.max(0, Math.min(request.maxBytes, total - request.offset)), 7).toString("base64");
+    }
+    return { ok: true };
+  });
+  try {
+    const job = state.download("device", "cindy-file://unit/big.zip", abort.signal, 1, metadata);
+    if (mode === "cancelled") await expect(job).rejects.toThrow("FILE_PEER_CANCELLED");
+    else expect(await job).toMatchObject({ size, version });
+    await preview;
+    expect(state.adopt).toHaveBeenCalledExactlyOnceWith(key, "/staging");
+    expect(opened).toEqual({
+      "gives way": ["download", "preview", "range"], interrupted: ["download", "range"], cancelled: ["download"],
+    }[mode]);
+  } finally {
+    off();
+    for (const name of ["partialKey", "hasPartial", "resumeDownload"]) delete state.cache[name];
+  }
+});
+
 it.each([false, true])("downloads over the Agent-Net session when the computer offers stream transport, without WebRTC (range=%s)", async (range) => {
   const off = installPeerStreamTransport((device) => device === "device");
   const size = 300 * 1024, block = 256 * 1024;
@@ -674,15 +911,17 @@ it.each([false, true])("downloads over the Agent-Net session when the computer o
 });
 
 it.each([
-  ["relay" as const, 2],
-  ["direct" as const, 4],
-])("caps mobile stream-read pipelining on %s path to %d in-flight blocks", async (routePath, expectedMaxInFlight) => {
+  ["relay" as const, 2, null],
+  ["direct" as const, 4, 10],
+  ["direct" as const, 2, 320],
+])("starts mobile stream-read on %s with %d blocks at %s ms RTT", async (routePath, expectedMaxInFlight, rtt) => {
   const off = installPeerStreamTransport(
     (device) => device === "device",
     () => routePath,
+    () => rtt,
   );
   const block = 256 * 1024;
-  const size = 5 * block;
+  const size = 8 * block;
   let activeReads = 0;
   let maxInFlight = 0;
   let gateOpen = false;
@@ -713,11 +952,21 @@ it.each([
     await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
     await Promise.resolve();
     expect(pendingReads.length).toBe(expectedMaxInFlight);
+    if (rtt === 320) {
+      pendingReads.shift()!();
+      await vi.waitFor(() => expect(pendingReads.length).toBe(6));
+    }
     gateOpen = true;
     for (const release of pendingReads.splice(0)) release();
     const result = await download;
     expect(result).toMatchObject({ size, mimeType: "video/mp4" });
-    expect(maxInFlight).toBe(expectedMaxInFlight);
+    expect(maxInFlight).toBe(rtt === 320 ? 6 : expectedMaxInFlight);
+    if (rtt === 320) {
+      expect(state.written.slice(0, 3)).toEqual([65536, 65536, 262144]);
+      expect(state.written.reduce((sum, bytes) => sum + bytes, 0)).toBe(size);
+      const reads = state.rpc.mock.calls.filter(([, , [r]]) => r.action === "stream-read");
+      expect(reads.at(-1)?.[2][0]).toMatchObject({ offset: size, maxBytes: 1 });
+    }
   } finally {
     gateOpen = true;
     for (const release of pendingReads.splice(0)) release();
@@ -828,20 +1077,18 @@ it.each([
   }
 });
 
-it("ramps large relay downloads only after full pairs, starting over after a slow block", () => {
-  const window = createMediaReadWindow("relay", true);
-  expect(window.limit).toBe(2);
-  const limits = [1400, 1400, 1350, 1550, 1200, 1800, 1300, 2100, 1300, 1400]
-    .map(ms => { window.observe(ms); return window.limit; });
-  expect(limits).toEqual([2, 3, 3, 3, 3, 2, 2, 2, 2, 3]);
-  const unknown = createMediaReadWindow(null, true);
+it("keeps the playback window at two blocks when the path is unknown", () => {
+  const unknown = createMediaReadWindow(null);
   for (let i = 0; i < 8; i++) unknown.observe(300);
   expect(unknown.limit).toBe(2);
 });
 
-it.each([["image/jpeg", 4, 12], ["application/pdf", 2, 12], ["application/pdf", 3, 21]] as const)(
-  "bounds relay reads by file type and size and preserves ordered writes (%s, peak %i, %i blocks)",
-  async (mimeType, peak, count) => {
+it.each([
+  ["image/jpeg", 6, 12, 120], ["application/pdf", 6, 12, 120], ["application/pdf", 6, 21, 120],
+  ["image/jpeg", 2, 12, 5000], ["application/pdf", 2, 12, 5000], ["application/pdf", 2, 21, 5000],
+] as const)(
+  "bounds relay reads by measured speed and preserves ordered writes (%s, peak %i, %i blocks, %i ms)",
+  async (mimeType, peak, count, blockMs) => {
     const off = installPeerStreamTransport(() => true, () => "relay");
     const block = 256 * 1024;
     const size = count * block + 23;
@@ -855,15 +1102,15 @@ it.each([["image/jpeg", 4, 12], ["application/pdf", 2, 12], ["application/pdf", 
       offsets.push(request.offset);
       if (request.offset === size) return "";
       max = Math.max(max, ++active);
-      await new Promise(resolve => setTimeout(resolve, request.offset % (block * 2) ? 80 : 120));
+      await new Promise(resolve => setTimeout(resolve, request.offset % (block * 2) ? blockMs * 2 / 3 : blockMs));
       active--;
       return Buffer.alloc(Math.min(request.maxBytes, size - request.offset)).toString("base64");
     });
     try {
       const pending = state.download("device", "cindy-file://unit/original");
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(blockMs / 2);
       expect(offsets).toEqual([0, block]);
-      await vi.advanceTimersByTimeAsync(1500);
+      await vi.advanceTimersByTimeAsync(count * blockMs);
       expect(await pending).toMatchObject({ size, mimeType });
       expect(max).toBe(peak);
       expect(offsets).toEqual([...Array.from({ length: count + 1 }, (_, i) => i * block), size]);
@@ -892,7 +1139,7 @@ it.each(["", "AQ=="])("overlaps the EOF check with the last large relay blocks a
     await vi.advanceTimersByTimeAsync(100);
     if (eof) expect(await pending).toBeNull();
     else expect(await pending).toMatchObject({ size });
-    expect(eofAt).toEqual([13]);
+    expect(eofAt).toEqual([10]);
     expect(state.written).toEqual(Array(16).fill(block));
   } finally { off(); }
 });
@@ -1445,8 +1692,16 @@ it("requireDirectStream uploads over Agent-Net direct stream and never downgrade
     path = "relay";
     const viaRelay = await state.upload("device", "file:///cache/small.bin", metadata, undefined, undefined, { requireAgentNetStream: true });
     expect(viaRelay).toMatch(/^cindy-peer-attach:/);
+    for (const event of ["direct transfer connected", "peer attachment uploaded"]) {
+      expect(state.log).toHaveBeenCalledWith("debug", "files", event, expect.objectContaining({
+        path: "relay", requireDirectStream: false,
+      }));
+    }
     path = "direct";
     const ref = await state.upload("device", "file:///cache/direct.bin", metadata, undefined, undefined, { requireDirectStream: true });
+    expect(state.log).toHaveBeenCalledWith("debug", "files", "peer attachment uploaded", expect.objectContaining({
+      path: "direct", requireDirectStream: true,
+    }));
     expect(ref).toMatch(/^cindy-peer-attach:\/\//);
     expect(offers()).toHaveLength(0);
   } finally {
@@ -1870,5 +2125,350 @@ it.each(["relay-switch", "user-abort"] as const)(
     } finally {
       offStream();
     }
+  },
+);
+
+it.each(["stream", "webrtc"] as const)(
+  "keeps a peer attachment whose finish was accepted before a peer link reset (%s)",
+  async (transport) => {
+    setMobileAuthOwner("alice");
+    setActiveSelfHostedRelay(null);
+    const offStream = transport === "stream"
+      ? installPeerStreamTransport(
+          (device) => device === "device",
+          () => "direct",
+        )
+      : undefined;
+    const failure = Object.assign(new Error("AGENT_NET_NETWORK_ERROR"), {
+      status: 0,
+      code: "AGENT_NET_NETWORK_ERROR",
+    });
+    const cloudUpload = vi.fn(async () => { throw failure; });
+    const offMedia = transport === "stream"
+      ? installMobileAgentNetMedia({
+          available: (device) => device === "device",
+          requiresEncryption: () => true,
+          upload: cloudUpload,
+        })
+      : undefined;
+    const legacy = vi.fn();
+    state.uploadBytes = new Uint8Array([0x78, 0x78, 0x78, 0x78]);
+    const ticket = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const ops: string[] = [];
+    const cancelled: string[] = [];
+    let finishAccepted = false;
+    const handleRequest = (req: any) => {
+      if (!req) return { ok: true };
+      ops.push(req.op);
+      if (req.op === "begin") return { ticket };
+      if (req.op === "write") return { ok: true };
+      if (req.op === "finish") {
+        finishAccepted = true;
+        resetMobilePeer("device");
+        return { ok: true };
+      }
+      if (req.op === "cancel") {
+        cancelled.push(req.ticket);
+        return { ok: true };
+      }
+      return { ok: true };
+    };
+    if (transport === "stream") {
+      state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+        if (request.action === "caps") {
+          return {
+            version: 1,
+            streaming: true,
+            attachments: true,
+            streamAttachments: true,
+            streamTransport: true,
+            idleMs: 300_000,
+            sessionBound: true,
+          };
+        }
+        if (request.action === "stream-open") {
+          return { connection: "dddddddd-1111-4111-8111-111111111111" };
+        }
+        if (request.action === "stream-rpc") {
+          const parsed = JSON.parse(request.payload);
+          return JSON.stringify({
+            ok: true,
+            result: handleRequest(parsed.args?.[0]?.request),
+          });
+        }
+        return { ok: true };
+      });
+    } else {
+      state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+        if (request.action === "caps") {
+          return {
+            version: 1,
+            streaming: true,
+            attachments: true,
+            idleMs: 300_000,
+            sessionBound: true,
+          };
+        }
+        if (request.action === "offer") {
+          return { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" };
+        }
+        if (request.action === "close") return { ok: true };
+        return { ok: true };
+      });
+      state.invokeHandler = (rpc) => {
+        const req = rpc.args?.[0]?.request;
+        return handleRequest(req);
+      };
+    }
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: "report.pdf", size: 4, mimeType: "application/pdf" },
+        "file:///cache/report.pdf",
+        {
+          deviceId: "device",
+          token: "unit-unused-token",
+          deps: {
+            apiFetch: legacy,
+            readFileChunk: async (_uri, _position, length) =>
+              Buffer.alloc(length, 0x78).toString("base64"),
+          },
+        },
+      );
+      expect(finishAccepted).toBe(true);
+      expect(parsePeerAttachmentRef(attachment.path)?.ticket).toBe(ticket);
+      expect(ops).toEqual(["begin", "write", "finish"]);
+      expect(cancelled).toEqual([]);
+      expect(cloudUpload).not.toHaveBeenCalled();
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      state.invokeHandler = null;
+      offMedia?.();
+      offStream?.();
+      setActiveSelfHostedRelay(null);
+    }
+  },
+);
+
+type FinishTransport = "stream" | "webrtc";
+
+async function runFinishUpload(
+  transport: FinishTransport,
+  onFinish: () => void,
+  options?: { isActive?: () => boolean; direct?: boolean },
+) {
+  setMobileAuthOwner("alice");
+  setActiveSelfHostedRelay(null);
+  const offStream = transport === "stream"
+    ? installPeerStreamTransport(
+        (device) => device === "device",
+        () => "direct",
+      )
+    : undefined;
+  const failure = Object.assign(new Error("AGENT_NET_NETWORK_ERROR"), {
+    status: 0,
+    code: "AGENT_NET_NETWORK_ERROR",
+  });
+  const cloudUpload = vi.fn(async () => { throw failure; });
+  const offMedia = transport === "stream"
+    ? installMobileAgentNetMedia({
+        available: (device) => device === "device",
+        requiresEncryption: () => true,
+        upload: cloudUpload,
+      })
+    : undefined;
+  const legacy = vi.fn();
+  state.uploadBytes = new Uint8Array([0x78, 0x78, 0x78, 0x78]);
+  const ticket = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const ops: string[] = [];
+  const cancelled: string[] = [];
+  let finishAccepted = false;
+  const handleRequest = (req: any) => {
+    if (!req) return { ok: true };
+    ops.push(req.op);
+    if (req.op === "begin") return { ticket };
+    if (req.op === "write") return { ok: true };
+    if (req.op === "finish") {
+      finishAccepted = true;
+      void Promise.resolve().then(onFinish);
+      return { ok: true };
+    }
+    if (req.op === "cancel") {
+      cancelled.push(req.ticket);
+      return { ok: true };
+    }
+    return { ok: true };
+  };
+  if (transport === "stream") {
+    state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.action === "caps") {
+        return {
+          version: 1,
+          streaming: true,
+          attachments: true,
+          streamAttachments: true,
+          streamTransport: true,
+          idleMs: 300_000,
+          sessionBound: true,
+        };
+      }
+      if (request.action === "stream-open") {
+        return { connection: "dddddddd-1111-4111-8111-111111111111" };
+      }
+      if (request.action === "stream-rpc") {
+        const parsed = JSON.parse(request.payload);
+        return JSON.stringify({
+          ok: true,
+          result: handleRequest(parsed.args?.[0]?.request),
+        });
+      }
+      return { ok: true };
+    });
+  } else {
+    state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.action === "caps") {
+        return {
+          version: 1,
+          streaming: true,
+          attachments: true,
+          idleMs: 300_000,
+          sessionBound: true,
+        };
+      }
+      if (request.action === "offer") {
+        return { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" };
+      }
+      if (request.action === "close") return { ok: true };
+      return { ok: true };
+    });
+    state.invokeHandler = (rpc) => handleRequest(rpc.args?.[0]?.request);
+  }
+  try {
+    const pending = options?.direct
+      ? state.upload(
+          "device",
+          "file:///cache/report.pdf",
+          { size: 4, sha256: "a".repeat(64), mimeType: "application/pdf", originalName: "report.pdf" },
+          undefined,
+          undefined,
+          transport === "stream" ? { requireDirectStream: true } : undefined,
+        )
+      : uploadMobileAttachmentFromFile(
+          { name: "report.pdf", size: 4, mimeType: "application/pdf" },
+          "file:///cache/report.pdf",
+          {
+            deviceId: "device",
+            token: "unit-unused-token",
+            ...(options?.isActive ? { isActive: options.isActive } : {}),
+            deps: {
+              apiFetch: legacy,
+              readFileChunk: async (_uri: string, _position: number, length: number) =>
+                Buffer.alloc(length, 0x78).toString("base64"),
+            },
+          },
+        );
+    const settled = await pending.then(
+      (attachment: any) => ({ ok: true as const, attachment }),
+      (error: Error) => ({ ok: false as const, error }),
+    );
+    return { settled, finishAccepted, ops, cancelled, cloudUpload, legacy };
+  } finally {
+    state.invokeHandler = null;
+    revokedDevicesStore.clearRevoked("device");
+    offMedia?.();
+    offStream?.();
+    setActiveSelfHostedRelay(null);
+    setMobileAuthOwner("alice");
+  }
+}
+
+function mutateAfterFinish(scenario: string, setInactive: () => void) {
+  if (scenario === "account-switch") {
+    state.accountGeneration += 1;
+    act(() => root.render(createElement(PeerFileTransport)));
+  } else if (scenario === "logout") {
+    state.isAuthenticated = false;
+    act(() => root.render(createElement(PeerFileTransport)));
+  } else if (scenario === "realm-switch") {
+    state.realm = "cn";
+    act(() => root.render(createElement(PeerFileTransport)));
+  } else if (scenario === "owner-switch") {
+    setMobileAuthOwner("bob");
+  } else if (scenario === "relay-switch") {
+    setActiveSelfHostedRelay({
+      relayId: "relay-switched",
+      name: "Relay Switched",
+      baseUrl: "https://relay-switched.example",
+      credential: null,
+      signing: null,
+    });
+  } else if (scenario === "inactive") {
+    setInactive();
+  } else if (scenario === "revoked") {
+    revokedDevicesStore.markRevoked("device");
+    resetMobilePeer("device");
+  } else {
+    state.userCloseEpoch += 1;
+    resetMobilePeer("device");
+  }
+}
+
+const finishRejectionCases = (
+  [
+    ["account-switch", "FILE_PEER_CANCELLED"],
+    ["logout", "FILE_PEER_CANCELLED"],
+    ["realm-switch", "FILE_PEER_CANCELLED"],
+    ["owner-switch", "AGENT_NET_OWNER_CHANGED"],
+    ["relay-switch", "AGENT_NET_OWNER_CHANGED"],
+    ["inactive", "AGENT_NET_OWNER_CHANGED"],
+    ["revoked", "FILE_PEER_CANCELLED"],
+    ["user-close", "FILE_PEER_CANCELLED"],
+  ] as const
+).flatMap(([scenario, expectedError]) =>
+  (["stream", "webrtc"] as const).map((transport) => [transport, scenario, expectedError] as const),
+);
+
+it.each(finishRejectionCases)(
+  "rejects a finished peer attachment on %s after %s (%s)",
+  async (transport, scenario, expectedError) => {
+    let active = true;
+    const outcome = await runFinishUpload(
+      transport,
+      () => mutateAfterFinish(scenario, () => { active = false; }),
+      { isActive: () => active },
+    );
+    expect(outcome.finishAccepted).toBe(true);
+    expect(outcome.settled.ok).toBe(false);
+    if (!outcome.settled.ok) expect(outcome.settled.error.message).toBe(expectedError);
+    expect(outcome.cancelled).toEqual([]);
+    expect(outcome.cloudUpload).not.toHaveBeenCalled();
+    expect(outcome.legacy).not.toHaveBeenCalled();
+  },
+);
+
+const directRejectionCases = (
+  [
+    ["account-switch", "FILE_PEER_CANCELLED"],
+    ["owner-switch", "FILE_PEER_CANCELLED"],
+    ["relay-switch", "FILE_PEER_CANCELLED"],
+    ["revoked", "FILE_PEER_CANCELLED"],
+    ["user-close", "FILE_PEER_CANCELLED"],
+  ] as const
+).flatMap(([scenario, expectedError]) =>
+  (["stream", "webrtc"] as const).map((transport) => [transport, scenario, expectedError] as const),
+);
+
+it.each(directRejectionCases)(
+  "enforces the transport account and device boundary after finish on %s without caller options (%s)",
+  async (transport, scenario, expectedError) => {
+    const outcome = await runFinishUpload(
+      transport,
+      () => mutateAfterFinish(scenario, () => {}),
+      { direct: true },
+    );
+    expect(outcome.finishAccepted).toBe(true);
+    expect(outcome.settled.ok).toBe(false);
+    if (!outcome.settled.ok) expect(outcome.settled.error.message).toBe(expectedError);
+    expect(outcome.cancelled).toEqual([]);
+    expect(outcome.legacy).not.toHaveBeenCalled();
   },
 );

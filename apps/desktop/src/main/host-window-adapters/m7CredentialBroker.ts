@@ -61,7 +61,7 @@ export function createDesktopVault(root: string, codec: Codec, change: Change) {
     async withWriter(file, apply) {
       const state = context();
       const guard = () => check(state.scope, state.finalized);
-      const lock = path.join(physical, '.' + path.basename(file) + '.lock');
+      const lock = path.join(physical, '.safe-storage.lock');
       return withCrossProcessLock(lock, { label: 'desktop-credential', beforeAttempt: guard }, async status => {
         if (!status.held) throw new Error('Credential writer busy');
         guard();

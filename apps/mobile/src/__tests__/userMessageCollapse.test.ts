@@ -161,10 +161,12 @@ const bubbleStatements = rendererFunction('MessageBubble').body!.statements;
 const collapseStart = bubbleStatements.indexOf(bodyStatement('automationOrigin', 'MessageBubble'));
 const collapseEnd = bubbleStatements.indexOf(bodyStatement('longMessageCollapsed', 'MessageBubble'));
 const collapseCode = bubbleStatements.slice(collapseStart, collapseEnd + 1).map(statement => statement.getText(rendererSource)).join(String.fromCharCode(10));
-const markdownStateCode = ['measuresSettledWidth', 'useRowState', 'contentWidth', 'nativeBodySize',
-  'handleSettledWidthLayout', 'pinSettledWidth', 'settledTextStyle', 'measureTableBootstrap',
+const markdownStateCode = ['measuresSettledWidth', 'useRowState', 'paneContentWidth', 'measuredBody', 'contentWidth', 'nativeBodySize',
+  'handleSettledWidthLayout', 'pinSettledWidth', 'textWidthKey', 'settledTextStyle', 'measureTableBootstrap',
   'renderCodeBlock', 'renderSvgSource', 'renderSingleBlock']
   .map(name => bodyStatement(name, 'MarkdownBodyBase').getText(rendererSource)).join(String.fromCharCode(10));
+const markdownCodeRenderers = ['codeBlockRenderer', 'svgSourceRenderer']
+  .map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
 const markdownReturn = rendererFunction('MarkdownBodyBase').body!.statements.find(ts.isReturnStatement);
 if (!markdownReturn) throw new Error('MarkdownBody return was not found');
 
@@ -191,7 +193,7 @@ const Text = nativeText('rn-text');
 const UITextView = nativeText('ios-text-view');
 const ScrollView = (props: SurfaceProps) => React.createElement('div', { 'data-scroll': true }, props.children);
 const { BubbleHarness, MarkdownHarness } = executeRenderer<{ BubbleHarness: React.ComponentType<any>; MarkdownHarness: React.ComponentType<any> }>(
-  String.raw`
+  markdownCodeRenderers + String.raw`
 function MarkdownHarness({ richNodeVisible = true, pinContentWidth = false, androidTableSelection = false, allowIosUITextView = true, boundTextRuns = false, selectable, text, layout, code = false, codeCopyEnabled = true, streaming = false }) {
   const styles = {};
   // The paragraph and code inputs here use the native path. The table document
@@ -220,6 +222,7 @@ function BubbleHarness({ body, kind = 'user', automationOrigin: origin }) {
   const displayBubbleBody = body;
   const bubbleBody = body;
   const hasPluginInvocations = false;
+  const pluginDirective = undefined;
   const userBubbleColors = undefined;
   const wallpaper = 'none';
   const wallpaperActive = false;
@@ -247,7 +250,7 @@ return { BubbleHarness, MarkdownHarness };
     useContext: React.useContext, useRef: React.useRef, useMemo: React.useMemo,
     useEffect: React.useEffect, useCallback: React.useCallback, useRecyclingState: React.useState, useRowStateHook: () => React.useState,
     SelectionQuoteContext: React.createContext(null), MarkdownLinkActivationContext: React.createContext(null),
-    ProcessDisclosureViewport: React.createContext(null),
+    ProcessDisclosureViewport: React.createContext(null), PaneContentWidth: React.createContext(undefined),
     useBoundByokLoginMessage: () => null,
     useWindowDimensions: () => ({ fontScale: 1 }),
     Platform: harnessPlatform, StyleSheet: { flatten: (style: unknown) => style },

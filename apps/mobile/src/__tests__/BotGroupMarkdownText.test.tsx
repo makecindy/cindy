@@ -50,6 +50,7 @@ vi.mock('react-native-uitextview', async () => {
     'data-style': JSON.stringify(StyleSheet.flatten(style) ?? {}), 'data-role': accessibilityRole, onClick: onPress, onTouchStart,
   }, children); } };
 });
+vi.mock('@/session/useSidebarReadingPosition', () => ({ useSidebarTextRuns: () => null }));
 vi.mock('@/session/SelectionMenuText', async () => ({ SelectionMenuText: (await import('react-native')).Text }));
 vi.mock('@/session/ShareMessageCheckbox', () => ({ useCancelShareSelectionRowTap: () => null }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
@@ -128,6 +129,18 @@ it('opens HTTP(S) links in rich group bodies while local and task links stay ine
     expect(styleOf(label).textDecorationLine).toBeUndefined();
   }
   expect(actions.open).toHaveBeenCalledTimes(2);
+});
+
+it('opens a group external link once while the first open is still pending', async () => {
+  let settle!: () => void;
+  actions.open.mockImplementationOnce(() => new Promise<undefined>((resolve) => { settle = () => resolve(undefined); }));
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { richContent: true, content: '[网页](https://example.com/a)' })));
+  const span = [...node.querySelectorAll('span')].filter(el => el.textContent === '网页').at(-1)!;
+  await act(async () => { span.click(); span.click(); });
+  expect(actions.open).toHaveBeenCalledTimes(1);
+  await act(async () => { settle(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await act(async () => span.click());
+  expect(actions.open.mock.calls.map(call => call[0])).toEqual(['https://example.com/a', 'https://example.com/a']);
 });
 
 it('shows bare GitHub links as chip-filled short references in rich group bodies', async () => {

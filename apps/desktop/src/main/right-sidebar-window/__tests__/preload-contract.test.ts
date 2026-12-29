@@ -16,10 +16,10 @@ const PRELOAD_PATH = path.resolve(
   'src/preload/sidebarWindowPreload.ts',
 );
 
-const bridge = vi.hoisted(() => ({ on: vi.fn(), removeListener: vi.fn(), expose: vi.fn(), invoke: vi.fn(), sendSync: vi.fn() }));
+const bridge = vi.hoisted(() => ({ on: vi.fn(), removeListener: vi.fn(), expose: vi.fn(), invoke: vi.fn(), send: vi.fn(), sendSync: vi.fn() }));
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: bridge.expose },
-  ipcRenderer: { invoke: bridge.invoke, on: bridge.on, removeListener: bridge.removeListener, sendSync: bridge.sendSync },
+  ipcRenderer: { invoke: bridge.invoke, on: bridge.on, removeListener: bridge.removeListener, send: bridge.send, sendSync: bridge.sendSync },
   webUtils: { getPathForFile: vi.fn() },
 }));
 
@@ -49,6 +49,34 @@ it('routes detached file previews and thumbnails through their dedicated IPCs', 
   expect(bridge.invoke.mock.calls).toEqual([
     ['file:system-preview', filePath], ['file:thumbnail', { path: filePath, size: 128 }],
   ]);
+});
+
+it.each([
+  {
+    method: 'readFileBytes',
+    channel: 'read-file-bytes',
+    params: { filePath: path.resolve('report.pdf'), maxSize: 1024 },
+    result: { bytes: new Uint8Array([37, 80, 68, 70]), size: 4 },
+  },
+  {
+    method: 'readSpreadsheetPreview',
+    channel: 'read-spreadsheet-preview',
+    params: { filePath: path.resolve('report.xlsx'), sheetIndex: 1, maxRows: 50, maxColumns: 20 },
+    result: {
+      sheetNames: ['Summary', 'Details'], sheetIndex: 1, sheetName: 'Details', rows: [['a', 'b']],
+      totalRows: 1, totalColumns: 2, truncatedRows: false, truncatedColumns: false,
+    },
+  },
+])('forwards detached $method to $channel with its result and rejection intact', async ({ method, channel, params, result }) => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api[method]).toBeTypeOf('function');
+  bridge.invoke.mockClear().mockResolvedValueOnce(result);
+  await expect(api[method](params)).resolves.toBe(result);
+  expect(bridge.invoke.mock.calls).toEqual([[channel, params]]);
+  const failure = new Error('[PERMISSION_DENIED] path is not allowed');
+  bridge.invoke.mockRejectedValueOnce(failure);
+  await expect(api[method](params)).rejects.toBe(failure);
 });
 
 it('lists last-turn changes in detached reviews without exposing mutations', async () => {
@@ -88,6 +116,24 @@ it('lets the sidebar retry a shared model catalog without exposing share mutatio
   expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('provider-share:command', retry);
 });
 
+it('lets the detached tab composer dictate through the voice input bridge', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const receive = vi.fn();
+  const release = api.voiceInput.onEvent(receive);
+  const [, deliver] = bridge.on.mock.calls.findLast(([channel]) => channel === 'voice-input:event')!;
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ok: true, runId: 'run-1' });
+  await expect(api.voiceInput.start({ recordingId: 'rec-1' })).resolves.toEqual({ ok: true, runId: 'run-1' });
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('voice-input:start', { recordingId: 'rec-1' });
+  const pcm16k = new ArrayBuffer(8);
+  api.voiceInput.appendAudio({ pcm16k });
+  expect(bridge.send).toHaveBeenCalledWith('voice-input:audio', { pcm16k });
+  deliver({}, { type: 'transcript', runId: 'run-1' });
+  expect(receive).toHaveBeenCalledExactlyOnceWith({ type: 'transcript', runId: 'run-1' }, undefined);
+  release();
+  expect(bridge.removeListener).toHaveBeenCalledWith('voice-input:event', deliver);
+});
+
 let source = '';
 try {
   source = readFileSync(PRELOAD_PATH, 'utf-8').replace(/\r\n/g, '\n');
@@ -118,6 +164,23 @@ it('derives Worker preference scope through the detached preload', async () => {
   expect(api.workerPrefsOwnerScopeKey('detached-owner')).toBe('a'.repeat(20));
   expect(bridge.sendSync).toHaveBeenCalledWith('worker-prefs:owner-scope-key', 'detached-owner');
   expect(topLevel).toContain('workerPrefsOwnerScopeKey');
+});
+
+it('shares composer label copies through the detached preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const id = api.composerClipboard.register('mention', 'payload');
+  expect(api.composerClipboard.resolve('mention', id)).toBe('payload');
+  expect(topLevel).toContain('composerClipboard');
+});
+
+it('requests Worker label suggestions through the detached preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.orcaSuggestWorkerLabels).toBeTypeOf('function');
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ui: 'ui-designer' });
+  await expect(api.orcaSuggestWorkerLabels(['UI设计师'])).resolves.toEqual({ ui: 'ui-designer' });
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('orca:suggest-worker-labels', ['UI设计师']);
 });
 
 function extractBlock(src: string, key: string): string | null {
@@ -299,7 +362,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
 
   it('涓嶆毚闇?maker / agent / voice / login 鑷不鑳藉姏', () => {
     const forbidden = [
-      'agent', 'voiceInput', 'login', 'settings',
+      'agent', 'login', 'settings',
       'updater', 'chat', 'session',
       'resourceUsageWindow', 'ghostPanelWindow',
       'pluginMarket', 'deepLink', 'gitContext',
@@ -372,8 +435,9 @@ describe('rightSidebarWindow 鍛藉悕绌洪棿', () => {
 describe('sidebar nested namespace contract', () => {
   it('localDb nested namespace contract', () => {
     expect(localDbKeys).toEqual(
-      expect.arrayContaining(['sessions', 'messages', 'rightSidebarTabs', 'subagentRuns']),
+      expect.arrayContaining(['sessions', 'messages', 'sessionShare', 'rightSidebarTabs', 'subagentRuns']),
     );
+    expect(exposedNestedKeys(localDbBody, 'sessionShare')).toEqual(['classifyPath']);
     expect(exposedNestedKeys(localDbBody, 'sessions')).toEqual(
       expect.arrayContaining(['get', 'list', 'resolveReferences', 'ackInterrupted']),
     );

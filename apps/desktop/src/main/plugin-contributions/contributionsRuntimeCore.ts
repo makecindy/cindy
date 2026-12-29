@@ -159,6 +159,7 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
     preparedId: string,
     assertCaller?: () => Promise<void>,
     scope?: ContributionRuntimeScope,
+    onSettled?: (operation: ContributionTransferView['operation']) => void,
   ): Promise<ContributionTransferView> {
     const leave = enterWriter();
     let background = false;
@@ -173,7 +174,11 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
         assertPreparedContent: prepared.assertPreparedContent,
         releasePreparedContribution(id) {
           const released = prepared.releasePreparedContribution(id);
-          if (background) void released.then(leave, leave);
+          if (background) {
+            void released.then(leave, leave);
+            const submission = submissions.get(id);
+            if (submission?.stage === 'complete') onSettled?.(submission.operation);
+          }
           return released;
         },
         safeCode, track: trackSubmissions,
@@ -423,8 +428,8 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
     return queries(scope, assertCaller).cancelPluginReview(pluginId, release);
   }
 
-  async function myPluginReviewTarget(pluginId: string, releaseId: string) {
-    const api = ports.api();
+  async function myPluginReviewTarget(pluginId: string, releaseId: string, scope?: ContributionRequestScope) {
+    const api = ports.api(undefined, scope);
     const detail = await api.detail(pluginId);
     let cursor: string | undefined;
     do {

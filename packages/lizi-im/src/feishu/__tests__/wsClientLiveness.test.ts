@@ -1,15 +1,21 @@
+import { once } from 'node:events';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Lark from '@larksuiteoapi/node-sdk';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 
 import { feishuEvents } from '../events.js';
 import { setHost } from '../moduleScope.js';
 import * as ownerGuard from '../ownerGuard.js';
+import { loadFeishuSdk } from '../sdk.js';
 import * as storage from '../storage.js';
 import * as wsClient from '../wsClient.js';
 import type { IMHost } from '../../types.js';
+
+beforeAll(async () => {
+  await loadFeishuSdk();
+});
 
 const TEST_CREDENTIALS = {
   appId: 'cli_a1b2c3d4e5f60708',
@@ -377,13 +383,19 @@ describe('Feishu real Lark.WSClient liveness and reconnect recovery', () => {
   it('recovers from a half-open silent socket within 45s despite 120s/270s server PingInterval and delivers new messages', async () => {
     const receivedTexts: string[] = [];
     const onMessage = (ev: { text: string }) => receivedTexts.push(ev.text);
+    const reconnected = Promise.withResolvers<void>();
+    const onStatus = ({ status }: { status: string }) => {
+      if (status === 'connected') reconnected.resolve();
+    };
     feishuEvents.on('message', onMessage);
     const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5);
 
     try {
       const started = wsClient.start(TEST_CREDENTIALS, { announceLifecycle: false });
-      await waitForCondition(() => gateway!.connections.length === 1 && gateway!.pingsPerConnection[0] === 1);
       await expect(started).resolves.toBe('connected');
+      expect(gateway!.connections).toHaveLength(1);
+      if (gateway!.pingsPerConnection[0] === 0) await once(gateway!.connections[0], 'message');
+      expect(gateway!.pingsPerConnection[0]).toBe(1);
       await flushIo();
 
       gateway!.setPongEnabled(false);
@@ -408,8 +420,11 @@ describe('Feishu real Lark.WSClient liveness and reconnect recovery', () => {
         expect.stringContaining('no pong/inbound within 15s of last ping'),
       );
 
+      feishuEvents.on('status', onStatus);
       await vi.advanceTimersByTimeAsync(2_500);
-      await waitForCondition(() => gateway!.connections.length === 2 && wsClient.getCurrentStatus() === 'connected');
+      await reconnected.promise;
+      expect(gateway!.connections).toHaveLength(2);
+      expect(wsClient.getCurrentStatus()).toBe('connected');
       await flushIo();
 
       gateway!.pushTextMessage(gateway!.connections[1], 'om_after_recover_1', 'back online');
@@ -418,6 +433,7 @@ describe('Feishu real Lark.WSClient liveness and reconnect recovery', () => {
     } finally {
       randomSpy.mockRestore();
       feishuEvents.off('message', onMessage);
+      feishuEvents.off('status', onStatus);
     }
   });
 

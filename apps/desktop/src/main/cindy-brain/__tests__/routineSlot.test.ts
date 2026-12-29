@@ -33,7 +33,11 @@ it('hands declared events to automations under the host-derived source and recor
   expect(pluginEventSourceStatus(installedGhostStoragePart(ghost)).state).toBe('listening');
   expect(await handleRoutineRequest(ghost, { ...publish, sourceId: 'plugin:someone-else' }, () => true))
     .toEqual({ ok: true, accepted: 2, duplicate: false });
-  expect(sink).toHaveBeenCalledWith(installedGhostStoragePart(ghost), { id: 'event', type: 'new', occurredAt: 1, data: { label: 'inbox' } });
+  expect(sink).toHaveBeenCalledWith(
+    installedGhostStoragePart(ghost),
+    { id: 'event', type: 'new', occurredAt: 1, data: { label: 'inbox' } },
+    expect.any(Function),
+  );
   expect(await handleRoutineRequest(ghost, { ...publish, event: { ...publish.event, type: 'undeclared' } }, () => true))
     .toEqual({ ok: false, message: 'Event type is undeclared' });
   expect(await handleRoutineRequest(ghost, publish, () => false)).toEqual({ ok: false, message: 'Plugin owner or installation changed' });

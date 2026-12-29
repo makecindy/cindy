@@ -154,6 +154,8 @@ async function readDepositedFile(
   }
 }
 
+export const DIR_DEPOSIT_PATH_CHANGED_MESSAGE = '路径在授权后发生变化，请重新确认';
+
 export class DirDepositVault {
   private readonly entries = new Map<string, VaultEntry>();
   constructor(private readonly now: () => number = Date.now) {}
@@ -180,7 +182,7 @@ export class DirDepositVault {
       return { ok: false, message: `目录不存在:${dirAbs}` };
     }
     if (expectedRealPath && !sameRealPath(realDir, expectedRealPath)) {
-      return { ok: false, message: '路径在授权后发生变化，请重新确认' };
+      return { ok: false, message: DIR_DEPOSIT_PATH_CHANGED_MESSAGE };
     }
     let realWorkdir: string | null = null;
     if (workdirAbs) {
@@ -274,6 +276,7 @@ export interface SaveDepositReceipt {
 }
 
 interface SaveVaultEntry {
+  onSaved?: (target: string, size: number) => void;
   ghostId: string;
   dirAbs: string;
   usesLeft: number;
@@ -424,6 +427,7 @@ export class SaveDepositVault {
     workdirAbs: string | null;
     userGranted?: boolean;
     expectedRealPath?: string;
+    onSaved?: SaveVaultEntry['onSaved'];
   }): { ok: true; receipt: SaveDepositReceipt } | { ok: false; message: string } {
     const { ghostId, dirAbs, workdirAbs, userGranted, expectedRealPath } = params;
     if (!path.isAbsolute(dirAbs)) {
@@ -466,6 +470,7 @@ export class SaveDepositVault {
     this.entries.set(token, {
       ghostId,
       dirAbs: realDir,
+      onSaved: params.onSaved,
       usesLeft: GHOST_SAVE_DEPOSIT_MAX_USES,
       bytesLeft: GHOST_SAVE_DEPOSIT_MAX_TOTAL_BYTES,
       expiresAt: this.now() + GHOST_SAVE_DEPOSIT_TTL_MS,
@@ -496,6 +501,7 @@ export class SaveDepositVault {
     entry.usesLeft -= 1;
     entry.bytesLeft -= bytes.byteLength;
     if (entry.usesLeft <= 0 || entry.bytesLeft <= 0) this.entries.delete(token);
+    entry.onSaved?.(path.join(entry.dirAbs, finalName), bytes.byteLength);
     return { fileName: finalName };
   }
 

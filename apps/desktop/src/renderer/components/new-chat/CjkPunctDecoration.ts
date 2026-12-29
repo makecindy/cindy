@@ -1,6 +1,6 @@
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
-import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import type { EditorState, Transaction } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { matchListPrefix } from '@/lib/composerListContinuation';
@@ -16,7 +16,7 @@ import {
 } from './VoiceInputDraftDecoration';
 import {
   hasCjkContextPunctuation,
-  isCjkContextPunctuation,
+  visitCjkContextPunctuation,
 } from './CjkPunctuationUtils';
 import {
   listDecorationCompositionScope,
@@ -97,11 +97,10 @@ function listLineRanges(
         voiceReplacementRange !== null &&
         voiceReplacementRange.from < contentBase + line.end &&
         voiceReplacementRange.to > contentBase + line.start;
-      const hasCjkPunctuation = hasCjkContextPunctuation(line.text);
       return (
         line.hasInlineAtom ||
         overlapsSlashCommandPill ||
-        (lines.length > 1 && (overlapsVoiceReplacement || hasCjkPunctuation))
+        (lines.length > 1 && (overlapsVoiceReplacement || hasCjkContextPunctuation(line.text)))
       );
     });
     lineMatches.forEach(({ line, match }) => {
@@ -141,29 +140,26 @@ function buildDecorations(
   suspendedListScope: ListCompositionScope | null = null,
 ): DecorationSet {
   const decorations: Decoration[] = [];
-  const listRanges = listLineRanges(doc, slashCommandMatches, voiceReplacementRange).filter(
-    (range) =>
-      !suspendedListScope ||
-      range.from >= suspendedListScope.to ||
-      range.to <= suspendedListScope.from,
-  );
-
+  let listRanges: ListLineRange[] | undefined;
+  let rangeIndex = 0;
   doc.descendants((node, pos) => {
     if (!node.isText || !node.text) return;
-    const text = node.text;
-    for (let index = 0; index < text.length; index += 1) {
-      if (!isCjkContextPunctuation(text, index)) continue;
+    visitCjkContextPunctuation(node.text, (index) => {
+      listRanges ??= listLineRanges(doc, slashCommandMatches, voiceReplacementRange).filter(
+        (range) =>
+          !suspendedListScope ||
+          range.from >= suspendedListScope.to ||
+          range.to <= suspendedListScope.from,
+      );
       const from = pos + index;
-      const to = from + 1;
-      if (listRanges.some((range) => from >= range.from && to <= range.to)) {
-        continue;
-      }
+      while (rangeIndex < listRanges.length && listRanges[rangeIndex].to <= from) rangeIndex += 1;
+      if (rangeIndex < listRanges.length && listRanges[rangeIndex].from <= from) return;
       decorations.push(
-        Decoration.inline(from, to, {
+        Decoration.inline(from, from + 1, {
           style: `font-family:${CJK_FONT_STACK}`,
         }),
       );
-    }
+    });
   });
 
   return DecorationSet.create(doc, decorations);
@@ -174,6 +170,23 @@ export const CjkPunctDecoration = Extension.create({
 
   addProseMirrorPlugins() {
     let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+    let resumePending = false;
+
+    const scheduleResume = (view: EditorView): void => {
+      if (resumeTimer !== null) clearTimeout(resumeTimer);
+      resumePending = true;
+      resumeTimer = setTimeout(() => {
+        resumeTimer = null;
+        resumePending = false;
+        if (view.isDestroyed || view.composing) return;
+        if (!PLUGIN_KEY.getState(view.state)?.suspendedForComposition) return;
+        view.dispatch(
+          view.state.tr
+            .setMeta(PLUGIN_KEY, 'resume' satisfies CompositionMeta)
+            .setMeta('addToHistory', false),
+        );
+      }, 0);
+    };
 
     return [
       new Plugin<CjkDecorationPluginState>({
@@ -240,6 +253,7 @@ export const CjkPunctDecoration = Extension.create({
                 clearTimeout(resumeTimer);
                 resumeTimer = null;
               }
+              resumePending = false;
               if (!PLUGIN_KEY.getState(view.state)?.suspendedForComposition) {
                 view.dispatch(
                   view.state.tr
@@ -250,22 +264,18 @@ export const CjkPunctDecoration = Extension.create({
               return false;
             },
             compositionend(view) {
-              if (resumeTimer !== null) clearTimeout(resumeTimer);
-              resumeTimer = setTimeout(() => {
-                resumeTimer = null;
-                if (view.isDestroyed || view.composing) return;
-                if (!PLUGIN_KEY.getState(view.state)?.suspendedForComposition) return;
-                view.dispatch(
-                  view.state.tr
-                    .setMeta(PLUGIN_KEY, 'resume' satisfies CompositionMeta)
-                    .setMeta('addToHistory', false),
-                );
-              }, 0);
+              scheduleResume(view);
               return false;
             },
           },
         },
-        view() {
+        view(editorView) {
+          if (
+            (resumePending || !editorView.composing) &&
+            PLUGIN_KEY.getState(editorView.state)?.suspendedForComposition
+          ) {
+            scheduleResume(editorView);
+          }
           return {
             destroy() {
               if (resumeTimer !== null) clearTimeout(resumeTimer);

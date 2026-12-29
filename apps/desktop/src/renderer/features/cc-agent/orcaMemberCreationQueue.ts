@@ -8,6 +8,7 @@ import type { CreateWorkerForm } from './CreateWorkerPopover';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
 import {
   isOrcaCreationTeamEnded,
+  isOrcaCreationTeamEndedByLead,
   readOrcaActiveTeamCreationState,
   readOrcaCreationRoster,
   type OrcaActiveTeamCreationState,
@@ -98,6 +99,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     promise: Promise<readonly OrcaReconciliationMatch[] | null>;
   } | null = null;
   let teamId: string | null = input.expectedTeamId ?? null;
+  let localEnableAttempt: { previousFailure?: string; startedAt: number; endedAt: number } | undefined;
   let stopReason: StopReason | null = null;
   let labelSuggestions: OrcaWorkerLabelSuggestions | undefined;
 
@@ -360,7 +362,13 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     }
 
     if (enableFirst) {
+      const startedAt = Date.now();
       const first = await send(0, leadSessionId, enableFirst);
+      localEnableAttempt = first?.status === 'uncertain' && first.error.ipcCode === 'INTERNAL'
+        && first.leadSessionId === leadSessionId && !input.single && !input.remoteFirstTeam
+        && !leadDeviceId && !memberDevices(0).some(Boolean)
+        ? { previousFailure: state.failedLocalTeam?.id, startedAt, endedAt: Date.now() }
+        : undefined;
       if (first && isDataOwnerGenerationCurrent(owner)) {
         if (!input.remoteFirstTeam && first.leadSessionId && first.leadSessionId !== leadSessionId) {
           leadDeviceId = getStickySessionDeviceId(first.leadSessionId);
@@ -415,9 +423,30 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
         : inFlight.promise.then(reconcileUncertain);
     }
 
-    const promise = readRoster(leadSessionId, !!input.remoteFirstTeam).then((state) => {
+    const attempt = localEnableAttempt;
+    const promise = readRoster(leadSessionId, !!input.remoteFirstTeam || !!attempt).then((state) => {
       reconciliation = null;
       if (!isDataOwnerGenerationCurrent(owner)) return null;
+      if (attempt && state && (state.teamId || state.workers.length)) localEnableAttempt = undefined;
+      const failed = state?.failedLocalTeam;
+      if (attempt && attempt === localEnableAttempt && failed?.workerCleanupConfirmed && failed.id !== attempt.previousFailure
+          && attempt.startedAt <= failed.createdAt && failed.createdAt <= failed.completedAt
+          && failed.completedAt <= attempt.endedAt && canSend()) {
+        localEnableAttempt = undefined;
+        publish({
+          reconciliation: null,
+          members: snapshot.members.map((member, index) => {
+            const { progress } = member;
+            if (index === 0 && progress.status === 'uncertain') {
+              return { ...member, progress: { ...progress, status: 'not-created' } };
+            }
+            return progress.status === 'not-started' && progress.reason === 'first-member-uncertain'
+              ? { ...member, progress: { status: 'not-started', reason: 'first-member-failed' } }
+              : member;
+          }),
+        });
+        return [];
+      }
       const matches = state && (state.workers.length === 0 || (state.teamId && (!teamId || state.teamId === teamId)))
         ? uncertain.flatMap((member) => {
             const worker = state.workers.find(candidate => candidate.label === member.label);
@@ -504,6 +533,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       });
     },
     stop,
+    isStopped: () => stopReason !== null,
     reconcileUncertain,
     async confirmUncertainRemoteTeam() {
       if (!input.remoteFirstTeam || snapshot.status !== 'finished' || !canSend()
@@ -512,10 +542,18 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       return canSend() && !!state?.teamId;
     },
     async confirmTeamEnded(expectedDeviceId: string | null) {
-      const first = snapshot.members[0]?.progress;
-      if (!isDataOwnerGenerationCurrent(owner) || !teamId || first?.status !== 'created'
-        || snapshot.leadSessionId !== first.leadSessionId) return false;
-      return isOrcaCreationTeamEnded(first.leadSessionId, first.workerSessionId, teamId, expectedDeviceId);
+      if (!isDataOwnerGenerationCurrent(owner) || !teamId) return false;
+      const created = input.expectedTeamId !== undefined
+        ? snapshot.members.find(({ progress }) => progress.status === 'created'
+            && snapshot.leadSessionId === progress.leadSessionId)?.progress
+        : snapshot.members[0]?.progress;
+      if (created?.status === 'created' && snapshot.leadSessionId === created.leadSessionId) {
+        return isOrcaCreationTeamEnded(created.leadSessionId, created.workerSessionId, teamId, expectedDeviceId);
+      }
+      if (input.expectedTeamId !== undefined && snapshot.leadSessionId !== null) {
+        return isOrcaCreationTeamEndedByLead(snapshot.leadSessionId, teamId, expectedDeviceId);
+      }
+      return false;
     },
   };
 }

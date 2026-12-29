@@ -1,3 +1,4 @@
+import { observeDiskWrite } from '../debug/androidCrashWork';
 import { Directory, File, Paths } from 'expo-file-system';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -9,6 +10,7 @@ export interface NativeHistoryStorage {
 
 export interface HistoryDiskIOOptions {
   storage?: 'document' | 'cache';
+  skipIdenticalWrites?: boolean;
   excludeFromBackup?: ((directoryUri: string) => Promise<boolean>) | null;
 }
 
@@ -128,7 +130,7 @@ export function createHistoryDiskIO(
     async write(name, text) {
       const useDocument = documentDirectory !== null && await ensureDocumentBackupExcluded();
       const targetDirectory = useDocument ? documentDirectory! : cacheDirectory;
-      const trackDigest = !name.startsWith('view-');
+      const trackDigest = options?.skipIdenticalWrites !== false && !name.startsWith('view-');
       const digest = trackDigest ? writeDigest(text) : null;
       const previous = trackDigest ? writtenDigests.get(name) : undefined;
       const targetFile = new File(targetDirectory, name);
@@ -146,14 +148,17 @@ export function createHistoryDiskIO(
       targetDirectory.create({ intermediates: true, idempotent: true });
       const temporary = new File(targetDirectory, `${name}.tmp`);
       const temporaryUri = temporary.uri;
+      const observed = observeDiskWrite();
       try {
         const fs = await import('expo-file-system/legacy');
         await fs.writeAsStringAsync(temporary.uri, text);
         temporary.moveSync(targetFile, { overwrite: true });
+        observed?.();
         if (digest !== null) {
           writtenDigests.set(name, { dirUri: targetDirectory.uri, digest });
         }
       } catch (error) {
+        observed?.(error);
         writtenDigests.delete(name);
         throw error;
       } finally {

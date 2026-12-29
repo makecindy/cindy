@@ -36,16 +36,17 @@ export function dispatchPluginTaskOrigin<T>(origin: NativeTaskOrigin, dispatcher
 }
 
 type Pending = { origin: NativeTaskOrigin; lifetime: AbortSignal; check(): void };
-type Created = Pending & { receipt: PluginTaskReceipt; cold?: ColdPluginTask };
+type Created = Pending & { started?: () => boolean; receipt: PluginTaskReceipt; cold?: ColdPluginTask };
 
 export function createPluginTaskOrigins() {
   let active: AbortController | undefined;
+  const calls = new Map<string, Pending>();
+  const tasks = new Map<string, Created>();
+  const seenTasks = new Map<string, string>();
   function reset(enabled: boolean) {
     active?.abort();
     active = enabled ? new AbortController() : undefined;
   }
-  const calls = new Map<string, Pending>();
-  const tasks = new Map<string, Created>();
   function sent(dispatcher: GhostPipeDispatcher, plugin: string, callId: string) {
     const dispatch = dispatches.getStore();
     if (!dispatch?.origin || dispatch.callId !== callId) return;
@@ -71,7 +72,8 @@ export function createPluginTaskOrigins() {
     }, { once: true });
   }
 
-  function begin(plugin: string, callId: string, requestKey: string, current: (revision: string) => void) {
+  function begin(plugin: string, callId: string, requestKey: string, current: (revision: string) => void,
+    started?: () => boolean) {
     const pending = calls.get(callId);
     if (!pending || pending.origin.plugin !== plugin || !requestKey) return;
     calls.delete(callId);
@@ -81,6 +83,9 @@ export function createPluginTaskOrigins() {
       consumed = true;
       const receipt = Object.freeze({ ...source });
       const taskId = receipt.id;
+      if (taskId && receipt.pluginId === plugin && receipt.operation === 'create') {
+        seenTasks.set(taskId, plugin);
+      }
       const { origin, lifetime } = pending;
       if (!taskId || receipt.pluginId !== plugin || receipt.operation !== 'create' ||
           receipt.targetId !== '' || receipt.requestKey !== requestKey || origin.sessionId === taskId ||
@@ -97,6 +102,7 @@ export function createPluginTaskOrigins() {
       }
       const task = {
         receipt, cold, origin, lifetime,
+        started,
         check() {
           pending.check();
           current(origin.revision);
@@ -112,20 +118,32 @@ export function createPluginTaskOrigins() {
     };
   }
 
+  function hasOrigin(plugin: string, taskId: string) {
+    const task = tasks.get(taskId);
+    return !!task && task.origin.plugin === plugin;
+  }
+
+  function hadOrigin(plugin: string, taskId: string) {
+    return seenTasks.get(taskId) === plugin;
+  }
+
   function claimOrigin(plugin: string, taskId: string) {
     const task = tasks.get(taskId);
     if (!task || task.origin.plugin !== plugin) return null;
     tasks.delete(taskId);
     try {
       task.check();
-      task.cold?.assertCurrent();
+      if (task.started?.()) {
+        task.cold?.invalidate();
+        task.cold = undefined;
+      } else task.cold?.assertCurrent();
       return task;
     } catch (error) {
       task.cold?.invalidate();
       throw error;
     }
   }
-  return { sent, begin, claimOrigin, reset };
+  return { sent, begin, hasOrigin, hadOrigin, claimOrigin, reset };
 }
 
 export type PluginTaskOrigins = ReturnType<typeof createPluginTaskOrigins>;

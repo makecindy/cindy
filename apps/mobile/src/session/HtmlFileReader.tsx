@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewProps } from 'react-native-webview';
+import { useWebViewLifetime } from '@/session/useWebViewLifetime';
 import type { ShouldStartLoadRequest, WebViewNavigation } from 'react-native-webview/lib/WebViewTypes';
 
 import { sanitizeDiagnosticText } from '@/debug/fileDiagnostics';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { interceptHtmlNavigation, interceptSnapshotNavigation } from '@/session/htmlNavigationPolicy';
-import { withHtmlPreviewCsp } from '@/session/htmlPreviewCsp';
+import {
+  interceptHtmlNavigation,
+  interceptSnapshotNavigation,
+} from '@/session/htmlNavigationPolicy';
+import { HTML_PREVIEW_CSP, withHtmlPreviewCsp } from '@/session/htmlPreviewCsp';
+import { useAndroidLargeHtmlSource } from '@/session/androidLargeHtmlSource';
 import type { MobileHtmlPreview } from '@/session/mobileHtmlPreview';
 import { useHtmlBrowserViewport } from '@/session/useHtmlBrowserViewport';
 import { browserViewportScrollScript } from '@/session/htmlBrowserViewport';
@@ -88,32 +93,78 @@ export function HtmlSnapshotReader({ preview, onError, webViewRef, viewportInset
   /> : null}{(!preview || paintedPreview !== preview) && loading ? <View key="loading" style={StyleSheet.absoluteFill} pointerEvents="none">{loading}</View> : null}</View></View>;
 }
 
-export function HtmlFileReader({ html, testID, javaScriptEnabled = true }: { html: string; testID?: string; javaScriptEnabled?: boolean }) {
+export function HtmlFileReader({ html, previewUrl, testID, javaScriptEnabled = true, onFailure }: { html: string; previewUrl?: string; onFailure(): void; testID?: string; javaScriptEnabled?: boolean }) {
   const guardedHtml = useMemo(() => withHtmlPreviewCsp(html), [html]);
+  const renderer = useWebViewLifetime(previewUrl ?? guardedHtml);
+  const handleFailure = useCallback(() => {
+    if (renderer.finish()) onFailure();
+  }, [onFailure, renderer]);
+  const largeHtml = useAndroidLargeHtmlSource(previewUrl ? '' : guardedHtml, {
+    csp: HTML_PREVIEW_CSP,
+    baseUrl: 'about:blank',
+    isCurrent: renderer.isCurrent,
+    onFailure: handleFailure,
+  });
   const documentSettledRef = useRef(false);
-  const lastHtmlRef = useRef(guardedHtml);
-  if (lastHtmlRef.current !== guardedHtml) {
-    lastHtmlRef.current = guardedHtml;
+  const bootstrapUrlRef = useRef<string | undefined>(largeHtml.bootstrapUrl);
+  const lastSourceKeyRef = useRef<{ html: string; bootstrapUrl: string | undefined }>({
+    html: guardedHtml,
+    bootstrapUrl: largeHtml.bootstrapUrl,
+  });
+  if (
+    lastSourceKeyRef.current.html !== guardedHtml
+    || lastSourceKeyRef.current.bootstrapUrl !== largeHtml.bootstrapUrl
+  ) {
+    lastSourceKeyRef.current = { html: guardedHtml, bootstrapUrl: largeHtml.bootstrapUrl };
     documentSettledRef.current = false;
   }
+  bootstrapUrlRef.current = largeHtml.bootstrapUrl;
   const interceptNavigation = useCallback(
-    (request: ShouldStartLoadRequest) => interceptHtmlNavigation(request, documentSettledRef.current),
-    [],
+    (request: ShouldStartLoadRequest) => previewUrl
+      ? interceptSnapshotNavigation(request.url, previewUrl, ['/index.html'])
+      : interceptHtmlNavigation(request, documentSettledRef.current, bootstrapUrlRef.current),
+    [previewUrl],
   );
+  const source = previewUrl ? { uri: previewUrl } : largeHtml.source;
+  const unservedFailure = largeHtml.bootstrapUrl ? undefined : handleFailure;
   return (
     <View style={styles.fill} testID={testID}>
-      <WebView
-        javaScriptEnabled={javaScriptEnabled}
-        onShouldStartLoadWithRequest={interceptNavigation}
-        onLoadEnd={() => { documentSettledRef.current = true; }}
-        originWhitelist={['*']}
-        scrollEnabled
-        setSupportMultipleWindows={false}
-        allowFileAccess={false}
-        mediaCapturePermissionGrantType="deny"
-        source={{ baseUrl: 'about:blank', html: guardedHtml }}
-        style={styles.fill}
-      />
+      {source ? (
+        <WebView
+          javaScriptEnabled={!previewUrl && javaScriptEnabled}
+          onShouldStartLoadWithRequest={interceptNavigation}
+          onLoadEnd={(event) => {
+            if (!renderer.isCurrent()) return;
+            if (previewUrl) {
+              documentSettledRef.current = true;
+              return;
+            }
+            largeHtml.handleLoadEnd(event, () => {
+              documentSettledRef.current = true;
+            });
+          }}
+          onError={(event) => {
+            if (previewUrl) handleFailure();
+            else largeHtml.handleError(event, unservedFailure);
+          }}
+          onHttpError={(event) => {
+            if (!previewUrl) largeHtml.handleHttpError(event, unservedFailure);
+            else if (interceptSnapshotNavigation(event.nativeEvent.url, previewUrl, ['/index.html'])) handleFailure();
+          }}
+          onRenderProcessGone={handleFailure}
+          onContentProcessDidTerminate={handleFailure}
+          incognito
+          allowUniversalAccessFromFileURLs={false}
+          javaScriptCanOpenWindowsAutomatically={false}
+          originWhitelist={['*']}
+          scrollEnabled
+          setSupportMultipleWindows={false}
+          allowFileAccess={false}
+          mediaCapturePermissionGrantType="deny"
+          source={source}
+          style={styles.fill}
+        />
+      ) : null}
     </View>
   );
 }

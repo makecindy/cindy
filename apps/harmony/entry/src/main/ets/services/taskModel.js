@@ -2,10 +2,12 @@ import { isSteerUserRow, isContinuationMessage, isOwnUserBubble, sharedTaskAutho
   AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD, AUTOMATION_USER_MESSAGE_COLLAPSED_LINES,
   LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD, LONG_USER_MESSAGE_COLLAPSED_LINES, shouldAutoCollapseUserMessageContent } from './protocol.generated';
 import { toolLabels } from './taskWork';
+import { feedbackText } from './interfaceFeedback';
 import { editSource } from './messageEdit';
 import { readChatReplyQuote, normalizeAskQuestions, normalizeAskSkippedKeys, classifyAskUserCard, isAsyncQuestionReplyClientId,
   asyncQuestionReplyDisplayText, questionToolImageRefs, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer,
-  selectionFromAnswer, buildPermissionReviewPresentation, readVoiceCallRecord, formatCompactTokens, resolveSessionTotalMoney, messageCostParts, isSyntheticTriggerText, isAnsweredAsyncQuestionClientId } from './protocol.generated';
+  selectionFromAnswer, buildPermissionReviewPresentation, readVoiceCallRecord, formatCompactTokens, resolveSessionTotalMoney, messageCostParts, isSyntheticTriggerText, isAnsweredAsyncQuestionClientId,
+  parseToolResultCompactionMarker, formatToolResultCompactionBytes } from './protocol.generated';
 
 import { isAgentTaskToolCall, normalizeAgentTaskTerminalStatus, isAgentPlanToolName, isPlanUserBoundary } from './protocol.generated';
 import { historyFileReference } from './messageAttachments';
@@ -122,11 +124,15 @@ export function messageTimestamp(value) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
+function isTurnBoundary(row) {
+  return row.role === 'user' && !row.agentMeta?.parentUuid;
+}
+
 function messageMetadata(row, content, text, hasMedia) {
   if (row.role !== 'user' && row.role !== 'assistant') return {};
   const meta = row.agentMeta || {};
   const assistant = row.role === 'assistant';
-  const boundary = !assistant && !meta.parentUuid;
+  const boundary = isTurnBoundary(row);
   const eligible = !row.systemCardType && !meta.parentUuid && !meta.autoResume && !meta.failedSamplingAttempt && !isAnsweredAsyncQuestionClientId(row.clientId) &&
     !meta.isStreaming && !meta.streaming && !content?.isStreaming && !content?.streaming &&
     (assistant ? !!text.trim() : (!!text.trim() || hasMedia) && !isSyntheticTriggerText(text));
@@ -154,8 +160,15 @@ function messageMetadata(row, content, text, hasMedia) {
 }
 
 export function messageActionRows(history, running, forkAllowed, editAllowed = false, pendingQuestions, originId) {
-  const rows = history.filter(row => hasMessageContent(row) && (row.id === originId || !row.questionHistory?.pending ||
-    (pendingQuestions && !pendingQuestions.has(row.questionHistory.requestId))));
+  const rows = [];
+  for (const row of history) {
+    if (!hasMessageContent(row) || (row.id !== originId && row.questionHistory?.pending &&
+        (!pendingQuestions || pendingQuestions.has(row.questionHistory.requestId)))) continue;
+    if (row.role === 'auto-resume' && rows.at(-1)?.role === 'auto-resume') {
+      const previous = rows.pop();
+      rows.push(previous.boundary && !row.boundary ? { ...row, boundary: true } : row);
+    } else rows.push(row);
+  }
   const finals = new Set();
   let last, latestUser, sealed = false;
   for (const row of rows) {
@@ -194,6 +207,13 @@ export function taskPage(rows, task, viewer = {}) {
   for (const row of rows) {
     if (!row?.id || row.sessionId !== task || seen.has(row.id)) continue;
     seen.add(row.id);
+    if (row.role === 'user' && row.agentMeta?.autoResume === true) {
+      const outcome = row.agentMeta.autoResumeOutcome;
+      const title = feedbackText(outcome === 'failed' ? 'resume_failed' : outcome === 'succeeded' ? 'resume_succeeded' : 'resume_neutral');
+      page.push({ id: row.id, clientId: row.clientId || '', role: 'auto-resume', title,
+        boundary: isTurnBoundary(row), realUser: false, createdAt: messageTimestamp(row.createdAt) });
+      continue;
+    }
     const call = row.role === 'assistant' && readVoiceCallRecord(row.agentMeta?.voiceCall);
     if (call) {
       const voiceCall = callTranscript(call);
@@ -217,19 +237,23 @@ export function taskPage(rows, task, viewer = {}) {
       continue;
     }
     let title, detail;
+    const content = decode(row.content);
+    const compactedToolResult = row.role === 'tool_result' ? parseToolResultCompactionMarker(content) : null;
     if (row.role === 'permission' || row.role === 'tool_use' || row.role === 'tool_result') {
-      let data = row.content;
-      if (typeof data === 'string') { try { data = JSON.parse(data); } catch { } }
+      const data = content;
       if (row.role === 'permission') title = data?.title || data?.toolName || '操作审批';
       if (row.role === 'tool_use') {
         title = data?.toolName || data?.name || row.toolName || '调用';
         detail = [data?.input?.description, data?.input?.command, data?.input?.file_path, data?.input?.path]
           .filter(v => typeof v === 'string' && v).join('\n').slice(0, 8192);
       }
-      if (row.role === 'tool_result') title = body(data) || body(data?.content) ||
-        (typeof data?.result === 'string' && data.result) || data?.output || '工具已返回';
+      if (row.role === 'tool_result') {
+        title = compactedToolResult
+          ? `完整工具输出已释放（原始大小 ${formatToolResultCompactionBytes(compactedToolResult.originalBytes)}）`
+          : body(data) || body(data?.content) || (typeof data?.result === 'string' && data.result) || data?.output
+            || (typeof data?.preview === 'string' && data.preview) || '工具已返回';
+      }
     }
-    const content = decode(row.content);
     const toolKey = row.toolUseId || content?.toolUseId || content?.tool_use_id || content?.id;
     const planSource = row.role === 'tool_use' && isAgentPlanToolName(title) ? {
       role: 'tool_use', toolUseId: toolKey, toolName: title, toolInput: row.toolInput ?? content?.input,
@@ -266,7 +290,8 @@ export function taskPage(rows, task, viewer = {}) {
     page.push({ createdAt: messageTimestamp(row.createdAt), turnCompleted: row.agentMeta?.turnCompleted === true,
       ...(row.role === 'tool_use' ? { workInput: row.toolInput ?? content?.input, workLabels: toolLabels(row, content, title) } : {}),
       ...(questionImages?.length ? { questionImages } : {}),
-      ...(row.role === 'tool_result' && (content?.isError === true || content?.is_error === true) ? { toolFailed: true } : {}),
+      ...(row.role === 'tool_result' && (content?.isError === true || content?.is_error === true || compactedToolResult?.diagnostics?.isError === true || content?.diagnostics?.isError === true) ? { toolFailed: true } : {}),
+      ...(row.role === 'tool_result' && row.agentMeta?.toolResultIsError === false ? { toolSucceeded: true } : {}),
       ...(['tool_use','tool_result'].includes(row.role) ? { toolKey } : {}),
       ...(planSource ? { planSource } : {}),
       ...(row.role === 'user' && !isPlanUserBoundary(row) ? { planBoundary: false } : {}),

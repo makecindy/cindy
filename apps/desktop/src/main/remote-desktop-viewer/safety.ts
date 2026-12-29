@@ -16,7 +16,9 @@ import type { RemoteViewerPreferences, RemoteViewerSafety } from '../../shared/r
 export interface ViewerClipboard {
   version(current: () => boolean): Promise<string>;
   stop?(): void;
-  read(current: () => boolean): Promise<string>;
+  read(current: () => boolean, includeConcealed?: boolean): Promise<string>;
+  clear?(version: string, current: () => boolean): Promise<string>;
+  emptyIsCleared?(): boolean;
   write(json: string, version: string | undefined, current: () => boolean): Promise<string>;
 }
 
@@ -62,10 +64,11 @@ export class ViewerSafety {
     this.localPermissionDenied = false;
     this.retryAt = 0;
     this.failures = 0;
-    if (resetBaseline) {
-      this.baseline = { local: '', remote: '' };
-      this.localReadCache = {};
-    }
+    if (resetBaseline) this.resetClipboardBaseline();
+  }
+  resetClipboardBaseline(): void {
+    this.baseline = { local: '', remote: '' };
+    this.localReadCache = {};
   }
   snapshot(): RemoteViewerSafety {
     return {
@@ -193,6 +196,7 @@ export class ViewerSafety {
           ? new Error(VIEWER_CLIPBOARD_UNAVAILABLE)
           : error;
       });
+    const clear = options.clipboard.clear;
     const engine = new ClipboardSync(
       {
         lease,
@@ -200,7 +204,11 @@ export class ViewerSafety {
         inline: caps.clipboardInline === true,
         request: (message) => options.request(message, clipboardCheck),
         localVersion: () => local(options.clipboard!.version(current)),
-        readLocal: () => local(options.clipboard!.read(current)),
+        readLocal: (includeConcealed) => local(options.clipboard!.read(current, includeConcealed)),
+        ...(clear ? { clearLocal: (version: string) => local(clear(version, current)) } : {}),
+        localEmptyIsCleared: options.clipboard.emptyIsCleared?.() === true,
+        remoteClear: caps.clipboardClear === true,
+        remoteEmptyIsCleared: caps.clipboardEmptyIsCleared === true,
         writeLocal: (json, version) => local(options.clipboard!.write(json, version, current)),
         localReadCache: this.localReadCache,
         trace: (stage, code) => {
@@ -218,7 +226,12 @@ export class ViewerSafety {
             this.localPermissionDenied = false;
             this.notices.delete('clipboardSync');
           } else if (
-            ['computer-to-phone-complete', 'unchanged-content', 'content-empty'].includes(stage)
+            [
+              'computer-to-phone-complete',
+              'unchanged-content',
+              'content-empty',
+              'content-cleared',
+            ].includes(stage)
           ) {
             if (
               this.notices.get('clipboardSync') !== 'clipboardSyncPermission' ||

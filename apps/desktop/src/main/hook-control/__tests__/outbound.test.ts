@@ -129,6 +129,14 @@ describe('buildHookPromptNote', () => {
       expect(note.indexOf('不是用户发来的消息')).toBeLessThan(note.indexOf('要把文件发给用户'));
     }
   });
+
+  it.each(['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'])(
+    '%s 说明要求带空格或括号的文件路径用尖括号包裹', (im) => {
+      const note = buildHookPromptNote(im);
+      expect(note).toContain('路径带空格或括号时用 `<...>` 包起来');
+      expect(note).toContain('`[文件名](<xdt-file:///绝对路径>)`');
+    },
+  );
 });
 
 function deps(
@@ -156,6 +164,51 @@ function deps(
 }
 
 describe('collectOutboundAttachments', () => {
+  it.each([
+    ['一层括号', '报告(1).pdf'],
+    ['多层括号', 'a(b(c)).pdf'],
+  ])('附件文件名带%s时完整发出且正文无残留', async (_case, name) => {
+    const filePath = `/out/${name}`;
+    const r = await collectOutboundAttachments(
+      `详见 [${name}](xdt-file://${filePath}) 收工`,
+      [],
+      deps({ [filePath]: Buffer.from('%PDF-1.4') }, { allowedFileRoots: ['/out'] }),
+    );
+    expect({ attachments: r.attachments.map((a) => a.name), skipped: r.skipped, text: r.text }).toEqual({
+      attachments: [name],
+      skipped: 0,
+      text: '详见  收工',
+    });
+  });
+
+  it.each([
+    ['根目录之外', '/outside/secret(1).pdf'],
+    ['路径穿越', '/repo/(x)/../../outside/secret(1).pdf'],
+    ['编码后的路径穿越', '/repo/(x)/%2E%2E/%2E%2E/outside/secret(1).pdf'],
+    ['同名前缀目录', '/repo(1)/secret(1).pdf'],
+    ['指向目录外的符号链接', '/repo/link(1).pdf'],
+  ])('带括号的路径仍受目录检查约束: %s', async (_case, filePath) => {
+    const d = deps(
+      {
+        '/repo/报告(1).pdf': Buffer.from('ok'),
+        [decodeURIComponent(filePath)]: Buffer.from('secret'),
+      },
+      {
+        allowedFileRoots: ['/repo'],
+        realpaths: { [path.resolve('/repo/link(1).pdf')]: path.resolve('/outside/secret(1).pdf') },
+      },
+    );
+    const r = await collectOutboundAttachments(
+      `[报告](xdt-file:///repo/报告(1).pdf) [secret](xdt-file://${filePath})`,
+      [],
+      d,
+    );
+    expect(r.attachments.map((a) => a.name)).toEqual(['报告(1).pdf']);
+    expect(d.readFile.mock.calls).toEqual([['/repo/报告(1).pdf']]);
+    expect(r.skipped).toBe(1);
+    expect(r.text).toBe(' secret\n\n⚠️ Attachment delivery incomplete: 1 item could not be sent (secret).');
+  });
+
   it.each([String.raw`C:\task\shot.png`, 'C:/task/shot.png', '/home/task/shot.png'])(
     'recognizes standalone foreign paths without reading them: %s', async (source) => {
       const text = `![shot](${source})`;
@@ -743,5 +796,20 @@ describe('Telegram video attachments', () => {
     expect(result.text).toContain('大视频 (over 20 MB)');
     expect(result.text).toContain('资料 (over 10 MB)');
     expect(result.text).not.toContain('cindy-media://');
+  });
+
+  it('does not stall scanning an oversized caption with an unclosed markdown bracket', async () => {
+    const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
+    const prefix = '[' + Array.from({ length: 2_600 }, (_, index) => `${line}_${index}`).join('\n');
+    const link = '[clip](cindy-media://blobs/clip.mp4)';
+    const started = process.threadCpuUsage();
+    const result = await collectOutboundAttachments(
+      `${prefix}\n${link}`, [],
+      { ...deps({ '/blobs/blobs/clip.mp4': Buffer.from('video') }), provider: 'x' },
+    );
+    const cpu = process.threadCpuUsage(started);
+    expect((cpu.user + cpu.system) / 1_000).toBeLessThan(1_500);
+    expect(result.attachments).toHaveLength(1);
+    expect(result.text).toBe(`${prefix}\nclip`);
   });
 });

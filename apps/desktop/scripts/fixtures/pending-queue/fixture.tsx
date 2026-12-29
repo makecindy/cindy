@@ -134,14 +134,14 @@ function HoldFixture() {
   );
 }
 
-function UnsentFixture() {
+function UnsentFixture({ unconfirmed }: { unconfirmed: boolean }) {
   const [visible, setVisible] = useState(true);
   const old = entry('unsent-first', '把评审记录整理成三条待办。');
   const sent = entry('sent-second', '先核对今天的交付时间。').chatMessage;
   return <main className="mx-auto flex max-w-[880px] flex-col gap-6 p-6">
     {visible && <PendingQueueBubble pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
-      entry={{ ...old, remoteDelivery: { state: 'failed' } }}
-      retainedUnsent index={-1} count={0} editingClientId={null}
+      entry={{ ...old, isPendingEnqueue: unconfirmed, remoteDelivery: { state: unconfirmed ? 'unconfirmed' : 'failed' } }}
+      retainedUnsent={!unconfirmed} index={-1} count={0} editingClientId={null}
       steeringClientIds={[]} editLocks={[]} interactionLocks={[]}
       onEdit={() => {}} onRemove={() => {}} onMove={() => {}}
       onRetryDelivery={() => setVisible(false)} onDiscardDelivery={() => setVisible(false)} />}
@@ -151,6 +151,6 @@ function UnsentFixture() {
 
 void mountPage({
   route: '/sessions/queue-fixture',
-  render: (ctx) => ctx.case === 'unsent' ? <UnsentFixture />
+  render: (ctx) => ctx.case === 'unsent' || ctx.case === 'unconfirmed' ? <UnsentFixture unconfirmed={ctx.case === 'unconfirmed'} />
     : (ctx.case ?? '').startsWith('hold') ? <HoldFixture /> : <Fixture letters={ctx.case === 'letters'} />,
 });

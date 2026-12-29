@@ -52,6 +52,45 @@ describe("pure protocol utilities", () => {
     ).toBe("```\n##### untouched ![x](url)\n```\n`*中文*` 中文");
   });
 
+  it("keeps literal underscores and asterisks that are not emphasis", () => {
+    for (const literal of [
+      "2024_年度报告_final.pdf",
+      "https://example.com/产品_介绍_v2",
+      "总价 = 5 * 数量 * 单价",
+    ]) {
+      expect(filterWechatMarkdown(literal)).toBe(literal);
+    }
+    expect(filterWechatMarkdown("* 第一项：*重点*\n* 第二项")).toBe(
+      "* 第一项：重点\n* 第二项",
+    );
+    expect(filterWechatMarkdown("请看 _重点_，***全部*** ***强调***")).toBe(
+      "请看 重点，全部 强调",
+    );
+  });
+
+  it.each([
+    "面积是 3*4 和 5*6 平方米",
+    "计算 a*b 和 c*d 的和",
+    "**面积 3*4**",
+    "2*(1+3)*单价*数量",
+    "**注意**iOS 用户",
+    "iOS**重点**内容",
+    "**结论**3*4 和 5*6",
+  ])("keeps multiplication and bold asterisks in %s", (literal) => {
+    expect(filterWechatMarkdown(literal)).toBe(literal);
+  });
+
+  it("still handles emphasis and code around the multiplication rule", () => {
+    expect(filterWechatMarkdown("这是*重点*内容")).toBe("这是重点内容");
+    for (const literal of [
+      "这是 *word* 写法",
+      "这是 **重点** 内容",
+      "写作 `3*4 和 5*6` 即可",
+    ]) {
+      expect(filterWechatMarkdown(literal)).toBe(literal);
+    }
+  });
+
   it("filters image syntax in linear time for adversarial incomplete input", () => {
     const repeatedOpen = "![".repeat(50_000);
     const repeatedDestination = "![](".repeat(50_000);
@@ -325,6 +364,52 @@ describe("iLink HTTP boundary", () => {
     );
   });
 
+  describe.each([
+    [408, true], [429, true], [503, true], [400, false], [401, false], [403, false],
+  ])("when signed-in requests fail with HTTP %i", (status, retryable) => {
+    const transport = (failing: string) => new TencentIlinkTransport({
+      baseUrl: "https://ilinkai.weixin.qq.com",
+      token: "synthetic",
+      botAgent: "Cindy/test",
+      fetch: async (input) => String(input).includes(failing)
+        ? new Response(null, { status })
+        : Response.json({ ret: 0, upload_param: "synthetic" }),
+    });
+    const upload = (failing: string) => transport(failing).uploadMedia(
+      { peerId: "peer", bytes: Buffer.from("file"), fileName: "file.txt", kind: "file" },
+      signal(),
+    );
+    const target = { peerId: "peer", contextToken: "context", clientId: "client" };
+
+    it.each([
+      ["receiving", () => transport("/getupdates").poll("cursor", signal())],
+      ["text", () => transport("/sendmessage").sendMessage({ ...target, text: "reply" }, signal())],
+      ["attachment message", () => transport("/sendmessage").sendMedia({
+        ...target,
+        uploaded: {
+          fileName: "file.txt",
+          ref: { kind: "file", encryptedQuery: "query", aesKeyBase64: "key" },
+        },
+      }, signal())],
+      ["upload address", () => upload("/getuploadurl")],
+      ["upload", () => upload("/c2c/upload")],
+    ])(`marks %s as ${retryable ? "retryable" : "permanent"}`, async (_name, send) => {
+      await expect(send()).rejects.toMatchObject({ code: "HTTP_ERROR", retryable });
+    });
+  });
+
+  it.each([408, 429])("keeps signing in permanent on HTTP %i", async (status) => {
+    const api = new IlinkApiClient({
+      baseUrl: "https://ilinkai.weixin.qq.com",
+      token: "synthetic",
+      botAgent: "Cindy/test",
+      fetch: async () => new Response(null, { status }),
+    });
+    const failure = { code: "HTTP_ERROR", retryable: false };
+    await expect(api.beginQr([], signal())).rejects.toMatchObject(failure);
+    await expect(api.pollQr("qr", undefined, signal())).rejects.toMatchObject(failure);
+  });
+
   it("builds deterministic text messages and includes the declared client identity", async () => {
     let request: RequestInit | undefined;
     const transport = new TencentIlinkTransport({
@@ -537,6 +622,17 @@ describe("iLink HTTP boundary", () => {
         ],
       },
     });
+
+    const video = await transport.uploadMedia(
+      { peerId: "peer", bytes, fileName: "clip.mp4", kind: "video", durationMs: 51750 },
+      signal(),
+    );
+    await transport.sendMedia(
+      { peerId: "peer", contextToken: "context", clientId: "video-id", uploaded: video },
+      signal(),
+    );
+    expect(JSON.parse(String(calls.at(-1)?.init?.body)).msg.item_list[0].video_item)
+      .toMatchObject({ play_length: 51750, video_size: video.ref.encryptedByteLength });
   });
 
   it("maps stale credentials and malformed message lists to stable errors", async () => {

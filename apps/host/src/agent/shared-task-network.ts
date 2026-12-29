@@ -12,12 +12,14 @@ type Selection = Pick<HostSharingNetwork, 'realm' | 'app' | 'serverRoot'> & {
   encryptedActive: boolean;
   allowLegacy: boolean;
   service: Route | null;
+  selectionKey?: string;
 };
 
 export interface SharedTaskNetworkPorts {
   selection(): Selection;
   displayName(): string | null;
   member(route: Readonly<Route>, check: Check): Promise<AgentNetClient>;
+  ownsPrivateRelay?(route: Readonly<Route>, subject: string, check: Check): boolean;
   serverApi: ReturnType<typeof createHostServerApi>;
   outboundFetch(input: Parameters<typeof fetch>[0], init: RequestInit, beforeDispatch: Check): Promise<Response>;
   openSocket(...args: [...Parameters<HostSharingNetwork['createWebSocket']>, Check]): ReturnType<HostSharingNetwork['createWebSocket']>;
@@ -27,8 +29,9 @@ function origin(r: Route) {
   return JSON.stringify([r.server, r.rootPublicKey, r.networkId]);
 }
 
-function stamp(s: Selection) {
+export function sharedTaskSelectionStamp(s: Selection) {
   return JSON.stringify([s.subject, s.realm, s.app, s.serverRoot, s.authApiBaseUrl, s.allowLegacy, s.encryptedActive,
+    s.selectionKey ?? null,
     s.service && [origin(s.service), s.service.region, s.service.v, s.service.hostDeviceId, s.service.kind,
       s.service.retired, s.service.memberId, s.service.guest]]);
 }
@@ -38,12 +41,12 @@ export function captureSharedTaskNetwork(ports: SharedTaskNetworkPorts, deviceId
   const selected = ports.selection();
   const { subject, realm, app, serverRoot, authApiBaseUrl, allowLegacy, encryptedActive } = selected;
   const service = selected.service && Object.freeze({ ...selected.service });
-  const initial = stamp(selected);
+  const initial = sharedTaskSelectionStamp(selected);
   if (!subject || !serverRoot || !authApiBaseUrl || encryptedActive !== !!service || (!service && !allowLegacy))
     throw Error('SharedTask network unavailable');
   const verify = (guard: Check) => {
     guard();
-    if (stamp(ports.selection()) !== initial) throw Error('SharedTask selection changed');
+    if (sharedTaskSelectionStamp(ports.selection()) !== initial) throw Error('SharedTask selection changed');
   };
   const check = () => verify(locked);
   const members = new Map<string, () => AgentNetClient>();
@@ -56,6 +59,12 @@ export function captureSharedTaskNetwork(ports: SharedTaskNetworkPorts, deviceId
     member(route) {
       check();
       return members.get(origin(route))?.() ?? null;
+    },
+    ownsPrivateRelay(route) {
+      check();
+      const owned = ports.ownsPrivateRelay?.(Object.freeze({ ...route }), subject, check) === true;
+      check();
+      return owned;
     },
     async legacyRequest(path, options) {
       const beforeDispatch = () => {

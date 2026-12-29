@@ -66,6 +66,8 @@ export interface RemoteSession {
   agentDeviceId?: string | null;
   agentSwitchIntent?: RemoteSessionAgentSwitchIntent | null;
   pluginEngineSwitchIntent?: import('./pluginEngines').MobilePluginEngineSwitchIntent | null;
+  pluginEngineDisplay?: import('@cindy/maker-shared').SessionPluginEngineDisplay | null;
+  remoteModelDisplay?: import('@cindy/maker-shared').SessionRemoteModelDisplay | null;
   modelGroupBinding?: RemoteSessionModelGroupBinding | null;
   source?: string | null;
   imChannel?: string | null;
@@ -118,7 +120,12 @@ export interface RemoteSession {
   cacheSeeded?: boolean;
   pendingLocalCreation?: boolean;
   creationPreviewOnly?: boolean;
-  sideChatCreationError?: 'session.sideChat.unsupported' | 'session.sideChat.waitForReply' | 'session.sideChat.createFailed';
+  sideChatCreationError?:
+    | 'session.sideChat.unsupported'
+    | 'session.sideChat.waitForReply'
+    | 'session.sideChat.unavailable'
+    | 'message.queue.codexResumeNotReady'
+    | 'session.sideChat.createFailed';
 }
 
 export interface RemoteSessionModelGroupBinding {
@@ -280,6 +287,8 @@ export interface QueueProjectionSource {
 
 export interface InputProjection {
   clearBoundary?: { deviceId: string; value: number | null };
+  restoredQuestionClientIds?: string[];
+  restoredQuestionBatch?: string;
   queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];

@@ -5,6 +5,7 @@ import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { iconSize, iconStroke, useTheme } from '@/theme';
 import { navigationChrome } from '@/theme/tokens';
+import { useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { useNavigationCallback } from '@/platform/chrome/useNavigationCallback';
 import { useStableValue } from '@/utils/useStableValue';
 import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
@@ -15,6 +16,17 @@ import {
 } from './SessionHeaderNativeControls';
 
 type ActionsProps = Omit<SessionHeaderNativeActionsProps, 'moreLabel'>;
+
+function toolbarIcon(icon: ActionsProps['shortcuts'][number]['icon']) {
+  switch (icon) {
+    case 'desktop': return require('../../assets/navigation/monitor.png') as number;
+    case 'files': return require('../../assets/navigation/folder.png') as number;
+    case 'screen': return 'iphone';
+    case 'gamepad': return 'gamecontroller';
+    case 'globe': return 'globe';
+    case 'panel': return 'rectangle.split.2x1';
+  }
+}
 
 function useStableShortcuts(actions: ActionsProps['shortcuts']) {
   const current = useRef(actions);
@@ -39,12 +51,21 @@ export function SessionStackActions({ available, detailsOnly, shortcuts, onDetai
   const moreLabel = t('session.menu.details');
   const pressDetails = useNavigationCallback(onDetails);
   const actions = useStableShortcuts(detailsOnly ? [] : shortcuts);
-  const items = useMemo(() => (
+  const sideBar = useSystemNavigationBack();
+  const items = useMemo(() => sideBar ? [
+    ...actions.map(action => (
+      <Stack.Toolbar.Button key={action.id} icon={toolbarIcon(action.icon)} iconRenderingMode="template"
+        accessibilityLabel={action.label} accessibilityHint={action.disabledReason ?? undefined}
+        disabled={!available || action.disabled} onPress={action.onPress} />
+    )),
+    <Stack.Toolbar.Button key="details" icon="ellipsis" accessibilityLabel={moreLabel}
+      disabled={!available} onPress={pressDetails} />,
+  ] : (
     <Stack.Toolbar.View hidesSharedBackground>
       <SessionHeaderNativeActions available={available} detailsOnly={detailsOnly}
         shortcuts={actions} moreLabel={moreLabel} onDetails={pressDetails} />
     </Stack.Toolbar.View>
-  ), [available, detailsOnly, moreLabel, actions, pressDetails]);
+  ), [sideBar, available, detailsOnly, moreLabel, actions, pressDetails]);
   return <Stack.Toolbar placement="right">{items}</Stack.Toolbar>;
 }
 

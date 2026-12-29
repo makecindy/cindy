@@ -13,13 +13,15 @@ export default {
     'hold-none': { about: 'Queue with nothing paused: no standing marker, no dimmed rows', viewport: { width: 880, height: 620 } },
     'hold-menu': { about: 'Same queue without pausing: the status menu carries 暂停发送 and no standing row mark', viewport: { width: 880, height: 620 } },
     hold: { about: 'Pausing single messages: only the paused rows dim and read 已暂停, the rest stay movable and 继续发送 resumes just that row', viewport: { width: 880, height: 620 } },
+    unconfirmed: { about: 'Retry checks an unconfirmed delivery and resends if needed in one action' },
     unsent: { about: 'The earlier message stays visible as Not sent, with Retry and Delete' },
   },
   async check(page, ui) {
     const row = (id) => page.locator(`[data-pending-queue-message="${id}"]`);
-    if (ui.case === 'unsent') {
+    if (ui.case === 'unsent' || ui.case === 'unconfirmed') {
       const retained = row('unsent-first');
-      await retained.getByText(await ui.t('newChat.remoteOutbox.notSent'), { exact: true }).waitFor();
+      const status = ui.case === 'unsent' ? 'newChat.remoteOutbox.notSent' : 'newChat.remoteOutbox.deliveryUnconfirmed';
+      await retained.getByText(await ui.t(status), { exact: true }).waitFor();
       await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.retry'), exact: true }).waitFor();
       await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.delete'), exact: true }).waitFor();
       return;

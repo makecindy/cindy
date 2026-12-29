@@ -235,6 +235,7 @@ export class TencentIlinkTransport implements WechatTransport {
       fileName: request.fileName,
       ref: {
         kind: request.kind,
+        ...(request.kind === "video" && request.durationMs ? { durationMs: request.durationMs } : {}),
         encryptedQuery,
         aesKeyBase64: Buffer.from(prepared.aesKeyHex).toString("base64"),
         byteLength: request.bytes.byteLength,

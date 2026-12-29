@@ -9,12 +9,20 @@ import {
 } from '@cindy/device-link';
 import { readDesktopClipboardVersion, readDesktopSelection } from './inputHost';
 import {
+  clearClipboardVersion,
+  clipboardIsCleared,
+  hasFileClipboardFormat,
+} from './fileClipboardCore';
+import { isConcealedClipboard } from './concealedClipboard';
+import {
   readLinuxClipboardSnapshot,
   writeLinuxClipboard,
   supportsLinuxClipboard,
+  supportsHyprlandClipboard,
   stopLinuxClipboardWriter,
 } from './linuxClipboardNative';
 
+import { clearLinuxClipboard } from './linuxClipboard';
 import { isX11Clipboard } from './linuxX11Clipboard';
 import { gnomeClipboardReady } from './linuxGnomeClipboard';
 import {
@@ -159,17 +167,39 @@ function clearPastedText(text: string): void {
   }
 }
 
+export function desktopClipboardEmptyIsCleared(): boolean {
+  if (process.platform !== 'linux') return true;
+  return supportsHyprlandClipboard() && !isX11Clipboard() && !gnomeClipboardReady();
+}
+
+export function desktopClipboardCanClear(): boolean {
+  return process.platform !== 'linux' || !isX11Clipboard();
+}
+
+async function clearDesktopClipboard(
+  version: string | undefined,
+  check: () => void,
+): Promise<{ version: string }> {
+  if (!desktopClipboardCanClear()) throw new Error('CLIPBOARD_UNSUPPORTED');
+  const before = await readDesktopClipboardVersion();
+  check();
+  if (!version || before !== version) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
+  const clear = process.platform === 'linux' ? clearLinuxClipboard : clearClipboardVersion;
+  return { version: await clear(version, check) };
+}
+
 export async function transferDesktopClipboardContent(
-  action: 'copy' | 'paste',
+  action: 'copy' | 'paste' | 'clear',
   content: RemoteClipboardContent | undefined,
   isCurrent: () => boolean,
   input: (events: DesktopInput[]) => void | Promise<boolean>,
-  options?: { sync?: boolean; version?: string },
+  options?: { sync?: boolean; version?: string; concealed?: boolean },
 ): Promise<RemoteClipboardContent | { version: string } | void> {
   const check = () => {
     if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
   };
   check();
+  if (action === 'clear') return clearDesktopClipboard(options?.version, check);
   if (!options?.sync) {
     const released = input([{ kind: 'release' }]);
     if (action === 'paste') checkInputAck(await released, check);
@@ -185,9 +215,12 @@ export async function transferDesktopClipboardContent(
     const linux = supportsLinuxClipboard() ? await readLinuxClipboardSnapshot() : null;
     check();
     const formats = linux?.formats ?? clipboard.availableFormats();
-    const fileBacked = formats.some((format) =>
-      /file-url|filenames|hdrop|filecontents|filegroupdescriptor|uri-list/i.test(format),
-    );
+    const assertShareable = () => {
+      if (options?.sync && !options.concealed && isConcealedClipboard(formats))
+        throw new Error('CLIPBOARD_CONCEALED');
+    };
+    assertShareable();
+    const fileBacked = hasFileClipboardFormat(formats);
     const image = linux ? nativeImage.createEmpty() : clipboard.readImage();
     if (fileBacked && image.isEmpty() && !linux?.content.png)
       throw new Error('CLIPBOARD_UNSUPPORTED');
@@ -204,8 +237,13 @@ export async function transferDesktopClipboardContent(
     const after = await readDesktopClipboardVersion(true);
     check();
     if (before !== after) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
-    if (!Object.keys(snapshot).length)
-      throw new Error(formats.length ? 'CLIPBOARD_UNSUPPORTED' : 'CLIPBOARD_EMPTY');
+    assertShareable();
+    if (!Object.keys(snapshot).length) {
+      const empty =
+        !formats.length && (!options?.sync || linux !== null || (await clipboardIsCleared(before)));
+      check();
+      throw new Error(empty ? 'CLIPBOARD_EMPTY' : 'CLIPBOARD_UNSUPPORTED');
+    }
     const json = JSON.stringify(snapshot);
     if (json.length > CLIPBOARD_MAX_CHARS) throw new Error('CLIPBOARD_TOO_LONG');
     return parseClipboardContent(json);

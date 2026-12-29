@@ -8,6 +8,7 @@ export default {
   real: 'Start Collaboration dialog, active collaboration toolbar, team canvas, member editor, team creation queue, and local chat summary',
   notCovered: 'Actual Host writes, live devices, native folders, worktrees, and cross-computer creation',
   cases: {
+    'ssh-favorite': { about: 'Move a saved team member with a remote Agent back to the SSH host' },
     'worker-role-names': { about: 'Worker display names with team mode on' },
     'append-composer-archive': { about: 'Archive remote and local members, refresh capacity, and close after the last member' },
     'append-composer-open': { about: 'Open the append canvas from a Lead composer beside the collaboration sidebar' },
@@ -25,6 +26,7 @@ export default {
     'append-permission-retry': { about: 'Retry a member with the same default permission captured on submission' },
     default: { about: 'Open the team planner, switch modes without losing the draft, then let progress continue in the background' },
     'chat-single': { about: 'Show the completed chat card for one Worker' },
+    'local-rollback': { about: 'Edit the team draft and switch to single mode after a verified local rollback' },
     partial: { about: 'Show a partial result and retry only the failed member from the chat card' },
     'new-task-cancel': { about: 'Remove the last member and return to the ordinary composer' },
     'new-task': { about: 'Configure a team, save it to the Lead composer, then send and show its creation progress on the canvas' },
@@ -37,14 +39,38 @@ export default {
     'v5-new-progress-long-title': { about: 'Truncate the long Lead name on the canvas and fit the member and computer counts in the header', viewport: { width: 760, height: 840 } },
     'v5-summary': { about: 'Partial team summary with the v5 comparison data' },
     'reopen-draft': { about: 'Close an unsent team and reopen it with the same members and initial instruction' },
+    'first-rollback': { about: 'Edit a rolled-back first enable and reopen the planner in single mode' },
     'initial-tasks': { about: 'Compare team cards and the initial-task editor before and after inserting a suggested task', viewport: { width: 1440, height: 900 } },
   },
   async ready(page) {
     await page.locator('[data-ui-page-control], [data-testid="fixture-lead-composer"]').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'ssh-favorite') {
+      await page.getByRole('radio', { name: await ui.t('orca.teamMode.team'), exact: true }).click();
+      await page.getByRole('button', { name: '交付前检查', exact: true }).click();
+      const members = page.getByRole('region', { name: await ui.t('orca.teamView.members') });
+      const developer = members.getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true });
+      const settings = page.getByRole('complementary', { name: await ui.t('orca.teamView.memberSettings') });
+      const start = page.getByRole('button', { name: await ui.t('orca.teamView.start', { count: 2 }), exact: true });
+      await developer.waitFor();
+      await ui.capture('member-card');
+      await developer.click();
+      const clear = settings.getByRole('button', { name: await ui.t('orca.teamView.favorites.clearExecutionDevice') });
+      await clear.waitFor();
+      const model = settings.getByRole('button', { name: /Fixture Model/ });
+      assert.equal(await model.count(), 0);
+      assert.equal(await start.isDisabled(), true);
+      await ui.capture('remote-agent');
+      await clear.click();
+      await model.waitFor();
+      assert.equal(await clear.count(), 0);
+      assert.equal(await start.isDisabled(), false);
+      await ui.capture('ssh-host');
+      return;
+    }
     if (ui.case === 'worker-role-names') return checkWorkerRoleNames(page, ui, true);
-    const viewTeamLabel = await ui.t(ui.role === 'before' ? 'orca.teamChatCard.viewProgress' : 'orca.teamChatCard.viewTeam');
+    const viewTeamLabel = () => ui.t(ui.role === 'before' ? 'orca.teamChatCard.viewProgress' : 'orca.teamChatCard.viewTeam');
     const checkEmptyAppendAction = async (dialog) => {
       const name = ui.role === 'before'
         ? await ui.t('orca.teamView.appendMembers', { count: 0 })
@@ -193,11 +219,14 @@ export default {
         await reviewer.click();
         await dialog.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel'), exact: true }).fill(task);
         await dialog.getByRole('button', { name: await ui.t('orca.teamView.developmentTest'), exact: true }).click();
-        await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.blank'), exact: true }).click();
+        const clearLabel = await ui.t(ui.role === 'before' ? 'orca.teamView.favorites.blank' : 'orca.teamView.existingEdit.clearPendingMembers');
+        const clear = dialog.getByRole('button', { name: clearLabel, exact: true });
+        await clear.click();
         assert.equal(await existing.count(), 2);
         await ui.capture('comparison');
         if (ui.role === 'before') return;
         assert.equal(await allCards.count(), 2);
+        assert.equal(await clear.count(), 0);
         await checkEmptyAppendAction(dialog);
         await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.restoreDraft'), exact: true }).click();
         assert.equal(await allCards.count(), 3);
@@ -456,7 +485,7 @@ export default {
       await dialog.getByRole('button', { name: await ui.t('orca.teamView.start', { count: 2 }), exact: true }).click();
       await dialog.getByRole('button', { name: await ui.t('orca.teamProgress.background'), exact: true }).click();
       await dialog.waitFor({ state: 'hidden' });
-      await page.getByRole('button', { name: viewTeamLabel, exact: true }).click();
+      await page.getByRole('button', { name: await viewTeamLabel(), exact: true }).click();
       const close = dialog.getByRole('button', { name: await ui.t('orca.teamView.close'), exact: true });
       await close.waitFor();
       const pointerFocus = await close.evaluate(async element => {
@@ -529,7 +558,7 @@ export default {
       await card.getByText(await ui.t('orca.teamChatCard.count', { ready: 3, total: 4 }), { exact: true }).waitFor();
       await card.getByRole('button', { name: await ui.t('orca.teamChatCard.retryFailed'), exact: true }).waitFor();
       await ui.capture('comparison');
-      await card.getByRole('button', { name: viewTeamLabel, exact: true }).click();
+      await card.getByRole('button', { name: await viewTeamLabel(), exact: true }).click();
       const single = page.getByRole('radio', { name: await ui.t('orca.teamMode.single'), exact: true });
       const team = page.getByRole('radio', { name: await ui.t('orca.teamMode.team'), exact: true });
       await team.waitFor();
@@ -620,7 +649,33 @@ export default {
     await ui.capture('entry');
     await team.click();
     await page.getByTestId('orca-team-new-dot').waitFor({ state: 'detached' });
-    await page.getByRole('button', { name: await ui.t('orca.teamView.developmentReview'), exact: true }).click();
+    const templates = page.getByRole('combobox', { name: await ui.t('orca.teamView.templates'), exact: true });
+    const compact = await templates.isVisible();
+    if (compact) await templates.click();
+    await page.getByRole(compact ? 'option' : 'button', { name: await ui.t('orca.teamView.developmentReview'), exact: true }).click();
+    if (ui.case === 'first-rollback') {
+      const start = page.getByRole('button', { name: await ui.t('orca.teamView.start', { count: 2 }), exact: true });
+      const dialog = page.getByRole('dialog');
+      const edit = dialog.getByRole('button', { name: await ui.t('orca.teamProgress.edit'), exact: true });
+      const retry = dialog.getByRole('button', { name: await ui.t('orca.teamProgress.retry'), exact: true });
+      await start.click();
+      await edit.waitFor();
+      assert.ok(await retry.isEnabled());
+      await ui.capture('failed');
+      await edit.click();
+      await start.waitFor();
+      await ui.capture('editable');
+      await start.click();
+      await edit.waitFor();
+      await dialog.getByRole('button', { name: await ui.t('orca.teamProgress.done'), exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await open.click();
+      await single.click();
+      assert.equal(await single.getAttribute('aria-checked'), 'true');
+      assert.deepEqual(await page.evaluate(() => globalThis.collabStart.teamMembers()), []);
+      await ui.capture('single');
+      return;
+    }
     if (ui.case === 'initial-tasks') {
       const canvas = page.getByTestId('worker-team-canvas');
       const development = canvas.getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true });
@@ -682,7 +737,7 @@ export default {
     }
     await single.click();
     await team.click();
-    const singleMember = ui.case === 'chat-single';
+    const singleMember = ui.case === 'chat-single' || ui.case === 'local-rollback';
     if (singleMember) {
       await page.getByRole('button', { name: await ui.t('orca.createWorker.templates.reviewer.name'), exact: true }).click();
       const settings = page.getByRole('complementary', { name: await ui.t('orca.teamView.memberSettings') });
@@ -703,6 +758,23 @@ export default {
     await canvas.locator('[data-creating="true"]').waitFor();
     assert.ok(await canvas.evaluate((current, previous) => current === previous, plannerCanvas));
     await ui.capture('creating');
+    if (ui.case === 'local-rollback') {
+      await page.evaluate(() => globalThis.collabStart.releaseTeamFirst());
+      const edit = progress.getByRole('button', { name: await ui.t('orca.teamProgress.edit'), exact: true });
+      const retry = progress.getByRole('button', { name: await ui.t('orca.teamProgress.retry'), exact: true });
+      const reconcile = progress.getByRole('button', { name: await ui.t('orca.teamProgress.reconcile'), exact: true });
+      const before = ui.role === 'before';
+      await (before ? reconcile : edit).waitFor();
+      assert.equal(await retry.count(), before ? 0 : 1);
+      assert.equal(await reconcile.count(), before ? 1 : 0);
+      await ui.capture('rollback');
+      if (before) return;
+      await edit.click();
+      await page.getByRole('button', { name: await ui.t('orca.teamView.start', { count }), exact: true }).waitFor();
+      await single.click();
+      assert.equal(await single.getAttribute('aria-checked'), 'true');
+      return;
+    }
     await progress.getByRole('button', { name: await ui.t('orca.teamProgress.background'), exact: true }).click();
     await progress.waitFor({ state: 'hidden' });
     await page.getByRole('region', { name: await ui.t('orca.teamChatCard.creating'), exact: true }).waitFor();
@@ -741,7 +813,7 @@ export default {
       await partial.waitFor();
       await ui.capture('chat-partial', { locator: partial });
       if (ui.role !== 'before') await captureNarrowCard(partial, 'chat-partial');
-      await partial.getByRole('button', { name: viewTeamLabel, exact: true }).click();
+      await partial.getByRole('button', { name: await viewTeamLabel(), exact: true }).click();
       await panel.getByText(await ui.t('orca.teamProgress.status.not-created'), { exact: true }).waitFor();
       await ui.capture('partial-creation');
       await progress.getByRole('button', { name: await ui.t('orca.teamView.close'), exact: true }).click();
@@ -751,7 +823,7 @@ export default {
     assert.equal(await finished.getByRole('listitem').count(), count);
     await ui.capture('chat-summary', { locator: finished });
     if (singleMember && ui.role !== 'before') await captureNarrowCard(finished, 'chat-summary');
-    await finished.getByRole('button', { name: viewTeamLabel, exact: true }).click();
+    await finished.getByRole('button', { name: await viewTeamLabel(), exact: true }).click();
     await progress.getByRole('button', { name: await ui.t('orca.teamProgress.done'), exact: true }).waitFor();
     await canvas.locator('[data-creating="true"]').waitFor({ state: 'detached' });
     assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'), String(count));

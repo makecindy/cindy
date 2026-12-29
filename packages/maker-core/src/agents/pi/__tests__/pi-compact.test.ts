@@ -262,6 +262,25 @@ describe('PiAgent.compactSession (mocked pi process)', () => {
     } finally { await handle.close(); }
   });
 
+  it('checks the navigation dispatch guard right before the branch switch and sends nothing when it refuses', async () => {
+    const handle = await start();
+    try {
+      expect(handle.navigationDispatchGuard).toBe(true);
+      const before = knobs.deliveries.length;
+      await expect(handle.navigateSessionTree!('branch', {}, () => { throw new Error('writer changed'); }))
+        .rejects.toThrow('writer changed');
+      expect(knobs.deliveries.length).toBe(before);
+      let checked = 0;
+      await handle.navigateSessionTree!('branch', {}, () => {
+        checked++;
+        expect(knobs.deliveries.length).toBe(before);
+      });
+      expect(checked).toBe(1);
+      expect(knobs.deliveries.length).toBe(before + 1);
+      expect(knobs.deliveries.at(-1)?.message).toMatch(/^\/cindy-branch-switch /);
+    } finally { await handle.close(); }
+  });
+
   it('declares manualCompact capability', () => {
     expect(new PiAgent(buildDeps()).capabilities.manualCompact?.supported).toBe(true);
   });

@@ -2,6 +2,8 @@
 import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
 import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,12 +11,15 @@ import { i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
 import { boundByokPickerEngines } from '@/session/pluginEngines';
 import { InlineQueueSection } from '@/session/InlineQueueSection';
+import { normalizeInputProjection } from '@/session/inputProjection';
+import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { AgentErrorDetails } from '@/session/AgentErrorDetails';
 import { resolveSessionTailBanner } from '@/session/sessionTailBannerModel';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import type { InputProjection, RemoteMessage } from '@/session/types';
 import { buildErrorDiagnosisPrompt } from '@/session/errorDiagnosisPrompt';
+import { describeRemoteError, humanizeOutboxFailureError, humanizeRemoteError } from '@/device-link/remoteStatus';
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -56,6 +61,78 @@ beforeEach(() => {
   host = document.createElement('div'); root = createRoot(host);
 });
 afterEach(() => act(() => root.unmount()));
+
+it('preserves explicit Codex model access denial in live and saved errors', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const message = CODEX_MODEL_ACCESS_DENIED_MESSAGE;
+  const expected = i18n.t('session.tail.modelAccessDenied');
+  const error = message + ' (HTTP 403)';
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorReason: 'model_unavailable' } as InputProjection}
+    readOnlyReason={null} onResume={vi.fn()} onRetryError={vi.fn()} onClearError={vi.fn()} />));
+  expect(host.textContent).toContain(expected);
+  expect(normalizeRemoteMessages([row(message)])[0]?.body).toBe(expected);
+  expect(localizeUnclassifiedAgentError(message)).toBe(expected);
+  expect(remoteActionErrorI18nKey(message)).toBe('session.tail.modelAccessDenied');
+  expect(describeRemoteError(error)).toBe(expected);
+  expect(humanizeRemoteError(message)).toBe(expected);
+  expect(humanizeOutboxFailureError(error)).toBe(expected);
+  expect(localizeUnclassifiedAgentError('[MODEL_SELECTION_UNAVAILABLE] HTTP 403: Forbidden'))
+    .toBe(i18n.t('session.remoteError.MODEL_SELECTION_UNAVAILABLE'));
+});
+
+describe.each(SUPPORTED_LOCALES)('an ended remote run in %s', locale => {
+  const ended = '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.';
+  const manual = '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.';
+  const expected = (key: string) => {
+    expect(i18n.exists(`session.tail.${key}`, { lngs: [locale], fallbackLng: false })).toBe(true);
+    return i18n.t(`session.tail.${key}`);
+  };
+  const showLive = (projection: Record<string, unknown>) => act(async () => root.render(<InlineQueueSection
+    projection={normalizeInputProjection({ sessionId: 's', error: ended, ...projection })}
+    readOnlyReason={null} onResume={vi.fn()} onRetryError={vi.fn()} onClearError={vi.fn()} onCancelUsageLimitWait={vi.fn()} />));
+
+  it('promises automatic recovery only while the host is waiting for the computer', async () => {
+    await i18n.changeLanguage(locale);
+    await showLive({ errorReason: REMOTE_RUN_ENDED_REASON, networkRecoveryWait: { expiresAt: Date.now() + 60_000, reason: 'remote-device' } });
+    expect(host.textContent).toContain(expected('remoteRunWaiting'));
+    await showLive({ errorReason: REMOTE_RUN_ENDED_REASON });
+    expect(host.textContent).toContain(expected('remoteRunEnded'));
+    await showLive({ error: manual, errorReason: REMOTE_RUN_MANUAL_RECOVERY_REASON });
+    expect(host.textContent).toContain(expected('remoteRunManual'));
+    expect(host.textContent).not.toContain(i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE'));
+    await showLive({ errorReason: 'remote_agent_closed' });
+    expect(host.textContent).toContain(i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE'));
+  });
+
+  it('keeps the original notice when the reason comes without the run-ended code', async () => {
+    await i18n.changeLanguage(locale);
+    for (const [error, networkRecoveryWait] of [
+      ['Waiting for the remote device to reconnect', { expiresAt: Date.now() + 60_000, reason: 'remote-device' }],
+      ['The original remote run was cancelled.', null],
+    ] as const) {
+      await showLive({ error, errorReason: REMOTE_RUN_ENDED_REASON, networkRecoveryWait });
+      const shown = host.textContent;
+      expect(shown).not.toContain(expected('remoteRunWaiting'));
+      expect(shown).not.toContain(expected('remoteRunEnded'));
+      await showLive({ error, networkRecoveryWait });
+      expect(shown).toBe(host.textContent);
+      const saved = (reason?: string) => normalizeRemoteMessages([{ ...row(error), content: JSON.stringify({ message: error, reason }) }])[0]?.body;
+      expect(saved(REMOTE_RUN_ENDED_REASON)).toBe(saved());
+    }
+  });
+
+  it('keeps the reason in history and the restored banner', async () => {
+    await i18n.changeLanguage(locale);
+    const saved = { ...row(ended), content: JSON.stringify({ message: ended, reason: REMOTE_RUN_ENDED_REASON }) };
+    expect(normalizeRemoteMessages([saved])[0]?.body).toBe(expected('remoteRunEnded'));
+    const state = resolveSessionTailBanner({ messages: [saved], session: null, projection: { error: null, credentialSwitchWait: null },
+      isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true, interruptAcked: false, hiddenErrorClientIds: new Set() });
+    await act(async () => root.render(<SessionTailBanner state={state!} onContinue={vi.fn()} onDismiss={vi.fn()} />));
+    expect(host.textContent).toContain(expected('remoteRunEnded'));
+  });
+});
+
 const row = (text: string): RemoteMessage => ({ id: 'error', clientId: 'error', sessionId: 's', role: 'error', content: JSON.stringify({ message: text }), toolUseId: null, agentMeta: null, createdAt: '2026-09-23T04:13:00Z' });
 const clickText = (text: string) => {
   const button = [...host.querySelectorAll('button')].find(b => b.textContent === text);
@@ -104,6 +181,22 @@ it('keeps the scheduled retry visible, opens the picker without resending and di
   expect(button('cancelUsageLimitWaitButton')).toBeNull();
   await act(async () => button('retryButton')!.click());
   expect(retry).toHaveBeenCalledOnce();
+});
+
+it('recognizes wrapped and exhausted third-party quota errors and keeps the Gemini switch suggestion', async () => {
+  await i18n.changeLanguage('en');
+  const error = 'ACP session/prompt failed (-32603): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.';
+  const wait = { resumeAt: Date.now() + 36 * 3600_000 };
+  const change = vi.fn();
+  const [historical] = normalizeRemoteMessages([row(error)]);
+  expect(historical.body).toBe(i18n.t('session.tail.thirdPartyUsageLimit'));
+  expect(localizeAgentError(undefined, null, 'Third party quota exhausted')).toBe(i18n.t('session.tail.thirdPartyUsageLimit'));
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorReason: 'acp-request-failed', errorRetryText: 'original', usageLimitWait: wait } as InputProjection}
+    onChangeModel={change} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('Third-party model limit reached');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.waitDetails"]')!.click());
+  expect(host.textContent).toContain(i18n.t('session.tail.geminiSwitchSuggestion'));
 });
 
 it('keeps a legacy snapshot deadline in cold history generic', async () => {
@@ -199,6 +292,45 @@ it.each(['live', 'tail'] as const)('keeps silent-stop %s copy neutral and preser
   expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ details: message, reason }));
 });
 
+it.each([
+  ['codex_compaction_not_converging', '原因尚未确定'],
+  ['codex_compaction_not_converging_model_switch', '切回原模型'],
+] as const)('explains %s in the live queue, restored tail and history without resending', async (reason, detail) => {
+  await i18n.changeLanguage('zh-CN');
+  const message = 'Codex kept compacting the context without making progress — 3 compactions over 75s; ' +
+    'the latest reported input size was about 286253 tokens. It was interrupted automatically to stop the loop.\n' +
+    (reason === 'codex_compaction_not_converging'
+      ? 'Compaction did not sufficiently reduce the reported context size. The cause has not been determined.'
+      : 'This session switched model from "model-a" to "model-b" mid-conversation, and Codex keeps evaluating the context limit against the previous model\'s window. Switch back to "model-a" to continue here, or start a new task with "model-b".');
+  const projection = normalizeInputProjection({
+    error: message, errorReason: reason, queuePaused: false,
+    pendingQueue: [{ clientId: 'queued', text: '继续', persistedContent: '继续', model: 'gpt-6.3-astra',
+      workingDir: '', createOpts: {}, chatMessage: { role: 'user' } }],
+  });
+  const resume = vi.fn();
+  await act(async () => root.render(<InlineQueueSection projection={projection}
+    onRetryError={resume} onContinueAfterError={resume} onClearError={vi.fn()} onResume={resume} />));
+  const errorRow = { ...row(message), content: JSON.stringify({ message, reason }) };
+  const [history] = normalizeRemoteMessages([errorRow]);
+  expect(history.body).toContain('Codex 反复压缩上下文');
+  expect(history.body).toContain(detail);
+  expect(history.body).toContain('排队消息');
+  expect(history.body).toContain('只读');
+  expect(history.body).toContain('不要重复提交');
+  expect(host.textContent).toContain(history.body);
+  expect(host.textContent).not.toContain('286253');
+  const state = resolveSessionTailBanner({ messages: [errorRow], session: null,
+    projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false,
+    continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set() });
+  await act(async () => root.render(<SessionTailBanner state={state!} onContinue={resume} onDismiss={vi.fn()} />));
+  expect(host.textContent).toContain(history.body);
+  expect(host.textContent).not.toContain('286253');
+  await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+  expect(host.textContent).toContain('286253');
+  expect(resume).not.toHaveBeenCalled();
+});
+
 it('offers continuation for a reconnect stall until automatic recovery takes over', async () => {
   await i18n.changeLanguage('en');
   const reason = 'codex_reconnect_stalled';
@@ -223,6 +355,34 @@ it('offers continuation for a reconnect stall until automatic recovery takes ove
   expect(resolveSessionTailBanner({ ...input,
     projection: { ...input.projection, autoResumePending: { reason, attempt: 1, maxAttempts: 5 } },
   })).toBeNull();
+});
+
+it('labels a settled error as a continuation and only offers resend for retained input', async () => {
+  await i18n.changeLanguage('en');
+  const message = 'Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+  const resume = vi.fn(), retry = vi.fn(), clear = vi.fn();
+  const show = (error: string, errorRetryText: string | null) => act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText } as InputProjection}
+    onRetryError={retry} onContinueAfterError={resume} onClearError={clear} onResume={vi.fn()} />));
+  await show(message, null);
+  await act(async () => clickText(i18n.t('session.tail.continueTask')));
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(retry).not.toHaveBeenCalled();
+
+  const tail = resolveSessionTailBanner({ messages: [row(message)], session: null,
+    projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false,
+    continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set<string>() });
+  expect(tail?.kind === 'error-tail' && tail.rawError).toBe(message);
+  await act(async () => root.render(<SessionTailBanner state={tail!} onContinue={resume} onDismiss={clear} />));
+  await act(async () => clickText(i18n.t('session.tail.continueTask')));
+  expect(resume).toHaveBeenCalledTimes(2);
+  expect(retry).not.toHaveBeenCalled();
+
+  await show('Request failed before sending', 'retained user input');
+  await act(async () => clickText(i18n.t('message.queue.retrySend')));
+  expect(retry).toHaveBeenCalledOnce();
+  expect(resume).toHaveBeenCalledTimes(2);
 });
 
 it('offers diagnosis after expanding details with a redacted prompt for the failed session', async () => {
@@ -258,6 +418,18 @@ it('shows buddy model setup in the live send error and waits for an explicit ret
 });
 
 describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
+  it('distinguishes a Codex compaction stop from a model switch and an unknown error', async () => {
+    await i18n.changeLanguage(locale);
+    const generic = localizeAgentError('codex_compaction_not_converging', null);
+    const switched = localizeAgentError('codex_compaction_not_converging_model_switch', null);
+    expect(generic).toContain('Codex');
+    expect(switched).toContain('Codex');
+    expect(generic).not.toBe(switched);
+    expect(generic).toBe(i18n.getResource(locale, 'common', 'session.tail.codexCompactionNotConverging'));
+    expect(switched).toBe(i18n.getResource(locale, 'common', 'session.tail.codexCompactionNotConvergingModelSwitch'));
+    expect(localizeAgentError(null, null, 'Codex kept compacting the context')).toBeNull();
+  });
+
   it.each(['live', 'tail'] as const)('offers explicit %s recovery without automatically retrying', async surface => {
     await i18n.changeLanguage(locale);
     const recover = vi.fn();
@@ -668,6 +840,28 @@ it('explains a mixed subscription pool failure in the mobile queue', async () =>
   expect(host.textContent).not.toContain('LAZY_CREATE_FAILED');
 });
 
+it('shows provider-group model cooling with model name and local reset time without claiming full-pool exhaustion', async () => {
+  const until = Date.now() + 4 * 86_400_000;
+  const error = `LAZY_CREATE_FAILED: [REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=${until}`;
+  await i18n.changeLanguage('zh-CN');
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText: 'original' } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('claude-fable-5-2');
+  expect(host.textContent).toContain('正在冷却');
+  expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
+  expect(host.textContent).not.toContain('REMOTE_AGENT_GROUP_COOLING');
+  expect(host.textContent).not.toContain('resetAtMs=');
+  expect(host.textContent).not.toContain('已达上限');
+
+  await i18n.changeLanguage('en');
+  const enText = localizeUnclassifiedAgentError(error);
+  expect(enText).toContain('claude-fable-5-2');
+  expect(enText).toContain('cooling down');
+  expect(enText).toContain(new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
+  expect(enText).not.toContain('usage limit');
+});
+
 it('localizes bound-account exhaustion and old ambiguous startup errors', async () => {
   await i18n.changeLanguage('zh-CN');
   const error = 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic\nresetAtMs=1900000000000';
@@ -799,6 +993,217 @@ it('shows an unsent Pi restore timeout only for the recovered queue head', async
   expect(host.textContent).toContain('回复未完成');
 });
 
+describe('Pi catalog miss on a retryable user queue head', () => {
+  const error = "LAZY_CREATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.";
+  const state = (id = 'a') => ({
+    error, queuePaused: false, pendingQueue: [{ clientId: id }], errorRetryText: 'original',
+    recovery: { kind: 'queue-head', clientId: id }, tailRecovery: { id: 't', targetClientId: id, action: 'retry' },
+  });
+  const retry = vi.fn();
+  const openPicker = vi.fn();
+  const button = () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.changeModelButton"]');
+  const show = async (overrides: Record<string, unknown> = {}, opts: {busy?: boolean; readOnlyReason?: string; onChangeModel?: () => void} = {}) => {
+    await act(async () => root.render(<InlineQueueSection projection={{ ...state(), ...overrides } as unknown as InputProjection}
+      onChangeModel={openPicker} onRetryError={retry} onClearError={vi.fn()} onResume={vi.fn()} {...opts} />));
+  };
+
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('keeps Pi pool guidance outside queue recovery (%s)', code => {
+    const wrapped = error.replace('LAZY_CREATE_FAILED', code);
+    expect(localizeAgentError(undefined, null, wrapped)).toBe(i18n.t('chat.subscriptionAccountError.poolUnavailable'));
+    expect(localizeUnclassifiedAgentError(wrapped)).toBe(i18n.t('chat.subscriptionAccountError.poolUnavailable'));
+  });
+
+  it.each([
+    error,
+    error + ' Choose a different model for this task.',
+    error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'),
+    error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') + ' Choose a different model for this task.',
+  ])('opens the picker without retrying: %s', async message => {
+    retry.mockClear();
+    openPicker.mockClear();
+    await show({ error: message });
+    expect(host.textContent).toContain(i18n.t('models.unified.draftModelUnavailable'));
+    expect(button()?.disabled).toBe(false);
+    await act(async () => button()?.click());
+    expect(openPicker).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.retryButton"]')?.click());
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['   ', '__xdt_queue_retry__:a'])('preserves the host’s opaque retry token: %j', async errorRetryText => {
+    await show({ errorRetryText });
+    expect(button()).not.toBeNull();
+  });
+
+  it('allows a held predecessor only with per-message holds', async () => {
+    const pendingQueue = [{ clientId: 'held', held: true }, { clientId: 'a' }];
+    await show({ pendingQueue, queueHoldPerMessage: true });
+    expect(button()).not.toBeNull();
+    await show({ pendingQueue });
+    expect(button()).toBeNull();
+  });
+
+  it.each([
+    { error: 'Upstream said: ' + error }, { error: error + '\n' },
+    { error: 'Upstream said: ' + error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
+    { recovery: null }, { recovery: { kind: 'active-turn', clientId: 'a' } },
+    { pendingQueue: [{ clientId: 'a', held: true }] }, { pendingQueue: [{ clientId: 'x' }, { clientId: 'a' }] },
+    { pendingQueue: [] }, { tailRecovery: null }, { tailRecovery: { id: 't', action: 'dismiss' } },
+    { tailRecovery: { id: ' ', action: 'retry', targetClientId: 'a' } },
+    { tailRecovery: { id: 't', action: 'retry', targetClientId: 'other' } },
+    { pendingQueue: [{ clientId: 'a' }, { clientId: 'a' }] },
+    { errorRetryText: null }, state('remote-exec-bg:test'), state('question-reply:answered:fixture:1'),
+  ])('does not offer switching for a different or unowned failure: %j', async overrides => {
+    await show(overrides);
+    expect(button()).toBeNull();
+    expect(host.textContent).not.toContain(i18n.t('models.unified.draftModelUnavailable'));
+  });
+
+  it('respects the existing busy, read-only, and picker capability gates', async () => {
+    for (const opts of [{ busy: true }, { readOnlyReason: 'view only' }]) {
+      await show({}, opts);
+      expect(button()?.disabled).toBe(true);
+    }
+    await show({}, { onChangeModel: undefined });
+    expect(button()).toBeNull();
+  });
+});
+
+describe('Pi restore timeout on the failed queue head', () => {
+  const request = 'pi rpc timeout after 60000ms: switch_session';
+  const rehydrate = `REHYDRATE_FAILED: ${request}`;
+  const lazy = `LAZY_CREATE_FAILED: ${request}`;
+  const unsent = 'Pi 恢复任务超时。消息未发送，仍在队列。';
+  const generic = '回复未完成';
+  const owner = (clientId: unknown) => ({ kind: 'queue-head', clientId });
+  const held = (clientId: string) => ({ clientId, held: true });
+  const show = async (projection: Record<string, unknown>, readOnlyReason: string | null = null) => {
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ errorRetryText: 'original', queueHoldPerMessage: true, ...projection } as unknown as InputProjection} readOnlyReason={readOnlyReason}
+      onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  };
+  const buttons = () => [...host.querySelectorAll('button')].map(button => [button.dataset.testid, button.textContent, button.disabled]);
+  beforeEach(async () => { await i18n.changeLanguage('zh-CN'); });
+
+  it.each([
+    ['rehydrate at the front', rehydrate, [{ clientId: 'a' }, { clientId: 'b' }], 'a'],
+    ['lazy create behind a held row', lazy, [held('h'), { clientId: 'a' }], 'a'],
+    ['rehydrate behind several held rows', rehydrate, [held('h1'), held('h2'), { clientId: 'a' }, { clientId: 'b' }], 'a'],
+    ['the failed row held alone', rehydrate, [held('a')], 'a'],
+    ['the failed row held with an ordinary row after it', lazy, [held('a'), { clientId: 'b' }], 'a'],
+    ['the failed row and the row in front both held', rehydrate, [held('h'), held('a'), { clientId: 'b' }], 'a'],
+  ])('says the message is still queued: %s', async (_label, error, pendingQueue, clientId) => {
+    await show({ error, pendingQueue, recovery: owner(clientId) });
+    expect(host.textContent).toContain(unsent);
+    expect(host.textContent).not.toContain(generic);
+    await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+    expect(host.textContent).toContain(error);
+  });
+
+  it.each([
+    ['an ordinary row in front', [{ clientId: 'x' }, { clientId: 'a' }], owner('a')],
+    ['an ordinary row between held and failed rows', [held('h'), { clientId: 'x' }, { clientId: 'a' }], owner('a')],
+    ['a row that is not explicitly held', [{ clientId: 'x', held: 'true' }, { clientId: 'a' }], owner('a')],
+    ['the failed row held behind an ordinary row', [{ clientId: 'x' }, held('a')], owner('a')],
+    ['only other held rows', [held('h')], owner('a')],
+    ['a different id', [{ clientId: 'a' }], owner('A')],
+    ['an active turn', [{ clientId: 'a' }], { kind: 'active-turn', clientId: 'a', item: { clientId: 'a' } }],
+    ['no recovery', [{ clientId: 'a' }], null],
+    ['a malformed recovery', [{ clientId: 'a' }], 'queue-head'],
+    ['a recovery without an id', [{ clientId: 'a' }], { kind: 'queue-head' }],
+    ['matching empty ids', [{ clientId: '' }], owner('')],
+    ['an empty queue', [], owner('a')],
+  ])('keeps the generic message with %s', async (_label, pendingQueue, recovery) => {
+    for (const error of [lazy, rehydrate]) {
+      await show({ error, pendingQueue, recovery });
+      expect(host.textContent).toContain(generic);
+      expect(host.textContent).not.toContain(unsent);
+    }
+  });
+
+  it.each([undefined, false])('trusts held rows in front only when the host supports per-message holds: %s', async queueHoldPerMessage => {
+    for (const error of [lazy, rehydrate]) {
+      await show({ error, queueHoldPerMessage, pendingQueue: [held('h'), { clientId: 'a' }], recovery: owner('a') });
+      expect(host.textContent).toContain(generic);
+      for (const first of [{ clientId: 'a' }, held('a')]) {
+        await show({ error, queueHoldPerMessage, pendingQueue: [first, { clientId: 'b' }], recovery: owner('a') });
+        expect(host.textContent).toContain(unsent);
+      }
+    }
+  });
+
+  it('keeps the queued claim while the user holds and releases the failed row', async () => {
+    const current = { error: rehydrate, errorRetryText: 'original' as string | null, recovery: owner('a'), tailRecovery: { id: 't', action: 'retry', targetClientId: 'a' } };
+    const paused = { ...current, errorRetryText: null, tailRecovery: { id: 't', action: 'dismiss' } };
+    for (const projection of [
+      { ...current, pendingQueue: [held('h'), { clientId: 'a' }] },
+      { ...paused, pendingQueue: [held('h'), held('a')] },
+      { ...current, pendingQueue: [held('h'), { clientId: 'a' }] },
+    ]) {
+      await show(projection);
+      expect(host.textContent).toContain(unsent);
+      expect(Boolean(host.querySelector('[data-testid="queue.inline.retryButton"]'))).toBe(projection.errorRetryText !== null);
+    }
+    await show({ ...paused, pendingQueue: [{ clientId: 'h' }, held('a')] });
+    expect(host.textContent).toContain(generic);
+  });
+
+  it.each([undefined, null, 'a', {}, { length: 1, 0: { clientId: 'a' } }, [null, { clientId: 'a' }], ['a']].map(queue => [queue]))('treats a malformed queue as unknown: %j', pendingQueue => {
+    expect(inputProjectionErrorI18nKey(rehydrate, { recovery: owner('a'), pendingQueue, queueHoldPerMessage: true } as unknown as InputProjection)).toBeNull();
+  });
+
+  it.each([
+    ...['get_state', 'prompt', 'steer', 'set_model', 'switch_session_extra'].map(name => `REHYDRATE_FAILED: pi rpc timeout after 60000ms: ${name}`),
+    request,
+    `[REHYDRATE_FAILED] ${request}`,
+    `SEND_FAILED: ${request}`,
+    `rehydrate_failed: ${request}`,
+    `LAZY_CREATE_FAILED: REHYDRATE_FAILED: ${request}`,
+    `Upstream said REHYDRATE_FAILED: ${request}`,
+    `${rehydrate} (retrying)`,
+    `${rehydrate}\n`,
+    'REHYDRATE_FAILED: pi rpc timeout after ms: switch_session',
+    'REHYDRATE_FAILED: pi startup failed and process cleanup remains unconfirmed: synthetic close failure',
+  ])('keeps the generic message for another failure: %s', async error => {
+    await show({ error, pendingQueue: [held('h'), { clientId: 'a' }], recovery: owner('a') });
+    expect(host.textContent).toContain(generic);
+    expect(host.textContent).not.toContain(unsent);
+  });
+
+  it('drops the queued claim when the queue or recovery moves on before the error clears', async () => {
+    const current = { error: rehydrate, pendingQueue: [held('h'), { clientId: 'a' }, { clientId: 'b' }], recovery: owner('a') };
+    for (const later of [
+      { pendingQueue: [held('h'), { clientId: 'b' }] },
+      { pendingQueue: [{ clientId: 'h' }, { clientId: 'a' }] },
+      { recovery: null },
+      { recovery: { kind: 'active-turn', item: { clientId: 'a' } } },
+    ]) {
+      await show(current);
+      expect(host.textContent).toContain(unsent);
+      await show({ ...current, ...later });
+      expect(host.textContent).toContain(generic);
+      expect(host.textContent).not.toContain(unsent);
+    }
+    await show({ ...current, error: null });
+    expect(host.textContent).toBe('');
+  });
+
+  it.each([
+    ['retry', { tailRecovery: { id: 't', action: 'retry', targetClientId: 'a' } }, null, false],
+    ['dismiss only', { tailRecovery: { id: 't', action: 'dismiss' } }, null, undefined],
+    ['nothing to retry', { errorRetryText: null }, null, true],
+    ['read only', {}, 'Syncing', true],
+  ] as const)('leaves the available actions unchanged: %s', async (_label, state, readOnlyReason, retryDisabled) => {
+    const base = { pendingQueue: [held('h'), { clientId: 'a' }], recovery: owner('a'), ...state };
+    await show({ ...base, error: rehydrate.replace('switch_session', 'get_state') }, readOnlyReason);
+    const expected = buttons();
+    await show({ ...base, error: rehydrate }, readOnlyReason);
+    expect(buttons()).toEqual(expected);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.retryButton"]')?.disabled).toBe(retryDisabled);
+  });
+});
+
 it.each(['live', 'tail'] as const)('offers switch-model-and-retry on mobile %s safety refusal and unlocks plain Retry after switching model', async surface => {
   await i18n.changeLanguage('zh-CN');
   const error = 'This content was flagged for possible cybersecurity risk.';
@@ -901,4 +1306,75 @@ it('guides plugin-managed sign-in to the task computer without showing plugin de
 
   await act(async () => render('acp-plugin:ordinary:droid'));
   expect(host.textContent).toContain(i18n.t('chat.subscriptionAccountError.loginRequired'));
+});
+
+describe.each(SUPPORTED_LOCALES)('attachment transfer reasons in %s', locale => {
+  const genericKey = 'session.remoteError.DEVICE_LINK_MEDIA_TRANSFER_FAILED';
+  const reasons = ['download_timeout', 'download_empty', 'download_failed', 'download_http_403', 'download_http_503',
+    'integrity_mismatch', 'peer_denied', 'peer_cancelled', 'peer_unavailable', 'local_storage_failed',
+    'source_unavailable', 'media_backend_unavailable'];
+  const failure = (reason: string) => `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`;
+
+  it.each(reasons)('explains %s on every surface and keeps retry, dismiss and details', async reason => {
+    await i18n.changeLanguage(locale);
+    const message = failure(reason);
+    const key = `${genericKey}_${reason.toUpperCase()}`;
+    const copy = i18n.getResource(locale, 'common', key);
+    expect(copy).toBeTypeOf('string');
+    expect(copy).not.toBe(i18n.t(genericKey));
+    expect(copy).not.toContain(reason);
+    for (const wrapped of [message, `[IPC_ERROR] ${message}`, `Error invoking remote method 'maker:send': Error: ${message}`]) {
+      expect(unclassifiedAgentErrorI18nKey(wrapped)).toBe(key);
+      expect(remoteActionErrorI18nKey(wrapped)).toBe(key);
+      expect(humanizeRemoteError(wrapped)).toBe(copy);
+      expect(describeRemoteError(wrapped)).toBe(copy);
+      expect(humanizeOutboxFailureError(wrapped)).toBe(copy);
+      expect(requiresAgentErrorConfigurationChange(wrapped)).toBe(false);
+    }
+    expect(humanizeOutboxFailureError(copy)).toBe(copy);
+    const [historical] = normalizeRemoteMessages([row(message)]);
+    expect(historical).toMatchObject({ body: copy, errorSummaryKey: key, rawError: message });
+    const state = resolveSessionTailBanner({ messages: [row(message)], session: null, projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true, interruptAcked: false, hiddenErrorClientIds: new Set() });
+    expect(state).toMatchObject({ kind: 'error-tail', text: copy, retryable: true });
+    const retry = vi.fn();
+    const clear = vi.fn();
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ error: message, errorRetryText: 'original user message' } as InputProjection}
+      readOnlyReason={null} onRetryError={retry} onClearError={clear} onResume={vi.fn()} />));
+    expect(host.textContent).toContain(copy);
+    expect(host.textContent).not.toContain(reason);
+    await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+    expect(host.textContent).toContain(message);
+    expect(retry).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.retryButton"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.clearErrorButton"]')!.click());
+    expect(retry).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledOnce();
+  });
+
+  it('gives each reason its own copy', () => {
+    const copies = reasons.map(reason => i18n.getResource(locale, 'common', `${genericKey}_${reason.toUpperCase()}`));
+    expect(new Set(copies).size).toBe(reasons.length);
+  });
+
+  it.each([
+    '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed',
+    failure('unknown'), failure('download_http_500'), failure('PEER_DENIED'), failure('peer_denied_private'), failure('constructor'),
+    `${failure('peer_denied')} api_key=private-test-value`,
+    '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] private-path (peer_denied)',
+    `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] upstream said: ${failure('peer_denied')}`,
+  ])('keeps the generic copy for old or untrusted detail %s', async message => {
+    await i18n.changeLanguage(locale);
+    expect(unclassifiedAgentErrorI18nKey(message)).toBe(genericKey);
+    expect(remoteActionErrorI18nKey(message)).toBe(genericKey);
+    expect(humanizeOutboxFailureError(message)).toBe(i18n.t(genericKey));
+    expect(humanizeRemoteError(message)).toBe(i18n.t(genericKey));
+  });
+
+  it('does not classify a reason under another code or without a code', () => {
+    expect(unclassifiedAgentErrorI18nKey('Attachment transfer failed (peer_denied)')).toBe('session.tail.replyFailed');
+    expect(remoteActionErrorI18nKey('[NOT_FOUND] Attachment transfer failed (peer_denied)')).toBeNull();
+    expect(unclassifiedAgentErrorI18nKey('[DEVICE_LINK_MEDIA_ACCESS_DENIED] Attachment transfer failed (peer_denied)'))
+      .toBe('session.remoteError.DEVICE_LINK_MEDIA_ACCESS_DENIED');
+  });
 });

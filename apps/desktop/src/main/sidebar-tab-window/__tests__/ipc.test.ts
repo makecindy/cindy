@@ -22,7 +22,7 @@ vi.mock('../../deepLink.js', () => ({
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
-import { beginAppSessionBoundary } from '../../appSessionState.js';
+import { beginAppSessionBoundary, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { focusMainWindow, sendWindowDeepLink } from '../../deepLink.js';
 import {
@@ -110,7 +110,27 @@ describe('sidebar-tab-window IPC', () => {
       type: 'session', id: 'task-a', deviceId: 'device-a',
     });
     expect(focusMainWindow).toHaveBeenCalledTimes(2);
+    const plugin = { type: 'plugin', pluginId: 'c' + 'f'.repeat(24) };
+    await expect(call(navigate, { sender: otherSender }, 'tab-topic', { ...plugin, pluginId: 'local:dev' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(navigate, { sender: mainSender }, 'tab-topic', plugin)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'tab-topic', plugin)).resolves.toBe(true);
+    expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), plugin);
+    expect(focusMainWindow).toHaveBeenCalledTimes(3);
   });
+  it('limits detached group sidebar plugin navigation to its active sender', async () => {
+    const controller = makeController();
+    registerSidebarTabWindowIpc({
+      controller: controller as unknown as SidebarTabWindowsController,
+      getMainWindow: () => ({ isDestroyed: () => false, webContents: mainSender }) as unknown as BrowserWindow,
+      isGroupSidebar: sender => sender.id === otherSender.id,
+    });
+    const navigate = handlers().get(SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL)!;
+    const plugin = { type: 'plugin', pluginId: 'c' + '2'.repeat(24) };
+    await expect(call(navigate, { sender: otherSender }, 'tab-b', plugin)).resolves.toBe(true);
+    await expect(call(navigate, { sender: mainSender }, 'tab-b', plugin)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'tab-b', { type: 'session', sessionId: 'other' })).rejects.toThrow(/PERMISSION_DENIED/);
+  });
+
   it('only accepts complete Subagent focus pairs from the active main window', async () => {
     const controller = makeController();
     register(controller);
@@ -156,6 +176,30 @@ describe('sidebar-tab-window IPC', () => {
     await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { url: 'https://evil.example' } })).rejects.toThrow(/INVALID_PARAMS/);
     await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { filter: 'invalid' } })).rejects.toThrow(/INVALID_PARAMS/);
     expect(controller.focus).toHaveBeenCalledTimes(3);
+  });
+  it('authenticates preview navigation and returns the controller delivery result', async () => {
+    const controller = makeController();
+    controller.focus.mockReturnValue(true);
+    register(controller);
+    const focus = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_FOCUS)!;
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const valid = {
+      sessionId: 's1', url: 'http://localhost:8792/wall',
+      pluginPreview: { instanceId: '_root__taptap-play', ownerStamp, slot: 'studio', reload: true },
+    };
+    const send = (navigation: typeof valid) => call(focus, { sender: mainSender }, 'tab-a', {
+      userInitiated: true, statePatch: { pluginPreviewNavigation: navigation },
+    });
+    await expect(send({ ...valid, pluginPreview: {
+      ...valid.pluginPreview, ownerStamp: { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration + 1 },
+    } })).resolves.toBe(false);
+    await expect(send({ ...valid, url: 'file:///tmp/test.html' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(send(valid)).resolves.toBe(true);
+    expect(controller.focus).toHaveBeenCalledExactlyOnceWith('tab-a', {
+      userInitiated: false, statePatch: { pluginPreviewNavigation: valid },
+    });
+    controller.focus.mockReturnValue(false);
+    await expect(send(valid)).resolves.toBe(false);
   });
   it('only the main window may pop a tab out, and the payload must be well-formed', async () => {
     const controller = makeController();

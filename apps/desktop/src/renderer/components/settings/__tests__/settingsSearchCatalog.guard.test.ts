@@ -49,7 +49,7 @@ describe('settings search anchor contract', () => {
             definitions.set(local, namespace[exported] as Record<string, SettingsSearchEntry>);
         }
       }
-      for (const match of text.matchAll(/\b(?:id|titleId)=\{(?:`\$\{idPrefix\}\$\{)?(\w+)\.(\w+)\.targetId\}(?:`\})?/g)) {
+      for (const match of text.matchAll(/\b(?:id|titleId)=\{(?:\w+\s*\?\s*)?(?:`\$\{idPrefix\}\$\{)?(\w+)\.(\w+)\.targetId(?:\s*:\s*undefined)?\}(?:`\})?/g)) {
         const definition = definitions.get(match[1])?.[match[2]];
         if (definition) definitionTargets.add(definition.targetId);
       }

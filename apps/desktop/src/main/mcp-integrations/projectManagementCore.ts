@@ -144,6 +144,7 @@ async function hasImportedProject(context: LocalProjectContext, directory: strin
       isNull(sessions.remoteHostId),
       isNull(sessions.hiddenAt),
       ne(sessions.status, 'deleted'),
+      ne(sessionImports.source, 'shared'),
       eq(sessionImports.status, 'ready'),
     ))
     .limit(1);

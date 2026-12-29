@@ -57,19 +57,21 @@ export function subscribeHostCompanionAuth(hub: Pick<ReturnType<typeof createEve
 export function createHostCompanionAssembly(ports: {
   facts(): AuthorityFacts;
   input: Pick<InputQueue, 'enqueueCompanion' | 'stopCompanion' | 'isTurnRunning' | 'isTurnRecovering' | 'hasPendingQueuedWork'
-    | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>;
+    | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>
+    & Partial<Pick<InputQueue, 'applyCompanionClearBoundary'>>;
   entry: ReturnType<typeof createHostCompanionEntry>;
   request<T>(scope: Scope, ...args: Parameters<RuntimePorts['request']>): Promise<T>;
   openSocket(url: URL): Promise<WebSocket>;
   token(): string | null;
   refreshToken(): Promise<unknown>;
   local(scope: Scope, current: () => boolean): Omit<LocalPorts, 'current' | 'captureDelivery' | 'enqueue' | 'readDelivery' | 'isTurnActive'
-    | 'rebuildContext' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
+    | 'rebuildContext' | 'applySessionClearedAt' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
     | 'onChanged' | 'localChanges' | 'log'>;
   coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'homeLink' | 'uploadAvatar'>;
   handOver?: (...args: [...Parameters<HandOver>, write: () => void, trackReply: (check: () => void) => void]) => ReturnType<HandOver>;
   supportsProjectAutomation(): boolean;
   onProfileChanged?(botId: string): void;
+  hasResidualIm?: RuntimePorts['hasResidualIm'];
   changed(): void;
   accountPreferenceChanged: RuntimePorts['accountPreferenceChanged'];
   peerInboxChanged: RuntimePorts['peerInboxChanged'];
@@ -207,6 +209,12 @@ export function createHostCompanionAssembly(ports: {
           if (ports.input.isTurnRunning(id)) return 'busy';
           return ports.input.rebuildCompanionContext(id, fence.assertCurrent);
         },
+        ...(ports.input.applyCompanionClearBoundary ? {
+          async applySessionClearedAt(id, clearedAtMs, fence) {
+            fence.assertCurrent();
+            return ports.input.applyCompanionClearBoundary!(id, clearedAtMs, fence.assertCurrent);
+          },
+        } : {}),
         closeSession: ports.input.closeRuntime,
         stopRetiredTask: ports.input.stopCompanion,
         withTaskInputSuspended: ports.input.withTaskInputSuspended,
@@ -260,6 +268,7 @@ export function createHostCompanionAssembly(ports: {
           if (!current()) return;
           for (const [id, known] of knownSessions) if (known === botId) knownSessions.delete(id);
         },
+        ...(ports.hasResidualIm ? { hasResidualIm: ports.hasResidualIm } : {}),
         wakeQueued: () => {
           if (!current()) return;
           for (const [id, botId] of knownSessions) {
@@ -275,7 +284,7 @@ export function createHostCompanionAssembly(ports: {
 }
 
 export function createHostSessionReader(companionCanRun: (botId: string) => boolean, groupCanStart?: (sessionId: string) => boolean) {
-  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false, forPrivateTopicHandoff = false } = {}) => {
+  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false, forPrivateTopicHandoff = false, forOwnPluginTask = false } = {}) => {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot) throw new Error('Host account changed');
     const db = snapshot.client.drizzle;
@@ -285,7 +294,7 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
       .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId)).where(eq(sessions.id, sessionId)).limit(1);
     if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
     const task = stored?.row;
-    if (forHandoff && (!task || task.status !== 'active' || task.hiddenAt != null)) return null;
+    if (forHandoff && (!task || task.status !== 'active' || (task.hiddenAt != null && !(forOwnPluginTask && task.source === 'plugin')))) return null;
     if (forUserInput && (!task || task.status === 'deleted' || (task.status === 'archived' && task.hiddenAt != null)))
       throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
     if (allowInactive && !task) return null;

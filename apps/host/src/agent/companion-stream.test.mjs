@@ -87,13 +87,13 @@ test('backs off after ready until the actor subscription succeeds and pings the 
   const first = await s.ackReady();
   first.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"UNRECOGNIZED"}}');
   const tick = async ms => { t.mock.timers.tick(ms); await setImmediate(); };
-  await tick(561);
+  await tick(374);
   assert.equal(s.sockets.length, 1);
   await tick(1);
   const second = await s.ackReady();
   second.emit('message', '{"type":"subscribed","scope":"actor:human"}');
   second.emit('message', '{"type":"changes","scope":"actor:human","cursor":"1","changes":[{}]}');
-  await tick(1124);
+  await tick(749);
   assert.equal(s.sockets.length, 2, 'ready did not reset the second reconnect');
   await tick(1);
   const healthy = await s.ackReady();
@@ -105,8 +105,8 @@ test('backs off after ready until the actor subscription succeeds and pings the 
   assert.equal(healthy.pings, 2);
   assert.equal(healthy.readyState, healthy.OPEN);
   healthy.terminate();
-  await tick(562);
-  assert.equal(s.sockets.length, 4, 'a valid change batch resets reconnect backoff');
+  await tick(375);
+  assert.equal(s.sockets.length, 4, 'a connection that stayed healthy resets reconnect backoff');
 });
 
 test('hands account preference changes to their users and keeps the stream going', async t => {
@@ -236,7 +236,7 @@ test('recovers from a generic forbidden read and actor scope error', async t => 
   assert.equal(first.readyState, first.OPEN);
   s.setReadError(undefined);
   first.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"FORBIDDEN"}}');
-  t.mock.timers.tick(562);
+  t.mock.timers.tick(375);
   await setImmediate();
   assert.equal(s.sockets.length, 2);
   await s.ackReady();
@@ -764,6 +764,7 @@ test('companion-entry handles roster pin action idempotently and enforces access
   assert.equal(second.pinned, true);
   assert.equal(pinWrites, 1);
 
+  assert.equal(entry.collection.actions, undefined);
   const listed = await entry.list(context, { client, collectionId: 'teammates' });
   assert.equal(listed.items[0]?.display.pinned, true);
   assert.equal(listed.items[0]?.display.pinnedAt, 1_725_000_010_000);
@@ -781,4 +782,205 @@ test('companion-entry handles roster pin action idempotently and enforces access
     }, () => { throw new Error('ACCESS_DENIED'); }),
     /ACCESS_DENIED/,
   );
+});
+
+test('companion-entry serves the remote create form and creates one buddy per request id', async t => {
+  const Database = (await import('better-sqlite3')).default;
+  const { drizzle } = await import('drizzle-orm/better-sqlite3');
+  const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-create-'));
+  const sqlite = new Database(':memory:');
+  sqlite.exec(`
+    CREATE TABLE bot_profiles (
+      id TEXT PRIMARY KEY, display_name TEXT NOT NULL, description TEXT NOT NULL, avatar TEXT NOT NULL,
+      avatar_color TEXT NOT NULL, status TEXT NOT NULL, current_version INTEGER NOT NULL, hidden_at INTEGER,
+      pinned_at INTEGER, attention_at INTEGER, attention_reason TEXT, canonical_session_id TEXT,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+    );
+  `);
+  configureHostOwner({ userDataDir: profile, ownerId: 'companion-create-fixture' });
+  configureAppDataDir(path.join(profile, 'app-data'));
+  setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'companion-create-fixture');
+  t.after(() => {
+    clearCurrentDbClient();
+    sqlite.close();
+    rmSync(profile, { recursive: true, force: true });
+  });
+
+  let held = false;
+  let failure;
+  const created = [];
+  const entry = createHostCompanionEntry({
+    selfDeviceId: () => 'host-1',
+    profileHoldGeneration: () => 0,
+    profileHeld: () => held,
+    async request(route) { throw new Error(`Unexpected route ${route}`); },
+    async createCompanion(input, assertAccess) {
+      assertAccess();
+      if (failure) throw failure;
+      created.push(input);
+      sqlite.prepare(`INSERT INTO bot_profiles VALUES (?, ?, '', '', 'violet', 'active', 1, NULL, NULL, NULL, NULL, NULL, 1, 1)`)
+        .run(input.id, input.name);
+    },
+  });
+  t.after(() => entry.dispose());
+
+  const context = { controllerDeviceId: 'laptop-1' };
+  const client = { protocolVersion: 1, primitives: ['form', 'action'], locale: 'zh-CN' };
+  const ref = { collectionId: 'teammates', kind: 'bot', id: 'create' };
+  const submit = async (input, assertAccess = () => {}) => {
+    const form = await entry.get(context, { ref, client });
+    return entry.invokeSettingsAction(context, {
+      client, collectionId: 'teammates', actionId: form.actions[0].id, resourceRef: ref, input,
+    }, assertAccess);
+  };
+
+  assert.deepEqual(entry.collection.actions?.map(action => action.id), ['open-create']);
+  const form = await entry.get(context, { ref, client });
+  assert.equal(form.blocks[0].id, 'create');
+  assert.equal(form.blocks[0].primitive, 'form');
+  assert.deepEqual(form.actions[0].fields.map(field => field.id), ['name', 'avatarImageBase64']);
+  assert.equal(form.blocks[0].data.actionId, form.actions[0].id);
+  assert.equal(form.actions[1].id, 'open-agent-import');
+  assert.deepEqual(await entry.invokeSettingsAction(context, {
+    client, collectionId: 'teammates', actionId: 'open-agent-import', resourceRef: ref,
+  }, () => {}), { effects: [{ kind: 'navigate',
+    target: { kind: 'resource', ref: { collectionId: 'companion-import', kind: 'import', id: 'sources' } } }] });
+  await assert.rejects(entry.get(context, { ref, client: { ...client, primitives: ['action'] } }),
+    err => err?.code === 'NOT_FOUND');
+
+  const input = { name: ' Mochi ', avatarImageBase64: 'aW1n', requestId: 'request-0123456789ab' };
+  const first = await submit(input);
+  assert.equal(created.length, 1);
+  assert.deepEqual({ ...created[0], id: undefined }, { id: undefined, name: 'Mochi', avatarImageBase64: 'aW1n', locale: 'zh-CN' });
+  assert.match(created[0].id, /^bot_mobile_[a-f0-9]{40}$/);
+  assert.deepEqual(first.effects, [
+    { kind: 'refresh-collection', collectionId: 'teammates' },
+    { kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'teammates', kind: 'bot', id: created[0].id } } },
+  ]);
+
+  const retried = await submit(input);
+  assert.equal(created.length, 1);
+  assert.deepEqual(retried.effects, first.effects);
+
+  for (const bad of [
+    { ...input, requestId: 'short' },
+    { ...input, name: '   ' },
+    { ...input, avatarImageBase64: '' },
+    { ...input, modelChain: '[]' },
+  ]) await assert.rejects(submit(bad), err => err?.code === 'INVALID_PARAMS');
+  await assert.rejects(submit({ ...input, requestId: 'request-access-denied-1' }, () => { throw new Error('ACCESS_DENIED'); }),
+    /ACCESS_DENIED/);
+
+  failure = new Error('[INVALID_PARAMS] Model route unavailable');
+  await assert.rejects(submit({ ...input, requestId: 'request-model-missing-1' }),
+    err => err?.code === 'INVALID_PARAMS' && err.message === 'Model route unavailable');
+  failure = new Error('[ALREADY_EXISTS] 已有同名伙伴，请换一个名字');
+  await assert.rejects(submit({ ...input, requestId: 'request-duplicate-name' }), err => err?.code === 'ALREADY_EXISTS');
+  failure = new Error('[PRECONDITION_FAILED] Companion database is not ready');
+  await assert.rejects(submit({ ...input, requestId: 'request-db-not-ready-1' }), /PRECONDITION_FAILED/);
+  assert.equal(created.length, 1);
+  failure = undefined;
+
+  const fetchedBeforeBlock = await entry.get(context, { ref, client });
+  entry.setIdentityBlocked(true);
+  await assert.rejects(entry.invokeSettingsAction(context, {
+    client, collectionId: 'teammates', actionId: fetchedBeforeBlock.actions[0].id, resourceRef: ref,
+    input: { ...input, requestId: 'request-identity-blocked' },
+  }, () => {}), err => err?.code === 'PRECONDITION_FAILED');
+  assert.equal(created.length, 1);
+  await assert.rejects(entry.get(context, { ref, client }), err => err?.code === 'NOT_FOUND');
+  entry.setIdentityBlocked(false);
+
+  held = true;
+  await assert.rejects(entry.get(context, { ref, client }), err => err?.code === 'NOT_FOUND');
+});
+
+for (const [randomness, wait] of [[0, 1_000], [0.5, 5_500], [1, 10_000]]) {
+  test(`spreads a chat service restart over one to ten seconds (random ${randomness})`, async t => {
+    const s = stream(t, randomness);
+    await setImmediate();
+    const ws = await s.ackReady();
+    ws.emit('message', '{"type":"subscribed","scope":"actor:human"}');
+    ws.readyState = 0;
+    ws.emit('close', 1012);
+    t.mock.timers.tick(wait - 1); await setImmediate();
+    assert.equal(s.sockets.length, 1);
+    t.mock.timers.tick(1); await setImmediate();
+    assert.equal(s.sockets.length, 2);
+  });
+}
+
+for (const [stableMs, wait] of [[9_999, 1_000], [10_000, 500]]) {
+  test(`resets the reconnect backoff only after ${stableMs === 10_000 ? 'ten stable seconds' : 'more than a short connection'}`, async t => {
+    const s = stream(t, 1);
+    await setImmediate();
+    s.sockets[0].terminate();
+    t.mock.timers.tick(500); await setImmediate();
+    assert.equal(s.sockets.length, 2);
+    const ws = await s.ackReady();
+    ws.emit('message', '{"type":"changes","scope":"actor:human","cursor":"1","changes":[]}');
+    t.mock.timers.tick(stableMs); await setImmediate();
+    ws.terminate();
+    t.mock.timers.tick(wait - 1); await setImmediate();
+    assert.equal(s.sockets.length, 2);
+    t.mock.timers.tick(1); await setImmediate();
+    assert.equal(s.sockets.length, 3);
+  });
+}
+
+test('a long connection that never confirmed its subscription keeps the reconnect backoff', async t => {
+  const s = stream(t, 1);
+  await setImmediate();
+  const ws = await s.ackReady();
+  t.mock.timers.tick(30_000); await setImmediate();
+  ws.emit('pong');
+  t.mock.timers.tick(30_000); await setImmediate();
+  assert.notEqual(ws.readyState, ws.OPEN);
+  t.mock.timers.tick(500); await setImmediate();
+  assert.equal(s.sockets.length, 2);
+  await s.ackReady();
+  t.mock.timers.tick(30_000); await setImmediate();
+  s.sockets[1].emit('pong');
+  t.mock.timers.tick(30_000); await setImmediate();
+  t.mock.timers.tick(999); await setImmediate();
+  assert.equal(s.sockets.length, 2);
+  t.mock.timers.tick(1); await setImmediate();
+  assert.equal(s.sockets.length, 3);
+});
+
+test('a recovered cursor has to confirm its new subscription before the connection counts as healthy', async t => {
+  const s = stream(t, 1);
+  await setImmediate();
+  s.sockets[0].terminate();
+  t.mock.timers.tick(500); await setImmediate();
+  const ws = await s.ackReady();
+  ws.emit('message', '{"type":"subscribed","scope":"actor:human"}');
+  t.mock.timers.tick(20_000); await setImmediate();
+  ws.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"RESET_REQUIRED","details":{"head":"9"}}}');
+  await setImmediate();
+  assert.deepEqual(ws.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '9' });
+  t.mock.timers.tick(10_000); await setImmediate();
+  ws.emit('pong');
+  assert.equal(ws.readyState, ws.OPEN);
+  t.mock.timers.tick(30_000); await setImmediate();
+  assert.notEqual(ws.readyState, ws.OPEN, 'an unconfirmed subscription is given up after two pings');
+  t.mock.timers.tick(999); await setImmediate();
+  assert.equal(s.sockets.length, 2);
+  t.mock.timers.tick(1); await setImmediate();
+  assert.equal(s.sockets.length, 3);
+});
+
+test('an account refresh during a service restart wait neither shortens it nor connects twice', async t => {
+  const s = stream(t, 1);
+  await setImmediate();
+  const ws = await s.ackReady();
+  ws.readyState = 0;
+  ws.emit('close', 1012);
+  await s.runtime.authChanged();
+  t.mock.timers.tick(9_999); await setImmediate();
+  assert.equal(s.sockets.length, 1);
+  t.mock.timers.tick(1); await setImmediate();
+  assert.equal(s.sockets.length, 2);
+  t.mock.timers.tick(10_000); await setImmediate();
+  assert.equal(s.sockets.length, 2);
 });

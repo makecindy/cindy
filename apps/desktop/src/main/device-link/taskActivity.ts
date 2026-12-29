@@ -7,6 +7,7 @@ import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
 import type { SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 
 export function keepInboxCountedTasks(
   rows: readonly AgentIslandSessionSnapshot[],
@@ -24,14 +25,68 @@ export function keepInboxCountedTasks(
     if (facts.kind === 'canonical') {
       return resolveTeammateStatus({ waiting, failed, working: running, unread }) !== 'idle';
     }
-    const section = taskInboxSection(facts, { waiting: waiting || failed, running, unread, teammate: facts.kind === 'teammate-task' }, now);
-    return section === 'inbox' || section === 'working';
+    const section = taskInboxSection(facts, { waiting: waiting || failed, running, unread, teammate: facts.kind === 'teammate-task', autoRuns: facts.autoRuns }, now);
+    return section === 'inbox' || (section === 'working' && running);
   });
+}
+
+export interface StartupInterruptedTask {
+  sessionId: string;
+  title: string;
+  startedAt: number;
+  direct: boolean;
+  interruptions: [sessionId: string, startedAt: number][];
+}
+
+export interface StartupInterruptedActivity {
+  waiting: boolean;
+  unresolved: string[] | null;
+  exhausted?: boolean;
+  tasks: StartupInterruptedTask[];
+  awaitingAnswer?: StartupInterruptedTask[];
+}
+
+export function createStartupInterruptedActivityReader(
+  scope: () => string | null,
+  read: () => Promise<StartupInterruptedActivity>,
+  changed: (activity: StartupInterruptedActivity) => void,
+) {
+  let entry: { key: string; cached?: StartupInterruptedActivity; reading?: object } | undefined;
+  const current = () => {
+    const key = scope();
+    if (key !== entry?.key) entry = key === null ? undefined : { key };
+    return entry;
+  };
+  return {
+    cached: () => current()?.cached,
+    invalidate() {
+      if (entry) entry.reading = undefined;
+    },
+    async refresh(replace = false) {
+      const state = current();
+      if (!state || state.cached?.exhausted || (state.reading && !replace)) return;
+      const request = {};
+      state.reading = request;
+      try {
+        const activity = await read();
+        if (state !== current() || state.reading !== request) return;
+        if (activity.unresolved !== null) state.cached = activity;
+        changed(activity);
+        return activity;
+      } finally {
+        if (state.reading === request) state.reading = undefined;
+      }
+    },
+  };
 }
 
 export function projectHostTaskActivity(
   snapshots: readonly AgentIslandSessionSnapshot[],
-  options: { includeCompanion?: boolean } = {},
+  options: {
+    includeCompanion?: boolean;
+    interrupted?: readonly StartupInterruptedTask[];
+    awaitingAnswer?: readonly StartupInterruptedTask[];
+  } = {},
 ): HostTaskActivity {
   const candidates = snapshots.filter(
     (row) =>
@@ -40,13 +95,20 @@ export function projectHostTaskActivity(
   );
   const rank = { 'needs-interaction': 0, completed: 1, error: 1, running: 2 };
   candidates.sort((a, b) => rank[a.phase] - rank[b.phase]);
+  const interrupted = [...options.interrupted ?? [], ...options.awaitingAnswer ?? []];
+  const waiting = candidates.filter(row => row.phase === 'needs-interaction');
+  const interruptedIds = new Set(interrupted.map(task => task.sessionId));
+  const attentionIds = new Set(interruptedIds);
+  for (const row of waiting) interruptedIds.delete(row.sessionId);
   const first = candidates[0];
+  const interruptedFirst = first?.phase !== 'needs-interaction' ? interrupted[0] : undefined;
   const companion = options.includeCompanion && first && first.phase !== 'running'
     ? hostTaskActivityCompanion(first.companion)
     : undefined;
-  const waitingCount = candidates.filter((row) => row.phase === 'needs-interaction').length;
-  const unreadCount = candidates.filter((row) => row.phase === 'completed' || row.phase === 'error').length;
-  const runningCount = candidates.filter((row) => row.phase === 'running').length;
+  const waitingCount = waiting.length + interruptedIds.size;
+  const interruptedSources = new Set(interrupted.flatMap(task => task.interruptions.map(([id]) => id)));
+  const unreadCount = candidates.filter(row => !interruptedSources.has(row.sessionId) && (row.phase === 'completed' || row.phase === 'error')).length;
+  const runningCount = candidates.filter((row) => row.phase === 'running' && !attentionIds.has(row.sessionId)).length;
   const ongoingRow = waitingCount === 0 && unreadCount > 0 && runningCount > 0
     ? candidates.find((row) => row.phase === 'running')
     : undefined;
@@ -55,7 +117,9 @@ export function projectHostTaskActivity(
     waitingCount,
     unreadCount,
     runningCount,
-    selected: first
+    selected: interruptedFirst
+      ? { sessionId: interruptedFirst.sessionId, title: [...interruptedFirst.title].slice(0, 100).join(''), status: 'attention' }
+      : first
       ? {
           sessionId: first.sessionId,
           title: [...first.title].slice(0, 100).join(''),
@@ -141,7 +205,10 @@ export function createTaskActivityPublisher(
     active = online;
     if (online && !disposed) {
       schedule();
-      heartbeat = setInterval(schedule, 60_000);
+      heartbeat = setInterval(() => {
+        markMainLoopOperation('timer:task-activity');
+        schedule();
+      }, 60_000);
       heartbeat.unref?.();
     }
   };

@@ -7,6 +7,7 @@ import {
   cloudTranscriptMessageToChatMessage,
   isCompanionCloudScrollbackEligible,
   mergeCloudPrependMessages,
+  resolveCompanionCloudScrollbackBotId,
   useCompanionCloudScrollback,
 } from '../useCompanionCloudScrollback';
 
@@ -134,5 +135,260 @@ describe('useCompanionCloudScrollback', () => {
       'cloud-history:m-older-1',
       'cloud-history:m-older-2',
     ]);
+  });
+
+  it('interleaves cloud messages chronologically with preserved local tool steps and resets on clearedAtMs change', async () => {
+    const localWithTools: ChatMessage[] = [
+      { id: 't-use', clientId: 'tool-1', role: 'tool_use', content: '{}', createdAt: new Date(5_100).toISOString() },
+      { id: 't-res', clientId: 'tool-2', role: 'tool_result', content: '{}', createdAt: new Date(5_200).toISOString() },
+      { id: 'loc-anchor', clientId: 'dm-anchor', role: 'assistant', content: 'pinned anchor', createdAt: new Date(6_000).toISOString() },
+      { id: 'loc-hot', clientId: 'hot-1', role: 'user', content: 'hot prompt', createdAt: new Date(10_000).toISOString() },
+    ];
+    const cloudRows: ChatMessage[] = [
+      cloudTranscriptMessageToChatMessage({ id: 'm-q', seq: '1', role: 'user', text: 'old question', createdAt: 5_000 }),
+      cloudTranscriptMessageToChatMessage({ id: 'm-a', seq: '2', role: 'assistant', text: 'old answer', createdAt: 5_300 }),
+      cloudTranscriptMessageToChatMessage({ id: 'm-after-anchor', seq: '3', role: 'user', text: 'follow up', createdAt: 7_000 }),
+    ];
+    const merged = mergeCloudPrependMessages(cloudRows, localWithTools, null);
+    expect(merged.map((m) => m.clientId)).toEqual([
+      'cloud-history:m-q',
+      'tool-1',
+      'tool-2',
+      'cloud-history:m-a',
+      'dm-anchor',
+      'cloud-history:m-after-anchor',
+      'hot-1',
+    ]);
+
+    mocks.getCompanionTranscript.mockResolvedValueOnce({
+      messages: [{ id: 'm-pre-clear', seq: '5', role: 'user', text: 'before clear', createdAt: 5_000 }],
+    });
+    const { result, rerender } = renderHook(
+      ({ clearedAtMs }: { clearedAtMs: number | null }) => useCompanionCloudScrollback({
+        enabled: true,
+        botId: 'bot-mia',
+        sessionId: 'session-1',
+        localHasMore: false,
+        clearedAtMs,
+      }),
+      { initialProps: { clearedAtMs: null as number | null } },
+    );
+    await act(async () => { await result.current.loadMore(); });
+    expect(result.current.messages).toHaveLength(1);
+
+    rerender({ clearedAtMs: 8_000 });
+    expect(result.current.messages).toEqual([]);
+  });
+
+  it('keeps cloud scrollback enabled when /clear ends before the local prune boundary', async () => {
+    mocks.getCompanionTranscript.mockResolvedValueOnce({
+      messages: [{ id: 'm-boundary', seq: '10', role: 'assistant', text: 'at prune boundary', createdAt: 10_000 }],
+    });
+    const { result, rerender } = renderHook(
+      ({ clearedAtMs }: { clearedAtMs: number | null }) => useCompanionCloudScrollback({
+        enabled: true,
+        botId: 'bot-mia',
+        sessionId: 'session-1',
+        localHasMore: false,
+        clearedAtMs,
+      }),
+      { initialProps: { clearedAtMs: null as number | null } },
+    );
+    rerender({ clearedAtMs: 9_999 });
+    expect(result.current.eligible).toBe(true);
+    expect(result.current.localPrunedBefore).toBe(10_000);
+    expect(result.current.hasMoreCloud).toBe(true);
+    expect(result.current.offlineNotice).toBe(false);
+    let advanced = false;
+    await act(async () => { advanced = await result.current.loadMore(); });
+    expect(advanced).toBe(true);
+    expect(result.current.messages.map((m) => m.clientId)).toEqual(['cloud-history:m-boundary']);
+  });
+
+  it('locates a cloud-history search hit at the local prune boundary when /clear ends before it', async () => {
+    mocks.getCompanionTranscript.mockResolvedValueOnce({
+      messages: [{ id: 'm-target', seq: '10', role: 'assistant', text: 'at prune boundary', createdAt: 10_000 }],
+    });
+    const { result, rerender } = renderHook(
+      ({ clearedAtMs }: { clearedAtMs: number | null }) => useCompanionCloudScrollback({
+        enabled: true,
+        botId: 'bot-mia',
+        sessionId: 'session-1',
+        localHasMore: false,
+        clearedAtMs,
+      }),
+      { initialProps: { clearedAtMs: null as number | null } },
+    );
+    rerender({ clearedAtMs: 9_999 });
+    let located = false;
+    await act(async () => { located = await result.current.loadUntilMessage('cloud-history:m-target'); });
+    expect(located).toBe(true);
+    expect(result.current.messages.map((m) => m.clientId)).toEqual(['cloud-history:m-target']);
+  });
+
+  it('disables cloud scrollback and clears the offline notice once /clear covers the local prune boundary', async () => {
+    mocks.getCompanionTranscript.mockRejectedValueOnce(new Error('OFFLINE'));
+    const { result, rerender } = renderHook(
+      ({ clearedAtMs }: { clearedAtMs: number | null }) => useCompanionCloudScrollback({
+        enabled: true,
+        botId: 'bot-mia',
+        sessionId: 'session-1',
+        localHasMore: false,
+        clearedAtMs,
+      }),
+      { initialProps: { clearedAtMs: null as number | null } },
+    );
+    expect(result.current.eligible).toBe(true);
+    expect(result.current.hasMoreCloud).toBe(true);
+    expect(result.current.offlineNotice).toBe(false);
+    let advanced = true;
+    await act(async () => { advanced = await result.current.loadMore(); });
+    expect(advanced).toBe(false);
+    expect(result.current.offlineNotice).toBe(true);
+    expect(result.current.hasMoreCloud).toBe(false);
+    rerender({ clearedAtMs: 10_000 });
+    expect(result.current.eligible).toBe(false);
+    expect(result.current.hasMoreCloud).toBe(false);
+    expect(result.current.offlineNotice).toBe(false);
+    expect(result.current.localPrunedBefore).toBeUndefined();
+  });
+
+  it('skips more than 10 overlapping pages, loads up to target timestamp, and locates cloud-history search hits', async () => {
+    for (let i = 0; i < 12; i += 1) {
+      mocks.getCompanionTranscript.mockResolvedValueOnce({
+        messages: [{ id: `dup-${i}`, seq: String(200 - i), role: 'user', text: 'recent user', createdAt: 10_000 }],
+        nextBefore: String(200 - i),
+      });
+    }
+    mocks.getCompanionTranscript
+      .mockResolvedValueOnce({
+        messages: [{ id: 'm-mid', seq: '50', role: 'user', text: 'mid history', createdAt: 7_000 }],
+        nextBefore: '50',
+      })
+      .mockResolvedValueOnce({
+        messages: [{ id: 'm-target', seq: '20', role: 'assistant', text: 'search hit reply', createdAt: 3_000 }],
+        nextBefore: '20',
+      });
+
+    const { result } = renderHook(() => useCompanionCloudScrollback({
+      enabled: true,
+      botId: 'bot-mia',
+      sessionId: 'session-1',
+      localHasMore: true,
+      clearedAtMs: null,
+    }));
+
+    expect(result.current.localPrunedBefore).toBe(10_000);
+    let advanced = false;
+    await act(async () => { advanced = await result.current.loadUpToTime(7_000); });
+    expect(advanced).toBe(true);
+    expect(mocks.getCompanionTranscript).toHaveBeenCalledTimes(13);
+    expect(result.current.messages.map((m) => m.clientId)).toEqual(['cloud-history:m-mid']);
+
+    let located = false;
+    await act(async () => { located = await result.current.loadUntilMessage('cloud-history:m-target'); });
+    expect(located).toBe(true);
+    expect(result.current.messages.map((m) => m.clientId)).toEqual([
+      'cloud-history:m-target',
+      'cloud-history:m-mid',
+    ]);
+  });
+
+  it('resolves cloud scrollback bot id for ordinary views of active, paused, and error canonical companion sessions while excluding unsafe targets', () => {
+    const activeBot = { id: 'bot-mia', canonicalChat: true, deviceId: undefined };
+    const canonicalSession = { status: 'active', remoteHostId: null, companion: { id: 'bot-mia', role: 'canonical' } };
+
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: activeBot,
+      session: canonicalSession,
+      companionStatus: 'active',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBe('bot-mia');
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: { ...activeBot, deviceId: 'laptop' },
+      session: canonicalSession,
+      companionStatus: 'active',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: { ...activeBot, canonicalChat: false },
+      session: canonicalSession,
+      companionStatus: 'active',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+
+    for (const status of ['active', 'paused', 'error'] as const) {
+      expect(resolveCompanionCloudScrollbackBotId({
+        botChatIdentity: null,
+        session: canonicalSession,
+        companionStatus: status,
+        remoteDeviceId: undefined,
+        readOnly: false,
+        sideChatCreatedAt: undefined,
+      })).toBe('bot-mia');
+    }
+
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: canonicalSession,
+      companionStatus: 'deleting',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: { ...canonicalSession, companion: { id: 'bot-mia', role: 'history' } },
+      companionStatus: 'paused',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: { ...canonicalSession, status: 'archived' },
+      companionStatus: 'paused',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: { ...canonicalSession, remoteHostId: 'host-1' },
+      companionStatus: 'paused',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: canonicalSession,
+      companionStatus: 'paused',
+      remoteDeviceId: 'laptop',
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: canonicalSession,
+      companionStatus: 'paused',
+      remoteDeviceId: undefined,
+      readOnly: true,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: canonicalSession,
+      companionStatus: 'paused',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: '2026-12-01T00:00:00.000Z',
+    })).toBeNull();
   });
 });

@@ -7,10 +7,6 @@ import { nativeCaptureStream } from '../nativeCaptureStream';
 import { RemoteDesktopHost } from '../RemoteDesktopHost';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/components/ui/confirm-dialog', () => ({
-  ConfirmDialog: ({ open, onOpenChange }: { open: boolean; onOpenChange(open: boolean): void }) =>
-    open ? <button data-testid="permission-guide" onClick={() => onOpenChange(false)} /> : null,
-}));
 vi.mock('@/components/settings/RemoteDesktopPermissions', () => ({
   RemoteDesktopPermissions: () => null,
 }));
@@ -543,12 +539,12 @@ it('reads the permission guide state on mount and on Main pushes instead of poll
     const view = render(<RemoteDesktopHost />);
     await act(() => vi.advanceTimersByTimeAsync(60_000));
     expect(state).toHaveBeenCalledTimes(1);
-    expect(view.queryByTestId('permission-guide')).toBeNull();
+    expect(view.queryByRole('dialog')).toBeNull();
 
     guide = true;
     await act(async () => push!());
     expect(state).toHaveBeenCalledTimes(2);
-    expect(view.getByTestId('permission-guide')).toBeTruthy();
+    expect(view.getByRole('dialog', { name: 'remoteDesktop.permissionsTitle' })).toBeTruthy();
 
     holdReads = true;
     act(() => push!());
@@ -559,13 +555,13 @@ it('reads the permission guide state on mount and on Main pushes instead of poll
     holdReads = false;
     await act(async () => pending.shift()!());
     expect(state).toHaveBeenCalledTimes(4);
-    expect(view.queryByTestId('permission-guide')).toBeNull();
+    expect(view.queryByRole('dialog')).toBeNull();
 
     guide = true;
     await act(async () => push!());
-    act(() => view.getByTestId('permission-guide').click());
+    act(() => view.getByRole('button', { name: 'remoteDesktop.closePermissionGuide' }).click());
     expect(dismissPermissionGuide).toHaveBeenCalledOnce();
-    expect(view.queryByTestId('permission-guide')).toBeNull();
+    expect(view.queryByRole('dialog')).toBeNull();
 
     view.unmount();
     expect(unsubscribe).toHaveBeenCalledOnce();

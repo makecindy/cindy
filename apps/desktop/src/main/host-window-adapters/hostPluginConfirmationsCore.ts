@@ -10,13 +10,15 @@ export type HostPluginConfirmPromptChannel =
   | 'ghosts:install-consent:request'
   | 'ghosts:form-request'
   | 'ghosts:model-picker:request'
+  | 'forge-oidc-install:confirm-request'
   | 'plugin-publisher:confirm';
 
 export type HostPluginConfirmDismissChannel =
   | 'ghosts:confirm-dismissed'
   | 'ghosts:install-consent:dismissed'
   | 'ghosts:form-dismissed'
-  | 'ghosts:model-picker:dismissed';
+  | 'ghosts:model-picker:dismissed'
+  | 'forge-oidc-install:confirm-dismissed';
 
 export type HostPluginPromptChannel =
   | HostPluginConfirmPromptChannel
@@ -45,18 +47,20 @@ export interface HostPluginConfirmationsBridgeDeps<TWindow, TSender> {
   isWindowDestroyed(window: TWindow): boolean;
   matchesSender(window: TWindow, sender: TSender): boolean;
   currentDocumentIdForSender(sender: TSender): string | null;
-  sendToWindow(window: TWindow, channel: string, payload: unknown): void;
+  sendToWindow(window: TWindow, channel: string, payload: unknown, ownerStamp?: HostIpcOwnerStamp): void;
   watchWindow(window: TWindow, onCancel: () => void): void;
   cancelHostPrompt(path: string, body: Record<string, unknown>, headers?: Record<string, string>): void;
 }
 
 const PUBLISHER_PROGRESS_CHANNEL = 'plugin-publisher:progress';
+const GITHUB_RELEASE_PROGRESS_CHANNEL = 'ghosts:github-release:progress';
 
 const REQUEST_TO_DISMISS: Readonly<Record<HostPluginConfirmPromptChannel, { channel: string; payload(id: string): unknown }>> = {
   'ghosts:confirm-request': { channel: 'ghosts:confirm-dismissed', payload: requestId => ({ requestId }) },
   'ghosts:install-consent:request': { channel: 'ghosts:install-consent:dismissed', payload: requestId => ({ requestId }) },
   'ghosts:form-request': { channel: 'ghosts:form-dismissed', payload: requestId => ({ requestId }) },
   'ghosts:model-picker:request': { channel: 'ghosts:model-picker:dismissed', payload: requestId => ({ requestId }) },
+  'forge-oidc-install:confirm-request': { channel: 'forge-oidc-install:confirm-dismissed', payload: requestId => ({ requestId }) },
   'plugin-publisher:confirm': { channel: 'plugin-publisher:confirm', payload: requestId => ({ dismissed: requestId }) },
 };
 
@@ -65,6 +69,7 @@ const DISMISS_TO_REQUEST: Readonly<Record<HostPluginConfirmDismissChannel, HostP
   'ghosts:install-consent:dismissed': 'ghosts:install-consent:request',
   'ghosts:form-dismissed': 'ghosts:form-request',
   'ghosts:model-picker:dismissed': 'ghosts:model-picker:request',
+  'forge-oidc-install:confirm-dismissed': 'forge-oidc-install:confirm-request',
 };
 
 const GLOBAL_ALLOWED_REQUESTS = new Set<HostPluginConfirmPromptChannel>([
@@ -189,6 +194,13 @@ export function createHostPluginConfirmationsBridge<TWindow extends object, TSen
       if (!original || deps.isWindowDestroyed(original.window)) return false;
       const { document: _document, streamId: _streamId, ownerStamp: _ownerStamp, ...progress } = payload;
       deps.sendToWindow(original.window, channel, progress);
+      return true;
+    }
+    if (channel === GITHUB_RELEASE_PROGRESS_CHANNEL) {
+      const original = resolveOriginalDocument(payload);
+      if (!original || deps.isWindowDestroyed(original.window)) return false;
+      const { document: _document, streamId: _streamId, ownerStamp, ...progress } = payload;
+      deps.sendToWindow(original.window, channel, progress, ownerStamp as HostIpcOwnerStamp);
       return true;
     }
     const hasDocument = 'document' in payload;

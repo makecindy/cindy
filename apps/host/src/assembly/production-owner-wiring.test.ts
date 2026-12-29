@@ -59,7 +59,7 @@ async function fixture(context: TestContext) {
   fs.mkdirSync(profile, { recursive: true });
   fs.mkdirSync(path.join(root, 'retired'));
   const ownerId = 'record-owner';
-  const state = { held: false, generation: 0, connected: true, afterCommit() {} };
+  const state = { held: false, generation: 0, connected: true, deviceOnline: true, deviceWrite: false, afterCommit() {} };
   const gate = await admitHostProfile(profile, root, { target: profile, importSource: path.join(root, 'retired'),
     assertCurrent() {}, async verifyRetirement(profile) { return { profile, inventory: 'complete', writerPids: [],
       telegram: 'unused', discord: 'unused', feishu: 'unused' }; } }, () => state.held);
@@ -112,8 +112,8 @@ async function fixture(context: TestContext) {
   const second: Pick<BatchTwoPorts, 'records' | 'publish' | 'captureDeviceAuthority'> = {
     records: { busy: () => false }, publish,
     captureDeviceAuthority(id, access, authorize) {
-      if (id !== 'peer' || access !== 'read') return null;
-      const check = () => { authorize(); assert.ok(state.connected); };
+      if (id !== 'peer' || access !== 'read' && !state.deviceWrite) return null;
+      const check = () => { authorize(); assert.ok(state.connected && state.deviceOnline); };
       return { check, assertDeliveryCurrent: check };
     },
   };
@@ -341,8 +341,7 @@ test('coordinated deletion settles the original vault synchronously and issues a
   await assert.rejects(deletion.requestChallenge(f.request().req));
 });
 
-test('workspace restoration runs through the registered engine and publishes committed ids once', async t => {
-  const f = await fixture(t);
+async function rewindTask(f: Awaited<ReturnType<typeof fixture>>) {
   const repo = path.join(f.root, 'repo');
   fs.mkdirSync(repo);
   const git = (...args: string[]) => gitExec(args, repo);
@@ -368,7 +367,7 @@ test('workspace restoration runs through the registered engine and publishes com
     ('q','q','source','user','"question"',1),('a','reply','source','assistant','"answer"',2)`);
   const calls: string[] = [];
   const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
-  const handle = {
+  const native = {
     id: 'source-native', finalDispatchGuard: true, setInteractionResolver() {}, async close() {},
     async commitRewindFiles(_user: string, _prior: string, _options: unknown, dispatch: () => void) {
       assert.equal(fs.readFileSync(file, 'utf8'), 'before');
@@ -377,33 +376,107 @@ test('workspace restoration runs through the registered engine and publishes com
       return { sdkSessionId: 'source-native' };
     },
   } as unknown as AgentSessionHandle;
-  const session = new Session({ id: 'source', agentKind: 'codex', workDir: repo, handle,
+  const session = new Session({ id: 'source', agentKind: 'codex', workDir: repo, handle: native,
     capabilities: { rewind: { supported: true } } as Capabilities, logger, turnStallMs: 0 });
+  const maker = { getSession: (id: string) => id === 'source' ? session : undefined };
+  const engine: NonNullable<ReturnType<BatchTwoPorts['engine']>> = {
+    getMaker: () => maker,
+    assertWritable: () => f.live.originalLease.assertCurrent(),
+    async drain() { calls.push('drain'); },
+    async publish(_, ids, check) { check(); assert.deepEqual(ids, ['q', 'reply']); calls.push('publish'); },
+  };
+  f.sources.second!.engine = () => engine;
+  const handle = await f.start();
+  const { revision } = await prepareSessionRewindWorkspace({
+    original: session, current: () => session, ownerRoot: ownerScopedUserDataPath(),
+    targetMessageClientId: 'q', userMessages: () => [{ clientId: 'q', createdAt: 1 }], assertCurrent: f.live.originalLease.assertCurrent,
+  });
+  const rewound = () => f.raw.prepare('SELECT count(*) FROM messages WHERE rewind_at IS NOT NULL').pluck().get();
+  return { file, calls, session, engine, native, handle, rewound, args: ['source', 'q', { allowFileRestore: true, workspaceRevision: revision }] as unknown[] };
+}
+
+test('workspace restoration runs through the registered engine and publishes committed ids once', async t => {
+  const f = await fixture(t);
+  const { calls, session, rewound, args } = await rewindTask(f);
   try {
-    const maker = { getSession: (id: string) => id === 'source' ? session : undefined };
-    const engine: NonNullable<ReturnType<BatchTwoPorts['engine']>> = {
-      getMaker: () => maker,
-      assertWritable: () => f.live.originalLease.assertCurrent(),
-      async drain() { calls.push('drain'); },
-      async publish(_, ids, check) { check(); assert.deepEqual(ids, ['q', 'reply']); calls.push('publish'); },
-    };
-    f.sources.second!.engine = () => engine;
-    await f.start();
-    const { revision } = await prepareSessionRewindWorkspace({
-      original: session, current: () => session, ownerRoot: ownerScopedUserDataPath(),
-      targetMessageClientId: 'q', userMessages: () => [{ clientId: 'q', createdAt: 1 }], assertCurrent: f.live.originalLease.assertCurrent,
-    });
-    const args = ['source', 'q', { allowFileRestore: true, workspaceRevision: revision }];
-    const run = () => f.page().operation('workerLifecycle', 'maker:rewind:commit')!(args);
+    const run = () => f.page().operation('sessionHistory', 'maker:rewind:commit')!(args);
     const result = await run() as { id: string };
     assert.equal(result.id, 'source');
     assert.deepEqual(await run(), result);
     assert.ok(calls.indexOf('drain') >= 0 && calls.indexOf('drain') < calls.indexOf('native'));
     assert.equal(calls.filter(call => call === 'native').length, 1);
     assert.equal(calls.filter(call => call === 'publish').length, 1);
-    assert.equal(f.raw.prepare('SELECT count(*) FROM messages WHERE rewind_at IS NOT NULL').pluck().get(), 2);
+    assert.equal(rewound(), 2);
   } finally { await session.close(); }
 });
+
+test('a phone of the same account rewinds once with write access, and a guest, another device or a held profile cannot', async t => {
+  const f = await fixture(t);
+  const { file, calls, session, handle, rewound, args } = await rewindTask(f);
+  const commit = 'maker:rewind:commit';
+  const run = (source: object = {}, request = f.request()) => runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'peer', channel: commit, ...source }, () => handle.dispatchHistoryQuery!(request.req, args));
+  try {
+    f.state.deviceWrite = false;
+    await assert.rejects(run());
+    f.state.deviceWrite = true;
+    for (const source of [{ controllerDeviceId: 'other' }, { channel: 'maker:navigate-session-tree' },
+      { sharedTask: { sharedTaskId: 'share', sessionId: 'source' } }]) await assert.rejects(run(source), JSON.stringify(source));
+    const busy = f.request();
+    Object.defineProperty(session, 'isTurnRunning', { configurable: true, value: () => true });
+    await assert.rejects(run({}, busy), { code: 'SESSION_RUNNING' });
+    assert.ok(busy.checks.length && busy.checks.every(check => check()));
+    Reflect.deleteProperty(session, 'isTurnRunning');
+    const closed = f.request();
+    closed.controller.abort();
+    await assert.rejects(run({}, closed));
+    assert.deepEqual([calls.filter(call => call !== 'drain'), rewound(), fs.readFileSync(file, 'utf8')], [[], 0, 'edited']);
+    const request = f.request();
+    const result = await run({}, request) as { id: string };
+    assert.equal(result.id, 'source');
+    assert.ok(request.checks.length && request.checks.every(check => check()));
+    assert.deepEqual(await run(), result);
+    assert.deepEqual([calls.filter(call => call !== 'drain'), rewound(), fs.readFileSync(file, 'utf8')], [['native', 'publish'], 2, 'before']);
+    f.state.connected = false;
+    assert.ok(request.checks.some(check => !check()));
+    f.state.connected = true;
+    f.hold();
+    await assert.rejects(run());
+  } finally { await session.close(); }
+});
+
+for (const moment of ['before any write', 'after restoring files', 'after the native rewind'] as const) {
+  test('a phone that disconnects ' + moment + ' leaves the rewind either untouched or finished', async t => {
+    const f = await fixture(t);
+    const { file, calls, session, engine, native, handle, rewound, args } = await rewindTask(f);
+    f.state.deviceWrite = true;
+    const run = (request = f.request()) => runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'maker:rewind:commit' },
+      () => handle.dispatchHistoryQuery!(request.req, args));
+    const lost = f.request();
+    const disconnect = (at: typeof moment) => {
+      if (at !== moment || lost.controller.signal.aborted) return;
+      lost.controller.abort();
+      f.state.deviceOnline = false;
+    };
+    const { drain } = engine;
+    engine.drain = async (...input) => { await drain(...input); disconnect('before any write'); };
+    const send = native.commitRewindFiles!;
+    native.commitRewindFiles = async (...input) => {
+      disconnect('after restoring files');
+      const result = await send(...input);
+      disconnect('after the native rewind');
+      return result;
+    };
+    const seen = () => [calls.filter(call => call !== 'drain'), rewound(), fs.readFileSync(file, 'utf8')];
+    try {
+      await assert.rejects(run(lost));
+      f.state.deviceOnline = true;
+      assert.deepEqual(seen(), moment === 'before any write' ? [[], 0, 'edited'] : [['native', 'publish'], 2, 'before']);
+      assert.equal((await run() as { id: string }).id, 'source');
+      assert.deepEqual(seen(), [['native', 'publish'], 2, 'before']);
+    } finally { await session.close(); }
+  });
+}
 
 test('completeProductionOwnerStartup forwards localRooms alongside recordRecycle and recordFinalization', async t => {
   const f = await fixture(t);

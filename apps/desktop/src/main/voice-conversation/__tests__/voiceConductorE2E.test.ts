@@ -98,16 +98,6 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: () => undefined,
   tapWindowBroadcast: h.broadcast,
 }));
-vi.mock('../semanticExit.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../semanticExit.js')>(),
-  readVoiceCompanionRoute: async () => ({
-    providerId: 'xd',
-    agentKind: 'codex' as const,
-    model: 'gpt-5',
-  }),
-  isVoiceCompanionBindingValid: async () => true,
-}));
-
 import * as messageStore from '../../localDb/ipc/messages.js';
 import { CompanionCallDialogue } from '../dialogue.js';
 import { RealtimeVoiceSession } from '../realtimeSession.js';
@@ -190,6 +180,7 @@ beforeEach(() => {
       list_preview_role TEXT,
       list_message_count INTEGER,
       orca_role TEXT,
+      orca_remote_lead TEXT,
       provider_id TEXT,
       agent_kind TEXT,
       model TEXT,
@@ -245,7 +236,8 @@ beforeEach(() => {
       id TEXT PRIMARY KEY,
       bot_id TEXT NOT NULL,
       session_id TEXT NOT NULL,
-      role TEXT NOT NULL
+      role TEXT NOT NULL,
+      archived_at INTEGER
     );
   `);
 
@@ -362,6 +354,7 @@ beforeEach(() => {
     now - 5_000,
   );
 
+  sqlite.prepare("UPDATE sessions SET provider_id = 'xd', agent_kind = 'codex', model = 'gpt-5' WHERE id = 'bot-main'").run();
   sqlite
     .prepare(`INSERT INTO bot_profiles (id, display_name, canonical_session_id, current_version)
               VALUES ('bot-cindy', 'Cindy', 'bot-main', 1)`)
@@ -370,7 +363,7 @@ beforeEach(() => {
     .prepare(`INSERT INTO bot_profile_versions VALUES ('bot-cindy', 1, '你是 Cindy', '{}')`)
     .run();
   sqlite
-    .prepare(`INSERT INTO bot_session_links VALUES ('link-1', 'bot-cindy', 'bot-main', 'canonical')`)
+    .prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role) VALUES ('link-1', 'bot-cindy', 'bot-main', 'canonical')`)
     .run();
 
   const insertMsg = sqlite.prepare(`
@@ -698,6 +691,28 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime', tas
 }
 
 describe('Voice Conductor full-stack E2E', () => {
+  it('queues realtime work in the canonical companion session when its model is on another computer', async () => {
+    h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'bot-main'").run();
+    const env = await bootConductor('openai-realtime');
+    const request = '核对本轮测试结果';
+    env.send({ type: 'input_audio_buffer.committed', item_id: 'remote-turn' });
+    env.send({ type: 'response.created', response: { id: 'remote-response' } });
+    env.send({
+      type: 'response.function_call_arguments.done',
+      call_id: 'remote-handoff',
+      response_id: 'remote-response',
+      name: 'handoff_task',
+      arguments: JSON.stringify({ request, delivery: 'queue' }),
+    });
+    env.send({ type: 'response.done', response: { id: 'remote-response', status: 'completed' } });
+    await vi.waitFor(() => expect(env.findOutput('remote-handoff')).toMatchObject({
+      status: 'accepted', delivery: 'queued',
+    }));
+    expect(env.pendingBySession.get('bot-main')).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining(request) }),
+    );
+  });
+
   it('hands off a local realtime turn to a provider-share task and reads back its saved reply', async () => {
     const sessionId = 'task-pr-voice';
     h.sqlite!.prepare('UPDATE sessions SET provider_id = ?, agent_kind = ?, model = ?, agent_device_id = ? WHERE id = ?')
@@ -883,7 +898,7 @@ describe('Voice Conductor full-stack E2E', () => {
         VALUES ('bot-peer', 'Voice peer', 'bot', 'Companion summary');
       INSERT INTO bot_profiles (id, display_name, canonical_session_id, current_version)
         VALUES ('peer', 'Voice peer', 'bot-peer', 1);
-      INSERT INTO bot_session_links VALUES ('peer-link', 'peer', 'bot-peer', 'canonical');
+      INSERT INTO bot_session_links (id, bot_id, session_id, role) VALUES ('peer-link', 'peer', 'bot-peer', 'canonical');
     `);
     const { dialogue, openedWindows } = await bootConductor('openai-realtime');
     const query = 'Voice peer';

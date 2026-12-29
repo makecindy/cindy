@@ -16,12 +16,12 @@ import {
 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type {
-  RemoteDesktopConnectionRoute,
   RemoteDesktopDisplay,
   RemoteDesktopVideoSettings,
   RemoteDesktopDisplayMode,
 } from "@cindy/device-link";
 import { RemoteDesktopDisplaySettings } from "./RemoteDesktopDisplaySettings";
+import type { MobileVideoPreference } from "./videoRoutePreference";
 import {
   RemoteDesktopSecuritySettings,
   type RemoteDesktopSecuritySettingsProps,
@@ -104,9 +104,10 @@ export function RemoteDesktopControls({
     busy: boolean;
     modesSupported: boolean;
     displayGeometry?: string;
-    connectionRoute?: RemoteDesktopConnectionRoute;
+    connectionRoute?: MobileVideoPreference;
+    directSupported?: boolean;
     turnAvailable?: boolean | null;
-    onConnectionRoute?(route: RemoteDesktopConnectionRoute): void;
+    onConnectionRoute?(route: MobileVideoPreference): void;
     viewerDisplaySupported?: boolean;
     autoFitEnabled?: boolean;
     onFitDisplay?(): void;
@@ -285,6 +286,7 @@ export function RemoteDesktopControls({
         !video.viewerDisplaySupported ||
         !connected ||
         !controlling ||
+        viewOnly ||
         video.busy,
       selected: video.autoFitEnabled,
     },
@@ -534,7 +536,7 @@ export function RemoteDesktopControls({
             key={displayId}
             video={video}
             connected={connected}
-            controlling={controlling}
+            controlling={controlling && !viewOnly}
             displayControl={
               <View>
                 {displays.length > 0 &&

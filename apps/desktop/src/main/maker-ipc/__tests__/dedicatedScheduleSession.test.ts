@@ -170,7 +170,9 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     createSqliteTableFromDrizzle(sqlite!, schema.sessionImports);
     await seedSourceSession('history', { workingDir: directory, projectDir: null });
     await seedSourceSession('caller', { workingDir: directory, projectDir: directory, permissionMode: 'ask' });
-    sqlite!.prepare('INSERT INTO session_imports (session_id, status) VALUES (?, ?)').run('history', 'ready');
+    sqlite!.prepare('INSERT INTO session_imports (session_id, source, status) VALUES (?, ?, ?)').run('history', 'shared', 'ready');
+    expect(await resolveSessionProject({ callerSessionId: 'caller' })).toMatchObject({ ok: false });
+    sqlite!.prepare("UPDATE session_imports SET source = 'codex' WHERE session_id = 'history'").run();
     const harness = makeHarness({ resolveSessionProject });
     const result = await harness.provision({ sourceSessionId: 'caller', title: 'Follow up', useWorktree: false });
     const db = drizzle(sqlite!, { schema });
@@ -439,7 +441,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
       token: 'tok-dedicated-1',
     }));
     const attach = vi.fn();
-    const h = makeHarness({ modelGroupStart: { prepare, attach } });
+    const h = makeHarness({ modelGroupStart: { prepare, attach, readSourceBinding: vi.fn(async () => null) } });
 
     const res = await h.provision({
       sourceSessionId: 'src-mg',
@@ -488,7 +490,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     });
     const prepare = vi.fn(async () => ({ token: 'tok-unavailable' }));
     const attach = vi.fn();
-    const h = makeHarness({ modelGroupStart: { prepare, attach } });
+    const h = makeHarness({ modelGroupStart: { prepare, attach, readSourceBinding: vi.fn(async () => null) } });
 
     const res = await h.provision({
       sourceSessionId: 'src-mg-fallback',
@@ -791,5 +793,91 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
       ['[remote "origin"]', '\turl = "https://github.com/MakeCindy/cindy.git"'].join('\n'),
     );
     expect([...(await readDirGitHubRepos(repo))]).toEqual(['makecindy/cindy']);
+  });
+
+  it('inherits parent smart-routing binding when modelGroup and modelRoute are omitted', async () => {
+    const repo = path.join(tmpDir, 'inherited-route-repo');
+    await seedSourceSession('src-routed', {
+      projectDir: repo,
+      workingDir: repo,
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      effort: 'high',
+    });
+    const prepare = vi.fn(async () => ({
+      token: 'tok-inherited',
+      route: {
+        agentKind: 'acp' as const,
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:agy:agy',
+        effort: 'high',
+        fastMode: false,
+        agentDeviceId: 'peer-healthy',
+      },
+    }));
+    const attach = vi.fn();
+    const readSourceBinding = vi.fn(async () => ({
+      selection: { type: 'route' as const, id: 'src:merged:neon' },
+      taskEffort: true,
+      taskEffortLevel: 'high',
+    }));
+    const h = makeHarness({
+      projectDir: repo,
+      modelGroupStart: { prepare, attach, readSourceBinding },
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-routed',
+      title: 'PR follow-up',
+      useWorktree: false,
+    });
+
+    expect(readSourceBinding).toHaveBeenCalledOnce();
+    expect(prepare).toHaveBeenCalledWith('src:merged:neon', expect.objectContaining({
+      scheduled: true,
+      context: { effort: 'high', taskEffort: true },
+    }));
+    expect(attach).not.toHaveBeenCalled();
+    res.commit?.();
+    expect(attach).toHaveBeenCalledWith(res.sessionId, 'tok-inherited');
+    const db = drizzle(sqlite!, { schema });
+    const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
+    expect(row!.agentDeviceId).toBe('peer-healthy');
+  });
+
+  it('does not inherit parent smart-routing binding when modelRoute is explicitly specified', async () => {
+    const repo = path.join(tmpDir, 'explicit-route-repo');
+    await seedSourceSession('src-explicit', {
+      projectDir: repo,
+      workingDir: repo,
+      agentKind: 'cc',
+      model: 'claude-opus-5-6',
+      providerId: 'anthropic',
+    });
+    const prepare = vi.fn();
+    const attach = vi.fn();
+    const readSourceBinding = vi.fn(async () => ({
+      selection: { type: 'route' as const, id: 'src:merged:opus' },
+    }));
+    const h = makeHarness({
+      projectDir: repo,
+      modelGroupStart: { prepare, attach, readSourceBinding },
+    });
+
+    await h.provision({
+      sourceSessionId: 'src-explicit',
+      title: 'Pinned schedule',
+      useWorktree: false,
+      modelRoute: {
+        agentKind: 'codex',
+        model: 'gpt-6.2',
+        providerId: 'openai',
+      },
+    });
+
+    expect(readSourceBinding).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(attach).not.toHaveBeenCalled();
   });
 });

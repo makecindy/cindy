@@ -1,12 +1,16 @@
 import { createId } from '@paralleldrive/cuid2';
 import { eq } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import { invalidateShownCards } from '../../git-context/shownCards.js';
+import type { AgentHandoffPendingRegistry } from '../../maker-ipc/agentHandoff.js';
 import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
+import { isSessionClearInProgress } from '../../maker-ipc/clearSessionBoundary.js';
 import type { DbClient } from '../client/DbClient.js';
 import type { ContextRebuildArgs } from '../client/tx/types.js';
 import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
-import { botDelegations, sessions } from '../schema.js';
+import { botDelegations, botSessionLinks, sessions } from '../schema.js';
 import { and, inArray } from 'drizzle-orm';
+import { ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES } from '../worker/opHandlers/toolResultCompactionTx.js';
 import {
   BOT_CANONICAL_ROTATION_STATS_SQL,
   evaluateBotCanonicalRotation,
@@ -105,16 +109,28 @@ export const BOT_ACTIVE_PREFIX_COMPACTION_CANDIDATES_SQL = `SELECT bsl.bot_id AS
  ORDER BY bsl.bot_id ASC, s.id ASC`;
 
 export interface BotSessionSlimmingPorts extends BotCanonicalRotationPorts {
+  pendingHandoff?: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'set' | 'clear'>;
   hasPendingInput?(sessionId: string): boolean;
   groupMainPolicy?: BotCanonicalRotationPolicy;
   groupSublaneIdleArchiveMs?: number;
   maxGroupSublaneArchivesPerSweep?: number;
   activePrefixCompactionMinAgeMs?: number;
+  activePrefixMinBytes?: number;
   maxCompactionBatchesPerSession?: number;
   compactionScanBatchSize?: number;
   compactionRowsBatchSize?: number;
   transcriptDeleteBatchSize?: number;
 }
+
+export interface BotActivePrefixCompactionCursor {
+  completedCutoffAt: number;
+  inFlightCutoffAt: number;
+  afterCreatedAt: number;
+  afterRowid: number;
+  skipMessageScan: boolean;
+}
+
+export type BotActivePrefixCompactionWatermark = number | BotActivePrefixCompactionCursor;
 
 export interface BotGroupSublaneArchiveOutcome {
   botId: string;
@@ -206,6 +222,40 @@ async function hasActiveBotDelegation(client: DbClient, sessionId: string): Prom
     if (/no such table/i.test(message)) return false;
     throw error;
   }
+}
+
+const laneLookupErrorCodes = new Set([
+  'SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY', 'SQLITE_BUSY_SNAPSHOT', 'SQLITE_BUSY_TIMEOUT',
+  'SQLITE_LOCKED', 'SQLITE_LOCKED_SHAREDCACHE', 'SQLITE_IOERR', 'SQLITE_IOERR_READ',
+  'SQLITE_ERROR', 'SQLITE_CORRUPT', 'SQLITE_NOTADB', 'SQLITE_CANTOPEN',
+]);
+
+function laneLookupErrorCode(error: unknown): string {
+  const ipc = extractIpcError(error);
+  if (ipc) return ipc.code;
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  return typeof code === 'string' && laneLookupErrorCodes.has(code) ? code : 'UNKNOWN';
+}
+
+async function isActiveBotGroupMainLane(
+  client: DbClient,
+  botId: string,
+  sessionId: string,
+): Promise<boolean> {
+  const [link] = await client.drizzle
+    .select({
+      role: botSessionLinks.role,
+      archivedAt: botSessionLinks.archivedAt,
+      routeKey: botSessionLinks.routeKey,
+    })
+    .from(botSessionLinks)
+    .where(and(eq(botSessionLinks.botId, botId), eq(botSessionLinks.sessionId, sessionId)))
+    .limit(1);
+  if (!link || link.role !== 'group' || link.archivedAt !== null || typeof link.routeKey !== 'string') return false;
+  return !link.routeKey.includes(':thread:')
+    && !link.routeKey.includes(':talk:')
+    && !link.routeKey.includes(':plan:')
+    && !link.routeKey.includes(':personal-digest');
 }
 
 async function compactArchivedSessionChunked(
@@ -314,13 +364,21 @@ export async function rotateOversizedBotGroupMainLanes(
     );
     if (!decision.shouldRotate) continue;
     const hard = isHardRotationReason(decision.reason);
-    if (!hard && ports.hasDraft && await ports.hasDraft(row.sessionId)) continue;
+    if (!hard && ports.hasDraft) {
+      if (await ports.hasDraft(row.sessionId)) continue;
+      ports.assertCurrent();
+    }
     if (!hard && await hasActiveBotDelegation(ports.client, row.sessionId)) continue;
     ports.assertCurrent();
 
     try {
       const outcome = await coordinateBotCanonicalReplacement(row.sessionId, async () => {
         ports.assertCurrent();
+        if (isSessionClearInProgress(row.sessionId)) return null;
+        const pendingHandoff = ports.pendingHandoff;
+        const generation = pendingHandoff ? pendingHandoff.readGeneration(row.sessionId) : 0;
+        const handoffCurrent = () => !isSessionClearInProgress(row.sessionId)
+          && (!pendingHandoff || pendingHandoff.readGeneration(row.sessionId) === generation);
         const [current] = await ports.client.drizzle
           .select({
             id: sessions.id,
@@ -346,6 +404,7 @@ export async function rotateOversizedBotGroupMainLanes(
         }
 
         const built = await buildBotNativeRotationHandoff({
+          assertCurrent: ports.assertCurrent,
           client: ports.client,
           sessionId: row.sessionId,
           agentKind: current.agentKind,
@@ -355,9 +414,11 @@ export async function rotateOversizedBotGroupMainLanes(
         });
         if (!built) return null;
         ports.assertCurrent();
+        if (!handoffCurrent()) return null;
 
         await ports.closeSession(row.sessionId);
         ports.assertCurrent();
+        if (!handoffCurrent()) return null;
 
         const { updatedAt } = await commitContextRebuildWithPorts(
           {
@@ -381,6 +442,29 @@ export async function rotateOversizedBotGroupMainLanes(
         );
         ports.assertCurrent();
 
+        if (pendingHandoff) {
+          const activeLane = await isActiveBotGroupMainLane(ports.client, row.botId, row.sessionId).catch((error: unknown) => {
+            ports.log?.warn?.('Group lane lookup failed after rotation, deferring handoff to the next read', {
+              botId: row.botId,
+              sessionId: row.sessionId,
+              code: laneLookupErrorCode(error),
+            });
+            return null;
+          });
+          ports.assertCurrent();
+          if (!handoffCurrent()) return null;
+          if (activeLane === null) {
+            pendingHandoff.clear(row.sessionId);
+          } else {
+            if (!activeLane) {
+              pendingHandoff.clear(row.sessionId);
+              return null;
+            }
+            pendingHandoff.set(row.sessionId, built.handoff, generation);
+          }
+        } else if (!handoffCurrent()) {
+          return null;
+        }
         ports.onSessionPatched?.(row.sessionId, {
           sdkSessionId: null,
           contextTokens: 0,
@@ -504,11 +588,12 @@ export async function archiveIdleBotGroupSubLanes(
 
 export async function compactBotActiveSessionPrefixes(
   ports: BotSessionSlimmingPorts,
-  watermarks?: Map<string, number>,
+  watermarks?: Map<string, BotActivePrefixCompactionWatermark>,
 ): Promise<BotActivePrefixCompactionOutcome[]> {
   ports.assertCurrent();
   const now = (ports.now ?? Date.now)();
   const minAgeMs = ports.activePrefixCompactionMinAgeMs ?? BOT_ACTIVE_PREFIX_COMPACTION_MIN_AGE_MS;
+  const minBytes = Math.max(0, Math.floor(ports.activePrefixMinBytes ?? ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES));
   const maxBatches = Math.max(1, Math.floor(ports.maxCompactionBatchesPerSession ?? PREFIX_COMPACT_MAX_BATCHES_PER_SESSION));
   const maxScanRows = ports.compactionScanBatchSize ?? PREFIX_COMPACT_MAX_SCAN_ROWS;
   const maxCompactRows = ports.compactionRowsBatchSize ?? PREFIX_COMPACT_MAX_ROWS;
@@ -537,17 +622,37 @@ export async function compactBotActiveSessionPrefixes(
     const cutoffAt = Math.min(latestBoundaryAt, now - minAgeMs);
     if (!Number.isFinite(cutoffAt) || cutoffAt <= 0) continue;
 
-    const previousWatermark = watermarks?.get(row.sessionId) ?? 0;
-    if (previousWatermark >= cutoffAt) continue;
+    const previousEntry = watermarks?.get(row.sessionId);
+    const completedWatermark = typeof previousEntry === 'number'
+      ? previousEntry
+      : (previousEntry?.completedCutoffAt ?? 0);
+    if (completedWatermark >= cutoffAt) continue;
 
     let compactedRows = 0;
     let originalBytes = 0;
     let deletedSubagentTranscriptRows = 0;
     let batches = 0;
     let completed = false;
-    let afterCreatedAt = previousWatermark > 0 ? previousWatermark - 1 : -1;
+    let afterCreatedAt = completedWatermark > 0 ? completedWatermark - 1 : -1;
     let afterRowid = 0;
     let skipMessageScan = false;
+
+    if (previousEntry && typeof previousEntry === 'object' && previousEntry.inFlightCutoffAt <= cutoffAt) {
+      if (previousEntry.skipMessageScan) {
+        if (previousEntry.inFlightCutoffAt === cutoffAt) {
+          skipMessageScan = true;
+          afterCreatedAt = previousEntry.afterCreatedAt;
+          afterRowid = previousEntry.afterRowid;
+        } else {
+          afterCreatedAt = Math.max(-1, previousEntry.inFlightCutoffAt - 1);
+          afterRowid = 0;
+          skipMessageScan = false;
+        }
+      } else {
+        afterCreatedAt = previousEntry.afterCreatedAt;
+        afterRowid = previousEntry.afterRowid;
+      }
+    }
 
     try {
       for (let batch = 0; batch < maxBatches; batch += 1) {
@@ -564,14 +669,19 @@ export async function compactBotActiveSessionPrefixes(
             afterRowid,
             maxScanRows,
             maxCompactRows,
+            minBytes,
             skipMessageScan,
             pruneSubagentTranscripts: true,
             maxDeleteTranscriptRows,
           },
           undefined,
           ports.assertWritable,
-        );
+        ).catch((error: unknown) => {
+          invalidateShownCards(ports.client, row.sessionId);
+          throw error;
+        });
         batches += 1;
+        if (result.compactedRows > 0) invalidateShownCards(ports.client, row.sessionId);
         compactedRows += result.compactedRows;
         originalBytes += result.originalBytes;
         deletedSubagentTranscriptRows += result.deletedSubagentTranscriptRows ?? 0;
@@ -588,6 +698,14 @@ export async function compactBotActiveSessionPrefixes(
       }
       if (completed) {
         watermarks?.set(row.sessionId, cutoffAt);
+      } else {
+        watermarks?.set(row.sessionId, {
+          completedCutoffAt: completedWatermark,
+          inFlightCutoffAt: cutoffAt,
+          afterCreatedAt,
+          afterRowid,
+          skipMessageScan,
+        });
       }
       if (compactedRows > 0 || deletedSubagentTranscriptRows > 0) {
         ports.log?.info?.('Compacted active bot session historical prefix', {
@@ -625,7 +743,7 @@ export async function compactBotActiveSessionPrefixes(
 
 export async function maintainBotSessionsSlimming(
   ports: BotSessionSlimmingPorts,
-  watermarks?: Map<string, number>,
+  watermarks?: Map<string, BotActivePrefixCompactionWatermark>,
 ): Promise<BotSessionsSlimmingOutcome> {
   const rotatedGroupMainLanes = await rotateOversizedBotGroupMainLanes(ports);
   const archivedGroupSubLanes = await archiveIdleBotGroupSubLanes(ports);

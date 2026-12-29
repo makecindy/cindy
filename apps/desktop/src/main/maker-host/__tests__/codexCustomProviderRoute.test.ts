@@ -388,6 +388,21 @@ describe('Codex custom Provider identity', () => {
     expect(relativeProviderRequestPath('https://provider.example/v1', '//evil')).toBeNull();
   });
 
+  it('backfills supportsResponsesCustomTools: false for provider-level Responses models without per-model routes', () => {
+    const provider = customProvider();
+    const routes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(routes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools).toBe(false);
+
+    provider.routing.codex!.supportsResponsesCustomTools = true;
+    const explicitRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(explicitRoutes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools).toBe(true);
+
+    provider.routing.codex!.supportsResponsesCustomTools = undefined;
+    provider.routing.codex!.authStrategy = 'oauth-passthrough';
+    const oauthRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(oauthRoutes[0]?.responseRoutingByModel['chat-image']?.supportsResponsesCustomTools).toBeUndefined();
+  });
+
   it('backfills supportsResponsesCustomTools: false for frozen per-model Responses overrides on chat defaults', () => {
     const provider = buildUserProvider({
       id: 'chat-default-imagegen',

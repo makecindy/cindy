@@ -550,4 +550,30 @@ describe('runDbSlimmingMaintenanceInWorker', () => {
 
     await expect(resultPromise).rejects.not.toBeInstanceOf(DbSlimmingWorkerPreReplacementError);
   });
+
+  it('rejects negative or non-integer aux reclaimable counts from the scan worker', async () => {
+    const child = new FakeUtilityProcess();
+    const scanPromise = runDbSlimmingScanInWorker(
+      { dbFilePath: 'C:\\user-data\\owner.db', archivedBeforeMs: 1_000, includeActiveTasks: false },
+      vi.fn(),
+      () => child,
+    );
+
+    child.emit('message', { type: 'ready' });
+    child.emit('message', {
+      type: 'scan-result',
+      row: {
+        activeTaskCount: 0,
+        deletedTaskCount: 0,
+        archivedTaskCount: 0,
+        messageCount: 0,
+        estimatedMessageBytes: 0,
+        auxReclaimableCount: -1,
+        auxReclaimableBytes: 128,
+      },
+    });
+    child.emit('exit', 0);
+
+    await expect(scanPromise).rejects.toThrow('invalid database scan result');
+  });
 });

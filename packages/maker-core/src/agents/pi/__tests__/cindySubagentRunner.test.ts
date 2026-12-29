@@ -72,7 +72,7 @@ async function projectedContents(root: string, runId: string): Promise<string[]>
 
 async function readCommandsIfPresent(
   file: string,
-): Promise<Array<{ type?: string; message?: string; id?: string }> | null> {
+): Promise<Array<{ type?: string; message?: string; id?: string; value?: string }> | null> {
   let text: string;
   try {
     text = await readFile(file, 'utf8');
@@ -82,7 +82,7 @@ async function readCommandsIfPresent(
   }
   const trimmed = text.trim();
   if (!trimmed) return null;
-  return trimmed.split('\n').map((line) => JSON.parse(line) as { type?: string; message?: string; id?: string });
+  return trimmed.split('\n').map((line) => JSON.parse(line) as { type?: string; message?: string; id?: string; value?: string });
 }
 
 async function publishControlsAtomically(
@@ -169,7 +169,10 @@ async function makeFixture(options: {
   thinkingChange?: { level: string } | { thinkingLevel: string };
   approvalIds?: string[];
   approvalMethod?: 'confirm' | 'input';
+  approvalPayload?: Record<string, unknown>;
+  approvalTitle?: string;
   modelError?: boolean;
+  windowOverflow?: boolean;
   retryThenSucceed?: boolean;
   retryThenHang?: boolean;
   outputThenHang?: boolean;
@@ -190,6 +193,8 @@ async function makeFixture(options: {
   echoSteer?: boolean;
   legacyBridge?: boolean;
   bridgeFileMissing?: boolean;
+  taskText?: string;
+  exitBeforeReading?: { code: number; stderr: string };
 } = {}) {
   const root = await tempRoot();
   const runId = randomUUID();
@@ -292,6 +297,11 @@ setTimeout(() => process.exit(0), 60000).unref();
     ? `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: ${fixtureOutput} }], usage: { input: 3, output: 2, cost: { total: 0.01 } } } }) + '\\n');`
     : options.hang
       ? ''
+    : options.windowOverflow
+      ? `process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:request-window', statusText: 'overflow' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted', content: [{ type: 'text', text: 'partial' }] } }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');`
     : options.modelError
       ? `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'socket closed before response', usage: { input: 0, output: 0 } } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
@@ -328,6 +338,9 @@ const controlRequestMarker = createControlRequestMarker({
 if (!process.env.PI_CODING_AGENT_DIR || !fs.existsSync(path.join(process.env.PI_CODING_AGENT_DIR, 'models.json'))) {
   process.exit(9);
 }
+${options.exitBeforeReading
+    ? `fs.writeSync(2, ${JSON.stringify(options.exitBeforeReading.stderr)});\nprocess.exit(${options.exitBeforeReading.code});`
+    : ''}
 if (process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE) process.exit(14);
 if (Object.keys(process.env).some((key) => key.startsWith('CINDY_PI_REMOTE_MCP_SECRET_'))) {
   process.exit(10);
@@ -427,7 +440,7 @@ process.stdin.on('data', (chunk) => {
       ${options.cacheQueries ? `cacheQuery('steer'); continue;` : ''}
       ${approvalIds.length > 0
     ? `for (const id of expectedApprovals) {
-        process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id, method: ${JSON.stringify(approvalMethod)}, title: 'cindy:permission', ${approvalMethod === 'input' ? 'placeholder' : 'message'}: JSON.stringify({ toolName: 'write', input: { path: 'a.txt' } }) }) + '\\n');
+        process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id, method: ${JSON.stringify(approvalMethod)}, title: ${JSON.stringify(options.approvalTitle ?? 'cindy:permission')}, ${approvalMethod === 'input' ? 'placeholder' : 'message'}: ${JSON.stringify(JSON.stringify(options.approvalPayload ?? { toolName: 'write', input: { path: 'a.txt' } }))} }) + '\\n');
       }`
     : `${options.hangOnMessage ? `if (command.message !== ${JSON.stringify(options.hangOnMessage)}) {` : ''}
       ${options.gateFinishOnPidCount ? `waitForPidCount(${options.gateFinishOnPidCount});` : ''}
@@ -504,7 +517,7 @@ process.stdin.on('end', () => {
       sessionDir: options.poisonSessionDirIndex === index ? poisonedSessionDir : sessions,
       agent: 'scout',
       title: `scout ${index + 1}`,
-      task: `task ${index + 1}`,
+      task: options.taskText ?? `task ${index + 1}`,
       tools: 'read,grep,find,ls',
       profilePrompt: options.profilePrompt ?? 'fixture prompt',
       provider: 'fixture',
@@ -794,6 +807,35 @@ describe('Cindy durable PI Subagent runner', () => {
     });
     expect(failed.tasks[0]?.output).toBe('');
     await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it('reports preflight overflow as a failed child after an aborted message and clean exit', async () => {
+    const fixture = await makeFixture({ windowOverflow: true });
+    await waitForClose(fixture.child, fixture.stderr);
+    const [run] = await listPiSubagentRuns(fixture.root);
+    expect(run?.state).toBe('failed');
+    expect(run?.tasks[0]).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('context window'),
+      resultReady: false,
+      output: '',
+    });
+  });
+
+  it('reports why a child exited before reading a large task and lets the runner finish', async () => {
+    const fixture = await makeFixture({
+      taskText: 'x'.repeat(1024 * 1024),
+      exitBeforeReading: { code: 7, stderr: 'fixture provider is not signed in\n' },
+    });
+    await waitFor(
+      async () => (fixture.child.exitCode !== null || fixture.child.signalCode !== null ? true : null),
+      undefined,
+      'the runner to exit after its child stopped reading',
+    );
+    const [run] = await listPiSubagentRuns(fixture.root);
+    expect(run?.state).toBe('failed');
+    expect(run?.tasks[0]).toMatchObject({ status: 'failed', error: 'fixture provider is not signed in' });
+    expect(fixture.stderr()).not.toMatch(/EPIPE|EOF/);
   });
 
   it('waits through agent_end and completes after a successful automatic retry', async () => {
@@ -1522,6 +1564,81 @@ describe('Cindy durable PI Subagent runner', () => {
     await waitForClose(fixture.child, fixture.stderr);
   });
 
+  it('expires unanswered child hooks and clears the pending batch', { timeout: 15000 }, async () => {
+    const fixture = await makeFixture({
+      approval: true, approvalMethod: 'input', approvalTitle: 'cindy:tool-lifecycle', timeoutMs: 12000,
+    });
+    const request = await waitFor(async () => (await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingInternalRequests?.[0] ?? null);
+    expect(request.expiresAt).toBeGreaterThan(Date.now());
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: 'approval-1', value: '{"error":"Internal request expired"}',
+    });
+    expect((await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingInternalRequests).toBeUndefined();
+  });
+
+  it('publishes complete internal requests in batches within the shared budget', async () => {
+    const approvalPayload = { phase: 'result', toolName: 'read', input: {}, result: 'x'.repeat(280000) };
+    const fixture = await makeFixture({ approvalIds: ['one', 'two'], approvalTitle: 'cindy:tool-lifecycle', approvalMethod: 'input', approvalPayload });
+    for (const id of ['one', 'two']) {
+      const task = await waitFor(async () => {
+        const t = (await listPiSubagentRuns(fixture.root))[0]?.tasks[0];
+        return t?.pendingInternalRequests?.[0]?.id === id || t?.pendingApproval ? t : null;
+      });
+      expect(task.pendingApproval?.id).toBeUndefined();
+      expect(task.pendingInternalRequests).toHaveLength(1);
+      expect(task.pendingInternalRequests![0]!.placeholder === JSON.stringify(approvalPayload)).toBe(true);
+      expect(await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: id, value: '{}' })).toBe(1);
+    }
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it('rejects oversized tool hooks without publishing a partial request', async () => {
+    const fixture = await makeFixture({
+      approval: true, approvalMethod: 'input', approvalTitle: 'cindy:tool-lifecycle',
+      approvalPayload: { phase: 'call', toolName: 'read', toolCallId: 'call', input: { path: 'x'.repeat(600000) } },
+    });
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: 'approval-1', value: '{"error":"Internal request too large"}',
+    });
+  });
+
+  it('cancels oversized ordinary answers through the host mailbox', async () => {
+    const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalTitle: '请描述需求' });
+    const pending = await waitFor(async () => (await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingApproval ?? null);
+    expect(await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', {
+      approvalId: pending.id, value: 'x'.repeat(1024 * 1024 + 1),
+    })).toBe(1);
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: pending.id, cancelled: true,
+    });
+  });
+
+  it.each([
+    ['cindy:permission', 'user-deny:' + '拒'.repeat(240), true],
+    ['cindy:permission', 'allow:invalid', false],
+    ['cindy:permission', '任意文本'.repeat(1000), false],
+    ['请描述需求', '中文回答\n'.repeat(100), true],
+    ['cindy:tool-lifecycle', JSON.stringify({ input: { path: 'x'.repeat(40000) } }), true],
+    ['cindy:tool-lifecycle', 'x'.repeat(1048577), false],
+  ] as const)('finishes a bounded mailbox reply for %s (#%#)', async (approvalTitle, value, valid) => {
+    const approvalPayload = approvalTitle === '请描述需求' ? {} : { phase: 'call', toolName: 'read', toolCallId: 'read', input: { path: 'p'.repeat(40000) } };
+    const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalTitle, approvalPayload });
+    const pending = await waitFor(async () => {
+      const task = (await listPiSubagentRuns(fixture.root))[0]?.tasks[0];
+      return task?.pendingApproval ?? task?.pendingInternalRequests?.[0] ?? null;
+    });
+    expect(pending.placeholder === JSON.stringify(approvalPayload)).toBe(true);
+    await expect(controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: pending.id, value })).resolves.toBe(1);
+    await waitForClose(fixture.child, fixture.stderr);
+    const commands = await readCommandsIfPresent(fixture.commandsFile);
+    expect(commands?.find(command => command.type === 'extension_ui_response')?.value).toEqual(
+      valid ? value : approvalTitle === 'cindy:permission' ? 'system-deny' : '{"error":"Invalid internal response"}',
+    );
+  });
+
   it('forwards a source-aware child approval value through the durable mailbox', async () => {
     const fixture = await makeFixture({ approval: true, approvalMethod: 'input' });
     const pending = await waitFor(async () => {
@@ -1545,6 +1662,58 @@ describe('Cindy durable PI Subagent runner', () => {
     });
     expect(completed.tasks[0]?.output).toBe('fixture result');
     await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it.each([
+    ['write', { path: 'a.txt', content: '界"\n'.repeat(15_000) }],
+    ['bash', { command: `echo done #${'x'.repeat(40_000)}` }],
+  ] as const)('publishes a large %s request in full', async (toolName, input) => {
+    const approvalPayload = { toolName, input, resolvedCredentialPaths: [], controlPlaneWrite: true };
+    const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalPayload });
+    const pending = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.tasks[0]?.pendingApproval ?? null;
+    });
+    expect(JSON.parse(pending.placeholder!)).toEqual(approvalPayload);
+    await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: 'approval-1', value: 'allow' });
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it.each(['cindy:permission', 'cindy:turn-change-capture'])('keeps an oversized %s request readable and the run status within its limit', async (approvalTitle) => {
+    const fixture = await makeFixture({
+      approval: true, approvalTitle, tasks: 4,
+      approvalPayload: { toolName: 'write', input: { path: 'a.txt', content: '\u0001'.repeat(1_000_000) }, controlPlaneWrite: true },
+    });
+    const run = await waitFor(async () => {
+      const [status] = await listPiSubagentRuns(fixture.root);
+      return status?.tasks.length === 4 && status.tasks.every((task) => task.pendingApproval) ? status : null;
+    });
+    for (const task of run.tasks) {
+      expect(JSON.parse(task.pendingApproval!.message!)).toMatchObject({
+        toolName: 'write',
+        input: { path: 'a.txt', content: expect.stringMatching(/^\[Content omitted: showing the first \d+ of 1000000 characters\]/) },
+        controlPlaneWrite: true,
+      });
+      await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', {
+        childId: task.childId, approvalId: 'approval-1', confirmed: true,
+      });
+    }
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it.each(['input', 'confirm'] as const)('denies a request it cannot present, without publishing it (%s)', async (approvalMethod) => {
+    const fixture = await makeFixture({
+      approval: true, approvalMethod,
+      approvalPayload: { toolName: 'write', input: { path: 'p'.repeat(600_000) } },
+    });
+    await waitForClose(fixture.child, fixture.stderr);
+    const commands = (await readCommandsIfPresent(fixture.commandsFile)) ?? [];
+    expect(commands.filter((command) => command.type === 'extension_ui_response')).toEqual([{
+      type: 'extension_ui_response', id: 'approval-1',
+      ...(approvalMethod === 'input'
+        ? { value: 'system-deny:Request too large; split it into smaller operations.' }
+        : { confirmed: false }),
+    }]);
   });
 
   it('queues concurrent child approvals instead of overwriting the earlier request', async () => {
@@ -1753,7 +1922,9 @@ describe('Cindy durable PI Subagent runner', () => {
     const controlsDir = path.join(fixture.runDir, 'controls');
     await Promise.all(Array.from({ length: 513 }, async () => {
       const requestId = randomUUID();
-      await writeFile(path.join(controlsDir, `${requestId}.json`), `${JSON.stringify({
+      const controlFile = path.join(controlsDir, `${requestId}.json`);
+      const stagedControl = `${controlFile}.tmp`;
+      await writeFile(stagedControl, `${JSON.stringify({
         version: 1,
         seq: Date.now() * 1000,
         requestId,
@@ -1761,6 +1932,7 @@ describe('Cindy durable PI Subagent runner', () => {
         acknowledge: true,
         requestedAt: Date.now(),
       })}\n`, { mode: 0o600 });
+      await rename(stagedControl, controlFile);
     }));
     await waitFor(
       async () => (await readdir(controlsDir)).length === 0 ? true : null,

@@ -20,7 +20,8 @@ test('personal IM receipts distinguish redacted status, save errors and clear ac
     contract('telegramBot:' + op, telegram, { ...telegram, status: { kind: 'idle' } }, { ...telegram, ownerUserId: undefined });
   }
   for (const op of ['disconnect', 'set-config', 'reconnect']) {
-    contract('discordBot:' + op, discord, { ...discord, status: { kind: 'error' } }, { ...discord, lifecycleAnnouncement: true });
+    contract('discordBot:' + op, discord, { ...discord, status: { kind: 'error' } }, { ...discord, lifecycleAnnouncement: 'on' });
+    contract('discordBot:' + op, { ...discord, lifecycleAnnouncement: true }, { ...discord, lifecycleAnnouncement: undefined });
   }
   contract('telegramBot:set-config', { ...telegram, saveTimedOut: true,
     saveErrorStatus: { kind: 'error', appId: null, code: 'network' } }, { ...telegram, saveErrorStatus: error });
@@ -91,18 +92,27 @@ test('provider probes keep cancellation, partial listings, protocol attempts and
 
 test('draft results preserve arbitrary document nodes but reject malformed attachments and tombstones', () => {
   const attachment = { id: 'a', name: 'one', mimeType: 'text/plain', size: 1, ext: 'txt', category: 'text', addedAt: 1 };
+  const sharedAttachment = { ...attachment, cacheUrlShared: true, stagedPathShared: true };
   const record = { sessionKey: 's', text: '', attachments: [attachment], revision: 2, updatedAt: 1,
     richDoc: { content: [{ type: 'paragraph', attrs: { custom: true } }] } };
   const list = { drafts: [record], revision: 2 };
   contract('maker:composer-draft:list', list, { ...list, clearedBySessionKey: { s: null } },
     { ...list, drafts: [{ ...record, attachments: [{ ...attachment, extra: true }] }] });
+  contract('maker:composer-draft:list', { ...list, drafts: [{ ...record, attachments: [sharedAttachment] }] },
+    { ...list, drafts: [{ ...record, attachments: [{ ...attachment, cacheUrlShared: 'yes' }] }] },
+    { ...list, drafts: [{ ...record, attachments: [{ ...attachment, stagedPathShared: 1 }] }] });
   const clear = { applied: false, draft: null, revision: 2 };
   contract('maker:composer-draft:mutate', clear, { ...clear, draft: undefined });
   contract('maker:composer-draft:mutate', { ...clear, applied: true, draft: { ...record, richDoc: null }, attachment },
     { ...clear, attachment: { ...attachment, category: 'other' } });
+  contract('maker:composer-draft:mutate',
+    { ...clear, applied: true, draft: { ...record, richDoc: null, attachments: [sharedAttachment] }, attachment: sharedAttachment },
+    { ...clear, attachment: { ...attachment, stagedPathShared: 'true' } });
 });
 
 test('plugin interaction results validate remote cards, pending snapshots, mail previews, task routing and answer calls', () => {
+  contract('ghosts:card:action', { ok: true }, { ok: 'yes' }, { ticket: 't1' });
+  contract('ghosts:card:action', { ticket: 't1', inline: false }, { ticket: 't1', inline: 'no' });
   const pending = { clickId: 'clk1', actionId: 'send', phase: 'pending', label: 'Sending', note: 'step 1' };
   const card = { ghostId: 'local:mail', html: '<p>Hi</p>', height: 240, revision: '1', externalLinks: true, mailUpload: false, pending };
   contract('ghosts:card:get-remote', { card }, { card: { ...card, pending: { clickId: 'clk1', actionId: 'send', phase: 'bogus' } } },

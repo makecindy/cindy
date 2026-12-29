@@ -1,6 +1,30 @@
 import { hasReadableGroupMention } from '@cindy/maker-shared/botGroupMentions';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 
+type RowBounds = { top: number; bottom: number };
+type MeasurableList = {
+  data: readonly { key: string }[];
+  elementAtIndex?: (index: number) => { getBoundingClientRect?: () => RowBounds | undefined } | undefined;
+};
+
+export function measuredMessageRowVisible(
+  state: MeasurableList | undefined, key: string, index: number, viewport: RowBounds | undefined,
+  topInset: number, bottomInset: number, threshold: number,
+): boolean | undefined {
+  if (!state) return undefined;
+  if (state.data[index]?.key !== key) return false;
+  if (!state.elementAtIndex) return undefined;
+  const view = state.elementAtIndex(index);
+  if (!view) return false;
+  if (!viewport) return undefined;
+  const bounds = view.getBoundingClientRect?.();
+  if (!bounds) return undefined;
+  const top = Math.max(bounds.top, viewport.top + Math.max(0, topInset));
+  const bottom = Math.min(bounds.bottom, viewport.bottom - Math.max(0, bottomInset));
+  const size = Math.min(bounds.bottom - bounds.top, viewport.bottom - viewport.top);
+  return size > 0 && bottom > top && (bottom - top) * 100 >= size * threshold;
+}
+
 export class MessageListVisibility {
   private readonly viewportListeners = new Set<() => void>();
   constructor(readonly viewport?: () => { top: number; bottom: number } | undefined) {}
