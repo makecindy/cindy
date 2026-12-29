@@ -1113,7 +1113,7 @@ describe('forward persisted history', () => {
   it('opens the first and middle turns with their complete answers and pages by persisted row ID', async () => {
     const work = { ...row(1), content: 'thinking' };
     const source = [question(0), work, answer(2), ...turns(3, 60)].map((message) => ({ ...message, createdAt: work.createdAt }));
-    const { api } = reader(source);
+    const { api, list } = reader(source);
     const first = await api.pageAfter('s', { anchorId: '0', inclusive: true });
     expect(first).toMatchObject({ hasMoreOlder: false, hasMoreNewer: true, prevCursor: null, reachedStoredEnd: false });
     expect(first.items.slice(0, 3)).toMatchObject([
@@ -1121,11 +1121,66 @@ describe('forward persisted history', () => {
       { type: 'work', summary: { firstMessageId: '1', lastMessageId: '1' } },
       { type: 'messages', messages: [{ id: '2' }] },
     ]);
+    list.mockClear();
     const middle = await api.pageAfter('s', { anchorId: '31', inclusive: true });
+    expect(list.mock.calls.map(([, opts]) => opts)).toEqual([
+      { limit: 1, before: '31', storedOnly: true }, { limit: 100, after: '31', storedOnly: true },
+    ]);
     expect(middle).toMatchObject({ hasMoreOlder: true, hasMoreNewer: true, prevCursor: '31', nextNewerCursor: '50' });
     expect(ids(middle.items)).toEqual(source.slice(31, 51).map(({ id }) => id));
     const following = await api.pageAfter('s', { anchorId: middle.nextNewerCursor });
     expect(ids(following.items)).toEqual(source.slice(51, 71).map(({ id }) => id));
+  });
+
+  it.each([true, false])('keeps a cold answer reachable without measuring discarded older bodies (lazyDetails=%s)', async (lazyDetails) => {
+    const serializeOlder = vi.fn();
+    const older = Array.from({ length: 600 }, (_, index) => {
+      const message = { ...answer(index), content: 'x'.repeat(20 * 1024) };
+      return { ...message, toJSON() { serializeOlder(); return message; } };
+    });
+    const source = [...older, question(600), answer(601), ...turns(602, 20)];
+    const { list } = reader(source);
+    const api = createHistoryViewReader({ list, outline: list,
+      hydrate: async (_sid, ids) => ids.map(id => source[Number(id)]),
+      anchor: async (_sid, id) => source[Number(id)], running: () => false });
+    const page = await api.pageAfter('s', { anchorId: '601', inclusive: true, lazyDetails });
+    expect(page).toMatchObject({ hasMoreOlder: true, prevCursor: '600', hasMoreNewer: true, nextNewerCursor: '619' });
+    expect(ids(page.items)).toEqual(source.slice(600, 620).map(({ id }) => id));
+    expect(serializeOlder).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { role: 'user', hasMoreOlder: false }, { role: 'user', hasMoreOlder: true },
+    { role: 'assistant', hasMoreOlder: false }, { role: 'assistant', hasMoreOlder: true },
+  ])('restores a cross-turn Agent and its deferred work for a $role jump (has older history=$hasMoreOlder)', async ({ role, hasMoreOlder }) => {
+    const start = hasMoreOlder ? 2 : 0;
+    const user = start + 3;
+    const target = role === 'user' ? user : user + 1;
+    const child = target + 1;
+    const toolUseId = 'toolu_background';
+    const source = [...(hasMoreOlder ? turns(0, 1) : []), question(start),
+      { ...row(start + 1, 'tool_use'), toolUseId, content: { toolName: 'Agent' } },
+      answer(start + 2), question(user), ...(role === 'assistant' ? [answer(target)] : []),
+      { ...row(child, 'assistant'), agentMeta: { parentUuid: toolUseId }, content: 'subagent report' },
+      { ...row(child + 1, 'tool_result'), toolUseId, content: 'done' }, answer(child + 2)];
+    const { list } = reader(source);
+    const api = createHistoryViewReader({ list, outline: list,
+      hydrate: async (_sid, ids) => ids.map(id => source[Number(id)]),
+      anchor: async (_sid, id) => source[Number(id)], running: () => false });
+    const anchorId = String(target);
+    const page = await api.pageAfter('s', { anchorId, inclusive: true, lazyDetails: true });
+    expect(page).toMatchObject({ hasMoreOlder, prevCursor: hasMoreOlder ? String(start) : null, reachedStoredEnd: true });
+    expect(ids(page.items)).toEqual(source.slice(start).map(({ id }) => id).filter(id => id !== String(child)));
+    expect(list.mock.calls.map(([, opts]) => opts)).toEqual([
+      { limit: role === 'user' ? 1 : 1000, before: anchorId, storedOnly: true },
+      { limit: 1000, after: anchorId, storedOnly: true }, { limit: 1000, before: String(user), storedOnly: true },
+    ]);
+    const card = page.items.find(item => item.type === 'messages' && item.deferred?.parentToolUseId === toolUseId);
+    if (card?.type !== 'messages' || !card.deferred) throw new Error('Missing deferred Agent');
+    expect(card.messages.map(({ id }) => id)).toEqual([String(start + 1)]);
+    expect(card.deferred).toMatchObject({ firstMessageId: String(child), lastMessageId: String(child), messageCount: 1 });
+    expect((await api.details('s', card.deferred)).messages.map(({ id, content }) => [id, content]))
+      .toEqual([[String(child), 'subagent report']]);
   });
 
   it.each(['7000', '7001'])('cold-jumps to legacy transcript row %s and pages through its ordinary UUID parent chain', async (anchorId) => {

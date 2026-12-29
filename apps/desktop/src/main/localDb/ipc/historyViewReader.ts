@@ -155,15 +155,17 @@ function historyToolResultIds(row: HistoryMessageSource): string[] {
   return [...(row.toolUseId ? [row.toolUseId] : []), ...groupedToolUseIds(content), ...groupedToolUseIds(row.agentMeta)];
 }
 
-function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: number, headers: ReadonlyMap<string, number>): boolean {
-  const outside = (id: string) => (headers.get(id) ?? -1) < start;
-  for (let i = start; i < rows.length; i++) {
-    const row = rows[i];
-    const parent = historyToolParent(row, headers);
-    if (parent && outside(parent)) return true;
-    if (row.role === 'tool_result' && historyToolResultIds(row).some(outside)) return true;
+function historyToolContextStart(row: HistoryMessageSource, index: number, headers: ReadonlyMap<string, number>): number {
+  const parent = historyToolParent(row, headers);
+  let start = parent ? headers.get(parent) ?? -1 : index;
+  if (row.role === 'tool_result') {
+    for (const id of historyToolResultIds(row)) start = Math.min(start, headers.get(id) ?? -1);
   }
-  return false;
+  return start;
+}
+
+function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], headers: ReadonlyMap<string, number>): boolean {
+  return rows.some((row, index) => historyToolContextStart(row, index, headers) < 0);
 }
 
 function historyPageSafeStarts(rows: readonly HistoryMessageSource[], forwardHeaders?: ReadonlyMap<string, number>): Set<string> {
@@ -604,37 +606,51 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let scannedRows = 0;
       let scannedBytes = 0;
       const fits = (row: T) => {
+        if (scannedRows >= rowBudget) return false;
+        const bytes = Buffer.byteLength(JSON.stringify(row), 'utf8');
+        if (scannedBytes + bytes > MAX_HISTORY_SCAN_BYTES) return false;
         scannedRows++;
-        scannedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
-        return scannedRows <= rowBudget && scannedBytes <= MAX_HISTORY_SCAN_BYTES;
+        scannedBytes += bytes;
+        return true;
       };
       let hasMoreOlder = true;
-      let raw: T[] = [];
-      if (inclusive) {
-        if (!fits(anchor)) unavailable();
-        raw = [anchor];
-        if (!historyParent(anchor) && isSafeTurnStartRow(anchor)) {
-          hasMoreOlder = (await read(sessionId, { limit: 1, before: anchor.id, storedOnly: true }, true)).length > 0;
-        } else {
-          let cursor = anchor;
-          for (;;) {
-            const batch = (await read(sessionId, { limit: batchSize, before: cursor.id, storedOnly: true }, true)).slice().reverse();
-            checkHistoryOrder([...batch, cursor]);
-            let start = batch.length;
-            while (start > 0 && fits(batch[start - 1])) start--;
-            const exhausted = start === 0 && batch.length < batchSize;
-            raw = [...batch.slice(start), ...raw];
-            const headers = historyToolHeaders(raw);
-            const boundary = raw.findLastIndex((row, index) => isSafeTurnStartRow(row, headers) && !cutsHistoryToolContext(raw, index, headers));
-            if (boundary >= 0 || exhausted) {
-              hasMoreOlder = boundary > 0 || (!exhausted && (start > 0
-                || (await read(sessionId, { limit: 1, before: raw[0].id, storedOnly: true }, true)).length > 0));
-              raw = raw.slice(Math.max(0, boundary));
+      let raw: T[] = inclusive ? [anchor] : [];
+      const readOlder = (id: string, limit: number) => read(sessionId, { limit, before: id, storedOnly: true }, true);
+      const alignInclusiveStart = async () => {
+        for (;;) {
+          const first = raw[0];
+          const batch = (await readOlder(first.id, batchSize)).slice().reverse();
+          checkHistoryOrder([...batch, first]);
+          const rows = [...batch, ...raw];
+          const headers = historyToolHeaders(rows);
+          let requiredStart = rows.length;
+          let boundary = -1;
+          for (let index = rows.length - 1; index >= 0; index--) {
+            const row = rows[index];
+            requiredStart = Math.min(requiredStart, historyToolContextStart(row, index, headers));
+            if (index <= batch.length && requiredStart >= index && isSafeTurnStartRow(row, headers)) {
+              boundary = index;
               break;
             }
-            if (start > 0 || scannedRows >= rowBudget) unavailable();
-            cursor = raw[0];
           }
+          const start = Math.max(0, boundary);
+          for (let index = batch.length - 1; index >= start; index--) {
+            if (!fits(batch[index])) unavailable();
+          }
+          raw = rows.slice(start);
+          if (boundary >= 0 || batch.length < batchSize) {
+            hasMoreOlder = start > 0 || (batch.length === batchSize && (await readOlder(raw[0].id, 1)).length > 0);
+            return;
+          }
+          if (scannedRows >= rowBudget) unavailable();
+        }
+      };
+      if (inclusive) {
+        if (!fits(anchor)) unavailable();
+        if (!historyParent(anchor) && isSafeTurnStartRow(anchor)) {
+          hasMoreOlder = (await readOlder(anchor.id, 1)).length > 0;
+        } else {
+          await alignInclusiveStart();
         }
       }
       let cursor = anchor;
@@ -658,6 +674,10 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           if (!fits(row)) { cut = true; break; }
           raw.push(row);
           if (isSafeTurnStartRow(row) || (row.role === 'assistant' && completesHistoryTurn(row))) newBoundaries++;
+        }
+        if (inclusive && hasMoreOlder) {
+          const headers = historyToolHeaders(raw);
+          if (!isSafeTurnStartRow(raw[0], headers) || cutsHistoryToolContext(raw, headers)) await alignInclusiveStart();
         }
         exhausted = !cut && batch.length < batchSize;
         stale = true;
