@@ -210,9 +210,27 @@ describe('quota within the model row', () => {
     expect(badge()).toContain('newChat.modelSelector.groupQuota.short');
   });
 
+  it('keeps all three periods when the weekly quota is exhausted', async () => {
+    const month = quota.group;
+    const day = { ...month, daily: true, limit: 20, spend: 5 };
+    const week = { ...month, weekly: true, limit: 80, spend: 80 };
+    read.mockResolvedValueOnce({ ...snapshot, groups: [month, day, week] });
+    const hook = mount(true, true);
+    await act(async () => { visible(true); });
+    const id = month.modelIds[0]!;
+    expect(hook.result.current?.models.get(id)).toEqual(week);
+    const otherPeriods = hook.result.current?.otherPeriods.get(id);
+    expect(otherPeriods).toEqual([month, day]);
+    const view = render(<UnifiedModelRow {...rowProps()} groupQuota={{ ...quota, group: week, otherPeriods }} />);
+    fireEvent.click(view.container.querySelector('[data-byok-group-quota="exhausted"]')!);
+    expect(screen.getByText('newChat.modelSelector.groupQuota.weeklyUsed')).toBeTruthy();
+    expect(screen.getAllByRole('progressbar')).toHaveLength(3);
+    expect(screen.getAllByText('newChat.modelSelector.groupQuota.models')).toHaveLength(1);
+  });
+
   it('shows both periods and the daily reset when today is exhausted', () => {
     const daily = { ...quota.group, daily: true, limit: 20, spend: 20, resetAt: new Date(Date.now() + 86_400_000).toISOString() };
-    const view = render(<UnifiedModelRow {...rowProps()} groupQuota={{ ...quota, group: daily, otherPeriod: quota.group }} />);
+    const view = render(<UnifiedModelRow {...rowProps()} groupQuota={{ ...quota, group: daily, otherPeriods: [quota.group] }} />);
     fireEvent.click(view.container.querySelector('[data-byok-group-quota="exhausted"]')!);
     expect(screen.getAllByText('newChat.modelSelector.groupQuota.models')).toHaveLength(1);
     expect(screen.getAllByText(quota.group.name)).toHaveLength(1);
@@ -248,7 +266,7 @@ describe('on-demand quota fetching', () => {
     const hook = mount(true, true);
     await act(async () => { visible(true); });
     expect(hook.result.current?.models.get(month.modelIds[0]!)).toEqual(month);
-    expect(hook.result.current?.otherPeriod.get(month.modelIds[0]!)).toEqual(day);
+    expect(hook.result.current?.otherPeriods.get(month.modelIds[0]!)).toEqual([day]);
   });
 
   it('keeps both periods for the same model and reorders them after the daily reset', async () => {
@@ -263,10 +281,10 @@ describe('on-demand quota fetching', () => {
       const hook = mount(true, true);
       await act(async () => { visible(true); });
       expect(hook.result.current?.models.get(id)).toEqual(day);
-      expect(hook.result.current?.otherPeriod.get(id)).toEqual(month);
+      expect(hook.result.current?.otherPeriods.get(id)).toEqual([month]);
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       expect(hook.result.current?.models.get(id)).toEqual(month);
-      expect(hook.result.current?.otherPeriod.get(id)).toEqual(fresh);
+      expect(hook.result.current?.otherPeriods.get(id)).toEqual([fresh]);
       expect(read).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();

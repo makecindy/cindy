@@ -40,8 +40,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-25
-verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
+verified: 2026-12-28
+verifiedRevision: 6622d1dd91b072059a47a9a3c08323cb03cccc9c
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -61,7 +61,7 @@ verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 
 企业里的 Cindy AI 模型和企业自带密钥（BYOK）模型都支持查看额度，包括只能通过插件使用的模型。如果模型还需申请、可通过不限额组使用，或使用的是你的个人 API Key，模型旁不会显示企业组额度。
 
-同一模型同时受日限额和月限额约束时，列表显示较小的余额，并标明是今日还是本月。点击可查看两个周期的明细。两项额度都用尽时，列表优先提示较晚重置的一项。两项都有余额后才能继续使用该模型。
+同一模型可以同时有日、周、月限额。列表显示剩余额度最少的周期，点击徽标可查看各周期的明细。周额度按企业预算时区在每周一 00:00 重置。多项额度用尽时，徽标优先显示最晚重置的一项。所有适用周期都有余额后才能继续使用该模型。
 
 ## 为什么没看到年度回顾卡片？
 

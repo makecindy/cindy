@@ -40,8 +40,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-25
-verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
+verified: 2026-12-28
+verifiedRevision: 6622d1dd91b072059a47a9a3c08323cb03cccc9c
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -61,7 +61,7 @@ Sign in with your organization account and open the model selector in a new task
 
 You can check limits for Cindy AI and organization-provided models (BYOK), including models available only through a plugin. You won’t see a group quota if the model requires approval, an unlimited group grants access, or you use a personal API key.
 
-When both limits apply, the list shows the smaller remaining balance and its period. Click the badge to see both. If both limits are exhausted, the badge shows the one that resets later. You can use the model again when both periods have a balance.
+Daily, weekly and monthly limits can apply to the same model. The badge shows the smallest remaining balance and its period. Click it to see each period separately. Weekly limits reset on Monday at midnight in the organization’s budget time zone. If several limits are exhausted, the badge shows the one that resets last. You can use the model again when all applicable periods have a balance.
 
 ## Why don’t I see a year in review card?
 

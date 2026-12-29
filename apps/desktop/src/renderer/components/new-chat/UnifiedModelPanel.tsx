@@ -2034,7 +2034,7 @@ function UnifiedModelPanelContent({
     if (!groupQuota || !canShowQuota(entry)) return undefined;
     const id = config?.wireModelId ?? entry.modelId;
     const group = groupQuota.models.get(id);
-    return group && { group, otherPeriod: groupQuota.otherPeriod.get(id), currency: groupQuota.currency, consoleUsageUrl: groupQuota.consoleUsageUrl };
+    return group && { group, otherPeriods: groupQuota.otherPeriods.get(id), currency: groupQuota.currency, consoleUsageUrl: groupQuota.consoleUsageUrl };
   };
   const aggregateSourceLabel = (providerId: string): string | undefined =>
     ownCatalog && providerId === 'xd' ? undefined : providerLabel(providerId);

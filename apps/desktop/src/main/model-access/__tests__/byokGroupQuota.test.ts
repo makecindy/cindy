@@ -407,11 +407,14 @@ describe('BYOK group quota', () => {
   });
 });
 
-it('keeps a daily and monthly allowance for the same model, but only the smallest per period', () => {
+it('keeps daily, weekly and monthly allowances for the same model, but only the smallest per period', () => {
   const body = quota();
   const today = { ...body.groups[0]!, limit: 20, spend: 5, resetAt };
-  const snapshot = parseByokGroupQuota({ ...body, dailyGroups: [{ ...today, limit: 30 }, today] }, 'org-1');
-  expect(snapshot?.groups).toHaveLength(2);
+  const week = { ...today, limit: 75 };
+  const snapshot = parseByokGroupQuota({ ...body, dailyGroups: [{ ...today, limit: 30 }, today], weeklyGroups: [week, { ...week, limit: 95 }] }, 'org-1');
+  expect(snapshot?.groups).toHaveLength(3);
+  expect(snapshot?.groups).toContainEqual({ ...week, weekly: true });
+  expect(parseByokGroupQuota({ ...body, weeklyGroups: false }, 'org-1')).toBeNull();
   expect(snapshot?.groups).toContainEqual({ ...today, daily: true });
   expect(snapshot?.groups).toContainEqual(body.groups[0]);
 });
