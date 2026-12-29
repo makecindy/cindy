@@ -274,6 +274,9 @@ function useProjectSelection(mode: TaskListMode, owner: DataOwnerPushStamp, scop
           owner, current: next, version: nextVersion,
           record: intentSaved ? record : readSidebarOwnerStorage(intentKey, ownerId),
         };
+        if (typeof intent === 'object' && saved && key) {
+          window.dispatchEvent(new StorageEvent('storage', { key }));
+        }
       }
       setProjects(prev => prev === next || (prev !== 'all' && next !== 'all' && sameStringArray(prev, next)) ? prev : next);
     };

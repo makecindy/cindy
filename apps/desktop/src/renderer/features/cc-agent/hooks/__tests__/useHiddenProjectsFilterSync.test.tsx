@@ -273,6 +273,40 @@ describe('hidden-project filter synchronization', () => {
     expect(view.result.current.inbox.projects).toBe('all');
   });
 
+  it.each(['tasks', 'inbox'] as const)('syncs %s undo across sidebar remounts without a storage event', async (mode) => {
+    const key = sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, mode), 'owner-a');
+    localStorage.setItem(key, JSON.stringify([PROJECT_A, PROJECT_B]));
+    const list = renderHook(useTaskListMode);
+    act(() => list.result.current.setMode(mode));
+    const hide = () => {
+      const view = renderHook(useSyncedSidebarFilter);
+      const restore = view.result.current.captureProjectFilter(PROJECT_A);
+      act(() => hiddenProjectsListeners[0]?.([PROJECT_A], OWNER_STAMP));
+      expect(view.result.current.projects).toEqual([PROJECT_B]);
+      view.unmount();
+      return restore;
+    };
+    const collapsed = hide();
+    await act(async () => { await collapsed?.(); });
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual([PROJECT_B, PROJECT_A]);
+    const reopened = hide();
+    initialHiddenProjectKeys = [PROJECT_A];
+    const current = renderHook(useSyncedSidebarFilter);
+    act(() => hiddenProjectsListeners[0]?.([], OWNER_STAMP));
+    await act(async () => { await reopened?.(); });
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual([PROJECT_B, PROJECT_A]);
+    expect(current.result.current.projects).toEqual([PROJECT_B, PROJECT_A]);
+    current.unmount();
+    initialHiddenProjectKeys = [];
+    const stale = hide();
+    const edited = renderHook(useSyncedSidebarFilter);
+    act(() => edited.result.current.setProjectsAll());
+    await act(async () => { await stale?.(); });
+    expect(edited.result.current.projects).toBe('all');
+    expect(JSON.parse(localStorage.getItem(key)!)).toBe('all');
+    act(() => list.result.current.setMode('tasks'));
+  });
+
   function twoWindows(initial: string[] | 'all' = [PROJECT_A, PROJECT_B], mode: 'tasks' | 'inbox' = 'tasks') {
     const key = sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, mode), 'owner-a');
     window.localStorage.setItem(key, JSON.stringify(initial));
