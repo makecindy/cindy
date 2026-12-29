@@ -3450,6 +3450,22 @@
       "harnessUpdateAvailable": "有新版",
       "harnessCheck": "察更新",
       "harnessCheckedAt": "前察：{{time}}",
+      "harnessUninstallButton": "卸除 {{name}}",
+      "harnessCleanupResidualButton": "清扫余档",
+      "harnessUninstallTitle": "卸除 {{name}}",
+      "harnessUninstallDescription": "将删去 Cindy 于本机所托管之 {{name}} CLI 诸档，止现用 {{name}} 之本机诸务，并闭后台自下之能。日后可随时复装于此。",
+      "harnessUninstallConfirm": "确认卸除",
+      "harnessUninstalling": "卸除中…",
+      "harnessUninstalledToast": "已卸除 {{name}} 并闭自动下载",
+      "harnessUninstallPartialToast": "已闭 {{name}} 自动下载，然尚有残档见占，重启 Cindy 后可再行卸除。",
+      "harnessUninstallFailed": "卸除 {{name}} 未遂，请稍后再试。",
+      "harnessUninstalledFootnote": "已自本机卸除，不复自动预下或更新。",
+      "harnessEnvDisabledFootnote": "已由环境变量禁用，不复自动下载。",
+      "harnessInstallButton": "装设 {{name}}",
+      "harnessInstalling": "装设中…",
+      "harnessInstalledToast": "已装设 {{name}}",
+      "harnessInstallFailed": "装设 {{name}} 未遂，请察网络后再试。",
+      "harnessUninstalledError": "已自本机卸除。欲用之，请往「设置 → 关于」复装。",
       "logsDirLabel": "日志目录",
       "openLogsDir": "启",
       "openLogsDirTooltip": "于系统文件管理器中启日志目录",
@@ -3565,7 +3581,8 @@
       "version": {
         "loading": "方测…",
         "notReady": "尚未就绪",
-        "unknown": "未详"
+        "unknown": "未详",
+        "uninstalled": "已卸除"
       },
       "storage": {
         "dialogueDirectoryTitle": "言谈工作区",
@@ -17592,7 +17609,7 @@
         "remoteOffline": "「{{device}}」已离网，请俟在网后再试。",
         "remoteControlOff": "「{{device}}」未开遥驭。",
         "remoteMainTaskUnavailable": "此同伴之主差事暂不可用。请于「{{device}}」启「{{target}}」后再试。",
-        "remoteModelUnavailable": "请先于「{{device}}」定可用之常模，再试。",
+        "remoteModelUnavailable": "请于「{{device}}」启「模型供方 → 智能路由 → 同伴之模型」，择一可用之常模，乃复试复制。",
         "cindyBlocked": "常设 Cindy 本身不可跨机复录。",
         "failed": "未能录「{{name}}」之置至「{{device}}」，请再试。",
         "partialRemoteCreate": "已于「{{device}}」立「{{createdName}}」，然写设未竟。确下项可续更之。"
@@ -27707,7 +27724,7 @@
     },
     "requirements": {
       "platform": "支 Windows x64、macOS x64/arm64、Linux x64/arm64，须于相应系统上构建。",
-      "git": "须可行之 Git 2.x 或更新之版，无须 GitHub 名籍。",
+      "git": "须可行之 Git 2.36 或更新之版，若版过旧请先升级 Git；无须 GitHub 名籍。",
       "gitLfs": "须 Git LFS，以取源代码中之大型文件。",
       "node": "须 Node.js ≥ 22.12。",
       "pnpm": "须 pnpm ≥ 10.7 且 < 11；宜 10.33.2。检查时禁自动下载。",
