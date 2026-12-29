@@ -192,7 +192,7 @@ export function SetupMigrationHost() {
   }, [signedInOwner]);
   const startupSeen = useRef(false);
   const askedOwners = useRef(new Set<string>());
-  const checkedPendingOwners = useRef(new Set<string>());
+  const startupPendingOwner = useRef<string | null>(null);
   const resumeRead = useRef<{ generation: number; result: Promise<SetupMigrationReloadResume | null> } | null>(null);
 
   useEffect(() => {
@@ -266,25 +266,28 @@ export function SetupMigrationHost() {
       startupSeen.current = true;
       if (signedInOwner) {
         askedOwners.current.add(signedInOwner);
-        if (!checkedPendingOwners.current.has(signedInOwner)) {
-          checkedPendingOwners.current.add(signedInOwner);
-          const timer = window.setTimeout(() => {
-            void (async () => {
-              try {
-                const state = await window.electronAPI?.setupMigration?.state?.();
-                if (!state?.pendingMigrationOffer || !current()) return;
-                const guide = await window.electronAPI?.setupMigration?.firstRunGuide?.({ pendingOnly: true, dataOwnerGeneration });
-                if (!guide?.show || !guide.migration || !current()) return;
-                if (getSetupMigrationState().open || getFirstRunGuideState().open) return;
-                showSetupMigrationOfferBanner({ kind: 'returning-offer', persistent: true, guide });
-              } catch {
-              }
-            })();
-          }, SIGN_IN_SETTLE_MS);
-          return cancel(timer);
-        }
+        startupPendingOwner.current = signedInOwner;
       }
-      return;
+    }
+    if (signedInOwner && startupPendingOwner.current === signedInOwner) {
+      const timer = window.setTimeout(() => {
+        void (async () => {
+          try {
+            const state = await window.electronAPI?.setupMigration?.state?.();
+            if (!current() || !state) return;
+            if (state.pendingMigrationOffer) {
+              const guide = await window.electronAPI?.setupMigration?.firstRunGuide?.({ pendingOnly: true, dataOwnerGeneration });
+              if (!current() || !guide?.show) return;
+              if (guide.migration && !getSetupMigrationState().open && !getFirstRunGuideState().open) {
+                showSetupMigrationOfferBanner({ kind: 'returning-offer', persistent: true, guide });
+              }
+            }
+            startupPendingOwner.current = null;
+          } catch {
+          }
+        })();
+      }, SIGN_IN_SETTLE_MS);
+      return cancel(timer);
     }
     if (!signedInOwner || askedOwners.current.has(signedInOwner)) return;
     void window.electronAPI?.localDb?.sessionImport?.scan?.().catch(() => undefined);
