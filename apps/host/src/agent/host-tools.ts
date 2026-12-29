@@ -224,28 +224,24 @@ export function createHostToolService(options: Options) {
     return result;
   };
   const historyLifetime = new AbortController();
-  const captureHistoryAccess = () => {
+  const captureHistoryAccess = (preSend?: () => void) => {
+    const id = historyCaller.getStore();
     const database = getCurrentDbClientSnapshot();
     const link = options.historyDeviceLink?.();
     const assertCurrent = () => {
       if (!current() || !database || database !== getCurrentDbClientSnapshot() ||
           link !== options.historyDeviceLink?.()) throw new Error('History owner changed');
-    };
-    assertCurrent();
-    return assertCurrent;
-  };
-  const historyGuard = (preSend?: () => void) => {
-    const id = historyCaller.getStore();
-    const check = captureHistoryAccess();
-    const assertCurrent = () => {
-      check();
       preSend?.();
       if (historyBlocked(id))
         throw new DeviceLinkError('ACCESS_REVOKED', '当前任务无权查询其它电脑的历史。');
     };
     assertCurrent();
-    return { signal: historyLifetime.signal, assertCurrent };
+    return assertCurrent;
   };
+  const historyGuard = (preSend?: () => void) => ({
+    signal: historyLifetime.signal,
+    assertCurrent: captureHistoryAccess(preSend),
+  });
   const historyLink = () => {
     const link = options.historyDeviceLink?.();
     if (!link) throw new Error('Device Link is unavailable');

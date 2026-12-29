@@ -927,10 +927,11 @@ test('Node Host remote history reports stopped Device Link and profile holds wit
   setCurrentDbClient(db, 'history-guards-owner');
   let link = null;
   let held = null;
+  let blockedCaller;
   const confirmations = createHostConfirmations({ current: () => true });
   const service = bindHostProfileServices({ profileHoldReason: () => held, profileHoldGeneration: () => 0 }).tools({
     profileDir: profile, ownerId: 'history-guards-owner', owner: getActiveDataOwnerPushStamp, current: () => true,
-    deviceId: () => 'host', historyDeviceLink: () => link,
+    deviceId: () => 'host', historyDeviceLink: () => link, isSessionCallerBlocked: id => id === blockedCaller,
     getGhost: () => null, getSession: () => undefined, confirmations, t: key => key,
     taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
     groupTasks: createHostGroupTaskTool({ deviceId: () => 'host', activeInput: () => assert.fail('unexpected local send') }),
@@ -1020,6 +1021,35 @@ test('Node Host remote history reports stopped Device Link and profile holds wit
   assert.equal((await call('get_chat_history', { session_ids: ['task'] })).ok, true);
   stopped = false;
   assert.equal((await call('list_history_devices', {})).ok, true);
+
+  await t.test('all-device history discards completed groups if the caller loses access', async () => {
+    const fastReplyDelivered = Promise.withResolvers();
+    const slowReadStarted = Promise.withResolvers();
+    const releaseSlowRead = Promise.withResolvers();
+    link = {
+      isStopped: () => false,
+      listAccountDevices: async () => ({ devices: ['fast', 'slow'].map(deviceId => ({
+        deviceId, name: deviceId, platform: 'linux', online: true, controlEnabled: true, remoteControlEnabled: true,
+      })) }),
+      async invokeHistoryRead(device, _channel, _args, guard) {
+        guard.assertCurrent();
+        if (device === 'slow') {
+          slowReadStarted.resolve();
+          await releaseSlowRead.promise;
+          guard.assertCurrent();
+        } else {
+          setImmediate(fastReplyDelivered.resolve);
+        }
+        return { ok: true, result: { ok: true, sessions: [{ id: 'remote-task' }] } };
+      },
+    };
+    const pending = call('list_sessions', { device: 'all' });
+    const rejected = assert.rejects(pending, { code: 'ACCESS_REVOKED' });
+    await Promise.all([fastReplyDelivered.promise, slowReadStarted.promise]);
+    blockedCaller = 'task';
+    releaseSlowRead.resolve();
+    await rejected;
+  });
 });
 
 test('Node Host missing cross-device dependencies return initiator diagnostics, not peer upgrade guidance', async t => {
