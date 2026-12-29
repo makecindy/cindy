@@ -31,9 +31,12 @@ interface PoolEntry {
   lastVisibleSize: { width: number; height: number } | null;
   activeOwner: HTMLElement | null;
   presentationKey: string;
+  pausable: boolean;
+  pauseTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const POOL_CAPACITY = 5;
+const PARKED_PAUSE_DELAY_MS = 10_000;
 const POOL_CONTAINER_ID = 'browser-webview-pool';
 const DEFAULT_PARKED_WIDTH = 1280;
 const DEFAULT_PARKED_HEIGHT = 720;
@@ -101,6 +104,29 @@ class BrowserWebviewPoolImpl {
     }
     entry.wrapper.dataset.poolPresentation = 'parked';
     entry.wrapper.setAttribute('aria-hidden', 'true');
+    this.schedulePause(entry);
+  }
+
+  private schedulePause(entry: PoolEntry): void {
+    this.resume(entry);
+    if (!entry.pausable || this.pinned.has(entry.tabId)) return;
+    entry.pauseTimer = setTimeout(() => {
+      entry.pauseTimer = null;
+      entry.wrapper.style.visibility = 'hidden';
+    }, PARKED_PAUSE_DELAY_MS);
+  }
+
+  private resume(entry: PoolEntry): void {
+    if (entry.pauseTimer !== null) clearTimeout(entry.pauseTimer);
+    entry.pauseTimer = null;
+    entry.wrapper.style.removeProperty('visibility');
+  }
+
+  setPausable(tabId: string, pausable: boolean): void {
+    const entry = this.entries.get(tabId);
+    if (!entry || entry.pausable === pausable) return;
+    entry.pausable = pausable;
+    if (entry.wrapper.dataset.poolPresentation === 'parked') this.schedulePause(entry);
   }
 
   acquire(tabId: string): PoolEntry {
@@ -132,6 +158,8 @@ class BrowserWebviewPoolImpl {
       lastVisibleSize: null,
       activeOwner: null,
       presentationKey: '',
+      pausable: false,
+      pauseTimer: null,
     };
     this.applyParkedPresentation(entry);
     this.lifecycleCleanups.set(tabId, this.observeGuestLifecycle(entry));
@@ -162,6 +190,7 @@ class BrowserWebviewPoolImpl {
     entry.lastVisibleSize = { width, height };
     if (entry.presentationKey === key) return;
     entry.presentationKey = key;
+    this.resume(entry);
     const { style } = entry.wrapper;
     style.left = `${left}px`;
     style.top = `${top}px`;
@@ -203,6 +232,7 @@ class BrowserWebviewPoolImpl {
       this.lifecycleCleanups.delete(tabId);
     }
     e.activeOwner = null;
+    this.resume(e);
     releaseBrowserAudio(e.webview);
     e.wrapper.remove();
     this.entries.delete(tabId);
@@ -215,12 +245,16 @@ class BrowserWebviewPoolImpl {
   pinForAutomation(tabId: string): boolean {
     if (this.pinned.has(tabId)) return false;
     this.pinned.add(tabId);
+    const entry = this.entries.get(tabId);
+    if (entry) this.resume(entry);
     this.firePinChange(tabId, true);
     return true;
   }
 
   unpinForAutomation(tabId: string): boolean {
     if (!this.pinned.delete(tabId)) return false;
+    const entry = this.entries.get(tabId);
+    if (entry?.wrapper.dataset.poolPresentation === 'parked') this.schedulePause(entry);
     this.firePinChange(tabId, false);
     return true;
   }
@@ -360,3 +394,4 @@ class BrowserWebviewPoolImpl {
 export const browserWebviewPool = new BrowserWebviewPoolImpl();
 
 export const BROWSER_WEBVIEW_POOL_CAPACITY = POOL_CAPACITY;
+export const BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS = PARKED_PAUSE_DELAY_MS;

@@ -1978,6 +1978,7 @@ interface ElectronAPI {
         reuseExisting?: true;
         slot?: string;
         reload?: true;
+        pauseWhenHidden?: true;
       }) => void,
     ) => () => void;
     /**

@@ -207,6 +207,30 @@ describe('openUrlInSidebarBrowser', () => {
     expect(getBucket('s2').tabs[0].id).not.toBe(tab.id);
   });
 
+  it('remembers where a preview asked to pause, moves it with the port, and drops it when no longer asked', async () => {
+    const url = 'http://localhost:8792/_studio/?view=single';
+    const options = previewOptions('_root__taptap-play');
+    const open = (target: string, pauseWhenHidden?: true) => openUrlInSidebarBrowser('s1', target, {
+      ...options, pluginPreview: { ...options.pluginPreview, slot: 'studio', ...(pauseWhenHidden ? { pauseWhenHidden } : {}) },
+    });
+    const identity = () => (getBucket('s1').tabs[0].state as { pluginPreview: object }).pluginPreview;
+
+    await open(url);
+    expect(identity()).not.toHaveProperty('pauseOrigin');
+    await open(url, true);
+    expect(identity()).toMatchObject({ slot: 'studio', pauseOrigin: 'http://localhost:8792' });
+    await open('http://localhost:8794/_studio/?view=wall', true);
+    expect(identity()).toMatchObject({ slot: 'studio', pauseOrigin: 'http://localhost:8794' });
+    await open('http://localhost:8794/_studio/?view=wall');
+    expect(identity()).not.toHaveProperty('pauseOrigin');
+    expect(getBucket('s1').tabs).toHaveLength(1);
+
+    await openUrlInSidebarBrowser('s2', url, { ...options, pluginPreview: { ...options.pluginPreview, pauseWhenHidden: true } });
+    expect(getBucket('s2').tabs[0].state).toMatchObject({ pluginPreview: { pauseOrigin: 'http://localhost:8792' } });
+    await openUrlInSidebarBrowser('s2', url);
+    expect(getBucket('s2').tabs[1].state).not.toHaveProperty('pluginPreview');
+  });
+
   it('protects the optimistic URL during persistence and restores the saved URL if the write fails', async () => {
     let failWrite!: (error: Error) => void;
     const blockedWrite = new Promise<void>((_, reject) => { failWrite = reject; });

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS,
   BROWSER_WEBVIEW_POOL_CAPACITY,
   browserWebviewPool,
 } from '../browserWebviewPool';
@@ -340,6 +341,108 @@ describe('browserWebviewPool', () => {
     expect(document.activeElement).not.toBe(entry.webview);
     expect(entry.wrapper.hasAttribute('inert')).toBe(true);
     expect(entry.webview.getAttribute('tabindex')).toBe('-1');
+  });
+
+  describe('pausing parked pages', () => {
+    const geometry = { left: 20, top: 40, width: 500, height: 600 };
+    const slot = document.createElement('div');
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const acquirePausable = () => {
+      const entry = browserWebviewPool.acquire('tab-pause');
+      browserWebviewPool.setPausable('tab-pause', true);
+      return entry;
+    };
+
+    it('leaves every page running unless its opener asked for pausing', () => {
+      const { wrapper } = browserWebviewPool.acquire('tab-pause');
+      browserWebviewPool.projectToSlot('tab-pause', slot, geometry);
+      browserWebviewPool.park('tab-pause', slot);
+      browserWebviewPool.pinForAutomation('tab-pause');
+      browserWebviewPool.unpinForAutomation('tab-pause');
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS * 2);
+      expect(wrapper.style.visibility).toBe('');
+      expect(wrapper.style.opacity).toBe('0');
+    });
+
+    it('wakes a paused page as soon as it stops being pausable', () => {
+      const { wrapper } = acquirePausable();
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS);
+      expect(wrapper.style.visibility).toBe('hidden');
+      browserWebviewPool.setPausable('tab-pause', false);
+      expect(wrapper.style.visibility).toBe('');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('hides a parked page after the delay without touching its size, and shows it again at once', () => {
+      const { wrapper } = acquirePausable();
+      browserWebviewPool.projectToSlot('tab-pause', slot, geometry);
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS * 2);
+      expect(wrapper.style.visibility).toBe('');
+
+      browserWebviewPool.park('tab-pause', slot);
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS - 1);
+      browserWebviewPool.park('tab-pause', slot);
+      expect(wrapper.style.visibility).toBe('');
+      vi.advanceTimersByTime(1);
+      expect(wrapper.style.visibility).toBe('hidden');
+      expect(wrapper.style.width).toBe('500px');
+      expect(wrapper.style.height).toBe('600px');
+      expect(wrapper.isConnected).toBe(true);
+
+      browserWebviewPool.projectToSlot('tab-pause', slot, geometry);
+      expect(wrapper.style.visibility).toBe('');
+      expect(wrapper.dataset.poolPresentation).toBe('visible');
+    });
+
+    it('does not pause a page the user came back to before the delay', () => {
+      const { wrapper } = acquirePausable();
+      browserWebviewPool.projectToSlot('tab-pause', slot, geometry);
+      browserWebviewPool.park('tab-pause', slot);
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS - 1);
+      browserWebviewPool.projectToSlot('tab-pause', slot, geometry);
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS * 2);
+      expect(wrapper.style.visibility).toBe('');
+    });
+
+    it('keeps automated pages running, wakes a paused one when pinned, and pauses it again after unpin', () => {
+      browserWebviewPool.pinForAutomation('tab-pause');
+      const { wrapper } = acquirePausable();
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS * 2);
+      expect(wrapper.style.visibility).toBe('');
+
+      browserWebviewPool.unpinForAutomation('tab-pause');
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS);
+      expect(wrapper.style.visibility).toBe('hidden');
+
+      browserWebviewPool.pinForAutomation('tab-pause');
+      expect(wrapper.style.visibility).toBe('');
+      expect(wrapper.dataset.poolPresentation).toBe('parked');
+      expect(wrapper.style.opacity).toBe('0');
+    });
+
+    it('does not schedule a pause when automation ends on a visible page', () => {
+      const { wrapper } = acquirePausable();
+      browserWebviewPool.projectToSlot('tab-pause', slot, geometry);
+      browserWebviewPool.pinForAutomation('tab-pause');
+      browserWebviewPool.unpinForAutomation('tab-pause');
+      vi.advanceTimersByTime(BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS * 2);
+      expect(wrapper.style.visibility).toBe('');
+    });
+
+    it('cancels a pending pause on release', () => {
+      acquirePausable();
+      expect(vi.getTimerCount()).toBe(1);
+      browserWebviewPool.release('tab-pause');
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
   it('detaches all five guest lifecycle listeners and clears activeOwner on release', () => {

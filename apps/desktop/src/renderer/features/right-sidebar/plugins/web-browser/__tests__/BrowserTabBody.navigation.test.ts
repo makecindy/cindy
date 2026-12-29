@@ -115,6 +115,7 @@ vi.mock('../../../lib/browserWebviewPool', () => ({
     release: vi.fn(),
     park: vi.fn(),
     projectToSlot: vi.fn(),
+    setPausable: vi.fn(),
     peek: vi.fn(() => poolMocks.currentWrapper
       ? { wrapper: poolMocks.currentWrapper, webview: null }
       : null),
@@ -161,6 +162,7 @@ function renderBrowserTab(
     title: string;
     favicon: string | null;
     isAudible: boolean;
+    pluginPreview: { instanceId: string; dataOwnerId: string; slot?: string; pauseOrigin?: string };
   }> = {},
   deviceLinkDeviceId?: string | null,
 ): ReactElement {
@@ -244,6 +246,41 @@ describe('BrowserTabBody navigation', () => {
     );
     expect(sharedWrapper.isConnected).toBe(false);
     expect(browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it('lets a page pause only while it stays where its plugin asked for that', () => {
+    const studio = 'http://localhost:8792/_studio/';
+    const setPausable = vi.mocked(browserWebviewPool.setPausable);
+    const show = (url: string, pauseOrigin?: string) => {
+      browserState = makeBrowserState({ url });
+      return renderBrowserTab(url, vi.fn(), true, {
+        pluginPreview: { instanceId: '_root__taptap-play', dataOwnerId: 'owner', slot: 'studio', ...(pauseOrigin ? { pauseOrigin } : {}) },
+      });
+    };
+    const view = render(show(studio));
+    expect(setPausable).toHaveBeenLastCalledWith('tab-browser', false);
+    view.rerender(show(studio, 'http://localhost:8792'));
+    expect(setPausable).toHaveBeenLastCalledWith('tab-browser', true);
+    view.rerender(show('https://www.taptap.cn/', 'http://localhost:8792'));
+    expect(setPausable).toHaveBeenLastCalledWith('tab-browser', false);
+    view.rerender(show(studio + '?view=wall', 'http://localhost:8792'));
+    expect(setPausable).toHaveBeenLastCalledWith('tab-browser', true);
+
+    const calls = setPausable.mock.calls.length;
+    browserState = makeBrowserState({ url: studio, wrapper: document.createElement('div') });
+    view.rerender(renderBrowserTab(studio, vi.fn(), true, {
+      pluginPreview: { instanceId: '_root__taptap-play', dataOwnerId: 'owner', pauseOrigin: 'http://localhost:8792' },
+    }));
+    expect(setPausable.mock.calls.slice(calls)).toEqual([['tab-browser', true]]);
+  });
+
+  it('keeps the pause request when a saved tab is restored', () => {
+    const plugin = getTabKind('web-browser')!;
+    const pluginPreview = { instanceId: '_root__taptap-play', dataOwnerId: 'owner', slot: 'studio', pauseOrigin: 'http://localhost:8792' };
+    const restore = (preview: unknown) =>
+      (hydrateTabState(plugin, { url: 'http://localhost:8792/', title: '', favicon: null, pluginPreview: preview }) as { pluginPreview: unknown }).pluginPreview;
+    expect(restore(pluginPreview)).toEqual(pluginPreview);
+    expect(restore({ ...pluginPreview, pauseOrigin: 1 })).not.toHaveProperty('pauseOrigin');
   });
 
   it('ignores browser shortcuts when a different guest has keyboard focus', () => {
