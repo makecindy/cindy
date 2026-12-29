@@ -441,6 +441,7 @@ import {
   readSubscriptionSessionUsage,
   readSubscriptionTaskUsage,
   readBoundSubscriptionBelowReserve,
+  readLegacySubscriptionBelowReserve,
   readSubscriptionSessionAccount,
   canSwitchHostedSubscriptionAccount,
   readSubscriptionPoolAccountUsages,
@@ -543,6 +544,7 @@ import { legacyApiKeyPoolBinding } from '../apiKeyMembers.js';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { accountProviderId, createSubscriptionProvider, readMergedProviderAccount, resolveSubscriptionPoolProvider } from '../placement.js';
 import { createAccountCodexImageChannel, createCodexImageAuthAcquirer, setCodexImageAuthBinding } from '../../cindy-brain/codexImageAuthBinding.js';
+import { createCodexImageChannel } from '../../cindy-brain/codexImageClient.js';
 import { subscriptionPoolSources } from '../../menubar/collect.js';
 import { codexCapacityAccountKey, getSubscriptionCapacityStore } from '../../usage/subscriptionCapacityQuota.js';
 import { setAnthropicModelProbe, refreshAnthropicModelsFromProbe, syncAnthropicModelsWithClaudeLogin } from '../../maker-host/model-discovery/anthropic.js';
@@ -3179,7 +3181,7 @@ describe('duplicate subscription account profiles', () => {
       getAuth: legacy,
       onAuthFailure: vi.fn(),
       acquireAuth: createCodexImageAuthAcquirer({
-        resolveSubscriptionPoolProvider, acquireSubscriptionAccount,
+        resolveSubscriptionPoolProvider, acquireSubscriptionAccount, readLegacySubscriptionBelowReserve,
         async getChatgptBridgeAuthForDispatch(family, selected) {
           if (family !== 'openai' || !selected?.readCodexTokens) {
             throw new Error('Image dispatch did not bind a native OpenAI account');
@@ -3225,6 +3227,66 @@ describe('duplicate subscription account profiles', () => {
       unsubscribe();
       setCodexImageAuthBinding(null);
     }
+  });
+
+  it('applies the owner’s share reserve to remote image generation on a login without an account pool', async () => {
+    delete h.pools.openai;
+    const model = 'openai/gpt-image-2';
+    let usedPercent: number | undefined;
+    h.usage.mockImplementation(async () => usedPercent === undefined ? null : ({
+      codexUsage: {
+        appServerBuckets: { codex: {
+          limitId: 'codex', updatedAt: Date.now(), secondary: null,
+          primary: { usedPercent, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 7200 },
+        } },
+        webSnapshot: null, nativeAccountPool: true,
+      },
+    }));
+    let authorized = true;
+    const readLogin = vi.fn(async () => ({
+      accessToken: 'fixture-login-token', accountId: 'fixture-login', canDispatch: () => authorized,
+    }));
+    const acquireAuth = createCodexImageAuthAcquirer({
+      resolveSubscriptionPoolProvider, acquireSubscriptionAccount, readLegacySubscriptionBelowReserve,
+      getChatgptBridgeAuthForDispatch: readLogin,
+      invalidateChatgptBridgeAuth: async () => false,
+      readRemoteReservePercent: () => 20,
+    });
+    const fetchImplementation = vi.fn<typeof fetch>(async () => Response.json({ data: [{ b64_json: 'iVBORw0KGgo=' }] }));
+    const generate = async () => {
+      const auth = await acquireAuth('openai', model, true);
+      try {
+        return await createCodexImageChannel({
+          providerId: 'openai', hasOAuthLogin: () => true, getAuth: auth.getAuth,
+          onAuthFailure: async failure => { await auth.onAuthFailure(failure); },
+          fetchImplementation, beforeDispatch: () => auth.assertDispatchable(),
+        }).generateImage({ model, prompt: 'Draw a circle' });
+      } finally {
+        auth.release();
+      }
+    };
+
+    await expect(readLegacySubscriptionBelowReserve('openai', model, 20)).resolves.toBeUndefined();
+    await expect(generate()).resolves.toMatchObject({ data: [{ b64_json: 'iVBORw0KGgo=' }] });
+    expect(fetchImplementation).toHaveBeenCalledTimes(1);
+
+    usedPercent = 70;
+    await refreshSubscriptionPool('openai', true);
+    await expect(readLegacySubscriptionBelowReserve('openai', model, 20)).resolves.toBe(false);
+    await generate();
+    expect(fetchImplementation).toHaveBeenCalledTimes(2);
+
+    authorized = false;
+    await expect(generate()).rejects.toThrow('OpenAI authorization changed before dispatch');
+    expect(fetchImplementation).toHaveBeenCalledTimes(2);
+
+    authorized = true;
+    usedPercent = 80;
+    await refreshSubscriptionPool('openai', true);
+    readLogin.mockClear();
+    await expect(generate()).rejects.toThrow('"reasons":["belowReserve"]');
+    expect(readLogin).not.toHaveBeenCalled();
+    expect(fetchImplementation).toHaveBeenCalledTimes(2);
   });
 
   it('respects a merged legacy account’s own image model disable switch', async () => {
