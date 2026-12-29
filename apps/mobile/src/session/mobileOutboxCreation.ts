@@ -22,6 +22,7 @@ import { settleLateVoiceRefinement } from './lateVoiceRefinement';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  isHostModelGroupFallbackBlocked,
   bindHostModelGroupSession,
   buildHostModelGroupRouteNote,
   hostModelGroupUnavailableText,
@@ -200,8 +201,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         resolvedResult = null;
       }
       if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
-      if (resolvedResult?.outcome === 'unavailable' && resolvedResult.skipped?.some((entry) =>
-        entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) {
+      if (resolvedResult && isHostModelGroupFallbackBlocked(
+        resolvedResult, effectiveDraft, effectiveDraft.providerId ? undefined : getCachedDeviceProviders(currentRecord.deviceId)?.providers,
+      )) {
         throw new OutboxCreationError(
           'model',
           hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, locationNameFor(currentRecord.deviceId),

@@ -12061,6 +12061,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在審核，請先觀之或罷其審。",
           "PLUGIN_PENDING_DELIST_EXISTS": "此法器方有下架之請待決，俟其畢後再呈新版。",
           "CONTRIBUTION_PACKAGE_CHANGED": "此機法器於摘要顯示後已變，請重整摘要後核對。",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "此次提審結果未定。請先於發佈之錄察其已入審核否，或少待再試。",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "此法器尚有他版提審未定結果。請先於發佈之錄察明或待前事了結，再呈新版。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理已下架，須由管理復上架",
           "PLUGIN_REVIEW_REQUIRED": "尚無審核通過之版本，暫不可上架。",
           "PLUGIN_REVIEW_FINAL": "此版本審核已畢，不可撤其提審。",
@@ -20781,6 +20783,7 @@
       "inputItemLimit": "所傳條目過多。可另起一事，惟錄所需。",
       "contextOverflow": "此請已逾模型上下文之限。可另立任務，述其所求，附所需之要。若輸入或附件過大，可分次發送。",
       "piContextWindowEstimate": "本機估之，附工具所得，恐逾模型上下文之限，故此請未發。可先壓縮上下文再試，或另立任務，略述其要。",
+      "piContextWindowBudget": "本機估之，雖節工具所得，此請尚需約 {{estimatedInput, number}} tokens，可納輸入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供輸出）。故此請未發。可先壓縮上下文再試，或另立任務，略述其要。",
       "attachmentAccessDeniedTitle": "Cindy 不能讀來源附件，訊未遣出。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
@@ -21422,6 +21425,10 @@
           "freeSpace": "餘地"
         },
         "estimate": {
+          "acpNote": "僅估 Cindy 所發及所見之文。不計引擎內置諸令及器具、內壓之舊事與實分詞。與實報輸入及上下文總數分列。",
+          "engineUsageUnavailable": "引擎未報上下文用量",
+          "mcpTrimmed": "約 {{tokens}} tokens（已依 12 KB 裁節）",
+          "mcpUntrimmed": "約 {{tokens}} tokens（全宣告）",
           "title": "文字估數",
           "delivery": "答覆呈式",
           "host": "Cindy 規約",
@@ -23876,6 +23883,11 @@
     "persistent": "恆久"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi 模型之擇須確認，以其目標上下文窗更小",
+      "highContextUsage": "Pi 模型之擇受阻，因此務已用其上下文窗之大半。請壓縮上下文而後重試。",
+      "windowUnconfirmed": "Pi 模型之擇須確認，以未能核實上下文窗。請於務中確認所擇而後重試。"
+    },
     "feishuConfirm": "確認後，遣此計之果至「{{name}}」",
     "feishuUnavailable": "其果存於本機。請察飛書連線及所繫對話。",
     "feishuConfirmChanged": "計畫或所繫對話已變，請重啟詳情確認。",

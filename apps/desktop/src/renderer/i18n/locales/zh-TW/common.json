@@ -12075,6 +12075,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "此插件已有版本正在審核，請先查看或取消該次審核。",
           "PLUGIN_PENDING_DELIST_EXISTS": "此插件有正在處理中的下架申請，請等待處理完成後再提審。",
           "CONTRIBUTION_PACKAGE_CHANGED": "本機插件在摘要顯示後發生變更，請重新整理摘要後核對。",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "尚未確認本次提審結果。請先在發佈紀錄中查看是否已進入審核，或稍後重試。",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "此插件還有另一版本的提審尚未確認結果。請先在發佈紀錄中確認或等待該次提交結束，再提交新版本。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理員已下架，需由管理員重新上架",
           "PLUGIN_REVIEW_REQUIRED": "還沒有審核通過的版本，暫時不能上架。",
           "PLUGIN_REVIEW_FINAL": "這個版本已經審核完成，不能取消提審。",
@@ -20789,6 +20791,7 @@
       "inputItemLimit": "這次請求的輸入項目過多。你可以建立新任務，只保留繼續所需的資訊。",
       "contextOverflow": "這次請求超過了模型的上下文上限。可以建立新任務，寫明目標和繼續所需的資訊。如果輸入或附件較大，可以分段傳送。",
       "piContextWindowEstimate": "本機預估，加入工具結果後可能超過模型的上下文上限，因此未向模型傳送這次請求。可以先壓縮上下文再試，或建立新任務並精簡輸入內容。",
+      "piContextWindowBudget": "本機預估，縮短工具結果後，本次輸入仍需約 {{estimatedInput, number}} tokens，可用輸入上限為 {{availableInput, number}} tokens（總視窗 {{contextWindow, number}}，為輸出保留 {{outputReserve, number}}）。這次請求未向模型傳送。可以先壓縮上下文再試，或建立新任務並精簡輸入。",
       "attachmentAccessDeniedTitle": "Cindy 無法讀取來源附件，訊息未傳送。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已無法使用",
       "attachmentSourceUnavailable": "有附件已無法使用",
@@ -21430,6 +21433,10 @@
           "freeSpace": "剩餘可用"
         },
         "estimate": {
+          "acpNote": "僅估算 Cindy 傳送和可見的文字。不含引擎內建提示詞和工具、引擎內部壓縮歷史及實際斷詞。與回報的輸入和上下文總量分開顯示。",
+          "engineUsageUnavailable": "引擎未回報上下文用量",
+          "mcpTrimmed": "約 {{tokens}} tokens（已按 12 KB 裁剪）",
+          "mcpUntrimmed": "約 {{tokens}} tokens（完整宣告）",
           "title": "文字估算",
           "delivery": "答案交付",
           "host": "Cindy 規則",
@@ -23876,6 +23883,11 @@
     "persistent": "持久"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi 模型選擇需要確認，因為目標上下文視窗更小",
+      "highContextUsage": "Pi 模型選擇被攔下，因為目前任務已使用大部分上下文視窗。請壓縮上下文後重試。",
+      "windowUnconfirmed": "Pi 模型選擇需要確認，因為無法核實上下文視窗。請在任務中確認切換後重試。"
+    },
     "feishuConfirm": "確認將此計畫的後續結果傳送至「{{name}}」",
     "feishuUnavailable": "結果保留在這台電腦。請檢查原來的飛書連線及連結的對話。",
     "feishuConfirmChanged": "計畫或連結的對話已變更，請重新開啟詳情確認。",

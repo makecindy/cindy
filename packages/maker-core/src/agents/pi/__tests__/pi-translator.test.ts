@@ -1941,11 +1941,16 @@ describe('pi translator', () => {
       .not.toHaveProperty('silentStop');
   });
 
-  it.each([false, true])('reports local window rejection once unless the user stopped (stop: %s)', stopped => {
+  it.each([
+    { stopped: false, preflight: true },
+    { stopped: true, preflight: true },
+    { stopped: false, preflight: { estimatedInput: 300_000, contextWindow: 272_000, outputReserve: 4_096 } },
+    { stopped: true, preflight: { estimatedInput: 300_000, contextWindow: 272_000, outputReserve: 4_096 } },
+  ])('reports local window rejection once unless the user stopped (stop: $stopped, preflight: $preflight)', ({ stopped, preflight }) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
-    ctx.requestWindowExceeded = true;
+    ctx.requestWindowExceeded = preflight;
     if (stopped) markPiHostAbortRequested(ctx);
     translatePiEvent(ev({
       type: 'message_end',
