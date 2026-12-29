@@ -16,6 +16,7 @@ import {
   providerGroupMemberKey,
 } from '../../shared/providerGroup.js';
 import type { ModelGroupRecoveryStop, RecoveryCandidateReason } from '../../shared/modelGroupRecoveryStop.js';
+import { pluginEngineHostProviderIdFromProviderId } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { usageModelSelection } from '../../shared/usageModelLabel.js';
@@ -83,6 +84,7 @@ export interface ModelGroupRecoveryRequest {
   localOnly?: boolean;
   readOnlyLocal?: boolean;
   visited: ReadonlySet<string>;
+  inheritedRouteExclusions?: Set<string>;
   coolingRoutes?: readonly string[];
   accountUnavailable: boolean;
   connectionUnreachable?: true;
@@ -281,6 +283,7 @@ export async function computeModelGroupSwitchOffer(
     }
     markFailed(candidate);
   };
+  const inheritedKeys: string[] = [];
   const skipReasons: Array<string | undefined> = [];
   const eligible: ModelGroupRoute = {
     ...route,
@@ -293,27 +296,28 @@ export async function computeModelGroupSwitchOffer(
       }
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
       const sameModel = excludedModels !== null && excludedModels.has(canonicalSwitchOfferModel(candidate.model));
-      const sameGroup = groupExhausted
-        ? (exhaustedGroup === undefined
-          ? candidate.providerId === current.providerId
+      const providerFailed = (providerId: string) => {
+        if (groupExhausted && (exhaustedGroup === undefined
+          ? providerId === current.providerId
             && !isProviderShareAgentDeviceId(candidate.agentDeviceId) && !isProviderShareAgentDeviceId(currentLocation)
-          : isCandidateInExhaustedProviderGroup(candidate, exhaustedGroup))
-        : false;
-      const failedOrigin = blockedDelegatedOrigin
-        && (candidate.agentDeviceId || undefined) === groupOriginBase.agentDeviceId
-        && candidate.providerId === groupOriginBase.providerId;
-      const failedCurrent = !blockedDelegatedOrigin && (
-        key === currentKey
-        || (connectionUnreachable && sameLocation && candidate.providerId === current.providerId)
-        || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount)
-      );
-      const failed = failedCurrent || failedOrigin || sameGroup || sameModel
+          : isCandidateInExhaustedProviderGroup({ ...candidate, providerId }, exhaustedGroup))) return true;
+        if (blockedDelegatedOrigin) {
+          return (candidate.agentDeviceId || undefined) === groupOriginBase.agentDeviceId && providerId === groupOriginBase.providerId;
+        }
+        return sameLocation && providerId === current.providerId && (connectionUnreachable || (accountUnavailable && sameAccount));
+      };
+      const failed = (!blockedDelegatedOrigin && key === currentKey) || providerFailed(candidate.providerId) || sameModel
         || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId);
+      const hostId = candidate.agentKind === 'acp' && !candidate.agentDeviceId && current.agentKind !== 'acp'
+        ? pluginEngineHostProviderIdFromProviderId(candidate.providerId) : null;
+      const inherited = hostId !== null && providerFailed(hostId);
       if (failed) recordUnavailable(candidate);
+      else if (inherited && !candidate.off) inheritedKeys.push(key);
       const locationBlocked = (restrictLocal && !!candidate.agentDeviceId)
         || (!!sshHostId && !isSameEngine(candidate, current))
         || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
-      const skip = candidate.off ? 'off' : failed ? 'failed'
+      const skip = candidate.off ? 'off' : failed || inherited ? 'failed'
+        : recovery?.inheritedRouteExclusions?.has(key) ? 'visited'
         : locationBlocked ? 'location-blocked' : recovery?.visited.has(key) ? 'visited' : undefined;
       skipReasons[index] = skip;
       return skip && !candidate.off ? { ...candidate, off: true } : candidate;
@@ -374,6 +378,7 @@ export async function computeModelGroupSwitchOffer(
     }
     return null;
   }
+  for (const key of inheritedKeys) recovery?.inheritedRouteExclusions?.add(key);
   for (const failedCandidate of pendingUnavailable) markFailed(failedCandidate);
   const entry = picked.trace[picked.index];
   const candidate = route.candidates[picked.index];

@@ -3,6 +3,7 @@ import { isModelVisible } from '@cindy/model-providers';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
 import type { UtilityTextResult } from '../../shared/utilityTextResult.js';
 import type { RemoteDecisionUsage, RemoteHostedOutcome } from '../cindy-evaluate/remoteDecisionJobs.js';
+import { resolveDesktopHostedReservePercent } from '../device-link/providerShareReserveRuntime.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
 import { getMaker } from '../maker-host/index.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
@@ -59,6 +60,7 @@ const denied = { ok: false, errorCode: 'MODEL_NOT_AUTHORIZED', message: '模型�
 
 export async function runHostedUtilityText(options: {
   request: RemoteUtilityTextRequest;
+  ownComputer: boolean;
   assertAllowed(): void;
   signal: AbortSignal;
   onUsage(usage: RemoteDecisionUsage): void;
@@ -69,6 +71,10 @@ export async function runHostedUtilityText(options: {
     isGuest: true, guestProviderId: request.providerId, isAllowed: () => true,
   }), request);
   if (!model) return denied;
+  const reservePercent = resolveDesktopHostedReservePercent({
+    providerId: model.providerId,
+    guest: !options.ownComputer,
+  }) ?? 0;
   let recordedTurn = false;
   let blocked: unknown;
   const record = (modelId: string, tokens: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreateTokens: number }) => {
@@ -88,6 +94,7 @@ export async function runHostedUtilityText(options: {
     disableReasoning: request.disableReasoning ?? true,
     timeoutMs: request.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     signal,
+    ...(reservePercent > 0 ? { reservePercent } : {}),
     onUsage: (tokens, route) => {
       const usage = {
         inputTokens: tokens.inputTokens ?? 0,
