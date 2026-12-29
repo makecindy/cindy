@@ -350,6 +350,7 @@ interface ReliableRequestTiming {
 export interface DeviceLinkClientOptions {
   directRuntime?: DirectRuntime & { confirmExecutorStopped?(): Promise<void> };
   directRuntimeEnabled?(): boolean;
+  waitUntilOnlineAllowed?(): boolean;
   transportAllowed?(): boolean;
   transportCapabilities?(): readonly string[];
   transportAttestation?(peer: string, requestId: string): unknown;
@@ -1328,8 +1329,8 @@ export class DeviceLinkClient {
   waitUntilOnline(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.status === 'online') return Promise.resolve();
-    if (this.stopped) {
-      return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'client stopped'));
+    if (this.stopped || this.opts.waitUntilOnlineAllowed?.() === false) {
+      return Promise.reject(new DeviceLinkError('NOT_CONNECTED', this.stopped ? 'client stopped' : 'connect disabled'));
     }
     const timeout = timeoutMs ?? this.timing.requestTimeoutMs;
     return new Promise<void>((resolve, reject) => {
@@ -3412,7 +3413,11 @@ export class DeviceLinkClient {
         this.markRegistrationRemoved();
         return;
       }
-      this.log.warn('createWebSocket failed', err);
+      if ((err as { quietBackoff?: unknown } | null | undefined)?.quietBackoff === true) {
+        this.log.debug('createWebSocket deferred by local backoff', err);
+      } else {
+        this.log.warn('createWebSocket failed', err);
+      }
       const wallNow = Date.now();
       const serverWaitMs = serverRetryWaitFromError(err, wallNow);
       this.serverRetryWallUntil = serverWaitMs > 0 ? wallNow + serverWaitMs : 0;

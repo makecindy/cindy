@@ -7,6 +7,7 @@ import { remoteProviderDisableKey, type Catalog, type ModelDisableOverrides, typ
 
 const mocks = vi.hoisted(() => ({
   utility: vi.fn(),
+  hostedReserve: vi.fn(),
   catalog: { providers: [] } as unknown as import('@cindy/model-providers').Catalog,
   hidden: new Set<string>(),
 }));
@@ -20,6 +21,7 @@ vi.mock('../../maker-host/model-visibility-mirror.js', () => ({
   getModelVisibilityOverride: (_agent: string, _provider: string, model: string) => mocks.hidden.has(model) ? false : undefined,
 }));
 vi.mock('../oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
+vi.mock('../../device-link/providerShareReserveRuntime.js', () => ({ resolveDesktopHostedReservePercent: mocks.hostedReserve }));
 
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import type { RemoteDecisionsAccess } from '../../cindy-evaluate/remoteDecisions.js';
@@ -56,6 +58,7 @@ let hosts: ReturnType<typeof createRemoteAgentHost>[] = [];
 beforeEach(async () => {
   runsRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-remote-utility-'));
   mocks.utility.mockReset();
+  mocks.hostedReserve.mockReset();
   mocks.hidden.clear();
   mocks.catalog = { providers: [provider('team', 'Internal account name', ['small', 'hidden']), provider('private', 'Private', ['secret'])] } as unknown as Catalog;
 });
@@ -76,8 +79,10 @@ function executionHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0
     utilityText: {
       list: (_controller, isGuest, isAllowed) => listHostedUtilityModels({ isGuest, guestProviderId: isGuest ? 'team' : undefined, isAllowed }),
       supportsLocalModel: () => true,
-      run: (request, assertAllowed, signal, onUsage) => runHostedUtilityText({ request, assertAllowed, signal, onUsage }),
+      run: (request, assertAllowed, signal, onUsage, ownComputer) =>
+        runHostedUtilityText({ request, assertAllowed, signal, onUsage, ownComputer }),
     },
+    checkHostedReserve: async () => 'ok' as const,
     captureOwner: () => 'owner',
     isOwnerCurrent: () => true,
     runsRoot,
@@ -160,6 +165,27 @@ describe('remote auxiliary models', () => {
     const { remote } = controller(executionHost());
     await expect(remote.request(sharedRoute, 'hello', requestOptions()))
       .resolves.toEqual({ ok: false, status: 'failed', reason: 'http_error', httpStatus: 429, quotaExhausted: true });
+  });
+
+  it.each([
+    { caller: 'a guest', agentDeviceId: SHARED, guest: true },
+    { caller: 'another computer of the owner', agentDeviceId: 'dev-mac', guest: false },
+  ])('applies the host reserve to auxiliary text from $caller', async ({ agentDeviceId, guest }) => {
+    const { remote } = controller(executionHost());
+    const route = { ...sharedRoute, agentDeviceId };
+    mocks.hostedReserve.mockReturnValue(20);
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'no_candidate', attempts: [{
+      providerId: 'team', model: 'small', transport: 'codex-responses', status: 'skipped', reason: 'not_authenticated',
+    }] });
+    await expect(remote.request(route, 'hello', requestOptions()))
+      .resolves.toEqual({ ok: false, status: 'skipped', reason: 'not_authenticated' });
+    expect(mocks.hostedReserve).toHaveBeenCalledExactlyOnceWith({ providerId: 'team', guest });
+    expect(mocks.utility).toHaveBeenLastCalledWith({}, 'hello', expect.objectContaining({ reservePercent: 20 }));
+
+    mocks.hostedReserve.mockReturnValue(undefined);
+    mocks.utility.mockResolvedValue({ ok: true, text: 'Sent', providerId: 'team', model: 'small', transport: 'codex-responses' });
+    await expect(remote.request(route, 'hello', requestOptions())).resolves.toEqual({ ok: true, text: 'Sent' });
+    expect(mocks.utility.mock.lastCall?.[2]).not.toHaveProperty('reservePercent');
   });
 
   it('sends nothing when the share is paused, offline, disabled, or cancelled before dispatch', async () => {
