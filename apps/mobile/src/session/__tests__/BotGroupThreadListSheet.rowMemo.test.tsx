@@ -54,6 +54,7 @@ vi.mock('@/theme', async () => {
 vi.mock('@/chat/chatServerClient', () => ({ chatRateLimitDeadline: () => undefined }));
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: () => null }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BotGroupAvatar: () => null }));
+vi.mock('@/plugins/groupPluginShare', () => ({ readGroupPluginPreview: vi.fn() }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({ FileBrowserSegmentedControl: () => null }));
 

@@ -324,9 +324,9 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
             ? getSessionProvider(sessionId) ?? null
             : row.providerId,
           effort: (!isPluginEngine && live ? getSessionEffort(sessionId) : row.effort) ?? null,
-          fastMode: isPluginEngine
-            ? false
-            : (live ? getSessionFastMode(sessionId) : (row.fastMode === 'ultrafast' ? 'ultrafast' : row.fastMode === true)),
+          fastMode: !isPluginEngine && live
+            ? getSessionFastMode(sessionId)
+            : (row.fastMode === 'ultrafast' ? 'ultrafast' : row.fastMode === true),
         },
         hasRuntimeOverride: control.effectiveOverride !== null || control.pending !== null || !!intent,
         next: intent

@@ -230,6 +230,60 @@ export interface QuietTurnArchiveInput {
   priorArchivedAt?: number | null;
 }
 
+export type OrcaPeerMessageKind = 'request' | 'notice' | 'reply' | 'correction';
+
+export interface OrcaPeerDelivery {
+  peerRole: 'peer';
+  steerState?: 'uncertain';
+  steerMessageUuid?: string;
+  steerSessionInstanceId?: string;
+  steerTurnGeneration?: number;
+  messageKind?: OrcaPeerMessageKind;
+  expectsReply?: boolean;
+  replyToMessageId?: string;
+  correctsMessageId?: string;
+  assignmentId?: string;
+  linkEpoch?: number;
+}
+
+export function isOrcaPeerDeliveryItem(
+  item: Pick<AgentInputQueuedMessage, 'origin' | 'orcaPeerDelivery' | 'orcaReportDelivery'> | null | undefined,
+): boolean {
+  return item?.origin?.kind === 'orca'
+    && item.orcaPeerDelivery?.peerRole === 'peer'
+    && !item.orcaReportDelivery;
+}
+
+export function isUncertainPeerSteerItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
+): boolean {
+  return item?.orcaPeerDelivery?.steerState === 'uncertain';
+}
+
+export function stripUncertainPeerSteerState(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  const peer = item.orcaPeerDelivery;
+  if (!peer) return item;
+  if (
+    peer.steerState === undefined
+    && peer.steerMessageUuid === undefined
+    && peer.steerSessionInstanceId === undefined
+    && peer.steerTurnGeneration === undefined
+  ) {
+    return item;
+  }
+  const {
+    steerState: _steerState,
+    steerMessageUuid: _steerMessageUuid,
+    steerSessionInstanceId: _steerSessionInstanceId,
+    steerTurnGeneration: _steerTurnGeneration,
+    ...rest
+  } = peer;
+  return {
+    ...item,
+    orcaPeerDelivery: { ...rest, peerRole: 'peer' },
+  };
+}
+
 export interface AgentInputQueuedMessage {
   silent?: true;
   quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
@@ -259,6 +313,7 @@ export interface AgentInputQueuedMessage {
     steerUnconfirmed?: true;
     members?: Array<{ clientId: string; workerId: string; senderSessionId: string }>;
   };
+  orcaPeerDelivery?: OrcaPeerDelivery;
   text: string;
   hostAcceptedAtMs?: number;
   readonly originalSyntheticTrigger?: 'continue' | 'generic';
@@ -507,6 +562,13 @@ export function sanitizeQueuedMessageForPersistence(
   if (!item.agentReferences) delete sanitized.agentReferences;
   if (item.trustedSessionReferenceContexts) delete sanitized.trustedSessionReferenceContexts;
   return sanitized;
+}
+
+export function isPriorHeldInput(
+  item: Pick<AgentInputQueuedMessage, 'clientId' | 'held'>,
+  priorHeldClientIds?: ReadonlySet<string>,
+): boolean {
+  return item.held === true && priorHeldClientIds?.has(item.clientId) === true;
 }
 
 export function queueDispatchRow<Row extends { held?: boolean }>(

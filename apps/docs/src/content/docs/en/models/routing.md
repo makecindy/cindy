@@ -14,6 +14,9 @@ sources:
   - "packages/maker-core/src/agents/acp/session.ts"
   - "apps/desktop/src/main/model-groups/pick.ts"
   - "apps/desktop/src/main/model-groups/recoveryPick.ts"
+  - "apps/desktop/src/main/model-groups/switchOffer.ts"
+  - "apps/desktop/src/main/maker-ipc/interruptedTurnAutoResumeHooks.ts"
+  - "apps/desktop/src/renderer/components/chat/ModelGroupRecoveryDetails.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/main/quota-overview/widgetSnapshot.ts"
@@ -22,8 +25,8 @@ sources:
   - "apps/mobile/src/widgets/usageWidgetSync.ts"
   - "apps/mobile/plugins/usage-widgets/ComputerIntent.swift"
   - "apps/mobile/plugins/usage-widgets/UsageWidgetModel.swift"
-verified: 2026-12-26
-verifiedRevision: 587b12856a46a1751a43aa2e54ccada397d88290
+verified: 2026-12-27
+verifiedRevision: d57a73647cb77462d939ec3b386d0a8ef1b4ae53
 ---
 
 Connect your providers in Settings and confirm at least one model is available on each connection.
@@ -49,6 +52,8 @@ Within a tier, routing considers remaining quota, concurrent sessions and recent
 To use a subscription before a metered connection, set the subscription to **Primary** and the metered connection to **Fallback**.
 
 When a plugin model runs out of quota during a turn, other models on the same connection can still take over. If the connection itself is unavailable, automatic switching skips its models.
+
+On desktop, if no model can take over, the error banner and the error in chat history list the models in group order and explain why each failed or was skipped. If automatic recovery reached its retry limit, the error says so. Check the connection and quota, then retry manually or choose another model.
 
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
 

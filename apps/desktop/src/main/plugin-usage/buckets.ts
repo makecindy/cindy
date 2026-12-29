@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import {
   PLUGIN_USAGE_BATCH_FORMAT, PLUGIN_USAGE_BATCH_MAX_ITEMS, PLUGIN_USAGE_BUCKET_FORMAT,
-  PLUGIN_USAGE_BUCKET_MAX_COUNT, PLUGIN_USAGE_BUCKET_MS,
+  PLUGIN_USAGE_BUCKET_FORMAT_V3, PLUGIN_USAGE_BUCKET_MAX_COUNT, PLUGIN_USAGE_BUCKET_MS,
   PLUGIN_USAGE_REJECTION_CODES, type PluginUsageBatch, type PluginUsageBatchAck, type PluginUsageBatchItem,
   type PluginUsageBucket, type PluginUsageBucketAck, type PluginUsageBucketFormat, type PluginUsageBucketV2,
-  type PluginUsageKind, type PluginUsageSource,
+  type PluginCallKind, type PluginCallPurpose, type PluginUsageBucketV3, type PluginUsageSource,
 } from '@cindy/plugin-protocol';
 import type { PluginUsageReportTarget } from '../../shared/pluginUsage.js';
 import {
@@ -23,7 +23,8 @@ export interface PluginUsageBucketEncoding {
   batch?: boolean;
 }
 
-type Increment = ReceiptRow<PluginUsageBatchItem> & { subject: string; target: PluginUsageReportTarget; bytes: number };
+type IncrementItem = PluginUsageBucketV3 & Pick<PluginUsageBatchItem, 'pluginId' | 'firstAt'>;
+type Increment = ReceiptRow<IncrementItem> & { subject: string; target: PluginUsageReportTarget; bytes: number };
 type Group = {
   key: string; windowEnd: number;
   root: string; open: Map<string, Increment>; bytes: number; readyAt: number; nextAt: number;
@@ -69,19 +70,20 @@ export class PluginUsageBuckets {
   }
 
   add(admission: number | null, subject: string, target: PluginUsageReportTarget, releaseId: string, occurredAt: number,
-    kind: PluginUsageKind = 'tool', source: PluginUsageSource = 'unspecified', failed?: 0 | 1,
-    onOutcomeDeadline?: () => void, time = receiptTime(occurredAt)): SettleOutcome | undefined {
+    kind: PluginCallKind = 'tool', source: PluginUsageSource = 'unspecified', failed?: 0 | 1,
+    onOutcomeDeadline?: () => void, purpose: PluginCallPurpose = 'functional',
+    projection?: PluginUsageBucketV3['projection'], time = receiptTime(occurredAt)): SettleOutcome | undefined {
     if (admission === null || this.admit() !== admission || remainingReceiptMs(time) < 0) return;
     if (this.deps.fixedBucketWindow && this.windowDeadline <= performance.now()) {
       this.windowDeadline = performance.now() + PLUGIN_USAGE_BUCKET_MS + this.jitter(PLUGIN_USAGE_BUCKET_MS);
     }
     const windowEnd = this.windowDeadline;
     if (!onOutcomeDeadline || this.observing.size >= 4096) {
-      this.increment(subject, target, releaseId, time, kind, source, failed, windowEnd);
+      this.increment(subject, target, releaseId, time, kind, source, failed, windowEnd, purpose, projection);
       return;
     }
     const settle: SettleOutcome = outcome => {
-      if (this.admit() === admission) this.increment(subject, target, releaseId, time, kind, source, outcome, windowEnd);
+      if (this.admit() === admission) this.increment(subject, target, releaseId, time, kind, source, outcome, windowEnd, purpose, projection);
     };
     const deadline = windowEnd || time.monotonic + PLUGIN_USAGE_BUCKET_MS + this.jitter(PLUGIN_USAGE_BUCKET_MS);
     const observation: Observation = { subject, deadline, expire: () => {
@@ -119,8 +121,9 @@ export class PluginUsageBuckets {
     this.observationAt = Infinity;
   }
 
-  private increment(subject: string, target: PluginUsageReportTarget, releaseId: string, time: ReceiptTime, kind: PluginUsageKind,
-    source: PluginUsageSource, failed: 0 | 1 | undefined, windowEnd: number): void {
+  private increment(subject: string, target: PluginUsageReportTarget, releaseId: string, time: ReceiptTime, kind: PluginCallKind,
+    source: PluginUsageSource, failed: 0 | 1 | undefined, windowEnd: number,
+    purpose: PluginCallPurpose, projection?: PluginUsageBucketV3['projection']): void {
     const remaining = remainingReceiptMs(time);
     if (remaining < 0) return;
     const previous = this.last?.entry;
@@ -133,6 +136,7 @@ export class PluginUsageBuckets {
         previous.target.scope === target.scope && previous.target.organizationId === target.organizationId &&
         previous.item.pluginId === target.pluginId && previous.item.releaseId === releaseId &&
         previous.item.kind === kind && previous.item.source === source &&
+        previous.item.purpose === purpose && previous.item.projection === projection &&
         (previous.item.failedCount !== undefined) === (failed !== undefined) &&
         Math.floor(previous.time.wall / SEGMENT_MS) === segment) {
       group = this.last.group;
@@ -141,7 +145,7 @@ export class PluginUsageBuckets {
       const groupKey = JSON.stringify([target.ownerId, target.serverRoot, target.scope, target.organizationId, windowEnd]);
       group = this.groups.get(groupKey) ?? { key: groupKey, windowEnd, root: target.serverRoot, open: new Map(), bytes: 0,
         readyAt: Infinity, nextAt: windowEnd, lastArrival: -Infinity, level: 0, probeFailures: 0, probeAfter: 0, expiryJob: {} };
-      key = JSON.stringify([subject, target.pluginId, releaseId, kind, source, failed !== undefined, segment]);
+      key = JSON.stringify([subject, target.pluginId, releaseId, kind, source, failed !== undefined, segment, purpose, projection]);
       current = group.open.get(key);
     }
     const now = performance.now();
@@ -161,8 +165,9 @@ export class PluginUsageBuckets {
       }
     } else {
       const bucketStart = new Date(Math.floor(time.wall / PLUGIN_USAGE_BUCKET_MS) * PLUGIN_USAGE_BUCKET_MS).toISOString();
-      const item: PluginUsageBatchItem = { eventId: randomUUID(), pluginId: target.pluginId,
-        releaseId, bucketStart, kind, source, count: 1, firstAt: new Date(time.wall).toISOString(),
+      const item: IncrementItem = { eventId: randomUUID(), pluginId: target.pluginId,
+        releaseId, bucketStart, kind, source, purpose, count: 1, firstAt: new Date(time.wall).toISOString(),
+        ...(projection ? { projection } : {}),
         ...(failed === undefined ? {} : { failedCount: failed }) };
       const bytes = Buffer.byteLength(JSON.stringify(item)) + 24;
       const release = this.scheduler.reserve(bytes);
@@ -248,20 +253,24 @@ export class PluginUsageBuckets {
       else if (controller.signal.aborted && this.admit() === admission) this.schedule(group, group.nextAt);
     }
     this.expire(group);
-    const batch = encoding.batch === true && !!this.deps.sendBatch;
+    const v3 = encoding.format === PLUGIN_USAGE_BUCKET_FORMAT_V3;
+    const batch = !v3 && encoding.batch === true && !!this.deps.sendBatch;
     const legacy = !batch && encoding.format === PLUGIN_USAGE_BUCKET_FORMAT;
     const projected = new Map<string, {
       row: ReceiptRow<BatchItem>; increments: [string, Increment][]; subjects: Set<string>;
     }>();
     for (const [key, entry] of group.open) {
-      const { eventId, releaseId, bucketStart, kind, source, count, failedCount, firstAt, pluginId } = entry.item;
+      const { eventId, releaseId, bucketStart, kind, count, failedCount, firstAt, pluginId, purpose, projection } = entry.item;
       if (!batch && pluginId !== first.target.pluginId) continue;
-      if (legacy && kind !== 'tool' && kind !== 'execution') {
+      const supportsOutcome = kind === 'tool' || kind === 'execution';
+      if (!v3 && (projection === 'market' || kind === 'interaction' || (legacy && !supportsOutcome))) {
         this.remove(group, key, entry, true);
         continue;
       }
-      const withFailures = !legacy && encoding.failedCount && failedCount !== undefined;
-      const bucketKey = JSON.stringify([pluginId, releaseId, bucketStart, legacy ? null : [kind, source, !!withFailures]]);
+      const source = batch && kind === 'tool' ? 'unspecified' : entry.item.source;
+      const withFailures = failedCount !== undefined && (v3 || (!legacy && encoding.failedCount && supportsOutcome));
+      const bucketKey = JSON.stringify([pluginId, releaseId, bucketStart, legacy ? null : [kind, source, !!withFailures],
+        v3 ? purpose : null, v3 ? projection : null]);
       const prior = projected.get(bucketKey);
       if (prior && prior.row.item.count + count <= PLUGIN_USAGE_BUCKET_MAX_COUNT) {
         prior.row.item.count += count;
@@ -277,6 +286,7 @@ export class PluginUsageBuckets {
       }
       if (projected.size >= PLUGIN_USAGE_BATCH_MAX_ITEMS) continue;
       const item = { eventId, releaseId, bucketStart, count, ...(legacy ? {} : { kind, source }),
+        ...(v3 ? { purpose, ...(projection ? { projection } : {}) } : {}),
         ...(batch ? { pluginId, firstAt } : {}),
         ...(withFailures ? { failedCount } : {}) };
       const row = { item, time: entry.time, release: entry.release };
@@ -298,6 +308,13 @@ export class PluginUsageBuckets {
       group.nextAt = now + delay + this.jitter(delay);
     }
     if (!selected.length) { this.schedule(group, now); return; }
+    let recheckV3 = false;
+    const retryReady = async (signal: AbortSignal, guard: UsageGuard) => {
+      if (!recheckV3) return true;
+      const current = await this.deps.resolveEncoding?.(first.target, signal, guard);
+      recheckV3 = current?.format !== PLUGIN_USAGE_BUCKET_FORMAT_V3;
+      return !recheckV3;
+    };
     const packet = new FrozenUsagePacket<BatchItem>(selected.map(value => value.row), this.scheduler, group.root, 'usage', check,
       async (items, signal, postGuard) => {
         if (batch) {
@@ -306,13 +323,48 @@ export class PluginUsageBuckets {
           }, signal, postGuard);
           return new Set([...ack.accepted, ...ack.duplicate, ...ack.rejected.map(row => row.eventId)]);
         }
-        const ack = await this.deps.send(first.target, items, signal, postGuard, encoding.format);
+        let ack: PluginUsageBucketAck;
+        try {
+          ack = await this.deps.send(first.target, items, signal, postGuard, encoding.format);
+        } catch (error) {
+          if (!v3 || (error as { statusCode?: number } | null)?.statusCode !== 400) throw error;
+          recheckV3 = true;
+          return new Set<string>();
+        }
         return new Set([...ack.accepted, ...ack.duplicate, ...ack.rejected.filter(row =>
           (PLUGIN_USAGE_REJECTION_CODES as readonly string[]).includes(row.code))].map(row => row.eventId));
-      }, () => { this.packets.delete(packet); }, this.deps.jitter);
+      }, () => { this.packets.delete(packet); }, this.deps.jitter, v3 ? retryReady : undefined);
     this.packets.add(packet);
     this.schedule(group, now);
     await packet.start(true);
+  }
+
+  async flush(onlyReady = false): Promise<void> {
+    const admission = this.admit();
+    if (admission === null) return;
+    await this.scheduler.activeUsage;
+    if (this.admit() !== admission) return;
+    for (const item of this.observing) item.expire();
+    this.cancelObservations();
+    for (const group of this.groups.values()) {
+      while (group.open.size && this.admit() === admission && group.probeAfter <= performance.now()) {
+        if (!await this.scheduler.flushUsage(group, onlyReady)) break;
+      }
+    }
+  }
+
+  async flushOnExit(): Promise<void> {
+    if (this.stopped) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.flush(true),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, 250); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      this.stop();
+    }
   }
 
   clearSubject(subject: string): void {
