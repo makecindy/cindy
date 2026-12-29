@@ -93,6 +93,22 @@ describe('migrateGhostLibrary', () => {
     expect(await fs.promises.readFile(path.join(dest, 'other.sqlite-wal'), 'utf8')).toBe('ordinary file');
   });
 
+  it('preserves uppercase suffixes while filtering lowercase sidecars for uppercase SQLite extensions', async () => {
+    const dir = path.join(fromRoot, 'canvases', 'c1');
+    await fs.promises.writeFile(path.join(dir, 'upper.SQLITE'), 'fake-sqlite');
+    await fs.promises.writeFile(path.join(dir, 'upper.SQLITE-wal'), 'sidecar');
+    for (const suffix of ['WAL', 'SHM', 'JOURNAL']) {
+      await fs.promises.writeFile(path.join(dir, `canvas.sqlite-${suffix}`), `ordinary ${suffix}`);
+    }
+    const res = await run();
+    expect(res.ok).toBe(true);
+    const dest = path.join(candidate, GHOST_ID, 'canvases', 'c1');
+    expect(fs.existsSync(path.join(dest, 'upper.SQLITE-wal'))).toBe(false);
+    for (const suffix of ['WAL', 'SHM', 'JOURNAL']) {
+      expect(await fs.promises.readFile(path.join(dest, `canvas.sqlite-${suffix}`), 'utf8')).toBe(`ordinary ${suffix}`);
+    }
+  });
+
   it('round trips a real WAL database and preserves its committed rows', async () => {
     const dbPath = path.join(fromRoot, 'canvases', 'c1', 'canvas.sqlite');
     await fs.promises.rm(dbPath);

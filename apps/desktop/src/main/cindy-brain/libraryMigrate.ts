@@ -112,7 +112,7 @@ export async function migrateGhostLibrary(req: {
     }
     for (const [rel, info] of manifest) {
       deps.assertCurrent?.();
-      const sidecar = /^(.*\.sqlite)-(?:wal|shm|journal)$/i.exec(rel);
+      const sidecar = /^(.*)-(?:wal|shm|journal)$/.exec(rel);
       if (sidecar && manifest.get(sidecar[1])?.sqlite) continue;
       if (rel.endsWith('/')) {
         await fs.promises.mkdir(path.join(toRoot, rel), { recursive: true });
