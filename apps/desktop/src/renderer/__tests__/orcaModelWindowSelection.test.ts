@@ -17,7 +17,7 @@ const source = ts.createSourceFile('ChatInput.tsx', readFileSync(resolve(__dirna
 const callbacks = new Map<string, string>();
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer) &&
-      ['confirmModelSwitchContextGuard', 'performAgentSwitch'].includes(node.name.getText(source))) {
+      ['confirmModelSwitchContextGuard', 'performAgentSwitch', 'handleEffortChange', 'handleFastModeChange'].includes(node.name.getText(source))) {
     callbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
   }
   ts.forEachChild(node, visit);
@@ -91,6 +91,34 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
 }
 
 describe('Agent switch push and deferred acknowledgement ordering', () => {
+  it.each((['effort', 'fast'] as const).flatMap(axis => [
+    { axis, target: 'pi', runtime: 'pi', device: undefined, currentDevice: null },
+    { axis, target: 'claude-code', runtime: 'codex', device: undefined, currentDevice: null },
+    { axis, target: 'codex', runtime: 'codex', device: 'other-computer', currentDevice: null },
+    { axis, target: 'codex', runtime: 'codex', device: null, currentDevice: 'other-computer' },
+  ]))('keeps staged $target/$device $axis edits on their target switch path', async ({ axis, target, runtime, device, currentDevice }) => {
+    const switchAgent = vi.fn(async () => true);
+    const bindings = {
+      sessionId: 's1', settingsLocked: false, runtimeAgentKind: runtime, agentDeviceId: currentDevice,
+      activeModel: 'pending', activeEffort: 'high', effectiveSourceId: 'provider',
+      makerChatStore: { getAgentSwitchIntent: () => ({ target, model: 'pending', providerId: 'provider', agentDeviceId: device }) },
+      builtinAgentSwitchIntent: (intent: unknown) => intent,
+      performAgentSwitch: switchAgent, performAgentSwitchRef: { current: switchAgent },
+      deviceLinkDeviceId: undefined, getSessionDeviceId: () => undefined,
+      modelGroups: { managedMeta: { pendingSwitch: true } },
+      persistFastModeChange: vi.fn(async () => true), getDataOwnerGeneration: () => 0, isDataOwnerGenerationCurrent: () => true,
+      modelMemory: null, currentModelAgentKind: null, syncSessionDraftModelPrefs: vi.fn(),
+      enqueueEffortChange: vi.fn(async () => {}), effortChangeCoordinatorRef: { current: {} },
+    };
+    const compiled = ts.transpileModule(`return ${callbacks.get(axis === 'effort' ? 'handleEffortChange' : 'handleFastModeChange')};`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const edit = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings));
+    expect(await edit(axis === 'effort' ? 'low' : true)).toBe(true);
+    expect(switchAgent).toHaveBeenCalledExactlyOnceWith(target, 'pending', 'provider',
+      expect.objectContaining(axis === 'effort' ? { effort: 'low', axesOnly: true } : { fastMode: true, axesOnly: true }));
+  });
+
   function setupSwitch(agentDeviceId?: string, remote = false) {
     const { pick, switchSessionAgent, bindings } = setup({ role: '', agentLocationAware: true, agentDeviceId, remote });
     let revision = 0;
