@@ -3200,12 +3200,14 @@ export async function readSubscriptionSessionAccount(
 }
 
 export async function canSwitchHostedSubscriptionAccount(
-  providerId: string, sessionId: string, model: string, reservePercent?: number,
+  providerId: string, sessionId: string, model: string, reservePercent?: number, nativeSessionId?: string,
 ): Promise<boolean> {
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) return false;
   const view = await readSubscriptionSessionAccount(ref.kind, {
     sessionId, model, routeProviderId: providerId,
+    ...(ref.kind === 'anthropic' && nativeSessionId && readAccountBinding(`native:${nativeSessionId}`, ref.kind)
+      ? { nativeSessionId } : {}),
   }, { remote: true, ...(reservePercent ? { reservePercent } : {}) });
   return hasSamePoolReplacement(view, providerId);
 }
