@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+
 export default {
   name: 'model-advanced', entry:'./model-advanced-fixture.tsx',
   viewport:{width:1000,height:800},
@@ -259,7 +261,10 @@ export default {
     await ui.capture('model-compaction');
     await ui.capture('model-compaction-closeup', { locator: compaction });
     await compaction.getByRole('button', { name: await ui.t('settings.providers.models.advanced.compaction.restoreAria'), exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === '90%');
+    const nativeValue = await ui.t('settings.providers.models.advanced.compaction.nativeValue');
+    await compaction.getByText(nativeValue, { exact: true }).waitFor();
+    assert.equal(await thumb.getAttribute('aria-valuenow'), '90');
+    assert.equal(await compaction.locator('summary span').innerText(), await ui.t('settings.providers.models.advanced.compaction.defaultBadge'));
     await compaction.scrollIntoViewIfNeeded();
     await ui.capture('default-compaction');
     await ui.capture('default-compaction-closeup', { locator: compaction });
