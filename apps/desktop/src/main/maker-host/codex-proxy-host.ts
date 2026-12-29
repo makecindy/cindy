@@ -596,7 +596,9 @@ function observeInboundWebSocketUsage(
   captureUsagePricing(sessionId, undefined, threadId)(parsed);
 }
 
-function observeInboundWebSocketFailure(threadId: string, message: Buffer, recoverChild: boolean, toolAudioModel?: string): void {
+function observeInboundWebSocketFailure(
+  threadId: string, message: Buffer, recoverChild: boolean, toolAudioModel?: string, upstreamBase?: string,
+): void {
   if (!threadId || message.length === 0) return;
   if (message.length > (recoverChild || toolAudioModel ? CODEX_FAILURE_WS_INSPECT_MAX_BYTES : CODEX_CAPACITY_WS_INSPECT_MAX_BYTES)) return;
   if (
@@ -615,8 +617,8 @@ function observeInboundWebSocketFailure(threadId: string, message: Buffer, recov
   if (signal) recordObservedUpstreamCapacity(threadId, signal);
   if (parsed.type !== 'error' && parsed.type !== 'response.failed') return;
   rejectedWebSocketToolAudio.clear(threadId);
-  if (toolAudioModel && responsesToolAudioRecoveryRule.matches(text)) {
-    rejectedWebSocketToolAudio.markActive(threadId, toolAudioModel);
+  if (toolAudioModel && upstreamBase && responsesToolAudioRecoveryRule.matches(text)) {
+    rejectedWebSocketToolAudio.markActive(threadId, toolAudioModel, upstreamBase);
   }
   if (!recoverChild) return;
   const sessionId = threadToSession.get(threadId);
@@ -1070,7 +1072,7 @@ function createArmedHttpRecoveryStripTransform(useUpstreamModel = false, onlyRea
     pendingHttpRecoveryStripByThread.delete(threadId);
     if (!rule?.enabled() || !rule.onRetry) return null;
     if (rule === responsesToolAudioRecoveryRule) {
-      rejectedWebSocketToolAudio.reconcile(threadId, body.model);
+      rejectedWebSocketToolAudio.reconcile(threadId, body.model, ctx.upstreamBase);
       const matched = rejectedWebSocketToolAudio.shouldStrip(threadId);
       rejectedWebSocketToolAudio.clear(threadId);
       if (!matched || !hasResponsesToolAudio(body)) return null;
@@ -4698,7 +4700,7 @@ async function createCodexProxyHandle(
         account: ReturnType<typeof getSessionSubscriptionAccount>;
       };
   const buildWebSocketTransforms = (
-    ctx: { url: string; headers: Readonly<Record<string, string>> },
+    ctx: Pick<RequestTransformCtx, 'url' | 'headers' | 'upstreamBase'>,
     bound?: BoundWebSocketAccess,
   ) => {
     const wsThreadId = selectedThreadIdFromHeaders(ctx.headers);
@@ -4868,7 +4870,7 @@ async function createCodexProxyHandle(
       },
       (message) => {
         if (bound?.kind === 'collab' && !bound.attached()) return;
-        observeInboundWebSocketFailure(wsThreadId, message, bound?.kind === 'collab', toolAudioModel);
+        observeInboundWebSocketFailure(wsThreadId, message, bound?.kind === 'collab', toolAudioModel, ctx.upstreamBase);
         observeInboundWebSocketUsage(ctx.headers, wsThreadId, message, links);
         if (guestSessionId && pendingGuestUsageRecorders.length > 0
           && message.length > 0 && message.length <= CODEX_USAGE_WS_INSPECT_MAX_BYTES

@@ -433,16 +433,18 @@ describe('codex body recovery after WebSocket → HTTP fallback', () => {
   });
 
   it.each([
-    { reason: 'encrypted_content', history: HISTORY, error: ENCRYPTED_ERROR, rejectedField: 'encrypted_content' },
-    { reason: 'responses_tool_audio', history: { ...AUDIO_HISTORY, stream: true }, error: { type: 'error', status: 400, ...AUDIO_ERROR }, rejectedField: 'input_audio' },
-    { reason: 'responses_tool_audio', history: { ...AUDIO_HISTORY, stream: true }, error: { type: 'error', status: 400, ...UNSUPPORTED_AUDIO_ERROR }, rejectedField: 'input_audio' },
-  ])('repairs $reason for "$error.error.message" on the first HTTP replay instead of waiting for an upstream 400', async ({ reason, history, error, rejectedField }) => {
+    { reason: 'encrypted_content', history: HISTORY, error: ENCRYPTED_ERROR, rejectedField: 'encrypted_content', switchUpstream: false },
+    ...[AUDIO_ERROR, UNSUPPORTED_AUDIO_ERROR].flatMap(error => [false, true].map(switchUpstream => ({
+      reason: 'responses_tool_audio', history: { ...AUDIO_HISTORY, stream: true },
+      error: { type: 'error', status: 400, ...error }, rejectedField: 'input_audio', switchUpstream,
+    }))),
+  ])('scopes the first HTTP replay for $reason ($error.error.message, switchUpstream=$switchUpstream)', async ({ reason, history, error, rejectedField, switchUpstream }) => {
     const httpBodies: string[] = [];
     const upstream = createServer(async (req, res) => {
       const body = await readBody(req);
       httpBodies.push(body);
       res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
-      if (body.includes(rejectedField)) {
+      if (!req.url?.startsWith('/alternate/') && body.includes(rejectedField)) {
         res.end(`event: error\ndata: ${JSON.stringify(error)}\n\n`);
         return;
       }
@@ -472,6 +474,15 @@ describe('codex body recovery after WebSocket → HTTP fallback', () => {
         threadId: 'thread-switched',
         message: JSON.stringify(JSON.parse(frame.toString())),
       })).toBe(reason);
+
+      if (switchUpstream) {
+        proxyUpstream.url += '/alternate';
+        for (let i = 0; i < 2; i++) {
+          expect((await postReplay(history, 'thread-switched')).body).toContain('response.completed');
+        }
+        expect(httpBodies.map(body => JSON.parse(body).input)).toEqual([history.input, history.input]);
+        return;
+      }
 
       const replay = await new Promise<string>((resolve, reject) => {
         const req = httpRequest(`${proxyUrl}/v1/responses`, {
