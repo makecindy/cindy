@@ -40,6 +40,7 @@ vi.mock('../../maker-host/model-discovery/anthropic.js', () => ({
   requestAnthropicModelProbe: vi.fn(),
 }));
 import { executeSubscriptionAccountCommand } from '../service.js';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 
 beforeEach(() => {
   h.owner = 'owner-a';
@@ -62,7 +63,7 @@ it('keeps an old resumable task unknown until its original account is known', as
   expect((await read()).boundAccountId).toBe('original');
   expect(h.binding).toHaveBeenLastCalledWith('native:native-a', 'anthropic');
   expect((await read()).accounts).toEqual([{ id: 'original' }]);
-  expect(h.readPool).toHaveBeenLastCalledWith('anthropic', false, 'task-a', 'native-a', { passive: false });
+  expect(h.readPool).toHaveBeenLastCalledWith('anthropic', false, 'task-a', 'native-a', undefined);
 });
 
 it('reads a background pool request passively and a settings request in full', async () => {
@@ -70,7 +71,7 @@ it('reads a background pool request passively and a settings request in full', a
   expect(h.run).toHaveBeenLastCalledWith({ action: 'read', providerId: 'anthropic', background: true }, undefined, undefined,
     { passive: true });
   await executeSubscriptionAccountCommand({ action: 'read', providerId: 'anthropic' });
-  expect(h.run).toHaveBeenLastCalledWith({ action: 'read', providerId: 'anthropic' }, undefined, undefined, { passive: false });
+  expect(h.run).toHaveBeenLastCalledWith({ action: 'read', providerId: 'anthropic' }, undefined, undefined, undefined);
 });
 
 it('previews a new provider without borrowing another provider native session', async () => {
@@ -103,4 +104,31 @@ it('stops legacy placement after the owner changes during registration', async (
     .rejects.toThrow('Subscription accounts changed');
   expect(h.place).not.toHaveBeenCalled();
   expect(h.run).not.toHaveBeenCalled();
+});
+
+it('enables staleWhileRevalidate for remote reads unless forceRefresh is explicitly requested', async () => {
+  await executeSubscriptionAccountCommand({ action: 'read', providerId: 'openai' });
+  expect(h.run).toHaveBeenLastCalledWith({ action: 'read', providerId: 'openai' }, undefined, undefined, undefined);
+
+  await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'peer-mac', channel: 'maker:subscription-accounts' },
+    () => executeSubscriptionAccountCommand({ action: 'read', providerId: 'openai' }),
+  );
+  expect(h.run).toHaveBeenLastCalledWith(
+    { action: 'read', providerId: 'openai' },
+    undefined,
+    undefined,
+    { staleWhileRevalidate: true },
+  );
+
+  await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'peer-mac', channel: 'maker:subscription-accounts' },
+    () => executeSubscriptionAccountCommand({ action: 'read', providerId: 'openai', forceRefresh: true }),
+  );
+  expect(h.run).toHaveBeenLastCalledWith(
+    { action: 'read', providerId: 'openai', forceRefresh: true },
+    undefined,
+    undefined,
+    undefined,
+  );
 });

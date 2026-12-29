@@ -198,7 +198,7 @@ function resetSettingsPeerWatch(): void {
   resetAllSettingsPeers();
 }
 
-function syncSettingsLinkWatch(): void {
+function syncDeviceLinkWatch(): void {
   const api = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
   if (observedSettingsDeviceLink === api) return;
   detachSettingsLinkWatch?.();
@@ -221,6 +221,7 @@ function syncSettingsLinkWatch(): void {
     api.onStatusChanged?.((payload) => {
       if (observedSettingsDeviceLink !== api) return;
       if (payload?.status !== 'online') resetAllSettingsPeers();
+      rereadStandbyRejectedLeads(payload?.status === 'online', payload?.directDataDeviceIds ?? []);
     }),
     api.onOwnershipChanged?.(() => {
       if (observedSettingsDeviceLink !== api) return;
@@ -290,7 +291,7 @@ export async function readCollaborationSettingsForDevice(
 ): Promise<unknown> {
   if (deviceId && isScopedPeer(deviceId)) return null;
   if (deviceId) {
-    syncSettingsLinkWatch();
+    syncDeviceLinkWatch();
     if (options?.respectDenialCooldown && isSettingsPeerCoolingDown(deviceId)) return null;
   }
   const ownerGen = getDataOwnerGeneration();
@@ -349,6 +350,8 @@ interface LeadEntry {
   inFlight: Promise<WorkersRefreshResult> | null;
   queuedRefresh: QueuedRefresh | null;
   authoritativeWaiters: Set<(value: WorkersRefreshResult) => void>;
+  rejectedByStandby: boolean;
+  standbyRereadRequestId: number | null;
   settingsInFlight: Promise<WorkerSettingsRefreshResult> | null;
   settingsInFlightPassive: boolean;
   settingsDeviceId: string | undefined;
@@ -430,6 +433,8 @@ function getEntry(leadSessionId: string): LeadEntry {
       inFlight: null,
       queuedRefresh: null,
       authoritativeWaiters: new Set(),
+      rejectedByStandby: false,
+      standbyRereadRequestId: null,
       settingsInFlight: null,
       settingsInFlightPassive: false,
       settingsDeviceId: undefined,
@@ -581,6 +586,9 @@ function writeWorkersSnapshot(
       workers: entry.snapshot.workers,
     };
   }
+  const membersChanged =
+    !sameWorkerList(entry.snapshot.workers, workers) ||
+    (workers.length > 0 && entry.snapshot.leadDeviceId !== nextLeadDeviceId);
   entry.snapshot = {
     ...entry.snapshot,
     workers,
@@ -589,7 +597,8 @@ function writeWorkersSnapshot(
     requestId,
     updatedAt: timestamp,
   };
-  emitEntry(entry);
+  for (const listener of entry.listeners) listener();
+  if (membersChanged) emitGlobal();
   return { leadSessionId, requestId, status: status === 'applied' ? 'applied' : 'failed', workers };
 }
 
@@ -766,6 +775,7 @@ function startRemoteLeadRequest(
   requestId: number,
 ): Promise<WorkersRefreshResult> {
   const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+  syncDeviceLinkWatch();
   if (isScopedPeer(leadDeviceId)) {
     const unavailable = Promise.resolve().then(() => entry.requestSeq === requestId
       ? writeWorkersSnapshot(leadSessionId, entry, requestId, 'failed', entry.snapshot.workers)
@@ -791,6 +801,8 @@ function startRemoteLeadRequest(
     .catch((err) => {
       if (entry.requestSeq === requestId) {
         log.warn('listWorkersByLead failed', err instanceof Error ? err.message : String(err));
+        entry.rejectedByStandby = entry.standbyRereadRequestId !== requestId
+          && extractIpcError(err)?.code === 'DEVICE_LINK_STANDBY';
         return writeWorkersSnapshot(
           leadSessionId,
           entry,
@@ -910,10 +922,22 @@ function startLeadRequest(
 ): Promise<WorkersRefreshResult> {
   const requestId = entry.requestSeq + 1;
   entry.requestSeq = requestId;
+  entry.rejectedByStandby = false;
   if (isScopedPeer(getStickySessionDeviceId(leadSessionId)) || isRemoteSessionSticky(leadSessionId)) {
     return startRemoteLeadRequest(leadSessionId, entry, requestId);
   }
   return enqueueLocalBatch(leadSessionId, entry, requestId, current);
+}
+
+function rereadStandbyRejectedLeads(relayOnline: boolean, directDeviceIds: readonly string[]): void {
+  for (const [leadSessionId, entry] of entries) {
+    if (!entry.rejectedByStandby || entry.ownerCount <= 0) continue;
+    const deviceId = getStickySessionDeviceId(leadSessionId);
+    if (!relayOnline && !(deviceId && directDeviceIds.includes(deviceId))) continue;
+    entry.rejectedByStandby = false;
+    void requestWorkersProjection(leadSessionId);
+    entry.standbyRereadRequestId = entry.requestSeq;
+  }
 }
 
 function invalidateLead(leadSessionId: string, current?: () => boolean): void {
@@ -929,6 +953,7 @@ export function retainWorkerProjection(leadSessionId: string | undefined): () =>
   if (entry.ownerCount === 1) {
     entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, current => invalidateLead(leadSessionId, current), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
     void requestWorkersProjection(leadSessionId);
+    if (entry.snapshot.workers.length > 0) emitGlobal();
   }
   return () => {
     entry.ownerCount = Math.max(0, entry.ownerCount - 1);
@@ -1093,7 +1118,7 @@ function requestWorkerSettings(
     return Promise.resolve({ status: 'failed', hardLimit: null });
   }
   if (leadDeviceId) {
-    syncSettingsLinkWatch();
+    syncDeviceLinkWatch();
     if (respectDenialCooldown && isSettingsPeerCoolingDown(leadDeviceId)) {
       return Promise.resolve({ status: 'failed', hardLimit: null });
     }
@@ -1198,6 +1223,7 @@ export function getActiveWorkerCount(workers: readonly WorkerInfo[]): number {
 export function clearWorkerProjectionStore(leadSessionId?: string): void {
   const clearEntry = (id: string, entry: LeadEntry) => {
     entry.requestSeq += 1;
+    entry.rejectedByStandby = false;
     entry.settingsEpoch += 1;
     entry.settingsAppliedSeq = 0;
     entry.inFlight = null;

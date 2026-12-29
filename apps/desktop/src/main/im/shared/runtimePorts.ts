@@ -19,6 +19,7 @@ import type { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
 
 export interface ImRuntimePorts {
   maker(): Maker;
+  isExecutionPaused(sessionId: string): boolean;
   createSession(options: Parameters<Maker['createSession']>[0]): ReturnType<Maker['createSession']>;
   personalTransport?(channel: string): import('@cindy/im').TextChannelIM | undefined;
   runInbound?<T>(channel: string, operation: (check?: () => void) => T, source?: 'personal' | 'teammate'): T | undefined;
@@ -98,6 +99,10 @@ export function bindImRuntimePorts(ports: ImRuntimePorts, account?: { key: strin
 
 export function readImRuntimePorts(): ImRuntimePorts {
   if (!current) throw new Error('IM runtime is not ready');
+  return current;
+}
+
+export function peekImRuntimePorts(): ImRuntimePorts | null {
   return current;
 }
 

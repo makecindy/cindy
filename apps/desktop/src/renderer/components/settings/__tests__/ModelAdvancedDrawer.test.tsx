@@ -211,6 +211,28 @@ describe('model advanced editor', () => {
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', `chatgpt/${id}`, 'max');
   });
 
+  it('explains the Codex ceiling only above it and keeps the requested ratio across edits', async () => {
+    mocks.compactionEnabled = true;
+    const view = render(drawer());
+    const hint = 'settings.providers.models.advanced.compaction.codexCeiling';
+    const slider = screen.getByRole('slider', { name: 'settings.providers.models.advanced.compaction.sliderAria' });
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.change(slider, { target: { value: '91' } });
+    expect(screen.getByText(hint)).toBeTruthy();
+    fireEvent.change(slider, { target: { value: '90' } });
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.change(slider, { target: { value: '95' } });
+    await act(async () => { fireEvent.blur(slider); });
+    expect(mocks.setCompaction).toHaveBeenCalledWith(95);
+    mocks.compaction = { pct: 95, isCustomized: true };
+    view.rerender(drawer());
+    expect((slider as HTMLInputElement).value).toBe('95');
+    expect(screen.getByText(hint)).toBeTruthy();
+    mocks.compaction = { pct: 90, isCustomized: false };
+    view.rerender(drawer());
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
   it('commits the compaction ratio once per release and follows the saved policy', async () => {
     mocks.compactionEnabled = true;
     vi.useFakeTimers();
@@ -345,6 +367,19 @@ describe('model advanced editor', () => {
     draw({ ...model, supportsFastMode: true, supportsUltrafastMode: supported });
     expect(screen.getByText('newChat.modelSelector.speed.ultrafast').parentElement?.textContent)
       .toContain(`settings.providers.models.advanced.${label}`);
+  });
+
+  it.each([['seedream-image-v5.5', true], ['custom-alias', false]] as const)('names the maker of enterprise media %s, never its alias namespace', (name, known) => {
+    const media = { id: `byok-factory/${name}`, name, mode: 'image_generation' as const, contextWindow: 0, efforts: [], defaultEffort: null,
+      modalities: { input: ['text'], output: ['image'] } };
+    render(<ModelAdvancedDrawer
+      provider={{ ...provider, id: 'byok-factory', source: 'organization', agents: [], byokMediaModels: [{ ...media, nativeApi: 'tokenhub-si-image' }] }}
+      row={{ id: media.id, name, avail: ['claude-code'], byAgent: { 'claude-code': media } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false}
+    />);
+    expect(Boolean(screen.queryByText('settings.providers.models.management.brand'))).toBe(known);
+    expect(screen.queryByText('byok-factory')).toBeNull();
   });
 
   it('does not infer Ultrafast support from a non-Codex engine', () => {

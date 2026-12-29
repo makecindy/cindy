@@ -55,9 +55,9 @@ export default {
     'account-free': { about: 'An installed plugin shows public reviews and a sign-in hint without a write form.' },
     'account-free-narrow': { about: 'The same account-free review panel at 320px.', viewport: { width: 320, height: 860 } },
     empty: { about: 'No ratings: hide the top score and allow the installed plugin’s first review.' },
-    shortcut: { about: 'Jump from the installed row to a first rating and write a short review.' },
-    'shortcut-narrow': { about: 'Installed review shortcut and editor at 320px.', viewport: { width: 320, height: 860 } },
-    'shortcut-update-narrow': { about: 'Review, management, chat and update actions fit in a 320px row.', viewport: { width: 320, height: 860 } },
+    shortcut: { about: 'Open an installed plugin and write a short review from its reviews tab.' },
+    'shortcut-narrow': { about: 'Open the reviews tab through plugin details at 320px.', viewport: { width: 320, height: 860 } },
+    'shortcut-update-narrow': { about: 'Management, chat and update actions fit in a 320px row.', viewport: { width: 320, height: 860 } },
     ...Object.fromEntries(['pending-review', 'rejected-review'].flatMap(mode => [
       [mode, { about: 'Visible only to the author with its moderation status and a prefilled editor.' }],
       [`${mode}-narrow`, { about: 'The same private review at 320px.', viewport: { width: 320, height: 860 } }],
@@ -74,12 +74,17 @@ export default {
       const row = page.locator('.plugin-installed-row');
       await row.hover();
       const shortcut = row.getByRole('button', { name: await ui.t('settings.ghosts.reviews.reviewPlugin', { name: 'Search' }), exact: true });
-      await shortcut.focus();
+      assert.equal(await shortcut.count(), 0);
+      await row.focus();
       assert.ok(await row.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
       assert.deepEqual(await counters(), { target: 0, mine: 0, writes: 0, public: 0 });
       await ui.capture('shortcut');
       if (mode === 'shortcut-update') return;
-      await shortcut.press('Enter');
+      await row.press('Enter');
+      const reviews = page.getByRole('tab', { name: tab, exact: true });
+      await reviews.waitFor();
+      assert.equal(await reviews.getAttribute('aria-selected'), 'false');
+      await reviews.click();
       const panel = page.getByRole('tabpanel', { name: tab, exact: true });
       const stars = panel.getByRole('radio');
       await stars.last().waitFor();
@@ -265,9 +270,10 @@ export default {
       const row = page.getByRole('radiogroup');
       await row.getByRole('radio').nth(3).click();
       await row.getByRole('radio').last().click();
-      await row.locator('.plugin-review-five-echo').waitFor({ state: 'detached' });
+      await row.locator('.plugin-review-sparks').waitFor({ state: 'detached' });
       assert.equal(await row.locator('.plugin-review-star-icon').evaluateAll(stars =>
-        new Set(stars.map(star => getComputedStyle(star).fill)).size), 5);
+        new Set(stars.map(star => getComputedStyle(star).fill)).size), 1);
+      await page.getByText(await ui.t('settings.ghosts.reviews.mood5'), { exact: true }).waitFor();
       assert.equal((await counters()).writes, 0);
       await ui.capture('edit-mine-five-stars');
       await page.getByRole('switch', { name: await ui.t('settings.ghosts.reviews.anonymousToggle'), exact: true }).click();

@@ -24,7 +24,7 @@
   "widgetGuideExample": "主畫面上，Cindy 小工具和 App 圖示排在一起。",
   "widgetGuidePicker": "「編輯」→「加入小工具」",
   "widgetGuideIOS": "按住主畫面空白處，點{{picker}}。\n\n搜尋 Cindy，選擇「訂閱餘量」或「每日用量」，點「加入小工具」。",
-  "widgetGuideAndroid": "按住主畫面空白處，開啟「小工具」。\n\n找到 Cindy，將「訂閱餘量」或「每日用量」拖曳到主畫面。",
+  "widgetGuideAndroid": "長按主畫面空白處，開啟「小工具」，尋找 Cindy。\n\n如果找不到 Cindy，請展開 Android 的完整小工具清單。\n\n找到「訂閱餘量」或「每日用量」，按住並拖曳到主畫面。",
   "widgetGuideHome": "主畫面",
   "widgetGuideLock": "鎖定畫面",
   "widgetGuideLockIOS": "鎖定畫面也能加入：按住鎖定畫面，點「自訂」。",
@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "需更新 Cindy：{{names}}",
   "usageOnlyDevice": "僅 {{name}}",
   "usagePlans": "方案剩餘額度",
+  "usageSummary": "彙總",
+  "usageAllSubscriptions": "全部訂閱",
+  "usagePageNext": "下一頁",
+  "usagePageFirst": "回到第一頁",
+  "usagePageProgress": "第 {{page}} 頁，共 {{count}} 頁",
   "usageBudget": "本期剩餘預算",
   "usageWaiting": "連上電腦後，這裡會顯示方案剩餘額度和今日用量",
   "usageUpdateDesktop": "更新電腦上的 Cindy 後即可查看用量",
@@ -832,6 +837,7 @@
         "automations": "自動化任務",
         "taskCreated": "由其他任務建立的任務",
         "teammates": "夥伴的任務",
+        "groupChat": "群聊產生的任務",
         "im": "IM 任務",
         "taskSuggestions": "任務推薦",
         "inboxClearedHint": "收件匣清空提示"
@@ -1045,6 +1051,13 @@
     "child": {
       "openA11y": "開啟自動化生成的任務 {{title}}"
     },
+    "earlierTasks": {
+      "load": "載入更早的任務",
+      "loading": "正在載入更早的任務…",
+      "retry": "載入失敗，點此重試",
+      "update": "如需載入更早的任務，請更新電腦版。",
+      "moreOnDevice": "這台電腦上還有更早的任務"
+    },
     "viewAllRuns": "檢視全部 {{count}} 次執行"
   },
   "companions": {
@@ -1144,6 +1157,10 @@
     "createTeammate": "新增夥伴",
     "createMenu": "新增",
     "awaiting": "等你確認",
+    "needsResponse_one": "{{count}} 項需回應",
+    "needsResponse_other": "{{count}} 項需回應",
+    "expandNested": "展開夥伴任務",
+    "collapseNested": "收合夥伴任務",
     "taskResult": "任務結果",
     "collapseResult": "收起結果",
     "avatarStatus": {
@@ -1345,6 +1362,9 @@
     "doneCount_other": "已完成 {{count}}",
     "checkMeta": "在已連接的郵件和訊息裡找新待辦",
     "recentTasks": "近期任務",
+    "channelSessions": "訊息平台任務",
+    "activeTasksHint": "查看結果不會完成任務",
+    "canContinue": "可繼續",
     "unread": "未讀結果",
     "openFailed": "無法開啟連結",
     "outputs": "輸出內容",

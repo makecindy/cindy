@@ -3,6 +3,7 @@ import { HiddenChatGroupsSheet } from './HiddenChatGroups';
 import { useHomePopupState } from './homePopupState';
 import {
   TEAMMATE_AVATAR,
+  formatTeammateUnreadBadgeCount,
   hasUnacknowledgedPartnerTaskDone,
   mergeTeammateTaskStatus,
   resolveTeammateStatus,
@@ -29,18 +30,20 @@ import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { cloudActorForRow, cloudCompanionRows } from '@/chat/cloudCompanion';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { isRemoteResourceUnread, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { invokeRemoteResourceAction, type HostedRemoteCollectionItem, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
-import { useGuardedPush } from '@/utils/useGuardedPush';
+import { useGuardedPush, useNavigationReady } from '@/utils/useGuardedPush';
 import { useStableValue } from '@/utils/useStableValue';
-import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useTheme, type ThemeColors } from '@/theme';
+import { useReadingThemedStyles, type ReadingLayout } from '@/theme/useReadingStyles';
 import { useWallpaper } from '@/theme/wallpaper';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from './BotGroupAvatars';
 import { botGroupAvatarMembers } from './botGroupRemote';
 import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { OFFLINE_AVATAR_OPACITY } from './BotGroupList';
+import { resolveMobileBotGroupOuterState } from './botGroupOuterStatus';
 import { botGroupRoute } from './botGroupNavigation';
 import { COMPANION_ROW_AVATAR_SIZE } from './CompanionListRow';
 import { CompanionPinContextMenu } from './CompanionPinContextMenu';
@@ -51,6 +54,8 @@ import {
   teammateConversationSessionId,
   useHighlightedHomeSelection,
 } from './HomeActiveSelectionContext';
+import { PendingOpenFill } from './PendingOpenFill';
+import { usePendingOpen, useShownSelection } from './pendingOpen';
 import { homeListStyles, SESSION_ROW_LONG_PRESS_MS } from './HomeListVisuals';
 import { HomeSectionOptionsSheet, type HomeSectionOptionsGroup } from './HomeSectionOptionsSheet';
 import { HomeTeammatesStripActiveTasks, type MobileStripPartnerTaskEntry } from './HomeTeammateTasks';
@@ -69,7 +74,10 @@ import {
   shouldOpenCloudCompanionRoute,
   type TeammatePinState,
 } from './teammateNavigation';
+import { hasTopicUnread, teammateUnread } from './teammateUnread';
 import { botPinFallbackKey, useTeammateLocalPins } from './teammatePinStore';
+import { companionThreadRoute } from './companionThreadRoute';
+import { remoteSessionStore } from './remoteSessionStore';
 import { dedupeMigratedTeammateRows } from './companionHomeResolution';
 import { taskTeammateKey } from './teammateTaskSource';
 import {
@@ -84,6 +92,7 @@ import type { HomeTeammatesViewMode } from './homeViewPreferenceStore';
 export const HOME_TEAMMATE_PREVIEW_LIMIT = 3;
 const STRIP_AVATAR_SIZE = TEAMMATE_AVATAR.strip;
 const STRIP_CELL_WIDTH = TEAMMATE_AVATAR.stripTarget;
+const STRIP_PIN_DIVIDER_HEIGHT = 20;
 const SHOW_ALL_ROW_HEIGHT = 48;
 
 export function useHomeTeammatesSectionContext() {
@@ -144,12 +153,14 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const activeSelection = useHighlightedHomeSelection();
-  const styles = useThemedStyles(makeStyles);
-  const list = useThemedStyles(homeListStyles);
+  const styles = useReadingThemedStyles(makeStyles);
+  const list = useReadingThemedStyles(homeListStyles);
   const guardedPush = useGuardedPush();
   const push = hostPush ?? guardedPush;
+  const navigationReady = useNavigationReady();
+  const beginPendingOpen = usePendingOpen();
   const navigation = useTeammateNavigation(push);
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const focused = useIsFocused() && active;
   const { roster, groups } = shared;
   const cloud = useCloudCompanionHome(focused && visible);
@@ -315,12 +326,13 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       }, i18n.language) as { pinnedAt?: unknown } | undefined;
       if (!mountedRef.current || ownerRef.current !== capturedOwner) return;
       succeeded = true;
+      const confirmedRevision = itemsRef.current.find(row => row.key === rowKey)?.item.revision ?? baseRevision;
       const serverPinnedAt = typeof result?.pinnedAt === 'number' && Number.isFinite(result.pinnedAt) && result.pinnedAt > 0
         ? result.pinnedAt : nextPinnedAt;
       setOptimisticPins((previous) => {
         if (!previous.has(rowKey)) return previous;
         const next = new Map(previous);
-        next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinned ? serverPinnedAt : 0, baseRevision, confirmed: true });
+        next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinned ? serverPinnedAt : 0, baseRevision: confirmedRevision, confirmed: true });
         return next;
       });
     } catch {
@@ -361,6 +373,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   });
   const openTeammate = (row: HostedRemoteCollectionItem) => {
     if (swipeRegistry?.closeOpenRow()) return;
+    const request = navigationReady() && beginPendingOpen({ kind: 'companion', id: row.item.ref.id, deviceId: row.host.deviceId });
+    if (!request) return;
     const ackKey = teammateKeyForRow(row);
     const summary = activeTasksByTeammate?.get(ackKey);
     const onOpened = summary && summary.unreadDoneCount > 0
@@ -377,17 +391,17 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     })) {
       Keyboard.dismiss();
       const route = cloudCompanionRoute(row, actor.id, i18n.language);
-      if (onOpened) push(route, onOpened);
-      else push(route);
+      request.go(() => onOpened ? push(route, onOpened) : push(route));
     } else if (!online && hasTeammateConversation(row)) {
-      void navigation.openTeammate(row, { watchForOffline: true, onOpened });
-    } else if (onOpened) void navigation.openTeammate(row, { onOpened });
-    else void navigation.openTeammate(row);
+      void navigation.openTeammate(row, { watchForOffline: true, onOpened, request });
+    } else void navigation.openTeammate(row, { onOpened, request });
   };
   const openGroup = (row: HostedRemoteCollectionItem) => {
     if (swipeRegistry?.closeOpenRow()) return;
+    const request = navigationReady() && beginPendingOpen({ kind: 'group', id: row.item.ref.id, deviceId: row.host.deviceId });
+    if (!request) return;
     Keyboard.dismiss();
-    push(botGroupRoute(row.host, row.item.ref.id));
+    request.go(() => push(botGroupRoute(row.host, row.item.ref.id)));
   };
   const activities = useRosterActivities(items);
   const [local, setLocal] = useState<{ owner: string; collapsed: boolean } | null>(null);
@@ -440,6 +454,19 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     teammateKeyForRow: scopedTeammateKeyForRow,
     expandedTasksByKey: nestedExpandOverrides,
     onToggleTeammateTasks: toggleTeammateTasks,
+    threads: {
+      active: active && visible,
+      refreshKey,
+      onOpen(row, session, thread) {
+        if (swipeRegistry?.closeOpenRow()) return;
+        const { deviceId, deviceName } = row.host;
+        const request = navigationReady() && beginPendingOpen({ kind: 'task', id: thread.sessionId, deviceId });
+        if (!request) return;
+        Keyboard.dismiss();
+        remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+        request.go(() => push(companionThreadRoute(deviceId, deviceName, row.item.ref.id, thread.sessionId, thread.rootSessionId, thread.rootClientId)));
+      },
+    },
     onOpenTask,
   });
   const stored = local?.owner === owner ? local.collapsed : navigation.teammatesCollapsed;
@@ -449,33 +476,50 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const showStrip = (effectiveViewMode === 'icons' && !collapsed) || collapsedAvatars;
   const headerOnly = collapsed && !collapsedAvatars;
   const [showAll, setShowAll] = useRetainedHomeState(getHomeViewSession(), 'teammatesShowAll', false);
-  const preview = search ? entries : entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT);
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
+  const { folded, hidden } = useMemo(() => {
+    const split = { folded: entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT), hidden: [] as typeof entries };
+    for (const entry of extra) (entry.kind === 'bot' && hasTopicUnread(entry.row.item.display) ? split.folded : split.hidden).push(entry);
+    return split;
+  }, [entries, extra]);
+  const hasMore = hidden.length > 0;
+  const preview = !hasMore ? entries : showAll ? entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT) : folded;
   const summaryOnHeader = collapsed || showStrip;
-  const summaryEntries = summaryOnHeader ? entries : showAll ? null : extra;
-  const { unread, mentioned, hasNonGroupUnread, waiting, errorLabel } = useAttentionSummary(
+  const summaryEntries = summaryOnHeader ? entries : showAll ? null : hidden;
+  const {
+    hasNonGroupUnread,
+    mentioned,
+    ordinaryGroupUnreadTotal,
+    waiting,
+    errorLabel,
+  } = useAttentionSummary(
     visible ? summaryEntries : null,
     activities,
     roster.isOnline,
     groups.isOnline,
     activeTasksByTeammate,
-    activeTasksByGroup,
     teammateKeyForRow,
   );
-  const attentionLabel = [
-    unread ? t('devices.companions.unread') : '',
+  const [stripWidth, setStripWidth] = useState(0);
+  const [stripContentWidth, setStripContentWidth] = useState(0);
+  const stripOverflows = showStrip && stripWidth > 0 && stripContentWidth > stripWidth + 0.5;
+  const showHeaderUnread = (headerOnly || stripOverflows) && ordinaryGroupUnreadTotal > 0;
+  const strongAttentionLabel = [
+    hasNonGroupUnread ? t('devices.companions.unread') : '',
     mentioned ? t('groupChat.thread.mentioned') : '',
     waiting ? t('devices.companions.awaiting') : errorLabel,
   ].filter(Boolean).join(', ');
+  const ordinaryGroupUnreadLabel = ordinaryGroupUnreadTotal > 0
+    ? `${t('devices.companions.unread')} ${ordinaryGroupUnreadTotal > 99 ? '99+' : ordinaryGroupUnreadTotal}`
+    : '';
+  const summaryA11yLabel = [strongAttentionLabel, ordinaryGroupUnreadLabel].filter(Boolean).join(', ');
   const attentionStyle = [
     styles.unreadDot,
     waiting
       ? styles.attentionDot
       : errorLabel
         ? styles.errorDot
-        : mentioned || hasNonGroupUnread
-          ? null
-          : styles.neutralUnreadDot,
+        : null,
   ];
   const setTeammatesCollapsed = navigation.setTeammatesCollapsed;
   const toggleCollapsed = useCallback(() => {
@@ -487,6 +531,15 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     });
     void setTeammatesCollapsed(next);
   }, [stored, owner, runDisclosure, setTeammatesCollapsed, setShowAll, swipeRegistry]);
+  const expandAllForUnread = useCallback(() => {
+    if (swipeRegistry?.closeOpenRow()) return;
+    runDisclosure(() => {
+      if (stored) setLocal({ owner, collapsed: false });
+      setShowAll(true);
+    });
+    if (stored) void setTeammatesCollapsed(false);
+    if (viewMode === 'icons') onChangeViewMode?.('list');
+  }, [onChangeViewMode, owner, runDisclosure, setShowAll, setTeammatesCollapsed, stored, swipeRegistry, viewMode]);
   const createTargets = useStableValue(roster.createTargets, sameHosts);
   const groupCreateTargets = useStableValue(roster.groupTargets, sameHosts);
   const canCreate = createTargets.length > 0 || groupCreateTargets.length > 0;
@@ -710,7 +763,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, [onNestedTaskKeys, reachableTaskKeys]);
   const title = t('devices.companions.title');
   const create = (trigger: ReactElement) => showCreate ? creator.renderTrigger(trigger) : null;
-  const hasMore = extra.length > 0;
   const body = shown ? <DisclosureItem clip testID="home.teammates">
     <SwipeableSectionHeader
       rowKey="teammates:header"
@@ -727,18 +779,35 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             if (event.nativeEvent.actionName === 'options') openOptions();
           } : undefined}
           accessibilityLabel={[t(collapsed ? 'devices.list.a11y.expand' : 'devices.list.a11y.collapse', { title }),
-            summaryOnHeader ? attentionLabel : ''].filter(Boolean).join(', ')}
+            summaryOnHeader ? summaryA11yLabel : ''].filter(Boolean).join(', ')}
           delayLongPress={SESSION_ROW_LONG_PRESS_MS}
           onLongPress={hasOptions ? openOptions : undefined}
           onPress={toggleCollapsed} onPressIn={prepareDisclosure}
-          rowStyle={[list.projectRow, styles.headerToggle]} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesHeader">
+          rowStyle={[list.projectRow, styles.headerToggle, showHeaderUnread && styles.headerToggleCompact]} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesHeader">
           {collapsed
             ? <ChevronRight color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />
             : <ChevronDown color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />}
           <Text style={list.projectTitle} numberOfLines={1}>{title}</Text>
           {(collapsed && !headerOnly) || !entries.length ? null : <Text style={list.projectCount} numberOfLines={1}>{entries.length}</Text>}
-          {summaryOnHeader && attentionLabel ? <View style={attentionStyle} testID="home.teammatesAttention" /> : null}
+          {summaryOnHeader && strongAttentionLabel ? <View style={attentionStyle} testID="home.teammatesAttention" /> : null}
         </HomeReadingRow>
+        {showHeaderUnread ? (
+          <HomeReadingRow
+            accessibilityRole="button"
+            accessibilityLabel={ordinaryGroupUnreadLabel}
+            onPress={expandAllForUnread}
+            onPressIn={prepareDisclosure}
+            rowStyle={styles.headerUnreadAction}
+            style={({ pressed }) => pressed && mobileInteractionStyles.pressed}
+            testID="home.teammatesHeaderUnread"
+          >
+            <View style={styles.unreadCountPill}>
+              <Text style={styles.unreadCountPillText} numberOfLines={1}>
+                {ordinaryGroupUnreadTotal > 99 ? '99+' : String(ordinaryGroupUnreadTotal)}
+              </Text>
+            </View>
+          </HomeReadingRow>
+        ) : null}
         {create(<HomeReadingRow accessibilityRole="button" accessibilityLabel={creator.label} onPress={creator.press}
           rowStyle={styles.headerAction} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesCreate">
           <Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
@@ -746,9 +815,15 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       </View>
     </SwipeableSectionHeader>
     {headerOnly || !entries.length ? null
-      : showStrip ? <DisclosureItem exit>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
-          {entries.map(entry => <StripCell key={`${entry.kind}:${entry.row.key}`} entry={entry}
+      : showStrip ? (() => {
+        const pinnedEntries: TeammateListEntry[] = [];
+        const unpinnedEntries: TeammateListEntry[] = [];
+        for (const entry of entries) {
+          if (pinStateOf(entry).pinned) pinnedEntries.push(entry);
+          else unpinnedEntries.push(entry);
+        }
+        const renderStripCell = (entry: TeammateListEntry) => (
+          <StripCell key={`${entry.kind}:${entry.row.key}`} entry={entry}
             pinned={pinStateOf(entry).pinned}
             selected={!activeSelection.highlightSidebarSelection ? undefined : entry.kind === 'group'
               ? isBotGroupRowActive(activeSelection, { groupId: entry.row.item.ref.id, deviceId: entry.row.host.deviceId })
@@ -768,22 +843,47 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             ackKey={entry.kind === 'bot' ? teammateKeyForRow(entry.row) : undefined}
             onPress={() => entry.kind === 'group' ? openGroup(entry.row) : openTeammate(entry.row)}
             onBeforeMenuOpen={swipeRegistry ? () => { swipeRegistry.closeOpenRow(); } : undefined}
-            onTogglePin={canTogglePin(entry) ? () => { void togglePin(entry); } : undefined} />)}
-        </ScrollView>
-        {stripActiveTasks}
-      </DisclosureItem>
+            onTogglePin={canTogglePin(entry) ? () => { void togglePin(entry); } : undefined} />
+        );
+        return (
+          <DisclosureItem exit>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip"
+              onLayout={event => setStripWidth(event.nativeEvent.layout.width)}
+              onContentSizeChange={setStripContentWidth}>
+              {pinnedEntries.map(renderStripCell)}
+              {pinnedEntries.length > 0 && unpinnedEntries.length > 0 ? (
+                <View
+                  style={styles.stripPinDivider}
+                  testID="home.teammatesStrip.pinDivider"
+                  accessibilityElementsHidden
+                  importantForAccessibility="no"
+                />
+              ) : null}
+              {unpinnedEntries.map(renderStripCell)}
+            </ScrollView>
+            {stripActiveTasks}
+          </DisclosureItem>
+        );
+      })()
       : <DisclosureItem exit>
         {preview.map((entry, index) => renderRow(entry, !hasMore && index === preview.length - 1))}
         {hasMore && showAll ? <DisclosureItem exit>{extra.map(entry => renderRow(entry, false))}</DisclosureItem> : null}
         {hasMore ? <HomeReadingRow accessibilityRole="button" accessibilityState={{ expanded: showAll }}
           accessibilityLabel={showAll ? t('devices.companions.section.showLess') : [
-            t('devices.companions.section.showAllA11y', { count: entries.length }), attentionLabel,
+            t('devices.companions.section.showAllA11y', { count: entries.length }), summaryA11yLabel,
           ].filter(Boolean).join(', ')}
           onPress={() => runDisclosure(() => setShowAll(value => !value))} onPressIn={prepareDisclosure}
           rowStyle={styles.moreRow} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesShowAll">
           <Text style={styles.moreText} numberOfLines={1}>{t(showAll ? 'devices.companions.section.showLess' : 'devices.companions.section.showAll')}</Text>
           {showAll ? null : <Text style={styles.moreCount} numberOfLines={1}>{entries.length}</Text>}
-          {!showAll && attentionLabel ? <View style={attentionStyle} testID="home.teammatesMoreAttention" /> : null}
+          {!showAll && ordinaryGroupUnreadTotal > 0 ? (
+            <View style={styles.unreadCountPill} testID="home.teammatesMoreUnread">
+              <Text style={styles.unreadCountPillText} numberOfLines={1}>
+                {ordinaryGroupUnreadTotal > 99 ? '99+' : String(ordinaryGroupUnreadTotal)}
+              </Text>
+            </View>
+          ) : null}
+          {!showAll && strongAttentionLabel ? <View style={attentionStyle} testID="home.teammatesMoreAttention" /> : null}
           {showAll
             ? <ChevronUp color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />
             : <ChevronDown color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />}
@@ -819,7 +919,6 @@ function useAttentionSummary(
   isOnline: (host: RemoteResourceHostTarget) => boolean,
   isGroupOnline: (host: RemoteResourceHostTarget) => boolean,
   activeTasksByTeammate?: ReadonlyMap<string, MobileTeammateTasksSummary>,
-  activeTasksByGroup?: ReadonlyMap<string, MobileTeammateTasksSummary>,
   teammateKeyForRow?: (row: HostedRemoteCollectionItem) => string,
 ) {
   const { user } = useAuth();
@@ -827,56 +926,45 @@ function useAttentionSummary(
   const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(userId);
   const { t, i18n } = useTranslation();
   const readUnreadKey = useCallback(() => {
-    let unread = false;
     let mentioned = false;
     let hasNonGroupUnread = false;
+    let ordinaryGroupUnreadTotal = 0;
     for (const entry of entries ?? []) {
       const { row } = entry;
-      const mainUnread = isRemoteResourceUnread(userId, row.host.deviceId, row.item.ref.id,
-        row.item.display.lastReplyAt, entry.kind === 'group' ? row.lastReplySequence : undefined);
       if (entry.kind === 'bot') {
         const tmKey = teammateKeyForRow ? teammateKeyForRow(row) : undefined;
         const summary = activeTasksByTeammate && tmKey ? activeTasksByTeammate.get(tmKey) : undefined;
         const taskDoneAck = tmKey ? { partnerKey: tmKey, acknowledgements: taskDoneAckByKey } : undefined;
-        if (mainUnread || hasUnacknowledgedPartnerTaskDone(summary, taskDoneAck)) {
-          unread = true;
+        if (teammateUnread(userId, row.host.deviceId, row.item.ref.id, row.item.display).unread || hasUnacknowledgedPartnerTaskDone(summary, taskDoneAck)) {
           hasNonGroupUnread = true;
         }
         continue;
       }
-      const groupUnread = row.chatUnread
-        ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0
-        : mainUnread;
-      if (groupUnread) {
-        unread = true;
-        if (row.chatUnread && (mainUnread ? row.chatUnread.mentioned : row.chatUnread.threadMentioned)) {
-          mentioned = true;
-        }
-      }
+      const outer = resolveMobileBotGroupOuterState(row, userId, isGroupOnline(row.host));
+      if (outer.mentioned) mentioned = true;
+      ordinaryGroupUnreadTotal += outer.ordinaryUnreadCount;
     }
-    return `${Number(unread)}:${Number(mentioned)}:${Number(hasNonGroupUnread)}`;
-  }, [activeTasksByTeammate, entries, taskDoneAckByKey, teammateKeyForRow, userId]);
+    return `${Number(hasNonGroupUnread)}:${Number(mentioned)}:${ordinaryGroupUnreadTotal}`;
+  }, [activeTasksByTeammate, entries, isGroupOnline, taskDoneAckByKey, teammateKeyForRow, userId]);
   const unreadKey = useSyncExternalStore(subscribeRemoteResourceCache, readUnreadKey);
-  const unread = unreadKey[0] === '1';
-  const mentioned = unreadKey[2] === '1';
-  const hasNonGroupUnread = unreadKey[4] === '1';
-  const unreadSummary = { unread, mentioned, hasNonGroupUnread };
+  const [nonGroupPart, mentionedPart, ordinaryPart] = unreadKey.split(':');
+  const hasNonGroupUnread = nonGroupPart === '1';
+  const mentioned = mentionedPart === '1';
+  const ordinaryGroupUnreadTotal = Number(ordinaryPart) || 0;
+  const unreadSummary = { hasNonGroupUnread, mentioned, ordinaryGroupUnreadTotal };
   let errorLabel = '';
   for (const { kind, row } of entries ?? []) {
-    const online = (kind === 'group' ? isGroupOnline : isOnline)(row.host);
+    if (kind === 'group') continue;
+    const online = isOnline(row.host);
     const { waiting, attention } = teammateAttention(row, online, activities, i18n.language);
     if (waiting) return { ...unreadSummary, waiting, errorLabel: '' };
-    const summary = kind === 'group'
-      ? activeTasksByGroup?.get(row.item.ref.id)
-      : activeTasksByTeammate && teammateKeyForRow
-        ? activeTasksByTeammate.get(teammateKeyForRow(row))
-        : undefined;
+    const summary = activeTasksByTeammate && teammateKeyForRow
+      ? activeTasksByTeammate.get(teammateKeyForRow(row))
+      : undefined;
     if (summary && summary.awaitingCount > 0) return { ...unreadSummary, waiting: true, errorLabel: '' };
-    const hasError = kind !== 'group' && (
-      (online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
-      || Boolean(summary && summary.errorCount > 0)
-    );
-    errorLabel ||= (kind !== 'group' ? attention : '') || (hasError ? t('devices.companions.avatarStatus.error') : '');
+    const hasError = (online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
+      || Boolean(summary && summary.errorCount > 0);
+    errorLabel ||= attention || (hasError ? t('devices.companions.avatarStatus.error') : '');
   }
   return { ...unreadSummary, waiting: false, errorLabel };
 }
@@ -923,6 +1011,7 @@ function StripCell({ entry, pinned, selected, online, connected, quiet, taskSumm
         const { display } = row.item;
         return <BotStripCell deviceId={row.host.deviceId} botId={row.item.ref.id} selected={selected}
           title={resolveRemoteText(display.title, i18n.language)} pinned={pinned} lastReplyAt={display.lastReplyAt}
+          lastReadAt={display.lastReadAt} unreadCount={display.unreadCount} topicUnreadCount={display.topicUnreadCount}
           avatarKind={display.avatar?.kind} avatarValue={display.avatar?.value}
           avatarFallback={display.avatar?.fallbackText} avatarColor={display.avatar?.color}
           sessionId={teammateConversationSessionId(entry.row)} activityPhase={display.teammateActivity?.phase}
@@ -937,9 +1026,10 @@ function StripCell({ entry, pinned, selected, online, connected, quiet, taskSumm
 }
 
 const StripAvatar = memo(RemoteCompanionAvatar);
-const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, title, pinned, lastReplyAt,
+const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected: isCurrent, title, pinned, lastReplyAt, lastReadAt, unreadCount, topicUnreadCount,
   avatarKind, avatarValue, avatarFallback, avatarColor, connected, quiet, working, onPress, onLongPress, onTogglePin, sessionId, activityPhase, failed, taskSummary, ackKey }: {
   deviceId: string; botId: string; selected?: boolean; title: string; pinned: boolean; lastReplyAt?: number;
+  lastReadAt?: number; unreadCount?: number; topicUnreadCount?: number;
   sessionId?: string | null; activityPhase?: string; failed: boolean;
   avatarKind?: string; avatarValue?: string; avatarFallback?: string; avatarColor?: string;
   connected: boolean | null; quiet: boolean; working: boolean;
@@ -950,13 +1040,15 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
+  const opens = { kind: 'companion', id: botId, deviceId } as const;
+  const selected = useShownSelection(isCurrent, opens);
   const activeFill = selected ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { user } = useAuth();
   const userId = user?.id ?? '';
   const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(userId);
-  const readUnread = useCallback(() => isRemoteResourceUnread(userId, deviceId, botId, lastReplyAt),
-    [userId, deviceId, botId, lastReplyAt]);
+  const readUnread = useCallback(() => teammateUnread(userId, deviceId, botId, { lastReplyAt, lastReadAt, unreadCount, topicUnreadCount }).unread,
+    [userId, deviceId, botId, lastReplyAt, lastReadAt, unreadCount, topicUnreadCount]);
   const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
   const baseStatus = useTeammateStatus({ sessionId, deviceId, activities: activityPhase ? [{ phase: activityPhase }] : [],
     online: connected, quietOffline: quiet, working, failed, unread });
@@ -967,13 +1059,14 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);
   const dimmed = connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <HomeReadingRow accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false, ...(selected === undefined ? {} : { selected }) }}
+  return <HomeReadingRow accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false, ...(isCurrent === undefined ? {} : { selected: isCurrent }) }}
     accessibilityLabel={[title, pinned ? t('devices.companions.pinned') : '', offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
     accessibilityActions={onTogglePin ? [{ name: 'togglePin', label: t(pinned ? 'devices.companions.unpin' : 'devices.companions.pin') }] : undefined}
     onAccessibilityAction={onTogglePin ? (event) => { if (event.nativeEvent.actionName === 'togglePin') onTogglePin(); } : undefined}
     delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
     onPress={onPress} onLongPress={onLongPress} rowStyle={styles.cell} style={({ pressed }) => [selected && { backgroundColor: activeFill }, pressed && mobileInteractionStyles.pressed]}
     testID={`home.teammatesStrip.bot.${deviceId}.${botId}`}>
+    <PendingOpenFill {...opens} hidden={selected} style={styles.cellFill} />
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
         <StripAvatar avatar={avatar} deviceId={deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />
@@ -984,39 +1077,58 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   </HomeReadingRow>;
 });
 
-function GroupStripCell({ entry, pinned, selected, online, connected, quiet, taskSummary, onPress, onLongPress, onTogglePin }: Omit<StripCellProps, 'onBeforeMenuOpen'> & { onLongPress?(): void }) {
+function GroupStripCell({ entry, pinned, selected: isCurrent, online, connected, quiet, taskSummary, onPress, onLongPress, onTogglePin }: Omit<StripCellProps, 'onBeforeMenuOpen'> & { onLongPress?(): void }) {
   const { t, i18n } = useTranslation();
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
+  const opens = { kind: 'group', id: entry.row.item.ref.id, deviceId: entry.row.host.deviceId } as const;
+  const selected = useShownSelection(isCurrent, opens);
   const activeFill = selected ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { user } = useAuth();
   const identityFor = useBotGroupIdentities(entry.row.host.deviceId);
   useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
   const { row } = entry;
   const display = row.item.display;
   const title = resolveRemoteText(display.title, i18n.language);
-  const mainUnread = isRemoteResourceUnread(user?.id ?? '', row.host.deviceId, row.item.ref.id, display.lastReplyAt,
-    entry.kind === 'group' ? row.lastReplySequence : undefined);
-  const unread = entry.kind === 'group' && row.chatUnread
-    ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0 : mainUnread;
   const group = entry.kind === 'group';
-  const mentioned = Boolean(group && unread && row.chatUnread && (mainUnread ? row.chatUnread.mentioned : row.chatUnread.threadMentioned));
+  const groupOuter = group ? resolveMobileBotGroupOuterState(row, user?.id ?? '', online) : null;
+  const unread = groupOuter
+    ? groupOuter.unread
+    : isRemoteResourceUnread(user?.id ?? '', row.host.deviceId, row.item.ref.id, display.lastReplyAt);
+  const groupUnreadCount = groupOuter && groupOuter.unread
+    ? Math.max(1, groupOuter.unreadCount ?? 1)
+    : undefined;
+  const mutedUnread = groupOuter ? groupOuter.mutedUnread : false;
+  const mentioned = groupOuter ? groupOuter.mentioned : false;
   const working = !group && online && !!display.generation;
-  const activity = group
-    ? (display.teammateActivity?.phase === 'needs-interaction' ? display.teammateActivity : undefined)
-    : display.teammateActivity;
-  const baseStatus = resolveTeammateStatus({ online, unread, working, activities: [activity] });
+  const baseStatus = groupOuter
+    ? groupOuter.status
+    : resolveTeammateStatus({ online, unread, working, activities: [display.teammateActivity] });
   const status = group ? mergeTeammateTaskStatus(baseStatus, taskSummary, 'group') : baseStatus;
   const dimmed = group ? !online : connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online, ...(selected === undefined ? {} : { selected }) }}
-    accessibilityLabel={[title, pinned ? t('devices.companions.pinned') : '', offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', mentioned ? t('groupChat.thread.mentioned') : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
+  return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online, ...(isCurrent === undefined ? {} : { selected: isCurrent }) }}
+    accessibilityLabel={[
+      title,
+      pinned ? t('devices.companions.pinned') : '',
+      offline,
+      status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '',
+      mentioned ? t('groupChat.thread.mentioned') : '',
+      groupUnreadCount !== undefined
+        ? `${t('devices.companions.unread')} ${formatTeammateUnreadBadgeCount(groupUnreadCount)}`
+        : unread
+          ? t('devices.companions.unread')
+          : mutedUnread
+            ? t('groupChat.settings.notifications.mentions')
+            : '',
+    ].filter(Boolean).join(', ')}
     accessibilityActions={onTogglePin ? [{ name: 'togglePin', label: t(pinned ? 'devices.companions.unpin' : 'devices.companions.pin') }] : undefined}
     onAccessibilityAction={onTogglePin ? (event) => { if (event.nativeEvent.actionName === 'togglePin') onTogglePin(); } : undefined}
     delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
     onPress={onPress} onLongPress={onLongPress} rowStyle={styles.cell} style={({ pressed }) => [selected && { backgroundColor: activeFill }, pressed && mobileInteractionStyles.pressed]}
     testID={`home.teammatesStrip.${group ? 'group' : 'bot'}.${row.host.deviceId}.${row.item.ref.id}`}>
+    <PendingOpenFill {...opens} hidden={selected} style={styles.cellFill} />
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
         {group
@@ -1024,7 +1136,14 @@ function GroupStripCell({ entry, pinned, selected, online, connected, quiet, tas
             members={botGroupAvatarMembers(row, i18n.language, identityFor)} />
           : <RemoteCompanionAvatar avatar={display.avatar} deviceId={row.host.deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />}
       </View>
-      <TeammateStatusDot status={status} group={group} mentioned={mentioned} cutoutColor={activeFill} />
+      <TeammateStatusDot
+        status={status}
+        group={group}
+        mentioned={mentioned}
+        unreadCount={groupUnreadCount}
+        mutedUnread={mutedUnread}
+        cutoutColor={activeFill}
+      />
     </View>
     <Text style={styles.cellName} numberOfLines={1}>{title}</Text>
   </HomeReadingRow>;
@@ -1035,18 +1154,30 @@ function sameHosts(a: readonly RemoteResourceHostTarget[], b: readonly RemoteRes
     host.deviceId === b[index].deviceId && host.deviceName === b[index].deviceName);
 }
 
-const makeStyles = (colors: ThemeColors) => StyleSheet.create({
+const makeStyles = (colors: ThemeColors, reading: ReadingLayout) => StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center' },
   headerToggle: { flex: 1, backgroundColor: 'transparent' },
+  headerToggleCompact: { paddingRight: spacing.xs },
+  headerUnreadAction: { alignItems: 'center', justifyContent: 'center', minWidth: 44, minHeight: 44, paddingHorizontal: spacing.xs, backgroundColor: 'transparent' },
   headerAction: { alignItems: 'center', justifyContent: 'center', minWidth: 44, minHeight: 44, borderRadius: radius.pill, backgroundColor: 'transparent' },
   strip: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingBottom: spacing.md },
+  stripPinDivider: {
+    width: 1,
+    height: STRIP_PIN_DIVIDER_HEIGHT,
+    marginTop: (TEAMMATE_AVATAR.stripTarget - STRIP_AVATAR_SIZE) / 2 + (STRIP_AVATAR_SIZE - STRIP_PIN_DIVIDER_HEIGHT) / 2,
+    backgroundColor: colors.border,
+  },
   cell: { width: STRIP_CELL_WIDTH, minHeight: TEAMMATE_AVATAR.stripTarget, alignItems: 'center', gap: spacing.xs,
     paddingVertical: (TEAMMATE_AVATAR.stripTarget - STRIP_AVATAR_SIZE) / 2, borderRadius: radius.container },
+  cellFill: { borderRadius: radius.container },
   cellAvatar: { width: STRIP_AVATAR_SIZE, height: STRIP_AVATAR_SIZE },
   cellName: { width: STRIP_CELL_WIDTH, color: colors.textPrimary, fontSize: typeScale.caption, lineHeight: lineHeight.caption,
     fontWeight: fontWeight.medium, textAlign: 'center' },
+  unreadCountPill: { minWidth: reading.scale(20), height: reading.scale(20), paddingHorizontal: 6, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: colors.surfaceChip },
+  unreadCountPillText: { color: colors.textPrimary, fontSize: typeScale.caption, lineHeight: lineHeight.micro,
+    fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
   unreadDot: { width: TEAMMATE_AVATAR.dot, height: TEAMMATE_AVATAR.dot, borderRadius: radius.pill, backgroundColor: colors.botUnread },
-  neutralUnreadDot: { backgroundColor: colors.textTertiary },
   attentionDot: { backgroundColor: colors.statusAwaiting },
   errorDot: { backgroundColor: colors.statusError },
   moreRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: SHOW_ALL_ROW_HEIGHT,

@@ -250,7 +250,9 @@ export function ProviderShareModelSettingsDialog({
                         )}
                       >
                         {t('settings.providers.models.advanced.contextLimitRoute', {
-                          tokens: formatExactTokens(displayedLimit, locale),
+                          tokens: ctx.mixed && (!ctxDirtyRef.current || ctxInvalid)
+                            ? '—'
+                            : formatExactTokens(displayedLimit, locale),
                         })}
                       </span>
                     )}
@@ -277,6 +279,7 @@ export function ProviderShareModelSettingsDialog({
               {ctx.compaction && (
                 <ModelCompactionSettings
                   policy={ctx.compaction}
+                  includesCodex={matched.some(({ agent }) => agent === 'codex')}
                   disabled={ctx.loading}
                   onChange={ctx.setCompaction}
                 />

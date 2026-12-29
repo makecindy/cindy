@@ -177,7 +177,7 @@ export interface PluginEnginePoolInfo {
   canRefreshUsage?: true;
 }
 export type SubscriptionAccountCommand =
-  | { action: 'read'; providerId: string; taskId?: string; retryStatus?: true | string; refreshUsageAccountId?: string; background?: true }
+  | { action: 'read'; providerId: string; taskId?: string; retryStatus?: true | string; refreshUsageAccountId?: string; forceRefresh?: boolean; background?: true }
   | { action: 'preview'; providerId: SubscriptionProvider }
   | { action: 'add'; providerId: string; loginKey: string; methodId?: string; secret?: string }
   | {
@@ -191,7 +191,8 @@ export type SubscriptionAccountCommand =
   | { action: 'merge'; providerId: string; target: string }
   | { action: 'remove-provider'; providerId: string }
   | { action: 'accept-sign-in'; providerId: string; accountId: string; previousIdentity: string; signedInIdentity: string }
-  | { action: 'login'; providerId: string; accountId: string; loginKey: string; methodId?: string; secret?: string }
+  | { action: 'login'; providerId: string; accountId: string; loginKey: string; methodId?: string; secret?: string;
+      canConfirmSignIn?: boolean }
   | { action: 'cancel'; providerId: string; loginKey: string }
   | { action: 'token-login'; providerId: string; accountId: string; loginKey: string }
   | { action: 'token-remove'; providerId: string; accountId: string }
@@ -215,6 +216,7 @@ export interface SubscriptionSessionAccountQuery {
   nativeSessionId?: string;
   model?: string;
   legacyProviderId?: string;
+  bindingOnly?: true;
   routeProviderId?: string;
 }
 export interface PluginEngineSessionAccountQuery {

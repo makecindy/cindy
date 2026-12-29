@@ -20,6 +20,19 @@ const VALUE_OPTIONS = new Set([
 ]);
 const LONG_LIVED_SCRIPT_WORDS = new Set(['dev', 'start', 'serve', 'watch', 'preview', 'storybook']);
 
+const SCRIPT_INTERPRETER_HEADS = new Set(['node', 'tsx', 'ts-node', 'deno', 'python', 'python3']);
+const SCRIPT_INTERPRETER_VALUE_OPTIONS = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader', '--env-file', '--conditions',
+  '--tsconfig', '--config',
+]);
+const NON_SERVING_INTERPRETER_OPTIONS = new Set([
+  '-c', '--check', '--test', '-e', '--eval', '-p', '--print', '-m', '-h', '--help', '--version',
+]);
+const SERVER_SCRIPT_WORDS = new Set(['server', 'serve']);
+const SERVER_SCRIPT_QUALIFIERS = new Set([
+  'dev', 'local', 'preview', 'static', 'web', 'api', 'http', 'https', 'mock', 'game',
+]);
+
 const WATCH_CAPABLE_HEADS = new Set([
   'vitest', 'jest', 'tsc', 'tsx', 'mocha', 'ava', 'karma', 'webpack', 'rollup', 'esbuild', 'tsup',
   'parcel', 'sass', 'tailwindcss',
@@ -78,6 +91,28 @@ const SERVICE_SUBCOMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
 export function classifyBackgroundCommand(command: string | null | undefined): BackgroundCommandKind {
   if (typeof command !== 'string') return 'work';
   return isLongLivedCommand(command.slice(0, MAX_SCAN_CHARS), 0) ? 'service' : 'work';
+}
+
+const PLUGIN_ENGINE_DAEMON_FLAG_KEY = /^is_?daemon$/i;
+const PLUGIN_ENGINE_COMMAND_KEYS: ReadonlySet<string> = new Set([
+  'command',
+  'commandline',
+  'command_line',
+  'cmd',
+  'script',
+]);
+
+export function isLongRunningPluginEngineTool(input: unknown): boolean {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const fields = input as Record<string, unknown>;
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === true && PLUGIN_ENGINE_DAEMON_FLAG_KEY.test(key)) return true;
+  }
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value !== 'string' || !PLUGIN_ENGINE_COMMAND_KEYS.has(key.toLowerCase())) continue;
+    if (classifyBackgroundCommand(value) === 'service') return true;
+  }
+  return false;
 }
 
 function isLongLivedCommand(command: string, depth: number): boolean {
@@ -199,6 +234,7 @@ function isLongLivedSegment(rawTokens: string[], depth: number): boolean {
   const positional = args.filter((arg) => !arg.startsWith('-'));
 
   if (WATCH_CAPABLE_HEADS.has(head) && args.some(isWatchFlag)) return true;
+  if (SCRIPT_INTERPRETER_HEADS.has(head) && runsServerScript(head, args)) return true;
 
   if (SHELL_HEADS.has(head)) {
     const scriptIndex = tokens.findIndex((token, index) => index > 0 && /^-[a-z]*c$/.test(token));
@@ -222,7 +258,9 @@ function isLongLivedSegment(rawTokens: string[], depth: number): boolean {
       : parsed.subcommand === 'workspace'
         ? parsed.positionals[2]
         : parsed.subcommand;
-    return scriptName !== undefined && isLongLivedScriptName(scriptName);
+    return scriptName !== undefined
+      && (isLongLivedScriptName(scriptName)
+        || (head === 'bun' && isServerScriptFile(scriptName) && !args.some(isInfoOnlyFlag)));
   }
 
   if (SERVICE_HEADS.has(head)) return true;
@@ -250,6 +288,32 @@ function isLongLivedSegment(rawTokens: string[], depth: number): boolean {
     default:
       return false;
   }
+}
+
+function runsServerScript(head: string, args: readonly string[]): boolean {
+  let i = head === 'deno' && args[0] === 'run' ? 1 : 0;
+  for (; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (!arg.startsWith('-')) {
+      const scriptArgs = args.slice(i + 1);
+      return isServerScriptFile(arg) && !scriptArgs.some(isInfoOnlyFlag);
+    }
+    if (NON_SERVING_INTERPRETER_OPTIONS.has(arg)) return false;
+    if (SCRIPT_INTERPRETER_VALUE_OPTIONS.has(arg)) i += 1;
+  }
+  return false;
+}
+
+function isInfoOnlyFlag(arg: string): boolean {
+  return arg === '--help' || arg === '--version';
+}
+
+function isServerScriptFile(file: string): boolean {
+  const name = /([^/]+)\.(?:[cm]?[jt]s|py)$/.exec(file)?.[1];
+  if (!name) return false;
+  const words = name.split(/[-_.]/);
+  return words.some((word) => SERVER_SCRIPT_WORDS.has(word))
+    && words.every((word) => SERVER_SCRIPT_WORDS.has(word) || SERVER_SCRIPT_QUALIFIERS.has(word));
 }
 
 function isWatchFlag(arg: string): boolean {

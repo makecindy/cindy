@@ -1,11 +1,12 @@
 import { isPiPlan, PiPlan } from './plan.js';
 import { markPiResponsesCompletion, type PiResponsesCompletion } from './responses-completion.js';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import { isReasoningDominatedOutputLimit, parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import { parseChineseTimeOfDayResetAt } from '@cindy/maker-shared/usage-limit-reset';
 import { nativeToolMediaFields } from '@cindy/maker-shared/tool-process-media';
 
 import { randomUUID } from 'node:crypto';
-import { modelRetryCounts } from '@cindy/maker-shared/agent-input-projection';
+import { modelRetryCounts, OPEN_CODE_GO_REGION_GUIDANCE } from '@cindy/maker-shared/agent-input-projection';
 import { formatTerminalRateLimitRetryMessage, TERMINAL_RATE_LIMIT_RETRY_REASON } from '../codex/terminal-rate-limit-retry.js';
 import { PI_NATIVE_SUBAGENT_DISPLAY_NAME } from './session-tree.js';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
@@ -42,9 +43,10 @@ import {
 } from '../shared/overload-error.js';
 import {
   CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
   isContextOverflowErrorMessage,
   llamaContextSizeRejection,
-} from '../shared/context-overflow-error.js';
+} from '@cindy/maker-shared/context-overflow-error';
 import {
   UPSTREAM_STREAM_INTERRUPTED_REASON,
   isStreamInterruptedErrorMessage,
@@ -87,6 +89,7 @@ interface PiAssistantMessage {
   cindyCacheRecoveryHandled?: boolean;
   role: 'assistant';
   api?: string;
+  provider?: string;
   content?: Array<Record<string, unknown>>;
   usage?: PiUsage;
   duration?: number;
@@ -96,10 +99,19 @@ interface PiAssistantMessage {
   errorMessage?: string;
 }
 
+export interface PiRequestModelLimits {
+  provider?: string;
+  model?: string;
+  contextWindow?: number;
+  workingContextWindow?: number;
+  maxOutputTokens?: number;
+}
+
 interface PiPendingAssistantError {
   message: string;
   sdkError: string;
   piCacheCompatibility?: import('./cache-compatibility.js').PiCacheCompatibility;
+  usageResetAt?: number;
   errorStatus?: number;
   usageLimit?: true;
   refusalCategory?: string;
@@ -126,10 +138,25 @@ export interface PiTranslateContext {
   cacheRecoveryHandled?: boolean;
   logger: Logger;
   currentModel?: string;
+  currentApi?: string;
+  activeMessageApi?: string;
+  activeMessageProvider?: string;
+  activeMessageModel?: string;
+  activeMessageHasThinking: boolean;
+  activeMessageRequestLimits?: PiRequestModelLimits;
+  pendingDispatchedRequestLimits?: PiRequestModelLimits;
+  finalAssistantRequestApi?: string;
+  finalAssistantRequestContextTokens?: number;
+  finalAssistantRequestLimits?: PiRequestModelLimits;
+  resolveRequestModelLimits?: (
+    provider: string | undefined,
+    model: string | undefined,
+  ) => PiRequestModelLimits | undefined;
   getPriceVariant?: () => 'standard' | 'priority';
   resolveUsagePriceVariant?: StartSessionOptions['resolveUsagePriceVariant'];
   contextWindow: number;
   workingContextWindow?: number;
+  maxOutputTokens?: number;
   turnTokens: number;
   turnInput: number;
   turnOutput: number;
@@ -154,12 +181,15 @@ export interface PiTranslateContext {
   usageReceipts: PiUsageReceipt[];
   usageReceiptCursor: number;
   contextTokens: number;
+  contextMeasured: boolean;
+  preserveUnmeasuredContext?: boolean;
   costUsd: number;
   isStreaming: boolean;
   turnGeneration: number;
   pendingHostTurnStartToken: symbol | null;
   hostAbortRequestGeneration: number | null;
   hostAbortRequestTokens: Set<symbol>;
+  hostAbortAfterReply: boolean;
   thinkingIdPrefix: string;
   thinkingSeq: number;
   thinkingBlocks: Map<number, PiThinkingBlock>;
@@ -168,6 +198,7 @@ export interface PiTranslateContext {
   finalAssistantStopReason: string | null;
   replyPhase: 'delivered' | 'agent-ended' | 'threshold-compaction' | null;
   pendingAssistantError: PiPendingAssistantError | null;
+  requestWindowExceeded?: boolean;
   terminalAssistantErrorEmitted: boolean;
   turnWallClockStartedAt: number;
   tokenSpeed: CalibratedTokenSpeedMeter;
@@ -204,6 +235,8 @@ const OPENAI_RESPONSES_APIS = new Set([
   'azure-openai-responses',
 ]);
 
+const PI_RESPONSES_MIN_OUTPUT_TOKENS = 16;
+
 export function isPiSummarizedThinkingModel(model?: string, api?: string): boolean {
   if (api && OPENAI_RESPONSES_APIS.has(api)) return true;
   if (!model) return false;
@@ -217,6 +250,9 @@ export function setPiTranslateModel(
 ): void {
   if (typeof model === 'string' && model.trim().length > 0) {
     ctx.currentModel = model.trim();
+  }
+  if (typeof api === 'string' && api.trim().length > 0) {
+    ctx.currentApi = api.trim();
   }
   ctx.tokenSpeed.setSummarizedThinking(isPiSummarizedThinkingModel(model, api));
 }
@@ -255,6 +291,15 @@ export function createPiTranslateContext(
     turnOutput: 0,
     turnReasoning: undefined,
     finalAssistantUsage: undefined,
+    activeMessageApi: undefined,
+    activeMessageProvider: undefined,
+    activeMessageModel: undefined,
+    activeMessageHasThinking: false,
+    activeMessageRequestLimits: undefined,
+    pendingDispatchedRequestLimits: undefined,
+    finalAssistantRequestApi: undefined,
+    finalAssistantRequestContextTokens: undefined,
+    finalAssistantRequestLimits: undefined,
     turnMainOutput: 0,
     turnMainOutputUsageComplete: true,
     unreportedEstimatedOutput: 0,
@@ -273,12 +318,14 @@ export function createPiTranslateContext(
     usageReceipts: [],
     usageReceiptCursor: 0,
     contextTokens: 0,
+    contextMeasured: false,
     costUsd: 0,
     isStreaming: false,
     turnGeneration: 0,
     pendingHostTurnStartToken: null,
     hostAbortRequestGeneration: null,
     hostAbortRequestTokens: new Set(),
+    hostAbortAfterReply: false,
     thinkingIdPrefix: `pi-think-${randomUUID()}`,
     thinkingSeq: 0,
     thinkingBlocks: new Map(),
@@ -340,14 +387,15 @@ export function rollbackPiHostTurnStart(
   }
 }
 
-export function markPiHostAbortRequested(ctx: PiTranslateContext): PiHostAbortRequestToken {
+export function markPiHostAbortRequested(ctx: PiTranslateContext, afterReply = false): PiHostAbortRequestToken {
   const targetGeneration = !ctx.isStreaming && ctx.pendingHostTurnStartToken !== null
     ? ctx.turnGeneration + 1
     : ctx.turnGeneration;
   if (ctx.hostAbortRequestGeneration !== targetGeneration) {
-    ctx.hostAbortRequestTokens.clear();
+    clearPiHostAbortRequests(ctx);
     ctx.hostAbortRequestGeneration = targetGeneration;
   }
+  if (afterReply) ctx.hostAbortAfterReply = true;
   const token = Symbol('pi-host-abort-request');
   ctx.hostAbortRequestTokens.add(token);
   return token;
@@ -358,7 +406,7 @@ export function rollbackPiHostAbortRequest(
   token: PiHostAbortRequestToken,
 ): void {
   ctx.hostAbortRequestTokens.delete(token);
-  if (ctx.hostAbortRequestTokens.size === 0) ctx.hostAbortRequestGeneration = null;
+  if (ctx.hostAbortRequestTokens.size === 0) clearPiHostAbortRequests(ctx);
 }
 
 export function isCurrentTurnHostAbortRequested(
@@ -375,6 +423,7 @@ export function isCurrentTurnHostAbortRequested(
 function clearPiHostAbortRequests(ctx: PiTranslateContext): void {
   ctx.hostAbortRequestTokens.clear();
   ctx.hostAbortRequestGeneration = null;
+  ctx.hostAbortAfterReply = false;
 }
 
 const PI_GENERATION_HEARTBEAT_MS = 5_000;
@@ -472,6 +521,15 @@ export function usageSnapshotOf(ctx: PiTranslateContext): UsageSnapshot {
       reliable: ctx.generationTimingReliable && ctx.generationHeartbeatReliable,
     },
   );
+}
+
+export function piDoneUsageSnapshot(
+  ctx: PiTranslateContext,
+): Omit<UsageSnapshot, 'contextTokens'> & { contextTokens?: number } {
+  const snapshot = usageSnapshotOf(ctx);
+  if (!ctx.preserveUnmeasuredContext || ctx.contextMeasured) return snapshot;
+  const { contextTokens, ...remaining } = snapshot;
+  return remaining;
 }
 
 export function pushPiTurnStartStatus(
@@ -576,10 +634,12 @@ function pushStatus(
 ): void {
   if (isRunning) ctx.lastRunningStatus = text;
   else clearDeferredPhaseStatus(ctx);
+  const snapshot = extras?.snapshot
+    ?? (text === 'Done' && !isRunning ? piDoneUsageSnapshot(ctx) : usageSnapshotOf(ctx));
   queue.push({
     type: 'status',
     data: {
-      status: text, ...(extras?.snapshot ?? usageSnapshotOf(ctx)), isRunning,
+      status: text, ...snapshot, isRunning,
       ...(extras?.contextSnapshotAuthoritative ? { contextSnapshotAuthoritative: true } : {}),
     },
     source: 'pi',
@@ -632,7 +692,10 @@ function applyUsage(
   ctx.turnCacheRead += cacheRead;
   ctx.turnCacheWrite += cacheWrite;
   const requestContextTokens = input + cacheRead + cacheWrite;
-  if (requestContextTokens > 0) ctx.contextTokens = requestContextTokens;
+  if (requestContextTokens > 0) {
+    ctx.contextTokens = requestContextTokens;
+    ctx.contextMeasured = true;
+  }
   const cost = usage.cost?.total;
   if (typeof cost === 'number' && Number.isFinite(cost)) ctx.costUsd += cost;
   ctx.requestUsageTracker.ingest({ model, inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheCreateTokens: cacheWrite });
@@ -825,23 +888,156 @@ function isPiInvalidRequestEnvelope(rawError: string): boolean {
   }
 }
 
+function isOpenCodeGoRegionRejection(error: string): boolean {
+  if (error.length > 64 * 1024) return false;
+  const prefix = /^(?:400(?::\s*|\s+)|opencode-go API error \(400\):\s*)(?=\{)/.exec(error);
+  if (!prefix) return false;
+  try {
+    const body = JSON.parse(error.slice(prefix[0].length));
+    const detail = body?.error ?? body;
+    return detail?.type === 'invalid_request_error' && typeof detail.message === 'string'
+      && detail.message.replace(/^Upstream request failed: /, '').startsWith(OPEN_CODE_GO_REGION_GUIDANCE);
+  } catch {
+    return false;
+  }
+}
+
 function isPiConcurrencyLimit(message: string): boolean {
   return /^(?:(?:1302|429|concurrency_limit_exceeded|rate_limit_exceeded):|.{1,128} API error \(429\):)/i.test(message)
     && /并发.{0,12}(?:超限|过高|达到上限)|too many concurrent requests|concurrency limit exceeded/i.test(message)
     && !matchesDeterministicUsageExhaustionText(message);
 }
 
+const PI_ABSOLUTE_RESET_KEYS = new Set([
+  'usageresetat',
+  'usageresetatms',
+  'usage_reset_at',
+  'resetat',
+  'resetatms',
+  'reset_at',
+  'resetsat',
+  'resets_at',
+]);
+const PI_RETRY_AFTER_MS_KEYS = new Set(['retryafterms', 'retry_after_ms']);
+const PI_RETRY_AFTER_SECONDS_KEYS = new Set([
+  'retryafter',
+  'retryafterseconds',
+  'retry_after',
+  'retry_after_seconds',
+  'retry-after',
+]);
+
+function parsePiZonedResetDate(value: string, nowMs: number): number | null {
+  const text = value.trim();
+  if (!/(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})|\d{2}:\d{2}:\d{2}\s+GMT)$/i.test(text)) return null;
+  const timestamp = Date.parse(text);
+  return Number.isFinite(timestamp) && timestamp > nowMs ? timestamp : null;
+}
+
+function piAbsoluteResetAt(value: unknown, nowMs: number): number | null {
+  let numeric: number | null = null;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    numeric = value;
+  } else if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())) {
+    numeric = Number(value.trim());
+  }
+  if (numeric !== null) {
+    const timestamp = Math.round(numeric >= 100_000_000_000 ? numeric : numeric * 1000);
+    return Number.isSafeInteger(timestamp) && timestamp > nowMs ? timestamp : null;
+  }
+  return typeof value === 'string' ? parsePiZonedResetDate(value, nowMs) : null;
+}
+
+function piRetryAfterResetAt(value: unknown, nowMs: number, unit: 'ms' | 'seconds'): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const timestamp = Math.round(nowMs + value * (unit === 'ms' ? 1 : 1000));
+    return Number.isSafeInteger(timestamp) ? timestamp : null;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const trimmed = value.trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const delay = Number(trimmed);
+      if (delay > 0) {
+        const timestamp = Math.round(nowMs + delay * (unit === 'ms' ? 1 : 1000));
+        return Number.isSafeInteger(timestamp) ? timestamp : null;
+      }
+    }
+    return parsePiZonedResetDate(trimmed, nowMs);
+  }
+  return null;
+}
+
+function readPiUsageResetAt(value: unknown, nowMs: number, depth = 0, seen = new Set<unknown>()): number | null {
+  if (!value || typeof value !== 'object' || depth > 2 || seen.has(value)) return null;
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  for (const [rawKey, entry] of Object.entries(record)) {
+    const key = rawKey.toLowerCase();
+    const parsed = PI_ABSOLUTE_RESET_KEYS.has(key)
+      ? piAbsoluteResetAt(entry, nowMs)
+      : PI_RETRY_AFTER_MS_KEYS.has(key)
+        ? piRetryAfterResetAt(entry, nowMs, 'ms')
+        : PI_RETRY_AFTER_SECONDS_KEYS.has(key)
+          ? piRetryAfterResetAt(entry, nowMs, 'seconds')
+          : null;
+    if (parsed !== null) return parsed;
+  }
+  for (const entry of Object.values(record)) {
+    const nested = readPiUsageResetAt(entry, nowMs, depth + 1, seen);
+    if (nested !== null) return nested;
+  }
+  return null;
+}
+
+function parsePiErrorJsonPayload(text: string, start: number, end: number): unknown {
+  try {
+    return JSON.parse(text.slice(start, end + 1)) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function piUsageResetAtFromMessage(rawMessage: string, nowMs: number): number | null {
+  const trimmed = rawMessage.trim();
+  if (!trimmed) return null;
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const structured = readPiUsageResetAt(
+      parsePiErrorJsonPayload(trimmed, firstBrace, lastBrace),
+      nowMs,
+    );
+    if (structured !== null) return structured;
+  }
+  return parseChineseTimeOfDayResetAt(trimmed, nowMs);
+}
+
+function piReportedHttpStatus(message: string): number | undefined {
+  const status = /^\s*(?:HTTP\s+([45]\d{2})\b|([45]\d{2})\s*:|.{1,128}? API error \(([45]\d{2})\):)/i.exec(message);
+  return status ? Number(status[1] ?? status[2] ?? status[3]) : undefined;
+}
+
+function isPiUsageResetError(message: string, errorStatus: number | undefined, usageLimit: boolean): boolean {
+  return !isProviderSafetyRefusalError(message)
+    && (errorStatus === 429
+      || (errorStatus === undefined && usageLimit && !parseOverloadError(message)));
+}
+
 function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
+  const reportedStatus = piReportedHttpStatus(rawError) ?? errorStatus;
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
+  const usageResetAt = isPiUsageResetError(rawError, reportedStatus, signals.usageLimit)
+    ? piUsageResetAtFromMessage(rawError, Date.now()) : null;
   const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
     ? UPSTREAM_OVERLOAD_REASON : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
   return {
     message: redactedError,
     sdkError: redactedError,
+    ...(usageResetAt !== null ? { usageResetAt } : {}),
     ...(errorStatus !== undefined ? { errorStatus } : {}),
     ...(!isSafetyRefusal && signals.usageLimit ? { usageLimit: true } : {}),
     ...(isSafetyRefusal
@@ -859,12 +1055,106 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
   };
 }
 
+const PI_COMPLETIONS_CONTEXT_OVERFLOW_MAX_OUTPUT_TOKENS = 2_048;
+
+function hasReportedThinkingContent(message: PiAssistantMessage): boolean {
+  return Array.isArray(message.content) && message.content.some(
+    (block) => block.type === 'thinking' && (
+      block.redacted === true
+      || (typeof block.thinking === 'string' && block.thinking.trim().length > 0)
+      || (typeof block.text === 'string' && block.text.trim().length > 0)
+    ),
+  );
+}
+
+function requestContextTokensOf(usage: PiUsage | undefined): number | undefined {
+  if (!usage) return undefined;
+  const parts = [usage.input, usage.cacheRead, usage.cacheWrite];
+  if (!parts.some((value) => typeof value === 'number' && Number.isFinite(value) && value > 0)) {
+    return undefined;
+  }
+  return (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+}
+
+function dispatchedLimitsMatchMessage(
+  limits: PiRequestModelLimits | undefined,
+  provider: string | undefined,
+  model: string | undefined,
+): limits is PiRequestModelLimits {
+  if (!limits) return false;
+  if (limits.provider && provider && limits.provider !== provider) return false;
+  if (limits.model && model && limits.model !== model) return false;
+  return true;
+}
+
+function mergeRequestModelLimits(
+  resolved: PiRequestModelLimits | undefined,
+  dispatched: PiRequestModelLimits | undefined,
+): PiRequestModelLimits | undefined {
+  if (!resolved && !dispatched) return undefined;
+  return {
+    provider: dispatched?.provider ?? resolved?.provider,
+    model: dispatched?.model ?? resolved?.model,
+    contextWindow: dispatched?.contextWindow ?? resolved?.contextWindow,
+    workingContextWindow: dispatched?.workingContextWindow ?? resolved?.workingContextWindow,
+    maxOutputTokens: dispatched?.maxOutputTokens ?? resolved?.maxOutputTokens,
+  };
+}
+
+function isPiCompletionsContextOverflowLength(ctx: PiTranslateContext): boolean {
+  if (ctx.finalAssistantRequestApi !== 'openai-completions') return false;
+  const requestContextTokens = ctx.finalAssistantRequestContextTokens;
+  const outputTokens = ctx.finalAssistantUsage?.outputTokens;
+  if (requestContextTokens === undefined || outputTokens === undefined) return false;
+  const limits = ctx.finalAssistantRequestLimits;
+  const nativeWindow = limits ? (limits.contextWindow ?? 0) : ctx.contextWindow;
+  const rawWorkingWindow = limits ? limits.workingContextWindow : ctx.workingContextWindow;
+  const workingWindow = rawWorkingWindow && rawWorkingWindow > 0
+    ? rawWorkingWindow
+    : undefined;
+  const hitNativeWindow = nativeWindow > 0 && requestContextTokens + outputTokens >= nativeWindow;
+  const exceededWorkingWindow = workingWindow !== undefined && requestContextTokens >= workingWindow;
+  if (!hitNativeWindow && !exceededWorkingWindow) return false;
+  const referenceWindow = hitNativeWindow ? nativeWindow : workingWindow!;
+  const windowHeadroom = Math.min(
+    Math.ceil(referenceWindow / 8),
+    PI_COMPLETIONS_CONTEXT_OVERFLOW_MAX_OUTPUT_TOKENS,
+  );
+  const rawMaxOutputTokens = limits ? limits.maxOutputTokens : ctx.maxOutputTokens;
+  const maxOutputCap = typeof rawMaxOutputTokens === 'number'
+    && Number.isSafeInteger(rawMaxOutputTokens)
+    && rawMaxOutputTokens > 0
+    ? Math.floor(rawMaxOutputTokens / 2)
+    : undefined;
+  const ceiling = maxOutputCap !== undefined
+    ? Math.min(windowHeadroom, maxOutputCap)
+    : windowHeadroom;
+  return outputTokens < ceiling;
+}
+
 function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string; message: string }): void {
   if (error.reason !== CONTEXT_OVERFLOW_REASON) return;
   const measured = llamaContextSizeRejection(error.message);
   if (!measured) return;
   ctx.contextTokens = measured.promptTokens;
   ctx.contextWindow = measured.contextWindow;
+  ctx.contextMeasured = true;
+}
+
+function isPiResponsesContextOverflowOutputLimit(ctx: PiTranslateContext): boolean {
+  const api = ctx.finalAssistantRequestApi;
+  if (!api || !OPENAI_RESPONSES_APIS.has(api)) return false;
+  const contextWindow = ctx.workingContextWindow && ctx.workingContextWindow > 0
+    ? Math.min(ctx.workingContextWindow, ctx.contextWindow)
+    : ctx.contextWindow;
+  const outputTokens = ctx.finalAssistantUsage?.outputTokens;
+  return contextWindow > 0
+    && ctx.finalAssistantRequestContextTokens !== undefined
+    && ctx.finalAssistantRequestContextTokens >= contextWindow
+    && outputTokens !== undefined
+    && outputTokens <= PI_RESPONSES_MIN_OUTPUT_TOKENS
+    && ctx.finalAssistantUsage !== undefined
+    && isReasoningDominatedOutputLimit(ctx.finalAssistantUsage);
 }
 
 function isPiTransientAssistantFailure(message: PiAssistantMessage): boolean {
@@ -988,10 +1278,21 @@ function translatePiEventInternal(
       return;
     }
     case 'agent_start': {
+      ctx.requestWindowExceeded = false;
       ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
+      ctx.activeMessageApi = undefined;
+      ctx.activeMessageProvider = undefined;
+      ctx.activeMessageModel = undefined;
+      ctx.activeMessageHasThinking = false;
+      ctx.activeMessageRequestLimits = undefined;
+      ctx.pendingDispatchedRequestLimits = undefined;
+      ctx.finalAssistantRequestApi = undefined;
+      ctx.finalAssistantRequestContextTokens = undefined;
+      ctx.finalAssistantRequestLimits = undefined;
       if (ctx.isStreaming && !ctx.turnSettled && !ctx.terminalAssistantErrorEmitted
           && ctx.pendingHostTurnStartToken === null) {
+        ctx.hostAbortAfterReply = false;
         ctx.pendingAssistantError = null;
         ctx.finalAssistantText = '';
         ctx.finalAssistantStopReason = null;
@@ -1001,6 +1302,7 @@ function translatePiEventInternal(
         return;
       }
       ctx.turnGeneration += 1;
+      ctx.currentApi = undefined;
       ctx.plan = new PiPlan();
       ctx.pendingPlans.clear();
       ctx.cacheRecoveryHasOutput = false;
@@ -1057,6 +1359,7 @@ function translatePiEventInternal(
     case 'turn_start':
       ctx.pendingModelRequest = undefined;
       ctx.pendingRequestStartedAt = undefined;
+      ctx.pendingDispatchedRequestLimits = undefined;
       ctx.replyPhase = null;
       return;
 
@@ -1066,7 +1369,26 @@ function translatePiEventInternal(
       if (role && role !== 'assistant') return;
       ctx.thinkingBlocks.clear();
       ctx.streamStopTokenByIndex.clear();
-      const message = event.message as { usage?: PiUsage; timestamp?: number; model?: string; api?: string } | undefined;
+      ctx.activeMessageHasThinking = false;
+      const message = event.message as { usage?: PiUsage; timestamp?: number; model?: string; api?: string; provider?: string } | undefined;
+      ctx.activeMessageApi = typeof message?.api === 'string' && message.api.trim().length > 0
+        ? message.api.trim()
+        : undefined;
+      ctx.activeMessageProvider = typeof message?.provider === 'string' && message.provider.trim().length > 0
+        ? message.provider.trim()
+        : undefined;
+      ctx.activeMessageModel = typeof message?.model === 'string' && message.model.trim().length > 0
+        ? message.model.trim()
+        : undefined;
+      const dispatchedAtStart = ctx.pendingDispatchedRequestLimits;
+      ctx.pendingDispatchedRequestLimits = undefined;
+      ctx.activeMessageRequestLimits = dispatchedLimitsMatchMessage(
+        dispatchedAtStart,
+        ctx.activeMessageProvider,
+        ctx.activeMessageModel,
+      )
+        ? dispatchedAtStart
+        : undefined;
       if (
         (typeof message?.model === 'string' && message.model.trim().length > 0) ||
         (typeof message?.api === 'string' && message.api.trim().length > 0)
@@ -1093,6 +1415,9 @@ function translatePiEventInternal(
       if (!delta || typeof delta.type !== 'string') return;
       if (['text_delta', 'thinking_delta', 'toolcall_start', 'toolcall_delta'].includes(delta.type)) ctx.cacheRecoveryHasOutput = true;
       observePiTokenSpeed(delta, queue, ctx);
+      if (delta.type === 'thinking_delta' && typeof delta.delta === 'string' && delta.delta.trim().length > 0) {
+        ctx.activeMessageHasThinking = true;
+      }
       if (delta.type === 'thinking_delta' && ctx.streamPhase !== 'thinking') {
         ctx.streamPhase = 'thinking';
         pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
@@ -1107,20 +1432,50 @@ function translatePiEventInternal(
     case 'message_end': {
       const message = event.message as PiAssistantMessage | undefined;
       if (!message || message.role !== 'assistant') return;
+      const requestApi = typeof message.api === 'string' && message.api.trim().length > 0
+        ? message.api.trim()
+        : ctx.activeMessageApi;
+      const requestProvider = typeof message.provider === 'string' && message.provider.trim().length > 0
+        ? message.provider.trim()
+        : ctx.activeMessageProvider;
+      const requestModel = typeof message.model === 'string' && message.model.trim().length > 0
+        ? message.model.trim()
+        : ctx.activeMessageModel;
+      if (requestApi) {
+        ctx.currentApi = requestApi;
+      }
+      ctx.finalAssistantRequestApi = requestApi;
+      ctx.finalAssistantRequestContextTokens = requestContextTokensOf(message.usage);
+      const pendingDispatched = ctx.activeMessageRequestLimits ?? ctx.pendingDispatchedRequestLimits;
+      ctx.pendingDispatchedRequestLimits = undefined;
+      const matchedDispatched = dispatchedLimitsMatchMessage(pendingDispatched, requestProvider, requestModel)
+        ? pendingDispatched
+        : undefined;
+      const resolvedLimits = ctx.resolveRequestModelLimits?.(requestProvider, requestModel);
+      ctx.finalAssistantRequestLimits = mergeRequestModelLimits(resolvedLimits, matchedDispatched);
+      const messageHasThinking = ctx.activeMessageHasThinking || hasReportedThinkingContent(message);
+      ctx.activeMessageApi = undefined;
+      ctx.activeMessageProvider = undefined;
+      ctx.activeMessageModel = undefined;
+      ctx.activeMessageHasThinking = false;
+      ctx.activeMessageRequestLimits = undefined;
+      const normalizedUsage = message.usage && message.usage.reasoning === 0 && messageHasThinking
+        ? { ...message.usage, reasoning: undefined }
+        : message.usage;
       if (message.cindyCacheRecoveryHandled === true) ctx.cacheRecoveryHandled = true;
       const pendingPriceVariant = ctx.pendingPriceVariants.shift();
-      const reportedPriceVariant = priceVariantFromServiceTier(message.usage?.service_tier);
-      const observed = message.usage && ctx.resolveUsagePriceVariant?.({
-        inputTokens: (message.usage.input ?? 0) + (message.usage.cacheRead ?? 0) + (message.usage.cacheWrite ?? 0),
-        outputTokens: message.usage.output ?? 0,
-        cacheReadTokens: message.usage.cacheRead ?? 0,
+      const reportedPriceVariant = priceVariantFromServiceTier(normalizedUsage?.service_tier);
+      const observed = normalizedUsage && ctx.resolveUsagePriceVariant?.({
+        inputTokens: (normalizedUsage.input ?? 0) + (normalizedUsage.cacheRead ?? 0) + (normalizedUsage.cacheWrite ?? 0),
+        outputTokens: normalizedUsage.output ?? 0,
+        cacheReadTokens: normalizedUsage.cacheRead ?? 0,
       });
       const priceVariant =
         (typeof observed === 'object' ? observed.priceVariant : observed) ?? pendingPriceVariant ?? reportedPriceVariant ?? ctx.getPriceVariant?.() ?? 'standard';
       const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
       applyUsage(
         ctx,
-        message.usage,
+        normalizedUsage,
         message.model || (typeof observed === 'object' ? observed.model : undefined),
         priceVariant,
         observedRequestedAt,
@@ -1147,7 +1502,7 @@ function translatePiEventInternal(
         ctx.generationTimingReliable = false;
       }
       ctx.finalAssistantUsage = parseOutputLimitDetails({
-        outputTokens: message.usage?.output, reasoningTokens: message.usage?.reasoning,
+        outputTokens: normalizedUsage?.output, reasoningTokens: normalizedUsage?.reasoning,
       });
       const fullText = assistantTextOf(message);
       if (fullText.length > 0 || message.content?.some((block) => block.type === 'thinking' || block.type === 'toolCall')) ctx.cacheRecoveryHasOutput = true;
@@ -1189,9 +1544,9 @@ function translatePiEventInternal(
       ctx.tokenSpeed.pause();
       const meterTokens = ctx.tokenSpeed.snapshot()?.tokens ?? 0;
       const messageEstimate = Math.max(0, meterTokens - ctx.lastCalibratedTokens);
-      if (typeof message.usage?.output === 'number') {
+      if (typeof normalizedUsage?.output === 'number') {
         const targetTokens = ctx.turnMainOutput + ctx.unreportedEstimatedOutput;
-        ctx.tokenSpeed.settle(targetTokens, Date.now(), message.usage.reasoning,
+        ctx.tokenSpeed.settle(targetTokens, Date.now(), normalizedUsage.reasoning,
           messageDurationMs > 0 ? messageDurationMs : undefined);
         ctx.lastCalibratedTokens = targetTokens;
       } else {
@@ -1408,10 +1763,20 @@ function translatePiEventInternal(
           ? Math.round(calibratedElapsedMs)
           : ctx.generationDurationMs;
       const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx);
-      const pendingAssistantError = hostAbortRequested ? null : ctx.pendingAssistantError;
+      const pendingAssistantError = hostAbortRequested ? null : ctx.requestWindowExceeded ? {
+        message: PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+        sdkError: 'Pi estimated context overflow before sending the request',
+        reason: CONTEXT_OVERFLOW_REASON,
+      } : ctx.pendingAssistantError;
+      ctx.requestWindowExceeded = false;
+      const contextOverflowedLength = !hostAbortRequested
+        && !ctx.terminalAssistantErrorEmitted
+        && ctx.finalAssistantStopReason === 'length'
+        && (isPiResponsesContextOverflowOutputLimit(ctx) || isPiCompletionsContextOverflowLength(ctx));
       const outputLimited = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
-        && ctx.finalAssistantStopReason === 'length';
+        && ctx.finalAssistantStopReason === 'length'
+        && !contextOverflowedLength;
       const safetyRefusalStopped = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
         && isSafetyRefusalStopReason(ctx.finalAssistantStopReason);
@@ -1425,7 +1790,13 @@ function translatePiEventInternal(
           : {}),
         ...(generationTrace ? { generationTrace } : {}),
       };
-      const terminalError = pendingAssistantError ?? (outputLimited ? {
+      const terminalError = pendingAssistantError ?? (contextOverflowedLength ? {
+        message: 'Pi request exceeded the configured context window.',
+        sdkError: 'Pi request exceeded the configured context window',
+        reason: CONTEXT_OVERFLOW_REASON,
+        result: ctx.finalAssistantText,
+        usage,
+      } : outputLimited ? {
         message: 'Pi reached the model output limit. The response may be incomplete.',
         sdkError: 'Pi response stopped at the model output limit',
         reason: 'output-limit',
@@ -1445,6 +1816,7 @@ function translatePiEventInternal(
         : hostAbortRequested || ctx.finalAssistantStopReason === 'aborted'
           ? 'cancelled'
           : 'completed';
+      const replyDelivered = outcome === 'cancelled' && ctx.hostAbortAfterReply;
       ctx.pendingAssistantError = null;
       clearPiHostAbortRequests(ctx);
       if (terminalError) {
@@ -1483,6 +1855,7 @@ function translatePiEventInternal(
           requestUsage: ctx.requestUsageTracker.snapshot(),
           result: outputLimited || outcome === 'completed' ? ctx.finalAssistantText : '',
           status: outcome,
+          ...(replyDelivered ? { replyDelivered } : {}),
           ...(silentStop ? { silentStop: true } : {}),
           usage,
         },
@@ -1501,17 +1874,38 @@ function translatePiEventInternal(
       ctx.pendingMessageStartedAt = [];
       if (isCurrentTurnHostAbortRequested(ctx)) return;
       const progress = modelRetryCounts(event.attempt, event.maxAttempts);
+      const rawRetryError = typeof event.errorMessage === 'string' ? event.errorMessage.trim() : '';
+      if (isOpenCodeGoRegionRejection(rawRetryError || ctx.pendingAssistantError?.message || '')) {
+        queue.push({
+          type: 'error',
+          source: 'pi',
+          data: {
+            message: JSON.stringify({ message: OPEN_CODE_GO_REGION_GUIDANCE }),
+            errorStatus: 400, isTerminal: false, willRetry: true,
+            ...(progress ? { retryAttempt: progress.attempt, maxRetries: progress.maxAttempts } : {}),
+          },
+        });
+        return;
+      }
       const sdkError = typeof event.errorMessage === 'string' ? redactSensitiveText(event.errorMessage) : undefined;
-      const rawMessage = sdkError?.trim() || ctx.pendingAssistantError?.message || '';
+      const pendingError = rawRetryError ? null : ctx.pendingAssistantError;
+      const rawMessage = rawRetryError || pendingError?.message || '';
+      const messageForDisplay = sdkError?.trim() || pendingError?.message || '';
       const signals = extractNonSecretErrorSignals(rawMessage);
-      const errorStatus = ctx.pendingAssistantError?.errorStatus ?? signals.errorStatus;
+      const errorStatus = piReportedHttpStatus(rawMessage) ?? signals.errorStatus ?? pendingError?.errorStatus;
       const concurrency = isPiConcurrencyLimit(rawMessage);
       const overload = parseOverloadError(rawMessage, errorStatus) !== null;
       const network = isNetworkishErrorMessage(rawMessage) || rawMessage === 'Stream ended without finish_reason';
-      let message = rawMessage || 'Retrying the model request…';
+      const nowMs = Date.now();
+      const usageResetAt = isPiUsageResetError(rawMessage, errorStatus, signals.usageLimit)
+        ? readPiUsageResetAt(event, nowMs)
+          ?? pendingError?.usageResetAt
+          ?? piUsageResetAtFromMessage(rawMessage, nowMs)
+        : null;
+      let message = messageForDisplay || 'Retrying the model request…';
       if (progress) {
-        if (concurrency) message = formatTerminalRateLimitRetryMessage(rawMessage, progress.attempt, progress.maxAttempts);
-        else if (overload) message = formatOverloadRetryMessage(rawMessage, progress.attempt, progress.maxAttempts);
+        if (concurrency) message = formatTerminalRateLimitRetryMessage(messageForDisplay, progress.attempt, progress.maxAttempts);
+        else if (overload) message = formatOverloadRetryMessage(messageForDisplay, progress.attempt, progress.maxAttempts);
         else if (network) message = `Reconnecting... ${progress.attempt}/${progress.maxAttempts}`;
       }
       queue.push({
@@ -1523,6 +1917,7 @@ function translatePiEventInternal(
           ...(progress ? { retryAttempt: progress.attempt, maxRetries: progress.maxAttempts } : {}),
           ...(sdkError ? { sdkError } : {}),
           ...(errorStatus !== undefined ? { errorStatus } : {}),
+          ...(usageResetAt !== null ? { usageResetAt } : {}),
         },
         source: 'pi',
       });
@@ -1551,9 +1946,17 @@ function translatePiEventInternal(
       const rawFinalError = typeof event.finalError === 'string' && event.finalError.trim()
         ? event.finalError.trim()
         : null;
+      const pendingError = ctx.pendingAssistantError;
       const finalError = rawFinalError
         ? piAssistantErrorOf(rawFinalError)
-        : ctx.pendingAssistantError ?? piAssistantErrorOf('pi auto-retry failed');
+        : pendingError ?? piAssistantErrorOf('pi auto-retry failed');
+      const finalMessage = rawFinalError ?? finalError.message;
+      const finalStatus = piReportedHttpStatus(finalMessage) ?? finalError.errorStatus;
+      if (finalError.usageResetAt === undefined
+        && isPiUsageResetError(finalMessage, finalStatus, finalError.usageLimit === true)) {
+        const eventResetAt = readPiUsageResetAt(event, Date.now());
+        if (eventResetAt !== null) finalError.usageResetAt = eventResetAt;
+      }
       ctx.pendingAssistantError = null;
       ctx.terminalAssistantErrorEmitted = true;
       applyRejectedContext(ctx, finalError);
@@ -1568,6 +1971,7 @@ function translatePiEventInternal(
         type: 'error',
         data: {
           ...finalError,
+          ...(finalStatus !== undefined ? { errorStatus: finalStatus } : {}),
           usage: piTurnUsageOf(ctx),
           ...(finalError.reason === UNSUPPORTED_REQUEST_OPTION_REASON ? {
             piCacheCompatibility: ctx.getCacheCompatibility?.(),
@@ -1698,7 +2102,10 @@ function translatePiEventInternal(
       const postTokens = result?.estimatedTokensAfter;
       const hasCurrentSnapshot = belongsToCurrentTurn
         && typeof postTokens === 'number' && Number.isFinite(postTokens) && postTokens >= 0;
-      if (hasCurrentSnapshot) ctx.contextTokens = postTokens;
+      if (hasCurrentSnapshot) {
+        ctx.contextTokens = postTokens;
+        if (postTokens > 0) ctx.contextMeasured = true;
+      }
       queue.push({
         type: 'compact_boundary',
         data: {
@@ -1711,7 +2118,10 @@ function translatePiEventInternal(
         ...compactScope,
       });
       if (belongsToCurrentTurn && (background || event.reason === 'manual') && !ctx.isStreaming) {
-        pushStatus(queue, ctx, 'Done', false, compactScope);
+        pushStatus(queue, ctx, 'Done', false, {
+          ...compactScope,
+          ...(hasCurrentSnapshot ? { contextSnapshotAuthoritative: true } : {}),
+        });
       } else if (hasCurrentSnapshot && appendToTurn) {
         pushStatus(queue, ctx, ctx.lastRunningStatus, true, { contextSnapshotAuthoritative: true });
       } else if (appendToTurn) {

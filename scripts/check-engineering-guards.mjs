@@ -68,6 +68,7 @@ export const STRICT_RULES = [
   'noUnapprovedNativeMessageBox',
   'noLocalModelVocabulary',
   'noAdHocExecutionPolicyGates',
+  'noDirectFrontmatterParser',
 ];
 
 export const RATCHET_RULES = [
@@ -79,6 +80,8 @@ export const RATCHET_RULES = [
   'noUnsafeInodeNumberCast',
   'requireMotionReduceOnLoopAnim',
   'memoCustomComparatorPropCoverage',
+  'mobileWholeDeviceLinkSubscription',
+  'mobileInlineScreenOptions',
 ];
 
 const LOCKED_BW_BOOLEANS = {
@@ -123,7 +126,10 @@ const SECURITY_HOOK_METHOD_NAMES = new Set([
 ]);
 const SECURITY_NAV_EVENTS = new Set(['will-navigate', 'will-redirect']);
 const STAT_FUNC_NAMES = new Set(['stat', 'lstat', 'fstat', 'statSync', 'lstatSync', 'fstatSync']);
+const FRONTMATTER_PACKAGE_PREFIX = 'packages/frontmatter/';
+const FRONTMATTER_PARSER_MODULE_RE = /^gray-matter(?:\/|$)/;
 const NATIVE_MESSAGE_BOX_ALLOWLIST = new Set([
+  'apps/desktop/src/main/agent-binaries/initialEngineChoiceDialog.desktop.ts',
   'apps/desktop/src/main/agent-island/archiveConfirmation.ts',
   'apps/desktop/src/main/agent-island/service.ts',
   'apps/desktop/src/main/installCliCommand.ts',
@@ -164,6 +170,66 @@ const EXECUTION_POLICY_DESTRUCTIVE_HELPERS = new Set([
   'checkChannelDestructiveToolCall',
   'buildDestructiveDenyMessage',
 ]);
+const EXECUTION_POLICY_MODE_SCOPES = [
+  'apps/desktop/src/main/im/',
+  'apps/desktop/src/main/hook-control/',
+  'apps/desktop/src/main/maker-host/auto-permission-reviewer.ts',
+];
+const EXECUTION_POLICY_CONTROLLER_REL = 'packages/maker-shared/src/executionPolicy.ts';
+const PERMISSION_MODE_LITERALS = new Set(['ask', 'auto', 'bypassPermissions']);
+const REQUESTER_IDENTITY_RE = /guest|companion|owner/i;
+const PERMISSION_MODE_MEMBER_RE = /^(?:max)?(?:permission)?mode$/i;
+
+function isPermissionModeLiteral(ts, node) {
+  let expr = node;
+  while (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr)) expr = expr.expression;
+  return ts.isStringLiteralLike(expr) && PERMISSION_MODE_LITERALS.has(expr.text);
+}
+
+function isEqualityComparison(ts, node) {
+  return ts.isBinaryExpression(node) && (
+    node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+    node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken
+  );
+}
+
+function isLogicalExpression(ts, node) {
+  return ts.isBinaryExpression(node) && (
+    node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+    node.operatorToken.kind === ts.SyntaxKind.BarBarToken
+  );
+}
+
+function logicalOperands(ts, node) {
+  let expr = node;
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  return isLogicalExpression(ts, expr)
+    ? [...logicalOperands(ts, expr.left), ...logicalOperands(ts, expr.right)]
+    : [expr];
+}
+
+function choosesRequesterPermissionMode(ts, sf, node) {
+  if (ts.isConditionalExpression(node)) {
+    const branches = [node.whenTrue, node.whenFalse];
+    if (!branches.some((branch) => isPermissionModeLiteral(ts, branch))) return false;
+    return REQUESTER_IDENTITY_RE.test(node.condition.getText(sf)) ||
+      branches.some((branch) => ts.isPropertyAccessExpression(branch) && PERMISSION_MODE_MEMBER_RE.test(branch.name.text));
+  }
+  if (!isLogicalExpression(ts, node) || isLogicalExpression(ts, node.parent)) return false;
+  const operands = logicalOperands(ts, node);
+  const comparesMode = (operand) => isEqualityComparison(ts, operand) &&
+    (isPermissionModeLiteral(ts, operand.left) || isPermissionModeLiteral(ts, operand.right));
+  return operands.some(comparesMode) &&
+    operands.some((operand) => !comparesMode(operand) && REQUESTER_IDENTITY_RE.test(operand.getText(sf)));
+}
+
+function comparesRequesterAuthority(ts, node) {
+  if (!isEqualityComparison(ts, node)) return false;
+  const sides = [node.left, node.right];
+  return sides.some((side) => ts.isStringLiteralLike(side) && (side.text === 'guest' || side.text === 'unknown')) &&
+    sides.some((side) => (ts.isPropertyAccessExpression(side) && side.name.text === 'requesterAuthority') ||
+      (ts.isIdentifier(side) && side.text === 'requesterAuthority'));
+}
 
 function hasOptionalChainInExpression(ts, expr) {
   let cur = expr;
@@ -561,6 +627,7 @@ export function scanFileSource(relPath, code) {
   const inDesktopRenderer = rel.startsWith('apps/desktop/src/renderer/');
   const inDesktopMain = rel.startsWith('apps/desktop/src/main/');
   const inDesktopPreload = rel.startsWith('apps/desktop/src/preload/');
+  const inMobile = rel.startsWith('apps/mobile/');
   const isSharedCore = inDesktopMain && rel.endsWith('Core.ts');
   const isLoggerFile = rel.endsWith('/logger.ts') || rel === 'apps/desktop/src/main/logger.ts';
   const inLocalDb = rel.startsWith('apps/desktop/src/main/localDb/') || rel.startsWith('apps/desktop/drizzle/');
@@ -589,6 +656,33 @@ export function scanFileSource(relPath, code) {
   }
 
   function visit(node) {
+    if (
+      !rel.startsWith(FRONTMATTER_PACKAGE_PREFIX) &&
+      ts.isStringLiteralLike(node) &&
+      FRONTMATTER_PARSER_MODULE_RE.test(node.text)
+    ) {
+      add('noDirectFrontmatterParser', lineOf(sf, node), 'parse and write frontmatter through @cindy/frontmatter instead of gray-matter');
+    }
+    if (
+      inMobile &&
+      (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
+      node.tagName.getText(sf) === 'Stack.Screen'
+    ) {
+      const attrs = node.attributes.properties.filter((prop) => ts.isJsxAttribute(prop));
+      const options = attrs.find((prop) => prop.name.getText(sf) === 'options')?.initializer;
+      const isLayoutScreen = attrs.some((prop) => prop.name.getText(sf) === 'name');
+      if (
+        !isLayoutScreen &&
+        options && ts.isJsxExpression(options) &&
+        options.expression && ts.isObjectLiteralExpression(options.expression)
+      ) {
+        add(
+          'mobileInlineScreenOptions',
+          lineOf(sf, node),
+          'inline Stack.Screen options re-render the whole navigator on every page render; pass a stable object',
+        );
+      }
+    }
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.importClause;
       const isTypeOnly = Boolean(clause?.isTypeOnly) || (
@@ -757,6 +851,19 @@ export function scanFileSource(relPath, code) {
         node.expression.name.text === 'sendSync'
       ) {
         add('noNewSendSync', lineOf(sf, node), 'avoid synchronous ipcRenderer.sendSync on hot paths');
+      }
+
+      if (
+        inMobile &&
+        rel !== 'apps/mobile/src/device-link/useDeviceLinkActions.ts' &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'useDeviceLink'
+      ) {
+        add(
+          'mobileWholeDeviceLinkSubscription',
+          lineOf(sf, node),
+          'useDeviceLink() re-renders on every presence change; use useDeviceLinkActions() and the selectors in deviceLinkStateStore.ts',
+        );
       }
 
       if (
@@ -977,7 +1084,26 @@ export function scanFileSource(relPath, code) {
     }
 
     if (
-      rel !== 'packages/maker-shared/src/executionPolicy.ts' &&
+      EXECUTION_POLICY_MODE_SCOPES.some((scope) => rel.startsWith(scope)) &&
+      choosesRequesterPermissionMode(ts, sf, node)
+    ) {
+      add(
+        'noAdHocExecutionPolicyGates',
+        lineOf(sf, node),
+        'do not pick a permission mode or skip confirmations by requester identity here; read evaluateImBotTurn / evaluateTurnExecutionPolicy from the unified execution policy controller',
+      );
+    }
+
+    if (rel !== EXECUTION_POLICY_CONTROLLER_REL && comparesRequesterAuthority(ts, node)) {
+      add(
+        'noAdHocExecutionPolicyGates',
+        lineOf(sf, node),
+        'do not classify requesterAuthority outside the unified execution policy controller; use isExternalAutoReviewRequester / evaluateAutoReviewPolicy',
+      );
+    }
+
+    if (
+      rel !== EXECUTION_POLICY_CONTROLLER_REL &&
       ts.isIdentifier(node) &&
       node.text === 'SUBJECT_SEAL'
     ) {
@@ -1080,7 +1206,7 @@ function walkSourceFiles(rootDir, gitFiles) {
 }
 
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b|\buseDeviceLink\s*\(|<Stack\.Screen\b|['"`]gray-matter\b/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];

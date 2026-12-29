@@ -700,6 +700,95 @@ function isToolResultBlock(
   );
 }
 
+const UNPARSED_TOOL_INPUT_KEY = '__unparsedToolInput';
+
+function isToolInputParseFailure(text: string): boolean {
+  const marker = 'InputValidationError:';
+  const start = text.indexOf(marker);
+  return start !== -1 && text.includes('could not be parsed as JSON', start + marker.length);
+}
+
+function hasUnparsedToolInput(input: unknown): boolean {
+  return isPlainObject(input) && Object.prototype.hasOwnProperty.call(input, UNPARSED_TOOL_INPUT_KEY);
+}
+
+function isUnparsedToolUseBlock(block: unknown): block is Record<string, unknown> & { id: string } {
+  return isToolUseBlock(block) && hasUnparsedToolInput(block.input);
+}
+
+function toolResultBlockText(block: Record<string, unknown>): string {
+  const content = block.content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => (isPlainObject(part) && part.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+    .filter(Boolean)
+    .join('\n');
+}
+
+function stripUnparsedToolInputFromParsed(body: Record<string, unknown>): Record<string, unknown> | null {
+  const messages = body.messages;
+  if (!Array.isArray(messages)) return null;
+  const unparsedIds = new Set<string>();
+  let changed = false;
+  const keptMessages: unknown[] = [];
+  for (const msg of messages) {
+    if (!isPlainObject(msg) || !Array.isArray(msg.content)) {
+      keptMessages.push(msg);
+      continue;
+    }
+    let keptContent: unknown[];
+    if (msg.role === 'assistant') {
+      keptContent = msg.content.filter((block) => {
+        if (isUnparsedToolUseBlock(block)) {
+          unparsedIds.add(block.id);
+          return false;
+        }
+        if (isToolUseBlock(block)) unparsedIds.delete(block.id);
+        return true;
+      });
+    } else if (msg.role === 'user') {
+      keptContent = msg.content.filter((block) => {
+        if (!isToolResultBlock(block) || !unparsedIds.delete(block.tool_use_id)) return true;
+        return block.is_error !== true || !isToolInputParseFailure(toolResultBlockText(block));
+      });
+    } else {
+      keptMessages.push(msg);
+      continue;
+    }
+    if (keptContent.length === msg.content.length) {
+      keptMessages.push(msg);
+      continue;
+    }
+    changed = true;
+    if (keptContent.length > 0) keptMessages.push({ ...msg, content: keptContent });
+  }
+  if (!changed) return null;
+  return { ...body, messages: keptMessages };
+}
+
+export function stripUnparsedToolInputFromBody(rawBody: Buffer): Buffer | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+  const stripped = stripUnparsedToolInputFromParsed(parsed);
+  if (stripped === null) return null;
+  try {
+    return Buffer.from(JSON.stringify(stripped), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+export const stripUnparsedToolInput: RequestTransform = (body) => {
+  if (!isPlainObject(body)) return null;
+  return stripUnparsedToolInputFromParsed(body);
+};
+
 function dedupeToolUseIdsInMessages(messages: unknown[]): unknown[] | null {
   const counts = new Map<string, number>();
   for (const msg of messages) {
@@ -1413,14 +1502,27 @@ export function createResponsesReasoningContentRecoveryRule(opts: {
   };
 }
 
+function isResponsesToolOutput(item: unknown): item is { output: unknown[] } {
+  return isPlainObject(item)
+    && (item.type === 'custom_tool_call_output' || item.type === 'function_call_output')
+    && Array.isArray(item.output);
+}
+
+function isInputAudio(part: unknown): boolean {
+  return isPlainObject(part) && part.type === 'input_audio';
+}
+
+export function hasResponsesToolAudio(body: unknown): boolean {
+  return isPlainObject(body) && Array.isArray(body.input)
+    && body.input.some(item => isResponsesToolOutput(item) && item.output.some(isInputAudio));
+}
+
 function replaceResponsesToolAudio(input: unknown[], notice: string): boolean {
   let changed = false;
   for (const item of input) {
-    if (!isPlainObject(item)
-      || (item.type !== 'custom_tool_call_output' && item.type !== 'function_call_output')
-      || !Array.isArray(item.output)) continue;
+    if (!isResponsesToolOutput(item)) continue;
     item.output = item.output.map((part: unknown) => {
-      if (!isPlainObject(part) || part.type !== 'input_audio') return part;
+      if (!isInputAudio(part)) return part;
       changed = true;
       return { type: 'input_text', text: notice };
     });
@@ -1471,13 +1573,31 @@ export function createResponsesCumulativeAudioRecoveryRule(): RecoveryRule {
   };
 }
 
+function isUnsupportedResponsesAudioInput(text: string): boolean {
+  if (!/Audio input is not supported/i.test(text)) return false;
+  const details = text.trim().replace(/^Bad request\r?\n/i, '');
+  const unsupported = /^Audio input is not supported for this request\.$/i;
+  if (!details.startsWith('{')) {
+    return unsupported.test(details.replace(/^(?:unsupported_parameter\r?\n)?(?:invalid_request_error\r?\n)?/, ''));
+  }
+  let frame: unknown;
+  try { frame = JSON.parse(details); } catch { return false; }
+  if (!isPlainObject(frame) || (frame.status != null && frame.status !== 400 && frame.status !== 422)) return false;
+  const error = frame.error ?? (isPlainObject(frame.response) ? frame.response.error : frame);
+  return isPlainObject(error)
+    && (error.type == null || error.type === 'invalid_request_error')
+    && (error.param == null || error.param === 'input')
+    && (error.code == null || error.code === 'unsupported_parameter')
+    && typeof error.message === 'string' && unsupported.test(error.message);
+}
+
 export function createResponsesToolAudioRecoveryRule(opts: {
   onRetry?: RecoveryRule['onRetry'];
 } = {}): RecoveryRule {
   return {
     id: 'responses_tool_audio',
     enabled: () => true,
-    matches: text => /\bAudio input is not available\./i.test(text),
+    matches: text => /\bAudio input is not available\./i.test(text) || isUnsupportedResponsesAudioInput(text),
     strip: stripResponsesToolAudioFromBody,
     useUpstreamModel: true,
     applyOnUnmatchedRetry: false,

@@ -3,7 +3,6 @@ import { CHAT_LOAD_MAX_BACKFILL_PAGES } from '@/chat/chatServerClient';
 import type { MobileMessageRenderItem } from './messageRenderModel';
 
 export const COMPANION_FIRST_UNREAD_CONTEXT_PX = 64;
-export const COMPANION_UNREAD_SETTLE_FRAMES = 90;
 export const COMPANION_UNREAD_BACKFILL_PAGES = CHAT_LOAD_MAX_BACKFILL_PAGES;
 
 let companionEntryVisits = 0;
@@ -41,11 +40,15 @@ export function companionUnreadMayPrecedeLoaded(
   items: readonly MobileMessageRenderItem[],
   readAt: number,
 ): boolean {
+  let unknownBefore = true;
   for (const item of items) {
+    if (item.type === 'history_gap') unknownBefore = true;
     const stamp = companionReplyTime(item);
-    if (stamp !== undefined) return stamp > readAt;
+    if (stamp === undefined) continue;
+    if (stamp > readAt) return unknownBefore;
+    unknownBefore = false;
   }
-  return true;
+  return unknownBefore;
 }
 
 export function companionEntryUsesReadMark(options: {
@@ -77,14 +80,16 @@ export function useCompanionEntry(
     companionEntryVisits += 1;
     visitRef.current = {
       scope: visitScope,
-      settled: readMarkSettled,
+      settled: readMarkSettled && readAt !== undefined,
       entry: { visit: `${visitScope}:${companionEntryVisits}`, ...(readAt !== undefined ? { readAt } : {}) },
     };
     return visitRef.current.entry;
   }
-  if ((!current.settled || current.entry.readAt === undefined) && readAt !== undefined && readAt !== current.entry.readAt) {
-    current.entry = { visit: current.entry.visit, readAt };
+  if (!current.settled) {
+    if (readAt !== undefined && readAt !== current.entry.readAt) {
+      current.entry = { visit: current.entry.visit, readAt };
+    }
+    if (readMarkSettled && current.entry.readAt !== undefined) current.settled = true;
   }
-  if (readMarkSettled) current.settled = true;
   return current.entry;
 }

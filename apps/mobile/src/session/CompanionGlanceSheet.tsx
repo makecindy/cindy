@@ -42,7 +42,7 @@ import { useHomeSessionPr } from './HomeSessionInfoMeta';
 import type { HomeSessionPrInfo } from './homeSessionPrStore';
 import { prStatusVisual } from './prStatusVisual';
 import { readTeammateTasks } from './readTeammateTasks';
-import { MobileTaskStatusGlyph } from './HomeTeammateTasks';
+import { MobileTaskStatusGlyph, mobileTaskStatusLabelKey } from './HomeTeammateTasks';
 import {
   classifyMobileTeammateTasks,
   collectMobileGroupAssistantSessions,
@@ -113,11 +113,13 @@ function CollapsibleSection({
   sectionId,
   label,
   count,
+  hint,
   children,
 }: {
   sectionId: CompanionGlanceSectionId;
   label: string;
   count: number;
+  hint?: string;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -141,7 +143,17 @@ function CollapsibleSection({
         </View>
         <Text style={styles.sectionCount} numberOfLines={1}>{count}</Text>
       </Pressable>
-      {collapsed ? null : <View style={styles.card}>{children}</View>}
+      {collapsed ? null : (
+        <View style={styles.card}>
+          {hint ? (
+            <>
+              <Text style={styles.sectionHint} testID={`companion.glance.section.${sectionId}.hint`}>{hint}</Text>
+              <View style={styles.divider} />
+            </>
+          ) : null}
+          {children}
+        </View>
+      )}
     </View>
   );
 }
@@ -151,8 +163,8 @@ function joinRows(rows: ReactNode[], inset: boolean, styles: ReturnType<typeof m
     : [<View key={`divider-${index}`} style={[styles.divider, inset && styles.dividerInset]} />, row]);
 }
 
-function Row({ icon, title, meta, inlineMeta = false, trailing, muted = false, onPress, testID }: {
-  icon?: ReactNode; title: string; meta?: string; inlineMeta?: boolean; trailing?: ReactNode; muted?: boolean; onPress?(): void; testID?: string;
+function Row({ icon, title, meta, inlineMeta = false, trailing, muted = false, onPress, testID, accessibilityLabel }: {
+  icon?: ReactNode; title: string; meta?: string; inlineMeta?: boolean; trailing?: ReactNode; muted?: boolean; onPress?(): void; testID?: string; accessibilityLabel?: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const body = <>
@@ -164,7 +176,7 @@ function Row({ icon, title, meta, inlineMeta = false, trailing, muted = false, o
     {trailing ? <View style={styles.trailing}>{trailing}</View> : null}
   </>;
   if (!onPress) return <View style={[styles.row, inlineMeta && styles.compactRow]} testID={testID}>{body}</View>;
-  return <Pressable accessibilityRole="button" accessibilityLabel={meta ? `${title}, ${meta}` : title} onPress={onPress}
+  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? (meta ? `${title}, ${meta}` : title)} onPress={onPress}
     style={({ pressed }) => [styles.row, inlineMeta && styles.compactRow, pressed && styles.rowPressed]} testID={testID}>{body}</Pressable>;
 }
 
@@ -299,8 +311,9 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       const ownerDeviceId = task.createdBySession?.deviceId ?? taskDeviceId;
       return taskTeammateKey(creator, ownerDeviceId, cloudIds, cindyIds) === target
         || taskTeammateKey(creator, taskDeviceId, cloudIds, cindyIds) === target;
-    }).sort((a, b) => Date.parse(getSessionListActivityAt(b) ?? '') - Date.parse(getSessionListActivityAt(a) ?? '')).slice(0, 30);
+    }).sort((a, b) => Date.parse(getSessionListActivityAt(b) ?? '') - Date.parse(getSessionListActivityAt(a) ?? ''));
   }, [sessions, cloud.actors, cloud.cindyIds, botId, deviceId, sessionId, roster, groups]);
+  const prTasks = useMemo(() => tasks.slice(0, 30), [tasks]);
   const [schedules, setSchedules] = useState<ReadonlyMap<string, ReadonlyMap<string, RemoteSessionScheduleInfo>>>(() => new Map());
   const receiveSchedules = useCallback((id: string, index: ReadonlyMap<string, RemoteSessionScheduleInfo>) => {
     setSchedules(previous => previous.get(id) === index ? previous : new Map(previous).set(id, index));
@@ -317,6 +330,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       remoteResourceConnectionState(status, getPresenceAvailability(id)) !== false;
   }, [deviceId, online, status, getPresenceAvailability, presenceVersion]);
   const [allActive, setAllActive] = useState(false);
+  const [allChannels, setAllChannels] = useState(false);
   const [allSnoozed, setAllSnoozed] = useState(false);
   const [allArchived, setAllArchived] = useState(false);
   const statusVersion = useSyncExternalStore(
@@ -342,10 +356,12 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       const orcaLeadFollowingKeys = collectMobileOrcaLeadFollowingKeys([...cached, ...tasks], hasActiveFollowUp);
       const storeWithRunning = remoteSessionStore as {
         isSessionRunning?: (id: string, devId?: string) => boolean;
+        isSessionStarting?: (id: string) => boolean;
         getPendingInteractions?: (id: string, devId?: string) => unknown[];
       };
       for (const task of tasks) {
-        if (storeWithRunning.isSessionRunning?.(task.id, task.deviceLinkDeviceId ?? undefined) ||
+        if (storeWithRunning.isSessionStarting?.(task.id) ||
+            storeWithRunning.isSessionRunning?.(task.id, task.deviceLinkDeviceId ?? undefined) ||
             schedules.get(task.deviceLinkDeviceId ?? '')?.get(task.id)?.running) {
           runningIds.add(task.id);
         }
@@ -354,8 +370,8 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
         tasks,
         {
           runningSessionIds: runningIds,
-          getLiveActivity: (id, devId) =>
-            remoteSessionStore.getSessionLiveActivity(id, devId) ?? null,
+          getLiveActivity: (id, devId) => storeWithRunning.isSessionStarting?.(id)
+            ? null : remoteSessionStore.getSessionLiveActivity(id, devId) ?? null,
           hasPendingInteraction: (id) =>
             (storeWithRunning.getPendingInteractions?.(id)?.length ?? 0) > 0,
           isDeviceOnline,
@@ -364,6 +380,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
           inboxContext: { projectAliases, orcaLeadFollowingKeys },
         },
         Date.now(),
+        { historyLimit: 30 },
       );
     },
     [tasks, cached, statusVersion, schedules, getAutoRuns, wakeRevision, projectAliases, isDeviceOnline],
@@ -373,11 +390,11 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     setResults(previous => previous[id] === value ? previous : { ...previous, [id]: value }), []);
   const prs = useMemo(() => {
     const unique = new Map<string, HomeSessionPrInfo>();
-    const values = tasks.flatMap(task => { const value = results[taskKey(task)]; return value ? [value, ...(value.additional ?? [])] : []; }).filter((value): value is HomeSessionPrInfo => !!value)
+    const values = prTasks.flatMap(task => { const value = results[taskKey(task)]; return value ? [value, ...(value.additional ?? [])] : []; }).filter((value): value is HomeSessionPrInfo => !!value)
       .sort((a, b) => b.ref.lastSeenAt - a.ref.lastSeenAt);
     for (const value of values) if (!unique.has(prStatusKey(value.ref))) unique.set(prStatusKey(value.ref), value);
     return [...unique.values()];
-  }, [results, tasks]);
+  }, [results, prTasks]);
   const renderTaskRow = (item: MobileTeammateTaskItem) => (
     <RecentTask
       key={taskKey(item.session)}
@@ -387,6 +404,12 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
   );
   const activeVisible = allActive ? taskSummary.sidebarTasks : taskSummary.sidebarTasks.slice(0, TASK_PREVIEW);
   const activeRows = activeVisible.map(renderTaskRow);
+  const idleChannelTasks = useMemo(
+    () => taskSummary.channelTasks.filter(item => item.bucket === null),
+    [taskSummary.channelTasks],
+  );
+  const channelsVisible = allChannels ? idleChannelTasks : idleChannelTasks.slice(0, TASK_PREVIEW);
+  const channelRows = channelsVisible.map(renderTaskRow);
   const snoozedVisible = allSnoozed ? taskSummary.snoozed : taskSummary.snoozed.slice(0, TASK_PREVIEW);
   const snoozedRows = snoozedVisible.map(renderTaskRow);
   const archivedVisible = allArchived ? taskSummary.archived : taskSummary.archived.slice(0, TASK_PREVIEW);
@@ -394,9 +417,9 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
   return <>
     {[...hosts].map(([id, name]) => <TaskReader key={id} deviceId={id} deviceName={name} receive={receiveTasks} />)}
     {[...scheduleHosts].filter(isDeviceOnline).map(id => <TaskScheduleReader key={id} deviceId={id} receive={receiveSchedules} />)}
-    {tasks.map(task => <PrReader key={taskKey(task)} task={task} receive={receive} />)}
+    {prTasks.map(task => <PrReader key={taskKey(task)} task={task} receive={receive} />)}
     {activeRows.length ? (
-      <CollapsibleSection sectionId="active" label={t('devices.glance.recentTasks')} count={taskSummary.sidebarTasks.length}>
+      <CollapsibleSection sectionId="active" label={t('devices.glance.recentTasks')} count={taskSummary.sidebarTasks.length} hint={t('devices.glance.activeTasksHint')}>
         {joinRows(activeRows, true, styles)}
         {taskSummary.sidebarTasks.length > TASK_PREVIEW ? (
           <FoldRow
@@ -433,6 +456,20 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
             open={allArchived}
             onPress={() => setAllArchived(value => !value)}
             testID="companion.glance.tasks.more"
+          />
+        ) : null}
+      </CollapsibleSection>
+    ) : null}
+    {channelRows.length ? (
+      <CollapsibleSection sectionId="channels" label={t('devices.glance.channelSessions')} count={idleChannelTasks.length}>
+        {joinRows(channelRows, true, styles)}
+        {idleChannelTasks.length > TASK_PREVIEW ? (
+          <FoldRow
+            inset
+            label={t(allChannels ? 'devices.glance.showLess' : 'devices.glance.showMore')}
+            open={allChannels}
+            onPress={() => setAllChannels(value => !value)}
+            testID="companion.glance.channels.more"
           />
         ) : null}
       </CollapsibleSection>
@@ -492,10 +529,14 @@ function PrReader({ task, receive }: { task: RemoteSession; receive(id: string, 
 
 function RecentTask({ item, onOpen }: { item: MobileTeammateTaskItem; onOpen(): void }) {
   const { t } = useTranslation();
+  const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+  const statusLabelKey = mobileTaskStatusLabelKey(item.status, item.unreadDone);
+  const statusLabel = statusLabelKey ? t(statusLabelKey) : null;
   return (
     <Row
       icon={<MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} size={iconSize.md} />}
-      title={item.session.title?.trim() || t('devices.list.unnamedTitle')}
+      title={title}
+      accessibilityLabel={[title, statusLabel].filter(Boolean).join(', ')}
       inlineMeta
       onPress={onOpen}
       testID="companion.glance.task"
@@ -574,6 +615,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   sectionLabel: {
     color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold,
     paddingHorizontal: spacing.lg, paddingBottom: spacing.sm - 1,
+  },
+  sectionHint: {
+    color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular,
+    paddingHorizontal: spacing.lg, paddingVertical: spacing.sm,
   },
   card: { backgroundColor: colors.sheetActionSurface, borderRadius: 26, overflow: 'hidden' },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginLeft: spacing.lg },

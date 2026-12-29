@@ -513,6 +513,217 @@ describe('application-owned session lifecycle', () => {
     expect(await storage.list()).toEqual([]);
     await maker.shutdown();
   });
+
+  it('closes only local application sessions for the requested engine and leaves device-hosted ones running', async () => {
+    const storage = createStorage();
+    const localCodexHandle = createHandle({ id: 'local-codex' });
+    localCodexHandle.close = vi.fn(async () => {});
+    const localClaudeHandle = createHandle({ id: 'local-claude' });
+    localClaudeHandle.close = vi.fn(async () => {});
+    const remoteCodexHandle = createHandle({ id: 'remote-codex' });
+    remoteCodexHandle.close = vi.fn(async () => {});
+    const maker = new Maker({
+      agents: {
+        codex: createAgent(async () => localCodexHandle),
+        'claude-code': createAgent(async () => localClaudeHandle),
+      },
+      storage,
+      logger: createLogger(),
+      startDeviceAgentSession: async () => remoteCodexHandle,
+    });
+    try {
+      await maker.startLocalAgentSession('codex', {
+        sessionId: 'local-codex-app',
+        workingDir: '/repo',
+        model: 'm',
+        [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: false },
+      });
+      await maker.startLocalAgentSession('claude-code', {
+        sessionId: 'local-claude-app',
+        workingDir: '/repo',
+        model: 'm',
+        [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: false },
+      });
+      await maker.startLocalAgentSession('codex', {
+        sessionId: 'remote-codex-app',
+        workingDir: '/repo',
+        model: 'm',
+        [LOCAL_AGENT_CLIENT]: { agentDeviceId: 'share:peer', url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: true },
+      });
+
+      await maker.closeLocalAgentSessionsForEngine('codex');
+      expect(localCodexHandle.close).toHaveBeenCalledTimes(1);
+      expect(localClaudeHandle.close).not.toHaveBeenCalled();
+      expect(remoteCodexHandle.close).not.toHaveBeenCalled();
+    } finally {
+      await maker.shutdown();
+    }
+  });
+
+  it('closes locally hosted sessions for the target engine without touching other engines or remote tasks', async () => {
+    const storage = createStorage();
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((resolve) => { releaseClose = resolve; });
+    let closedAwaited = false;
+    const hostedClaudeHandle = createHandle({ id: 'hosted-claude', agentKind: 'claude-code' });
+    hostedClaudeHandle.close = vi.fn(async () => {
+      await closeGate;
+      closedAwaited = true;
+    });
+    const hostedCodexHandle = createHandle({ id: 'hosted-codex', agentKind: 'codex' });
+    hostedCodexHandle.close = vi.fn(async () => {});
+    const remoteClaudeHandle = createHandle({ id: 'remote-claude', agentKind: 'claude-code' });
+    remoteClaudeHandle.close = vi.fn(async () => {});
+    const maker = new Maker({
+      agents: {
+        'claude-code': createAgent(async () => hostedClaudeHandle),
+        codex: createAgent(async () => hostedCodexHandle),
+      },
+      storage,
+      logger: createLogger(),
+      startDeviceAgentSession: async () => remoteClaudeHandle,
+    });
+    const deviceHosted = {
+      workingDir: '/repo',
+      extraDirs: [],
+      writableDirs: [],
+      platform: 'darwin' as const,
+      shell: 'zsh',
+      isGitRepo: false,
+      tunnelUrl: 'http://127.0.0.1:1',
+      tunnelToken: 't',
+      mcpServers: [],
+    };
+    try {
+      const hostedClaude = await maker.startHostedAgentSession('claude-code', {
+        workingDir: '/shadow',
+        model: 'm',
+        deviceHosted,
+      });
+      const hostedCodex = await maker.startHostedAgentSession('codex', {
+        workingDir: '/shadow',
+        model: 'm',
+        deviceHosted,
+      });
+      await maker.startLocalAgentSession('claude-code', {
+        sessionId: 'remote-claude-app',
+        workingDir: '/repo',
+        model: 'm',
+        [LOCAL_AGENT_CLIENT]: { agentDeviceId: 'share:peer', url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: true },
+      });
+
+      const teardown = maker.closeLocalAgentSessionsForEngine('claude-code');
+      await Promise.resolve();
+      expect(hostedClaudeHandle.close).toHaveBeenCalledTimes(1);
+      expect(closedAwaited).toBe(false);
+      releaseClose();
+      await teardown;
+      expect(closedAwaited).toBe(true);
+      expect(hostedCodexHandle.close).not.toHaveBeenCalled();
+      expect(remoteClaudeHandle.close).not.toHaveBeenCalled();
+
+      await hostedClaude.close();
+      expect(hostedClaudeHandle.close).toHaveBeenCalledTimes(1);
+      await hostedCodex.close();
+      expect(hostedCodexHandle.close).toHaveBeenCalledTimes(1);
+    } finally {
+      await maker.shutdown();
+    }
+  });
+
+  it('keeps failed hosted closes retryable and drains pending local startups for the target engine', async () => {
+    let releaseStorageCreate!: () => void;
+    const storageCreateGate = new Promise<void>((resolve) => { releaseStorageCreate = resolve; });
+    const baseStorage = createStorage();
+    const storage: SessionStorage = {
+      ...baseStorage,
+      create: async (meta) => {
+        await storageCreateGate;
+        return baseStorage.create(meta);
+      },
+    };
+    let hostedCloseAttempts = 0;
+    const hostedHandle = createHandle({ id: 'hosted-retry', agentKind: 'claude-code' });
+    hostedHandle.close = vi.fn(async () => {
+      hostedCloseAttempts += 1;
+      if (hostedCloseAttempts === 1) throw new Error('close_timeout');
+    });
+    const activeHandle = createHandle({ id: 'pending-active', agentKind: 'claude-code' });
+    activeHandle.close = vi.fn(async () => {});
+    let releaseLocalAppStart!: () => void;
+    const localAppStartGate = new Promise<void>((resolve) => { releaseLocalAppStart = resolve; });
+    const localAppHandle = createHandle({ id: 'pending-local-app', agentKind: 'claude-code' });
+    localAppHandle.close = vi.fn(async () => {});
+    let claudeStartCount = 0;
+    const maker = new Maker({
+      agents: {
+        'claude-code': createAgent(async (opts) => {
+          claudeStartCount += 1;
+          if (opts.deviceHosted) return hostedHandle;
+          if (opts[LOCAL_AGENT_CLIENT]) {
+            await localAppStartGate;
+            return localAppHandle;
+          }
+          return activeHandle;
+        }),
+      },
+      storage,
+      logger: createLogger(),
+    });
+    try {
+      const hosted = await maker.startHostedAgentSession('claude-code', {
+        workingDir: '/shadow',
+        model: 'm',
+        deviceHosted: {
+          workingDir: '/repo',
+          extraDirs: [],
+          writableDirs: [],
+          platform: 'darwin',
+          shell: 'zsh',
+          isGitRepo: false,
+          tunnelUrl: 'http://127.0.0.1:1',
+          tunnelToken: 't',
+          mcpServers: [],
+        },
+      });
+      await expect(hosted.close()).rejects.toThrow('close_timeout');
+      expect(hostedHandle.close).toHaveBeenCalledTimes(1);
+
+      const pendingActive = maker.createSession({
+        id: 'late-active-claude',
+        agentKind: 'claude-code',
+        workingDir: '/repo',
+        model: 'm',
+      });
+      const pendingLocalApp = maker.startLocalAgentSession('claude-code', {
+        sessionId: 'late-local-app-claude',
+        workingDir: '/repo',
+        model: 'm',
+        [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: false },
+      });
+
+      let drainFinished = false;
+      const drain = maker.closeLocalAgentSessionsForEngine('claude-code').then(() => {
+        drainFinished = true;
+      });
+      await Promise.resolve();
+      expect(drainFinished).toBe(false);
+
+      releaseStorageCreate();
+      releaseLocalAppStart();
+      await Promise.all([pendingActive, pendingLocalApp, drain]);
+
+      expect(claudeStartCount).toBe(3);
+      expect(hostedHandle.close).toHaveBeenCalledTimes(2);
+      expect(localAppHandle.close).toHaveBeenCalledTimes(1);
+      expect(maker.listActiveSessions().map((s) => s.id)).toContain('late-active-claude');
+
+      await hosted.close();
+      expect(hostedHandle.close).toHaveBeenCalledTimes(2);
+    } finally {
+      await maker.shutdown();
+    }
+  });
   it('stores the ordinary recovery mode from the first write for a visible application task', async () => {
     const storage = createStorage();
     const create = vi.spyOn(storage, 'create');
@@ -754,6 +965,31 @@ describe('Maker local Pi package generation fence', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(await storage.get('hook-race')).toBeNull();
     expect(maker.listActiveSessions()).toEqual([]);
+  });
+
+  it('does not publish a remote Worker whose release patch is rejected during startup', async () => {
+    const entered = createDeferred();
+    const released = createDeferred();
+    const handle = createHandle({ id: 'released-during-start' });
+    handle.setVendorOptions = vi.fn(async () => { throw new Error('release patch rejected'); });
+    const storage = createStorage();
+    const maker = new Maker({
+      agents: { codex: createAgent(async () => handle) }, storage, logger: createLogger(),
+      lifecycleHooks: {
+        async onStartSucceeded() { entered.resolve(); await released.promise; },
+        async beforeSessionPublish(session) { await session.setVendorOptions({ orcaRemoteWorker: false }); },
+      },
+    });
+    const create = () => maker.createSession({ id: 'startup-release', agentKind: 'codex',
+      workingDir: '/repo', model: 'm', vendorOptions: { orcaRemoteWorker: true } });
+    try {
+      const starting = create();
+      await entered.promise;
+      released.resolve();
+      await expect(starting).rejects.toThrow('release patch rejected');
+      expect(maker.getSession('startup-release')).toBeUndefined();
+      expect(await storage.get('startup-release')).toBeNull();
+    } finally { await maker.shutdown(); }
   });
 
   it('publishes a local Pi startup when generation stays unchanged across async hooks', async () => {
@@ -1911,6 +2147,32 @@ describe('Maker before-start lifecycle hook', () => {
 });
 
 describe('Maker start-option lifecycle hooks', () => {
+  it.each([false, true])('passes the prepared options to the turn hook after worker checks (remote=%s)', async remote => {
+    const order: string[] = [];
+    let prepared: CreateSessionOptions | undefined;
+    const handle = createHandle({ id: 'worker-turn' });
+    handle.send = async () => { order.push('send'); };
+    const maker = new Maker({
+      agents: { codex: createAgent(async () => handle) }, storage: createStorage(), logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions(_, options) { prepared = options; },
+        async beforeSessionPublish() { order.push('verify'); },
+        async beforeTurn(_session, _signal, start) {
+          expect(start).toBe(prepared);
+          order.push('turn');
+        },
+      },
+    });
+    try {
+      const session = await maker.createSession({ id: 'worker-turn', agentKind: 'codex',
+        workingDir: '/repo', model: 'm', vendorOptions: { orcaRemoteWorker: remote } });
+      expect(prepared).toBeDefined();
+      expect(order).toEqual(remote ? ['verify'] : []);
+      await session.send('first');
+      expect(order).toEqual(remote ? ['verify', 'verify', 'turn', 'send'] : ['turn', 'send']);
+    } finally { await maker.shutdown(); }
+  });
+
   it('prepares mutable start options before the agent and marks success before publish', async () => {
     const order: string[] = [];
     const startSession = vi.fn(async (opts: CreateSessionOptions) => {
@@ -5346,6 +5608,7 @@ describe('ordinary task on-demand checkout', () => {
       await session.send('What changed?');
       expect(f.start.mock.calls[0][0]).toMatchObject({ readOnlyTools: true, extraDirs: [], writableDirs: [] });
       expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('snapshot_read') }), expect.anything());
+      expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('snapshot_log') }), expect.anything());
       f.read.push({ type: 'done', data: {} });
       await vi.waitFor(() => expect(terminal).toHaveLength(1));
       expect(f.query.snapshot.activate).not.toHaveBeenCalled();

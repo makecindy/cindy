@@ -3,6 +3,7 @@ import path from 'node:path';
 import { revokeOpenAiAccounts } from './openAiPause.js';
 import { parse as parseToml } from 'smol-toml';
 import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
+import { subscriptionUsageFingerprint } from './usageFingerprint.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { clearCodexModelSnapshot, readSavedCodexModelAccount, restoreCodexModelSnapshot, saveCodexModelSnapshot } from './codexModelSnapshot.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
@@ -15,7 +16,7 @@ import { getCodexHome } from '../maker-host/codex-home-path.js';
 import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { hardenLocalCredentialDirectory } from '../security/localCredentialDirProtection.js';
-import { type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-core';
+import { type AgentSessionHandle, type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-core';
 import type { AgentKind } from '@cindy/model-providers';
 import { readAccountBeforeSend } from './remotePreflight.js';
 import { matchScopedWindowForModel, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
@@ -44,11 +45,15 @@ import {
 import { clearSubscriptionAccountCooling, readSubscriptionAccountCooling, writeSubscriptionAccountCooling } from '../provider-group/coolingStore.js';
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_LOCAL_PROVISIONAL_MS } from '../provider-group/router.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
+import { readProviderInsufficientQuotaResetAt } from '../../shared/usageLimitRecovery.js';
+import { hasExplicitPaymentRequiredText, readProviderBillingCode } from '@cindy/maker-shared/error-redaction';
+import { isPiSubscriptionModelId } from '@cindy/maker-shared/subscription-selection';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import { providerGroupCodexUsageSnapshot } from '../provider-group/usage.js';
 import { codexLimitBucketKey, GENERIC_BUCKET_KEYS, matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
+  hasLiveClaudeQuotaWindow,
   mergeClaudeSubscriptionUsageSnapshot,
   mergeClaudeSubscriptionUsageDuringRead,
   parseClaudeSdkRateLimitInfo,
@@ -77,7 +82,6 @@ import {
   accountDirectory,
   accountOwnerPrefix,
   defaultPool,
-  deleteAccountBindings,
   readPool,
   readLegacyCodexAccountId,
   readLegacyCodexProviderId,
@@ -151,12 +155,21 @@ import {
   nextExponentialBackoffMs,
   shouldRefreshAdaptiveQuota,
 } from '../usage/adaptiveQuotaRefresh.js';
+import {
+  classifyClaudeUsageFailure,
+  effectiveClaudeUsageBackoffUntil,
+  isClaudeUsageAuthHeld,
+  isClaudeUsageHeldByPresence,
+  jitterClaudeUsageTiming,
+  nextClaudeUsageBackoff,
+} from '../usage/claudeUsageRefreshPolicy.js';
+import { getSystemPresence } from '../sleepAware.js';
 import { subscriptionUsageView, SUBSCRIPTION_USAGE_TTL_MS } from './usageView.js';
 import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
-  clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
+  clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { poolAccountModelAvailable, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -165,6 +178,9 @@ const log = desktopMakerLogger.child('subscription-accounts');
 
 const LONG_LIVED_TOKEN_LIFETIME_MS = 365 * 86_400_000;
 const ACCOUNT_SNAPSHOT_TTL_MS = 30_000;
+const NEAR_RESERVE_USAGE_TTL_MS = 30_000;
+const NEAR_RESERVE_BUFFER_PERCENT = 10;
+const ACCOUNT_SNAPSHOT_SWR_MAX_AGE_MS = 10 * 60_000;
 const ACCOUNT_SNAPSHOT_FAILURE_TTL_MS = 3_000;
 const CODEX_RETRY_CREDENTIAL_LOG_INTERVAL_MS = 60_000;
 type CodexSelectionQuota = 'read' | 'recent' | 'known';
@@ -177,6 +193,7 @@ const OVERLOAD_PROACTIVE_HOLD_MAX_MS = 60 * 60_000;
 const OVERLOAD_PROACTIVE_DECAY_MS = 2 * 60 * 60_000;
 const USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT = 5;
 const COOLING_WINDOW_RESET_MATCH_TOLERANCE_MS = 5 * 60_000;
+const ACCOUNT_LIMIT_COOLING_SCOPE = 'model:__account_billing_limit__';
 
 interface OverloadProbationEntry {
   until: number;
@@ -276,7 +293,7 @@ interface PublishedSubscriptionCatalog {
 interface OwnerRuntime {
   owner: string;
   cache: Map<string, AccountSnapshot>;
-  flights: Map<string, { promise: Promise<AccountSnapshot>; forceUsage: boolean; early?: Promise<AccountSnapshot | null> }>;
+  flights: Map<string, { promise: Promise<AccountSnapshot>; forceUsage: ForceUsageMode; passiveUsage?: PassiveUsageRead; early?: Promise<AccountSnapshot | null> }>;
   running: Map<string, Set<string>>;
   pendingStarts: Map<string, { accountId: string; token: string; until: number }>;
   lastPicked: Map<string, string>;
@@ -287,14 +304,7 @@ interface OwnerRuntime {
   tokenMutationEpoch: Map<string, number>;
   storedLoginReadSeq: number;
   codexRetryCredentialLogAt: Map<string, number>;
-  usageThrottle: Map<string, {
-    identity: string | undefined;
-    backoffMs: number;
-    backoffUntil: number;
-    failedRetryAt: number;
-    activitySeq: number;
-    refreshedActivitySeq: number;
-  }>;
+  usageThrottle: Map<string, UsageThrottle>;
   quotaCooling: Map<string, Record<string, number>>;
   quotaCoolingLoadedAt: number;
   quotaCoolingMeta: Map<string, Record<string, CoolingScopeMeta>>;
@@ -447,8 +457,7 @@ function currentRuntime(): OwnerRuntime {
 }
 const keyOf = (provider: SubscriptionProvider, id: string) => `${provider}:${id}`;
 function usageFingerprint(provider: SubscriptionProvider, info: AccountSnapshot): string | undefined {
-  return provider === 'openai' ? info.accountKey : info.auth.identity
-    ? createHash('sha256').update(`claude-usage:${info.auth.identity}`).digest('hex').slice(0, 16) : undefined;
+  return subscriptionUsageFingerprint(provider, { accountKey: info.accountKey, identity: info.auth.identity });
 }
 
 function isCurrentRuntime(state: OwnerRuntime): boolean {
@@ -602,6 +611,7 @@ function accountCoolingScopes(
       state.quotaCoolingMeta.delete(key);
     }
     for (const [scope, until] of Object.entries(scopes)) {
+      if (scope === ACCOUNT_LIMIT_COOLING_SCOPE) continue;
       merged[scope] = Math.max(merged[scope] ?? 0, until);
     }
   }
@@ -731,7 +741,7 @@ function reconcileCoolingWithUsage(
     const peerUsage = peerId !== id ? state.cache.get(key)?.usage : undefined;
     const cleared: string[] = [];
     for (const [scope, until] of entries) {
-      if (!scope) continue;
+      if (!scope || scope === ACCOUNT_LIMIT_COOLING_SCOPE) continue;
       let meta = metaByScope?.[scope];
       const observed = coolingScopeProvenanceForUsages(provider, scope, [usage, ...priorUsages, peerUsage], now);
       const nextDedicatedBucket = observed.dedicatedBucket ?? meta?.dedicatedBucket;
@@ -1236,14 +1246,7 @@ export function observeSubscriptionAccountUsage(
     if (throttle && throttle.identity === cached.auth.identity) {
       throttle.activitySeq += 1;
     } else {
-      state.usageThrottle.set(key, {
-        identity: cached.auth.identity,
-        backoffMs: 0,
-        backoffUntil: 0,
-        failedRetryAt: 0,
-        activitySeq: 1,
-        refreshedActivitySeq: 0,
-      });
+      state.usageThrottle.set(key, { ...createUsageThrottle(cached.auth.identity), activitySeq: 1 });
     }
   }
   void persistUsage(state, provider, key.slice(provider.length + 1), next);
@@ -1259,7 +1262,15 @@ function eventOwnedClaudeUsage(usage: NonNullable<Usage['claudeUsage']> | null |
   if (!usage) return usage;
   const owned = <T extends { utilizationSource?: string }>(window: T | null | undefined) =>
     window ? { ...window, utilizationSource: 'unified-headers' as const } : window;
-  return { ...usage, fiveHour: owned(usage.fiveHour), sevenDay: owned(usage.sevenDay), source: 'unified-headers' as const };
+  return {
+    ...usage,
+    fiveHour: owned(usage.fiveHour),
+    sevenDay: owned(usage.sevenDay),
+    ...(usage.scoped
+      ? { scoped: usage.scoped.map(window => ({ ...window, utilizationSource: 'unified-headers' as const })) }
+      : {}),
+    source: 'unified-headers' as const,
+  };
 }
 function checkLongLivedTokenAccount(
   state: OwnerRuntime,
@@ -1384,22 +1395,63 @@ function claudeUsageResetTimesMs(snapshot: Usage['claudeUsage'] | null | undefin
   return out;
 }
 
-function hasLiveClaudeQuotaWindow(snapshot: Usage['claudeUsage'] | null | undefined, nowMs: number): boolean {
-  if (!snapshot) return false;
-  const live = (w: { utilization?: unknown; resetsAt?: number | null } | null | undefined) =>
-    typeof w?.utilization === 'number'
-    && Number.isFinite(w.utilization)
-    && (w.resetsAt == null || !Number.isFinite(w.resetsAt) || w.resetsAt <= 0 || w.resetsAt * 1000 > nowMs);
-  return live(snapshot.fiveHour) || live(snapshot.sevenDay)
-    || (snapshot.scoped ?? []).some((w) => live(w));
+interface UsageThrottle {
+  identity: string | undefined;
+  backoffMs: number;
+  backoffUntil: number;
+  failedRetryAt: number;
+  activitySeq: number;
+  refreshedActivitySeq: number;
+  authFailedSeq?: number;
+  jitterSample: number;
 }
 
-function usageThrottleFor(state: OwnerRuntime, key: string, identity: string | undefined) {
+type PassiveUsageRead = 'attended' | 'background';
+type ForceUsageMode = boolean | 'reset';
+
+function passiveUsageRank(passive?: PassiveUsageRead): number {
+  return passive === 'background' ? 2 : passive === 'attended' ? 1 : 0;
+}
+
+function createUsageThrottle(identity: string | undefined): UsageThrottle {
+  return {
+    identity, backoffMs: 0, backoffUntil: 0, failedRetryAt: 0,
+    activitySeq: 0, refreshedActivitySeq: 0, jitterSample: 0,
+  };
+}
+
+function usageThrottleFor(state: OwnerRuntime, key: string, identity: string | undefined): UsageThrottle {
   const existing = state.usageThrottle.get(key);
   if (existing && existing.identity === identity) return existing;
-  const created = { identity, backoffMs: 0, backoffUntil: 0, failedRetryAt: 0, activitySeq: 0, refreshedActivitySeq: 0 };
+  const created = createUsageThrottle(identity);
   state.usageThrottle.set(key, created);
   return created;
+}
+
+function claudeUsageEffectiveBackoffUntil(throttle: UsageThrottle): number {
+  return effectiveClaudeUsageBackoffUntil({
+    authFailedSeq: throttle.authFailedSeq,
+    activitySeq: throttle.activitySeq,
+    backoffUntil: throttle.backoffUntil,
+  });
+}
+
+function claudeUsageEffectiveFailedRetryAt(throttle: UsageThrottle): number {
+  return effectiveClaudeUsageBackoffUntil({
+    authFailedSeq: throttle.authFailedSeq,
+    activitySeq: throttle.activitySeq,
+    backoffUntil: throttle.failedRetryAt,
+  });
+}
+
+function claudeUsageRefreshHeld(throttle: UsageThrottle, passive: PassiveUsageRead): boolean {
+  return isClaudeUsageAuthHeld(throttle.authFailedSeq, throttle.activitySeq)
+    || claudeUsageEffectiveBackoffUntil(throttle) > Date.now()
+    || isClaudeUsageHeldByPresence({
+      presence: getSystemPresence(),
+      background: passive === 'background',
+      hasActivity: throttle.activitySeq > throttle.refreshedActivitySeq,
+    });
 }
 
 function deferredSnapshot() {
@@ -1444,22 +1496,22 @@ function openAiObservedUsageAt(cached: AccountSnapshot | undefined): number | un
 function usageReusable(
   provider: SubscriptionProvider,
   current: AccountSnapshot | undefined,
-  throttle: ReturnType<typeof usageThrottleFor> | undefined,
-  passiveUsage: boolean,
+  throttle: UsageThrottle | undefined,
+  passiveUsage: PassiveUsageRead | undefined,
+  nearReservePercent = 0,
 ): boolean {
-  const fresh = current?.usageAt !== undefined && Date.now() - current.usageAt < SUBSCRIPTION_USAGE_TTL_MS;
-  if (!throttle) return fresh;
-  if (!passiveUsage) return provider === 'anthropic' ? (throttle.failedRetryAt > Date.now() || fresh) : fresh;
-  return !shouldRefreshAdaptiveQuota({
-    now: Date.now(),
-    lastRefreshAt: provider === 'openai' ? (openAiObservedUsageAt(current) ?? 0) : (current?.usageAt ?? 0),
-    hasActivitySinceRefresh: throttle.activitySeq > throttle.refreshedActivitySeq,
-    resetsAtMs: provider === 'anthropic'
-      ? claudeUsageResetTimesMs(current?.usage?.claudeUsage)
-      : openAiUsageResetTimesMs(current?.usage?.codexUsage),
-    backoffUntil: throttle.backoffUntil,
-    timing: provider === 'anthropic' ? ADAPTIVE_QUOTA_TIERS.claudeCli : ADAPTIVE_QUOTA_TIERS.openAiSubscription,
-  });
+  if (throttle && passiveUsage === 'background' && provider === 'openai') {
+    return !shouldRefreshAdaptiveQuota({
+      now: Date.now(),
+      lastRefreshAt: openAiObservedUsageAt(current) ?? 0,
+      hasActivitySinceRefresh: throttle.activitySeq > throttle.refreshedActivitySeq,
+      resetsAtMs: openAiUsageResetTimesMs(current?.usage?.codexUsage),
+      backoffUntil: throttle.backoffUntil,
+      timing: ADAPTIVE_QUOTA_TIERS.openAiSubscription,
+    });
+  }
+  const ttl = nearReservePercent > 0 ? NEAR_RESERVE_USAGE_TTL_MS : SUBSCRIPTION_USAGE_TTL_MS;
+  return current?.usageAt !== undefined && Date.now() - current.usageAt < ttl;
 }
 
 function passiveOpenAiSnapshotTtl(
@@ -1501,24 +1553,43 @@ async function snapshot(
   provider: SubscriptionProvider,
   id: string,
   force = false,
-  forceUsage = false,
+  forceUsage: ForceUsageMode = false,
   quota: CodexSelectionQuota = 'read',
-  passiveUsage = false,
+  passiveUsage?: PassiveUsageRead,
+  staleWhileRevalidate = false,
+  notifyUsageChange = false,
+  recheckUsage = false,
+  nearReservePercent = 0,
 ): Promise<AccountSnapshot> {
   assertOwner(state);
   const key = keyOf(provider, id);
   const cached = state.cache.get(key);
-  const passiveTtl = passiveUsage && provider === 'openai'
+  const now = Date.now();
+  const passiveTtl = passiveUsage === 'background' && provider === 'openai'
     ? passiveOpenAiSnapshotTtl(state, key, cached) : undefined;
+  const passiveOpenAiUsageFresh = passiveUsage && provider === 'openai' && cached?.auth.authenticated === true
+    && !cached.unavailable && !cached.quotaPending && cached.usageAt !== undefined
+    && now - cached.usageAt < SUBSCRIPTION_USAGE_TTL_MS;
   const ttl = cached?.unavailable ? cached.retryDelayMs ?? ACCOUNT_SNAPSHOT_FAILURE_TTL_MS
-    : passiveTtl ?? ACCOUNT_SNAPSHOT_TTL_MS;
-  if (!force && cached && Date.now() - cached.at < ttl
-    && (!cached.quotaPending || selectionMayUseSnapshot(cached, quota, Date.now()))
+    : passiveTtl ?? (passiveOpenAiUsageFresh ? SUBSCRIPTION_USAGE_TTL_MS : ACCOUNT_SNAPSHOT_TTL_MS);
+  if (!force && !forceUsage && !recheckUsage && cached && now - cached.at < ttl
+    && (!cached.quotaPending || selectionMayUseSnapshot(cached, quota, now))
     && (id !== 'default' || defaultAccountBound(provider))) return cached;
+  if (!force && !forceUsage && staleWhileRevalidate && cached && !cached.unavailable
+    && (!cached.quotaPending
+      || selectionMayUseSnapshot(cached, quota, now)
+      || (cached.usageAt !== undefined && now - cached.usageAt < ACCOUNT_SNAPSHOT_SWR_MAX_AGE_MS))
+    && (id !== 'default' || defaultAccountBound(provider))
+    && now - cached.at < ACCOUNT_SNAPSHOT_SWR_MAX_AGE_MS) {
+    if (!state.flights.has(key)) {
+      void snapshot(state, provider, id, false, false, quota, passiveUsage, false, true).catch(() => undefined);
+    }
+    return cached;
+  }
   const readCurrent = async (reading: Promise<AccountSnapshot>): Promise<AccountSnapshot> => {
     const result = await reading;
     if (provider === 'anthropic' && id === 'default')
-      return state.cache.get(key) ?? snapshot(state, provider, id, false, forceUsage);
+      return state.cache.get(key) ?? snapshot(state, provider, id, false, forceUsage, quota, passiveUsage);
     return result;
   };
   const usableEarly = (entry: AccountSnapshot | null): entry is AccountSnapshot => {
@@ -1533,9 +1604,17 @@ async function snapshot(
       const early = await pending.early;
       if (usableEarly(early)) return early;
     }
-    if (!forceUsage || pending.forceUsage) return readCurrent(pending.promise);
+    const pendingStricter = provider === 'anthropic'
+      && pending.forceUsage !== true
+      && passiveUsageRank(pending.passiveUsage) > passiveUsageRank(passiveUsage);
+    const pendingCoversUsage = !pendingStricter && (
+      !forceUsage
+      || pending.forceUsage === true
+      || (forceUsage === 'reset' && pending.forceUsage === 'reset')
+    );
+    if (pendingCoversUsage) return readCurrent(pending.promise);
     await pending.promise;
-    return snapshot(state, provider, id, force, forceUsage, quota);
+    return snapshot(state, provider, id, force, forceUsage, quota, passiveUsage, false, notifyUsageChange, pendingStricter);
   }
   const directory = directoryFor(provider, id);
   const defaultCodexAuthEpoch = state.defaultCodexAuthEpoch;
@@ -1561,7 +1640,7 @@ async function snapshot(
           : undefined);
         const merged = provider === 'openai' && !imported && !expectedIdentity
           && !(id === 'default' && legacyCodexDefault(provider))
-          && !usageReusable('openai', cached, matchedUsageThrottle(state, key, cached?.auth.identity), passiveUsage)
+          && !usageReusable('openai', cached, matchedUsageThrottle(state, key, cached?.auth.identity), passiveUsage, nearReservePercent)
           ? readNativeCodexAccountAndUsage(directory)
           : undefined;
         let auth: AccountSnapshot['auth'] = merged
@@ -1654,10 +1733,49 @@ async function snapshot(
           ? usageThrottleFor(state, key, auth.identity)
           : undefined;
         const attemptSeq = usageThrottle?.activitySeq ?? 0;
-        const reuseUsage =
-          !forceUsage &&
+        const manualForceUsage = forceUsage === true;
+        const resetDueUsage = forceUsage === 'reset';
+        const claudeHeld = !manualForceUsage && provider === 'anthropic' && !!usageThrottle && (
+          passiveUsage || resetDueUsage
+            ? claudeUsageRefreshHeld(usageThrottle, passiveUsage ?? 'attended')
+              || (resetDueUsage && !passiveUsage && claudeUsageEffectiveFailedRetryAt(usageThrottle) > Date.now())
+            : getSystemPresence() === 'asleep'
+        );
+        const nearReserveActive = provider === 'anthropic' && nearReservePercent > 0 && !!usageThrottle
+          && usageThrottle.activitySeq > usageThrottle.refreshedActivitySeq
+          && sameAccount(current) && current?.usage?.claudeUsage != null
+          && (() => {
+            const now = Date.now();
+            const threshold = nearReservePercent + NEAR_RESERVE_BUFFER_PERCENT;
+            const globalLeft = providerGroupMemberUsageState(current.usage, undefined, now, 'claude-code').minWindowLeft;
+            if (globalLeft != null && globalLeft <= threshold) return true;
+            const scoped = current.usage.claudeUsage.scoped ?? [];
+            return scoped.some(window =>
+              Number.isFinite(window.utilization)
+              && (!window.resetsAt || window.resetsAt * 1000 > now)
+              && Math.max(0, Math.min(100, 100 - window.utilization)) <= threshold,
+            );
+          })();
+        const claudeUsageReuseTtlMs = nearReserveActive ? NEAR_RESERVE_USAGE_TTL_MS : SUBSCRIPTION_USAGE_TTL_MS;
+        const reuseUsage = claudeHeld || (
+          !manualForceUsage &&
           sameAccount(current) &&
-          usageReusable(provider, current, usageThrottle, passiveUsage);
+          (provider === 'anthropic' && usageThrottle
+            ? resetDueUsage
+              ? false
+              : passiveUsage
+                ? !shouldRefreshAdaptiveQuota({
+                    now: Date.now(),
+                    lastRefreshAt: current?.usageAt ?? 0,
+                    hasActivitySinceRefresh: usageThrottle.activitySeq > usageThrottle.refreshedActivitySeq,
+                    resetsAtMs: claudeUsageResetTimesMs(current?.usage?.claudeUsage),
+                    backoffUntil: claudeUsageEffectiveBackoffUntil(usageThrottle),
+                    timing: jitterClaudeUsageTiming(ADAPTIVE_QUOTA_TIERS.claudeCli, usageThrottle.jitterSample),
+                  })
+                : (claudeUsageEffectiveFailedRetryAt(usageThrottle) > Date.now()
+                  || (current?.usageAt !== undefined && Date.now() - current.usageAt < claudeUsageReuseTtlMs))
+            : !resetDueUsage && usageReusable('openai', current, usageThrottle, passiveUsage, nearReservePercent))
+        );
         if (early && auth.authenticated && !reuseUsage
           && !(id === 'default' && state.defaultCodexAuthEpoch !== defaultCodexAuthEpoch)) {
           assertOwner(state);
@@ -1682,27 +1800,49 @@ async function snapshot(
         if (!auth.authenticated || reuseUsage) merged?.skipUsage();
         if (auth.authenticated) {
           if (reuseUsage) {
-            usage = current?.usage;
-            codexErrorReason = current?.codexErrorReason;
+            usage = sameAccount(current) ? current?.usage : undefined;
+            codexErrorReason = sameAccount(current) ? current?.codexErrorReason : undefined;
           } else {
             usageReadStartedAt = Date.now();
+            let claudeFailure: ReturnType<typeof classifyClaudeUsageFailure> = 'other';
+            if (provider === 'anthropic' && usageThrottle) usageThrottle.jitterSample = Math.random();
             merged?.requestUsage();
-            const reading = merged
-              ? merged.usage
-              : readNativeAccountUsage(provider, directory);
+            const reading = merged ? merged.usage : readNativeAccountUsage(provider, directory);
             const readingError = merged
               ? merged.usageError
               : reading.then(() => undefined, (error: unknown) => error);
-            usage = await reading.catch(() => undefined).then(value => {
+            usage = await reading.catch((error: unknown) => {
+              if (provider === 'openai') codexErrorReason = codexAccountErrorReason(error);
+              else claudeFailure = classifyClaudeUsageFailure(error);
+              return undefined;
+            }).then(value => {
+                const throttleStillCurrent = !!usageThrottle
+                  && state.usageThrottle.get(key) === usageThrottle
+                  && (provider !== 'anthropic'
+                    || !(id === 'default' && state.defaultClaudeAuthEpoch !== defaultClaudeAuthEpoch));
                 if (!value || (provider === 'anthropic' && value.claudeUsage === null)) {
-                  if (usageThrottle) {
+                  if (throttleStillCurrent && usageThrottle) {
                     const failedNow = Date.now();
-                    usageThrottle.backoffMs = nextExponentialBackoffMs(
-                      usageThrottle.backoffMs,
-                      provider === 'anthropic' ? ADAPTIVE_QUOTA_TIERS.claudeCli : ADAPTIVE_QUOTA_TIERS.openAiSubscription,
-                    );
-                    usageThrottle.backoffUntil = failedNow + usageThrottle.backoffMs;
-                    usageThrottle.failedRetryAt = failedNow + SUBSCRIPTION_USAGE_TTL_MS;
+                    if (provider === 'anthropic') {
+                      const next = nextClaudeUsageBackoff({
+                        kind: claudeFailure,
+                        backoffMs: usageThrottle.backoffMs,
+                        timing: ADAPTIVE_QUOTA_TIERS.claudeCli,
+                        sample: Math.random(),
+                      });
+                      usageThrottle.backoffMs = next.backoffMs;
+                      usageThrottle.backoffUntil = failedNow + next.delayMs;
+                      usageThrottle.failedRetryAt = claudeFailure === 'other'
+                        ? failedNow + SUBSCRIPTION_USAGE_TTL_MS : usageThrottle.backoffUntil;
+                      usageThrottle.authFailedSeq = claudeFailure === 'auth' ? attemptSeq : undefined;
+                    } else {
+                      usageThrottle.backoffMs = nextExponentialBackoffMs(
+                        usageThrottle.backoffMs,
+                        ADAPTIVE_QUOTA_TIERS.openAiSubscription,
+                      );
+                      usageThrottle.backoffUntil = failedNow + usageThrottle.backoffMs;
+                      usageThrottle.failedRetryAt = failedNow + SUBSCRIPTION_USAGE_TTL_MS;
+                    }
                   }
                   const latest = state.cache.get(key);
                   const prior = sameAccount(latest) && latest?.usage ? latest
@@ -1721,10 +1861,11 @@ async function snapshot(
                 if (typeof probeStartedAt === 'number' && Number.isFinite(probeStartedAt) && probeStartedAt > 0) {
                   usageReadStartedAt = probeStartedAt;
                 }
-                if (usageThrottle) {
+                if (throttleStillCurrent && usageThrottle) {
                   usageThrottle.backoffMs = 0;
                   usageThrottle.backoffUntil = 0;
                   usageThrottle.failedRetryAt = 0;
+                  if (provider === 'anthropic') usageThrottle.authFailedSeq = undefined;
                   usageThrottle.refreshedActivitySeq = Math.max(
                     usageThrottle.refreshedActivitySeq,
                     attemptSeq,
@@ -1879,11 +2020,13 @@ async function snapshot(
     if (provider === 'anthropic') publishClaudeCatalogChange(state);
     else if (!availabilityChanged) publishCodexCatalogChange(state);
     if (availabilityChanged) changed(provider);
-    else if (coolingCleared) changed(provider, undefined, 'usage');
+    else if (coolingCleared || (notifyUsageChange && observedUsage && !isDeepStrictEqual(previousUsage, result.usage))) {
+      changed(provider, undefined, 'usage');
+    }
     noteSignInEvidence(state, provider, previous, result);
     return result;
   })();
-  state.flights.set(key, { promise: flight, forceUsage, ...(early ? { early: early.promise } : {}) });
+  state.flights.set(key, { promise: flight, forceUsage, passiveUsage, ...(early ? { early: early.promise } : {}) });
   void flight
     .finally(() => {
       state.flights.delete(key);
@@ -2025,7 +2168,9 @@ export function listSubscriptionPoolSources(providerId: string): LocalSubscripti
         ...(accountKey ? { accountKey } : {}),
         paused: account.paused,
         running: state.running.get(keyOf(found.kind, account.id))?.size ?? 0,
-        usable: !account.paused && !disconnected && (!cached || (cached.auth.authenticated && !cached.unavailable)),
+        usable: !account.paused && !disconnected
+          && (account.id !== 'default' || defaultAccountBound(found.kind))
+          && (!cached || (cached.auth.authenticated && !cached.unavailable)),
         ...(supportedModelIds ? { supportedModelIds } : {}),
       };
     });
@@ -2102,6 +2247,7 @@ export function validateRoutedSubscriptionAccount(providerId: string, accountId:
     : !native ? 'not-in-target-pool'
       : cached?.unavailable ? 'account-read-failed'
         : native.paused || disconnectedFor(pool, ref.kind, accountId) || cached?.auth.authenticated === false
+          || (accountId === 'default' && !defaultAccountBound(ref.kind))
           ? 'unavailable' : null;
   if (status) log.warn('subscription route account could not be selected', { reason: status });
   return status === null;
@@ -2131,17 +2277,6 @@ export async function resetRoutedTaskSubscriptionAccount(
     await restoreTask().catch(() => log.warn('subscription task binding rollback failed', { sessionId }));
     throw error;
   }
-}
-
-export async function clearSessionSubscriptionAccount(
-  sessionId: string,
-  providerId: string,
-): Promise<boolean> {
-  const ref = resolveSubscriptionPoolProvider(providerId);
-  if (!ref) return false;
-  if (!readAccountBinding(`task:${sessionId}`, ref.kind)) return false;
-  await deleteAccountBindings([`task:${sessionId}`], ref.kind);
-  return true;
 }
 
 export function subscriptionProviderAccountKeys(providerId: string): string[] | undefined {
@@ -2180,6 +2315,7 @@ export function resetDefaultSubscriptionClaudeDiscovery(authenticated: boolean):
   const state = currentRuntime();
   state.defaultClaudeAuthEpoch += 1;
   state.claudeModels.delete('default');
+  state.usageThrottle.delete(keyOf('anthropic', 'default'));
   const previous = state.cache.get(keyOf('anthropic', 'default'));
   if (authenticated) state.cache.delete(keyOf('anthropic', 'default'));
   else state.cache.set(keyOf('anthropic', 'default'), { auth: { authenticated: false }, at: Date.now() });
@@ -2499,14 +2635,17 @@ export async function refreshSubscriptionPoolCodexModels(
         const mapped = mapCodexAppServerModelsToCatalog(models).map(model => {
           const known = cached.get(model.id);
           if (!known) return model;
+          const supportsAudioInput = model.supportsAudioInput ?? known.supportsAudioInput;
           return { ...model,
             ...(known.contextWindowVerified ? { contextWindow: known.contextWindow, contextWindowVerified: true,
               contextWindowMax: known.contextWindowMax } : {}),
             ...(known.supportsImageInput !== undefined ? { supportsImageInput: known.supportsImageInput } : {}),
+            ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
             discoveredMetadata: {
               ...model.discoveredMetadata,
               ...(known.contextWindowVerified ? { contextWindow: known.contextWindow } : {}),
               ...(known.supportsImageInput !== undefined ? { supportsImageInput: known.supportsImageInput } : {}),
+              ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
             },
           };
         });
@@ -2745,9 +2884,15 @@ export async function disconnectSubscriptionPool(provider: SubscriptionProvider)
 }
 export function refreshSubscriptionPool(
   providerId: string,
-  forceUsage = false,
+  forceUsage: ForceUsageMode = false,
 ): Promise<SubscriptionPoolView> {
   return readSubscriptionPoolView(providerId, false, undefined, forceUsage);
+}
+export function readSubscriptionPoolInBackground(
+  providerId: string,
+  resetDue = false,
+): Promise<SubscriptionPoolView> {
+  return readSubscriptionPoolView(providerId, false, undefined, resetDue ? 'reset' : false, undefined, false, true);
 }
 export function readLegacySubscriptionPoolUsage(
   provider: SubscriptionProvider,
@@ -2784,7 +2929,7 @@ export async function readSubscriptionSessionUsage(provider: SubscriptionProvide
 export async function readSubscriptionTaskUsage(
   provider: SubscriptionProvider,
   keys: { sessionId?: string | null; nativeSessionId?: string | null; providerId?: string | null },
-  options: { fresh?: boolean; boundOnly?: boolean } = {},
+  options: { fresh?: boolean; boundOnly?: boolean; nearReservePercent?: number } = {},
 ): Promise<Usage | null | undefined> {
   const state = currentRuntime();
   assertOwner(state);
@@ -2807,7 +2952,7 @@ export async function readSubscriptionTaskUsage(
         && readAccountBinding(bindingKey, provider)?.accountId === binding.accountId;
     };
     if (!current()) return null;
-    const info = await snapshot(state, provider, binding.accountId, fresh, fresh);
+    const info = await snapshot(state, provider, binding.accountId, fresh, fresh, 'read', undefined, false, false, false, options.nearReservePercent ?? 0);
     assertOwner(state);
     if (!current() || !info.auth.authenticated) return null;
     return info.usage ?? null;
@@ -2851,9 +2996,23 @@ export async function readBoundSubscriptionBelowReserve(
   }
   const usage = await readSubscriptionTaskUsage(ref.kind, {
     sessionId, nativeSessionId, providerId,
-  }, { boundOnly: true });
+  }, { boundOnly: true, nearReservePercent: reservePercent });
   if (!usage) return undefined;
   return poolBoundBelowReserve(ref.kind, usage, model, reservePercent, Date.now());
+}
+
+export async function readLegacySubscriptionBelowReserve(
+  provider: SubscriptionProvider,
+  model: string | undefined,
+  reservePercent: number,
+): Promise<boolean | undefined> {
+  if (reservePercent <= 0) return false;
+  const state = currentRuntime();
+  assertOwner(state);
+  const info = await snapshot(state, provider, 'default', false, false, 'read', undefined, false, false, false, reservePercent);
+  assertOwner(state);
+  if (!info.auth.authenticated || !info.usage) return undefined;
+  return poolBoundBelowReserve(provider, info.usage, model ?? '', reservePercent, Date.now());
 }
 
 function runtimeWithSwitchableSibling(provider: SubscriptionProvider, accountId: string): OwnerRuntime | null {
@@ -2909,10 +3068,11 @@ export function readSubscriptionAccountBlocked(
   return readSubscriptionAccountBlockReason(provider, accountId, model, agent) !== null;
 }
 
-export async function readSubscriptionPoolModelAvailability(
+async function evaluateSubscriptionPoolModelAvailability(
   providerId: string,
   model: string,
-  options: { remote?: boolean; ownComputer?: boolean } = {},
+  options: { remote?: boolean; ownComputer?: boolean },
+  quotaOnly: boolean,
 ): Promise<boolean | null> {
   const found = poolFor(providerId);
   if (!found) return null;
@@ -2932,33 +3092,64 @@ export async function readSubscriptionPoolModelAvailability(
   const current = providerAccounts(provider, latest.accounts, ref.providerId);
   if (current.length < 2) return false;
   if (accountProfileGroups(state, provider, current).length < 2) return null;
+  const now = Date.now();
+  const inputFor = (account: SubscriptionAccountConfig, info: AccountSnapshot | undefined) => ({
+    provider, model, now, paused: account.paused,
+    facts: info ? { authenticated: info.auth.authenticated, unavailable: info.unavailable, usage: info.usage } : null,
+    cooled: () => !!accountCooling(state, provider, account.id, model),
+    signingIn: () => [...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === account.id),
+    defaultUnbound: () => account.id === 'default' && !defaultAccountBound(provider),
+    supportsModel: () => codexAccountSupportsModel(state, account.id, model),
+    legacyAllowed: () => {
+      const imported = provider === 'openai' ? readLegacyCodexProviderId(account.id) : undefined;
+      return !imported || !!legacyAccess?.legacyCodexAccountCanRun(imported, model, {
+        remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
+      });
+    },
+  });
+  if (quotaOnly) {
+    let hasUnknown = false;
+    for (const account of current) {
+      const index = members.findIndex((a) => a.id === account.id);
+      if (index < 0) {
+        hasUnknown = true;
+        continue;
+      }
+      const status = poolAccountModelQuotaAvailability(inputFor(account, infos[index]));
+      if (status === true) return true;
+      if (status === null) hasUnknown = true;
+    }
+    return hasUnknown ? null : false;
+  }
   return current.some((account) => {
     const index = members.findIndex((a) => a.id === account.id);
     if (index < 0) return false;
-    const info = infos[index];
-    return poolAccountModelAvailable({
-      provider, model, now: Date.now(), paused: account.paused,
-      facts: info ? { authenticated: info.auth.authenticated, unavailable: info.unavailable, usage: info.usage } : null,
-      cooled: () => !!accountCooling(state, provider, account.id, model),
-      signingIn: () => [...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === account.id),
-      defaultUnbound: () => account.id === 'default' && !defaultAccountBound(provider),
-      supportsModel: () => codexAccountSupportsModel(state, account.id, model),
-      legacyAllowed: () => {
-        const imported = provider === 'openai' ? readLegacyCodexProviderId(account.id) : undefined;
-        return !imported || !!legacyAccess?.legacyCodexAccountCanRun(imported, model, {
-          remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
-        });
-      },
-    });
+    return poolAccountModelAvailable(inputFor(account, infos[index]));
   });
+}
+
+export async function readSubscriptionPoolModelAvailability(
+  providerId: string,
+  model: string,
+  options: { remote?: boolean; ownComputer?: boolean } = {},
+): Promise<boolean | null> {
+  return evaluateSubscriptionPoolModelAvailability(providerId, model, options, false);
+}
+
+export async function readSubscriptionPoolModelQuotaAvailability(
+  providerId: string,
+  model: string,
+  options: { remote?: boolean; ownComputer?: boolean } = {},
+): Promise<boolean | null> {
+  return evaluateSubscriptionPoolModelAvailability(providerId, model, options, true);
 }
 
 const ACCOUNT_SWITCH_PROBE_BUDGET_MS = 2_000;
 
 export async function readSubscriptionSessionAccount(
   provider: SubscriptionProvider,
-  keys: { sessionId?: string; nativeSessionId?: string; model?: string; legacyProviderId?: string; routeProviderId?: string },
-  options: { remote?: boolean; ownComputer?: boolean } = {},
+  keys: { sessionId?: string; nativeSessionId?: string; model?: string; legacyProviderId?: string; routeProviderId?: string; bindingOnly?: true },
+  options: { remote?: boolean; ownComputer?: boolean; reservePercent?: number } = {},
 ): Promise<SubscriptionSessionAccountView> {
   const switchDeadline = performance.now() + ACCOUNT_SWITCH_PROBE_BUDGET_MS;
   const state = currentRuntime();
@@ -3001,6 +3192,7 @@ export async function readSubscriptionSessionAccount(
         acquireSubscriptionAccount(destination, keys.model, [], false, {
           remote: options.remote === true, ownComputer: options.ownComputer === true,
           includeApiKeys: true, exclude: new Set([accountId]), planQuotaOnly, dryRun: true,
+          ...(options.reservePercent ? { reservePercent: options.reservePercent } : {}),
         }).then(() => true),
         new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), budget); }),
       ]);
@@ -3018,7 +3210,8 @@ export async function readSubscriptionSessionAccount(
   ]
     .filter(Boolean)
     .map((key) => readAccountBinding(key, provider))
-    .find(Boolean) ?? (legacyAccountId ? { accountId: legacyAccountId } : undefined)
+    .find(Boolean) ?? (keys.bindingOnly ? undefined : inferredBinding());
+  const inferredBinding = () => (legacyAccountId ? { accountId: legacyAccountId } : undefined)
     ?? ((requestedRef.providerId !== provider || keys.nativeSessionId) && pinnedOwnAccount(requestedRef)
       ? { accountId: pinnedOwnAccount(requestedRef)! } : undefined);
   const binding = resolveBinding();
@@ -3030,13 +3223,14 @@ export async function readSubscriptionSessionAccount(
     return { providerId: provider, state: 'unavailable', ...routeEcho,
       ...(await canReplace(binding.accountId, requestedRoute) ? { replacementProviderId: requestedRoute } : {}) };
   const members = providerAccounts(provider, pool.accounts, requestedRoute);
-  const onlyDefault =
-    !pool.disconnected && members.length === 1 && members[0].id === 'default' && !members[0].paused;
+  const isLoneDefault = (accounts: SubscriptionAccountConfig[]) =>
+    !pool.disconnected && accounts.length === 1 && accounts[0].id === 'default' && !accounts[0].paused;
+  const onlyDefault = isLoneDefault(members) || (!!keys.bindingOnly && isLoneDefault(pool.accounts));
   if (!binding)
     return {
       providerId: provider,
       ...routeEcho,
-      state: onlyDefault || keys.nativeSessionId ? 'legacy' : 'unassigned',
+      state: onlyDefault || (keys.nativeSessionId && !keys.bindingOnly) ? 'legacy' : 'unassigned',
     };
   const api = provider === 'openai' ? apiKeyPoolMember(binding.accountId) : undefined;
   if (api) {
@@ -3070,7 +3264,7 @@ export async function readSubscriptionSessionAccount(
     return { providerId: provider, state: 'unavailable', ...routeEcho,
       ...(replacement ? { replacementProviderId: destination } : {}) };
   }
-  const info = await snapshot(state, provider, config.id);
+  const info = await snapshot(state, provider, config.id, false, false, 'read', undefined, false, false, false, options.reservePercent ?? 0);
   assertOwner(state);
   const usage = providerGroupMemberUsageState(
     info.usage ?? {},
@@ -3080,7 +3274,10 @@ export async function readSubscriptionSessionAccount(
   );
   const blockReason = keys.model !== undefined && !config.paused
     ? readSubscriptionAccountBlockReason(provider, config.id, keys.model) : null;
-  const blocked = blockReason !== null;
+  const boundReserve = options.reservePercent && options.reservePercent > 0 && keys.model !== undefined
+    ? poolBoundBelowReserve(provider, info.usage ?? {}, keys.model, options.reservePercent, Date.now()) === true
+    : false;
+  const blocked = blockReason !== null || boundReserve;
   const switchAvailable = (blocked || config.paused)
     && await canReplace(config.id, undefined, blockReason === 'plan-exhausted');
   const latestPool = readPool(provider);
@@ -3125,13 +3322,15 @@ export async function readSubscriptionSessionAccount(
 }
 
 export async function canSwitchHostedSubscriptionAccount(
-  providerId: string, sessionId: string, model: string,
+  providerId: string, sessionId: string, model: string, reservePercent?: number, nativeSessionId?: string,
 ): Promise<boolean> {
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) return false;
   const view = await readSubscriptionSessionAccount(ref.kind, {
     sessionId, model, routeProviderId: providerId,
-  }, { remote: true });
+    ...(ref.kind === 'anthropic' && nativeSessionId && readAccountBinding(`native:${nativeSessionId}`, ref.kind)
+      ? { nativeSessionId } : {}),
+  }, { remote: true, ...(reservePercent ? { reservePercent } : {}) });
   return hasSamePoolReplacement(view, providerId);
 }
 
@@ -3272,7 +3471,7 @@ export async function readSubscriptionPoolUsage(
 export async function readSubscriptionPoolResetAt(
   provider: SubscriptionProvider,
   keys: { providerId?: string | null; agentKind: string; modelId?: string | null },
-  options: { fresh?: boolean } = {},
+  options: { fresh?: boolean; onAvailable?: () => void } = {},
 ): Promise<number | null> {
   const routeId = keys.providerId || provider;
   const found = poolFor(routeId);
@@ -3307,7 +3506,10 @@ export async function readSubscriptionPoolResetAt(
   for (const entry of active) {
     const usage = providerGroupMemberUsageState(entry.info.usage ?? {}, normalizedModel, now, agent);
     const cooling = accountCooling(state, provider, entry.id, keys.modelId ?? undefined);
-    if (!usage.limited && !cooling) return null;
+    if (!usage.limited && !cooling) {
+      options.onAvailable?.();
+      return null;
+    }
     const resetAt = usage.limited
       ? (usage.resetAtMs !== null ? Math.max(usage.resetAtMs, cooling?.until ?? 0) : null)
       : cooling!.until;
@@ -3329,7 +3531,7 @@ export async function readSubscriptionPoolAccountUsages(
   const state = currentRuntime();
   const accounts = servingAccounts(found).filter((account) => !account.paused);
   const infos = await Promise.all(
-    accounts.map((a) => snapshot(state, provider, a.id, false, false, 'read', true)),
+    accounts.map((a) => snapshot(state, provider, a.id, false, false, 'read', 'attended')),
   );
   assertOwner(state);
   const latestFound = poolFor(providerId);
@@ -3389,17 +3591,24 @@ export function readSubscriptionPool(
   previewDefault = false,
   taskId?: string,
   nativeSessionId?: string,
-  options: { passive?: boolean } = {},
+  options?: { staleWhileRevalidate?: boolean; forceRefresh?: boolean; passive?: boolean },
 ): Promise<SubscriptionPoolView> {
-  return readSubscriptionPoolView(providerId, previewDefault, taskId, false, nativeSessionId, options.passive === true);
+  const forceUsage = options?.forceRefresh === true;
+  const staleWhileRevalidate = options?.staleWhileRevalidate === true && !forceUsage;
+  const passive = options?.passive === true && !forceUsage;
+  return readSubscriptionPoolView(
+    providerId, previewDefault, taskId, forceUsage, nativeSessionId, staleWhileRevalidate, false, passive,
+  );
 }
 
 async function readSubscriptionPoolView(
   providerId: string,
   previewDefault: boolean,
   taskId?: string,
-  forceUsage = false,
+  forceUsage: ForceUsageMode = false,
   nativeSessionId?: string,
+  staleWhileRevalidate = false,
+  background = false,
   passive = false,
 ): Promise<SubscriptionPoolView> {
   const state = currentRuntime();
@@ -3417,6 +3626,9 @@ async function readSubscriptionPoolView(
     (account) => (previewDefault && account.id === 'default')
       || accountProviderId(provider, account.id) === ref.providerId || account.id === bound,
   );
+  const passiveRead = passive || background;
+  const passiveUsage: PassiveUsageRead | undefined = passiveRead ? 'background'
+    : staleWhileRevalidate ? 'attended' : undefined;
   const accounts = await Promise.all(
     listed.map(async (account) => {
       const preview = previewDefault && account.id === 'default';
@@ -3431,9 +3643,11 @@ async function readSubscriptionPoolView(
               const errorReason = provider === 'openai' ? codexAccountErrorReason(error) : undefined;
               return { auth: { authenticated: false }, codexErrorReason: errorReason, unavailable: true, at: Date.now() };
             })
-          : passive && account.paused
-            ? pausedAccountSnapshot(state, provider, account)
-            : await snapshot(state, provider, account.id, forceUsage, forceUsage, 'read', passive);
+        : passiveRead && account.paused
+          ? pausedAccountSnapshot(state, provider, account)
+          : await snapshot(
+            state, provider, account.id, forceUsage === true, forceUsage, 'read', passiveUsage, staleWhileRevalidate,
+          );
       const usage = providerGroupMemberUsageState(
         info.usage ?? {},
         undefined,
@@ -3507,7 +3721,7 @@ async function readSubscriptionPoolView(
   assertOwner(state);
   const visibleAccounts = accountProfileGroups(state, provider, accounts, account => account.accountKey).map(group => {
     const representative = group.find(account => account.id === bound)
-      ?? (passive ? group.find(account => !account.paused) : undefined)
+      ?? (passiveRead ? group.find(account => !account.paused) : undefined)
       ?? group[0];
     if (group.length === 1) return representative;
     const limit = Math.min(...group.map(effectiveConcurrencyLimit));
@@ -3656,6 +3870,12 @@ export async function readRemoteSubscriptionAccountHandoff(
   return remote;
 }
 
+function handoffAgentKind(agentKind: string): AgentKind | undefined {
+  if (agentKind === 'cc' || agentKind === 'claude-code') return 'claude-code';
+  if (agentKind === 'codex' || agentKind === 'pi') return agentKind;
+  return undefined;
+}
+
 export async function needsSubscriptionAccountHandoff(
   sessionId: string,
   row: RemoteTaskAccountRow,
@@ -3684,17 +3904,30 @@ export async function needsSubscriptionAccountHandoff(
   const binding = readAccountBinding(`task:${sessionId}`, provider)
     ?? readAccountBinding(`native:${row.sdkSessionId}`, provider);
   if (!binding && provider === 'openai' && !legacyCodexDefault(provider)) return false;
+  const agent = handoffAgentKind(row.agentKind);
+  const apiKeyAgent = provider === 'openai' && (agent === 'codex' || agent === 'pi') ? agent : undefined;
+  const acquireCandidate = (providerId: string) => apiKeyAgent
+    ? acquireSubscriptionAccount(providerId, row.model ?? undefined, [], false, {
+      includeApiKeys: true, agent: apiKeyAgent, resuming: false,
+    })
+    : acquireSubscriptionAccount(providerId, row.model ?? undefined, [], false, {
+      ...(agent ? { agent } : {}), resuming: false,
+    });
   if (binding && local && local.providerId !== (binding.via ?? provider)
     && accountProviderId(provider, binding.accountId) !== local.providerId) {
-    const candidate = await acquireSubscriptionAccount(local.providerId, row.model ?? undefined, [], false, { resuming: false });
+    const candidate = await acquireCandidate(local.providerId);
     candidate?.release();
     return true;
   }
   const id = binding?.accountId ?? 'default';
-  if (!id || !pool.accounts.some(a => a.id === id && a.paused)) return false;
+  const pausedBound = !!id && (pool.accounts.some(a => a.id === id && a.paused)
+    || (!!apiKeyAgent && apiKeyPoolMember(id)?.paused === true));
+  if (!pausedBound) return false;
   const owner = accountProviderId(provider, id);
-  if ((pool.disconnected && owner === provider) || providerAccounts(provider, pool.accounts, owner).length < 2) return false;
-  const candidate = await acquireSubscriptionAccount(owner, row.model ?? undefined, [], false, { resuming: false });
+  const memberCount = providerAccounts(provider, pool.accounts, owner).length
+    + (apiKeyAgent ? apiKeyPoolMembers(owner).length : 0);
+  if ((pool.disconnected && owner === provider) || memberCount < 2) return false;
+  const candidate = await acquireCandidate(owner);
   candidate?.release();
   return true;
 }
@@ -3711,7 +3944,7 @@ export interface SubscriptionAccountLease {
   pinned: boolean;
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
   observeSuccess?(model?: string): void;
-  changeModel(model: string, apply: () => Promise<void>): Promise<void>;
+  changeModel(model: string, apply: () => Promise<void>, handle?: Pick<AgentSessionHandle, 'id' | 'model'>): Promise<void>;
   bind(keys: string[], beforeWrite?: () => void): Promise<void>;
   reserveForTask(taskId: string): void;
   running(active: boolean): void;
@@ -3855,7 +4088,11 @@ export async function acquireSubscriptionAccount(
     if (apiKeyPoolMember(id)) return;
     const readStartedAt = performance.now();
     const verifyLinked = !options.dryRun && scoped.some(account => account.id === id && account.linkedLogin);
-    const info = await snapshot(state, provider, id, verifyLinked, false, options.dryRun || options.planQuotaOnly ? 'read' : quota);
+    const info = await snapshot(
+      state, provider, id, verifyLinked, false,
+      options.dryRun || options.planQuotaOnly ? 'read' : quota,
+      undefined, false, false, false, options.reservePercent ?? 0,
+    );
     if (retryIdentity && id === retryIdentity.accountId && info.auth.authenticated
       && !info.unavailable && info.accountKey === retryIdentity.accountKey) {
       retryCredentialCurrent = await readRetryCredentialGuard(id, retryIdentity.accountKey);
@@ -3887,6 +4124,16 @@ export async function acquireSubscriptionAccount(
     if (imported && legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
       remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
     }) !== true) return true;
+    const boundReserve = options.reservePercent ?? 0;
+    if (boundReserve > 0 && info.usage) {
+      const usage = providerGroupMemberUsageState(
+        info.usage,
+        provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model,
+        Date.now(),
+        agent,
+      );
+      if (usage.limited || (usage.minWindowLeft != null && usage.minWindowLeft <= boundReserve)) return true;
+    }
     return false;
   };
   const currentBoundConfig = binding && accountsFor(readPool(provider)?.accounts ?? [], selectionProvider)
@@ -3958,18 +4205,25 @@ export async function acquireSubscriptionAccount(
       );
       const cooling = !control && info?.auth.authenticated && (!binding || rebind) && distinctAccounts >= 2
         ? accountCooling(state, provider, a.id, model) : undefined;
-      const baseAdmissible = !loggingIn && info?.auth.authenticated === true
+      const accountReady = !loggingIn && info?.auth.authenticated === true
         && !(options.userSettingsLoaded === false && settingsTokenWithoutLogin(info.auth))
-        && (!createdImage || (info.codexImageAuth === true && !info.unavailable))
-        && (!needsModelMembership || codexAccountSupportsModel(state, a.id, model))
+        && (!createdImage || (info.codexImageAuth === true && !info.unavailable));
+      const missingModel = accountReady && needsModelMembership && !codexAccountSupportsModel(state, a.id, model);
+      const baseAdmissible = accountReady && !missingModel
         && (control || !imported || legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
           remote: options.remote === true, ownComputer: options.ownComputer === true,
           newRoute: (!binding || rebind) && !options.resuming,
         }) === true);
       const authCooled = cooling !== undefined
         && accountProfilePeers(state, provider, a.id).some(peer => (state.authCoolingUntil.get(keyOf(provider, peer)) ?? 0) > now);
+      const accountLimitCooled = cooling !== undefined
+        && accountProfilePeers(state, provider, a.id).some(peer => {
+          const scopes = state.quotaCooling.get(keyOf(provider, peer));
+          return (scopes?.[ACCOUNT_LIMIT_COOLING_SCOPE] ?? 0) > now
+            || (scopes?.[''] ?? 0) > now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
+        });
       const planQuotaCooling = provider === 'openai' && !control && !a.paused && baseAdmissible
-        && !usage.limited && cooling !== undefined && !cooling.modelLimited && !authCooled;
+        && !usage.limited && cooling !== undefined && !cooling.modelLimited && !authCooled && !accountLimitCooled;
       const overloadHold = !control && planQuotaOnly && baseAdmissible && (!binding || rebind) && distinctAccounts >= 2
         && accountOverloadProbation(state, provider, a.id, model);
       const reservePercent = options.reservePercent ?? 0;
@@ -3980,6 +4234,7 @@ export async function acquireSubscriptionAccount(
         cooling,
         planQuotaCooling,
         belowReserve,
+        missingModel,
         isApiKey: false,
         paused: control ? false : a.paused,
         key: a.id,
@@ -4069,6 +4324,17 @@ export async function acquireSubscriptionAccount(
       const reserveCandidates = member ? [member] : members.filter(a => !a.paused && !grouped.exclude.has(a.id));
       if (!control && reserveCandidates.some(a => 'belowReserve' in a && a.belowReserve)) {
         throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+      }
+      if (needsModelMembership && options.agent === 'pi' && options.resuming === false && !options.dryRun
+        && isPiSubscriptionModelId(model)
+        && reserveCandidates.length && reserveCandidates.every(a => {
+          if (!('missingModel' in a) || !a.missingModel || a.paused || a.unavailable) return false;
+          const catalog = state.codexModels.get(a.id);
+          const info = state.cache.get(keyOf(provider, a.id));
+          return info && catalog?.confirmedAt !== undefined && catalog.models.length > 0
+            && sameCodexModelAccount(catalog, info);
+        })) {
+        throw new Error(`Model '${model}' is unavailable in the current Pi catalog.`);
       }
       if (provider === 'openai' && agent === 'codex' && !control && !options.remote && !options.dryRun && !options.capability) {
         const candidates = pinned ? members.filter(a => a.id === pinned)
@@ -4291,6 +4557,21 @@ export async function acquireSubscriptionAccount(
       }
     }
   };
+  const revalidateLiveCodexAccount = async (accountKey: string) => {
+    const assertBindingCurrent = () => {
+      assertDispatchable();
+      if (released || directoryFor(provider, selected) !== accountConfigDir || keys.some(key => {
+        const binding = readAccountBinding(key, provider);
+        return binding?.accountId !== selected || (binding.via ?? provider) !== ref.providerId;
+      })) throw codexAccountReadRetryIdentityChanged();
+    };
+    assertBindingCurrent();
+    const credentialCurrent = await readRetryCredentialGuard(selected, accountKey);
+    return () => {
+      assertBindingCurrent();
+      assertRetryCredential(accountKey, credentialCurrent);
+    };
+  };
   return {
     logicalModel,
     ...(scoped.find(account => account.id === selected)?.linkedLogin ? {
@@ -4323,21 +4604,9 @@ export async function acquireSubscriptionAccount(
           || identity.accountKey !== liveCodexAccountKey || !keys.includes(identity.nativeKey)) {
           throw codexAccountReadRetryIdentityChanged();
         }
-        const assertBindingCurrent = () => {
-          assertDispatchable();
-          if (released || directoryFor(provider, selected) !== accountConfigDir || keys.some(key => {
-            const binding = readAccountBinding(key, provider);
-            return binding?.accountId !== selected || (binding.via ?? provider) !== identity.providerId;
-          })) throw codexAccountReadRetryIdentityChanged();
-        };
-        assertBindingCurrent();
-        const credentialCurrent = await readRetryCredentialGuard(selected, identity.accountKey);
-        const assertDispatchableRetry = () => {
-          assertBindingCurrent();
-          assertRetryCredential(identity.accountKey, credentialCurrent);
-        };
-        assertDispatchableRetry();
-        return assertDispatchableRetry;
+        const assertLive = await revalidateLiveCodexAccount(identity.accountKey);
+        assertLive();
+        return assertLive;
       },
     } : {}),
     accountId: selected,
@@ -4351,8 +4620,14 @@ export async function acquireSubscriptionAccount(
       if (!decision.cool) return true;
       const now = Date.now();
       const usageLimit = decision.cause === 'usage-limit';
-      const resetAt = usageLimit ? readTurnUsageResetAt(signals, now) : null;
-      const scope = usageLimit
+      const paymentRequired = usageLimit && (
+        readProviderBillingCode(signals.errorStatus, signals.message ?? '') === 'payment_required'
+        || hasExplicitPaymentRequiredText(signals.message ?? '')
+      );
+      const resetAt = usageLimit
+        ? readTurnUsageResetAt(signals, now) ?? readProviderInsufficientQuotaResetAt(signals.message, signals.errorStatus, now)
+        : null;
+      const scope = usageLimit && !paymentRequired
         ? coolingScope(provider === 'openai' ? failedModel?.replace(/^chatgpt\//, '') : failedModel)
         : '';
       const scopes = currentCooling(state.quotaCooling.get(key), now);
@@ -4363,6 +4638,11 @@ export async function acquireSubscriptionAccount(
       const previous = scopes[scope] ?? 0;
       delete scopes[scope];
       scopes[scope] = Math.max(previous, until);
+      if (usageLimit && scope === '') {
+        const previousAccountLimit = scopes[ACCOUNT_LIMIT_COOLING_SCOPE] ?? 0;
+        delete scopes[ACCOUNT_LIMIT_COOLING_SCOPE];
+        scopes[ACCOUNT_LIMIT_COOLING_SCOPE] = Math.max(previousAccountLimit, until);
+      }
       const trimmed = Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP));
       state.quotaCooling.set(key, trimmed);
       const prevMeta = state.quotaCoolingMeta.get(key) ?? {};
@@ -4467,18 +4747,43 @@ export async function acquireSubscriptionAccount(
           }
         : {}),
     } }),
-    changeModel: async (nextModel, apply) => {
+    changeModel: async (nextModel, apply, handle) => {
+      let assertReapplication: (() => void) | undefined;
       if (provider === 'openai' && !api && !control && !readLegacyCodexProviderId(selected)) {
         await snapshot(state, provider, selected);
         await refreshSubscriptionPoolCodexModels(false, undefined, new Set([selected]));
-        if (!codexAccountSupportsModel(state, selected, nextModel))
-          throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account does not offer this model');
+        if (!codexAccountSupportsModel(state, selected, nextModel)) {
+          const catalog = state.codexModels.get(selected);
+          const localResume = agent === 'codex' && !options.remote && options.resuming && ref.providerId === 'openai';
+          if (!localResume || !catalog?.unreachable || catalog.confirmedAt !== undefined)
+            throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account does not offer this model');
+          const sameLiveModel = () => currentModel === nextModel && handle?.model === nextModel
+            && keys.includes(`native:${handle.id}`);
+          if (!liveCodexAccountKey || binding?.accountId !== selected || (binding.via ?? provider) !== ref.providerId
+            || !keys.some(id => id.startsWith('task:')) || !sameLiveModel())
+            throw new CodexAccountReadDeferred(undefined);
+          const assertLive = await revalidateLiveCodexAccount(liveCodexAccountKey);
+          assertReapplication = () => {
+            assertLive();
+            if (catalog.accountKey !== liveCodexAccountKey || state.invalidated.has(key)
+              || accountProviderId(provider, selected) !== ref.providerId) throw codexAccountReadRetryIdentityChanged();
+            if (!sameLiveModel() || (state.codexModels.get(selected) !== catalog && !codexAccountSupportsModel(state, selected, nextModel)))
+              throw new CodexAccountReadDeferred(undefined);
+            const cooling = accountCooling(state, provider, selected, nextModel);
+            const usage = providerGroupMemberUsageState(state.cache.get(key)?.usage ?? {}, nextModel, Date.now(), 'codex');
+            if (cooling?.modelLimited || usage.limited)
+              throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset');
+            if (cooling) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+          };
+          assertReapplication();
+        }
       }
       assertCurrent(nextModel, true);
       const previous = currentModel;
       currentModel = nextModel;
       try {
         await apply();
+        assertReapplication?.();
       } catch (error) {
         currentModel = previous;
         throw error;
@@ -4564,7 +4869,7 @@ export async function runSubscriptionAccountCommand(
   command: SubscriptionAccountCommand,
   assertCanMerge?: () => void,
   reviewedDefault?: import('../../shared/subscriptionAccounts.js').LinkedLogin,
-  options: { passive?: boolean } = {},
+  options?: { staleWhileRevalidate?: boolean; passive?: boolean },
 ): Promise<SubscriptionPoolView> {
   if (command.action === 'accept-sign-in') throw new Error('Account not found');
   const state = currentRuntime();
@@ -4573,8 +4878,23 @@ export async function runSubscriptionAccountCommand(
   if (!ref) throw new Error('Unknown subscription provider');
   const provider = ref.kind;
   const owned = ref.providerId;
-  if (command.action === 'read')
-    return readSubscriptionPool(owned, false, command.taskId, undefined, { passive: options.passive === true });
+  if (command.action === 'read') {
+    const forceRefresh = command.forceRefresh === true;
+    const swr = options?.staleWhileRevalidate === true && !forceRefresh;
+    const passive = !forceRefresh && (command.background === true || options?.passive === true);
+    const readOptions = {
+      ...(forceRefresh ? { forceRefresh: true } : {}),
+      ...(swr ? { staleWhileRevalidate: true } : {}),
+      ...(passive ? { passive: true } : {}),
+    };
+    return readSubscriptionPool(
+      owned,
+      false,
+      command.taskId,
+      undefined,
+      Object.keys(readOptions).length ? readOptions : undefined,
+    );
+  }
   if (command.action === 'preview') return readSubscriptionPool(provider, true);
   if (command.action === 'reorder') {
     const members = () => [
@@ -4794,6 +5114,7 @@ export async function runSubscriptionAccountCommand(
       if (abort.signal.aborted) throw new Error('login_cancelled');
       const legacy = accountId === 'default' && legacyCodexDefault(provider);
       const renewClaude = provider === 'anthropic' && command.action === 'login';
+      const renewCodex = provider === 'openai' && command.action === 'login' && isFileBackedCodexCredentialStore(directory);
       const currentAuth =
         (adding && accountId === 'default') || (provider === 'openai' && !legacy) || renewClaude
           ? await (legacy
@@ -4845,6 +5166,7 @@ export async function runSubscriptionAccountCommand(
           await loginLegacyCodexAccount(abort.signal);
         else if (renewClaude)
           await loginNativeAccount(provider, directory, abort.signal, { renew: true, expectedEmail });
+        else if (renewCodex) await loginNativeAccount(provider, directory, abort.signal, { renew: true });
         else await loginNativeAccount(provider, directory, abort.signal);
       }
       assertOwner(state);
@@ -4854,9 +5176,10 @@ export async function runSubscriptionAccountCommand(
       await state.flights.get(keyOf(provider, accountId))?.promise.catch(() => {});
       assertOwner(state);
       state.cache.delete(keyOf(provider, accountId));
+      state.usageThrottle.delete(keyOf(provider, accountId));
       previousInvalidation = state.invalidated.get(keyOf(provider, accountId));
       state.invalidated.delete(keyOf(provider, accountId));
-      const verified = await snapshot(state, provider, accountId, true);
+      const verified = await snapshot(state, provider, accountId, true, true);
       assertOwner(state);
       if (abort.signal.aborted) throw new Error('login_cancelled');
       if (verified.unavailable)
@@ -4940,6 +5263,7 @@ async function changeLongLivedToken(
     await state.flights.get(key)?.promise.catch(() => {});
     assertOwner(state);
     state.cache.delete(key);
+    state.usageThrottle.delete(key);
     state.claudeModels.delete(accountId);
   };
   if (command.action === 'token-remove') {
@@ -4948,7 +5272,7 @@ async function changeLongLivedToken(
     assertOwner(state);
     bumpTokenEpoch();
     await reread();
-    await snapshot(state, provider, accountId, true);
+    await snapshot(state, provider, accountId, true, true);
     return;
   }
   if (process.platform === 'win32' && accountId === 'default') throw new Error('token_unsupported');
@@ -5106,7 +5430,10 @@ async function changeAccountPlacement(
     return;
   }
   if (!ref.created) throw new Error('Only providers created for subscription accounts can be deleted here');
-  if (accounts.some((account) => state.running.get(keyOf(kind, account.id))?.size)) throw new Error('Account is in use');
+  const members = [...accounts, ...(kind === 'openai' ? apiKeyPoolMembers(ref.providerId) : [])];
+  if (members.some((account) => state.running.get(keyOf(kind, account.id))?.size)) throw new Error('Account is in use');
+  await detachApiKeyMembersOfRemovedProviders(providerId => providerId === ref.providerId, () => assertOwner(state));
+  assertOwner(state);
   const removed = new Set(accounts.map((account) => account.id));
   await updatePool(kind, (current) => ({
     ...current, accounts: current.accounts.filter((account) => !removed.has(account.id)),

@@ -4,7 +4,9 @@ import { createContext, useContext, useState, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, Outlet, RouterProvider, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __ingestGhostBadgeForTest, __resetGhostUnreadForTest } from '@/cindy-brain/ghostUnreadStore';
 import { MainViewHistoryProvider } from '@/contexts/MainViewHistoryContext';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SidebarRailNavigation, SidebarTopNav, type SidebarRailSearchOptions } from '../SidebarTopNav';
 import {
   __testing as navigationTesting,
@@ -37,10 +39,11 @@ vi.mock('react-i18next', () => ({
     t: (key: string, vars?: { name?: string }) => (vars?.name ? `${key}: ${vars.name}` : key),
   }),
 }));
-const unreadMock = vi.hoisted(() => ({ ordinary: false }));
-const reviewMock = vi.hoisted(() => ({ updates: [] as Array<{ unread: boolean; status: string }> }));
+const reviewMock = vi.hoisted(() => ({
+  updates: [] as Array<{ unread: boolean; status: string }>,
+  feedback: [] as Array<{ kind: 'reply' | 'review' }>,
+}));
 vi.mock('@/contexts/PluginReviewUpdatesContext', () => ({ usePluginReviewUpdates: () => reviewMock }));
-vi.mock('@/cindy-brain/ghostUnreadStore', () => ({ useAnyGhostUnread: () => unreadMock.ordinary }));
 vi.mock('@/cindy-brain/ghostMainViews', () => ({
   useGhostMainViews: () => ({
     declared: mainViewsMock.routeCapable,
@@ -63,7 +66,12 @@ vi.mock('@/features/cc-agent/sidebar/conversationSearchContext', () => ({
   useConversationSearchContext: () => ({ search: searchMock, allKnownProjects: [], openSignal: 0 }),
 }));
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  cleanup();
+  __resetGhostUnreadForTest();
+  vi.unstubAllGlobals();
+  setDataOwnerGeneration(null);
+});
 
 function seedKnownPlugins(ids: string[]) {
   localStorage.setItem('sidebar-navigation:apps:v1', JSON.stringify({ [OWNER]: { known: ids, unseen: [] } }));
@@ -79,8 +87,8 @@ beforeEach(() => {
   mainViewsMock.sidebarVisible = [];
   authMock.owner = 'owner-1';
   installedMock.ghosts = [{ manifest: { id: 'bundled' } }];
-  unreadMock.ordinary = false;
   reviewMock.updates = [];
+  reviewMock.feedback = [];
   localStorage.removeItem('sidebar-navigation:apps:v1');
   navigationTesting.resetArrivals();
   setSidebarNavigationPrefs(OWNER, {
@@ -98,6 +106,7 @@ function NavigationHarness() {
       <SidebarTopNav section={isTask ? 'pinned' : 'all'} />
       {isTask && <SidebarTopNav section="scrollable" />}
       <output data-testid="location">{location.pathname + location.search + location.hash}</output>
+      <output data-testid="location-state">{JSON.stringify(location.state)}</output>
       <button onClick={() => navigate('/bots/teammate-2')}>Open teammate</button>
       <button onClick={() => navigate('/plugins')}>Open plugins</button>
       <button onClick={() => navigate('/cc-agent/new-owner-session?remoteHostId=new-host#message-3')}>Open task</button>
@@ -204,13 +213,16 @@ describe('Retirement attention across sidebar navigation placements', () => {
       expect(dot('awaiting')).toBeTruthy();
 
       installedMock.ghosts = [{ manifest: { id: 'ios-simulator' }, retirement: { unread: false } }];
-      unreadMock.ordinary = true;
-      view.rerender(ui());
+      act(() => {
+        __ingestGhostBadgeForTest('ordinary', { unread: true });
+        view.rerender(ui());
+      });
       expect(dot('awaiting')).toBeUndefined();
       expect(dot('done')).toBeTruthy();
 
-      unreadMock.ordinary = false;
-      view.rerender(ui());
+      act(() => {
+        __ingestGhostBadgeForTest('ordinary', { unread: false });
+      });
       expect(dot('done')).toBeUndefined();
     },
   );
@@ -224,6 +236,83 @@ describe('Sidebar navigation rows and More', () => {
     });
   };
   const activateSearch = () => fireEvent.click(screen.getByRole('button', { name: 'Search row' }));
+
+  it.each(['row', 'rail'])('summarizes only hidden plugin badges on the %s More button', (placement) => {
+    const apps = ['feed', 'inbox', 'visible'].map((id) => ({
+      ...SITES, ghostId: id, instanceId: id, title: id,
+    }));
+    mainViewsMock.sidebarVisible = apps;
+    mainViewsMock.routeCapable = apps;
+    seedKnownPlugins(apps.map(app => app.instanceId));
+    setSidebarNavigationPrefs(OWNER, {
+      order: ['automations', 'plugins', 'search'],
+      visible: ['automations', 'plugins', 'search'],
+      appsAtTop: ['app:visible'],
+    });
+    render(
+      <MainViewHistoryProvider>
+        <SidebarTestRouter initialEntries={['/cc-agent/session-1']}>
+          {placement === 'rail' ? <SidebarRailNavigation renderSearch={() => null} /> : <SidebarTopNav />}
+        </SidebarTestRouter>
+      </MainViewHistoryProvider>,
+    );
+    const more = screen.getByRole('button', { name: 'sidebar.navigation.more' });
+    const green = '[class*="--card-status-done"]';
+    const red = '[class*="--card-status-error"]';
+    act(() => __ingestGhostBadgeForTest('visible', { unread: true, needsAction: true }));
+    expect(more.querySelector(red)).toBeNull();
+    act(() => __ingestGhostBadgeForTest('feed', { unread: true }));
+    expect(more.querySelector(green)).toBeTruthy();
+    act(() => __ingestGhostBadgeForTest('inbox', { unread: true, needsAction: true }));
+    expect(more.querySelector(red)).toBeTruthy();
+    expect(more.querySelector(green)).toBeNull();
+    openMore();
+    const inbox = screen.getByRole('menuitem', { name: /inbox/ });
+    expect(inbox.querySelector(red)).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /feed/ }).querySelector(green)).toBeTruthy();
+    expect(more.querySelector(red)).toBeTruthy();
+    act(() => __ingestGhostBadgeForTest('inbox', { unread: false }));
+    expect(inbox.querySelector(red)).toBeNull();
+    expect(more.querySelector(red)).toBeNull();
+    expect(more.querySelector(green)).toBeTruthy();
+    act(() => __ingestGhostBadgeForTest('feed', { unread: false }));
+    expect(more.querySelector(green)).toBeNull();
+    expect(more.getAttribute('aria-description')).toBeNull();
+  });
+
+  it('shows a hidden main view badge in More while Plugins still aggregates unread', () => {
+    const hiddenSite = { ...SITES, instanceId: '_ns__team__xd-sites' };
+    mainViewsMock.sidebarVisible = [hiddenSite];
+    mainViewsMock.routeCapable = [hiddenSite];
+    seedKnownPlugins([hiddenSite.instanceId]);
+    render(<Harness initialPath="/cc-agent/session-1" />);
+    openMore();
+
+    const entry = screen.getByRole('menuitem', { name: /站点/ });
+    const plugins = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
+    const dot = '[class*="--card-status-done"]';
+    expect(entry.querySelector(dot)).toBeNull();
+
+    act(() => {
+      __ingestGhostBadgeForTest(SITES.ghostId, { unread: true });
+    });
+    expect(entry.querySelector(dot)).toBeNull();
+    expect(plugins.querySelector(dot)).toBeTruthy();
+
+    act(() => {
+      __ingestGhostBadgeForTest(hiddenSite.instanceId, { unread: true, summary: 'One new update' });
+      __ingestGhostBadgeForTest(SITES.ghostId, { unread: false });
+    });
+    expect(entry.querySelector(dot)).toBeTruthy();
+    expect(entry.getAttribute('aria-description')).toBe('bots.avatarStatus.unread');
+    expect(plugins.querySelector(dot)).toBeTruthy();
+
+    act(() => {
+      __ingestGhostBadgeForTest(hiddenSite.instanceId, { unread: false });
+    });
+    expect(entry.querySelector(dot)).toBeNull();
+    expect(plugins.querySelector(dot)).toBeNull();
+  });
 
   it('no longer offers Teammates as a navigation entry or a More item', () => {
     render(<Harness initialPath="/cc-agent" />);
@@ -843,12 +932,55 @@ describe('Plugins joining the sidebar', () => {
   });
 });
 
+it.each(['reply', 'review'] as const)('shows the plugin sidebar dot only for author feedback (kind: %s)', kind => {
+  reviewMock.feedback = [{ kind }];
+  render(<Harness initialPath="/cc-agent/session-1" />);
+  const entry = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
+  expect(Boolean(entry.querySelector('[class*="--card-status-done"]'))).toBe(kind === 'review');
+});
+
 it.each(['disabled', 'archived', 'revoked', 'enabled', 'approved'])('uses the result tone for an unread %s event', status => {
   reviewMock.updates = [{ status, unread: true }];
   render(<Harness initialPath="/cc-agent/session-1" />);
   const entry = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
   const tone = status === 'enabled' || status === 'approved' ? 'done' : 'error';
   expect([...entry.querySelectorAll('span')].some(span => span.className.includes(`--card-status-${tone}`))).toBe(true);
+});
+
+describe('generic New button from a buddy page', () => {
+  it('explains the generic task only on hover or focus while keeping the generic route', async () => {
+    render(<Harness initialPath="/bots/teammate-2" />);
+    const newButton = screen.getByRole('button', { name: 'ccAgent.layout.new' });
+    expect(screen.queryByText('ccAgent.layout.newHint')).toBeNull();
+    expect(newButton.getAttribute('aria-description')).toBe('ccAgent.layout.newHint');
+
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    fireEvent.focus(newButton);
+    expect((await screen.findByRole('tooltip')).textContent).toBe('ccAgent.layout.newHint');
+    expect(newButton.querySelector('span[aria-hidden="true"]')?.textContent).toBeTruthy();
+
+    fireEvent.click(newButton);
+    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/new');
+    const state = JSON.parse(screen.getByTestId('location-state').textContent!);
+    expect(state).toEqual({ workspacePrompt: 'generic' });
+    expect(JSON.stringify(state)).not.toMatch(/companion|buddy|botId|teammate-2/i);
+  });
+
+  it('keeps restoring the last created workspace without assigning the buddy', () => {
+    setDataOwnerGeneration('owner-1');
+    localStorage.setItem('cindy:lastCreatedTaskWorkspace:v1:owner-1', JSON.stringify({
+      deviceId: null,
+      deviceName: null,
+      remoteHostId: null,
+      workingDir: '/project',
+    }));
+    render(<Harness initialPath="/bots/teammate-2" />);
+    fireEvent.click(screen.getByRole('button', { name: 'ccAgent.layout.new' }));
+    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/new');
+    const state = JSON.parse(screen.getByTestId('location-state').textContent!);
+    expect(state).toEqual({ workspacePrompt: 'generic', restoreLastCreatedWorkspace: true });
+    expect(JSON.stringify(state)).not.toMatch(/companion|buddy|botId|teammate-2/i);
+  });
 });
 
 describe('left navigation New button open-in-new-window', () => {
@@ -928,6 +1060,16 @@ describe('left navigation New button open-in-new-window', () => {
       expect(shortcut.getAttribute('aria-hidden')).toBe('true');
     },
   );
+  it('opens a new window on modifier-click from a buddy page without navigating', async () => {
+    const openSessionInNewWindow = stubDesktopApi('darwin');
+    render(<Harness initialPath="/bots/teammate-2" />);
+    const newButton = screen.getByRole('button', { name: 'ccAgent.layout.new' });
+    expect(newButton.getAttribute('aria-description')).toBe('ccAgent.layout.newHint');
+
+    fireEvent.click(newButton, { metaKey: true });
+    await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('/cc-agent/new', undefined));
+    expect(screen.getByTestId('location').textContent).toBe('/bots/teammate-2');
+  });
 });
 
 it.each([false, true])('shows default plugins at top (rail=%s), clears stale arrivals and respects opt-out', rail => {

@@ -50,6 +50,51 @@ describe('shared image request', () => {
   });
 });
 
+describe('remote utility text request', () => {
+  const start = {
+    op: 'utility-text', action: 'start', requestId: runId, providerId: 'openai', agentKind: 'codex',
+    model: 'gpt-6-luna', prompt: 'Name this chat',
+  };
+  const relay = 'a'.repeat(32);
+
+  it('round-trips every action and drops unknown fields', () => {
+    const full = {
+      ...start, systemPrompt: 'Be brief', responseInstructions: 'One line', maxTokens: 32, timeoutMs: 12_000,
+      reasoningEffort: 'minimal', disableReasoning: true, relay, reshareKey: 'b'.repeat(32),
+    };
+    expect(parseRemoteAgentRequest({ ...start, extraField: 'ignored' })).toEqual(start);
+    expect(parseRemoteAgentRequest(full)).toEqual(full);
+    for (const request of [
+      { op: 'utility-text', action: 'list' },
+      { op: 'utility-text', action: 'list', relay, reshareKey: 'b'.repeat(32) },
+      { op: 'utility-text', action: 'read', requestId: runId },
+      { op: 'utility-text', action: 'release', requestId: runId, relay },
+    ]) expect(parseRemoteAgentRequest(request)).toEqual(request);
+  });
+
+  it.each([
+    ['an unknown agent', { agentKind: 'other' }],
+    ['an empty prompt', { prompt: '' }],
+    ['an oversized prompt', { prompt: 'x'.repeat(200_001) }],
+    ['oversized instructions', { systemPrompt: 'x'.repeat(32_769) }],
+    ['a zero token limit', { maxTokens: 0 }],
+    ['an excessive timeout', { timeoutMs: 60_001 }],
+    ['an unknown effort', { reasoningEffort: 'xhigh' }],
+    ['a non-boolean reasoning flag', { disableReasoning: 'yes' }],
+    ['a malformed relay', { relay: '../bad' }],
+    ['a reshare key without a relay', { reshareKey: relay }],
+  ])('rejects %s', (_label, change) => {
+    expect(() => parseRemoteAgentRequest({ ...start, ...change })).toThrow('REMOTE_AGENT_INVALID');
+  });
+
+  it('parses the optional capability', () => {
+    const caps = { version: 1, maxRuns: 10, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
+    expect(parseRemoteAgentCaps(caps).utilityText).toBeUndefined();
+    expect(parseRemoteAgentCaps({ ...caps, utilityText: true }).utilityText).toBe(true);
+    expect(parseRemoteAgentCaps({ ...caps, utilityText: 'true' }).utilityText).toBeUndefined();
+  });
+});
+
 describe('remote decisions request', () => {
   const start = {
     op: 'decisions', action: 'start', requestId: runId, providerId: 'openai',
@@ -497,6 +542,37 @@ describe('remote agent channel', () => {
       { model, resetAtMs: Number.MAX_SAFE_INTEGER },
     ]) expect(read(invalid)).toEqual({ code, message });
     expect(read({ model, resetAtMs }, 'OTHER')).toEqual({ code: 'OTHER', message });
+  });
+
+  it('keeps only allowlisted dispatch diagnostics for call rejections', () => {
+    const parse = (t: 'result' | 'start-failed', error: Record<string, unknown>) => parseRemoteAgentStreamItem(JSON.stringify(
+      t === 'result' ? { t, callId: otherId, ok: false, error } : { t, error },
+    ));
+    expect(parse('result', {
+      code: 'TURN_DISPATCH_REJECTED',
+      message: 'test refusal',
+      dispatchDiagnostic: 'acp-image-prompt-too-large',
+      upstreamStatus: 418,
+      privateDetail: 'example',
+    })).toEqual({
+      t: 'result',
+      callId: otherId,
+      ok: false,
+      error: { code: 'TURN_DISPATCH_REJECTED', message: 'test refusal', dispatchDiagnostic: 'acp-image-prompt-too-large' },
+    });
+    for (const [frameType, code, dispatchDiagnostic] of [
+      ['result', 'TURN_DISPATCH_REJECTED', undefined],
+      ['result', 'TURN_DISPATCH_REJECTED', 'future-diagnostic'],
+      ['result', 'TURN_DISPATCH_REJECTED', 'arbitrary peer text'],
+      ['result', 'AGENT_ERROR', 'acp-image-prompt-too-large'],
+      ['start-failed', 'TURN_DISPATCH_REJECTED', 'acp-image-prompt-too-large'],
+    ] as const) {
+      expect(parse(frameType, {
+        code, message: 'test refusal', dispatchDiagnostic, upstreamStatus: 418, privateDetail: 'example',
+      })).toEqual(frameType === 'result'
+        ? { t: 'result', callId: otherId, ok: false, error: { code, message: 'test refusal' } }
+        : { t: 'start-failed', error: { code, message: 'test refusal' } });
+    }
   });
 
   it('validates host replies and read results', () => {

@@ -1,4 +1,5 @@
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
+import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
 
 import { atContextVisibleSessionIdsFromRendererUrl } from '../../shared/atContextRouteScope.js';
 import type { TabRegistry } from '../rsb-browser-bridge/registry.js';
@@ -54,8 +55,8 @@ function isCindyWindow(appName: string, title: string): boolean {
 }
 
 function searchable(values: string[], query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  return !needle || values.some((value) => value.toLowerCase().includes(needle));
+  const needle = normalizeSearchText(query.trim());
+  return !needle || values.some((value) => matchesSearchText(value, needle));
 }
 
 function publicReferenceUrl(value: string): string | null {

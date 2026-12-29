@@ -209,6 +209,26 @@ describe('app badge projection lifecycle', () => {
     view.rerender(<AppBadgeAttentionSync />);
     expect(set.mock.calls.at(-1)![0].chats[0].unread).toBe(false);
   });
+  it('counts a companion once when only its topics are unread and keeps topics off the island', () => {
+    const set = vi.fn<(input: AgentIslandCompanionChatsInput) => Promise<{ ok: true }>>().mockResolvedValue({ ok: true });
+    vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish, agentIsland: { setCompanionChats: set } });
+    state.attention = new Map();
+    const companion = { avatar: '', avatarColor: 'blue', createdAt: 1, lastMessageAt: 100, lastMessageRole: 'assistant', lastMessagePreview: 'main reply' };
+    const topic = (id: string, unreadCount?: number) => ({ id, role: 'thread', status: 'active', unreadCount, lastMessageAt: 900, lastMessagePreview: 'topic reply' });
+    botState.bots = [
+      { ...companion, id: 'topics', name: 'Topics', sessions: [{ id: 'topics-chat', role: 'canonical' }, topic('t-1', 3), topic('t-2', 4)] },
+      { ...companion, id: 'both', name: 'Both', sessions: [{ id: 'both-chat', role: 'canonical' }, topic('t-3', 1)] },
+      { ...companion, id: 'quiet', name: 'Quiet', sessions: [{ id: 'quiet-chat', role: 'canonical' }, topic('t-4', 0), topic('t-5')] },
+      { ...companion, id: 'hidden', name: 'Hidden', hiddenAt: 1, sessions: [{ id: 'hidden-chat', role: 'canonical' }, topic('t-6', 2)] },
+    ];
+    botState.unread = { both: 5 };
+    render(<AppBadgeAttentionSync />);
+    expect(state.publish.mock.calls.at(-1)?.[0]).toMatchObject({ count: 2 });
+    expect(set.mock.calls.at(-1)![0].chats.map(chat => [chat.sessionId, chat.unread])).toEqual([
+      ['topics-chat', false], ['both-chat', true], ['quiet-chat', false], ['hidden-chat', false],
+    ]);
+    expect(JSON.stringify(set.mock.calls.at(-1)![0])).not.toContain('topic reply');
+  });
   it('never sends a blank second line to the island card', () => {
     const set = vi.fn<(input: AgentIslandCompanionChatsInput) => Promise<{ ok: true }>>().mockResolvedValue({ ok: true });
     vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish,

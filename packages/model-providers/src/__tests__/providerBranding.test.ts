@@ -60,6 +60,42 @@ describe('provider branding', () => {
     expect(resolveProviderLogoKind('my-account', { pi: { upstream: 'https://openhubs.zhidemai.com.evil.example/v1' } })).toBeNull();
   });
 
+  it('only infers Ainestra Cloud branding from the official API host', () => {
+    expect(resolveProviderLogoKind('renamed', {
+      pi: { upstream: 'https://api.ainestracloud.com/v1' },
+    })).toBe('ainestra-cloud');
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://api.ainestracloud.com.example.org/v1' },
+    })).toBeNull();
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://tenant.api.ainestracloud.com/v1' },
+    })).toBeNull();
+  });
+
+  it('recognizes the MartLLM mark on exact official connections', () => {
+    expect(resolveProviderLogoKind('martllm')).toBe('martllm');
+    expect(resolveProviderLogoKind('renamed', {
+      pi: { upstream: 'https://api.martllm.com/v1' },
+    })).toBe('martllm');
+    for (const host of ['api.martllm.com.example.org', 'tenant.api.martllm.com']) {
+      expect(resolveProviderLogoKind('custom', {
+        pi: { upstream: `https://${host}/v1` },
+      })).toBeNull();
+    }
+  });
+
+  it('only infers TrustedRouter branding from the official API host', () => {
+    expect(resolveProviderLogoKind('renamed', {
+      pi: { upstream: 'https://api.trustedrouter.com/v1' },
+    })).toBe('trustedrouter');
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://api.trustedrouter.com.example.org/v1' },
+    })).toBeNull();
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://tenant.api.trustedrouter.com/v1' },
+    })).toBeNull();
+  });
+
   it.each([
     ['ollama', 'ollama'],
     ['cindy-local-ollama', 'ollama'],
@@ -186,10 +222,11 @@ describe('provider branding', () => {
     expect(resolveProviderLogoKind('renamed-stepfun', { pi: { upstream: 'https://api.stepfun.com/v1' } })).toBe('stepfun');
   });
 
-  it('maps TokenHub media protocols to the Tencent Cloud mark and leaves unknown protocols unbranded', () => {
-    expect(mediaProtocolLogoKind('tokenhub-gn-image')).toBe('tencentcloud');
-    expect(mediaProtocolLogoKind('tokenhub-vega-videos-1-5-pro')).toBe('tencentcloud');
-    expect(mediaProtocolLogoKind('studio-video')).toBeUndefined();
+  it('maps TokenHub media protocols to the same marks as a personal TokenHub connection and leaves unknown protocols unbranded', () => {
+    expect(['gn-image', 'og-image', 'minimax-image', 'minimax-video-v2', 'minimax-tts', 'si-image', 'vega-videos', 'vega-videos-rtc', 'future']
+      .map(family => mediaProtocolLogoKind(`tokenhub-${family}`)))
+      .toEqual(['tencentcloud', 'tencentcloud', 'minimax', 'minimax', 'minimax', 'volcengine', 'tencentcloud', 'tencentcloud', 'tencentcloud']);
+    expect(mediaProtocolLogoKind('other-image')).toBeUndefined();
     expect(mediaProtocolLogoKind(undefined)).toBeUndefined();
   });
 });

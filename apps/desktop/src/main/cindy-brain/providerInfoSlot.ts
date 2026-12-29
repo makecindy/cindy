@@ -70,6 +70,10 @@ function selectWindows(
   return windows.filter(window => window.kind !== 'scoped' || scopedLabelAppliesToModel(window.label, { id: model }));
 }
 
+function isUnexpired(window: ProviderInfoWindowInput, now: number): boolean {
+  return window.expiresAtMs === undefined || (providerInfoTimestamp(window.expiresAtMs) ?? 0) > now;
+}
+
 function projectWindows(
   source: ProviderInfoSource, bucket: MenubarCodexBucketInput | null,
   model: string | undefined, now: number, updatedAt: number | null,
@@ -80,7 +84,7 @@ function projectWindows(
       : source.quotaFacts?.windowMinutes || (window.label === 'monthly' ? 30 * 1440 : 0)),
   })).filter(window =>
     Number.isFinite(window.usedPercent) && Number.isFinite(window.windowMinutes) && window.windowMinutes > 0
-    && (window.expiresAtMs === undefined || (providerInfoTimestamp(window.expiresAtMs) ?? 0) > now)
+    && isUnexpired(window, now)
   ).sort((a, b) => Number(a.kind === 'scoped') - Number(b.kind === 'scoped') || a.windowMinutes - b.windowMinutes);
   const counts = new Map<string, number>();
   return ordered.map(window => {
@@ -120,9 +124,9 @@ export function projectProviderInfo(
   const windows = source ? projectWindows(source, bucket, model, now, updatedAt) : [];
   const balances = (reading.balances ?? [
     ...(source?.quotaFacts?.balances ?? []),
-    ...(source?.windows ?? []).flatMap(window => window.allowance ? [{
+    ...(source?.windows ?? []).flatMap(window => window.allowance && isUnexpired(window, now) ? [{
       currency: window.allowance.unit, remaining: window.allowance.remaining, total: window.allowance.total,
-      resetsAt: window.resetsAtMs ?? window.expiresAtMs ?? null,
+      resetsAt: window.resetsAtMs,
     }] : []),
     ...(source?.balances ?? []).map(item => ({ currency: item.currency, remaining: item.amount, total: null, resetsAt: null })),
     ...(source?.prepaidUsd != null ? [{ currency: 'USD', remaining: source.prepaidUsd, total: null, resetsAt: null }] : []),

@@ -362,4 +362,64 @@ describe('resolveDraftWorktreeBeforeSend', () => {
 
     expect(result).toEqual({ ok: false, cancelled: true });
   });
+
+  it('preserves a trailing space in detected repoRoot through pending worktree resolution', async () => {
+    const repoRoot = '/srv/project ';
+    const detectView = makeDetectView({
+      cwd: repoRoot,
+      deviceId: 'remote-1',
+      status: 'loading',
+      resolve: vi.fn(async () => ({
+        gitInstalled: true,
+        isGitRepo: true,
+        isInsideWorktree: false,
+        repoRoot,
+        currentBranch: 'main',
+        supportsRecoveryKeyDiscard: true,
+        supportsOnDemand: true,
+      })),
+    });
+    const resolveProjectMode = vi.fn(() => ({ enabled: true, onDemand: false }));
+    const readBranchPreference = vi.fn(async () => ({
+      baseRepo: repoRoot,
+      sourceBranch: 'release/space',
+      revision: 1,
+    }));
+    const listBranches = vi.fn(async () => ({ current: 'main', branches: ['main', 'release/space'] }));
+    const listSparseProfiles = vi.fn(async () => ({ profiles: [] }));
+    const readSavedSparseProfilePref = vi.fn(() => undefined);
+
+    const result = await resolveDraftWorktreeBeforeSend({
+      workingDir: repoRoot,
+      deviceId: 'remote-1',
+      worktree: makeWorktree(),
+      detectView,
+      resolveProjectMode,
+      isCurrent: () => true,
+      deps: {
+        readBranchPreference,
+        listBranches,
+        listSparseProfiles,
+        readSavedSparseProfilePref,
+      },
+    });
+
+    expect(resolveProjectMode).toHaveBeenCalledWith(repoRoot, true);
+    expect(readBranchPreference).toHaveBeenCalledWith(repoRoot, 'remote-1');
+    expect(listBranches).toHaveBeenCalledWith(repoRoot, 'remote-1');
+    expect(listSparseProfiles).toHaveBeenCalledWith(repoRoot, 'remote-1');
+    expect(readSavedSparseProfilePref).toHaveBeenCalledWith('remote-1', repoRoot);
+    expect(result).toEqual({
+      ok: true,
+      worktree: expect.objectContaining({
+        enabled: true,
+        baseRepo: repoRoot,
+        confirmedIneligible: false,
+        sourceBranch: 'release/space',
+        branchPreferenceReady: true,
+      }),
+      displayedBranch: 'main',
+      branchPreferenceError: false,
+    });
+  });
 });

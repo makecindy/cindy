@@ -269,6 +269,25 @@ describe("mobile maker transport", () => {
       authOwnerTesting.reset(); vi.clearAllMocks();
     }
   });
+  it('fetches a video cover without ever downloading the video from a computer that cannot make one', async () => {
+    const url = 'xdt-file://open?path=%2Fexports%2Fclip.mp4';
+    const cover = { ossKey: '', size: 4, mimeType: 'image/jpeg', inlineBase64: 'anBlZw==' };
+    const invoke = vi.fn(async (): Promise<unknown> => cover);
+    const maker = createMobileMakerTransport({ deviceId: 'cover-host', invoke: invoke as RemoteInvoke });
+    const load = () => maker.fetchRemoteMedia(url, { thumbnail: true, stream: false });
+    expect(await load()).toEqual(cover);
+    expect(invoke.mock.calls).toEqual([['cover-host', 'device-link:media:fetch',
+      [{ url, prepareOnly: true, metadataOnly: true, thumbnail: true }]]].map(call => expect.arrayContaining(call)));
+    for (const older of [
+      { ossKey: '', size: 9, mimeType: 'video/mp4', version: 'a'.repeat(64), transferRequired: true },
+      { ossKey: '', size: 9, mimeType: 'video/mp4', inlineBase64: 'dmlkZW8=' },
+    ]) {
+      invoke.mockClear();
+      invoke.mockResolvedValue(older);
+      await expect(load()).rejects.toThrow('VIDEO_COVER_UNAVAILABLE');
+      expect(invoke).toHaveBeenCalledOnce();
+    }
+  });
   it('reads through an older shared host without sending unknown metadata-only fields', async () => {
     const result = { ossKey: '', size: 3, mimeType: 'text/plain', inlineBase64: 'YWJj' };
     const invoke = vi.fn(async (_device, _channel, [request]) => {
@@ -1789,6 +1808,21 @@ describe('mobile same-account media transport', () => {
     try {
       const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
       const video = await maker.fetchRemoteMedia('xdt-video://cache/stalled.mp4', { playback: true, adaptivePlayback: 'stalled' });
+      expect(invoke.mock.calls.map(call => call[2][0].playbackPreview)).toEqual(['mobile']);
+      expect(video.playbackPreview).toBe('mobile');
+    } finally { fileCache.lookupVideoStart.mockReset(); remove(); authOwnerTesting.reset(); }
+  });
+
+  it('does not let a partial original prefix suppress adaptive preview on a slow relay', async () => {
+    const remove = installPeerStreamTransport(() => true, () => 'relay', () => 380);
+    setMobileAuthOwner('video-owner');
+    fileCache.lookupVideoStart.mockResolvedValue({ size: 92 << 20, version, mimeType: 'video/mp4', prefix: new Uint8Array(131072) });
+    const invoke = vi.fn(async (_device, _channel, [request]) => ({ size: 8 << 20, version, mimeType: 'video/mp4', transferRequired: true,
+      ossKey: '', playbackPreview: request.playbackPreview, playbackOffset: 0, playbackBase64: Buffer.alloc(131072).toString('base64') }));
+    vi.mocked(openPeerMediaStream).mockImplementationOnce(async (_device, _url, metadata) => metadata);
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'slow-relay-host', invoke: invoke as RemoteInvoke });
+      const video = await maker.fetchRemoteMedia('xdt-video://cache/partial.mp4', { playback: true, adaptivePlayback: true });
       expect(invoke.mock.calls.map(call => call[2][0].playbackPreview)).toEqual(['mobile']);
       expect(video.playbackPreview).toBe('mobile');
     } finally { fileCache.lookupVideoStart.mockReset(); remove(); authOwnerTesting.reset(); }

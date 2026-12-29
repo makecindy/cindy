@@ -143,7 +143,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     if (!transferLeaveOpen) return;
     if (!mustTransferToLeave) { setTransferLeaveOpen(false); return; }
     if (!transferCandidates.some(candidate => candidate.actorId === transferTargetId)) {
-      setTransferTargetId(transferCandidates[0]?.actorId ?? '');
+      setTransferTargetId('');
     }
   }, [transferLeaveOpen, mustTransferToLeave, transferCandidates, transferTargetId]);
   const [botSettingsMap, setBotSettingsMap] = useState<Record<string, GroupBotSettingsEntry>>({});
@@ -804,7 +804,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
                     : <SettingsRowIcon><Reply size={16} aria-hidden /></SettingsRowIcon>}
                   title={t('bots.groupChat.mask.title')} hint={t(key('maskHint'))} value={t(`bots.groupChat.mask.status.${mask.status}`)} chevron
                   onClick={() => { if (scroller.current) homeScroll.current = scroller.current.scrollTop; openMask(); }} />}
-                {computers && <SettingsRow wrap title={t(key('assistantComputer'))} trailing={
+                {computers && <SettingsRow title={t(key('assistantComputer'))} trailing={
                   <Select size="compact" width="sm" label={t(key('assistantComputer'))} placeholder={t(key('chooseComputer'))} value={group.assistantDeviceId ?? ''}
                     truncateOptions
                     disabled={busy || !!group.archived || !computers.length}
@@ -879,8 +879,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
             {(dissolved || group.archived) && (
               <SettingsSection caption={group.supportsListRemoval !== true ? t('bots.groupChat.lifecycle.unavailable') : undefined}>
                 <SettingsCard>
-                  <SettingsRow title={t('bots.groupChat.lifecycle.hide')} hint={t(key('hideHint'))} disabled={busy || group.supportsListRemoval !== true}
-                    onClick={() => void confirmed({ type: 'hide' }, t('bots.groupChat.lifecycle.hide'), t('bots.groupChat.lifecycle.hideNote'), true, t('bots.groupChat.lifecycle.hide'))} />
+                  <SettingsRow title={t('bots.groupChat.lifecycle.hideOnAllDevices')} hint={t(key('hideHint'))} disabled={busy || group.supportsListRemoval !== true}
+                    onClick={() => void confirmed({ type: 'hide' }, t('bots.groupChat.lifecycle.hideOnAllDevices'), t('bots.groupChat.lifecycle.hideNote'), true, t('bots.groupChat.lifecycle.hideOnAllDevices'))} />
                 </SettingsCard>
               </SettingsSection>
             )}
@@ -902,7 +902,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     {transferLeaveOpen && mustTransferToLeave && (
       <TransferLeaveDialog
         candidates={transferCandidates}
-        selectedId={transferTargetId || transferCandidates[0]?.actorId || ''}
+        selectedId={transferTargetId}
         busy={busy}
         onSelect={setTransferTargetId}
         onClose={() => { if (!busy) setTransferLeaveOpen(false); }}
@@ -925,7 +925,7 @@ function TransferLeaveDialog({ candidates, selectedId, busy, onSelect, onClose, 
   onConfirm: (actorId: string) => void;
 }) {
   const { t } = useTranslation();
-  const activeId = candidates.some(candidate => candidate.actorId === selectedId) ? selectedId : (candidates[0]?.actorId ?? '');
+  const activeId = candidates.some(candidate => candidate.actorId === selectedId) ? selectedId : '';
   return (
     <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose(); }}>
       <Dialog.Portal>
@@ -1029,18 +1029,12 @@ function About({ topic, description, canEdit, onEdit }: { topic: string; descrip
     if (!element || expanded) return;
     setOverflows(element.scrollHeight > element.clientHeight + 1);
   }, [description, expanded]);
-  if (!topic && !description) {
-    if (!canEdit) return null;
-    return <SettingsSection title={t(key('about'))}>
-      <SettingsCard className="flex items-center gap-3 px-4 py-3.5">
-        <p className="min-w-0 flex-1 text-13 leading-[1.54] text-[var(--text-secondary)] [text-wrap:pretty]">{t(key('aboutEmpty'))}</p>
-        <Button variant="secondary" size="sm" onClick={onEdit}>{t(key('add'))}</Button>
-      </SettingsCard>
-    </SettingsSection>;
-  }
+  const empty = !topic && !description;
+  if (empty && !canEdit) return null;
   return <SettingsSection title={t(key('about'))} action={canEdit
     ? <Button variant="secondary" tone="quiet" size="xs" compact className="-mr-2" onClick={onEdit}>{t(key('edit'))}</Button> : undefined}>
     <SettingsCard className="px-4 py-3.5">
+      {empty && <p className="text-13 leading-[1.54] text-[var(--text-secondary)] [text-wrap:pretty]">{t(key('aboutEmpty'))}</p>}
       {topic && <p className="text-14 font-medium leading-[1.43] text-[var(--text-primary)] [overflow-wrap:anywhere]">{topic}</p>}
       {description && <p ref={text} className={cn('whitespace-pre-wrap text-13 leading-[1.54] text-[var(--text-secondary)] [overflow-wrap:anywhere]', topic && 'mt-1', !expanded && 'line-clamp-4')}>{description}</p>}
       {description && (overflows || expanded) && <button type="button" onClick={() => setExpanded(value => !value)}

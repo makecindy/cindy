@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from '../historyViewOutline';
-import { historyViewLeaves, projectHistoryView, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
+import { historyViewLeaves, projectHistoryView, historyWorkSummaries, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 
 function outline(role: string, content: unknown, agentMeta: unknown = null, raw = false) {
@@ -122,6 +122,18 @@ describe('SQLite history outline', () => {
     expect(shown).not.toContain('2');
   });
 
+  it('lists the images a command wrote on the reopened folded work', () => {
+    const row = (id: number, role: string, content: unknown): HistoryMessageSource => ({
+      id: String(id), clientId: `c${id}`, role, content, createdAt: new Date(1_700_000_000_000 + id * 1000).toISOString(),
+    });
+    const images = [{ kind: 'image' as const, url: `cindy-media://blobs/${'a'.repeat(64)}.png`, source: 'command' as const }];
+    const rows = [row(0, 'user', 'Draw'),
+      row(1, 'tool_use', outline('tool_use', { toolName: 'Bash', toolUseId: 't', input: { command: 'python draw.py' } })),
+      { ...row(2, 'tool_result', outline('tool_result', withToolProcessMedia('ok', images))), toolUseId: 't' },
+      { ...row(3, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }].map(withHistoryArtifacts);
+    expect(historyWorkSummaries(projectHistoryView(rows, false, true)).map((summary) => summary.images)).toEqual([images]);
+  });
+
   it('folds plain-text tool output while keeping artifact candidates and failures', () => {
     const body = 'Checking original UI image catalogs: 55\n'.repeat(50000);
     expect(outline('tool_result', body, null, true)).toBe('');
@@ -168,6 +180,20 @@ describe('SQLite history outline', () => {
     const receipt = JSON.stringify({ ok: true, target_session_id: 's-1', wake_kind: 'created', target_title: 'Fix it' });
     expect(outline('tool_result', receipt, null, true)).toEqual(JSON.parse(receipt));
     expect(outline('tool_result', `"target_session_id" "wake_kind" ${'x'.repeat(17_000)}`, null, true)).toBe('');
+  });
+
+  it('finds markers after multibyte text and measures receipt limits in characters', () => {
+    const label = '完成😀'.repeat(3000);
+    const receipt = { target_session_id: 's', wake_kind: 'created', title: label };
+    expect(outline('tool_result', receipt)).toEqual(receipt);
+    expect(outline('tool_result', { ...receipt, title: label.repeat(2) })).toBe('');
+    for (const token of ['xdt_image_url', 'xdt-file://file', 'cindy-media://asset', 'cindy_process_media']) {
+      expect(outline('tool_result', label + token)).toBe(label + token);
+    }
+    expect(outline('tool_result', label + '<tool_use_error>')).toBe('<tool_use_error>');
+    expect(outline('tool_result', label + '<tool_use_error>', { toolResultIsError: false })).toBe('');
+    expect(outline('tool_result', label + '<tool_use_error>', null, true)).toBe('<tool_use_error>');
+    expect(outline('tool_result', label + 'cindy-media://asset', null, true)).toBe(label + 'cindy-media://asset');
   });
 
   it('keeps document delivery metadata and file suppression without edit bodies', () => {

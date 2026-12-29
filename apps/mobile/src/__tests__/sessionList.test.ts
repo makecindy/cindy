@@ -224,10 +224,14 @@ describe('sessionList', () => {
 
   it('shows the same plugin task running, awaiting a response and completed in the remote list', () => {
     const page = session('page', { source: 'plugin-page', deviceLinkDeviceId: 'provider', _count: { messages: 0 } });
-    const render = (phase: RemoteSession['pluginPageActivityPhase'], preview: string, doneUnread = false) => {
+    const render = (
+      phase: RemoteSession['pluginPageActivityPhase'],
+      preview: string,
+      livePhase?: 'completed' | 'error',
+    ) => {
       const [section] = buildRemoteSessionSections([{ ...page, pluginPageActivityPhase: phase, preview }], Date.now(), {
-        liveActivityIndex: new Map(doneUnread ? [['page', {
-          sessionId: 'page', phase: 'completed', attention: true, compactDetail: '',
+        liveActivityIndex: new Map(livePhase ? [['page', {
+          sessionId: 'page', phase: livePhase, attention: true, compactDetail: '',
         }]] : []),
       });
       const item = section.data[0];
@@ -236,7 +240,8 @@ describe('sessionList', () => {
     };
     expect(render('running', '正在检查第 2 页')).toEqual(['正在检查第 2 页', 'running']);
     expect(render('needs-interaction', '上一步进展')).toEqual(['等待你处理', 'awaiting']);
-    expect(render('completed', '已检查 3 页', true)).toEqual(['已检查 3 页', 'done']);
+    expect(render('completed', '已检查 3 页', 'completed')).toEqual(['已检查 3 页', 'done']);
+    expect(render('completed', '已检查 3 页', 'error')).toEqual(['已检查 3 页', 'done']);
     expect(render('completed', '已检查 3 页')).toEqual(['已检查 3 页', 'time']);
   });
 
@@ -791,6 +796,21 @@ it('schedule unread follows desktop: failed/interrupted are urgent, aborted is r
   expect(index.get('s2')).toMatchObject({ unreadCount: 1, hasUnreadFailedRun: true });
   expect(index.get('s3')).toMatchObject({ unreadCount: 0, hasUnreadFailedRun: false });
   expect(index.get('s4')).toMatchObject({ unreadCount: 0, hasUnreadFailedRun: false });
+});
+
+it('collapsed groups open the unanswered turn unless another run failed', () => {
+  const asking = toRemoteSessionListItem(session('asking', {
+    activeTurnStartedAt: 2000, interruptedTurnStartedAt: 2000, interruptedAwaitingAnswerAt: 2000,
+  }));
+  const latest = toRemoteSessionListItem(session('latest', { updatedAt: '2026-01-02T00:00:00.000Z' }));
+  const group = { ...latest, automationGroup: {
+    key: 'g', baseKey: 'g', title: 'g', sessionIds: ['latest', 'asking'], sessionCount: 2,
+    primarySessionId: 'latest', children: [], items: [latest, asking],
+  } };
+  expect(resolveMobileSessionRowStatus(group, false)).toEqual({ status: 'awaiting', target: asking });
+  expect(resolveMobileSessionRowStatus(group, false, true)).toEqual({ status: 'time', target: latest });
+  latest.liveActivity = { sessionId: 'latest', phase: 'error', attention: true, compactDetail: '' };
+  expect(resolveMobileSessionRowStatus(group, false)).toEqual({ status: 'error', target: latest });
 });
 
 it('collapsed errors open the failed run; expanded headers mirror the latest running row', () => {

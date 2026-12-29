@@ -24,7 +24,7 @@
   "widgetGuideExample": "Un widget de Cindy junto a los iconos de las apps en la pantalla de inicio.",
   "widgetGuidePicker": "Editar → Añadir widget",
   "widgetGuideIOS": "Mantén pulsado un espacio vacío de la pantalla de inicio y toca {{picker}}.\n\nBusca Cindy, elige «Cuota de suscripciones» o «Uso diario» y toca «Añadir widget».",
-  "widgetGuideAndroid": "Mantén pulsado un espacio vacío de la pantalla de inicio y toca «Widgets».\n\nBusca Cindy y arrastra «Cuota de suscripciones» o «Uso diario» a la pantalla de inicio.",
+  "widgetGuideAndroid": "Mantén pulsado un espacio vacío de la pantalla de inicio y toca «Widgets».\n\nSi no ves Cindy, abre la lista completa de widgets de Android.\n\nBusca «Cuota de suscripciones» o «Uso diario» y arrastra el widget a la pantalla de inicio.",
   "widgetGuideHome": "Pantalla de inicio",
   "widgetGuideLock": "Pantalla de bloqueo",
   "widgetGuideLockIOS": "También en la pantalla de bloqueo: mantenla pulsada y toca «Personalizar».",
@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "Actualiza Cindy en: {{names}}",
   "usageOnlyDevice": "Solo {{name}}",
   "usagePlans": "Cuotas disponibles",
+  "usageSummary": "Resumen",
+  "usageAllSubscriptions": "Todas las suscripciones",
+  "usagePageNext": "Página siguiente",
+  "usagePageFirst": "Volver a la primera página",
+  "usagePageProgress": "Página {{page}} de {{count}}",
   "usageBudget": "Presupuesto restante del período",
   "usageWaiting": "Las cuotas y el uso de hoy aparecerán cuando tu computadora se conecte",
   "usageUpdateDesktop": "Actualiza Cindy en tu computadora para ver el uso",
@@ -840,6 +845,7 @@
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
         "teammates": "Tareas de amigos",
+        "groupChat": "Tareas de chats grupales",
         "im": "Tareas de IM",
         "taskSuggestions": "Sugerencias de tareas",
         "inboxClearedHint": "Aviso de bandeja de entrada vacía"
@@ -1053,6 +1059,13 @@
     "child": {
       "openA11y": "Abrir tarea de automatización {{title}}"
     },
+    "earlierTasks": {
+      "load": "Cargar tareas anteriores",
+      "loading": "Cargando tareas anteriores…",
+      "retry": "No se pudieron cargar las tareas. Toca para volver a intentarlo",
+      "update": "Si necesitas cargar tareas anteriores, actualiza Cindy en el ordenador.",
+      "moreOnDevice": "Hay tareas anteriores en este ordenador"
+    },
     "viewAllRuns": "Ver las {{count}} ejecuciones"
   },
   "companions": {
@@ -1152,6 +1165,11 @@
     "createTeammate": "Nuevo amigo",
     "createMenu": "Nuevo",
     "awaiting": "Necesita tu aprobación",
+    "needsResponse_one": "{{count}} tarea necesita tu respuesta",
+    "needsResponse_other": "{{count}} tareas necesitan tu respuesta",
+    "needsResponse_many": "{{count}} tareas necesitan tu respuesta",
+    "expandNested": "Mostrar tareas",
+    "collapseNested": "Contraer tareas",
     "taskResult": "Resultado de la tarea",
     "collapseResult": "Ocultar resultado",
     "avatarStatus": {
@@ -1357,6 +1375,9 @@
     "doneCount_other": "{{count}} completados",
     "checkMeta": "Buscar nuevos pendientes en el correo y las conversaciones conectadas",
     "recentTasks": "Tareas recientes",
+    "channelSessions": "Tareas de mensajería",
+    "activeTasksHint": "Ver el resultado no completa la tarea.",
+    "canContinue": "Puede continuar",
     "unread": "Resultado no leído",
     "openFailed": "No se pudo abrir este enlace",
     "outputs": "Salidas",

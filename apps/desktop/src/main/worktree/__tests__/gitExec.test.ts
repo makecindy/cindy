@@ -34,7 +34,10 @@ vi.mock('../../workdir-probe-host/index.js', () => ({
 }));
 
 import { detectCwd, resetDetectCwdGitAvailabilityCacheForTests } from '../detectCwd';
+import { classifyError } from '../errorClassifier';
 import { resetMacGitProbeDiagnosticsForTests } from '../macGitProbe';
+import { probeMultiboxVersion, setMultiboxProbeCacheEnabledForTests } from '../multibox';
+import { createReadOnlyGitBudget, readOnlyGitExec } from '../readOnlyGit';
 import {
   getGitAvailableEpoch,
   gitExec,
@@ -349,6 +352,98 @@ describe('macOS Git discovery', () => {
         exitCode: 128, stderr: expect.stringContaining('dubious ownership'),
       });
     });
+  });
+
+  it('read-only Git probes avoid Apple Git when developer tools are missing', async () => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin:/healthy');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/readonly-no-tools');
+    mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, argv[3] === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(Object.assign(new Error('no tools'), { code: 2 }), '', 'unable to get active developer directory');
+      } else throw new Error(`Unexpected helper: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation((file) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from('git version fixture\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    try {
+      await expect(readOnlyGitExec(['--version'], '/repo', createReadOnlyGitBudget({ timeoutMs: 1_000 })))
+        .resolves.toMatchObject({ stdout: 'git version fixture\n' });
+      expect(mocks.spawn.mock.calls.map(([file]) => file)).toEqual(['/healthy/git']);
+    } finally {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
+  });
+
+  it('multibox version probes avoid Apple Git when developer tools are missing', async () => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin:/healthy');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/multibox-no-tools');
+    setMultiboxProbeCacheEnabledForTests(false);
+    mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, argv[3] === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(Object.assign(new Error('no tools'), { code: 2 }), '', 'unable to get active developer directory');
+      } else throw new Error(`Unexpected helper: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation((file) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      queueMicrotask(() => {
+        if (file === '/healthy/git') {
+          child.stdout.emit('data', Buffer.from('git-multibox 0.2.1\n'));
+          child.emit('close', 0, null);
+        } else {
+          child.stderr.emit('data', Buffer.from('xcode-select: note: no developer tools were found, requesting install'));
+          child.emit('close', 1, null);
+        }
+      });
+      return child;
+    });
+    try {
+      await expect(probeMultiboxVersion('/repo')).resolves.toEqual({ available: true, version: '0.2.1' });
+      expect(mocks.spawn.mock.calls.map(([file]) => file)).toEqual(['/healthy/git']);
+    } finally {
+      setMultiboxProbeCacheEnabledForTests(null);
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
+  });
+
+  it('reports multibox unavailable without launching Apple Git when developer tools are missing', async () => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/multibox-apple-only');
+    setMultiboxProbeCacheEnabledForTests(false);
+    mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, argv[3] === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(Object.assign(new Error('no tools'), { code: 2 }), '', 'unable to get active developer directory');
+      } else throw new Error(`Unexpected helper: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      throw new Error('must not launch Apple Git');
+    });
+    try {
+      await expect(probeMultiboxVersion('/repo')).resolves.toEqual({ available: false, version: null });
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } finally {
+      setMultiboxProbeCacheEnabledForTests(null);
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
   });
 
   it('keeps a started Git exit even if its diagnostic mentions ENOENT', async () => {
@@ -737,6 +832,81 @@ describe('macOS Git discovery', () => {
       .toHaveLength(selected === '/usr/bin/git' ? 1 : 0);
   });
 
+  describe('developer tools checks on a busy Mac', () => {
+    function installSlowDeveloperToolsCheck(toolsMs: number, selectedGitMs: number) {
+      setPlatform('darwin');
+      resetDetectCwdGitAvailabilityCacheForTests();
+      vi.stubEnv('PATH', '/fixture/bin');
+      vi.stubEnv('DEVELOPER_DIR', `/fixture/busy-${toolsMs}-${selectedGitMs}`);
+      mocks.execFile.mockImplementation((file, argv, options, callback: ExecCb) => {
+        if (argv[2] === 'git-path-probe') {
+          callback(null, '0 apple\n', '');
+          return new EventEmitter();
+        }
+        const [delay, stdout] = file === '/usr/bin/xcode-select' ? [toolsMs, '/Developer\n'] : [selectedGitMs, ''];
+        if (delay < options.timeout) setTimeout(() => callback(null, stdout, ''), delay);
+        else {
+          setTimeout(() => callback(Object.assign(new Error('timed out'), {
+            code: null, killed: true, signal: 'SIGTERM',
+          }), '', ''), options.timeout);
+        }
+        return new EventEmitter();
+      });
+      mocks.spawn.mockImplementation(() => {
+        const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+        queueMicrotask(() => {
+          child.stdout.emit('data', Buffer.from('/project\nmain\n.git\n.git\n'));
+          child.emit('close', 0, null);
+        });
+        return child;
+      });
+    }
+
+    const developerToolsChecks = () =>
+      mocks.execFile.mock.calls.filter(([file]) => file === '/usr/bin/xcode-select').length;
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    });
+
+    it('waits for slow checks and shares one that is still running', async () => {
+      installSlowDeveloperToolsCheck(3_000, 4_000);
+      const first = detectCwd('/project');
+      await vi.advanceTimersByTimeAsync(6_000);
+      const second = detectCwd('/another');
+      await vi.advanceTimersByTimeAsync(1_000);
+      const repository = { gitInstalled: true, isGitRepo: true, currentBranch: 'main' };
+      await expect(first).resolves.toMatchObject(repository);
+      await expect(second).resolves.toMatchObject(repository);
+      expect(developerToolsChecks()).toBe(1);
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      await detectCwd('/cached');
+      expect(developerToolsChecks()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const refreshed = detectCwd('/refreshed');
+      await vi.advanceTimersByTimeAsync(7_000);
+      await expect(refreshed).resolves.toMatchObject(repository);
+      expect(developerToolsChecks()).toBe(2);
+    });
+
+    it('reports a Git timeout without launching Apple Git when a check never finishes', async () => {
+      installSlowDeveloperToolsCheck(0, Number.POSITIVE_INFINITY);
+      const [result] = await Promise.all([
+        Promise.allSettled([detectCwd('/project')]),
+        vi.advanceTimersByTimeAsync(10_000),
+      ]);
+      const reason = (result[0] as PromiseRejectedResult).reason;
+      expect(reason).toBeInstanceOf(GitExecError);
+      expect(reason).toMatchObject({ timedOut: true });
+      expect(classifyError({ stderr: reason.stderr, cause: reason, timedOut: reason.timedOut }))
+        .toMatchObject({ message: 'Git 操作超时' });
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    });
+  });
+
   it('returns unknown for stalled PATH checks and advances the next directory', async () => {
     setPlatform('darwin');
     const stalledSignals: AbortSignal[] = [];
@@ -1042,6 +1212,29 @@ describe('gitExec timeoutMs', () => {
     state.gitCb!(new Error('terminated'), '', '');
     await rejected;
     expect(mocks.killProcessTree).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps checkout progress alive beyond the idle budget and terminates a silent checkout', async () => {
+    setPlatform('win32');
+    const state = installExecFileMock();
+    state.psTable = [];
+    mocks.killProcessTree.mockImplementation((_pid, _child, done) => done?.());
+    const result = gitExec(
+      ['checkout', '--progress', '--no-recurse-submodules', '--force', 'HEAD'],
+      '/repo',
+      { idleTimeoutMs: 60_000 },
+    );
+    const rejected = expect(result).rejects.toMatchObject({ timedOut: true });
+    for (const percent of [10, 35, 60, 85]) {
+      await vi.advanceTimersByTimeAsync(50_000);
+      state.child.stderr.emit('data', Buffer.from(`Updating files: ${percent}% (${percent * 10}/1000)\r`));
+    }
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(mocks.killProcessTree).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.killProcessTree).toHaveBeenCalledTimes(1);
+    state.gitCb!(new Error('terminated'), '', '');
+    await rejected;
   });
 
   it('cleans up an idle watchdog on success and still honors an explicit absolute deadline', async () => {

@@ -75,8 +75,10 @@ describe('shared provider discovery', () => {
   it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
+    ['https://opencode.ai/inference/go/openai/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/zen/v1/models', 'deepseek-v4.1-flash-free', 200_000],
     ['https://opencode.ai/inference/v1/models', 'deepseek-v4.1-flash-free', 200_000],
+    ['https://opencode.ai/inference/openai/v1/models', 'deepseek-v4.1-flash-free', 200_000],
   ])('restores OpenCode MIME image input on refresh without changing user denials: %s', (sourceUrl, id, context) => {
     const discovered = parseModelsListResponse({ data: [
       { id, limit: { context, output: 32_000 },
@@ -109,8 +111,10 @@ describe('shared provider discovery', () => {
   it.each([
     ['https://opencode.ai/zen/v1/models', false],
     ['https://opencode.ai/inference/v1/models', false],
+    ['https://opencode.ai/inference/openai/v1/models', false],
     ['https://opencode.ai/zen/go/v1/models', false],
     ['https://opencode.ai/inference/go/v1/models', false],
+    ['https://opencode.ai/inference/go/openai/v1/models', false],
     ['https://proxy.example/zen/go/v1/models', true],
   ])('classifies OpenCode discovery without replacing model capabilities: %s', (sourceUrl, nonChatSelectable) => {
     const specialized = [
@@ -152,7 +156,14 @@ describe('shared provider discovery', () => {
   });
 
   it('keeps coarse OpenCode media types while excluding document MIME from vision', () => {
-    for (const sourceUrl of ['https://opencode.ai/zen/go/v1/models', 'https://opencode.ai/zen/v1/models']) {
+    for (const sourceUrl of [
+      'https://opencode.ai/zen/go/v1/models',
+      'https://opencode.ai/inference/go/v1/models',
+      'https://opencode.ai/inference/go/openai/v1/models',
+      'https://opencode.ai/zen/v1/models',
+      'https://opencode.ai/inference/v1/models',
+      'https://opencode.ai/inference/openai/v1/models',
+    ]) {
       const [model] = parseModelsListResponse({ data: [{ id: 'media-model', modalities: {
         input: ['text', 'audio/wav', 'video/mp4', 'application/pdf'], output: ['image/png', 'image'],
       } }] }, sourceUrl)!;
@@ -220,6 +231,105 @@ describe('shared provider discovery', () => {
         modalities: { input: ['text', 'audio'], output: ['text', 'image'] } });
     }
   });
+
+  it.each([
+    'https://opencode.ai/zen/go/v1/models',
+    'https://opencode.ai/inference/go/v1/models',
+    'https://opencode.ai/inference/go/openai/v1/models',
+    'https://opencode.ai/zen/v1/models',
+    'https://opencode.ai/inference/v1/models',
+    'https://opencode.ai/inference/openai/v1/models',
+  ])('folds OpenCode MIME lists longer than 16 items before applying coarse modality limits: %s', sourceUrl => {
+    const kimiInput = [
+      'text',
+      'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'image/heic', 'image/heif',
+      'video/mp4', 'video/mpeg', 'video/mov', 'video/avi', 'video/x-flv', 'video/mpg',
+      'video/webm', 'video/wmv', 'video/3gpp',
+    ];
+    const geminiInput = [
+      ...kimiInput,
+      'application/pdf',
+      'audio/aac', 'audio/aiff', 'audio/alaw', 'audio/flac', 'audio/l16',
+      'audio/m4a', 'audio/mp3', 'audio/mp4', 'audio/mpeg', 'audio/ogg', 'audio/wav',
+    ];
+    const mediaOutput = [
+      'text',
+      'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'image/heic', 'image/heif',
+      'audio/aac', 'audio/flac', 'audio/mp3', 'audio/mpeg', 'audio/ogg', 'audio/opus',
+      'audio/wav', 'audio/webm', 'video/mp4',
+    ];
+    expect(kimiInput.length).toBeGreaterThan(16);
+    expect(geminiInput.length).toBeGreaterThan(16);
+    expect(mediaOutput.length).toBeGreaterThan(16);
+    const discovered = parseModelsListResponse({ data: [
+      { id: 'kimi-k3.2-flash', limit: { context: 1_048_576, output: 1_048_576 },
+        modalities: { input: kimiInput, output: ['text'] } },
+      { id: 'gemini-4-argon', limit: { context: 1_048_576, output: 65_536 },
+        modalities: { input: geminiInput, output: mediaOutput } },
+    ] }, sourceUrl)!;
+    expect(discovered[0]?.discoveredMetadata).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: false,
+      modalities: { input: ['text', 'image', 'video'], output: ['text'] },
+    });
+    expect(discovered[1]?.discoveredMetadata).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: true,
+      modalities: { input: ['text', 'image', 'video', 'audio'], output: ['text', 'image', 'audio', 'video'] },
+    });
+    const stale = [
+      { id: 'kimi-k3.2-flash', name: 'Kimi K3.2 Flash', discoveredMetadata: { supportsImageInput: false } },
+      { id: 'gemini-4-argon', name: 'Gemini 4 Argon',
+        discoveredMetadata: { supportsImageInput: false, supportsAudioInput: false } },
+    ];
+    const models = JSON.parse(JSON.stringify(mergeDiscoveredRuntimeModels(stale, discovered)));
+    const runtime = { baseUrl: sourceUrl.replace(/\/models$/, ''), models };
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const provider = buildUserProvider({ id: 'opencode', name: 'OpenCode', runtimes: { [agent]: runtime } });
+      expect(provider.models[agent]?.find(model => model.id === 'kimi-k3.2-flash')).toMatchObject({
+        supportsImageInput: true,
+        supportsAudioInput: false,
+        modalities: { input: ['text', 'image', 'video'], output: ['text'] },
+      });
+      expect(provider.models[agent]?.find(model => model.id === 'gemini-4-argon')).toMatchObject({
+        supportsImageInput: true,
+        supportsAudioInput: true,
+        modalities: { input: ['text', 'image', 'video', 'audio'], output: ['text', 'image', 'audio', 'video'] },
+      });
+    }
+  });
+
+  it('leaves OpenCode image and audio capabilities unknown when modality lists exceed safe bounds', () => {
+    const oversizedRaw = Array.from({ length: 129 }, (_, index) => `image/fmt-${index}`);
+    const oversizedCoarse = Array.from({ length: 17 }, (_, index) => `modality_${index}`);
+    for (const sourceUrl of ['https://opencode.ai/zen/go/v1/models', 'https://opencode.ai/zen/v1/models']) {
+      const [rawModel, coarseModel] = parseModelsListResponse({ data: [
+        { id: 'raw-overflow', modalities: { input: oversizedRaw, output: ['text'] }, input_modalities: ['text'] },
+        { id: 'coarse-overflow', modalities: { input: oversizedCoarse, output: ['text'] } },
+      ] }, sourceUrl)!;
+      for (const model of [rawModel, coarseModel]) {
+        expect(model?.discoveredMetadata?.supportsImageInput).toBeUndefined();
+        expect(model?.discoveredMetadata?.supportsAudioInput).toBeUndefined();
+        expect(model?.discoveredMetadata?.modalities).toBeUndefined();
+      }
+    }
+  });
+
+  it.each([{ supports_audio_input: false }, { model_info: { supports_audio_input: false } }])(
+    'keeps explicit OpenCode audio denials ahead of MIME: %j',
+    fields => {
+      for (const sourceUrl of ['https://opencode.ai/zen/go/v1/models', 'https://opencode.ai/zen/v1/models']) {
+        const [model] = parseModelsListResponse({ data: [{ id: 'private-model', ...fields,
+          modalities: { input: ['text', 'image/jpeg', 'audio/wav'], output: ['text'] },
+        }] }, sourceUrl)!;
+        expect(model.discoveredMetadata).toMatchObject({
+          supportsImageInput: true,
+          supportsAudioInput: false,
+          modalities: { input: ['text', 'image'], output: ['text'] },
+        });
+      }
+    },
+  );
 
   it.each([
     { context_length: '1000000' },
@@ -335,6 +445,74 @@ describe('shared provider discovery', () => {
       expect(provider.models.pi?.[0]?.contextWindow).toBe(500_000);
       expect(provider.models.pi?.[0]?.contextWindowVerified).not.toBe(true);
     }
+  });
+
+  it('parses vLLM max_model_len (number or integer string) directly without detectProvider and projects without 500000 fallback', () => {
+    for (const raw of [32_768, '32768', ' 32768 '] as const) {
+      const parsed = parseModelsListResponse({
+        data: [{ id: 'self-hosted-qwen', root: '/models/qwen', owned_by: 'vllm', max_model_len: raw }],
+      })!;
+      expect(parsed[0]).toMatchObject({
+        id: 'self-hosted-qwen',
+        contextWindow: 32_768,
+        discoveredMetadata: { contextWindow: 32_768 },
+      });
+      const models = mergeDiscoveredRuntimeModels([], parsed);
+      const provider = buildUserProvider({
+        id: 'custom-vllm',
+        name: 'Custom vLLM',
+        runtimes: {
+          pi: { baseUrl: 'http://127.0.0.1:8000/v1', models },
+          'claude-code': { baseUrl: 'http://127.0.0.1:8000/v1', models },
+        },
+      });
+      expect(provider.models.pi?.[0]?.contextWindow).toBe(32_768);
+      expect(provider.models['claude-code']?.[0]?.contextWindow).toBe(32_768);
+    }
+  });
+
+  it('ignores invalid max_model_len values including boolean, zero, negative, decimals, and non-numeric strings', () => {
+    for (const bad of [true, false, 0, -1, 32_768.5, '32768.5', '32k', 'abc', '', null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
+      const [model] = parseModelsListResponse({
+        data: [{ id: 'vllm-bad-len', owned_by: 'vllm', max_model_len: bad }],
+      })!;
+      expect(model.contextWindow).toBeUndefined();
+      expect(model.discoveredMetadata?.contextWindow).toBeUndefined();
+      const models = mergeDiscoveredRuntimeModels([], [model]);
+      const provider = buildUserProvider({
+        id: 'custom-vllm',
+        name: 'Custom vLLM',
+        runtimes: { pi: { baseUrl: 'http://127.0.0.1:8000/v1', models } },
+      });
+      expect(provider.models.pi?.[0]?.contextWindow).toBe(500_000);
+    }
+  });
+
+  it.each([
+    { fields: { context_length: 131_072 }, expected: 131_072 },
+    { fields: { context_window: 65_536 }, expected: 65_536 },
+    { fields: { model_info: { max_input_tokens: 8_192 } }, expected: 8_192 },
+    { fields: { contextWindow: 8_192 }, expected: 8_192 },
+    { fields: { limit: { context: 8_192 } }, expected: 8_192 },
+  ])('preserves all existing context fields ahead of max_model_len fallback: %j', ({ fields, expected }) => {
+    const parsed = parseModelsListResponse({
+      data: [{ id: 'vllm-priority-model', owned_by: 'vllm', ...fields, max_model_len: 131_072 }],
+    })!;
+    expect(parsed[0]).toMatchObject({
+      contextWindow: expected,
+      discoveredMetadata: { contextWindow: expected },
+    });
+    const models = mergeDiscoveredRuntimeModels([], parsed);
+    const provider = buildUserProvider({
+      id: 'custom-vllm',
+      name: 'Custom vLLM',
+      runtimes: {
+        pi: { baseUrl: 'http://127.0.0.1:8000/v1', models },
+        'claude-code': { baseUrl: 'http://127.0.0.1:8000/v1', models },
+      },
+    });
+    expect(provider.models.pi?.[0]?.contextWindow).toBe(expected);
+    expect(provider.models['claude-code']?.[0]?.contextWindow).toBe(expected);
   });
 
   it.each([
@@ -656,6 +834,88 @@ describe('Sub2API Codex manifest reasoning', () => {
     expect(model.discoveredMetadata).toMatchObject({ efforts: [], defaultEffort: null });
   });
 
+  it('imports reasoning_levels unless a supported declaration or explicit disable takes priority', () => {
+    const models = parseModelsListResponse({ data: [
+      { id: 'levels-only', reasoning_levels: ['low', 'ultra', 'persistent', 'future', 'low'] },
+      { id: 'supported-wins', supported_reasoning_levels: [{ effort: 'high' }], reasoning_levels: ['ultra'] },
+      { id: 'disabled', reasoning: false, reasoning_levels: ['ultra'] },
+      { id: 'empty-supported', supported_reasoning_levels: [], reasoning_levels: ['ultra'] },
+      { id: 'direct', efforts: ['medium'], reasoning_levels: ['ultra'] },
+      { id: 'unrecognized', reasoning_levels: ['future'] },
+      { id: 'malformed', reasoning_levels: ['low', { effort: 'high' }] },
+      { id: 'no-reasoning', supportsReasoning: false, reasoning_levels: ['high'] },
+    ] })!;
+    expect(models.map(model => model.discoveredMetadata?.efforts))
+      .toEqual([['low', 'ultra', 'persistent'], ['high'], [], [], ['medium'], undefined, undefined, undefined]);
+    const provider = buildUserProvider({ id: 'relay', name: 'Relay', runtimes: { codex: {
+      baseUrl: 'https://relay.example/v1', models: mergeDiscoveredRuntimeModels([], models),
+    } } });
+    expect(provider.models.codex?.find(model => model.id === 'levels-only'))
+      .toMatchObject({ efforts: ['low', 'ultra', 'persistent'] });
+  });
+
+  it.each([
+    { supported_reasoning_levels: [{ effort: 'future' }] },
+    { supported_reasoning_levels: ['future'] },
+    { reasoning_levels: ['future'] },
+  ])('keeps discovered efforts when a refresh reports unrecognized levels %j', fields => {
+    const id = 'relay-model';
+    const first = parseModelsListResponse({ data: [
+      { id, reasoning_levels: ['low', 'high'], default_reasoning_level: 'high' },
+    ] })!;
+    const saved = mergeDiscoveredRuntimeModels([{ id, name: id,
+      reasoningEfforts: ['medium'], reasoningDefaultEffort: 'medium' }], first);
+    expect(saved[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
+    const refresh = parseModelsListResponse({ data: [{ id, ...fields }] })!;
+    expect(refresh[0]).not.toHaveProperty('unrecognizedReasoningLevels');
+    expect(refresh[0].discoveredMetadata?.supportsReasoning).toBeUndefined();
+    const updated = mergeDiscoveredRuntimeModels(saved, JSON.parse(JSON.stringify(refresh)));
+    expect(updated[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
+    expect(updated[0]).not.toHaveProperty('unrecognizedReasoningLevels');
+    const restored = mergeDiscoveredRuntimeModels(updated, first);
+    expect(restored[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
+    for (const models of [updated, restored]) {
+      const provider = buildUserProvider({ id: 'relay', name: 'Relay', runtimes: {
+        codex: { baseUrl: 'https://relay.example/v1', models },
+      } });
+      expect(provider.models.codex?.[0]).toMatchObject({ efforts: ['medium'], defaultEffort: 'medium' });
+    }
+  });
+
+  it.each([
+    {},
+    { reasoning_levels: [''] },
+    { reasoning_levels: [{ effort: 'future' }] },
+    { supported_reasoning_levels: [{ other: 'future' }] },
+  ])('keeps discovered levels on an absent or malformed declaration %j', fields => {
+    const id = 'relay-model';
+    const saved: ProviderRuntimeModelConfig[] = [
+      { id, name: id, discoveredMetadata: { efforts: ['high'], defaultEffort: 'high' } },
+    ];
+    const refresh = parseModelsListResponse({ data: [{ id, ...fields }] })!;
+    expect(mergeDiscoveredRuntimeModels(saved, refresh)[0].discoveredMetadata)
+      .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
+  });
+
+  it('respects explicit capability and default values alongside unknown levels', () => {
+    const discovered = parseModelsListResponse({ data: [
+      { id: 'disabled', supportsReasoning: false, supported_reasoning_levels: ['future'] },
+      { id: 'unchanged', reasoning_levels: ['future'], default_reasoning_level: 'low' },
+      { id: 'invalid', reasoning_levels: [{ value: 'future' }] },
+      { id: 'mixed', reasoning_levels: ['high', 'future'] },
+    ] })!;
+    const previous: ProviderRuntimeModelConfig[] = discovered.map(({ id }) => ({
+      id, name: id, discoveredMetadata: { efforts: ['medium'], defaultEffort: 'medium' },
+    }));
+    const models = mergeDiscoveredRuntimeModels(previous, discovered);
+    expect(models[0].discoveredMetadata?.supportsReasoning).toBe(false);
+    expect(models[0].discoveredMetadata?.efforts).toBeUndefined();
+    expect(models[0].discoveredMetadata?.defaultEffort).toBe('medium');
+    expect(models[1].discoveredMetadata).toEqual({ efforts: ['medium'], defaultEffort: 'low' });
+    expect(models[2].discoveredMetadata).toEqual(previous[2].discoveredMetadata);
+    expect(models[3].discoveredMetadata?.efforts).toEqual(['high']);
+  });
+
   it('applies the same rule to Sub2API values and OpenCode Go effort strings', () => {
     const levels = ['high', 'future', 'low', 'high'];
     const models = parseModelsListResponse({ data: [
@@ -732,6 +992,110 @@ describe('string-array reasoning effort declarations', () => {
       reasoning_options: [{ type: 'effort', values: ['future'] }] }] }, vercelUrl)!;
     expect(model.discoveredMetadata?.efforts).toBeUndefined();
   });
+
+  it.each([
+    ['reasoning.supportedEfforts', { reasoning: { supportedEfforts: ['future'] } }, undefined],
+    ['reasoning.supported_efforts', { reasoning: { supported_efforts: ['future'] } }, undefined],
+    ['record.supported_efforts', { supported_efforts: ['future'] }, undefined],
+    ['Vercel reasoning_options', { type: 'language', reasoning_options: [{ type: 'effort', values: ['future'] }] }, vercelUrl],
+    ['OpenCode Go effort', { capabilities: { reasoning: { supported: true, effort: ['future'] } } }, 'https://opencode.ai/zen/go/v1/models'],
+    ['OpenCode Go malformed effort', { capabilities: { reasoning: { supported: true, effort: ['low', 42] } } }, 'https://opencode.ai/zen/go/v1/models'],
+    ['supported_reasoning_levels objects', { supported_reasoning_levels: [{ effort: 'future' }] }, undefined],
+    ['supported_reasoning_levels strings', { supported_reasoning_levels: ['future'] }, undefined],
+    ['supported_reasoning_levels malformed', { supported_reasoning_levels: [{ other: 'future' }] }, undefined],
+    ['reasoningEfforts objects', { reasoningEfforts: [{ value: 'future' }] }, undefined],
+    ['reasoningEfforts malformed', { reasoningEfforts: [{ label: 'High' }] }, undefined],
+  ])('does not let reasoning_levels override invalid or unknown higher-priority %s', (_name, fields, sourceUrl) => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', ...fields, reasoning_levels: ['ultra'] }] }, sourceUrl)!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it.each([
+    ['supported_reasoning_levels', { supported_reasoning_levels: ['future'] }],
+    ['reasoning_levels', { reasoning_levels: ['future'] }],
+  ])('does not leak supportsReasoning from lower-priority %s when a higher field is declared', (_name, lower) => {
+    const id = 'x';
+    const [model] = parseModelsListResponse({ data: [{ id,
+      reasoning: { supportedEfforts: ['low', 42] }, ...lower }] })!;
+    expect(model.discoveredMetadata).toEqual({});
+    const saved: ProviderRuntimeModelConfig[] = [
+      { id, name: id, discoveredMetadata: { efforts: ['high'], defaultEffort: 'high' } },
+    ];
+    expect(mergeDiscoveredRuntimeModels(saved, [model])[0].discoveredMetadata)
+      .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
+  });
+
+  it('does not leak supportsReasoning from reasoning_levels when supported_reasoning_levels or Vercel effort values win', () => {
+    const [supported] = parseModelsListResponse({ data: [{ id: 'x',
+      supported_reasoning_levels: [{ effort: 'high' }], reasoning_levels: ['future'] }] })!;
+    expect(supported.discoveredMetadata).toEqual({ efforts: ['high'] });
+    const [vercel] = parseModelsListResponse({ data: [{ id: 'x', type: 'language',
+      reasoning_options: [{ type: 'effort', values: ['future'] }], reasoning_levels: ['future'] }] }, vercelUrl)!;
+    expect(vercel.discoveredMetadata).toEqual({ mode: 'chat' });
+    const [sub2api] = parseModelsListResponse({ data: [{ id: 'x',
+      reasoningEfforts: [{ value: 'future' }], reasoning_levels: ['future'] }] })!;
+    expect(sub2api.discoveredMetadata).toEqual({});
+  });
+
+  it.each([
+    { fields: { supported_reasoning_levels: ['future'], reasoning: false }, efforts: [] },
+    { fields: { reasoningEfforts: ['future'], reasoning: false }, efforts: [] },
+    { fields: { supported_reasoning_levels: ['future'], reasoningEfforts: ['high'] }, efforts: ['high'] },
+    { fields: { supported_reasoning_levels: ['future'], reasoningEfforts: [{ value: 'high' }], reasoning: false }, efforts: ['high'] },
+  ])('preserves existing fallback after unknown levels $fields', ({ fields, efforts }) => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', ...fields }] })!;
+    expect(model.discoveredMetadata).toEqual({ efforts });
+  });
+
+  it.each([['none'], ['none', 'future']].map(levels => ({ levels })))(
+    'keeps Codex catalog and saved efforts for off-only reasoning_levels $levels', ({ levels }) => {
+      const id = 'gpt-6.3-astra';
+      const discovered = parseModelsListResponse({ data: [{ id, reasoning_levels: levels }] })!;
+      expect(discovered[0].discoveredMetadata).toEqual({});
+      const build = (existing: ProviderRuntimeModelConfig[]) => buildUserProvider({
+        id: 'relay', name: 'Relay', runtimes: { codex: { baseUrl: 'https://relay.example/v1',
+          models: mergeDiscoveredRuntimeModels(existing, discovered),
+        } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.codex![0];
+      expect(build([])).toMatchObject({ efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' });
+      expect(build([{ id, name: id, discoveredMetadata: { efforts: ['high'], defaultEffort: 'high' } }]))
+        .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
+
+      const custom = parseModelsListResponse({ data: [
+        { id: 'custom-m', supportsReasoning: true, reasoning_levels: levels },
+      ] })!;
+      expect(custom[0].discoveredMetadata).toEqual({ supportsReasoning: true });
+      const customBuilt = buildUserProvider({
+        id: 'relay', name: 'Relay', runtimes: { pi: { baseUrl: 'https://relay.example/v1',
+          models: mergeDiscoveredRuntimeModels([], custom),
+        } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.pi![0];
+      expect(customBuilt.supportsReasoning).toBe(true);
+      expect(customBuilt.efforts).toEqual([]);
+      expect(customBuilt.reasoningOffEffort).toBeUndefined();
+
+      const goUrl = 'https://opencode.ai/zen/go/v1/models';
+      const goDiscovered = parseModelsListResponse({ data: [
+        { id: 'go-m', capabilities: { reasoning: { supported: true } }, reasoning_levels: levels },
+        { id: 'go-saved', reasoning_levels: levels },
+      ] }, goUrl)!;
+      expect(goDiscovered[0].discoveredMetadata).toEqual({ supportsReasoning: true });
+      expect(goDiscovered[1].discoveredMetadata).toEqual({});
+      const goMerged = mergeDiscoveredRuntimeModels([
+        { id: 'go-saved', name: 'go-saved', discoveredMetadata: { efforts: ['low', 'high'] } },
+      ], goDiscovered);
+      expect(goMerged.find(model => model.id === 'go-saved')?.discoveredMetadata)
+        .toEqual({ efforts: ['low', 'high'] });
+      const goBuilt = buildUserProvider({
+        id: 'relay', name: 'Relay', runtimes: { pi: { baseUrl: 'https://opencode.ai/zen/go/v1',
+          models: goMerged,
+        } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.pi!;
+      expect(goBuilt.find(model => model.id === 'go-m')?.reasoningOffEffort).toBeUndefined();
+      expect(goBuilt.find(model => model.id === 'go-saved')?.reasoningOffEffort).toBeUndefined();
+      expect(goBuilt.find(model => model.id === 'go-saved')?.efforts).toEqual(['low', 'high']);
+    },
+  );
 
   it('keeps a known defaultEffort and drops an unknown one alongside normalized levels', () => {
     const [model] = parseModelsListResponse({ data: [{ id: 'x',

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 import type { AgentCustomization, ListCustomizationsResult } from '@cindy/maker-core';
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills';
 import { canonicalBuiltInSkillActivationPath } from '../maker-host/built-in-skill-activation';
@@ -76,7 +76,7 @@ function readBuiltInCustomization(descriptor: BuiltInSkillDescriptor): AgentCust
   let description: string | undefined;
   let parseError: string | undefined;
   try {
-    const parsed = matter(raw);
+    const parsed = parseFrontmatterDocument(raw);
     frontmatter = parsed.data;
     if (typeof parsed.data.description === 'string') {
       description = parsed.data.description.trim().slice(0, 500) || undefined;

@@ -31,10 +31,10 @@ import {
   resolveMemoryScopeKey,
   snapshotManagedSkillGrants,
 } from '@cindy/maker-core';
-import { isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
+import { isLegacyRemoteChannelDenial, isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 import type { RelaySwitchTrace } from '../relaySwitchLogging';
 import { createLogger } from '../../logger.js';
-import { createSleepTimeoutGate, isLocalSleepExecution, REMOTE_AGENT_WAKE_GATE, remoteWakeNow } from '../../sleepAware.js';
+import { isLocalSleepExecution, REMOTE_AGENT_WAKE_GATE, remoteWakeNow } from '../../sleepAware.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
 import { canSwitchSharedHistoryOnRestoreFailure } from '../../../shared/sharedTaskRecovery.js';
@@ -138,7 +138,6 @@ function sharedProviderCredentialFallbackNotice(ownerName?: string): string {
 const sharedPollers = new WeakMap<DeviceAgentServiceDeps['remoteInvoke'], Map<string, RemoteAgentPoller>>();
 const remoteReadSleepGate = {
   now: remoteWakeNow,
-  shareRefusalNow: createSleepTimeoutGate('remote-agent-stream').now,
   hold: REMOTE_AGENT_WAKE_GATE.isHeld,
   subscribeAwake: REMOTE_AGENT_WAKE_GATE.subscribeAwake,
 };
@@ -262,6 +261,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     let assertOwnerLinkCurrent: (() => void) | undefined;
     let startupOwnerPeer: string | undefined;
     let inheritsProjectMemory = false;
+    const sharedTrusted = () => deps.skipSharedProviderCredentialConsent?.(input.deviceId) === true;
     const requireCurrent = () => {
       attempt.signal.throwIfAborted();
       assertOwnerLinkCurrent?.();
@@ -269,7 +269,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');
       }
       if (inheritsProjectMemory && (getRemoteLinkCloseEpoch(input.deviceId) !== initialRouteCloseEpoch
-        || deps.makerMemory()?.isEnabled() !== true)) {
+        || deps.makerMemory()?.isEnabled() !== true
+        || (shared && !sharedTrusted()))) {
         throw new Error('[REMOTE_AGENT_UNAVAILABLE] Project memory access changed during startup');
       }
       if (initialShareId && initialAccessEpoch !== undefined && (findReceivedShareForExecution(initialShareId)?.status !== 'active'
@@ -280,9 +281,18 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     };
     requireCurrent();
     const opts: StartSessionOptions = { ...input.options };
-    if (opts.makerMemoryEnabled === undefined && opts.sessionId && !shared && !isScopedPeer(input.deviceId)
+    if (shared) {
+      delete opts.makerMemoryIndexSnapshot;
+      delete opts.makerMemoryScopeKey;
+      delete opts.makerMemoryProjectDir;
+      opts.makerMemoryEnabled = false;
+    }
+    const allowProjectMemoryInheritance = shared
+      ? input.options.makerMemoryEnabled !== false && !input.options.makerMemoryScopeKey && sharedTrusted()
+      : opts.makerMemoryEnabled === undefined && !opts.makerMemoryScopeKey;
+    if (allowProjectMemoryInheritance && opts.sessionId && !isScopedPeer(input.deviceId)
       && !opts[LOCAL_AGENT_CLIENT] && !opts.botRuntimeProfile && !opts.makerMemorySwitchOwned
-      && !opts.makerMemoryScopeKey && !opts.reviewMode && !opts.readOnlyTools && !opts.remoteHostId
+      && !opts.reviewMode && !opts.readOnlyTools && !opts.remoteHostId
       && opts.workspaceKind !== 'dialogue') {
       opts.makerMemoryEnabled = deps.makerMemory()?.isEnabled() === true
         && (await opts.isNewMakerTask?.() === true || await deps.canInheritProjectMemory?.(opts.sessionId) === true);
@@ -298,7 +308,13 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         if (inheritsProjectMemory) opts.makerMemoryScopeKey = workScope;
       }
     }
-    await prepareRemoteMemorySnapshot(opts, deps.makerMemory, requireCurrent, log);
+    await prepareRemoteMemorySnapshot(
+      opts,
+      deps.makerMemory,
+      requireCurrent,
+      log,
+      shared ? { projectOnly: true } : undefined,
+    );
     const isolatedBot = isolatedBotProfile(opts.botRuntimeProfile);
     if (opts.ghostRosterSnapshot === undefined && isolatedBot) {
       opts.ghostRosterSnapshot = '';
@@ -887,6 +903,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         onReadRestored: (runId: string) => deps.onRemoteReadRestored?.(sessionId, runId),
       }),
       recoverSharedReconnect: shared && target === input.deviceId,
+      ...(shared ? { commandShareId: input.deviceId } : {}),
       sendDiagnosticHop: shared
         ? (selectedDirectRoute ? 'local-to-executor' : 'local-to-host')
         : undefined,
@@ -964,21 +981,29 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           servers: new Map([[client.mcpName ?? 'client', { url: client.url, headers: { authorization: `Bearer ${client.token}` } }]]),
           dispose() {},
         };
-        const extra = await deps.prepareMcpBridge(deps.mcpProviders(), deps.logger, {
+        const providers = deps.mcpProviders();
+        const extra = await deps.prepareMcpBridge(providers, deps.logger, {
           agentKind: kind,
           sessionId: startOpts.sessionId,
           ...(startOpts.sessionInstanceId ? { sessionInstanceId: startOpts.sessionInstanceId } : {}),
           workingDir: startOpts.workingDir,
           ...(startOpts.makerMemoryScopeKey ? { memoryScopeKey: startOpts.makerMemoryScopeKey } : {}),
           memoryEnabled: startOpts.makerMemoryEnabled === true,
+          ...(shared ? { memoryProjectOnly: true, isMemoryAccessAllowed: sharedTrusted } : {}),
           ...(isolatedBotProfile(startOpts.botRuntimeProfile)?.mcpPolicy ? { botMcpPolicy: isolatedBotProfile(startOpts.botRuntimeProfile)!.mcpPolicy } : {}),
           vendorOptions,
           mcpCallerKind: 'root',
           mcpCallerAttested: true,
           ...(input.agentKind === 'acp' ? { recordMcpToolResults: true } : {}),
         });
+        const customMcpServerNames = new Set(
+          providers
+            .filter(p => p.remoteCustomMcp === true && !['cindy', 'cindy_memory', 'cindy_group_history', 'cindy_project'].includes(p.name))
+            .map(p => p.name),
+        );
         return {
           servers: mcpTargets(extra),
+          ...(customMcpServerNames.size ? { customMcpServerNames } : {}),
           dispose: () => extra?.disposeSessionCtx?.(),
           closeSessionInstance: () => extra?.closeSessionInstance?.(),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: extra.takeMcpToolResult } : {}),
@@ -1641,6 +1666,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       });
       return await Promise.race([startup, cancelled]);
     } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'CHANNEL_NOT_ALLOWED'
+        && !isLegacyRemoteChannelDenial(error.code, error.message)) {
+        error.message = error.message.replace(/^\[REMOTE_AGENT_UNAVAILABLE\]/, '[REMOTE_AGENT_ACCESS_DENIED]');
+      }
       if (confirmedStoppedStartup(error) || error instanceof ProviderGroupUsageLimitError) {
         throw new AgentStartupStoppedError(error);
       }

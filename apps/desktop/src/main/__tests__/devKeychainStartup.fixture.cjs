@@ -9,15 +9,21 @@ if (scenario) Object.defineProperty(process, 'platform', { value: 'darwin' });
 let userData = defaultDir;
 let appName = 'Cindy';
 let admitted;
+const v8Flags = [];
+const switches = new Map(Object.entries(JSON.parse(process.env.STARTUP_SWITCHES ?? '{}')));
 const noop = () => {};
 const app = {
-  isPackaged: !!scenario, commandLine: { appendSwitch: noop },
+  isPackaged: !!scenario, commandLine: {
+    appendSwitch: (name, value = '') => { switches.set(name, value); },
+    hasSwitch: name => switches.has(name),
+    getSwitchValue: name => switches.get(name) ?? '',
+  },
   getVersion: () => 'test', getPath: key => key === 'appData' ? path.dirname(defaultDir) : userData,
   setName: name => { appName = name; },
   setPath: (key, dir) => { assert.equal(key, 'userData'); assert.equal(dir, admitted); userData = dir; },
   getAppPath() {
     const { getLogDir } = require(path.join(path.dirname(entry), 'logger.ts'));
-    writeFileSync(receipt, JSON.stringify({ appName, userData, logDir: getLogDir() }), { flag: 'wx' });
+    writeFileSync(receipt, JSON.stringify({ appName, userData, logDir: getLogDir(), v8Flags }), { flag: 'wx' });
     process.exit(0);
   },
 };
@@ -27,7 +33,6 @@ function simulateArm64Startup() {
 const boundaries = {
   electron: { app, dialog: { showErrorBox: () => process.stderr.write('dialog-shown\n') }, protocol: { registerSchemesAsPrivileged: simulateArm64Startup } },
   'fix-path': noop,
-  './gpuCompositingBroadcast.js': { registerGpuCompositingBroadcast: noop },
   './releaseHandoverCore.js': {
     coldStartVerifier(_io, pin, launch) {
       assert.strictEqual(launch.packaged, !!scenario);
@@ -41,7 +46,7 @@ const boundaries = {
   './regionUserData.js': { resolveRegionUserDataDirName: () => null },
   './linuxPasswordStore.js': { configureLinuxPasswordStore: noop },
   './device-link/newProfileDefaults.js': { isUnusedProfileDir: () => false },
-  './cindy-make/versionStartup.js': { prepareCindyVersionStartup: noop },
+  './cindy-make/versionStartup.js': { bufferCindyVersionOpenEvents: noop, prepareCindyVersionStartup: noop },
   './host-cutover-launch.js': { authenticatedClientSingleton: dir => { admitted = dir; } },
   '@cindy/maker-core/handover-gate': { enterLegacyWriter: () => ({ release: noop }) },
   './cindy-brain/ghostSnapshotCapability.js': { configureGhostSnapshotProcess: noop },
@@ -67,7 +72,6 @@ if (scenario) {
   boundaries['@cindy/maker-core/handover-gate'] = gate;
   boundaries['./hostAttachConsistencyCore.js'] = { readPackagedDesktopExpectedRelease: () => null };
   boundaries['./gpuRenderingPolicy.js'] = { configureGpuRenderingPolicy: noop };
-  boundaries['./cindy-make/versionStartup.js'].bufferCindyVersionOpenEvents = noop;
   boundaries['./host-cutover-launch.js'].attachAdoptedDesktop = () => {
     throw new gate.AdmissionError('HANDOVER_UNVERIFIED');
   };
@@ -91,8 +95,13 @@ if (scenario) {
     };
   }
 }
+const versionEntry = path.join(path.dirname(entry), 'cindy-make', 'versionStartup.ts');
 const load = Module._load;
 Module._load = function (id, parent, isMain) {
+  if (scenario === 'open-url' && parent?.filename === versionEntry && !id.startsWith('node:')) {
+    if (id === '../logger.js') return { createLogger: noop };
+    return boundaries[id] ?? {};
+  }
   if (parent?.filename === entry && !id.startsWith('node:') && !id.startsWith('./process-monitor/') && !real.has(id)) {
     return boundaries[id] ?? {};
   }
@@ -101,5 +110,38 @@ Module._load = function (id, parent, isMain) {
 delete process.env.XDT_REGEXP_NATIVE;
 require('node:v8').setFlagsFromString = flags => {
   assert.doesNotMatch(flags, /regexp[-_]interpret[-_]all|regexp[-_]tier[-_]up/);
+  v8Flags.push(flags);
 };
+if (scenario === 'open-url') {
+  const { EventEmitter } = require('node:events');
+  const events = Object.assign(new EventEmitter(), app);
+  boundaries.electron.app = events;
+  const startup = require(versionEntry);
+  boundaries['@cindy/maker-core/handover-gate'] = { isHostProfileAdopted: () => true };
+  boundaries['./host-cutover-launch.js'] = { attachAdoptedDesktop: noop, cutoverScope: noop };
+  boundaries['./attachedClientDataCore.js'] = { prepareAttachedClientDataDir: () => null };
+  boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    events.emit('open-url', { preventDefault: noop }, 'cindy://session/task-1?device=desktop&message=m%202');
+    return noop;
+  };
+  boundaries['./profileHandoverLauncher.js'] = {
+    async enterManagedDesktop(_input, _resources, verify) {
+      await verify();
+      return 'attach';
+    },
+  };
+  boundaries['./cindy-make/versionStartup.js'] = {
+    bufferCindyVersionOpenEvents: startup.bufferCindyVersionOpenEvents,
+    prepareCindyVersionStartup() {
+      startup.bufferCindyVersionOpenEvents();
+      const delivered = [];
+      events.on('open-url', (_event, value) => delivered.push(value));
+      startup.deliverCindyVersionOpenEvents();
+      startup.deliverCindyVersionOpenEvents();
+      writeFileSync(receipt, JSON.stringify(delivered), { flag: 'wx' });
+      process.exit(0);
+    },
+  };
+}
 require(entry);

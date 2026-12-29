@@ -11,6 +11,7 @@ import {
 } from '../maker-host/index.js';
 import { requestAnthropicModelProbe } from '../maker-host/model-discovery/anthropic.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
@@ -54,8 +55,9 @@ export function refreshLinkedSubscriptionProvider(kind: SubscriptionProvider) {
 export async function executeSubscriptionAccountCommand(
   command: SubscriptionAccountCommand,
   assertCanMerge?: () => void,
+  options?: { staleWhileRevalidate?: boolean },
 ) {
-  const execute = () => executeAccountCommand(command, assertCanMerge);
+  const execute = () => executeAccountCommand(command, assertCanMerge, options);
   if (isPluginEngineProviderIdShape(command.providerId)) return runDesktopProviderWork(execute);
   if (command.action === 'read' || command.action === 'preview') return runDesktopProviderWork(execute);
   return withDesktopSubscriptionWriter(execute);
@@ -64,20 +66,37 @@ export async function executeSubscriptionAccountCommand(
 async function executeAccountCommand(
   command: SubscriptionAccountCommand,
   assertCanMerge?: () => void,
+  options?: { staleWhileRevalidate?: boolean },
 ) {
-  const options = { passive: command.action === 'read' && command.background === true };
   const owner = activeOwnerScopeKey();
   const assertCurrent = () => {
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription accounts changed');
   };
-  if (isPluginEngineProviderIdShape(command.providerId)) return runPluginEngineAccountCommand(command);
+  const staleWhileRevalidate = command.action === 'read'
+    && command.forceRefresh !== true
+    && (options?.staleWhileRevalidate ?? Boolean(getDeviceLinkInvokeContext()));
+  const readOptions = {
+    ...(staleWhileRevalidate ? { staleWhileRevalidate: true } : {}),
+    ...(command.action === 'read' && command.background === true ? { passive: true } : {}),
+  };
+  if (isPluginEngineProviderIdShape(command.providerId)) {
+    return runPluginEngineAccountCommand(
+      command,
+      staleWhileRevalidate ? { staleWhileRevalidate: true } : undefined,
+    );
+  }
   if (command.action === 'merge' || command.action === 'place' || command.action === 'add') {
     await registerLegacyCodexConnection(command.action === 'place' ? null : command.providerId, assertCurrent);
     if (command.action !== 'add') await registerLegacyCodexConnection(command.target, assertCurrent);
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
       throw new Error('Subscription accounts changed');
   }
-  let result = await runSubscriptionAccountCommand(command, assertCanMerge, undefined, options);
+  let result = await runSubscriptionAccountCommand(
+    command,
+    assertCanMerge,
+    undefined,
+    Object.keys(readOptions).length ? readOptions : undefined,
+  );
   const kind = result.kind ?? resolveSubscriptionPoolProvider(command.providerId)?.kind;
   if (
     command.action === 'read' &&
@@ -103,7 +122,10 @@ async function executeAccountCommand(
         ? readAccountBinding(`native:${meta.sdkSessionId}`, kind)?.accountId
         : undefined;
       if (result.boundAccountId && !result.accounts.some(account => account.id === result.boundAccountId)) {
-        result = await readSubscriptionPool(command.providerId, false, command.taskId, meta?.sdkSessionId, options);
+        result = await readSubscriptionPool(
+          command.providerId, false, command.taskId, meta?.sdkSessionId,
+          Object.keys(readOptions).length ? readOptions : undefined,
+        );
         assertCurrent();
       }
     }

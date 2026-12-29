@@ -4,6 +4,8 @@ import {
   peerAppUpdateErrorCode,
   type AutoUpdateWindow,
   type PeerAppUpdateErrorCode,
+  type PeerAppUpdateIdleInstall,
+  type PeerAppUpdateIdleWait,
   type PeerAppUpdateRequest,
   type PeerAppUpdateStatus,
 } from '@cindy/device-link';
@@ -40,6 +42,9 @@ export type PeerUpdateEntry =
       hasNonResumableBackgroundWork?: boolean;
       platform?: string;
       ready: boolean;
+      idleInstallSupported?: boolean;
+      idleBlockedBy?: PeerAppUpdateIdleWait | null;
+      idleInstall?: PeerAppUpdateIdleInstall;
       policy?: PeerUpdatePolicyMeta;
     }
   | {
@@ -47,6 +52,7 @@ export type PeerUpdateEntry =
       phase: 'downloading' | 'relaunching';
       currentVersion: string;
       targetVersion: string;
+      installing?: true;
       policy?: PeerUpdatePolicyMeta;
     }
   | { kind: 'up-to-date'; currentVersion: string; policy?: PeerUpdatePolicyMeta }
@@ -183,9 +189,17 @@ function extractPolicy(status: PeerAppUpdateStatus): PeerUpdatePolicyMeta | unde
   return Object.keys(meta).length > 0 ? meta : undefined;
 }
 
+export const mayBeOwnDownload = (entry: Extract<PeerUpdateEntry, { kind: 'updating' }>): boolean =>
+  entry.phase === 'downloading' && !entry.installing;
+
+const asInstall = (entry: PeerUpdateEntry): PeerUpdateEntry =>
+  entry.kind === 'updating' ? { ...entry, installing: true } : entry;
+
 function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
   const policy = extractPolicy(status);
-  switch (status.state) {
+  const isOwnDownload =
+    status.state === 'downloading' && !status.installing && status.idleInstallSupported !== undefined;
+  switch (isOwnDownload ? 'available' : status.state) {
     case 'available':
     case 'ready':
       if (!status.targetVersion) return { kind: 'unavailable' };
@@ -200,6 +214,9 @@ function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
           : {}),
         platform: status.platform,
         ready: status.state === 'ready',
+        ...(status.idleInstallSupported !== undefined ? { idleInstallSupported: status.idleInstallSupported } : {}),
+        ...(status.idleBlockedBy !== undefined ? { idleBlockedBy: status.idleBlockedBy } : {}),
+        ...(status.idleInstall ? { idleInstall: status.idleInstall } : {}),
         ...(policy ? { policy } : {}),
       };
     case 'downloading':
@@ -207,9 +224,10 @@ function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
       if (!status.targetVersion) return { kind: 'unavailable' };
       return {
         kind: 'updating',
-        phase: status.state,
+        phase: status.state === 'relaunching' ? 'relaunching' : 'downloading',
         currentVersion: status.currentVersion,
         targetVersion: status.targetVersion,
+        ...(status.installing || status.state === 'relaunching' ? { installing: true as const } : {}),
         ...(policy ? { policy } : {}),
       };
     case 'up-to-date':
@@ -260,7 +278,7 @@ export function syncPeerUpdateVersion(targetId: string, observedVersion: string 
 
 export function probePeerUpdate(
   targetId: string,
-  options?: { force?: boolean; observedVersion?: string | null },
+  options?: { force?: boolean; observedVersion?: string | null; maxAgeMs?: number },
 ): Promise<PeerUpdateEntry> {
   syncPeerUpdateVersion(targetId, options?.observedVersion);
   const existing = entries.get(targetId);
@@ -271,7 +289,7 @@ export function probePeerUpdate(
     && existing
     && existing.kind !== 'checking'
     && existing.kind !== 'updating'
-    && Date.now() - last < PROBE_COOLDOWN_MS
+    && Date.now() - last < (existing.kind === 'unavailable' ? PROBE_COOLDOWN_MS : options?.maxAgeMs ?? PROBE_COOLDOWN_MS)
   ) {
     return Promise.resolve(existing);
   }
@@ -296,6 +314,26 @@ export function probePeerUpdate(
   });
   probing.set(targetId, req);
   return req;
+}
+
+export type PeerUpdateStatusAnswer = { ok: true; status: PeerAppUpdateStatus } | { ok: false; code: string };
+
+export async function askPeerUpdateStatus(
+  targetId: string,
+  request:
+    | { action: 'status' }
+    | { action: 'install'; expectedVersion: string; whenIdle: true }
+    | { action: 'cancel-idle-install' },
+): Promise<PeerUpdateStatusAnswer> {
+  const owner = getDataOwnerGeneration();
+  const reply = await ask(targetId, request);
+  if (!isDataOwnerGenerationCurrent(owner)) return { ok: false, code: 'UNREACHABLE' };
+  if (!reply.ok) return { ok: false, code: peerAppUpdateErrorCode(reply.message) ?? reply.code };
+  const status = parsePeerAppUpdateStatus(reply.result);
+  if (!status) return { ok: false, code: 'UNREACHABLE' };
+  probedAt.set(targetId, Date.now());
+  setEntry(targetId, entryFromStatus(status));
+  return { ok: true, status };
 }
 
 function watchUpdatingPeer(
@@ -355,12 +393,12 @@ function watchUpdatingPeer(
         schedule();
         return;
       }
-      if (status.state === 'downloading' || status.state === 'relaunching') {
-        if (status.state === 'relaunching' && phase !== 'relaunching') {
+      if (entry.kind === 'updating') {
+        if (entry.phase === 'relaunching' && phase !== 'relaunching') {
           phase = 'relaunching';
           ticks = 0;
         }
-        setEntry(targetId, entry);
+        setEntry(targetId, asInstall(entry));
         schedule();
         return;
       }
@@ -381,6 +419,7 @@ export async function startPeerUpdate(
   expectedVersion: string,
   currentVersion: string,
   onBackgroundError?: (errorCode: string) => void,
+  options?: { watch?: boolean },
 ): Promise<StartPeerUpdateResult> {
   const owner = getDataOwnerGeneration();
   const reply = await ask(targetId, { action: 'install', expectedVersion });
@@ -405,9 +444,12 @@ export async function startPeerUpdate(
     phase: accepted.state,
     currentVersion,
     targetVersion: accepted.targetVersion,
+    installing: true,
     ...(existingPolicy ? { policy: existingPolicy } : {}),
   });
-  watchUpdatingPeer(targetId, accepted.targetVersion, accepted.state, owner, onBackgroundError);
+  if (options?.watch !== false) {
+    watchUpdatingPeer(targetId, accepted.targetVersion, accepted.state, owner, onBackgroundError);
+  }
   return { ok: true, state: accepted.state, targetVersion: accepted.targetVersion };
 }
 

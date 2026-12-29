@@ -10,6 +10,7 @@ export type FeishuOrchestratorConfig = ImOrchestratorConfig;
 export interface WireFeishuOrchestratorOptions {
   adapterPorts: FeishuAdapterPorts;
   instanceKey?: string;
+  inboundSource?: 'teammate';
   companionBotId?: string | (() => string | null);
 }
 
@@ -25,6 +26,7 @@ export function wireFeishuOrchestrator(
     }),
     {
       ...(options.instanceKey ? { instanceKey: options.instanceKey } : {}),
+      ...(options.inboundSource ? { inboundSource: options.inboundSource } : {}),
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
     },
   );

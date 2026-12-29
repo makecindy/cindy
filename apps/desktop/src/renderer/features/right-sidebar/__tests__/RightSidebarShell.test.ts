@@ -20,6 +20,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   getSessionDeviceId: () => undefined,
   useRemoteProjectSessions: () => [],
+  subscribeRemoteSessionRemoval: () => () => {},
 }));
 
 vi.mock('../lib/openSideChatTab', () => ({
@@ -37,6 +38,7 @@ vi.mock('@/lib/toast', () => ({
 }));
 
 vi.mock('../plugins', () => ({}));
+vi.mock('../plugins/file-browser/FileBrowserBody', () => ({ FileBrowserBody: () => null }));
 
 const installedGhostsMock = vi.hoisted(() => ({ list: [] as unknown[] }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
@@ -1079,6 +1081,74 @@ describe('RightSidebarShell empty state', () => {
     view.unmount();
   });
 
+  it('keeps visited task trees independent and releases closed, least recent and idle pages', async () => {
+    const panel = await import('@/cindy-brain/ghostPanelBody');
+    const loadTree = vi.fn();
+    const body = vi.spyOn(panel, 'GhostWebviewBody').mockImplementation(({ query }) => {
+      useEffect(() => { loadTree(query); }, [query]);
+      return createElement('details', { 'data-testid': query });
+    });
+    installedGhostsMock.list = [{
+      manifest: { id: 'alpha', name: 'Alpha', taskView: { html: 'task.html' } },
+      enabled: true, dir: '/fixture/alpha',
+    }];
+    tabsIpc.list.mockImplementation(async ({ sessionId }: { sessionId: string }) => ({
+      tabs: [{ id: sessionId, kind: 'plugin-task', state: { instanceId: 'alpha' } }],
+      activeTabId: sessionId,
+    }));
+    const shell = (sessionId: string) => createElement(RightSidebarShell, {
+      sessionId, workdir: '/fixture', remoteHostId: null, deviceLinkDeviceId: null, isMac: true,
+    });
+    let deleted!: (sessionId: string) => void;
+    Object.assign(window.electronAPI.localDb, {
+      sessionsPush: {
+        onPatched(callback: (payload: { sessionId: string; patch: { status: string } }) => void) {
+          deleted = sessionId => callback({ sessionId, patch: { status: 'deleted' } });
+          return () => {};
+        },
+      },
+    });
+    const view = render(shell('a'));
+    try {
+      const a = await screen.findByTestId('session=a');
+      a.setAttribute('open', '');
+      a.scrollTop = 42;
+      vi.useFakeTimers();
+      const visit = async (id: string) => {
+        await act(async () => { view.rerender(shell(id)); });
+        return screen.getByTestId('session=' + id);
+      };
+      const b = await visit('b');
+      b.scrollTop = 13;
+      expect(a.closest('[aria-hidden=true]')).toBeTruthy();
+      expect(await visit('a')).toBe(a);
+      expect(a.scrollTop).toBe(42);
+      expect(a.hasAttribute('open')).toBe(true);
+      expect(b.scrollTop).toBe(13);
+      expect(b.hasAttribute('open')).toBe(false);
+      expect(loadTree).toHaveBeenCalledTimes(2);
+      const c = await visit('c');
+      await visit('d');
+      expect(b.isConnected).toBe(false);
+      expect(a.isConnected).toBe(true);
+      await act(async () => { await closeTab('c', 'c'); });
+      expect(c.isConnected).toBe(false);
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(a.isConnected).toBe(false);
+      expect(await visit('a')).not.toBe(a);
+      expect(loadTree).toHaveBeenCalledTimes(5);
+      act(() => deleted('d'));
+      expect(screen.queryByTestId('session=d')).toBeNull();
+      act(() => deleted('a'));
+      expect(screen.queryByTestId('session=a')).toBeNull();
+      expect(loadTree).toHaveBeenCalledTimes(5);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+      body.mockRestore();
+    }
+  });
+
   it('mounts approved resource task UI only for a confirmed local task', async () => {
     const ui = await import('@/cindy-brain/PluginUiView');
     const resource = vi.spyOn(ui, 'PluginUiView').mockImplementation(() => createElement('div', { 'data-testid': 'resource-task-body' }));
@@ -1913,6 +1983,39 @@ describe('RightSidebarShell empty state', () => {
     expect(getActiveGlobalTabId()).toBeNull();
   });
 
+  it('独立侧栏和弹出标签窗口仅为本机项目 PDF 显示目录并标记当前签', async () => {
+    await import('../plugins/file-browser');
+    tabsIpc.list.mockResolvedValue({
+      tabs: [
+        { id: 'east', kind: 'file-browser', state: { selectedFilePath: '东段/A.pdf' } },
+        { id: 'west', kind: 'file-browser', state: { selectedFilePath: '西段/A.pdf' } },
+      ],
+      activeTabId: 'west',
+    });
+    const local = { sessionId: 's1', workdir: '/project', remoteHostId: null, isMac: false };
+    const popped = { ...local, unifiedTopbar: true, hostedTabIds: new Set(['east', 'west']) };
+    const checkLocal = () => {
+      expect(screen.getByText('东段')).toBeTruthy();
+      expect(screen.getByText('西段').closest('[data-keep-tab-visible]')).toBeTruthy();
+    };
+    try {
+      const view = render(createElement(RightSidebarShell, local));
+      await screen.findAllByText('A.pdf');
+      checkLocal();
+      view.rerender(createElement(RightSidebarShell, popped));
+      checkLocal();
+      for (const origin of [{ remoteHostId: 'remote' }, { deviceLinkDeviceId: 'paired' }, { workdir: '' }]) {
+        view.rerender(createElement(RightSidebarShell, { ...popped, ...origin }));
+        expect(screen.getAllByText('A.pdf')).toHaveLength(2);
+        expect(screen.queryByText('西段')).toBeNull();
+        expect(view.container.querySelector('[data-keep-tab-visible]')).toBeNull();
+      }
+    } finally {
+      cleanup();
+      unregisterTabKind('file-browser');
+    }
+  });
+
   it('selects only hosted tabs when a popped-out window receives a reveal request', async () => {
     tabsIpc.list.mockResolvedValueOnce({
       tabs: [
@@ -2552,6 +2655,61 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
       Node.prototype.insertBefore = realInsertBefore;
       Node.prototype.appendChild = realAppendChild;
       browserWebviewPool.releaseAll();
+    }
+  });
+
+  it('skips idle pre-mounting for group-thread tabs and caps retained hidden thread mounts to three', async () => {
+    registerTabKind({
+      kind: 'group-thread',
+      menu: { kind: 'group-thread', labelKey: 'thread', icon: Globe, order: 3, enabled: true, hiddenFromMenu: true },
+      TabPillTitle: () => createElement('span', null, 'thread-pill'),
+      TabBody: LifecycleBody,
+      defaultState: () => ({}),
+    });
+    const idleCallbacks: Array<() => void> = [];
+    const realRequestIdle = (window as unknown as { requestIdleCallback?: unknown }).requestIdleCallback;
+    const realCancelIdle = (window as unknown as { cancelIdleCallback?: unknown }).cancelIdleCallback;
+    Object.defineProperty(window, 'requestIdleCallback', {
+      configurable: true,
+      value: (cb: () => void) => {
+        idleCallbacks.push(cb);
+        return idleCallbacks.length;
+      },
+    });
+    Object.defineProperty(window, 'cancelIdleCallback', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    try {
+      stubTaskTabs({
+        'group-1': [
+          { id: 't1', kind: 'group-thread' },
+          { id: 't2', kind: 'group-thread' },
+          { id: 't3', kind: 'group-thread' },
+          { id: 't4', kind: 'group-thread' },
+        ],
+      });
+      render(renderShell('group-1'));
+      await waitFor(() => expect(mounted('t1')).toBe(1));
+      act(() => {
+        while (idleCallbacks.length > 0) idleCallbacks.shift()?.();
+      });
+      expect([mounted('t2'), mounted('t3'), mounted('t4')]).toEqual([0, 0, 0]);
+
+      await act(async () => { await setActiveTab('group-1', 't2'); });
+      await waitFor(() => expect(mounted('t2')).toBe(1));
+      await act(async () => { await setActiveTab('group-1', 't3'); });
+      await waitFor(() => expect(mounted('t3')).toBe(1));
+      expect(unmounted('t1')).toBe(0);
+
+      await act(async () => { await setActiveTab('group-1', 't4'); });
+      await waitFor(() => expect(mounted('t4')).toBe(1));
+      await waitFor(() => expect(unmounted('t1')).toBe(1));
+      expect([unmounted('t2'), unmounted('t3'), unmounted('t4')]).toEqual([0, 0, 0]);
+    } finally {
+      unregisterTabKind('group-thread');
+      Object.defineProperty(window, 'requestIdleCallback', { configurable: true, value: realRequestIdle });
+      Object.defineProperty(window, 'cancelIdleCallback', { configurable: true, value: realCancelIdle });
     }
   });
 });

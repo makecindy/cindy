@@ -9,6 +9,7 @@ import type {
 import { decodeCustomId, encodeCustomId, encodeMessageId } from './codec.js';
 import { discordLaneOfChannel, encodeDiscordLaneUserId } from './lane.js';
 import { markdownToDiscord } from './markdown.js';
+import { COMPLETE_COMMAND_FILENAME, FENCE, splitVerbatim } from '../verbatim.js';
 
 const BUTTONS_PER_ROW = 5;
 const MAX_ROWS = 5;
@@ -49,12 +50,32 @@ export interface BuildCardMessageOptions {
   page?: number;
 }
 
+function renderCardBody(spec: InteractiveCardSpec): string {
+  const split = splitVerbatim(spec.body, spec.verbatim?.text);
+  if (!split) return markdownToDiscord(spec.body).text;
+  return [
+    markdownToDiscord(split.before).text,
+    `${split.opener}\n${split.text}\n${FENCE}`,
+    markdownToDiscord(split.after).text,
+  ].join('');
+}
+
+export function completeCommandFile(spec: InteractiveCardSpec): { attachment: Buffer; name: string } | null {
+  if (!spec.verbatim) return null;
+  const { text, full } = spec.verbatim;
+  const before = splitVerbatim(spec.body, text)?.before ?? '';
+  const shownWhole = full === text
+    && !`${before}\n${text}`.includes(FENCE)
+    && renderCardBody(spec).length <= EMBED_DESCRIPTION_MAX;
+  return shownWhole ? null : { attachment: Buffer.from(full, 'utf8'), name: COMPLETE_COMMAND_FILENAME };
+}
+
 export function buildCardMessage(
   spec: InteractiveCardSpec,
   opts: BuildCardMessageOptions = {},
 ): { embeds: [EmbedData]; components: DiscordActionRowData[] } {
   const { ComponentType } = loadDiscord();
-  const { text } = markdownToDiscord(spec.body);
+  const text = renderCardBody(spec);
   const embed: EmbedData = {
     ...(spec.title ? { title: capEmbedTitle(spec.title) } : {}),
     description: capEmbedDescription(text || ' '),

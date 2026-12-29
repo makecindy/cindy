@@ -27,6 +27,7 @@ import { useImageClipboard } from './useImageClipboard';
 import { ModelLightbox } from './ModelLightbox';
 import { ImageMissingPlaceholder } from './ImageMissingPlaceholder';
 import { ChatLoadingImage } from './ChatLoadingImage';
+import { composerImagePreviewUrl, LONG_IMAGE_RATIO } from '../../../shared/composerImagePreview';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
 import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
 import {
@@ -34,6 +35,7 @@ import {
   toRemoteMediaManualRetryUrl,
   toRemoteMediaPreviewUrl,
 } from '../../../shared/remoteMediaUrl';
+import { isLoadableImageSource } from '../../../shared/imageSourcePolicy';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import type { ToolMediaModelFile } from './AgentActionRow';
 
@@ -123,12 +125,12 @@ export function ChatImageView({
       }
     : undefined;
   const tileCropped = Boolean(
-    tileGeometry?.anchor === 'top' && tileSize && tileSize.height / tileSize.width > 3,
+    tileGeometry?.anchor === 'top' && tileSize && tileSize.height / tileSize.width > LONG_IMAGE_RATIO,
   );
   const longImage =
     !tile && variant === 'user-attached' && !modelFile &&
     imageSize?.src === displaySrc && imageSize.width > 0 &&
-    imageSize.height / imageSize.width > 3;
+    imageSize.height / imageSize.width > LONG_IMAGE_RATIO;
   const closePreview = () => {
     setLightboxOpen(null);
     previewTriggerRef.current?.focus({ preventScroll: true });
@@ -144,7 +146,8 @@ export function ChatImageView({
     void recoverImage().then(recovered => { if (recovered) localFailure.retry(); }, () => undefined)
       .finally(() => { recoveryInFlight.current = false; });
   }
-  const imageStatus = remote ? (errored ? 'unavailable' : null) : localFailure.status;
+  const loadable = isLoadableImageSource(displaySrc);
+  const imageStatus = !loadable ? 'unavailable' : remote ? (errored ? 'unavailable' : null) : localFailure.status;
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [modelPending, setModelPending] = useState<'open' | 'reveal' | null>(null);
 
@@ -155,7 +158,7 @@ export function ChatImageView({
       <ImageMissingPlaceholder
         filename={filename}
         status={imageStatus}
-        onRetry={remote ? retryRemote : recoverImage ? retryLocalImage : localFailure.canRetry ? localFailure.retry : undefined}
+        onRetry={!loadable ? undefined : remote ? retryRemote : recoverImage ? retryLocalImage : localFailure.canRetry ? localFailure.retry : undefined}
         compact={tile}
       />
     );
@@ -167,7 +170,7 @@ export function ChatImageView({
   }
 
   const { style, className } = VARIANT_STYLES[variant];
-  const previewSrc = remote ? toRemoteMediaPreviewUrl(displaySrc) : displaySrc;
+  const previewSrc = remote ? toRemoteMediaPreviewUrl(displaySrc) : composerImagePreviewUrl(displaySrc);
   const inlineSrc =
     remote && manualRetryToken
       ? toRemoteMediaManualRetryUrl(previewSrc, manualRetryToken)
