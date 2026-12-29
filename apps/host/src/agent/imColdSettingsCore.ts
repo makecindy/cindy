@@ -283,6 +283,7 @@ async function readLatestActivity(db: DrizzleDb, sessionId: string) {
       eq(messages.sessionId, sessionId),
       isNull(messages.rewindAt),
       inArray(messages.role, ['user', 'assistant', 'error']),
+      sql`(${messages.role} != 'assistant' OR ${messages.agentMeta} IS NULL OR NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
     ))
     .orderBy(desc(messages.createdAt), desc(sql<number>`rowid`))
     .limit(1);
@@ -343,6 +344,7 @@ async function readArchiveActivity(
       eq(messages.sessionId, sessionId),
       isNull(messages.rewindAt),
       inArray(messages.role, ['user', 'assistant', 'error']),
+      sql`(${messages.role} != 'assistant' OR ${messages.agentMeta} IS NULL OR NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
       afterAnchor,
     ))
     .orderBy(desc(sql<number>`rowid`))

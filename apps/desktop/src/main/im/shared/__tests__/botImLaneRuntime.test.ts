@@ -156,6 +156,28 @@ describe('botImLaneRuntime', () => {
     });
   });
 
+  it('does not revive an archived lane when only a compactBoundary marker is persisted afterwards', async () => {
+    await withActivityDatabase(async (db) => {
+      await archiveBotImConnectionLane(TELEGRAM.id, 's-group');
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, ?)').run(
+        'compact-after-archive',
+        's-group',
+        'assistant',
+        600,
+        JSON.stringify({ compactBoundary: { trigger: 'auto', turnScope: 'background' } }),
+      );
+      expect((await listBotImConnectionLanes(TELEGRAM.id)).lanes.map((lane) => lane.sessionId)).toEqual(['s-topic']);
+
+      const current = h.records.get(TELEGRAM.id) as BotImConnectionRecord;
+      h.records.set(TELEGRAM.id, {
+        ...current,
+        archivedTaskActivity: undefined,
+        archivedTaskRows: { 's-group': 500 },
+      });
+      expect((await listBotImConnectionLanes(TELEGRAM.id)).lanes.map((lane) => lane.sessionId)).toEqual(['s-topic']);
+    });
+  });
+
   it('keeps stable anchors through pruning and VACUUM and restores after the anchor is removed', async () => {
     await withActivityDatabase(async (db) => {
       db.exec("INSERT INTO messages VALUES ('anchor', 's-group', 'assistant', 500, NULL, NULL)");
@@ -284,7 +306,7 @@ describe('botImLaneRuntime', () => {
       expect(h.reclaimable).toEqual([[{ connection: legacy, cutoffs: expected }]]);
       const queries = h.sqlAtArchive.filter((statement) => /^select\b/i.test(statement));
       expect(queries.length).toBeLessThanOrEqual(515);
-      expect(queries.some((statement) => /count\(|agent_meta|cleared_at|context_rebuild/i.test(statement))).toBe(false);
+      expect(queries.some((statement) => /count\(|select\s+"?agent_meta"?\s+from|cleared_at|context_rebuild/i.test(statement))).toBe(false);
       h.records.set(TELEGRAM.id, TELEGRAM);
       expect((await listBotImConnectionLanes(TELEGRAM.id)).lanes).toMatchObject([
         { sessionId: 's-group', state: 'failed', lastActivityAt: 5 },

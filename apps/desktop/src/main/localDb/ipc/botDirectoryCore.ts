@@ -218,6 +218,7 @@ function replyEndedInFailure() {
     SELECT following.role FROM messages AS following
     WHERE following.session_id = ${messages.sessionId} AND following.created_at > ${messages.createdAt}
       AND following.rewind_at IS NULL AND following.role IN ('user', 'assistant', 'error')
+      AND (following.role != 'assistant' OR following.agent_meta IS NULL OR NOT json_valid(following.agent_meta) OR json_type(following.agent_meta, '$.compactBoundary') IS NULL)
     ORDER BY following.created_at LIMIT 1
   ), '') = 'error')`;
 }

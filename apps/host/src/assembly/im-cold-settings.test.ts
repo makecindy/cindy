@@ -750,6 +750,21 @@ test('im-cold-settings manifest and IPC channels work end-to-end over real HTTP/
   assert.ok(readBotImConnection(seeded.connection.id)?.archivedTaskRows?.[seeded.groupId]);
 
   await f.currentOwner.client.drizzle.insert(messages).values({
+    id: 'm-grp-compact',
+    clientId: 'compact:b-grp',
+    sessionId: seeded.groupId,
+    role: 'assistant',
+    content: '',
+    agentMeta: JSON.stringify({ compactBoundary: { trigger: 'auto', turnScope: 'background' } }),
+    createdAt: Date.now() + 500,
+  });
+  const stillArchived = await f.primaryDoc.call('botImConnection:list-lanes', [{ id: seeded.connection.id }]);
+  assert.deepEqual(
+    (stillArchived.body.result as { lanes: Array<{ sessionId: string }> }).lanes.map(lane => lane.sessionId),
+    [seeded.dmId, seeded.guestId],
+  );
+
+  await f.currentOwner.client.drizzle.insert(messages).values({
     id: 'm-grp-resurface',
     clientId: 'c-grp-resurface',
     sessionId: seeded.groupId,
