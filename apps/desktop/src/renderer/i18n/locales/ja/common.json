@@ -11010,7 +11010,7 @@
         "cindyEmbedText": "テキストをベクトルに変換できます（意味検索用）",
         "cindyModelsDecisions": "意思決定モデルを呼び出せます（モデルクォータを使用）",
         "cindyModelsRerank": "リランキングモデルを呼び出せます（モデルクォータを使用）",
-        "cindyModelsMediaRequest": "Cindy AI で画像・動画の生成、音声合成、文字起こしができます（モデル利用枠を使用）",
+        "cindyModelsMediaRequest": "Cindy AI で画像の生成・画像編集、動画の生成、音声合成、文字起こしができます（モデル利用枠を使用）",
         "cindyEmbedTextDetail": "テキストはシステムのベクトルモデルに送られて数値列に変換されます。1 回あたり最大 {{max}} 件で、モデル料金が発生する場合があります。生成されたベクトルはプラグインだけが保持し、あなたのライブラリには書き込まれません。",
         "cindySearchWeb": "Cindy AI で公開ウェブを検索できます",
         "cindySearchWebDetail": "検索では公開ウェブにアクセスし、Cindy AI のクォータを消費する場合があります。",
@@ -12076,6 +12076,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "別のバージョンが審査中です。その審査を確認するか取り消してください。",
           "PLUGIN_PENDING_DELIST_EXISTS": "このプラグインは掲載停止申請の審査中です。処理が完了してから新しいバージョンを提出してください。",
           "CONTRIBUTION_PACKAGE_CHANGED": "概要の表示後にインストール済みプラグインが変わりました。再読み込みして確認してください。",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "この提出の結果はまだ確認されていません。公開一覧で審査に入ったか確認するか、しばらくしてからもう一度お試しください。",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "このプラグインの別バージョンに結果未確認の提出があります。その提出が完了するのを待つか状態を確認してから、新しいバージョンを提出してください。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理者が公開を停止しました。再公開は管理者のみが行えます",
           "PLUGIN_REVIEW_REQUIRED": "審査を通過したバージョンがまだないため、公開できません。",
           "PLUGIN_REVIEW_FINAL": "このバージョンは審査が完了しているため、審査を取り消せません。",
@@ -19305,6 +19307,7 @@
         "effortEndSmart": "高精度",
         "railSameEngine": "{{agent}} のみ",
         "crossEngineWarning": "次のメッセージでエンジンが切り替わり、会話を引き継ぎます。以前のやり取りは圧縮される場合があります。",
+        "windowUnverified": "コンテキストウィンドウ未確認",
         "favoritesSyncFailed": "お気に入りを同期できません。選択画面を開き直してください。接続先の更新が必要な場合があります。",
         "favoritesSyncFailedUnreachable": "お気に入りはまだ同期されていません。そのパソコンに現在接続できません。接続が戻ってから開き直してください。",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
@@ -20675,6 +20678,7 @@
       "acpSpeedUnavailable": "プラグインエンジンは、選択した速度でこのモデルを実行できません。別の速度を選んで、もう一度お試しください。",
       "targetModelWindowUnverified": "切り替え先のモデルのコンテキストウィンドウを確認できませんでした。元のモデルか、サイズを確認済みのモデルを選び、送信を再試行してください。",
       "remoteModelCatalogStale": "リモートのモデルカタログが古くなっています。元のモデルを選ぶか、カタログの更新を待ってから、送信を再試行してください。",
+      "remoteModelVersions": "Cindy のバージョンが異なります。タスク側は {{host}}、モデル提供側は {{supplier}} です。",
       "remoteModelCatalogUnchecked": "リモートのモデルカタログを確認できませんでした。元のモデルか、コンテキストウィンドウのサイズを確認済みのモデルを選び、送信を再試行してください。",
       "piModelUnavailable": "選択したモデルは現在 Pi のモデルカタログにありません。別のモデルを選んで再試行してください。",
       "modelToolsUnsupported": "現在のモデルはツール呼び出しに対応していません。対応しているモデルに切り替えて、もう一度お試しください。",
@@ -20789,6 +20793,7 @@
       "inputItemLimit": "リクエストの入力項目が多すぎます。新しいタスクを作成し、続行に必要な情報だけを引き継いでください。",
       "contextOverflow": "今回のリクエストはモデルのコンテキスト上限を超えています。新しいタスクを作成し、目的と続行に必要な情報を入力してください。入力や添付ファイルが大きい場合は、分割して送信してください。",
       "piContextWindowEstimate": "ローカルでの見積もりでは、ツールの結果を含めるとモデルのコンテキスト上限を超える可能性があるため、今回のリクエストはモデルに送信されませんでした。コンテキストを圧縮して再試行するか、入力を短くして新しいタスクを開始してください。",
+      "piContextWindowBudget": "ツールの結果を短くした後の入力は、ローカルでの見積もりで約 {{estimatedInput, number}} トークンです。入力の上限は {{availableInput, number}} トークンです（全体で {{contextWindow, number}} トークン、うち {{outputReserve, number}} トークンは出力用）。今回のリクエストはモデルに送信されませんでした。コンテキストを圧縮して再試行するか、入力を短くして新しいタスクを開始してください。",
       "attachmentAccessDeniedTitle": "Cindy が元の添付ファイルを読み取れないため、メッセージは送信されていません。",
       "attachmentSourceUnavailableNamed": "添付ファイル「{{name}}」は利用できなくなりました",
       "attachmentSourceUnavailable": "利用できなくなった添付ファイルがあります",
@@ -21430,6 +21435,10 @@
           "freeSpace": "空き容量"
         },
         "estimate": {
+          "acpNote": "Cindy が送信したテキストと表示されるテキストの推定値です。エンジン内蔵の指示やツール、内部で圧縮された履歴、実際のトークン化は含みません。報告された入力とコンテキストの合計とは分けて表示します。",
+          "engineUsageUnavailable": "エンジンのコンテキスト使用量は未報告です",
+          "mcpTrimmed": "約 {{tokens}} トークン（12 KB の制限を適用）",
+          "mcpUntrimmed": "約 {{tokens}} トークン（完全な宣言）",
           "title": "テキストの推定値",
           "delivery": "回答の表示",
           "host": "Cindy の指示",
@@ -23875,6 +23884,11 @@
     "persistent": "持続"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi モデルの選択は、コンテキストウィンドウがより小さいため確認が必要です",
+      "highContextUsage": "Pi モデルの選択はブロックされました。このタスクはすでにコンテキストウィンドウの大部分を使用しています。コンテキストを圧縮してから再試行してください。",
+      "windowUnconfirmed": "Pi モデルの選択は、コンテキストウィンドウを確認できなかったため確認が必要です。タスクで切り替えを確認してから再試行してください。"
+    },
     "feishuConfirm": "今後の結果を「{{name}}」に送ることを確認",
     "feishuUnavailable": "結果はこの端末に保存されます。元の飛書接続とチャットの紐付けを確認してください。",
     "feishuConfirmChanged": "プランまたは紐付けが変わりました。詳細を開き直してください。",
@@ -26366,7 +26380,7 @@
       "ccBinaryMissingTitle": "Claude Code コンポーネントの準備ができていません",
       "ccBinaryMissingDescription": "Claude Code コンポーネントがまだインストールされていないため、この機能は使用できません。ネットワークに接続してから「設定 → 情報」を開くと、インストールが始まります。",
       "codexBinaryMissingTitle": "Codex コンポーネントの準備ができていません",
-      "codexBinaryMissingDescription": "Codex コンポーネントの準備がまだできていないため、この機能は使用できません。しばらくしてから再試行するか、「設定 → プロバイダー」で Codex の接続状態を確認してください。",
+      "codexBinaryMissingDescription": "Codex コンポーネントがまだインストールされていないため、この機能は使用できません。ネットワークに接続してから「設定 → 情報」を開くと、インストールが始まります。",
       "piBinaryMissingTitle": "Pi コンポーネントの準備ができていません",
       "piBinaryMissingDescription": "Pi コンポーネントの準備がまだできていないため、この機能は使用できません。しばらくしてから再試行するか、「設定 → 情報」で Pi を管理または復元してください。",
       "goToSettings": "設定を開く",
