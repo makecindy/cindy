@@ -233,6 +233,440 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  describe('facebook add-friend and join-group header scoping', () => {
+    interface FakeEl {
+      tagName: string;
+      attrs: Record<string, string>;
+      children: FakeEl[];
+      parentElement: FakeEl | null;
+      textContent: string;
+      getAttribute: (name: string) => string | null;
+      hasAttribute: (name: string) => boolean;
+      setAttribute: (name: string, value: string) => void;
+      contains: (other: FakeEl | null) => boolean;
+      matches: (selector: string) => boolean;
+      closest: (selector: string) => FakeEl | null;
+      querySelectorAll: (selector: string) => FakeEl[];
+      querySelector: (selector: string) => FakeEl | null;
+      click: () => void;
+    }
+
+    function matchesSimpleSelector(el: FakeEl, simple: string): boolean {
+      const trimmed = simple.trim();
+      if (!trimmed) return false;
+      const tagMatch = trimmed.match(/^[a-zA-Z][a-zA-Z0-9-]*/);
+      let rest = trimmed;
+      if (tagMatch) {
+        if (el.tagName !== tagMatch[0].toUpperCase()) return false;
+        rest = trimmed.slice(tagMatch[0].length);
+      }
+      const attrRegex = /\[([a-zA-Z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
+      let consumed = '';
+      for (const m of rest.matchAll(attrRegex)) {
+        consumed += m[0];
+        const attrName = m[1].toLowerCase();
+        const expected = m[2] ?? m[3] ?? m[4];
+        const actual = el.getAttribute(attrName);
+        if (expected === undefined) {
+          if (actual === null) return false;
+        } else if (actual !== expected) {
+          return false;
+        }
+      }
+      return consumed === rest;
+    }
+
+    function matchesSelector(el: FakeEl, selector: string): boolean {
+      return selector.split(',').some((part) => matchesSimpleSelector(el, part));
+    }
+
+    function h(
+      tag: string,
+      attrs: Record<string, string> = {},
+      children: Array<FakeEl | string> = [],
+      onClick?: (el: FakeEl) => void,
+    ): FakeEl {
+      const normalizedAttrs = Object.fromEntries(
+        Object.entries(attrs).map(([k, v]) => [k.toLowerCase(), v]),
+      );
+      let ownText = '';
+      const childEls: FakeEl[] = [];
+      const el: FakeEl = {
+        tagName: tag.toUpperCase(),
+        attrs: normalizedAttrs,
+        children: childEls,
+        parentElement: null,
+        get textContent() {
+          if (childEls.length === 0) return ownText;
+          return [ownText, ...childEls.map((child) => child.textContent)].filter(Boolean).join(' ');
+        },
+        set textContent(value: string) {
+          ownText = value;
+          childEls.length = 0;
+        },
+        getAttribute: (name: string) => {
+          const key = name.toLowerCase();
+          return Object.prototype.hasOwnProperty.call(normalizedAttrs, key) ? normalizedAttrs[key] : null;
+        },
+        hasAttribute: (name: string) => Object.prototype.hasOwnProperty.call(normalizedAttrs, name.toLowerCase()),
+        setAttribute: (name: string, value: string) => {
+          normalizedAttrs[name.toLowerCase()] = value;
+        },
+        contains: (other: FakeEl | null) => {
+          let cur = other;
+          while (cur) {
+            if (cur === el) return true;
+            cur = cur.parentElement;
+          }
+          return false;
+        },
+        matches: (selector: string) => matchesSelector(el, selector),
+        closest: (selector: string) => {
+          let cur: FakeEl | null = el;
+          while (cur) {
+            if (matchesSelector(cur, selector)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        querySelectorAll: (selector: string) => {
+          const found: FakeEl[] = [];
+          const walk = (node: FakeEl) => {
+            for (const child of node.children) {
+              if (matchesSelector(child, selector)) found.push(child);
+              walk(child);
+            }
+          };
+          walk(el);
+          return found;
+        },
+        querySelector: (selector: string) => el.querySelectorAll(selector)[0] ?? null,
+        click: () => onClick?.(el),
+      };
+      for (const child of children) {
+        if (typeof child === 'string') {
+          ownText += child;
+        } else {
+          child.parentElement = el;
+          childEls.push(child);
+        }
+      }
+      return el;
+    }
+
+    function createFacebookPage(root: FakeEl) {
+      const visitedUrls: string[] = [];
+      let currentUrl = 'https://www.facebook.com';
+      const document = {
+        querySelector: (selector: string) => root.querySelector(selector),
+        querySelectorAll: (selector: string) => root.querySelectorAll(selector),
+      };
+      const page = {
+        goto: async (url: string) => {
+          visitedUrls.push(url);
+          currentUrl = url;
+        },
+        wait: async () => {},
+        evaluate: async (js: string) => runInNewContext(js, {
+          document,
+          window: { location: { href: currentUrl } },
+          location: { href: currentUrl },
+          URL,
+          setTimeout: (run: () => void) => run(),
+        }),
+      } as unknown as IPage;
+      return { page, visitedUrls };
+    }
+
+    it('add-friend does not click recommended Bob when Alice is already a friend', async () => {
+      let bobClicks = 0;
+      const root = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Alice']),
+            h('div', { role: 'button' }, ['Friends']),
+            h('div', { role: 'button' }, ['Message']),
+          ]),
+          h('section', { 'aria-label': 'People you may know' }, [
+            h('h2', {}, ['People you may know']),
+            h('div', {}, [
+              h('a', { href: '/bob' }, ['Bob']),
+              h('div', { role: 'button' }, ['Add Friend'], () => { bobClicks += 1; }),
+            ]),
+          ]),
+        ]),
+      ]);
+      const { page } = createFacebookPage(root);
+      const result = await executeAdapter('facebook/add-friend', { username: 'alice' }, page);
+      expect(bobClicks).toBe(0);
+      expect(result).toEqual([{ status: 'Already friends', username: 'alice' }]);
+    });
+
+    it('add-friend returns pending without clicking recommended Bob when request is already sent', async () => {
+      let bobClicks = 0;
+      const root = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Alice']),
+            h('div', { role: 'button' }, ['已发送']),
+          ]),
+          h('div', {}, [
+            h('a', { href: '/bob' }, ['Bob']),
+            h('div', { role: 'button' }, ['加好友'], () => { bobClicks += 1; }),
+          ]),
+        ]),
+      ]);
+      const { page } = createFacebookPage(root);
+      const result = await executeAdapter('facebook/add-friend', { username: 'alice' }, page);
+      expect(bobClicks).toBe(0);
+      expect(result).toEqual([{ status: 'Friend request pending', username: 'alice' }]);
+    });
+
+    it('add-friend returns not found without clicking recommendations when profile header has no Add Friend button', async () => {
+      let otherClicks = 0;
+      const root = h('body', {}, [
+        h('aside', {}, [
+          h('div', { role: 'button' }, ['Add Friend'], () => { otherClicks += 1; }),
+        ]),
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Alice']),
+            h('div', { role: 'button' }, ['Message']),
+          ]),
+          h('div', {}, [
+            h('a', { href: '/bob' }, ['Bob']),
+            h('div', { role: 'button' }, ['Add Friend'], () => { otherClicks += 1; }),
+          ]),
+        ]),
+      ]);
+      const { page } = createFacebookPage(root);
+      const result = await executeAdapter('facebook/add-friend', { username: 'alice' }, page);
+      expect(otherClicks).toBe(0);
+      expect(result).toEqual([{ status: 'Add Friend button not found', username: 'alice' }]);
+    });
+
+    it('add-friend clicks profile header button and confirms state change to pending', async () => {
+      let aliceClicks = 0;
+      let bobClicks = 0;
+      const root = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('a', { href: '/alice/photo', 'aria-label': 'Alice' }, [
+              h('svg', { role: 'img', 'aria-label': 'Alice' }),
+            ]),
+            h('div', {}, [
+              h('div', { role: 'button' }, ['Add Friend'], (btn) => {
+                aliceClicks += 1;
+                btn.textContent = 'Cancel Request';
+              }),
+              h('div', { role: 'button' }, ['Message']),
+            ]),
+          ]),
+          h('div', {}, [
+            h('a', { href: '/bob' }, ['Bob']),
+            h('div', { role: 'button' }, ['Add Friend'], () => { bobClicks += 1; }),
+          ]),
+        ]),
+      ]);
+      const { page } = createFacebookPage(root);
+      const result = await executeAdapter('facebook/add-friend', { username: 'alice' }, page);
+      expect(aliceClicks).toBe(1);
+      expect(bobClicks).toBe(0);
+      expect(result).toEqual([{ status: 'Friend request sent', username: 'alice' }]);
+    });
+
+    it('add-friend reports unconfirmed when clicking header button does not change state', async () => {
+      let aliceClicks = 0;
+      const root = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Alice']),
+            h('div', { role: 'button' }, ['Add Friend'], () => { aliceClicks += 1; }),
+          ]),
+        ]),
+      ]);
+      const { page } = createFacebookPage(root);
+      const result = await executeAdapter('facebook/add-friend', { username: 'alice' }, page);
+      expect(aliceClicks).toBe(1);
+      expect(result).toEqual([{ status: 'Friend request not confirmed', username: 'alice' }]);
+    });
+
+    it('add-friend resolves profile URLs without duplicating domain and rejects non-Facebook URLs', async () => {
+      const root = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Alice']),
+            h('div', { role: 'button' }, ['Add Friend'], (btn) => { btn.textContent = 'Pending'; }),
+          ]),
+        ]),
+      ]);
+      const { page, visitedUrls } = createFacebookPage(root);
+      const result = await executeAdapter('facebook/add-friend', { username: 'https://www.facebook.com/alice/?ref=share' }, page);
+      expect(visitedUrls).toContain('https://www.facebook.com/alice');
+      expect(visitedUrls.some((url) => url.includes('https://www.facebook.com/https://'))).toBe(false);
+      expect(result).toEqual([{ status: 'Friend request sent', username: 'alice' }]);
+
+      const profilePhpRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Alice Numeric']),
+            h('div', { role: 'button' }, ['Friends']),
+          ]),
+        ]),
+      ]);
+      const profilePhp = createFacebookPage(profilePhpRoot);
+      const phpResult = await executeAdapter(
+        'facebook/add-friend',
+        { username: 'https://m.facebook.com/profile.php?id=1000123456789' },
+        profilePhp.page,
+      );
+      expect(profilePhp.visitedUrls).toContain('https://www.facebook.com/profile.php?id=1000123456789');
+      expect(phpResult).toEqual([{ status: 'Already friends', username: '1000123456789' }]);
+
+      const evil = createFacebookPage(root);
+      await expect(executeAdapter('facebook/add-friend', { username: 'https://evil.example/alice' }, evil.page))
+        .rejects.toThrow(/facebook\.com/i);
+      expect(evil.visitedUrls).toEqual([]);
+    });
+
+    it('join-group does not join recommended group when already a member', async () => {
+      let sidebarClicks = 0;
+      let suggestedClicks = 0;
+      const root = h('body', {}, [
+        h('aside', {}, [
+          h('h2', {}, ['Suggested groups']),
+          h('div', {}, [
+            h('a', { href: '/groups/other-group' }, ['Other Group']),
+            h('div', { role: 'button' }, ['Join group'], () => { sidebarClicks += 1; }),
+          ]),
+        ]),
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Target Group']),
+            h('div', { role: 'button' }, ['Joined']),
+            h('div', { role: 'button' }, ['Invite']),
+          ]),
+          h('section', { 'aria-label': 'Suggested groups' }, [
+            h('div', {}, [
+              h('a', { href: '/groups/another-group' }, ['Another Group']),
+              h('div', { role: 'button' }, ['Join Group'], () => { suggestedClicks += 1; }),
+            ]),
+          ]),
+        ]),
+      ]);
+      const { page } = createFacebookPage(root);
+      const result = await executeAdapter('facebook/join-group', { group: '1876150192925481' }, page);
+      expect(sidebarClicks).toBe(0);
+      expect(suggestedClicks).toBe(0);
+      expect(result).toEqual([{ status: 'Already a member', group: 'Target Group' }]);
+    });
+
+    it('join-group confirms joined or pending state change and reports unconfirmed when unchanged', async () => {
+      let joinedClicks = 0;
+      const joinedRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Public Group']),
+            h('div', { role: 'button' }, ['加入小组'], (btn) => {
+              joinedClicks += 1;
+              btn.textContent = '已加入';
+            }),
+          ]),
+        ]),
+      ]);
+      const joined = createFacebookPage(joinedRoot);
+      expect(await executeAdapter('facebook/join-group', { group: 'public-group' }, joined.page))
+        .toEqual([{ status: 'Joined group', group: 'Public Group' }]);
+      expect(joinedClicks).toBe(1);
+
+      let pendingClicks = 0;
+      const pendingRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Private Group']),
+            h('div', { role: 'button' }, ['Join group'], (btn) => {
+              pendingClicks += 1;
+              btn.textContent = '待批准';
+            }),
+          ]),
+        ]),
+      ]);
+      const pending = createFacebookPage(pendingRoot);
+      expect(await executeAdapter('facebook/join-group', { group: 'https://www.facebook.com/groups/private-group/?ref=share' }, pending.page))
+        .toEqual([{ status: 'Join request sent', group: 'Private Group' }]);
+      expect(pendingClicks).toBe(1);
+      expect(pending.visitedUrls).toContain('https://www.facebook.com/groups/private-group');
+      expect(pending.visitedUrls.some((url) => url.includes('/groups/https://'))).toBe(false);
+
+      const unconfirmedRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Questions Group']),
+            h('div', { role: 'button' }, ['Join group'], () => {}),
+          ]),
+        ]),
+      ]);
+      const unconfirmed = createFacebookPage(unconfirmedRoot);
+      expect(await executeAdapter('facebook/join-group', { group: 'questions-group' }, unconfirmed.page))
+        .toEqual([{ status: 'Join request not confirmed', group: 'Questions Group' }]);
+
+      const evil = createFacebookPage(unconfirmedRoot);
+      await expect(executeAdapter('facebook/join-group', { group: 'https://evil.example/groups/123' }, evil.page))
+        .rejects.toThrow(/facebook\.com/i);
+      expect(evil.visitedUrls).toEqual([]);
+    });
+
+    it('returns not found when main region is missing or header has no action buttons', async () => {
+      let strayClicks = 0;
+      const noMainRoot = h('body', {}, [
+        h('div', { role: 'button' }, ['Add Friend'], () => { strayClicks += 1; }),
+        h('div', { role: 'button' }, ['Join group'], () => { strayClicks += 1; }),
+      ]);
+      const noMain = createFacebookPage(noMainRoot);
+      expect(await executeAdapter('facebook/add-friend', { username: 'alice' }, noMain.page))
+        .toEqual([{ status: 'Add Friend button not found', username: 'alice' }]);
+      expect(await executeAdapter('facebook/join-group', { group: '1876150192925481' }, noMain.page))
+        .toEqual([{ status: 'Join button not found', group: '1876150192925481' }]);
+      expect(strayClicks).toBe(0);
+
+      let siblingClicks = 0;
+      const lockedProfileRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Alice']),
+          ]),
+          h('div', {}, [
+            h('a', { href: '/bob' }, ['Bob']),
+            h('div', { role: 'button' }, ['Add Friend'], () => { siblingClicks += 1; }),
+          ]),
+        ]),
+      ]);
+      const lockedProfile = createFacebookPage(lockedProfileRoot);
+      expect(await executeAdapter('facebook/add-friend', { username: 'alice' }, lockedProfile.page))
+        .toEqual([{ status: 'Add Friend button not found', username: 'alice' }]);
+
+      const lockedGroupRoot = h('body', {}, [
+        h('aside', {}, [
+          h('div', { role: 'button' }, ['Join group'], () => { siblingClicks += 1; }),
+        ]),
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Invite Only Group']),
+            h('div', { role: 'button' }, ['Invite']),
+          ]),
+          h('div', {}, [
+            h('a', { href: '/groups/recommended-group' }, ['Recommended Group']),
+            h('div', { role: 'button' }, ['Join group'], () => { siblingClicks += 1; }),
+          ]),
+        ]),
+      ]);
+      const lockedGroup = createFacebookPage(lockedGroupRoot);
+      expect(await executeAdapter('facebook/join-group', { group: 'invite-only' }, lockedGroup.page))
+        .toEqual([{ status: 'Join button not found', group: 'Invite Only Group' }]);
+      expect(siblingClicks).toBe(0);
+    });
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');
