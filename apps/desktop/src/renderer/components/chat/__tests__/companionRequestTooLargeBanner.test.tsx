@@ -26,6 +26,12 @@ async function makeI18n(lng: 'zh-CN' | 'en' = 'zh-CN') {
 
 describe('companion 413 request_too_large ErrorBanner recovery action', () => {
   it.each([
+    'Upstream rejected this request as too large.',
+    'Request body too large',
+    'Payload Too Large',
+    'Failed to buffer the request body: length limit exceeded',
+    'request body too large: >73166403 bytes exceeds proxy limit of 33554432 bytes',
+    'request body too large: 73170662 bytes exceeds proxy limit of 33554432 bytes',
     '413 {"error":{"type":"request_too_large","message":"request body exceeds limit"}}',
     '413 {"error":{"type":"proxy_error","reason":"request_body_too_large","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}',
     '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}',
@@ -167,4 +173,44 @@ describe('companion 413 request_too_large ErrorBanner recovery action', () => {
     expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.compactAndRecoverCompanion })).toBeNull();
     expect(onCompactAndRecover).not.toHaveBeenCalled();
   });
+});
+
+describe('Codex remote compact proxy limit', () => {
+  const budgetMessage = 'Request text exceeds the local 32 MiB request budget after image recovery.';
+  it.each([
+    ['zh-CN', '>258724529', '44040192', undefined],
+    ['en', '322142586', '44040192', undefined],
+    ['zh-CN', '>33554432', '33554432', budgetMessage],
+    ['en', '>33554432', '33554432', JSON.stringify({ error: { type: 'request_too_large', message: budgetMessage } })],
+  ] as const)(
+    'offers continuation instead of replay on live and persisted failures in %s for %s', async (language, observed, limit, body) => {
+      const i18n = await makeI18n(language);
+      const error = 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+        (body ?? `request body too large: ${observed} bytes exceeds proxy limit of ${limit} bytes`);
+      const onRetry = vi.fn();
+      const onContinue = vi.fn(async () => undefined);
+      const { rerender } = render(
+        <MemoryRouter><I18nextProvider i18n={i18n}>
+          <ErrorBanner error={error} agentKind="codex" sessionSource="desktop"
+            retryText="repeat action" onRetry={onRetry} onContinueAfterError={onContinue} />
+        </I18nextProvider></MemoryRouter>,
+      );
+      const check = () => {
+        expect(screen.getByText(text => text.includes(observed) && text.replace(observed, '').includes(limit))).toBeTruthy();
+        expect(screen.queryByTitle(i18n.t('chat.errorBanner.retryTitle'))).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.interruptedBanner.continueAction') }));
+      };
+      check();
+      await waitFor(() => expect(onContinue).toHaveBeenCalledOnce());
+      rerender(
+        <MemoryRouter><I18nextProvider i18n={i18n}>
+          <ErrorTailErrorBanner errorText={error} agentKind="codex" sessionSource="desktop"
+            onContinue={onContinue} onDismiss={vi.fn()} />
+        </I18nextProvider></MemoryRouter>,
+      );
+      check();
+      await waitFor(() => expect(onContinue).toHaveBeenCalledTimes(2));
+      expect(onRetry).not.toHaveBeenCalled();
+    },
+  );
 });

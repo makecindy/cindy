@@ -10,6 +10,7 @@ import { addSessionAttention, clearSessionAttention } from '@/lib/sessionAttenti
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
 import { clearBotGroupDetails } from '../botGroupDetailCache';
+import { TeammateStatusDot } from '../TeammateStatusDot';
 import type { Session } from '@/lib/ccAgent.types';
 
 vi.mock('@/hooks/useProviderOnboarding', () => ({
@@ -33,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   openWindow: vi.fn(async () => undefined),
   profiles: [] as unknown[],
+  unreadByBotId: {} as Record<string, number>,
   groups: [] as BotGroupSummary[],
   sessions: [] as Session[],
   params: {} as { botId?: string; groupId?: string },
@@ -86,7 +88,7 @@ vi.mock('../botStore', () => ({
   useBotProfiles: () => mocks.profiles,
   hasLoadedBotProfiles: () => true,
   useBotProfilesLoadState: () => 'ready',
-  useBotUnreadCounts: () => ({}),
+  useBotUnreadCounts: () => mocks.unreadByBotId,
   refreshBotProfiles: vi.fn(),
   setBotHidden: vi.fn(),
   setBotPinned: vi.fn(),
@@ -189,6 +191,7 @@ beforeEach(() => {
   mocks.params = {};
   mocks.pathname = '/bots';
   mocks.groups = [];
+  mocks.unreadByBotId = {};
   mocks.sessions = [];
   mocks.islandActivity = new Map();
   mocks.profiles = [
@@ -274,6 +277,16 @@ describe('TeammatesSection group chats', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewIcons' }));
     expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
     writeTeammatesViewMode('owner', 'list');
+  });
+
+  it('keeps the group timestamp and unread count in the compact list', async () => {
+    mocks.groups = [group({ serverBacked: true, serverUnread: { count: 2, mentioned: false } })];
+    writeTeammatesViewMode('owner', 'compact');
+    const view = await renderSidebar();
+    const row = view.container.querySelector('[data-bot-group-id="g1"]')!;
+    expect(row.querySelector('.w-9.h-9')).toBeTruthy();
+    expect(row.querySelector('[data-teammate-timestamp]')).toBeTruthy();
+    expect(row.querySelector('[data-teammate-unread-count]')?.textContent).toBe('2');
   });
 
   it('leaves archived groups out of the section', async () => {
@@ -724,6 +737,35 @@ it('shows unread counts for current hosts and the one-message fallback for older
     window.localStorage.clear();
   }
 });
+
+it('updates the group unread badge when read state advances without clearing all unread messages', async () => {
+  window.localStorage.clear();
+  resetBotReadStateForTests();
+  markBotRead(botGroupReadKey('g1'), 5);
+  const at = (ms: number) => new Date(ms).toISOString();
+  mocks.groups = [
+    group({ teammateActivity: { phase: 'idle' }, lastReplyAt: 30, incomingMessageTimes: [at(10), at(20), at(30)] } as Partial<BotGroupSummary>),
+  ];
+  try {
+    await renderSidebar();
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('3');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 15);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('2');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 25);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('1');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 30);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')).toBeNull();
+  } finally {
+    resetBotReadStateForTests();
+    window.localStorage.clear();
+  }
+});
 it.each([[false, 'bots.groupChat.sidebar.sharedReply:{"name":"Alice"}'], [true, 'bots.groupChat.sidebar.sharedReplyYou']] as const)(
   'names who shared a thread reply without quoting any card text (self: %s)', async (isSelf, label) => {
     mocks.groups = [group({ lastMessage: { authorKind: 'user', isSelf, authorName: 'Alice', threadShare: true,
@@ -798,7 +840,7 @@ describe('icon strip mentions', () => {
     expect(avatar.querySelector('[data-teammate-mention]')).not.toBeNull();
   });
 
-  it('keeps the blue group dot strictly for @me mentions and aggregates ordinary unread in the section header', async () => {
+  it('shows minimal-ink numeric badges on group avatars for both ordinary unread and @me mentions', async () => {
     mocks.groups = [
       group({ speakingBotIds: ['mimi'], serverUnread: { count: 2, mentioned: true } }),
       group({ id: 'g2', name: '读书会', teammateActivity: { phase: 'idle' }, serverUnread: { count: 1, mentioned: false } }),
@@ -806,17 +848,23 @@ describe('icon strip mentions', () => {
     mocks.islandActivity = new Map([['lane-mimi', { sessionId: 'lane-mimi', phase: 'running' }]]);
     const view = await renderSidebar();
     switchView();
-    const marked = screen.getByRole('button', { name: new RegExp(`^周末出游 · bots\\.avatarStatus\\.unread · ${mentionLabel}$`) });
+    const marked = screen.getByRole('button', {
+      name: new RegExp(`^周末出游 · bots\\.avatarStatus\\.unread · .* · ${mentionLabel}$`),
+    });
     expect(marked.querySelectorAll('[data-teammate-status]')).toHaveLength(1);
-    const point = marked.querySelector<HTMLElement>('[data-teammate-mention]');
-    expect(point?.getAttribute('data-teammate-status')).not.toBe('running');
-    expect((point?.firstElementChild as HTMLElement)?.style.backgroundColor).toBe('var(--bot-unread-bg)');
+    const mentionPill = marked.querySelector<HTMLElement>('[data-teammate-mention]');
+    expect(mentionPill?.getAttribute('data-teammate-status')).not.toBe('running');
+    expect(mentionPill?.textContent).toBe('2');
+    expect(mentionPill?.className).toContain('teammate-unread-pill-mention');
     const plain = screen.getByRole('button', { name: /^读书会 · / });
     expect(plain.getAttribute('aria-label')).not.toContain(mentionLabel);
-    expect(plain.querySelector('[data-teammate-status]')).toBeNull();
-    expect(marked.querySelectorAll('[data-teammate-mention]')).toHaveLength(1);
+    const plainPill = plain.querySelector<HTMLElement>('[data-teammate-unread-count]');
+    expect(plainPill?.textContent).toBe('1');
+    expect(plainPill?.className).toContain('teammate-unread-pill');
+    expect(plainPill?.className).toContain('teammate-unread-pill-single');
+    expect(plainPill?.className).not.toContain('teammate-unread-pill-mention');
     expect(plain.querySelectorAll('[data-teammate-mention]')).toHaveLength(0);
-    expect(view.container.querySelector('[data-teammate-header-unread]')?.textContent).toBe('1');
+    expect(view.container.querySelector('[data-teammate-header-unread]')).toBeNull();
   });
 
   it.each([false, true])('keeps normal unread styling without running progress or dot while executing (mentioned: %s)', async mentioned => {
@@ -841,7 +889,7 @@ describe('icon strip mentions', () => {
     expect(view.container.querySelector('[data-teammate-status="running"]')).toBeNull();
   });
 
-  it('keeps the blue @me badge and dot even when a group nested task is running', async () => {
+  it('keeps the inverse-ink @me badge even when a group nested task is running', async () => {
     writeTeammatesViewMode('owner', 'list');
     mocks.profiles = [];
     mocks.groups = [group({ assistantSessionIds: ['group-task'], serverUnread: { count: 2, mentioned: true } })];
@@ -859,11 +907,12 @@ describe('icon strip mentions', () => {
     expect(row.querySelector('[data-teammate-unread-count] > span')?.className).toContain('bg-[var(--bot-unread-bg)]');
     switchView();
     const avatar = screen.getByRole('button', { name: new RegExp(`^周末出游 · .* · ${mentionLabel}$`) });
-    const point = avatar.querySelector<HTMLElement>('[data-teammate-mention]');
-    expect((point?.firstElementChild as HTMLElement)?.style.backgroundColor).toBe('var(--bot-unread-bg)');
+    const badge = avatar.querySelector<HTMLElement>('[data-teammate-mention]');
+    expect(badge?.textContent).toBe('2');
+    expect(badge?.className).toContain('teammate-unread-pill-mention');
   });
 
-  it.each(['completed', 'idle'] as const)('uses a blue count for list group mentions and a blue point in icon mode (%s)', async phase => {
+  it.each(['completed', 'idle'] as const)('uses a blue count for list group mentions and an inverse-ink count in icon mode (%s)', async phase => {
     mocks.profiles = [];
     mocks.groups = [group({ teammateActivity: { phase }, serverUnread: { count: 12, mentioned: true } })];
     const view = await renderSidebar();
@@ -876,9 +925,9 @@ describe('icon strip mentions', () => {
     );
     expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
     switchView();
-    const point = screen.getByRole('button', { name: /^周末出游 ·/ }).querySelector<HTMLElement>('[data-teammate-mention]');
-    expect((point?.firstElementChild as HTMLElement)?.style.backgroundColor).toBe('var(--bot-unread-bg)');
-    expect(screen.getByRole('button', { name: /^周末出游 ·/ }).querySelector('[data-teammate-unread-count]')).toBeNull();
+    const stripBadge = screen.getByRole('button', { name: /^周末出游 ·/ }).querySelector<HTMLElement>('[data-teammate-mention]');
+    expect(stripBadge?.textContent).toBe('12');
+    expect(stripBadge?.className).toContain('teammate-unread-pill-mention');
     mocks.groups = [group({ teammateActivity: { phase }, serverUnread: { count: 0, mentioned: false } })];
     view.rerender(<TeammatesSection />);
     switchView();
@@ -886,28 +935,27 @@ describe('icon strip mentions', () => {
     expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
   });
 
-  it('shows ordinary group unread as a neutral list count and header aggregate without avatar dot, clearing on read', async () => {
-    mocks.groups = [group({ teammateActivity: { phase: 'idle' }, serverUnread: { count: 12, mentioned: false } })];
+  it('shows ordinary group unread as a neutral pill on the strip avatar capped at 99+, clearing on read', async () => {
+    mocks.groups = [group({ teammateActivity: { phase: 'idle' }, serverUnread: { count: 120, mentioned: false } })];
     const view = await renderSidebar();
-    expect(view.container.querySelector('[data-teammate-unread-count]')?.textContent).toBe('12');
+    expect(view.container.querySelector('[data-teammate-unread-count]')?.textContent).toBe('99+');
     expect(view.container.querySelector('[data-teammate-unread-count] > span')?.className).not.toContain('bg-[var(--bot-unread-bg)]');
     expect(view.container.querySelector('[data-teammate-header-unread]')).toBeNull();
     switchView();
     const avatar = screen.getByRole('button', { name: /^周末出游 · / });
-    expect(avatar.querySelector('[data-teammate-status]')).toBeNull();
-    expect(avatar.textContent).not.toContain('12');
-    const headerBadge = view.container.querySelector<HTMLButtonElement>('[data-teammate-header-unread]');
-    expect(headerBadge?.textContent).toBe('12');
-    fireEvent.click(headerBadge!);
-    expect(view.container.querySelector('[data-bot-group-id="g1"] [data-teammate-unread-count]')?.textContent).toBe('12');
-    switchView();
+    const badge = avatar.querySelector<HTMLElement>('[data-teammate-unread-count]');
+    expect(badge?.textContent).toBe('99+');
+    expect(badge?.className).toContain('teammate-unread-pill');
+    expect(badge?.className).not.toContain('teammate-unread-pill-single');
+    expect(view.container.querySelector('[data-teammate-header-unread]')).toBeNull();
     mocks.groups = [group({ teammateActivity: { phase: 'idle' }, serverUnread: { count: 0, mentioned: false } })];
     view.rerender(<TeammatesSection />);
     expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
+    expect(view.container.querySelector('[data-teammate-unread-count]')).toBeNull();
     expect(view.container.querySelector('[data-teammate-header-unread]')).toBeNull();
   });
 
-  it('treats ordinary bot replies as normal unread without a green or gray dot on avatars', async () => {
+  it('treats ordinary bot replies as normal unread with a numeric pill on avatars', async () => {
     mocks.profiles = [];
     mocks.groups = [group({ teammateActivity: { phase: 'completed' }, serverUnread: { count: 3, mentioned: false } })];
     const view = await renderSidebar();
@@ -917,18 +965,18 @@ describe('icon strip mentions', () => {
     expect(status.querySelector('[data-teammate-status="done"]')).toBeNull();
     switchView();
     const avatar = screen.getByRole('button', { name: /^周末出游 · / });
-    expect(avatar.querySelector('[data-teammate-status]')).toBeNull();
-    expect(avatar.querySelector('[data-teammate-unread-count]')).toBeNull();
-    expect(view.container.querySelector('[data-teammate-header-unread]')?.textContent).toBe('3');
+    expect(avatar.querySelector('[data-teammate-unread-count]')?.textContent).toBe('3');
+    expect(avatar.querySelector('[data-teammate-status="done"]')).toBeNull();
+    expect(view.container.querySelector('[data-teammate-header-unread]')).toBeNull();
     mocks.groups = [group({ teammateActivity: { phase: 'completed' }, serverUnread: { count: 0, mentioned: false } })];
     view.rerender(<TeammatesSection />);
     expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
-    expect(view.container.querySelector('[data-teammate-header-unread]')).toBeNull();
+    expect(view.container.querySelector('[data-teammate-unread-count]')).toBeNull();
     switchView();
     expect(view.container.querySelector('[data-teammate-unread-count]')).toBeNull();
   });
 
-  it.each(['completed', 'idle'] as const)('omits gray dots on +N overflow for %s ordinary unread groups and aggregates them in the header', async (phase) => {
+  it.each(['completed', 'idle'] as const)('surfaces hidden %s ordinary unread groups on +N overflow and header aggregate', async (phase) => {
     const original = globalThis.ResizeObserver;
     globalThis.ResizeObserver = class {
       constructor(private readonly callback: ResizeObserverCallback) {}
@@ -940,8 +988,10 @@ describe('icon strip mentions', () => {
       mocks.groups = [group({ teammateActivity: { phase }, serverUnread: { count: 3, mentioned: false } })];
       const view = await renderSidebar();
       switchView();
-      const more = screen.getByRole('button', { name: 'bots.list.sectionExpand · +3' });
-      expect(more.querySelector('[data-teammate-status]')).toBeNull();
+      const more = screen.getByRole('button', {
+        name: `bots.list.sectionExpand · +3 · ${translate('sidebar.teammateUnreadMessageCount', { count: 3 })}`,
+      });
+      expect(more.querySelector('[data-teammate-status="unread"]')).not.toBeNull();
       expect(view.container.querySelector('[data-teammate-header-unread]')?.textContent).toBe('3');
       mocks.groups = [group({ teammateActivity: { phase }, serverUnread: { count: 0, mentioned: false } })];
       view.rerender(<TeammatesSection />);
@@ -971,12 +1021,17 @@ describe('icon strip mentions', () => {
     expect(view.container.querySelector('[data-bot-group-id="g-mentions-hit"] [data-teammate-unread-count] > span')?.className).toContain('bg-[var(--bot-unread-bg)]');
 
     switchView();
-    expect(view.container.querySelector('[data-teammate-header-unread]')?.textContent).toBe('6');
-    expect(view.container.querySelectorAll('[data-teammate-status]')).toHaveLength(1);
-    const mentionAvatar = screen.getByRole('button', { name: new RegExp(`^仅提及有at · bots\\.avatarStatus\\.unread · ${mentionLabel}$`) });
-    expect((mentionAvatar.querySelector<HTMLElement>('[data-teammate-mention]')?.firstElementChild as HTMLElement)?.style.backgroundColor).toBe('var(--bot-unread-bg)');
-    expect(screen.getByRole('button', { name: '静音大群' }).querySelector('[data-teammate-status]')).toBeNull();
-    expect(screen.getByRole('button', { name: '仅提及无at' }).querySelector('[data-teammate-status]')).toBeNull();
+    expect(view.container.querySelector('[data-teammate-header-unread]')).toBeNull();
+    const allAvatar = view.container.querySelector('[data-bot-group-id="g-all"]')!;
+    expect(allAvatar.querySelector('[data-teammate-unread-count]')?.textContent).toBe('6');
+    expect(allAvatar.querySelector('[data-teammate-unread-count]')?.className).toContain('teammate-unread-pill');
+    const mentionAvatar = view.container.querySelector('[data-bot-group-id="g-mentions-hit"]')!;
+    expect(mentionAvatar.querySelector('[data-teammate-mention]')?.textContent).toBe('2');
+    expect(mentionAvatar.querySelector('[data-teammate-mention]')?.className).toContain('teammate-unread-pill-mention');
+    expect(view.container.querySelector('[data-bot-group-id="g-muted"] [data-teammate-status]')).toBeNull();
+    const mutedMentionsAvatar = view.container.querySelector('[data-bot-group-id="g-mentions-plain"]')!;
+    expect(mutedMentionsAvatar.querySelector('[data-teammate-muted-unread]')).not.toBeNull();
+    expect(mutedMentionsAvatar.querySelector('[data-teammate-unread-count]')).toBeNull();
 
     switchView();
     fireEvent.click(screen.getByRole('button', { name: 'bots.title' }));
@@ -987,31 +1042,42 @@ describe('icon strip mentions', () => {
   });
 
   it('reveals unread groups beyond the preview limit when clicking the header unread aggregate', async () => {
-    mocks.profiles = [];
-    mocks.groups = [
-      ...Array.from({ length: 5 }, (_, index) =>
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe() { this.callback([{ contentRect: { width: 220 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      mocks.profiles = [];
+      mocks.groups = [
+        ...Array.from({ length: 5 }, (_, index) =>
+          group({
+            id: `g-read-${index}`,
+            name: `已读群${index}`,
+            updatedAt: 1000 - index,
+            serverUnread: { count: 0, mentioned: false },
+          }),
+        ),
         group({
-          id: `g-read-${index}`,
-          name: `已读群${index}`,
-          updatedAt: 1000 - index,
-          serverUnread: { count: 0, mentioned: false },
+          id: 'g-tail-unread',
+          name: '第六个未读群',
+          updatedAt: 10,
+          notificationMode: 'all',
+          serverUnread: { count: 7, mentioned: false },
         }),
-      ),
-      group({
-        id: 'g-tail-unread',
-        name: '第六个未读群',
-        updatedAt: 10,
-        notificationMode: 'all',
-        serverUnread: { count: 7, mentioned: false },
-      }),
-    ];
-    const view = await renderSidebar();
-    expect(view.container.querySelector('[data-bot-group-id="g-tail-unread"]')).toBeNull();
-    switchView();
-    const headerBadge = view.container.querySelector<HTMLButtonElement>('[data-teammate-header-unread]');
-    expect(headerBadge?.textContent).toBe('7');
-    fireEvent.click(headerBadge!);
-    expect(view.container.querySelector('[data-bot-group-id="g-tail-unread"] [data-teammate-unread-count]')?.textContent).toBe('7');
+      ];
+      const view = await renderSidebar();
+      expect(view.container.querySelector('[data-bot-group-id="g-tail-unread"]')).toBeNull();
+      switchView();
+      const headerBadge = view.container.querySelector<HTMLButtonElement>('[data-teammate-header-unread]');
+      expect(headerBadge?.textContent).toBe('7');
+      fireEvent.click(headerBadge!);
+      expect(view.container.querySelector('[data-bot-group-id="g-tail-unread"] [data-teammate-unread-count]')?.textContent).toBe('7');
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
   });
 
   it('keeps completed tasks out of group avatars and the collapsed sidebar', async () => {
@@ -1065,11 +1131,12 @@ describe('icon strip mentions', () => {
       mocks.groups = [group({ serverUnread: { count: 1, mentioned: true } })];
       await renderSidebar();
       switchView();
-      const more = screen.getByRole('button', { name: `bots.list.sectionExpand · +3 · ${mentionLabel}` });
+      const expectedName = `bots.list.sectionExpand · +3 · ${translate('sidebar.teammateUnreadMessageCount', { count: 1 })} · ${mentionLabel}`;
+      const more = screen.getByRole('button', { name: expectedName });
       expect(more.querySelector('[data-teammate-mention]')).not.toBeNull();
       fireEvent.pointerEnter(more);
       fireEvent.pointerMove(more, { pointerType: 'mouse' });
-      expect(await screen.findByRole('tooltip', { name: `bots.list.sectionExpand · +3 · ${mentionLabel}` })).toBeTruthy();
+      expect(await screen.findByRole('tooltip', { name: expectedName })).toBeTruthy();
     } finally {
       globalThis.ResizeObserver = original;
     }
@@ -1563,5 +1630,79 @@ describe('group pointerDown prefetch', () => {
     expect(getBotGroup).not.toHaveBeenCalled();
     fireEvent.pointerDown(screen.getByRole('button', { name: '云端群聊' }), { button: 0 });
     expect(getBotGroup.mock.calls).toEqual([['g-server', { cacheOnly: true }]]);
+  });
+});
+
+describe('collapsed group unread badge edge cases', () => {
+  it('switches single-digit, multi-digit, 99+, mention, muted dot, and urgent status priority on TeammateStatusDot', () => {
+    const view = render(<TeammateStatusDot status="unread" group unreadCount={7} />);
+    const single = view.container.querySelector('[data-teammate-unread-count]')!;
+    expect(single.textContent).toBe('7');
+    expect(single.className).toContain('teammate-unread-pill-single');
+    expect(single.className).not.toContain('teammate-unread-pill-mention');
+
+    view.rerender(<TeammateStatusDot status="unread" group unreadCount={12} />);
+    const multi = view.container.querySelector('[data-teammate-unread-count]')!;
+    expect(multi.textContent).toBe('12');
+    expect(multi.className).not.toContain('teammate-unread-pill-single');
+
+    view.rerender(<TeammateStatusDot status="unread" group unreadCount={100} mentioned />);
+    const cappedMention = view.container.querySelector('[data-teammate-unread-count]')!;
+    expect(cappedMention.textContent).toBe('99+');
+    expect(cappedMention.className).toContain('teammate-unread-pill-mention');
+    expect(cappedMention.getAttribute('data-teammate-mention')).toBe('true');
+
+    view.rerender(<TeammateStatusDot status="idle" group mutedUnread />);
+    expect(view.container.querySelector('[data-teammate-muted-unread]')?.className).toContain('teammate-muted-unread-dot');
+    expect(view.container.querySelector('[data-teammate-unread-count]')).toBeNull();
+
+    view.rerender(<TeammateStatusDot status="awaiting" group unreadCount={5} mentioned />);
+    expect(view.container.querySelector('[data-teammate-unread-count]')).toBeNull();
+    expect(view.container.querySelector('[data-teammate-status="awaiting"]')).not.toBeNull();
+
+    view.rerender(<TeammateStatusDot status="error" group unreadCount={5} mutedUnread />);
+    expect(view.container.querySelector('[data-teammate-unread-count]')).toBeNull();
+    expect(view.container.querySelector('[data-teammate-muted-unread]')).toBeNull();
+    expect(view.container.querySelector('[data-teammate-status="error"]')).not.toBeNull();
+
+    view.rerender(<TeammateStatusDot status="idle" group unreadCount={0} />);
+    expect(view.container.firstElementChild).toBeNull();
+  });
+
+  it('keeps direct unread color on overflow when a hidden direct bot is unread alongside a hidden ordinary group', async () => {
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe() { this.callback([{ contentRect: { width: 220 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      writeTeammatesViewMode('owner', 'icons');
+      mocks.profiles = [
+        { id: 'cindy-main', name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet', channel: 'local', status: 'active', enabled: true, skills: [], capabilities: {}, createdAt: 1, lastMessageAt: 90, sessions: [{ id: 's-cindy', kind: 'chat', role: 'canonical' }] },
+        { id: 'b-hidden', name: '隐藏伙伴', avatar: 'cindy://avatar/preset/dash', avatarColor: 'violet', channel: 'local', status: 'active', enabled: true, skills: [], capabilities: {}, createdAt: 1, lastMessageAt: 5, sessions: [{ id: 's-hidden', kind: 'chat', role: 'canonical' }] },
+      ];
+      mocks.groups = Array.from({ length: 6 }, (_, index) => group({
+        id: `g-${index}`,
+        name: `群${index}`,
+        updatedAt: 80 - index * 10,
+        serverUnread: index === 5 ? { count: 4, mentioned: false } : { count: 0, mentioned: false },
+      }));
+
+      const view = await renderSidebar();
+      const overflowButton = screen.getByRole('button', { name: /\+\d+/ });
+      const overflowDotCore = overflowButton.querySelector<HTMLElement>('[data-teammate-status="unread"] > span');
+      expect(overflowDotCore?.style.backgroundColor).toBe('var(--bot-avatar-unread-pill-bg)');
+
+      mocks.unreadByBotId = { 'b-hidden': 1 };
+      view.rerender(<TeammatesSection />);
+      await waitFor(() => {
+        const nextCore = screen.getByRole('button', { name: /\+\d+/ }).querySelector<HTMLElement>('[data-teammate-status="unread"] > span');
+        expect(nextCore?.style.backgroundColor).toBe('var(--card-status-done)');
+      });
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
   });
 });

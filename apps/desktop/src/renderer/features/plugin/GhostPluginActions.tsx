@@ -17,19 +17,22 @@ import {
 export function PluginCatalogPublishButton({
   onClick,
   unreadTone,
+  hasFeedback = false,
   disabled,
 }: {
   onClick: () => void;
   unreadTone?: 'error' | 'done';
+  hasFeedback?: boolean;
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const label = t('settings.ghosts.contribution.myPlugins');
+  const description = [label, unreadTone && t('settings.ghosts.contribution.unreadReview')].filter(Boolean).join(' · ');
   const [trigger, iconOnly] = useCompactPluginControl(420, '.plugin-management-layout-root');
   return (
     <Tip
       ref={trigger}
-      text={label}
+      text={description}
       controlledOpen={iconOnly ? undefined : false}
       resetHoverOnControlChange
     >
@@ -40,14 +43,14 @@ export function PluginCatalogPublishButton({
         compact
         disabled={disabled}
         className={cn('plugin-publish-trigger whitespace-nowrap', iconOnly && 'w-8 px-0')}
-        aria-label={unreadTone ? `${label} · ${t('settings.ghosts.contribution.unreadReview')}` : label}
+        aria-label={description}
         onClick={onClick}
       >
         <Upload size={15} strokeWidth={1.75} className="plugin-publish-icon" aria-hidden="true" />
         {!iconOnly && <span>{label}</span>}
-        {unreadTone ? (
+        {hasFeedback || unreadTone ? (
           <span className="inline-flex" aria-hidden="true">
-            <AttentionDot tone={unreadTone} />
+            <AttentionDot tone={unreadTone ?? 'done'} />
           </span>
         ) : null}
       </Button>

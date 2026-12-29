@@ -37,7 +37,7 @@ import {
   resetRoutedCatalogAvailability,
   retainRoutedCatalogConsumer,
 } from '@/lib/routedCatalogAvailability';
-import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
+import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
@@ -405,6 +405,9 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           cache.delete(deviceId);
           displayCache.delete(deviceId);
           if (isProviderAccessDeniedError(e)) expiry.forget(deviceId);
+        } else if (isCatalogAuthorizationPending(message)) {
+          cache.delete(deviceId);
+          expiry.retain(deviceId);
         } else if (cached && getCachedDeviceProviders(deviceId) === cached) {
           return keepCachedAfterFailedCheck(deviceId, cached);
         }
@@ -420,9 +423,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
   return p;
 }
 
-export interface UseDeviceProvidersResult {
-  providers: ProviderView[];
-  modelVisibilityOverrides?: Record<string, boolean>;
+export interface UseDeviceProvidersResult extends Pick<DeviceProvidersPayload, 'providers' | 'providerContinuity' | 'modelVisibilityOverrides'> {
   loading: boolean;
   error: string | null;
   unsupported: boolean;
@@ -481,6 +482,7 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
       setOwnerDeviceId(deviceId);
       setPayload({
         providers: event.providers,
+        ...(event.providerContinuity ? { providerContinuity: event.providerContinuity } : {}),
         ...(event.modelVisibilityOverrides !== undefined
           ? { modelVisibilityOverrides: event.modelVisibilityOverrides }
           : {}),
@@ -542,6 +544,7 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
 
   return {
     providers: selectedPayload.providers,
+    ...(selectedPayload.providerContinuity ? { providerContinuity: selectedPayload.providerContinuity } : {}),
     ...(selectedPayload.modelVisibilityOverrides !== undefined
       ? { modelVisibilityOverrides: selectedPayload.modelVisibilityOverrides }
       : {}),

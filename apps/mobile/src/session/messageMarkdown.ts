@@ -1302,6 +1302,7 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
   let markdownLink: ReturnType<typeof matchMarkdownLink> | undefined;
   let localPathLink: ReturnType<typeof matchLocalPathLink> | undefined;
   let linkLabelStarts: Map<number, number> | undefined;
+  const findLocalDestinationEnd = createLocalDestinationSearch(input);
   const commentProbe = () => (probe ??= blankEscapedAngles(blankCodeSpans(input)));
   const getLinkLabelStarts = () => (linkLabelStarts ??= buildMarkdownLinkLabelStarts(input));
   return {
@@ -1320,7 +1321,7 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
     },
     nextLocalPathLink: (from: number) => {
       if (localPathLink === undefined || (localPathLink !== null && localPathLink.index < from)) {
-        localPathLink = matchLocalPathLink(input, from, getLinkLabelStarts);
+        localPathLink = matchLocalPathLink(input, from, getLinkLabelStarts, findLocalDestinationEnd);
       }
       return localPathLink;
     },
@@ -1503,7 +1504,7 @@ function matchMarkdownLink(
     const labelStart = labelStarts.get(closeIdx);
     if (labelStart === undefined || labelStart < from || closeIdx <= labelStart + 1) continue;
     const rawUrl = match[1];
-    const url = rawUrl.includes('(') ? rawUrl.replace(/[.,;:!?]+$/g, '') : trimUrlPunctuation(rawUrl);
+    const url = trimUrlPunctuation(rawUrl, rawUrl.includes('('));
     return {
       index: labelStart,
       end: closeIdx + match[0].length,
@@ -1518,26 +1519,51 @@ function matchMarkdownLink(
   return null;
 }
 
+function createLocalDestinationSearch(input: string) {
+  const angleBoundary = /[>\n]/g;
+  const plain = /(?:[^()\n]|\([^()\n]*\))+\)/y;
+  let angleStart = -1;
+  let angleEnd = -1;
+  return (start: number): number => {
+    if (input[start] === '<') {
+      if (start < angleStart || start > angleEnd) {
+        angleStart = start;
+        angleBoundary.lastIndex = start + 1;
+        angleEnd = angleBoundary.exec(input)?.index ?? input.length;
+      }
+      if (angleEnd > start + 1 && input[angleEnd] === '>' && input[angleEnd + 1] === ')') {
+        return angleEnd + 2;
+      }
+    }
+    plain.lastIndex = start;
+    return plain.test(input) ? plain.lastIndex : -1;
+  };
+}
+
 function matchLocalPathLink(
   input: string,
   from: number,
   getLabelStarts: () => Map<number, number>,
+  findDestinationEnd: (start: number) => number,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
   if (input.indexOf('](', from) === -1 || input.indexOf('[', from) === -1) return null;
-  const closeRe = /\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/g;
-  closeRe.lastIndex = from;
+  const opener = /\]\(/g;
+  opener.lastIndex = from;
   let labelStarts: Map<number, number> | null = null;
   let match: RegExpExecArray | null;
-  while ((match = closeRe.exec(input)) !== null) {
-    const url = parseLocalMarkdownDestination(match[1]);
-    if (!url || !classifyChatPathLinkTarget(url)) continue;
+  while ((match = opener.exec(input)) !== null) {
     const closeIdx = match.index;
+    const end = findDestinationEnd(opener.lastIndex);
+    if (end === -1) continue;
+    opener.lastIndex = end;
     const labelStart = (labelStarts ??= getLabelStarts()).get(closeIdx);
     if (labelStart === undefined || labelStart < from || closeIdx <= labelStart + 1) continue;
     if (labelStart > 0 && input[labelStart - 1] === '!') continue;
+    const url = parseLocalMarkdownDestination(input.slice(closeIdx + 2, end - 1));
+    if (!url || !classifyChatPathLinkTarget(url)) continue;
     return {
       index: labelStart,
-      end: closeIdx + match[0].length,
+      end,
       inline: {
         type: 'link',
         text: unescapeMarkdownLabelBrackets(input.slice(labelStart + 1, closeIdx)),
@@ -1748,11 +1774,18 @@ function parseHtmlImgTag(tag: string, allowLocalHtmlImages = false): MobileMarkd
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(((?:https?|xdt-image|xdt-file|cindy-media):\/\/(?:[^()\s]|\([^()\s]*\))+)\)/gi;
 const LOCAL_MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/g;
 
+function stripLocalMarkdownTitle(destination: string): string {
+  const last = destination.at(-1);
+  if (last === ')') return destination.match(/^(.*\S)[ \t]+\([^()\n]*\)$/)?.[1] ?? destination;
+  if (last !== '"' && last !== "'") return destination;
+  const beforeClose = destination.slice(0, -1);
+  const opening = beforeClose.match(last === '"' ? /^(.*\S)[ \t]+"/ : /^(.*\S)[ \t]+'/);
+  if (!opening || !/^(?:[^\n\\]|\\.)*$/.test(beforeClose.slice(opening[0].length))) return destination;
+  return opening[1];
+}
+
 function parseLocalMarkdownDestination(raw: string): string {
-  let destination = raw.trim();
-  const quotedTitle = destination.match(/^(.*\S)[ \t]+(["'])(?:[^\n\\]|\\.)*\2$/);
-  const parenthesizedTitle = destination.match(/^(.*\S)[ \t]+\([^()\n]*\)$/);
-  destination = (quotedTitle?.[1] ?? parenthesizedTitle?.[1] ?? destination).trim();
+  const destination = stripLocalMarkdownTitle(raw.trim());
   if (destination.startsWith('<') && destination.endsWith('>')) {
     return destination.slice(1, -1).trim();
   }
@@ -1863,8 +1896,11 @@ function pushText(out: MobileMarkdownInline[], text: string): void {
   }
 }
 
-function trimUrlPunctuation(url: string): string {
-  return url.replace(/[),.;:!?]+$/g, '');
+function trimUrlPunctuation(url: string, preserveClosingParen = false): string {
+  const punctuation = preserveClosingParen ? '.,;:!?' : '),.;:!?';
+  let end = url.length;
+  while (end > 0 && punctuation.includes(url[end - 1])) end -= 1;
+  return url.slice(0, end);
 }
 
 function parseTableBlock(lines: readonly string[], index: number): ParsedTableBlock | null {

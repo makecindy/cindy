@@ -2029,6 +2029,25 @@ describe('dispatcher 核心语义', () => {
     });
   });
 
+  it('子项目已从 IM 移除: 上级项目还在, 也不能接管或接着它的任务', async () => {
+    const nested = path.join(WS_DIR, 'sub');
+    const fr = fakeRunner({ sessions: { nested: { workingDir: nested, usable: true } } });
+    const bindings = memoryBindings();
+    bindings.set('conn-1', 'team-slack:C1:1.1', 'nested');
+    const { d } = makeDispatcher({ runner: fr.runner, bindings, config: { ...CONFIG, removedProjectRoots: [nested] } });
+    const c = collector();
+
+    d.handleDispatch('conn-1', dispatch({ sessionId: 'nested', workspace: null }), c.send);
+    await tick();
+    expect(c.last('task.ack')?.payload).toMatchObject({ result: 'rejected', reason: 'workspace_not_allowed' });
+
+    d.handleDispatch('conn-1', dispatch({ requestId: 'r2' }), c.send);
+    await tick();
+    expect(c.last('task.ack')?.payload).toMatchObject({ result: 'accepted' });
+    expect(fr.calls).toHaveLength(1);
+    expect(fr.calls[0]).toMatchObject({ isNew: true, workingDir: WS_DIR });
+  });
+
   it('rejects an explicit takeover of a private teammate session inside an allowed project', async () => {
     const fr = fakeRunner({ sessions: { buddy: { workingDir: WS_DIR, usable: true, companionOwned: true } } });
     const { d } = makeDispatcher({ runner: fr.runner, bindings: memoryBindings() });
@@ -5171,6 +5190,173 @@ describe('interaction.decision 路由', () => {
     });
     fr.finish();
   });
+
+  describe('断线期间没发出去的审批卡片', () => {
+    const CARD = {
+      interactionId: 'int-1',
+      kind: 'permission',
+      title: '🔐 权限请求: Bash',
+      body: '工具: `Bash`',
+      buttons: [{ id: 'perm:allow', label: '允许一次', style: 'primary' as const }],
+    };
+
+    async function runningTask(payload = dispatch(), features?: string[]) {
+      const { d, fr } = makeDispatcher({ abortSession: async () => {} });
+      const c = collector();
+      d.onConnected('conn-1', c.send, features);
+      d.handleDispatch('conn-1', payload, c.send);
+      await tick();
+      return { d, fr, c, req: fr.calls[0] };
+    }
+
+    function reconnect(d: ReturnType<typeof makeDispatcher>['d'], features?: string[]) {
+      const next = collector();
+      d.onConnected('conn-1', next.send, features);
+      return next;
+    }
+
+    it('重连后补发一次, 再断再连不重发, 收口照常发 interaction.cancel', async () => {
+      const { d, fr, c, req } = await runningTask();
+      d.onDisconnected('conn-1');
+      req.onInteraction!(CARD);
+      expect(c.ofType('interaction.request')).toHaveLength(0);
+
+      const second = reconnect(d);
+      expect(second.ofType('interaction.request').map((m) => m.payload)).toEqual([
+        { requestId: 'req-1', ...CARD },
+      ]);
+      d.onDisconnected('conn-1');
+      const third = reconnect(d);
+      expect(third.ofType('interaction.request')).toHaveLength(0);
+      req.onInteractionCancel!('int-1', '等待超时');
+      expect(third.ofType('interaction.cancel')).toHaveLength(1);
+      fr.finish();
+      await tick();
+    });
+
+    it('连断两次才连稳: 发送失败的卡片继续保留, 总共只送达一张', async () => {
+      const { d, c, req } = await runningTask();
+      c.setOnline(false);
+      req.onInteraction!(CARD);
+      d.onDisconnected('conn-1');
+      d.onConnected('conn-1', () => false);
+      d.onDisconnected('conn-1');
+      const next = reconnect(d);
+      d.onConnected('conn-1', next.send);
+      expect(next.ofType('interaction.request')).toHaveLength(1);
+      expect(c.ofType('interaction.request')).toHaveLength(0);
+    });
+
+    it('连接正常时已送达的卡片, 重连后不再发', async () => {
+      const { d, c, req } = await runningTask();
+      req.onInteraction!(CARD);
+      expect(c.ofType('interaction.request')).toHaveLength(1);
+      d.onDisconnected('conn-1');
+      expect(reconnect(d).ofType('interaction.request')).toHaveLength(0);
+    });
+
+    it.each(['已处理或超时', '任务取消', '任务结束', '换账号', '停用或解绑连接', '停用后才产生'])(
+      '%s: 重连后不补发',
+      async (reason) => {
+        const { d, fr, req } = await runningTask();
+        if (reason === '停用后才产生') d.onDisconnected('conn-1', true);
+        else d.onDisconnected('conn-1');
+        req.onInteraction!(CARD);
+        if (reason === '已处理或超时') req.onInteractionCancel!('int-1', '已处理');
+        if (reason === '任务取消') d.cancel('conn-1', 'req-1');
+        if (reason === '任务结束') {
+          fr.finish();
+          await tick();
+        }
+        if (reason === '换账号') {
+          const drained = d.deactivateAccount();
+          fr.finish();
+          await drained;
+          d.activateAccount();
+        }
+        if (reason === '停用或解绑连接') d.onDisconnected('conn-1', true);
+        const next = reconnect(d);
+        await tick();
+        expect(next.ofType('interaction.request')).toHaveLength(0);
+        expect(next.ofType('interaction.cancel')).toHaveLength(0);
+      },
+    );
+
+    it('Telegram 协商卡片: 离线产生的补发一张; 已发出但结果不明的不补发', async () => {
+      const features = [HOOK_FEATURE_MESSAGE_OPS, HOOK_FEATURE_TELEGRAM_CARD_OPS];
+      const { d, c, req } = await runningTask(telegramDispatch(), features);
+      const cards = (sent: HookMessage[]) =>
+        sent.filter((m) => m.type === 'interaction.request'
+          || (m.type === 'msg.op' && m.payload.purpose === 'interaction-card'));
+      req.onInteraction!({ ...CARD, interactionId: 'int-unknown' });
+      await tick();
+      expect(cards(c.sent)).toHaveLength(1);
+      d.onDisconnected('conn-1');
+      req.onInteraction!(CARD);
+      await tick(30);
+      const next = reconnect(d, features);
+      await tick(30);
+      expect(cards(next.sent).map((m) => (m.payload as { interactionId?: string }).interactionId)).toEqual(['int-1']);
+    });
+
+    const question = (requestId: string) => ({ kind: 'ask_user_question' as const, requestId,
+      questions: [{ question: 'Which format?', options: [{ label: 'PDF' }] }] });
+
+    it.each(['slack', 'feishu', 'telegram'])('%s 提问: 断两次后补发一张且可回答, 已在电脑端回答的不补发', async (im) => {
+      const features = im === 'telegram'
+        ? [HOOK_FEATURE_MESSAGE_OPS, HOOK_FEATURE_TELEGRAM_QUESTION_OPS] : [HOOK_FEATURE_IM_QUESTIONS];
+      const { d, c, req } = await runningTask(
+        im === 'telegram' ? telegramDispatch() : dispatch({ source: { im } }), features);
+      const shown = (sent: HookMessage[]) => sent.flatMap((m) => {
+        if (m.type === 'interaction.request') return [{ id: m.payload.interactionId, button: m.payload.buttons[0].id }];
+        if (m.type !== 'msg.op' || m.payload.purpose !== 'turn-notice') return [];
+        const action = m.payload.action as { buttons: { token: string }[][] };
+        return [{ id: m.payload.interactionId!, button: action.buttons[0][0].token }];
+      });
+      const answer = vi.fn();
+      let settleAnswered!: (value: import('@cindy/maker-core').InteractionDecision) => void;
+      d.onDisconnected('conn-1');
+      void req.onQuestion!(question('q-open'), { answer, settled: new Promise(() => {}) }).catch(() => undefined);
+      void req.onQuestion!(question('q-answered'), { answer: vi.fn(),
+        settled: new Promise((resolve) => { settleAnswered = resolve; }) }).catch(() => undefined);
+      await tick();
+      settleAnswered({ kind: 'ask_user_question', answers: { 'Which format?': 'PDF' } });
+      await tick();
+      d.onDisconnected('conn-1');
+      const next = reconnect(d, features);
+      await tick(30);
+      expect(shown(c.sent)).toHaveLength(0);
+      expect(shown(next.sent)).toHaveLength(1);
+      expect(next.ofType('interaction.cancel')).toHaveLength(0);
+      const [card] = shown(next.sent);
+      d.handleInteractionDecision('conn-1', { requestId: 'req-1', interactionId: card.id, buttonId: card.button });
+      await tick();
+      expect(answer).toHaveBeenCalledWith({ kind: 'ask_user_question', answers: { 'Which format?': 'PDF' } });
+      d.onDisconnected('conn-1');
+      const last = reconnect(d, features);
+      await tick(30);
+      expect(shown(last.sent)).toHaveLength(0);
+    });
+
+    it.each(['停用后重新启用', '换账号', '任务取消'])('提问 %s: 重连后不补发', async (reason) => {
+      const features = [HOOK_FEATURE_IM_QUESTIONS];
+      const { d, fr, req } = await runningTask(dispatch({ source: { im: 'slack' } }), features);
+      d.onDisconnected('conn-1');
+      void req.onQuestion!(question('q-1'), { answer: vi.fn(), settled: new Promise(() => {}) }).catch(() => undefined);
+      await tick();
+      if (reason === '停用后重新启用') d.onDisconnected('conn-1', true);
+      if (reason === '任务取消') d.cancel('conn-1', 'req-1');
+      if (reason === '换账号') {
+        const drained = d.deactivateAccount();
+        fr.finish();
+        await drained;
+        d.activateAccount();
+      }
+      const next = reconnect(d, features);
+      await tick(30);
+      expect(next.ofType('interaction.request')).toHaveLength(0);
+    });
+  });
 });
 
 describe('内置「对话」伪目录(chat 保留别名)', () => {
@@ -7284,7 +7470,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
     return { d, fr, c, abortSession };
   }
 
-  it.each(['outcome', 'throw'] as const)(
+  it.each(['outcome', 'throw', 'persisted'] as const)(
     '发送前撞上 SESSION_RUNNING (%s) 不发 error turn.end，会话空闲后同一请求重跑一次',
     async (via) => {
       vi.useFakeTimers();
@@ -7306,6 +7492,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
                 code: 'SESSION_RUNNING',
               });
             }
+            if (via === 'persisted') return { ...sessionBusyBeforeDispatchOutcome(0), busyRetryInputId: 'input-1' };
             return sessionBusyBeforeDispatchOutcome(0);
           }
           return { status: 'ok', finalText: '接上了', errorMessage: null, durationMs: 1 };
@@ -7329,6 +7516,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
         await vi.advanceTimersByTimeAsync(2_000);
         await tick(30);
         expect(calls).toHaveLength(2);
+        expect(calls[1].busyRetryInputId).toBe(via === 'persisted' ? 'input-1' : undefined);
         expect(calls[1]).toMatchObject({ sessionId: LIVE, isNew: false, prompt: calls[0].prompt });
         const ends = c.ofType('turn.end').map((m) => m.payload);
         expect(ends).toHaveLength(1);

@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 
@@ -17,6 +18,56 @@ const MAX_XLSX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
 const MAX_XLSX_COMPRESSION_RATIO = 100;
 const MAX_XLSX_ZIP_ENTRIES = 4096;
 const MAX_PREVIEW_PAYLOAD_BYTES = 8 * 1024 * 1024;
+
+interface ExcelJsCellXform {
+  currentNode?: string;
+  t?: string;
+  model: {
+    formula?: string;
+    shareType?: string;
+    type?: number;
+    result?: unknown;
+    value?: unknown;
+  };
+  _ossEmptyCachedValue?: boolean;
+  parseClose(name: string): boolean;
+}
+
+interface ExcelJsCellXformConstructor {
+  prototype: ExcelJsCellXform;
+}
+
+interface ExcelJsUtils {
+  excelToDate(value: unknown, date1904?: boolean): unknown;
+}
+
+let excelJsFormulaPatchApplied = false;
+
+function patchExcelJsFormulaResults(): void {
+  if (excelJsFormulaPatchApplied) return;
+  excelJsFormulaPatchApplied = true;
+  const requireFromHere = createRequire(import.meta.url);
+  const utils = requireFromHere('exceljs/lib/utils/utils.js') as ExcelJsUtils;
+  const originalExcelToDate = utils.excelToDate;
+  utils.excelToDate = (value, date1904) => (typeof value === 'number' ? originalExcelToDate(value, date1904) : value);
+  const CellXform = requireFromHere('exceljs/lib/xlsx/xform/sheet/cell-xform.js') as ExcelJsCellXformConstructor;
+  const { prototype } = CellXform;
+  const originalParseClose = prototype.parseClose;
+  prototype.parseClose = function parseCloseWithCachedEmptyResult(this: ExcelJsCellXform, name: string): boolean {
+    if (name === 'v' && this.t === 'str' && this.currentNode === 'v' && this.model.value === undefined) {
+      this._ossEmptyCachedValue = true;
+    }
+    const closed = originalParseClose.call(this, name);
+    if (name === 'c') {
+      const emptyCachedValue = this._ossEmptyCachedValue === true;
+      this._ossEmptyCachedValue = false;
+      if (emptyCachedValue && this.model.type === ExcelJS.ValueType.Formula && this.model.result === undefined) {
+        this.model.result = '';
+      }
+    }
+    return closed;
+  };
+}
 
 function previewStringCost(text: string): number {
   return 16 + text.length * 3;
@@ -137,8 +188,8 @@ function formatCellValue(value: unknown): string {
         .map((part) => (part && typeof part.text === 'string' ? part.text : ''))
         .join('');
     }
-    if ('text' in record && typeof record.text === 'string') return record.text;
-    if ('hyperlink' in record && typeof record.hyperlink === 'string') return record.hyperlink;
+    if (typeof record.hyperlink === 'string') return formatCellValue(record.text) || record.hyperlink;
+    if (typeof record.text === 'string') return record.text;
     if ('error' in record) return String(record.error);
   }
   return String(value);
@@ -161,6 +212,7 @@ export async function parseSpreadsheetArchive(
   task: Pick<SpreadsheetPreviewProcessRequest, 'archive' | 'sheetIndex' | 'maxRows' | 'maxColumns'>,
 ): Promise<SpreadsheetPreviewData> {
   await assertSafeXlsxArchive(task.archive);
+  patchExcelJsFormulaResults();
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(
     Buffer.from(task.archive) as unknown as Parameters<typeof workbook.xlsx.load>[0],
