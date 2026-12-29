@@ -333,6 +333,12 @@ function validateProvider(p: Provider, allowEmptyModalities = false): void {
         `provider '${p.id}' routing[${agent}].supportsResponsesCustomTools must be boolean`,
       );
     }
+    if (routing.supportsWebSockets !== undefined) {
+      assert(
+        typeof routing.supportsWebSockets === 'boolean',
+        `provider '${p.id}' routing[${agent}].supportsWebSockets must be boolean`,
+      );
+    }
     if (routing.modelPrefixes !== undefined) {
       assert(
         Array.isArray(routing.modelPrefixes) && routing.modelPrefixes.length > 0,
@@ -539,6 +545,14 @@ function isValidPreset(v: unknown): v is ProviderPreset {
           : false;
       });
     if (r.supportsImageGeneration === true && !hasResponsesRoute) return false;
+    if (
+      r.supportsWebSockets !== undefined &&
+      typeof r.supportsWebSockets !== 'boolean'
+    ) {
+      return false;
+    }
+    if (r.supportsWebSockets === true && agent !== 'codex') return false;
+    if (r.supportsWebSockets === true && !hasResponsesRoute) return false;
     if (r.headers !== undefined) {
       if (!r.headers || typeof r.headers !== 'object' || Array.isArray(r.headers)) return false;
       if (Object.values(r.headers as Record<string, unknown>).some((x) => typeof x !== 'string')) return false;

@@ -5072,6 +5072,10 @@
           "runtimeSupportsImageGenerationEndpoints": "O gateway tem de processar estes pedidos:",
           "runtimeSupportsImageGenerationPermissionsTitle": "Acesso e falhas",
           "runtimeSupportsImageGenerationPermissions": "A chave de API, conta ou grupo de utilizadores atual precisa de ter acesso ao modelo de imagem. Esta opção apenas declara a capacidade do gateway e não concede acesso ao serviço a montante. Se um pedido falhar, o Cindy apresenta o erro real do serviço a montante e não muda para outro serviço de imagem.",
+
+          "runtimeSupportsWebSockets": "Usar transporte WebSocket de Responses",
+
+          "runtimeSupportsWebSocketsHint": "Ative apenas quando o upstream suportar Codex Responses WebSocket. Se o upstream recusar a atualização, os pedidos voltam automaticamente para HTTP.",
           "modelSupportsReasoning": "Suporta raciocínio",
           "modelSupportsReasoningHelp": "Ative apenas quando o modelo aceitar esforço de raciocínio e selecione todos os níveis suportados. As alterações entram em vigor na próxima sessão Pi Agent.",
           "modelReasoningEfforts": "Níveis de esforço de raciocínio suportados",

@@ -5072,6 +5072,10 @@
           "runtimeSupportsImageGenerationEndpoints": "La puerta de enlace debe manejar estas solicitudes:",
           "runtimeSupportsImageGenerationPermissionsTitle": "Acceso y fallos",
           "runtimeSupportsImageGenerationPermissions": "La clave API, la cuenta o el grupo de usuarios actual necesita acceso al modelo de imágenes. Este interruptor solo declara la capacidad de la puerta de enlace y no otorga acceso upstream. Si una solicitud falla, Cindy muestra el error upstream real y no cambia a otro servicio de imágenes.",
+
+          "runtimeSupportsWebSockets": "Usar transporte WebSocket de Responses",
+
+          "runtimeSupportsWebSocketsHint": "Actívalo solo si el upstream admite Codex Responses WebSocket. Si el upstream rechaza la mejora, las solicitudes vuelven automáticamente a HTTP.",
           "modelSupportsReasoning": "Admite razonamiento",
           "modelSupportsReasoningHelp": "Actívalo solo si el modelo acepta intensidad de razonamiento y luego selecciona todos los niveles admitidos. Los cambios se aplican en la siguiente sesión Pi Agent.",
           "modelReasoningEfforts": "Niveles de intensidad de razonamiento admitidos",

@@ -3909,6 +3909,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         const outbound = await resolveOutboundForTarget(target, reqId, attempt);
         if (settled || clientSocket.destroyed) return;
         let outboundHeaders = headers;
+        let preparedUpstreamPath: string | undefined;
         if (opts.prepareWebSocketRequest) {
           const prepared = await opts.prepareWebSocketRequest({ url, headers });
           if (settled || clientSocket.destroyed) return;
@@ -3923,6 +3924,12 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           prepared.signal.addEventListener('abort', revoke, { once: true });
           removeAuthorizationListener = () => prepared.signal.removeEventListener('abort', revoke);
           outboundHeaders = prepared.headers;
+          if (prepared.upstreamPath !== undefined) {
+            if (!isSafePathOverride(prepared.upstreamPath)) {
+              throw new Error('prepareWebSocketRequest returned an unsafe upstreamPath');
+            }
+            preparedUpstreamPath = prepared.upstreamPath;
+          }
           authorizeWebSocket = prepared.authorize;
           onUpgradeFailure = prepared.onUpgradeFailure;
           if (prepared.transforms && !opts.webSocketTransforms) throw new Error('WEBSOCKET_TRANSFORMS_REQUIRE_UNCOMPRESSED_NEGOTIATION');
@@ -3931,8 +3938,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         let attemptSettled = false;
 
       const inboundPath = url.replace(/^\/v1(?=\/|$)/, '') || '/';
-      const upstreamPath =
-        `${target.basePath}${inboundPath.startsWith('/') ? inboundPath : `/${inboundPath}`}`;
+      const upstreamPath = preparedUpstreamPath
+        ?? `${target.basePath}${inboundPath.startsWith('/') ? inboundPath : `/${inboundPath}`}`;
       const reqFn = target.protocol === 'https:' ? httpsRequest : httpRequest;
 
       logger.info?.('▶ upgrade to upstream', {

@@ -199,6 +199,12 @@ function validateRuntime(agent: string, rt: unknown): ValidationResult {
   if (r.supportsImageGeneration === true && agent !== 'codex') {
     return invalid(`runtime '${agent}' supportsImageGeneration requires Codex`);
   }
+  if (r.supportsWebSockets !== undefined && typeof r.supportsWebSockets !== 'boolean') {
+    return invalid(`runtime '${agent}' supportsWebSockets must be a boolean`);
+  }
+  if (r.supportsWebSockets === true && agent !== 'codex') {
+    return invalid(`runtime '${agent}' supportsWebSockets requires Codex`);
+  }
   if (r.imageApi !== undefined && r.imageApi !== 'openai-images') {
     return invalid(`runtime '${agent}' imageApi must be openai-images`);
   }
@@ -327,6 +333,9 @@ function validateRuntime(agent: string, rt: unknown): ValidationResult {
     });
   if (r.supportsImageGeneration === true && !hasResponsesRoute) {
     return invalid(`runtime '${agent}' supportsImageGeneration requires OpenAI Responses`);
+  }
+  if (r.supportsWebSockets === true && !hasResponsesRoute) {
+    return invalid(`runtime '${agent}' supportsWebSockets requires OpenAI Responses`);
   }
   if (r.headers !== undefined) {
     if (!r.headers || typeof r.headers !== 'object' || Array.isArray(r.headers)) {
@@ -619,6 +628,9 @@ function normalizeRuntime(
   if (agent === 'codex' && rt.supportsImageGeneration === true) {
     out.supportsImageGeneration = true;
   }
+  if (agent === 'codex' && rt.supportsWebSockets === true) {
+    out.supportsWebSockets = true;
+  }
   if (rt.imageApi === 'openai-images') out.imageApi = rt.imageApi;
   if (isProviderVideoApi(rt.videoApi)) out.videoApi = rt.videoApi;
   if (agent !== 'pi' && rt.requestPath && rt.requestPath.trim()) {
@@ -886,6 +898,9 @@ function parseRuntimes(raw: string): Partial<Record<AgentKind, CustomProviderRun
     }
     if (agent === 'codex' && r.supportsImageGeneration === true) {
       entry.supportsImageGeneration = true;
+    }
+    if (agent === 'codex' && r.supportsWebSockets === true) {
+      entry.supportsWebSockets = true;
     }
     if (r.imageApi === 'openai-images') entry.imageApi = r.imageApi;
     if (isProviderVideoApi(r.videoApi)) entry.videoApi = r.videoApi;

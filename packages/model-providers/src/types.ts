@@ -104,6 +104,7 @@ export interface RoutingDescriptor {
   supportsResponsesCustomTools?: boolean;
   supportsDeferredTools?: boolean;
   supportsImageGeneration?: boolean;
+  supportsWebSockets?: boolean;
   mediaProtocol?: string;
   imageApi?: "openai-images";
   videoApi?: ProviderVideoApi;
@@ -330,6 +331,7 @@ export interface ProviderPresetRuntime {
   baseUrl: string;
   requestPath?: string;
   supportsImageGeneration?: boolean;
+  supportsWebSockets?: boolean;
   models: ProviderRuntimeModelConfig[];
   headers?: Record<string, string>;
   modelsUrl?: string;
@@ -366,6 +368,7 @@ export interface CustomProviderRuntimeConfig {
   baseUrl: string;
   requestPath?: string;
   supportsImageGeneration?: boolean;
+  supportsWebSockets?: boolean;
   imageApi?: "openai-images";
   videoApi?: ProviderVideoApi;
   models: ProviderRuntimeModelConfig[];

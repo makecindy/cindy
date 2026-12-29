@@ -443,6 +443,21 @@ describe('validateCustomProviderConfig (per-runtime)', () => {
     expect(validateCustomProviderConfig({ ...valid, id: 'cindy' }).ok).toBe(false);
   });
 
+  it('validates the Codex Responses WebSocket transport capability', () => {
+    expect(validateCustomProviderConfig({
+      ...valid,
+      runtimes: { codex: { ...valid.runtimes.codex!, supportsWebSockets: true } },
+    }).ok).toBe(true);
+    expect(validateCustomProviderConfig({
+      ...valid,
+      runtimes: { codex: { ...valid.runtimes.codex!, wireProtocol: 'openai-chat', supportsWebSockets: true } },
+    }).ok).toBe(false);
+    expect(validateCustomProviderConfig({
+      ...valid,
+      runtimes: { 'claude-code': { baseUrl: 'https://claude.example', models: [{ id: 'm', name: 'M' }], supportsWebSockets: true } },
+    }).ok).toBe(false);
+  });
+
   it('rejects empty runtimes / invalid runtime key', () => {
     expect(validateCustomProviderConfig({ ...valid, runtimes: {} }).ok).toBe(false);
     expect(

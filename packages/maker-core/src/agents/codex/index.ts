@@ -5733,6 +5733,9 @@ assertRouteCurrent();
     const customProviderModelProvider = opts.remoteHostId
       ? null
       : host.getCustomProviderModelProviderId?.(mutableProviderId, mutableCatalogModel);
+    const customProviderWebSocketsEnabled = !opts.remoteHostId && hostUsesCodexProxy
+      && Boolean(customProviderModelProvider)
+      && host.getCustomProviderWebSocketsEnabled?.(mutableProviderId, mutableCatalogModel) === true;
     const customProviderThreadPolicy = opts.remoteHostId
       ? { dynamicIdentity: false, disableSubagents: false, disableModelOverrides: false }
       : host.getCustomProviderThreadPolicy?.(mutableProviderId, mutableCatalogModel) ?? {
@@ -7416,12 +7419,14 @@ assertRouteCurrent();
 
     await host.selectModelProvider?.(threadModelProvider);
 
-    let threadUsesWebSocket = threadModelProvider !== localSummaryProvider
+    let threadUsesWebSocket = customProviderWebSocketsEnabled || (
+      threadModelProvider !== localSummaryProvider
       && !customProviderThreadPolicy.dynamicIdentity
       && !cindyProviderRemoteCompaction
       && !!threadModelProvider
       && threadModelProvider === host.getRemoteCompactionProviderId?.()
-      && (host.getOpenAiWebSocketsEnabled?.() ?? true);
+      && (host.getOpenAiWebSocketsEnabled?.() ?? true)
+    );
 
     const isCodexProxyChannelReady = (): boolean =>
       hostUsesCodexProxy

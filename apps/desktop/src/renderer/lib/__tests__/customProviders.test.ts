@@ -690,6 +690,41 @@ describe('providerViewToCustomProviderConfig', () => {
     });
   });
 
+  it('round-trips Codex Responses WebSocket transport from a provider view', () => {
+    const provider = {
+      id: 'ws-provider',
+      name: 'WebSocket Provider',
+      source: 'user',
+      agents: ['codex'],
+      auth: { method: 'apiKey' },
+      access: { kind: 'api' },
+      routing: {
+        codex: {
+          upstream: 'https://ws.example/v1',
+          authStrategy: 'api-key-header',
+          wireProtocol: 'openai-responses',
+          supportsWebSockets: true,
+        },
+      },
+      models: {
+        codex: [{
+          id: 'chat-text',
+          name: 'Chat Text',
+          contextWindow: 200_000,
+          efforts: [],
+          defaultEffort: null,
+          supportsImageInput: false,
+        }],
+      },
+      connected: true,
+    } satisfies ProviderView;
+
+    expect(providerViewToCustomProviderConfig(provider).runtimes.codex).toMatchObject({
+      supportsWebSockets: true,
+      models: [{ id: 'chat-text', name: 'Chat Text' }],
+    });
+  });
+
   it('round-trips Pi reasoning efforts from a provider view', () => {
     const provider = {
       id: 'local-reasoning',

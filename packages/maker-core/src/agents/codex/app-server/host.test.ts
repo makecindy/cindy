@@ -829,6 +829,29 @@ describe('AppServerHost custom Provider subagent policy', () => {
       disableModelOverrides: true,
     });
   });
+
+  it('reports WebSocket transport only for custom Provider routes that enable it', () => {
+    const host = new AppServerHost({
+      createTransport: () => new HangingTransport(),
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      codexCustomProviderRoutes: [
+        ...routes,
+        {
+          providerId: 'ws-a',
+          modelProviderId: 'cindy_custom_cccccccccccccccccccc',
+          capabilities: { websockets: true },
+          responseModels: ['chat-text'],
+        },
+      ],
+    });
+    expect(host.getCustomProviderModelProviderId('ws-a', 'chat-text')).toBe(
+      'cindy_custom_cccccccccccccccccccc',
+    );
+    expect(host.getCustomProviderWebSocketsEnabled('ws-a', 'chat-text')).toBe(true);
+    expect(host.getCustomProviderWebSocketsEnabled('images-a', 'image-a')).toBe(false);
+    expect(host.getCustomProviderWebSocketsEnabled('ws-a', 'other')).toBe(false);
+  });
 });
 
 describe('AppServerHost shutdown completion', () => {

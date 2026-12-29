@@ -183,6 +183,7 @@ export interface ProxyOptions {
     readonly headers: Readonly<Record<string, string>>;
   }) => Promise<{
     headers: Record<string, string>;
+    upstreamPath?: string;
     signal: AbortSignal;
     authorize?: () => boolean;
     onUpgradeFailure?: (status: number, body: string) => Promise<void>;

@@ -429,6 +429,18 @@ export class AppServerHost {
     return route?.responseModels.includes(model) ? route.modelProviderId : null;
   }
 
+  getCustomProviderWebSocketsEnabled(
+    providerId: string | null | undefined,
+    model: string | null | undefined,
+  ): boolean {
+    if (!providerId || !model) return false;
+    const route = this.opts.codexCustomProviderRoutes?.find(
+      (candidate) =>
+        candidate.providerId === providerId && candidate.responseModels.includes(model),
+    );
+    return route?.capabilities.websockets === true;
+  }
+
   getCustomProviderThreadPolicy(
     providerId: string | null | undefined,
     model: string | null | undefined,

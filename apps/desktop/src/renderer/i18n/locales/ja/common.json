@@ -4942,6 +4942,10 @@
           "runtimeSupportsImageGenerationEndpoints": "ゲートウェイは次のリクエストを処理する必要があります。",
           "runtimeSupportsImageGenerationPermissionsTitle": "権限とエラー処理",
           "runtimeSupportsImageGenerationPermissions": "現在の API キー、アカウント、またはユーザーグループに画像モデルへのアクセス権が必要です。この設定はゲートウェイの機能を宣言するだけで、上流へのアクセス権を自動的に付与しません。呼び出しに失敗した場合は実際の上流エラーを表示し、別の画像サービスへ切り替えません。",
+
+          "runtimeSupportsWebSockets": "Responses WebSocket 転送を使用",
+
+          "runtimeSupportsWebSocketsHint": "上流が Codex Responses WebSocket に対応する場合のみ有効にしてください。上流がアップグレードを拒否した場合、リクエストは自動的に HTTP にフォールバックします。",
           "modelSupportsReasoning": "推論に対応",
           "modelSupportsReasoningHelp": "モデルが推論強度を受け付ける場合のみ有効にし、実際に対応するすべてのレベルを選択してください。保存後、次の Pi Agent セッションから反映されます。",
           "modelReasoningEfforts": "対応する推論強度",

@@ -3678,6 +3678,124 @@ function customProviderRouteSnapshot(routeId: string, frozenRoutes?: readonly Co
     : frozenRoutes.find(candidate => candidate.routeId === routeId);
 }
 
+interface CustomProviderWebSocketTarget {
+  route: CodexCustomProviderRoute;
+  routing: RoutingDescriptor;
+  upstreamPath: string;
+}
+
+function customProviderWebSocketRouting(route: CodexCustomProviderRoute): RoutingDescriptor | null {
+  let uniform: RoutingDescriptor | null = null;
+  for (const model of route.responseModels) {
+    const routing = route.responseRoutingByModel[model];
+    const wireProtocol = routing?.wireProtocol ?? 'openai-responses';
+    if (
+      !routing
+      || routing.disabled
+      || wireProtocol !== 'openai-responses'
+      || !routing.upstream
+    ) return null;
+    if (!uniform) {
+      uniform = routing;
+      continue;
+    }
+    if (
+      uniform.upstream !== routing.upstream
+      || (uniform.requestPath ?? '') !== (routing.requestPath ?? '')
+      || uniform.authStrategy !== routing.authStrategy
+      || (uniform.wireProtocol ?? 'openai-responses') !== wireProtocol
+    ) return null;
+  }
+  return uniform;
+}
+
+function customProviderUpstreamPath(upstream: string, relativePath: string): string | null {
+  let base: URL;
+  try {
+    base = new URL(upstream);
+  } catch {
+    return null;
+  }
+  const queryIndex = relativePath.indexOf('?');
+  const pathname = queryIndex < 0 ? relativePath : relativePath.slice(0, queryIndex);
+  const query = queryIndex < 0 ? '' : relativePath.slice(queryIndex + 1);
+  if (!pathname.startsWith('/') || pathname.startsWith('//')) return null;
+  const basePath = base.pathname.replace(/\/+$/, '');
+  const upstreamBasePath = pathname === '/v1' || pathname.startsWith('/v1/')
+    ? basePath.replace(/\/v1$/, '')
+    : basePath;
+  const joinedQuery = [base.search.replace(/^\?/, ''), query].filter(Boolean).join('&');
+  const result = `${upstreamBasePath}${pathname}${joinedQuery ? `?${joinedQuery}` : ''}`;
+  return isSafeCustomProviderUpstreamPath(result) ? result : null;
+}
+
+function isSafeCustomProviderUpstreamPath(value: string): boolean {
+  if (
+    value.length < 1
+    || value.length > 2_048
+    || !value.startsWith('/')
+    || value.startsWith('//')
+    || value.includes('#')
+    || value.includes('\\')
+    || /[^\u0021-\u007e]/.test(value)
+    || !/^\/[A-Za-z0-9\-._~%!$&()*+,;=:@/?]*$/.test(value)
+    || /%(?![0-9A-Fa-f]{2})/.test(value)
+  ) return false;
+  const queryIndex = value.indexOf('?');
+  const pathname = queryIndex < 0 ? value : value.slice(0, queryIndex);
+  if (/%(?:2f|5c)/i.test(pathname)) return false;
+  return !pathname.split('/').some((segment) => {
+    const normalized = segment.replace(/%2e/gi, '.');
+    return normalized === '.' || normalized === '..';
+  });
+}
+
+function resolveCustomProviderWebSocketTarget(
+  rawUrl: string,
+  frozenRoutes?: readonly CodexCustomProviderRoute[],
+): CustomProviderWebSocketTarget | null | undefined {
+  const parsed = parseCodexCustomProviderPath(rawUrl);
+  if (parsed.kind === 'not-custom-provider-route') return undefined;
+  if (parsed.kind !== 'route' || parsed.pathKind !== 'responses') return null;
+  const route = customProviderRouteSnapshot(parsed.routeId, frozenRoutes);
+  if (!route || route.capabilities.websockets !== true) return null;
+  const routing = customProviderWebSocketRouting(route);
+  if (!routing) return null;
+  const relativePath = relativeProviderRequestPath(
+    routing.upstream,
+    routing.requestPath || parsed.upstreamPath,
+  );
+  if (!relativePath) return null;
+  const upstreamPath = customProviderUpstreamPath(routing.upstream, relativePath);
+  if (!upstreamPath) return null;
+  return { route, routing, upstreamPath };
+}
+
+function applyCustomProviderWebSocketHeaders(
+  inbound: Readonly<Record<string, string>>,
+  decision: RoutingDecision,
+): Record<string, string> {
+  const override = { ...(decision.headerOverride ?? {}) };
+  const actorHeaderName = CODEX_IMAGE_GENERATION_ACTOR_HEADER.toLowerCase();
+  const actorEntry = Object.entries(override).find(([name]) => name.toLowerCase() === actorHeaderName);
+  for (const name of Object.keys(override)) {
+    if (name.toLowerCase() === actorHeaderName) delete override[name];
+  }
+  const headerDelete = new Set(
+    (decision.headerDelete ?? []).filter((name) => name.toLowerCase() !== actorHeaderName),
+  );
+  if (actorEntry) override[CODEX_IMAGE_GENERATION_ACTOR_HEADER] = actorEntry[1];
+  else headerDelete.add(CODEX_IMAGE_GENERATION_ACTOR_HEADER);
+  const merged = overrideHeadersCaseInsensitive(inbound, override);
+  for (const name of headerDelete) {
+    const lower = name.toLowerCase();
+    for (const key of Object.keys(merged)) {
+      if (key.toLowerCase() === lower) delete merged[key];
+    }
+  }
+  return merged;
+}
+
 function createCustomProviderReasoningTransform(
   frozenRoutes?: readonly CodexCustomProviderRoute[],
 ): RequestTransform {
@@ -4675,6 +4793,12 @@ async function createCodexProxyHandle(
   };
   type BoundWebSocketAccess =
     | { kind: 'collab'; attached: () => boolean; current: (model: string) => boolean }
+    | {
+        kind: 'custom-provider';
+        route: CodexCustomProviderRoute;
+        routing: RoutingDescriptor;
+        isCurrent: () => boolean;
+      }
     | { kind: 'guest'; binding: NonNullable<ReturnType<typeof captureGuestProviderRoute>> }
     | {
         kind: 'hosted';
@@ -4706,6 +4830,20 @@ async function createCodexProxyHandle(
             throw new Error('CODEX_WEBSOCKET_COLLAB_ROUTE_CHANGED');
           }
           revalidateAfterFit = () => bound.current(model);
+        } else if (bound?.kind === 'custom-provider') {
+          fallbackSessionId = sessionIdFromHeaders(ctx.headers) ?? null;
+          if (!isPlainObject(body) || !bound.isCurrent()) {
+            markWebSocketAccessFallback(ctx.headers, false, fallbackSessionId ?? undefined);
+            throw new Error('CODEX_WEBSOCKET_CUSTOM_PROVIDER_ACCESS_DENIED');
+          }
+          if (!isWebSocketCancelFrame(body)) {
+            const model = typeof body.model === 'string' ? body.model.trim() : '';
+            if (!model || !bound.route.responseModels.includes(model)) {
+              markWebSocketAccessFallback(ctx.headers, false, fallbackSessionId ?? undefined);
+              throw new Error('CODEX_WEBSOCKET_CUSTOM_PROVIDER_MODEL_DENIED');
+            }
+          }
+          revalidateAfterFit = bound.isCurrent;
         } else if (guestProviderId) {
           const activeGuest = bound?.kind === 'guest'
             ? bound.binding
@@ -4814,11 +4952,24 @@ async function createCodexProxyHandle(
         upstreamCapacityByThread.delete(wsThreadId);
         const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '');
         const fastSessionId = context.sessionId ?? guestSessionId;
-        const fastProviderId = context.providerId ?? guestProviderId ?? 'openai';
+        const fastProviderId = bound?.kind === 'custom-provider'
+          ? bound.route.providerId
+          : context.providerId ?? guestProviderId ?? 'openai';
         const restricted = restrictSubscriptionRequest(body, fastSessionId, fastProviderId);
         const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
         const replay = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
-        const next = compactOversizedCodexExec(replay ?? body) ?? replay;
+        let next = compactOversizedCodexExec(replay ?? body) ?? replay;
+        if (bound?.kind === 'custom-provider' && next && isPlainObject(next)) {
+          const routeCtx = { reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers,
+            upstreamBase: bound.routing.upstream } as RequestTransformCtx;
+          const reconciled = createCustomProviderReasoningTransform([bound.route])(next, routeCtx) ?? next;
+          const searchNormalized = isPlainObject(reconciled)
+            ? normalizeAgnesResponsesSearch(reconciled, bound.routing.upstream)
+            : reconciled;
+          next = isPlainObject(searchNormalized)
+            ? normalizeResponsesToolItemIds(searchNormalized) ?? searchNormalized
+            : searchNormalized;
+        }
         const request = next ? Buffer.from(JSON.stringify(next)) : message;
         const fullReplay = isFullCodexWebSocketReplay(body);
         let recordUsage: ((body: unknown) => void) | undefined;
@@ -4999,6 +5150,55 @@ async function createCodexProxyHandle(
         forgetProvenWsThread(ctx.headers);
         return { headers: baseHeaders, signal: AbortSignal.abort(), authorize: () => false };
       };
+      const customTarget = resolveCustomProviderWebSocketTarget(ctx.url ?? '', frozenCustomProviderRoutes);
+      if (customTarget !== undefined) {
+        if (!alive || !customTarget) return rejectPrepared();
+        const sessionId = sessionIdFromHeaders(ctx.headers);
+        if (guestProviderId || (sessionId && (
+          guestProviderRouteForSession(sessionId)
+          || hasHostedSessionModelAccess(sessionId)
+          || hostedWebSocketSessionIds.has(sessionId)
+          || wasHostedSessionModelAccessRevoked(sessionId)
+          || wsAccessFallbackBySession.has(sessionId)
+        ))) return rejectPrepared();
+        const resolved = await resolveFrozenProviderRouteDecision(
+          customTarget.route.providerId,
+          customTarget.routing,
+          customTarget.route.credentialRevision,
+          'codex',
+          _readGatewayKey(),
+        );
+        if (!alive || !resolved?.decision || resolved.routing.disabled || resolved.decision.localHandler) {
+          return rejectPrepared();
+        }
+        const decision = resolved.decision;
+        const headers = applyCustomProviderWebSocketHeaders(baseHeaders, decision);
+        const signals: AbortSignal[] = [proxyAliveAbort.signal];
+        if (sessionId) signals.push(getSessionProviderSignal(sessionId));
+        const signal = bindWebSocketSignal(ctx.headers, signals);
+        const routeProviderId = customTarget.route.providerId;
+        const routeRevision = customTarget.route.credentialRevision;
+        const isCurrent = (): boolean => {
+          if (!alive || signal.aborted) return false;
+          if (isProviderRouteMutationInProgress(routeProviderId)) return false;
+          if (getProviderRouteCredentialRevision(routeProviderId) !== routeRevision) return false;
+          if (decision.dispatchGenerationValid?.() === false) return false;
+          const provider = getActiveCatalog().providers.find((candidate) => candidate.id === routeProviderId);
+          return provider?.routing.codex?.supportsWebSockets === true;
+        };
+        return {
+          headers,
+          upstreamPath: customTarget.upstreamPath,
+          signal,
+          authorize: isCurrent,
+          transforms: () => buildWebSocketTransforms(ctx, {
+            kind: 'custom-provider',
+            route: customTarget.route,
+            routing: customTarget.routing,
+            isCurrent,
+          }),
+        };
+      }
       if (!alive || authInjection !== 'oauth-bearer' || (ctx.url && isCodexCustomProviderNamespacePath(ctx.url))) {
         return rejectPrepared();
       }
@@ -5171,8 +5371,31 @@ async function createCodexProxyHandle(
     resolveOutboundProxy: resolveDesktopOutboundProxy,
     retryProvenWebSocketUpgrades: true,
     resolveWebSocketUpstream: ({ url, headers }) => {
+      const requestUrl = url ?? '';
+      const customTarget = resolveCustomProviderWebSocketTarget(requestUrl, frozenCustomProviderRoutes);
+      if (customTarget !== undefined) {
+        if (!customTarget) return null;
+        const threadId = selectedThreadIdFromHeaders(headers);
+        const recoveryReason = httpRecoveryReasonByThread.get(threadId);
+        if (recoveryReason) {
+          log.info('codex websocket declined for HTTP body recovery', {
+            threadId,
+            reason: recoveryReason,
+          });
+          return null;
+        }
+        const sessionId = sessionIdFromHeaders(headers);
+        if (guestProviderId || (sessionId && (
+          guestProviderRouteForSession(sessionId)
+          || hasHostedSessionModelAccess(sessionId)
+          || hostedWebSocketSessionIds.has(sessionId)
+          || wasHostedSessionModelAccessRevoked(sessionId)
+          || wsAccessFallbackBySession.has(sessionId)
+        ))) return null;
+        return customTarget.routing.upstream;
+      }
       if ((frozenAuthInjection ?? getCodexProxyAuthInjection()) !== 'oauth-bearer') return null;
-      if (url && isCodexCustomProviderNamespacePath(url)) return null;
+      if (requestUrl && isCodexCustomProviderNamespacePath(requestUrl)) return null;
       const threadId = selectedThreadIdFromHeaders(headers);
       const recoveryReason = httpRecoveryReasonByThread.get(threadId);
       if (recoveryReason) {

@@ -5002,6 +5002,10 @@
           "runtimeSupportsImageGenerationEndpoints": "Das Gateway muss diese Anfragen verarbeiten:",
           "runtimeSupportsImageGenerationPermissionsTitle": "Zugriff und Fehler",
           "runtimeSupportsImageGenerationPermissions": "Der aktuelle API-Schlüssel, das Konto oder die Benutzergruppe benötigt Zugriff auf das Bildmodell. Dieser Schalter deklariert lediglich die Leistungsfähigkeit des Gateways und gewährt keinen Upstream-Zugriff. Wenn eine Anfrage fehlschlägt, zeigt Cindy den tatsächlichen Upstream-Fehler an und wechselt nicht zu einem anderen Image-Dienst.",
+
+          "runtimeSupportsWebSockets": "Responses-WebSocket-Übertragung verwenden",
+
+          "runtimeSupportsWebSocketsHint": "Nur aktivieren, wenn das Upstream Codex Responses WebSocket unterstützt. Lehnt das Upstream das Upgrade ab, fallen Anfragen automatisch auf HTTP zurück.",
           "modelSupportsReasoning": "Unterstützt Denkprozesse",
           "modelSupportsReasoningHelp": "Nur aktivieren, wenn das Modell Denkintensität unterstützt, und dann alle unterstützten Stufen auswählen. Änderungen gelten ab der nächsten Pi Agent-Sitzung.",
           "modelReasoningEfforts": "Unterstützte Stufen der Denkintensität",

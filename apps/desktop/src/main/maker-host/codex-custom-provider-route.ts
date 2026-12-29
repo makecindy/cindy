@@ -104,6 +104,7 @@ function frozenRoutingDescriptor(
   if (!keepImageModel) delete frozen.imageModel;
   delete frozen.headerOverride;
   delete frozen.supportsImageGeneration;
+  delete frozen.supportsWebSockets;
   delete frozen.modelsUrl;
   return frozen;
 }
@@ -113,7 +114,8 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
   const routing = provider.routing.codex;
   if (!routing || routing.disabled) return null;
   const capabilities: CodexCustomProviderCapabilities = {
-    imageGeneration: routing.supportsImageGeneration === true,
+    ...(routing.supportsImageGeneration === true ? { imageGeneration: true } : {}),
+    ...(routing.supportsWebSockets === true ? { websockets: true } : {}),
   };
   if (!Object.values(capabilities).some((enabled) => enabled === true)) return null;
   const responseModels = (provider.models.codex ?? []).filter(
@@ -162,7 +164,8 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
 }
 
 export function codexCustomProviderConfigSignature(config: CustomProviderConfig): string {
-  if (config.runtimes.codex?.supportsImageGeneration !== true) return '';
+  const codexRuntime = config.runtimes.codex;
+  if (codexRuntime?.supportsImageGeneration !== true && codexRuntime?.supportsWebSockets !== true) return '';
   const route = routeForProvider(buildUserProvider(config));
   if (!route) return '';
   return createHash('sha256')
@@ -312,7 +315,7 @@ export function buildCodexCustomProviderArgs(
       '-c',
       `model_providers.${p}.env_key="${CODEX_GATEWAY_ENV_KEY}"`,
       '-c',
-      `model_providers.${p}.supports_websockets=false`,
+      `model_providers.${p}.supports_websockets=${route.capabilities.websockets === true}`,
     );
     if (route.capabilities.imageGeneration === true) {
       extraArgs.push(

@@ -844,6 +844,9 @@ export function buildUserProvider(
         (!model.api || model.api === 'anthropic-messages'))) {
       routing[agent]!.supportsDeferredTools = true;
     }
+    if (agent === 'codex' && rt.supportsWebSockets === true) {
+      routing[agent]!.supportsWebSockets = true;
+    }
   }
   if (native === 'claude' || native === 'xai') {
     const identity = BUILTIN_PROVIDERS.find((provider) => provider.id === (native === 'claude' ? 'anthropic' : 'xai'))!;

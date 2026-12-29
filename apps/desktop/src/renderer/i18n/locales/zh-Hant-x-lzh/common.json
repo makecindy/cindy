@@ -4940,6 +4940,10 @@
           "runtimeSupportsImageGenerationEndpoints": "閘道須處下列請求：",
           "runtimeSupportsImageGenerationPermissionsTitle": "權柄與失敗之處",
           "runtimeSupportsImageGenerationPermissions": "今之 API key、名籍或使用者群組，須有圖模型之權柄。此開關唯宣閘道之能，不自開通上游權柄。呼之未成，則顯上游真實之謬誤，不轉他圖服務。",
+
+          "runtimeSupportsWebSockets": "行 Responses WebSocket 之傳輸",
+
+          "runtimeSupportsWebSocketsHint": "唯上游能行 Codex Responses WebSocket 時啟之。上游拒其升級，則請求自退回 HTTP。",
           "modelSupportsReasoning": "能推理",
           "modelSupportsReasoningHelp": "唯此模型受思之深淺時方啟，並勾其實所支援之諸檔。存後，下一 Pi Agent 會話生效。",
           "modelReasoningEfforts": "所支援之思之深淺",

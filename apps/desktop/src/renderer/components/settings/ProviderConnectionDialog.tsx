@@ -255,6 +255,7 @@ interface RuntimeFields extends RuntimeFillDraft {
   piCatalogProviderId?: string;
   catalogPresetId?: string;
   supportsImageGeneration: boolean;
+  supportsWebSockets: boolean;
   imageApi?: 'openai-images';
   videoApi?: ProviderVideoApi;
 }
@@ -264,7 +265,7 @@ function followsDefaultConnection(agent: DialogAgentKind, value: RuntimeFields, 
     JSON.stringify(value.headers) === JSON.stringify(source.headers) &&
     JSON.stringify(value.models) === JSON.stringify(source.models) &&
     value.wireProtocol === defaultWireFor(agent) && !value.requestPath && !value.modelsUrl &&
-    !value.catalogPresetId && !value.piCatalogProviderId && !value.imageApi && !value.videoApi && !value.supportsImageGeneration;
+    !value.catalogPresetId && !value.piCatalogProviderId && !value.imageApi && !value.videoApi && !value.supportsImageGeneration && !value.supportsWebSockets;
 }
 
 function runtimeProbeFields(
@@ -293,10 +294,10 @@ function normalizeRuntimeImageGenerationCapability(
 ): RuntimeFields {
   if (
     agent === 'codex' &&
-    runtime.supportsImageGeneration &&
+    (runtime.supportsImageGeneration || runtime.supportsWebSockets) &&
     !canRuntimeUseNativeImageGeneration(runtime)
   ) {
-    return { ...runtime, supportsImageGeneration: false };
+    return { ...runtime, supportsImageGeneration: false, supportsWebSockets: false };
   }
   return runtime;
 }
@@ -323,6 +324,7 @@ function emptyRuntime(agent: DialogAgentKind): RuntimeFields {
     modelsUrl: '',
     piCatalogProviderId: undefined,
     supportsImageGeneration: false,
+    supportsWebSockets: false,
   };
 }
 
@@ -371,6 +373,7 @@ function initRuntimes(initial?: CustomProviderConfig): Record<DialogAgentKind, R
         piCatalogProviderId: rc.piCatalogProviderId,
         catalogPresetId: rc.catalogPresetId,
         supportsImageGeneration: a === 'codex' && rc.supportsImageGeneration === true,
+        supportsWebSockets: a === 'codex' && rc.supportsWebSockets === true,
         imageApi: rc.imageApi,
         videoApi: rc.videoApi,
         headersState: rc.headersState,
@@ -1034,6 +1037,7 @@ export function ProviderConnectionDialog({
             piCatalogProviderId: rc.piCatalogProviderId,
             catalogPresetId: p.id,
             supportsImageGeneration: a === 'codex' && rc.supportsImageGeneration === true,
+            supportsWebSockets: a === 'codex' && rc.supportsWebSockets === true,
           };
         }
         return next;
@@ -1082,6 +1086,7 @@ export function ProviderConnectionDialog({
         ...(value.imageApi ? { imageApi: value.imageApi } : {}),
         ...(value.videoApi ? { videoApi: value.videoApi } : {}),
         ...(a === 'codex' && value.supportsImageGeneration && canRuntimeUseNativeImageGeneration(value) ? { supportsImageGeneration: true } : {}),
+        ...(a === 'codex' && value.supportsWebSockets && canRuntimeUseNativeImageGeneration(value) ? { supportsWebSockets: true } : {}),
       };
     }
     const bound: ProviderPreset = { ...preset, authMethod: authModeRef.current === 'none' ? 'none' : 'apiKey',
@@ -1096,7 +1101,8 @@ export function ProviderConnectionDialog({
           ...(value.requestPath ? { requestPath: value.requestPath } : {}),
           ...(value.modelsUrl.trim() ? { modelsUrl: value.modelsUrl.trim() } : {}),
           ...(runtimes[a]?.supportsImageGeneration ? { supportsImageGeneration: true } : {}),
-          ...(value.wireProtocol !== defaultWireFor(a) || runtimes[a]?.supportsImageGeneration ? { wireProtocol: value.wireProtocol } : {}),
+          ...(runtimes[a]?.supportsWebSockets ? { supportsWebSockets: true } : {}),
+          ...(value.wireProtocol !== defaultWireFor(a) || runtimes[a]?.supportsImageGeneration || runtimes[a]?.supportsWebSockets ? { wireProtocol: value.wireProtocol } : {}),
         }]];
       })),
     };
@@ -2102,6 +2108,9 @@ export function ProviderConnectionDialog({
         ...(savedWireProtocol ? { wireProtocol: savedWireProtocol } : {}),
         ...(a === 'codex' && rf.supportsImageGeneration && canRuntimeUseNativeImageGeneration(rf)
           ? { supportsImageGeneration: true }
+          : {}),
+        ...(a === 'codex' && rf.supportsWebSockets && canRuntimeUseNativeImageGeneration(rf)
+          ? { supportsWebSockets: true }
           : {}),
         ...(rf.imageApi ? { imageApi: rf.imageApi } : {}),
         ...(rf.videoApi ? { videoApi: rf.videoApi } : {}),
@@ -3350,7 +3359,7 @@ export function ProviderConnectionDialog({
                         )}
                       />
                     </button>
-                    {showImageGenerationAdvanced && (
+                    {showImageGenerationAdvanced && (<>
                       <div
                         id="custom-provider-image-generation-advanced"
                         className="flex min-h-11 items-center justify-between gap-3 rounded-lg bg-[var(--surface-elevated)] px-3 py-2.5"
@@ -3456,7 +3465,24 @@ export function ProviderConnectionDialog({
                           </PopoverContent>
                         </Popover>
                       </div>
-                    )}
+                      <div className="flex min-h-11 items-center justify-between gap-3 rounded-lg bg-[var(--surface-elevated)] px-3 py-2.5">
+                        <label className="flex min-w-0 cursor-pointer items-center gap-2 text-[var(--settings-section-desc)]">
+                          <Checkbox data-settings-search-action="Enable Codex Responses WebSocket transport in the provider draft"
+                            checked={f.supportsWebSockets}
+                            onChange={(event) => {
+                              const supportsWebSockets = event.currentTarget.checked;
+                              patch('codex', (runtime) => ({ ...runtime, supportsWebSockets }));
+                            }}
+                          />
+                          <span className="text-12 font-medium leading-5 text-[var(--settings-section-sublabel)]">
+                            {t('settings.providers.custom.fields.runtimeSupportsWebSockets')}
+                          </span>
+                        </label>
+                      </div>
+                      <p className="text-12 leading-5 text-[var(--settings-section-desc)]">
+                        {t('settings.providers.custom.fields.runtimeSupportsWebSocketsHint')}
+                      </p>
+                    </>)}
                   </div>
                 )}
               </div>

@@ -100,6 +100,50 @@ describe('Codex custom Provider identity', () => {
     expect(deriveCodexCustomProviderRoutes(catalog(disabled))).toEqual([]);
   });
 
+  it('registers a WebSocket-only text Provider and enables its WebSocket transport', () => {
+    const config: CustomProviderConfig = {
+      id: 'provider-ws',
+      name: 'WebSocket Provider',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://ws-provider.example/v1',
+          wireProtocol: 'openai-responses',
+          supportsWebSockets: true,
+          models: [{ id: 'chat-text', name: 'Chat Text' }],
+        },
+      },
+    };
+    const provider = buildUserProvider(config);
+    const routes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(routes).toHaveLength(1);
+    expect(routes[0]).toMatchObject({
+      providerId: 'provider-ws',
+      capabilities: { websockets: true },
+      responseModels: ['chat-text'],
+    });
+    expect(routes[0]?.routing.supportsWebSockets).toBeUndefined();
+    expect(toCodexCustomProviderHostRoutes(routes)).toEqual([
+      expect.objectContaining({
+        capabilities: { websockets: true },
+        responseModels: ['chat-text'],
+      }),
+    ]);
+    setCodexAppliedCustomProviderRoutes(routes);
+    expect(hasCodexAppliedCustomProviderCapability('provider-ws', 'websockets')).toBe(true);
+    expect(resolveCodexCustomProviderModelProviderId(routes, 'provider-ws', 'chat-text')).toBe(
+      routes[0]?.modelProviderId,
+    );
+    const args = buildCodexCustomProviderArgs('http://127.0.0.1:43210', 'env-key', routes).extraArgs;
+    expect(args).toContain(`model_providers.${routes[0]!.modelProviderId}.supports_websockets=true`);
+    expect(codexCustomProviderConfigSignature(config)).not.toBe('');
+    const disabled = structuredClone(config);
+    delete disabled.runtimes.codex?.supportsWebSockets;
+    expect(deriveCodexCustomProviderRoutes(
+      { ...BUNDLED_CATALOG, providers: [buildUserProvider(disabled)] },
+    )).toEqual([]);
+    expect(codexCustomProviderConfigSignature(disabled)).toBe('');
+  });
+
   it('uses the applied Host snapshot to identify only real dynamic identity crossings', () => {
     const routeA = deriveCodexCustomProviderRoutes(catalog())[0]!;
     const routeB = deriveCodexCustomProviderRoutes(

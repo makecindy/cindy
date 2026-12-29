@@ -272,6 +272,41 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
     expect(client.socket.destroyed).toBe(true);
   });
 
+  it('uses a prepared upstream path override for the upgrade target', async () => {
+    const upstream = await startUpgradeUpstream();
+    proxy = await createAnthropicCompatProxy({
+      upstream: 'http://unused.invalid', transformRequest: [],
+      resolveWebSocketUpstream: () => `${upstream.url}/gateway`,
+      prepareWebSocketRequest: async ({ headers }) => ({
+        headers: { ...headers, authorization: 'Bearer provider-key' },
+        upstreamPath: '/v1/custom/responses?feature=websocket',
+        signal: new AbortController().signal,
+      }),
+    });
+    const client = await openUpgrade(proxy.url, '/_cindy/custom-provider/abc/responses', Buffer.alloc(0), [
+      'Authorization: Bearer placeholder',
+    ]);
+    expect(client.head).toContain('101 Switching Protocols');
+    expect(upstream.requests[0].url).toBe('/v1/custom/responses?feature=websocket');
+    expect(upstream.requests[0].headers.authorization).toBe('Bearer provider-key');
+  });
+
+  it('rejects an unsafe prepared upstream path', async () => {
+    const upstream = await startUpgradeUpstream();
+    proxy = await createAnthropicCompatProxy({
+      upstream: 'http://unused.invalid', transformRequest: [],
+      resolveWebSocketUpstream: () => upstream.url,
+      prepareWebSocketRequest: async ({ headers }) => ({
+        headers: { ...headers },
+        upstreamPath: '//evil.example/responses',
+        signal: new AbortController().signal,
+      }),
+    });
+    const response = await openUpgrade(proxy.url);
+    expect(response.head).toContain('500 Internal Server Error');
+    expect(upstream.requests).toHaveLength(0);
+  });
+
   it('rechecks live authorization on reused sockets while preserving compression negotiation', async () => {
     const upstream = await startUpgradeUpstream();
     let authorized = true;
