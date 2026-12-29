@@ -6,6 +6,7 @@ import {
   assertOwnerTokenLimit,
   memberBudgetAllows,
   memberBudgetDenial,
+  ownerTokenLimitAllows,
 } from '../../device-link/providerShareBudgetRuntime.js';
 import { hasActiveMemberBudgetRestriction } from '../../../shared/providerShareBudget.js';
 import { generateSharedSubscriptionImage } from '../../cindy-media/providerMediaRuntime.js';
@@ -996,25 +997,31 @@ export function installRemoteAgentHost(options: {
         const views = await getDesktopProviderService().listProviders({ allowSideEffects: false });
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
         const memberId = access?.memberId;
-        const allowed = (id: string) => {
-          if (!providerOpenTo(controller, id) || !shareTaskModelAllowed(controller, model, sessionId) || !remoteModelAccess.allows(id, model, memberId)) return false;
-          if (isProviderSharePeer(controller)) assertMemberBudget(id, model, memberId);
-          else assertOwnerTokenLimit(id);
-          return true;
-        };
+        const baseAllowed = (id: string) =>
+          providerOpenTo(controller, id)
+          && shareTaskModelAllowed(controller, model, sessionId)
+          && remoteModelAccess.allows(id, model, memberId);
         if (isProviderSharePeer(controller)) {
           const delegated = sessionId ? delegatedProviderShareTaskAccess(controller, sessionId) : null;
           return resolveGuestProviderId(
             views,
             access?.providerId,
-            (id) => guestAllows(controller, id, sessionId) && allowed(id),
+            (id) => {
+              if (!guestAllows(controller, id, sessionId) || !baseAllowed(id)) return false;
+              assertMemberBudget(id, model, memberId);
+              return true;
+            },
             kind,
             model,
             delegated ? undefined : providerId,
             context,
           );
         }
-        return resolveSharedProviderId(views, allowed, kind, model, providerId, context);
+        return resolveSharedProviderId(views, baseAllowed, kind, model, providerId, {
+          ...context,
+          quotaAllows: ownerTokenLimitAllows,
+          assertQuota: assertOwnerTokenLimit,
+        });
       },
       isAllowed: (providerId, controller, model, sessionId) => {
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
@@ -1220,10 +1227,13 @@ export function installRemoteAgentHost(options: {
         let finish!: () => void;
         const turn = new Promise<void>((resolve) => { finish = resolve; });
         allocations.set(key, turn);
+        let releaseLocation: (() => void) | null = null;
         try {
           const { identity, location } = directTaskContext(controller, sessionId);
           if (!location) return;
           if (hasNativeHistory) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Native history belongs to its original executor');
+          releaseLocation = await usage.reserveDirectTaskLocation(location);
+          if (!releaseLocation) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Provider share assignment changed');
           await withDelegationGrant(JSON.stringify([identity.shareId, identity.memberId,
             identity.guestDeviceId, location.executorDeviceId]), async () => {
             const current = directTaskContext(controller, sessionId);
@@ -1243,6 +1253,7 @@ export function installRemoteAgentHost(options: {
             void revokeRetiredDirectReceiptRoutes(key, routes);
           });
         } finally {
+          releaseLocation?.();
           if (allocations.get(key) === turn) allocations.delete(key);
           finish();
         }
@@ -1281,6 +1292,7 @@ export function installRemoteAgentHost(options: {
           }
           return { total: liveTotal + standbyPreparations, liveTotal, counts };
         };
+        let releaseLocation: (() => void) | null = null;
         let reservedRouteSlot = false;
         const releaseDirectRouteReservation = () => {
           if (!reservedRouteSlot) return;
@@ -1419,6 +1431,10 @@ export function installRemoteAgentHost(options: {
               .map((member) => member.key)
             : [];
         };
+        if (location) {
+          releaseLocation = await usage.reserveDirectTaskLocation(location);
+          if (!releaseLocation) return unavailable('history');
+        }
         const maxAttempts = canFallbackExecutor ? DIRECT_ALLOCATION_MAX_ATTEMPTS : 1;
         const planSelected = async () => {
           if (location) {
@@ -1733,6 +1749,7 @@ export function installRemoteAgentHost(options: {
           }
           throw error;
         } finally {
+          releaseLocation?.();
           releaseDirectRouteReservation();
           releaseStandbyReservation();
           if (preparing) standbyPreparations--;
@@ -1825,6 +1842,7 @@ export function installRemoteAgentHost(options: {
             && route.executorDeviceId !== loc.executorDeviceId)) return null;
           return {
             kind: 'historical' as const,
+            location: loc,
             ownerScope: ctx.identity.ownerScope,
             ownerDeviceId: ctx.identity.ownerDeviceId,
             joinedAt: ctx.joinedAt,
@@ -1862,6 +1880,7 @@ export function installRemoteAgentHost(options: {
           if (Date.now() - at >= 2 * 60_000) directSwitchAttempts.delete(id);
         }
         if (directSwitchAttempts.size > 512) directSwitchAttempts.delete(directSwitchAttempts.keys().next().value!);
+        let releaseLocation: (() => void) | null = null;
         const work = (async (): Promise<{ token?: string; generation?: string }> => {
           const peer = parseProviderSharePeer(controller);
           const target = resolveSwitchTarget();
@@ -1905,6 +1924,10 @@ export function installRemoteAgentHost(options: {
             if (Date.now() - item.at >= (item.confirmed ? 10 : 2) * 60_000) directSwitchIssued.delete(id);
           }
           if (directSwitchIssued.size >= 512) return {};
+          if (target.kind === 'historical') {
+            releaseLocation = await usage.reserveDirectTaskLocation(target.location);
+            if (!releaseLocation || !valid()) return {};
+          }
           const group = readProviderGroup(target.groupProviderId);
           const matchedKeys = group?.members.filter((member) => member.kind === 'device'
             && member.agentDeviceId === target.executorDeviceId).map((member) => member.key) ?? [];
@@ -1936,10 +1959,14 @@ export function installRemoteAgentHost(options: {
           const plan = (avoid: ReadonlySet<string>) => groupRelay.plan({ kind: target.agentKind as 'claude-code' | 'codex' | 'pi',
             model: target.model, providerId: target.groupProviderId,
             exclude: avoid, reshareKey: reshareKeyForGuest(controller) }).catch(() => null);
+          const protectSwitch = () => usage.protectDirectTaskSwitch(
+            directTaskContext(controller, request.sessionId).identity, target.generation);
           let next = await plan(canChangeAccount ? new Set() : exclude);
           if (canChangeAccount) {
             if (!valid()) return {};
             if (next?.kind === 'member' && next.agentDeviceId === target.executorDeviceId) {
+              const issueBy = await protectSwitch();
+              if (!valid() || Date.now() >= issueBy) return {};
               const token = target.kind === 'live' && next.providerId === target.providerId && liveDirectTargetAllowed(target.route)
                 ? host?.issueDirectGroupSwitchToken(controller, request.sessionId, exclude, true)
                 : undefined;
@@ -1954,13 +1981,17 @@ export function installRemoteAgentHost(options: {
           const canMove = next?.kind === 'member' || (next?.kind === 'local'
             && options.getMaker().listAvailableAgents().includes(target.agentKind as 'claude-code' | 'codex' | 'pi'));
           if (!valid() || !next || !canMove || (next.kind === 'member' && exclude.has(next.memberKey))) return {};
-          const token = host?.issueDirectGroupSwitchToken(controller, request.sessionId,
-            exclude);
+          const issueBy = await protectSwitch();
+          if (!valid() || Date.now() >= issueBy) return {};
+          const token = host?.issueDirectGroupSwitchToken(controller, request.sessionId, exclude);
           if (!token) return {};
           directSwitchIssued.set(key, { generation: target.generation,
             executorDeviceId: target.executorDeviceId, at: Date.now(), token, ownerScope: providerShareOwnerKey() });
           return { token, generation: target.generation };
-        })().finally(() => { directSwitchPending.delete(key); });
+        })().finally(() => {
+          releaseLocation?.();
+          directSwitchPending.delete(key);
+        });
         directSwitchPending.set(key, work);
         return work;
       },

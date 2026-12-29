@@ -5,7 +5,7 @@ import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { answeredAsyncQuestionRequestId, asyncQuestionReplyDisplayText, formatAsyncQuestionReplyDisplay, isAsyncQuestionReplyClientId, normalizeAskQuestions } from '@cindy/maker-shared/interaction';
 import { decodeForwardedRequest, isOwnImSender, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
 import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
-import { isProviderSafetyRefusalError, isSafetyRefusalStopReason } from '@cindy/maker-shared/error-redaction';
+import { ACP_POLICY_REFUSAL_REASON, isProviderSafetyRefusalError, isSafetyRefusalStopReason } from '@cindy/maker-shared/error-redaction';
 import { hasSubagentParent } from '@cindy/maker-shared/message-render';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
@@ -978,6 +978,7 @@ function visibleDecisionTimeline(messages: HandoffSourceMessage[], history: Hand
 export function isHandoffSafetyRefusal(msg: HandoffSourceMessage): boolean {
   if (msg.role !== 'error') return false;
   const error = asRecord(parseJsonObjectString(msg.content));
+  if (error?.reason === ACP_POLICY_REFUSAL_REASON) return false;
   const text = typeof error?.message === 'string' ? error.message : typeof msg.content === 'string' ? msg.content : '';
   return isSafetyRefusalStopReason(error?.stopReason) || error?.sdkError === 'content_filter'
     || error?.codexErrorInfo === 'cyberPolicy' || error?.codexErrorInfo === 'misalignmentPolicyViolation'

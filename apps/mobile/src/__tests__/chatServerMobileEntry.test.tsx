@@ -2166,6 +2166,65 @@ it.each([
   expect(posted).toEqual(['head', 'next', 'later']);
 });
 
+it.each([false, true])('keeps a conflicted attachment head blocking the room after a later content rejection (reload: %s)', async reload => {
+  showChat = true; await render();
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const posts: { operationId: string }[] = [];
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && options?.method === 'POST') {
+      posts.push(options.body);
+      if (posts.length === 1) throw new ApiError('OPERATION_CONFLICT', 409, 'conflict');
+      if (options.body.operationId === 'head') throw new ApiError('INVALID_PARAMS', 400, 'refused');
+    }
+    return original(path, options);
+  });
+  const account = getMobileAuthOwner().accountKey;
+  const attachments = [{ id, name: 'report.pdf', path: '', ext: 'pdf', size: 42, mimeType: 'application/pdf', category: 'file' as const }];
+  const enqueue = (clientId: string, withAttachment = false) => enqueueChatMessage(mobileDurableOutbox, account, id,
+    { clientId, text: clientId, mentions: { all: false, botIds: [] }, ...(withAttachment ? { attachments } : {}) }, 0);
+  const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, baseUrl: 'https://chat.example.invalid', assertCurrent() {} }));
+  const deliver = () => createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages }).send(false);
+  await act(async () => { await enqueue('head', true); await enqueue('next'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head']);
+  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false });
+  if (reload) await act(async () => { await mobileDurableOutbox.activate(''); await mobileDurableOutbox.activate(account); });
+  await act(async () => { await chat.pendingAction!('head', 'retry'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head', 'head']);
+  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, chat: { operationConflict: true } });
+  expect(mobileDurableOutbox.getSnapshot()[0]?.chat?.attachmentRejected).toBeUndefined();
+  await act(async () => { await chat.pendingAction!('head', 'cancel'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head', 'head', 'next']);
+});
+
+it('cancels a conflicted attachment head and sends the next message once', async () => {
+  showChat = true; await render();
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const posts: { operationId: string }[] = [];
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && options?.method === 'POST') {
+      posts.push(options.body);
+      if (posts.length === 1) throw new ApiError('OPERATION_CONFLICT', 409, 'conflict');
+    }
+    return original(path, options);
+  });
+  const account = getMobileAuthOwner().accountKey;
+  const attachments = [{ id, name: 'report.pdf', path: '', ext: 'pdf', size: 42, mimeType: 'application/pdf', category: 'file' as const }];
+  const enqueue = (clientId: string, withAttachment = false) => enqueueChatMessage(mobileDurableOutbox, account, id,
+    { clientId, text: clientId, mentions: { all: false, botIds: [] }, ...(withAttachment ? { attachments } : {}) }, 0);
+  const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, baseUrl: 'https://chat.example.invalid', assertCurrent() {} }));
+  const deliver = () => createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages }).send(false);
+  await act(async () => { await enqueue('head', true); await enqueue('next'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head']);
+  await act(async () => { await chat.pendingAction!('head', 'cancel'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head', 'next']);
+  expect(mobileDurableOutbox.getSnapshot().some(row => row.item.clientId === 'head')).toBe(false);
+});
+
 it.each([false, true])('cancels a queued chat image during upload persistence without posting or restoring it (unmount: %s)', async unmount => {
   showChat = true;
   await render();
