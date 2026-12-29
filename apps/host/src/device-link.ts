@@ -2701,14 +2701,40 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     readSessionMeta: readSessionMetaForActivity,
     hasPendingQueuedWork: deps.hasPendingQueuedWork,
   });
-  const attachActivityToRows = (rows: unknown[]) => {
+  const attachActivityToRows = (rows: unknown[], includeMissingPublishable = false) => {
     const activityMap = activityTracker.getSessionActivityMap();
-    return rows.map((row) => {
+    const publishableMap = includeMissingPublishable ? activityTracker.getPublishableActivityMap() : null;
+    const seenIds = new Set<string>();
+    const enriched = rows.map((row) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
       const item = row as Record<string, unknown>;
       if (typeof item.sessionId !== 'string') return row;
-      if (typeof item.activityPhase === 'string' && typeof item.activityAttention === 'boolean') return row;
-      const activity = activityMap.get(item.sessionId);
+      seenIds.add(item.sessionId);
+      const held = publishableMap?.get(item.sessionId);
+      if (typeof item.activityPhase === 'string' && typeof item.activityAttention === 'boolean') {
+        if (held?.phase === 'running'
+          && item.activityPhase !== 'running'
+          && item.activityPhase !== 'needs-interaction'
+          && item.activityAttention !== true) {
+          const { activityCompletionToken: _completionToken, ...existing } = item;
+          return {
+            ...existing,
+            activityPhase: 'running',
+            activityAttention: false,
+            ...(typeof held.currentActionSummary === 'string' && held.currentActionSummary.trim()
+              ? { activityCurrentActionSummary: held.currentActionSummary.trim() } : {}),
+          };
+        }
+        return row;
+      }
+      const baseActivity = activityMap.get(item.sessionId);
+      const useHeldRunning = Boolean(
+        held?.phase === 'running'
+        && baseActivity?.phase !== 'running'
+        && baseActivity?.phase !== 'needs-interaction'
+        && baseActivity?.attention !== true,
+      );
+      const activity = useHeldRunning ? held : baseActivity;
       return {
         ...item,
         activityPhase: activity?.phase ?? 'idle',
@@ -2719,6 +2745,26 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
       };
     });
+    if (publishableMap) {
+      for (const [sessionId, activity] of publishableMap) {
+        if (!sessionId || seenIds.has(sessionId)) continue;
+        seenIds.add(sessionId);
+        enriched.push({
+          sessionId,
+          ...(typeof activity.agentKind === 'string' && activity.agentKind ? { agentKind: activity.agentKind } : {}),
+          workDir: '',
+          capabilities: undefined,
+          isTurnRunning: false,
+          activityPhase: activity.phase,
+          activityAttention: activity.attention,
+          ...(activity.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
+          ...(activity.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
+          ...(typeof activity.currentActionSummary === 'string' && activity.currentActionSummary.trim()
+            ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
+        });
+      }
+    }
+    return enriched;
   };
   registry.register('maker:list-active', async ([options]) => {
     const raw = await call('/api/runtime/sessions', { options });
@@ -2728,7 +2774,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       const caller = readDeviceLinkModelSelectionOrigin() === 'owner' ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
       const sessions = await attachRemoteWorkerModelIdentities(snapshot.sessions, options, caller);
       assertCurrent();
-      return { ...snapshot, sessions: attachActivityToRows(sessions) };
+      return { ...snapshot, sessions: attachActivityToRows(sessions, snapshot.format === 'active-sessions-v2') };
     }
     return raw;
   });
@@ -2989,6 +3035,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertSameAccountHistoryAccess();
     return historyQuery.query(request);
   });
+  if (deps.dispatchHistoryQuery) for (const channel of ['maker:rewind:preview', 'maker:rewind:commit']) {
+    registry.register(channel, args => {
+      assertSameAccountHistoryAccess();
+      return historyQuery.query(args);
+    });
+  }
   const reviewTransport = registerDeviceGitReview({
     registry, transport: historyQuery.transport, deps, dispatch, access, controllerAllowed,
     readDeviceLinkSettings: settings.readDeviceLinkSettings,
@@ -4372,6 +4424,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       await host.abortReshare(controller => isProviderSharePeer(controller) && match(controller), reshareKey);
     },
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
+    getPublishableActivityMap: () => (current() ? activityTracker.getPublishableActivityMap() : new Map()),
     getSessionActivitySnapshot: (sessionId: string) => {
       if (!current()) return null;
       const snapshot = activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId);

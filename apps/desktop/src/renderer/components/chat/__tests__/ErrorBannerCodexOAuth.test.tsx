@@ -624,6 +624,14 @@ describe('ErrorBanner OpenAI connection recovery', () => {
       }
     });
 
+  it('renders acp-policy-refusal directly without retry or model-switch controls', () => {
+    render(<MemoryRouter><ErrorMessageCard message="Policy declined this guest turn." reason="acp-policy-refusal"
+      providerId={boundProvider} canOpenPluginSettings onRetry={vi.fn()} onReselectFailedModel={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByText('Policy declined this guest turn.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.chooseAnotherModel' })).toBeNull();
+  });
+
   it('localizes a recorded plugin login error without adding a generic retry', () => {
     render(<MemoryRouter><ErrorMessageCard message="Plugin diagnostic" reason="acp-auth-required"
       providerId={boundProvider} canOpenPluginSettings onRetry={vi.fn()} /></MemoryRouter>);

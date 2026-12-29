@@ -4510,7 +4510,41 @@
       "timeRange7d": "Últimos 7 dias",
       "timeRange30d": "Últimos 30 dias",
       "quickSelect7d": "Selecionar últimos 7 dias ({{count}})",
-      "quickSelectExistingDir": "Apenas pastas existentes"
+      "quickSelectExistingDir": "Apenas pastas existentes",
+      "original": {
+        "title": "Abrir conversas originais",
+        "description": "Conversas que seus mecanismos de plugin guardam por conta própria. Elas só são lidas quando você expande um mecanismo. Diferente da importação, continuar no Cindy grava na conversa original.",
+        "refresh": "Atualizar lista",
+        "loading": "Lendo conversas…",
+        "empty": "Nenhuma conversa para mostrar",
+        "notListable": "Este mecanismo não oferece uma lista de conversas.",
+        "cannotContinue": "Este mecanismo apenas lista as conversas e não permite continuá-las, por isso elas não podem ser abertas no Cindy.",
+        "truncated": "A lista está incompleta. Só aparecem as conversas lidas até agora.",
+        "copied": "Cópia já importada",
+        "open": "Abrir original",
+        "openTask": "Abrir tarefa",
+        "more": "Mostrar mais",
+        "confirm": {
+          "title": "Abrir a conversa original?",
+          "body": "Continuar no Cindy grava na conversa original em {{engine}}. Se ela estiver em execução em outro lugar, espere terminar."
+        },
+        "issue": {
+          "engine-unavailable": "Este mecanismo não está disponível agora. Verifique em Configurações → Provedores e tente novamente.",
+          "signed-out": "Este mecanismo precisa que você entre novamente. Entre e tente de novo.",
+          "timeout": "O mecanismo não respondeu a tempo. Tente novamente.",
+          "not-listed": "Esta conversa não está mais na lista. Atualize a lista.",
+          "missing-dir": "A pasta original não existe mais, por isso esta conversa não pode ser aberta.",
+          "directory-unconfirmed": "Não foi possível confirmar se a pasta original existe. Tente novamente.",
+          "cannot-continue": "Este mecanismo não permite continuar suas conversas.",
+          "other-account": "Ela já pertence a outra conta deste mecanismo e não pode ser aberta com a conta padrão.",
+          "failed": "Não foi possível conectar à conversa original. Ela não foi alterada. Tente novamente."
+        },
+        "marker": {
+          "from": "Conversa original em {{source}} · {{date}}",
+          "shown": "Tudo acima vem da conversa original. As novas mensagens são gravadas nela.",
+          "unavailable": "Conectado à conversa original, mas {{source}} não forneceu o histórico, por isso as mensagens anteriores não aparecem aqui. As novas mensagens são gravadas nela."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17739,7 +17773,8 @@
       "you": "Você",
       "rootNotLoaded": "A mensagem original não está no histórico carregado",
       "rootUnavailable": "A mensagem original não está mais nesta conversa, então não é possível iniciar uma conversa em tópico aqui",
-      "openFailed": "O tópico não abriu. Tente novamente."
+      "openFailed": "O tópico não abriu. Tente novamente.",
+      "empty": "Ainda não há tópicos"
     },
     "projects": {
       "title": "Projetos vinculados",
@@ -20912,6 +20947,9 @@
       "networkRecoveryAutoContinue": "Continua automaticamente quando a rede voltar",
       "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo reconectar",
       "networkRecoveryAutoContinueTitle": "Esta tarefa continuará automaticamente assim que a conexão voltar, a menos que você aja antes",
+      "remoteRunWaiting": "A execução foi interrompida. Aguardando a recuperação do computador em que ela estava; depois, a conversa original continuará.",
+      "remoteRunEnded": "A execução foi interrompida. Se ela não continuar automaticamente, você pode continuar a conversa original manualmente.",
+      "remoteRunManual": "A execução foi interrompida e não continuará automaticamente. Confira os resultados existentes e continue a conversa original manualmente.",
       "usageLimitReached": "A conta do modelo atingiu o limite de uso",
       "usageLimitReachedWithReset": "A conta do modelo atingiu o limite de uso. A redefinição do uso está prevista para {{resetAt}}.",
       "usageLimitReachedNoReset": "A conta do modelo atingiu o limite de uso. Aguarde a redefinição do limite ou mude para outro modelo antes de tentar novamente.",
@@ -21028,7 +21066,8 @@
       "usageLimitReachedWithProvider": "Sua conta {{provider}} atingiu o limite de uso",
       "usageLimitReachedWithResetWithProvider": "Sua conta {{provider}} atingiu o limite de uso. Previsão de redefinição em {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Sua conta {{provider}} atingiu o limite de uso. Aguarde a redefinição ou troque para outro modelo.",
-      "invalidEncryptedContentWithProvider": "{{provider}} não consegue ler parte do histórico criptografado. Volte ao provedor original ou continue em uma nova tarefa."
+      "invalidEncryptedContentWithProvider": "{{provider}} não consegue ler parte do histórico criptografado. Volte ao provedor original ou continue em uma nova tarefa.",
+      "acpPolicyRefusal": "O mecanismo recusou esta solicitação conforme sua política de acesso."
     },
     "backgroundActivity": {
       "status": "Subtarefas em segundo plano em execução, ainda consumindo uso do modelo…",
@@ -22196,6 +22235,8 @@
       "mailRemoveAttachment": "Remover {{name}}",
       "mailUpdated": "Rascunho atualizado (somente leitura)",
       "mailLegacy": "Histórico de rascunhos (somente leitura)",
+      "mailBodyTooLong": "A mensagem excede o limite de tamanho. Encurte o texto antes de enviar.",
+      "mailBodyInvalidCharacter": "A mensagem contém caracteres de controle não compatíveis. Remova-os antes de enviar.",
       "taskAutoArchived": "“{{title}}” arquivada",
       "taskAutoArchivedUndo": "Desfazer",
       "taskAutoArchivePending": "Será arquivada ao sair desta tarefa",
@@ -23933,6 +23974,7 @@
         "menuSave": "Salvar",
         "menuInsertTable": "Inserir tabela",
         "externalChangeBlocked": "O arquivo foi alterado no disco. O salvamento automático foi pausado; salve manualmente para sobrescrever.",
+        "externalChangeManualBlocked": "O arquivo foi alterado no disco. Salve novamente para sobrescrever ou reabra o arquivo para carregar o conteúdo mais recente.",
         "accessAcl": "Não foi possível manter as permissões do arquivo. Copie o rascunho, verifique as permissões e as ferramentas de ACL e tente novamente.",
         "targetChanged": "O arquivo agora aponta para outro local. Seu rascunho continua no editor. Copie-o antes de reabrir o arquivo.",
         "notUtf8": "O arquivo não está codificado em UTF-8, por isso não foi salvo para evitar danificar o conteúdo. Copie apenas o texto que você adicionou e edite o arquivo em um editor compatível com a codificação dele.",
@@ -27287,7 +27329,8 @@
       "starting": "Iniciando…",
       "cancel": "Cancelar",
       "failed": "Falha ao criar meta",
-      "busy": "Outra criação já está em andamento. Tente novamente em instantes."
+      "busy": "Outra criação já está em andamento. Tente novamente em instantes.",
+      "attachmentsNotIncluded": "Anexos, imagens e comentários de página na caixa de entrada não são incluídos na meta e permanecerão na caixa de entrada."
     },
     "usageLimitedUntil": "retoma {{time}}",
     "capacityRetryAt": "Nova tentativa às {{time}}",
@@ -30192,6 +30235,7 @@
   "crashDiagnosis": {
     "title": "O Cindy encerrou inesperadamente",
     "description": "Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar. Um encerramento forçado ou uma queda de energia também pode ser a causa.",
+    "windowsHangHint": "Se o Visualizador de Eventos do Windows mostrar um evento AppHang do Cindy no horário do encerramento, o aplicativo havia parado de responder.",
     "windowProcessKilled": {
       "title": "O processo de janela do Cindy foi encerrado externamente",
       "description": "O processo de janela foi encerrado à força por outro programa ou pelo sistema, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."

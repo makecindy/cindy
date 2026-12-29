@@ -685,7 +685,7 @@ describe('local-db:messages:list cursor', () => {
       const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
       const row = messages.find(message => message.clientId === id)!;
       const system = arm === 'send-failed';
-      expect(row.content).toMatchObject({ status: system ? 'revised' : 'cancelled' });
+      expect(row.content).toMatchObject({ status: 'cancelled', feedback: null });
       expect(row.agentMeta?.autoReviewUserText).toMatchObject({ planCancellationSource: system ? 'system' : 'user' });
       const replay = boundedReplay(messages, 8000);
       const protectedText = system ? previous : '[Plan review: cancelled; historical decision only, no permission to execute]';
@@ -695,10 +695,10 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  it.each(['reply', 'guest-reply', 'stale-cursor', 'send-failed', 'timeout', 'replaced'] as const)('replays migrated WeChat text after %s', async arm => {
+  it.each(['reply', 'reject', 'guest-reply', 'stale-cursor', 'send-failed', 'timeout', 'replaced'] as const)('replays migrated WeChat text after %s', async arm => {
     const sqlite = createDb();
     const { im, transport, db } = restoredConnection(() => 0);
-    const answered = arm === 'reply' || arm === 'guest-reply';
+    const answered = arm === 'reply' || arm === 'reject' || arm === 'guest-reply';
     const hasReply = answered || arm === 'stale-cursor';
     const tx = vi.mocked(db.tx);
     if (answered) {
@@ -736,7 +736,7 @@ describe('local-db:messages:list cursor', () => {
         (decision, source) => onInteractionResolved('s1', id, request.kind, request, decision, undefined, source));
       await sent.promise;
       incoming.resolve({ cursor: 'next', messages: hasReply
-        ? [{ senderId: peer, messageId: 'answer', text: 'approve', contextToken: 'context', media: [] }] : [] });
+        ? [{ senderId: peer, messageId: 'answer', text: arm === 'reject' ? 'deny' : 'approve', contextToken: 'context', media: [] }] : [] });
       if (arm === 'replaced') {
         const replacement = adapter.handleTextInteraction!(peer, { ...request, requestId: 'replacement' });
         expect(im.cancelTextInteraction(peer, 'replacement', { kind: 'plan_review', behavior: 'deny' })).toBe(true);
@@ -753,16 +753,15 @@ describe('local-db:messages:list cursor', () => {
       await drainPersistQueue();
       const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
       const row = messages.find(message => message.clientId === id)!;
-      expect(row.content).toMatchObject({ status: answered ? 'approved' : 'revised', feedback: answered ? null
-        : { 'send-failed': 'wechat_interaction_send_failed', timeout: 'wechat_interaction_timeout',
-          'stale-cursor': 'wechat_interaction_timeout', replaced: 'replaced_by_new_request' }[arm] });
+      expect(row.content).toMatchObject({ status: answered && arm !== 'reject' ? 'approved' : 'cancelled', feedback: null });
       expect(row.agentMeta?.autoReviewUserText).toMatchObject({ planCancellationSource:
-        arm === 'reply' ? 'user' : answered ? 'unverified' : 'system' });
+        arm === 'reply' || arm === 'reject' ? 'user' : answered ? 'unverified' : 'system' });
       const replay = boundedReplay(messages, 8000);
-      const protectedText = arm === 'reply' ? request.plan : previous;
+      const protectedText = arm === 'reply' ? request.plan : arm === 'reject'
+        ? '[Plan review: cancelled; historical decision only, no permission to execute]' : previous;
       expect(replay).toContain(protectedText);
       expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
-      expect(replay.includes(previous)).toBe(arm !== 'reply');
+      expect(replay.includes(previous)).toBe(arm !== 'reply' && arm !== 'reject');
     } finally { incoming.resolve({ cursor: 'done', messages: [] }); await im.dispose(); sqlite.close(); }
   }, 20_000);
 

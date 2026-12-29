@@ -22,7 +22,7 @@ import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-
 import { createTaskMigrationBridge } from './taskMigration';
 import type { PluginModelSelection } from '@cindy/device-link';
 import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../shared/worktreeRecycle';
-import type { ConfirmedGhostUninstall, GhostControlPointCandidate, GhostControlPointInfo, GhostPickerModel, GhostStartTaskPointData, GhostStartTaskRouteResult } from '../shared/ghost';
+import type { ConfirmedGhostUninstall, GhostControlPointCandidate, GhostControlPointInfo, GhostPickerModel, GhostUnreadEntry, GhostStartTaskPointData, GhostStartTaskRouteResult } from '../shared/ghost';
 import {
   SETUP_MIGRATION_IPC,
   type SetupMigrationApi,
@@ -1509,16 +1509,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     markUsed: (id: string): Promise<{ ids: string[] }> =>
       ipcRenderer.invoke('ghosts:mark-used', id),
-    unreadSync: (): { entries: { ghostId: string; summary?: string; at: number }[] } => {
+    unreadSync: (): { entries: GhostUnreadEntry[] } => {
       try {
         const result = ipcRenderer.sendSync('ghosts:unread') as { entries?: unknown } | null;
         if (!Array.isArray(result?.entries)) return { entries: [] };
-        const entries: { ghostId: string; summary?: string; at: number }[] = [];
+        const entries: GhostUnreadEntry[] = [];
         for (const raw of result.entries) {
           if (typeof raw !== 'object' || raw === null) continue;
-          const { ghostId, summary, at } = raw as Record<string, unknown>;
+          const { ghostId, summary, needsAction, at } = raw as Record<string, unknown>;
           if (typeof ghostId !== 'string' || typeof at !== 'number') continue;
-          entries.push({ ghostId, ...(typeof summary === 'string' ? { summary } : {}), at });
+          entries.push({
+            ghostId,
+            ...(typeof summary === 'string' ? { summary } : {}),
+            ...(needsAction === true ? { needsAction: true } : {}),
+            at,
+          });
         }
         return { entries };
       } catch {
@@ -6678,6 +6683,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:session-import:cancel', { requestId }),
       relocate: (sessionId: string, workingDir: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:session-import:relocate', { sessionId, workingDir }),
+      listOriginal: (request: { providerId: string; cwd?: string }): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:session-import:list-original', request),
+      openOriginal: (request: { providerId: string; id: string }): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:session-import:open-original', request),
       onProgress: (cb: (view: unknown) => void) => fanOutSessionImportProgress(cb as IpcCallback),
     },
     sessionShare: {

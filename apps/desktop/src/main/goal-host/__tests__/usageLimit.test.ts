@@ -161,6 +161,9 @@ describe('classifyTurnUsageLimit (Codex structured tag)', () => {
     ).toBe(true);
     expect(classifyTurnOverload({ reason: 'acp-overloaded', message: 'upstream text' })).toBe(true);
     expect(classifyTurnOverload({ reason: 'acp-usage-limit', message: 'upstream text' })).toBe(false);
+    expect(classifyTurnUsageLimit({ reason: 'acp-policy-refusal', message: 'Policy refused: quota exceeded and rate limit reached' })).toBe(false);
+    expect(classifyTurnOverload({ reason: 'acp-policy-refusal', message: 'Policy refused: currently overloaded_error at capacity' })).toBe(false);
+    expect(readTurnUsageResetAt({ reason: 'acp-policy-refusal', message: 'Policy refused: usage limit reached. Try again in ~12 min.' })).toBeNull();
   });
 });
 
