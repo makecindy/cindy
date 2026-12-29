@@ -16,7 +16,6 @@ import { collectTaskResponsibilityScopes, readBotResponsibilityScope } from '../
 import type { DbClient } from '../client/DbClient.js';
 import { extractMessagePreview } from '../mapper.js';
 import { scanPreviewRows } from '../previewScan.js';
-import { scanPreviewRows } from '../previewScan.js';
 import { messageRowid } from '../retriedUserTurnSupersede.js';
 import { botProfiles, botProfileVersions, botRuntimeSnapshots, botSessionLinks, messages, sessions } from '../schema.js';
 import { parseJson, readBotGender } from './botProfileWriterCore.js';
