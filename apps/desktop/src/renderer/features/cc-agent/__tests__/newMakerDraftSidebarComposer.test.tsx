@@ -92,6 +92,11 @@ it('points the project sidebar at the composer draft on screen, also after switc
   await expectSidebarFor(NEW_MAKER_DRAFT_KEY);
   await act(() => router.navigate('/cc-agent/new', { state: { remoteCreationRecoveryId: recoveryId } }));
   await expectSidebarFor(`remote-create-draft-${recoveryId}`);
+  const pluginQuestionKey = `__plugin_question__:${crypto.randomUUID()}`;
+  await act(() => router.navigate('/cc-agent/new', { state: { pluginQuestionKey } }));
+  await expectSidebarFor(pluginQuestionKey);
+  await act(() => router.navigate('/cc-agent/new', { state: { pluginQuestionKey: 'existing-session' } }));
+  await expectSidebarFor(NEW_MAKER_DRAFT_KEY);
   await act(() => router.navigate('/cc-agent/new'));
   await expectSidebarFor(NEW_MAKER_DRAFT_KEY);
 });

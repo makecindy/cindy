@@ -755,7 +755,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     }
   });
 
-  it('shows idle channel sessions in a default-collapsed channels group and keeps pinned channel sessions in active without duplication', () => {
+  it('shows idle channel sessions in a default-collapsed channels group after done and keeps pinned channel sessions in active without duplication', () => {
     setDataOwnerGeneration('fixture-owner', 1);
     localStorage.clear();
     h.sessions = [
@@ -774,6 +774,18 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
         companion: { id: 'bot-1', role: 'channel', channel: 'feishu' },
         lastActivityAt: '2026-12-06T09:05:00Z',
       }),
+      makeSession({
+        id: 'snoozed-task',
+        title: 'Snoozed task',
+        userSendAt: '2026-12-06T09:08:00Z',
+        snoozedUntil: '2099-12-07T00:00:00Z',
+      }),
+      makeSession({
+        id: 'archived-task',
+        title: 'Archived task',
+        status: 'archived',
+        userSendAt: '2026-12-06T09:04:00Z',
+      }),
     ];
     try {
       render(
@@ -785,6 +797,8 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       expect(Array.from(document.querySelectorAll('[data-testid^="bot-glance-section-"]')).map((el) => el.getAttribute('data-testid')))
         .toEqual([
           'bot-glance-section-active',
+          'bot-glance-section-snoozed',
+          'bot-glance-section-archived',
           'bot-glance-section-channels',
         ]);
       const channelsToggle = sectionToggle('bot-glance-section-channels');

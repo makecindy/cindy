@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import readline from 'node:readline';
+import { splitJsonlLines } from '@cindy/maker-core/jsonl-lines';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { collectJsonlFiles } from './usageIndexer.js';
 
@@ -89,9 +89,8 @@ function skillNamesInTranscriptEntry(entry: Record<string, unknown>): string[] {
 async function readTranscriptUses({ file, mtimeMs }: TranscriptFile, check: () => void): Promise<SkillLastUse> {
   const uses: SkillLastUse = new Map();
   const stream = createReadStream(file, { encoding: 'utf-8' });
-  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
   try {
-    for await (const line of lines) {
+    for await (const { line } of splitJsonlLines(stream)) {
       if (!/skill/i.test(line)) continue;
       check();
       let entry: unknown;
@@ -101,7 +100,6 @@ async function readTranscriptUses({ file, mtimeMs }: TranscriptFile, check: () =
       for (const name of skillNamesInTranscriptEntry(entry)) record(uses, name, seenAt);
     }
   } finally {
-    lines.close();
     stream.destroy();
   }
   return uses;
