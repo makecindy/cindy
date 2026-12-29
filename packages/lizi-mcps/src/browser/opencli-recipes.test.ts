@@ -63,7 +63,7 @@ import { splitDoubanTitle } from '../../../opencli-vendor/clis/douban/utils.js';
 // @ts-expect-error Pinned upstream JavaScript helpers have no declarations.
 import { requirePackageName } from '../../../opencli-vendor/clis/packagist/utils.js';
 import { render } from '../../../opencli-vendor/src/pipeline/template.js';
-import { stepSort } from '../../../opencli-vendor/src/pipeline/steps/transform.js';
+import { stepMap, stepSort } from '../../../opencli-vendor/src/pipeline/steps/transform.js';
 import { wrapForEval } from '../../../opencli-vendor/src/browser/utils.js';
 
 vi.mock('node:child_process', async importOriginal => ({
@@ -821,6 +821,69 @@ describe("bundled OpenCLI recipes", () => {
     expect(splitDoubanTitle('中文 标题')).toEqual({ title: '中文', originalTitle: '标题' });
     expect(requirePackageName('vendor/foo-bar.123').full).toBe('vendor/foo-bar.123');
     expect(() => requirePackageName('vendor/foo..bar')).toThrow('not a valid Composer name');
+  });
+
+  it('skips sanitizing unused data and root context in pipeline template expressions', async () => {
+    const rows = Array.from({ length: 200 }, (_, i) => ({
+      symbol: `SYM${i}`,
+      price: String(i + 1),
+    }));
+    const payload = { meta: 'top', rows, asks: [['101', '5'], ['102', '6']] };
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const parseSpy = vi.spyOn(JSON, 'parse');
+
+    const mapped = await stepMap(null, {
+      select: 'rows',
+      rank: '${{ index + 1 }}',
+      doubled: '${{ Number(item.price) * 2 }}',
+      label: '${{ args.prefix + item.symbol }}',
+      missing: '${{ item.missing }}',
+    }, payload, { prefix: 'p-' }) as Array<Record<string, unknown>>;
+
+    expect(mapped).toHaveLength(200);
+    expect(mapped[0]).toEqual({ rank: 1, doubled: 2, label: 'p-SYM0', missing: undefined });
+    expect(mapped[199]).toEqual({ rank: 200, doubled: 400, label: 'p-SYM199', missing: undefined });
+    expect(stringifySpy.mock.calls.filter(([value]) => value === rows || value === payload)).toHaveLength(0);
+    expect(parseSpy.mock.calls.filter(([text]) => text.startsWith('[') || text.includes('"meta"'))).toHaveLength(0);
+
+    stringifySpy.mockClear();
+    parseSpy.mockClear();
+
+    const smallRows = [{ symbol: 'A', data: 10 }, { symbol: 'B', data: 20 }, { symbol: 'C', data: 30 }];
+    const smallPayload = { meta: 'depth', rows: smallRows, asks: [['101', '5'], ['102', '6']] };
+
+    const withRoot = await stepMap(null, {
+      select: 'rows',
+      ask_price: '${{ root.asks[index]?.[0] ?? "" }}',
+      tag: '${{ root.meta + ":" + (index + 1) }}',
+    }, smallPayload, {}) as Array<Record<string, unknown>>;
+
+    expect(withRoot).toEqual([
+      { ask_price: '101', tag: 'depth:1' },
+      { ask_price: '102', tag: 'depth:2' },
+      { ask_price: '', tag: 'depth:3' },
+    ]);
+    expect(parseSpy.mock.calls.filter(([text]) => text.startsWith('['))).toHaveLength(0);
+
+    parseSpy.mockClear();
+
+    const withData = await stepMap(null, {
+      select: 'rows',
+      total: '${{ data.length + index }}',
+      nested: '${{ item.data + 1 }}',
+    }, smallPayload, {}) as Array<Record<string, unknown>>;
+
+    expect(withData).toEqual([
+      { total: 3, nested: 11 },
+      { total: 4, nested: 21 },
+      { total: 5, nested: 31 },
+    ]);
+    expect(parseSpy.mock.calls.filter(([text]) => text.includes('"meta"'))).toHaveLength(0);
+
+    expect(render('${{ data.length + root.asks.length }}', { data: smallRows, root: smallPayload })).toBe(5);
+    expect(render('${{ this["da" + "ta"] }}', { data: smallRows })).toBeUndefined();
+    expect(render('${{ this["ro" + "ot"] }}', { root: smallPayload })).toBeUndefined();
   });
   it.each([true, false, 'true'])('rejects Proton code mode %s before page effects', async value => {
     const effect = vi.fn(async () => { throw new Error('unexpected mailbox read'); });
