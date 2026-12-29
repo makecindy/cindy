@@ -2529,3 +2529,85 @@ it('does not leak previous task draft or overwrite target draft on undo after sw
     clearDraft(taskBExisting);
   }
 });
+
+it.each([
+  { mode: 'submitting-esc', trigger: 'send', waitState: 'submitting', spokenText: '', pressEsc: true, expectSend: false, expectedText: '把测试目录整理一下。' },
+  { mode: 'refining-esc', trigger: 'send', waitState: 'refining', spokenText: '先别删任何文件', pressEsc: true, expectSend: false, expectedText: '把测试目录整理一下。先别删任何文件' },
+  { mode: 'complete-send', trigger: 'send', waitState: 'refining', spokenText: '先别删任何文件', pressEsc: false, expectSend: true, expectedText: '把测试目录整理一下。先别删任何文件' },
+  { mode: 'plain-stop-esc', trigger: 'stop', waitState: 'submitting', spokenText: '', pressEsc: true, expectSend: false, expectedText: '把测试目录整理一下。' },
+] as const)(
+  'aborts voice stop-and-send when cancelled with Escape ($mode)',
+  async ({ trigger, waitState, spokenText, pressEsc, expectSend, expectedText }) => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    h.voiceState = 'listening';
+    const view = renderComposer({ onSend });
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    try {
+      await act(async () => {
+        h.editor!.commands.setContent('<p>把测试目录整理一下。</p>');
+        h.editor!.commands.focus('end');
+      });
+
+      let resolveStop!: () => void;
+      const stopPromise = new Promise<void>((resolve) => {
+        resolveStop = resolve;
+      });
+      h.stop.mockImplementationOnce(() => {
+        if (spokenText) {
+          h.editor!.commands.setContent(`<p>把测试目录整理一下。${spokenText}</p>`);
+        }
+        h.voiceState = waitState;
+        view.rerender(<ChatInput {...view.props} />);
+        return stopPromise;
+      });
+      h.cancel.mockImplementationOnce(async () => {
+        h.voiceState = 'done';
+        resolveStop();
+        view.rerender(<ChatInput {...view.props} />);
+      });
+
+      const buttonName = trigger === 'send' ? 'newChat.sendButton.send' : 'newChat.chatInput.voiceInput.stop';
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: buttonName }));
+      });
+      await waitFor(() => expect(h.stop).toHaveBeenCalledTimes(1));
+
+      if (pressEsc) {
+        await act(async () => {
+          fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+        });
+        await waitFor(() => expect(h.cancel).toHaveBeenCalledTimes(1));
+      } else {
+        await act(async () => {
+          h.voiceState = 'done';
+          resolveStop();
+          view.rerender(<ChatInput {...view.props} />);
+        });
+      }
+
+      await act(async () => {
+        await stopPromise;
+      });
+
+      if (expectSend) {
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+        expect(onSend.mock.calls[0]?.[0]).toBe(expectedText);
+      } else {
+        expect(onSend).not.toHaveBeenCalled();
+        expect(h.editor!.getText()).toBe(expectedText);
+      }
+
+      if (trigger === 'send' && pressEsc) {
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+        });
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+        expect(onSend.mock.calls[0]?.[0]).toBe(expectedText);
+      }
+    } finally {
+      h.stop.mockReset().mockResolvedValue(undefined);
+      h.cancel.mockReset().mockResolvedValue(undefined);
+      h.voiceState = null;
+    }
+  },
+);
