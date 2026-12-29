@@ -3559,6 +3559,14 @@ export class Workspace {
   async routeNotification(target) {
     if (this.settings.relays.route) return;
     const current = this.notificationGuard(), version = this.version;
+    const openShared = async () => {
+      const guest = await this.guestTasks.linkTarget(target);
+      if (!current() || version !== this.version) return;
+      if (this.guestTasks.active && this.guestTasks.active.id !== guest.id) throw feedbackError('action_unavailable');
+      this.guestTarget = guest;
+      this.show({ invitationRevision: (this.state.invitationRevision || 0) + 1 });
+    };
+    if (target.fromLink && isSharedTaskPeer(target.host)) return openShared();
     await this.devices(false);
     if (!current() || version !== this.version) return;
     if (target.fromLink && !target.host) {
@@ -3581,6 +3589,7 @@ export class Workspace {
           if (!current() || version !== this.version) return;
         }
       }
+      if (!hosts.size) return openShared();
       if (hosts.size !== 1) throw feedbackError('action_unavailable');
       target.host = [...hosts][0];
     }
@@ -4287,7 +4296,7 @@ export class Workspace {
     this.native?.invalidateExternal?.();
     this.share = null;
     this.notification = null;
-    this.guestTasks.close(); this.invitation=undefined;
+    this.guestTasks.close(); this.invitation=undefined; this.guestTarget=undefined;
     this.authEpoch++;
     this.nameRevision++; this.renamingSelf = undefined;
     this.companions = null;

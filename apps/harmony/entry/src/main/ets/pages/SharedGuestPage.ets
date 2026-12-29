@@ -6,7 +6,7 @@ import { TaskQuestionHistory } from './TaskQuestionHistory';
 import { titleTypography } from './titleTypography';
 import { managementText } from '../services/homeManagement';
 import { questionHistoryLinks } from '../services/taskQuestions';
-import { Attachment, FollowUpAnswer, GuestApproval, GuestDetail, GuestMember, Workspace, Row as GuestRow } from '../services/workspace';
+import { Attachment, FollowUpAnswer, GuestApproval, GuestDetail, GuestMember, GuestTarget, Workspace, Row as GuestRow } from '../services/workspace';
 
 @Component
 export struct SharedGuestPage {
@@ -42,7 +42,7 @@ export struct SharedGuestPage {
 
   aboutToAppear(): void {
     this.receive();
-    this.refreshList();
+    if (!this.busy && !this.taskId) this.refreshList();
   }
 
   aboutToDisappear(): void {
@@ -70,6 +70,17 @@ export struct SharedGuestPage {
   }
 
   private receive(): void {
+    if (this.workspace?.guestTarget) {
+      const target = this.workspace.guestTarget;
+      this.workspace.guestTarget = undefined;
+      if (this.taskId === target.id) {
+        this.focusLink(target);
+        return;
+      }
+      if (this.busy || this.taskId) this.resetTask();
+      this.openTask(target.id, target);
+      return;
+    }
     if (!this.workspace?.invitation) return;
     if (this.taskId || this.busy) this.resetTask();
     this.invite = this.workspace.invitation;
@@ -109,17 +120,31 @@ export struct SharedGuestPage {
     });
   }
 
-  private openTask(id?: string): void {
+  private focusLink(target: GuestTarget): void {
+    if (!target.message) return;
+    const hit = this.rows.find((row: GuestRow) => row.clientId === target.message || row.id === target.message);
+    if (!hit) return;
+    const generation = this.generation;
+    setTimeout(() => {
+      if (this.generation === generation && this.taskId === target.id) this.jumpTo(hit.id);
+    }, 0);
+  }
+
+  private openTask(id?: string, expected?: GuestTarget): void {
     this.run(async generation => {
       const target = id || await this.workspace!.guestTasks.join(this.invite);
       if (generation !== this.generation) return;
-      const page = await this.workspace!.guestTasks.open(target);
+      const page = await this.workspace!.guestTasks.open(target, expected);
       if (generation !== this.generation) return;
       this.taskId = target;
       this.title = page.title;
       this.isGuest = page.guest !== false;
       this.rows = questionHistoryLinks(page.rows);
       this.before = page.before || '';
+      if (expected?.message) {
+        this.loadedEarlier = true;
+        this.focusLink(expected);
+      }
       this.invite = '';
       this.attachments = [];
       const pending = await this.workspace!.guestTasks.pendingApprovals();

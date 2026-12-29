@@ -435,7 +435,7 @@ struct Index {
       if (kept.length !== this.selectedRows.length) this.selectedRows = kept;
     }
     if (!state.linked || (this.paletteText && state.draft !== this.paletteText)) this.dismissPalette();
-    const incoming=!!state.account && !!this.workspace.invitation && (!this.view.account || this.view.invitationRevision!==state.invitationRevision);
+    const incoming=!!state.account && (!!this.workspace.invitation || !!this.workspace.guestTarget) && (!this.view.account || this.view.invitationRevision!==state.invitationRevision);
     const incomingRelay = !!state.account && !!this.workspace.settings.relays.invitation &&
       (!this.view.account || this.view.relayInvitationRevision !== state.relayInvitationRevision);
     const focus = state.focusRevision !== this.view.focusRevision ? state.focusClientId : '';

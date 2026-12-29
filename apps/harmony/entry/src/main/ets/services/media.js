@@ -1,4 +1,4 @@
-import { buildLegacyAttachmentOssRef } from './protocol.generated';
+import { buildLegacyAttachmentOssRef, parseSharedTaskPeer } from './protocol.generated';
 
 export function uploadedFile(meta, key) {
   const { name, size, sha256, mimeType, ext } = meta;
@@ -32,7 +32,7 @@ export function taskLink(uri) {
       const [key, encoded, extra] = pair.split('=');
       if (!encoded || extra !== undefined || !['device', 'message'].includes(key) || params.has(key)) return;
       const value = decodeURIComponent(encoded);
-      if (!valid(value)) return;
+      if (!valid(value) && !(key === 'device' && parseSharedTaskPeer(value)?.role === 'host')) return;
       params.set(key, value);
     }
     return { task, host: params.get('device') || '', message: params.get('message') || '' };

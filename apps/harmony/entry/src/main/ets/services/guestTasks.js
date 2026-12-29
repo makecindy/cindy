@@ -209,11 +209,22 @@ export class GuestTasks {
       if (this.active === active) this.app.show({ guestRevision: (this.app.state.guestRevision || 0) + 1 });
     }, 150);
   }
-  async open(id) {
+  async linkTarget({ task, host, message }) {
+    const matches = (await this.api.list()).filter(row =>
+      row.sessionId === task && !isCindyMakeSource(row.sessionSource) &&
+      (host ? sharedTaskHostPeer(row.sharedTaskId, row.hostDeviceId) === host : row.ownerAccountId !== this.app.session?.id));
+    if (matches.length !== 1) throw feedbackError('guest_closed');
+    const match = matches[0];
+    return { id: match.sharedTaskId, task, host: match.hostDeviceId, message: message || '' };
+  }
+  async open(id, expected) {
     this.close();
     const generation = this.generation;
     const listed = (await this.api.list()).find((t) => t.sharedTaskId === id && !isCindyMakeSource(t.sessionSource));
-    if (!listed || generation !== this.generation) throw feedbackError('guest_closed');
+    if (!listed || generation !== this.generation || (expected &&
+        (id !== expected.id || listed.hostDeviceId !== expected.host || listed.sessionId !== expected.task))) {
+      throw feedbackError('guest_closed');
+    }
     const guest = listed.ownerAccountId !== this.app.session.id;
     if (!guest && !this.app.available(listed.hostDeviceId)) throw feedbackError('guest_closed');
     const peer = guest ? sharedTaskHostPeer(id, listed.hostDeviceId) : listed.hostDeviceId;
@@ -240,6 +251,16 @@ export class GuestTasks {
       active.subscribed = true;
       const page = await this.history();
       if (this.active !== active) throw feedbackError('guest_closed');
+      const message = expected?.message;
+      for (let i = 0; i < 2 && message && page.before &&
+          !page.rows.some(row => row.id === message || row.clientId === message); i++) {
+        const older = await this.history(page.before);
+        if (this.active !== active) throw feedbackError('guest_closed');
+        if (page.before === older.before) break;
+        const known = new Set(page.rows.map(row => row.id));
+        page.rows = [...older.rows.filter(row => !known.has(row.id)), ...page.rows];
+        page.before = older.before;
+      }
       active.opened = true;
       this.watchAccess();
       return page;
