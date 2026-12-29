@@ -150,6 +150,12 @@ async function isExecutableFile(file: string): Promise<boolean> {
   }
 }
 
+function normalizePathEntryDir(rawDir: string): string {
+  return process.platform === 'win32'
+    ? rawDir.trim().replace(/^"|"$/g, '').trim()
+    : rawDir.replace(/^"|"$/g, '');
+}
+
 async function findExecutableInDirs(
   dirs: Iterable<string>,
   binaries: string | readonly string[],
@@ -157,7 +163,7 @@ async function findExecutableInDirs(
   const candidates = typeof binaries === 'string' ? [binaries] : binaries;
   if (candidates.length === 0) return undefined;
   for (const rawDir of dirs) {
-    const directory = rawDir.trim().replace(/^"|"$/g, '').trim();
+    const directory = normalizePathEntryDir(rawDir);
     if (!directory || !path.isAbsolute(directory)) continue;
     for (const binary of candidates) {
       const file = path.join(directory, binary);
@@ -165,6 +171,31 @@ async function findExecutableInDirs(
     }
   }
   return undefined;
+}
+
+async function findWin32ShellNodeInWorkingDir(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+  if (process.platform !== 'win32' || !cwd) return undefined;
+  const binaries = resolveNodeBinaryNames(env);
+  if (binaries.length === 0) return undefined;
+  const resolvedCwd = path.resolve(cwd);
+  const dirs: string[] = [resolvedCwd];
+  const seen = new Set<string>([resolvedCwd.toLowerCase()]);
+  const pathVal = env[resolvePathEnvKey(env)] ?? '';
+  for (const rawDir of pathVal.split(path.delimiter)) {
+    const directory = normalizePathEntryDir(rawDir);
+    if (!directory) continue;
+    const isDriveRelative = /^[\\/](?![\\/])/.test(directory);
+    if (path.isAbsolute(directory) && !isDriveRelative) continue;
+    const resolvedDir = path.resolve(resolvedCwd, directory);
+    const key = resolvedDir.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    dirs.push(resolvedDir);
+  }
+  return findExecutableInDirs(dirs, binaries);
 }
 
 function parseSemverTuple(name: string): [number, number, number] {
@@ -877,6 +908,29 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         },
       );
     };
+    const resolveEffectiveExecutable = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
+      if (settled || aborted || timedOut) return;
+      if (
+        !nodeScript &&
+        !legacy &&
+        process.platform === 'win32' &&
+        !resolvedEnv.executable &&
+        BARE_NODE_PREFIX.test(input.command.trim())
+      ) {
+        void findWin32ShellNodeInWorkingDir(effectiveCwd, resolvedEnv.env).then(
+          (cwdExecutable) => {
+            if (settled || aborted || timedOut) return;
+            spawnNow(cwdExecutable ? { ...resolvedEnv, executable: cwdExecutable } : resolvedEnv);
+          },
+          () => {
+            if (settled || aborted || timedOut) return;
+            spawnNow(resolvedEnv);
+          },
+        );
+        return;
+      }
+      spawnNow(resolvedEnv);
+    };
     const start = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
       if (explicitCwd) {
@@ -889,11 +943,11 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
             settle({ exitCode: null, spawnError: cwdError });
             return;
           }
-          spawnNow(resolvedEnv);
+          resolveEffectiveExecutable(resolvedEnv);
         });
         return;
       }
-      spawnNow(resolvedEnv);
+      resolveEffectiveExecutable(resolvedEnv);
     };
     if (nodeScript) {
       start({ env });
