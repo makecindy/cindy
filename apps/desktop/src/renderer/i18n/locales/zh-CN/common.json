@@ -15393,6 +15393,7 @@
       "actionFailed": "操作未完成，请稍后重试。",
       "deleteFailed": "删除没有完成。",
       "localCopyDeleted": "仅删除了这台电脑上的伙伴副本。",
+      "importedAutomationsNotRestored": "原程序中的以下自动化任务未恢复：{{names}}。",
       "restart": "重启伙伴",
       "restartDescription": "停止当前运行并重新准备，保留对话记录、记忆和文件。",
       "restarting": "正在重启…",

@@ -15393,6 +15393,7 @@
       "actionFailed": "操作未竟，請稍後再試。",
       "deleteFailed": "刪除未竟。",
       "localCopyDeleted": "僅刪此機之同伴副本。",
+      "importedAutomationsNotRestored": "原器中下列自運未復：{{names}}。",
       "restart": "重啟同伴",
       "restartDescription": "止當前之行而重備，言談錄、記憶與卷皆存。",
       "restarting": "方重啟…",

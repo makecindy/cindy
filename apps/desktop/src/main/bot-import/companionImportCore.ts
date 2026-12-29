@@ -22,6 +22,7 @@ import { teammateWorkspaceDir } from '../maker-ipc/botProjectMemory.js';
 import { previewImportRedactions, retainedImportRedactions, resolveImportReferences, selectedImportEnvironment, selectedImportRedactions } from './environmentSelection.js';
 import { createEnvironmentRedactor } from './process.js';
 import { importedContentRedactions } from './connectionCatalog.js';
+import { createLogger } from '../logger.js';
 import { createImportSourceReader, discoverImportSources, inspectImportSource, type SourceReaderDeps } from './sources.js';
 import type { CompanionImportPorts } from './companionImportPorts.js';
 import { deserializeImportSnapshotAsync, fingerprint, serializeImportSnapshotAsync, reserveSnapshotItems, MAX_SNAPSHOT_BYTES } from './files.js';
@@ -439,6 +440,26 @@ async function pauseImportedAutomations(root: string, botId: string, assertOwner
 }
 
 const SOURCE_RESTORE_ATTEMPTS = 3;
+const PERMANENT_SOURCE_RESTORE_ERRORS = new Set(['SOURCE_COMMAND_UNAVAILABLE', 'SOURCE_AUTOMATION_CHANGED']);
+const log = createLogger('bot-import');
+
+function skippedAutomationLabel(
+  receipt: ImportReceipt,
+  entryId: string,
+  environment: Awaited<ReturnType<typeof ports.environment.read>>,
+  routineId: string,
+): string {
+  const fromReceipt = receipt.entryNames?.[entryId]?.trim();
+  if (fromReceipt) return fromReceipt;
+  const binding = environment?.automations?.[routineId];
+  const rawName = typeof binding?.original.name === 'string' ? binding.original.name.trim() : '';
+  if (rawName) {
+    const redacted = environment ? createEnvironmentRedactor(importedContentRedactions(environment))(rawName) : rawName;
+    if (redacted.trim()) return redacted.trim().slice(0, 160);
+  }
+  const sourceId = binding?.sourceId ?? (typeof binding?.original.id === 'string' ? binding.original.id : '');
+  return sourceId.trim() || entryId;
+}
 
 export async function cancelCompanionImportsForDeletion(botId: string, giveUp?: (code: string) => void): Promise<void> {
   const scope = captureCompanionImportOwner();
@@ -456,7 +477,7 @@ export async function cancelCompanionImportsForDeletion(botId: string, giveUp?: 
     await saveReceipt(scope.root, receipt); scope.assert();
     let environment: Awaited<ReturnType<typeof ports.environment.read>>;
     for (const [entryId, record] of Object.entries(receipt.routines)) {
-      if (record.sourceRestored || !['pausing-source', 'source-paused', 'complete'].includes(record.phase)) continue;
+      if (record.sourceRestored || record.sourceRestoreSkipped || !['pausing-source', 'source-paused', 'complete'].includes(record.phase)) continue;
       const takenOver = receipt.result.checks.some(check => check.entryId === entryId && check.status === 'taken-over');
       if (record.phase === 'complete' && !takenOver) continue;
       try {
@@ -474,10 +495,17 @@ export async function cancelCompanionImportsForDeletion(botId: string, giveUp?: 
         record.sourceRestored = true;
       } catch (error) {
         scope.assert();
-        if (!giveUp || !ports.environment.isAvailable()) throw error;
-        record.restoreAttempts = (record.restoreAttempts ?? 0) + 1;
-        if (record.restoreAttempts < SOURCE_RESTORE_ATTEMPTS) postponed ??= error;
-        else giveUp(importFailureCode(error));
+        if (error instanceof CompanionImportError && PERMANENT_SOURCE_RESTORE_ERRORS.has(error.code)) {
+          const label = skippedAutomationLabel(receipt, entryId, environment, record.id);
+          record.sourceRestoreSkipped = { code: error.code, name: label };
+          if (giveUp) giveUp(error.code);
+          else log.warn('skipped restoring imported automation during deletion', { code: error.code });
+        } else {
+          if (!giveUp || !ports.environment.isAvailable()) throw error;
+          record.restoreAttempts = (record.restoreAttempts ?? 0) + 1;
+          if (record.restoreAttempts < SOURCE_RESTORE_ATTEMPTS) postponed ??= error;
+          else giveUp(importFailureCode(error));
+        }
       }
       await saveReceipt(scope.root, receipt); scope.assert();
     }

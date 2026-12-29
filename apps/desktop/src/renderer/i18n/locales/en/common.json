@@ -15495,6 +15495,7 @@
       "actionFailed": "The action did not finish. Try again shortly.",
       "deleteFailed": "The buddy was not deleted.",
       "localCopyDeleted": "Only the buddy’s copy on this computer was deleted.",
+      "importedAutomationsNotRestored": "These automations in the original app were not restored: {{names}}.",
       "restart": "Restart buddy",
       "restartDescription": "Stop the current run and prepare a fresh start. Conversation history, memories, and files are kept.",
       "restarting": "Restarting…",

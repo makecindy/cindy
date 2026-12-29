@@ -22,7 +22,7 @@ import { DEFAULT_MEMORY_CONFIG, MemoryStorage, type MakerMemoryStore } from '@ci
 import { BOT_MEMORY_BODY_MAX_BYTES } from '../../../shared/botMemory.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 
-const h = vi.hoisted(() => ({ root: '', botId: '', created: false, verified: false, sourceEnabled: true, failReadyWrite: false, boundary: false,
+const h = vi.hoisted(() => ({ root: '', botId: '', created: false, verified: false, sourceEnabled: true, sourceStates: new Map<string, boolean>(), failReadyWrite: false, boundary: false,
   snapshot: null as unknown as ImportSnapshot, store: null as unknown as ReturnType<typeof createCompanionEnvironmentStore>,
   routines: [] as Routine[], pause: vi.fn(), lifecycle: vi.fn(), sourceEnvironment: {} as Record<string, string>, native: false, invitation: vi.fn(),
   profile: { config: {} } as Record<string, unknown>, importMedia: vi.fn(), writeProfile: vi.fn(), importDocument: vi.fn(), readName: vi.fn(), secretValues: new Map<string, string>(),
@@ -48,11 +48,12 @@ vi.mock('@cindy/mcps', () => ({ resolveLiziMcpSessionContext: () => ({ sessionId
 vi.mock('../sources.js', () => ({ createImportSourceReader: vi.fn(() => ({ readName: h.readName })), discoverImportSources: vi.fn(async () => [h.snapshot.source]), inspectImportSource: vi.fn(async () => h.snapshot) }));
 vi.mock('../openclawCron.js', () => ({ readOpenClawCronDatabase: vi.fn() }));
 vi.mock('../verification.js', () => ({ verifyImportedAutomation: vi.fn(async () => ({ verified: h.verified, reason: 'AUTOMATION_DATA_READ_FAILED' })) }));
-vi.mock('../takeover.js', () => ({ changeSourceAutomationState: async (_source: unknown, _item: unknown, enabled: boolean, _readers: unknown, _owner: unknown, _resume: boolean, env: Record<string, string>) => { h.pause(enabled); h.sourceEnabled = enabled; h.sourceEnvironment = env; } }));
+vi.mock('../takeover.js', () => ({ changeSourceAutomationState: vi.fn(async (_source: unknown, item: { automation?: { sourceId?: string } }, enabled: boolean, _readers: unknown, _owner: unknown, _resume: boolean, env: Record<string, string>) => { h.pause(enabled); h.sourceEnabled = enabled; if (item?.automation?.sourceId) h.sourceStates.set(item.automation.sourceId, enabled); h.sourceEnvironment = env; }) }));
 vi.mock('../runtime.js', () => ({ recoverCompanionEnvironmentRemovals: vi.fn(async () => {}),
   readCompanionSessionScope: async () => ({ owner: h.root, botId: h.botId, userData: h.root, assertOwner() { if (h.boundary) throw new Error('OWNER_CHANGED'); } }),
   readCompanionSessionEnvironment: async () => ({ identity: h.root, botId: h.botId, userData: h.root, assertOwner() {}, environment: await h.store.read(h.root, h.botId, () => {}) }),
   companionEnvironmentStore: {
+  isAvailable: () => h.store.isAvailable(),
   writeResource: (...args: Parameters<typeof h.store.writeResource>) => h.store.writeResource(...args),
   readResource: (...args: Parameters<typeof h.store.readResource>) => h.store.readResource(...args),
   read: (...args: Parameters<typeof h.store.read>) => h.store.read(...args),
@@ -69,8 +70,9 @@ vi.mock('../../maker-ipc/botRoutineAutomations.js', () => ({
   prepareTeammateRoutineProject: async () => ({ workingDir: '/fixture/project', route: null }),
   writeRoutineAutomations: async (_dir: string, routine: Routine, options: { paused?: boolean }) => {
     const binding = (await h.store.read(h.root, routine.botId, () => {}))?.automations?.[routine.id];
+    const currentEnabled = (binding?.sourceId ? h.sourceStates.get(binding.sourceId) : undefined) ?? h.sourceEnabled;
     if (h.native) expect(binding).toBeUndefined();
-    else expect(binding?.handover).toBe(h.sourceEnabled ? 'pending' : 'ready');
+    else expect(binding?.handover).toBe(currentEnabled ? 'pending' : 'ready');
     expect(options.paused).toBe(true);
     h.routines.push({ ...routine, enabled: false }); return { configIds: [routine.id], note: null };
   },
@@ -90,6 +92,8 @@ import { withBotProfileLocks } from '../../maker-ipc/botProfileLock.js';
 import { decodeBotAvatarImage } from '../../localDb/ipc/botAvatarSelection.js';
 import { createCompanionConnectionsProvider } from '../connectionProvider.js';
 import { createImportSourceReader, discoverImportSources, inspectImportSource } from '../sources.js';
+import { changeSourceAutomationState } from '../takeover.js';
+import { readSkippedImportAutomationRestoreWarnings } from '../importDeletionWarningsCore.js';
 import { verifyImportedAutomation } from '../verification.js';
 import { indexAutomationDependencies, normalizeAutomation } from '../sourceAutomations.js';
 import { ensureBotWorkspaceDir } from '../../maker-ipc/botProfileFolder.js';
@@ -104,7 +108,13 @@ beforeEach(async () => {
     return directory;
   });
   h.native = false; h.invitation.mockReset().mockResolvedValue(undefined);
-  h.created = false; h.verified = false; h.sourceEnabled = true; h.failReadyWrite = false; h.boundary = false; h.routines = []; h.pause.mockReset(); h.sourceEnvironment = {};
+  h.created = false; h.verified = false; h.sourceEnabled = true; h.sourceStates.clear(); h.failReadyWrite = false; h.boundary = false; h.routines = []; h.pause.mockReset(); h.sourceEnvironment = {};
+  vi.mocked(changeSourceAutomationState).mockReset().mockImplementation(async (_source, item, enabled, _readers, _owner, _resume, env) => {
+    h.pause(enabled);
+    h.sourceEnabled = enabled;
+    if (item?.automation?.sourceId) h.sourceStates.set(item.automation.sourceId, enabled);
+    h.sourceEnvironment = env ?? {};
+  });
   h.connectImBot.mockReset().mockResolvedValue(undefined);
   h.lifecycle.mockReset();
   h.pausedWorkspaces = [];
@@ -545,10 +555,10 @@ it.each(['handback', 'cleanup staging'])('retains paused automations and credent
   const routines = h.routines.map(row => ({ ...row, enabled: false }));
   h.lifecycle.mockClear();
   const staging = vi.spyOn(h.store, 'stageRemoval');
-  if (failure === 'handback') h.pause.mockImplementationOnce(() => { throw new CompanionImportError('SOURCE_COMMAND_UNAVAILABLE'); });
+  if (failure === 'handback') h.pause.mockImplementationOnce(() => { throw new CompanionImportError('SOURCE_HANDOVER_COMMAND_FAILED'); });
   else staging.mockRejectedValueOnce(new Error('fixture staging failed'));
   const remove = () => withBotProfileLocks([accepted.botId], () => prepareCompanionImportDeletion(accepted.botId));
-  await expect(remove()).rejects.toThrow(failure === 'handback' ? 'SOURCE_COMMAND_UNAVAILABLE' : 'fixture staging failed');
+  await expect(remove()).rejects.toThrow(failure === 'handback' ? 'SOURCE_HANDOVER_COMMAND_FAILED' : 'fixture staging failed');
   expect(h.lifecycle.mock.calls).toEqual([[routines[0]!.id, false]]);
   expect(h.routines).toEqual(routines);
   expect(h.created).toBe(true);
@@ -564,6 +574,126 @@ it.each(['handback', 'cleanup staging'])('retains paused automations and credent
   expect(h.routines).toEqual(routines);
   expect(await h.store.read(h.root, accepted.botId, () => {})).toBeDefined();
   await h.store.finishRemoval(h.root, accepted.botId, () => {});
+});
+
+it.each([
+  { scenario: 'source command unavailable', code: 'SOURCE_COMMAND_UNAVAILABLE' },
+  { scenario: 'source automation deleted', code: 'SOURCE_AUTOMATION_CHANGED' },
+  { scenario: 'source automation modified', code: 'SOURCE_AUTOMATION_CHANGED' },
+])('skips automation handback and completes deletion when $scenario', async ({ code }) => {
+  h.verified = true;
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  const selection = { requestId: `skip-${code.toLowerCase().slice(0, 12)}-12345`, previewId: preview.id, name: 'Ada', entryIds: ['task'], takeover: true };
+  const accepted = await startCompanionImport(selection, 'fixture');
+  await vi.waitFor(async () => expect((await getCompanionImportResult(selection.requestId))?.status).toBe('complete'));
+  expect(h.sourceEnabled).toBe(false);
+  const staging = vi.spyOn(h.store, 'stageRemoval');
+  h.pause.mockImplementationOnce(() => { throw new CompanionImportError(code); });
+  await withBotProfileLocks([accepted.botId], () => prepareCompanionImportDeletion(accepted.botId));
+  expect(staging).toHaveBeenCalledTimes(1);
+  expect(h.sourceEnabled).toBe(false);
+  const receipt = JSON.parse(await fs.readFile(path.join(h.root, 'companion-imports', `${selection.requestId}.json`), 'utf8'));
+  expect(receipt.routines.task.sourceRestoreSkipped).toEqual({ code, name: 'Report' });
+  await h.store.finishRemoval(h.root, accepted.botId, () => {});
+  expect(await h.store.read(h.root, accepted.botId, () => {})).toBeUndefined();
+});
+
+it('keeps transient handback failure retryable while preserving permanently skipped automation record', async () => {
+  h.verified = true;
+  h.sourceStates.set('missing-task', true);
+  h.sourceStates.set('flaky-task', true);
+  h.snapshot.items = [
+    {
+      view: { id: 'missing-task', category: 'automations', name: 'Missing Report', enabled: true, selected: true },
+      automation: { sourceId: 'missing-task', fingerprint: 'fixture-1', original: { id: 'missing-task', name: 'Missing Report', enabled: true }, input: { name: 'Missing Report', prompt: 'Read data', enabled: false, triggers: [{ id: 'tick-1', kind: 'interval', intervalMs: 60000 }] } },
+    },
+    {
+      view: { id: 'flaky-task', category: 'automations', name: 'Flaky Report', enabled: true, selected: true },
+      automation: { sourceId: 'flaky-task', fingerprint: 'fixture-2', original: { id: 'flaky-task', name: 'Flaky Report', enabled: true }, input: { name: 'Flaky Report', prompt: 'Read data', enabled: false, triggers: [{ id: 'tick-2', kind: 'interval', intervalMs: 60000 }] } },
+    },
+  ];
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  const selection = { requestId: 'mixed-handback-12345', previewId: preview.id, name: 'Ada', entryIds: ['missing-task', 'flaky-task'], takeover: true };
+  const accepted = await startCompanionImport(selection, 'fixture');
+  await vi.waitFor(async () => expect((await getCompanionImportResult(selection.requestId))?.status).toBe('complete'));
+  h.pause.mockClear();
+  const staging = vi.spyOn(h.store, 'stageRemoval');
+  h.pause
+    .mockImplementationOnce(() => { throw new CompanionImportError('SOURCE_AUTOMATION_CHANGED'); })
+    .mockImplementationOnce(() => { throw new CompanionImportError('SOURCE_HANDOVER_COMMAND_FAILED'); });
+  const remove = () => withBotProfileLocks([accepted.botId], () => prepareCompanionImportDeletion(accepted.botId));
+  await expect(remove()).rejects.toThrow('SOURCE_HANDOVER_COMMAND_FAILED');
+  expect(staging).not.toHaveBeenCalled();
+  expect(h.pause).toHaveBeenCalledTimes(2);
+  await remove();
+  expect(h.pause).toHaveBeenCalledTimes(3);
+  expect(staging).toHaveBeenCalledTimes(1);
+  const receipt = JSON.parse(await fs.readFile(path.join(h.root, 'companion-imports', `${selection.requestId}.json`), 'utf8'));
+  expect(receipt.routines['missing-task'].sourceRestoreSkipped).toEqual({ code: 'SOURCE_AUTOMATION_CHANGED', name: 'Missing Report' });
+  expect(receipt.routines['flaky-task'].sourceRestored).toBe(true);
+  expect(receipt.routines['flaky-task'].sourceRestoreSkipped).toBeUndefined();
+  expect(await readSkippedImportAutomationRestoreWarnings(h.root, accepted.botId)).toEqual(['IMPORTED_AUTOMATION_RESTORE_SKIPPED:Missing Report']);
+});
+
+it.each(['cli-uninstalled', 'task-deleted', 'task-modified'] as const)('skips handback with real source files when %s without overwriting modified source tasks', async mode => {
+  const actualSources = await vi.importActual<typeof import('../sources.js')>('../sources.js');
+  const actualTakeover = await vi.importActual<typeof import('../takeover.js')>('../takeover.js');
+  const hermesRoot = path.join(h.root, '.hermes');
+  const binDir = path.join(h.root, '.local', 'bin');
+  await fs.mkdir(path.join(hermesRoot, 'cron'), { recursive: true });
+  await fs.mkdir(binDir, { recursive: true });
+  await fs.writeFile(path.join(hermesRoot, 'config.yaml'), 'name: Ada');
+  const jobsFile = path.join(hermesRoot, 'cron', 'jobs.json');
+  const initialJob = { id: 'daily-job', name: 'Daily Digest', prompt: 'Summarize updates', schedule: { kind: 'interval', minutes: 60 }, enabled: true };
+  await fs.writeFile(jobsFile, JSON.stringify({ jobs: [initialJob] }));
+  const cliScript = `
+const fs = require('node:fs'), path = require('node:path');
+const file = path.join(process.env.HERMES_HOME, 'cron', 'jobs.json');
+const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+const job = data.jobs.find(row => row.id === process.argv[4]);
+if (process.argv[2] !== 'cron' || !job) process.exit(2);
+job.enabled = process.argv[3] === 'resume';
+fs.writeFileSync(file, JSON.stringify(data));
+`;
+  await fs.writeFile(path.join(binDir, 'hermes.cjs'), cliScript);
+  const cliPath = path.join(binDir, process.platform === 'win32' ? 'hermes.cmd' : 'hermes');
+  if (process.platform === 'win32') {
+    await fs.writeFile(cliPath, `@echo off\r\n"${process.execPath}" "%~dp0hermes.cjs" %*\r\n`);
+  } else {
+    await fs.writeFile(cliPath, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o700 });
+  }
+  const cleanEnv: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'),
+  );
+  const sourceDeps = (deps: Parameters<typeof actualSources.discoverImportSources>[0]) => ({ ...deps, env: { ...cleanEnv, PATH: '' } });
+  vi.mocked(discoverImportSources).mockImplementation((deps, reader) => actualSources.discoverImportSources(sourceDeps(deps), reader));
+  vi.mocked(createImportSourceReader).mockImplementation(deps => actualSources.createImportSourceReader(sourceDeps(deps)));
+  vi.mocked(inspectImportSource).mockImplementation((source, deps) => actualSources.inspectImportSource(source, sourceDeps(deps)));
+  vi.mocked(changeSourceAutomationState).mockImplementation(async (source, item, enabled, deps, assertOwner, resume, env) => {
+    await actualTakeover.changeSourceAutomationState(source, item, enabled, sourceDeps(deps), assertOwner, resume, env);
+    h.sourceEnabled = enabled;
+  });
+  h.verified = true;
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  const automationEntry = preview.entries.find(entry => entry.category === 'automations')!;
+  const selection = { requestId: `real-${mode}-12345`, previewId: preview.id, name: 'Ada', entryIds: [automationEntry.id], takeover: true };
+  const accepted = await startCompanionImport(selection, 'fixture');
+  await vi.waitFor(async () => expect((await getCompanionImportResult(selection.requestId))?.status).toBe('complete'));
+  expect(JSON.parse(await fs.readFile(jobsFile, 'utf8')).jobs[0].enabled).toBe(false);
+  const modifiedPayload = JSON.stringify({ jobs: [{ ...initialJob, enabled: false, prompt: 'User edited prompt' }] });
+  if (mode === 'cli-uninstalled') await fs.rm(cliPath, { force: true });
+  else if (mode === 'task-deleted') await fs.writeFile(jobsFile, JSON.stringify({ jobs: [] }));
+  else await fs.writeFile(jobsFile, modifiedPayload);
+  const staging = vi.spyOn(h.store, 'stageRemoval');
+  await withBotProfileLocks([accepted.botId], () => prepareCompanionImportDeletion(accepted.botId));
+  expect(staging).toHaveBeenCalledTimes(1);
+  if (mode === 'task-modified') expect(await fs.readFile(jobsFile, 'utf8')).toBe(modifiedPayload);
+  expect(await readSkippedImportAutomationRestoreWarnings(h.root, accepted.botId)).toEqual(['IMPORTED_AUTOMATION_RESTORE_SKIPPED:Daily Digest']);
+  await h.store.finishRemoval(h.root, accepted.botId, () => {});
+  expect(await h.store.read(h.root, accepted.botId, () => {})).toBeUndefined();
 });
 
 it.each([false, true])('prepares imported deletion under the migration lock without provisioning a workspace (existing: %s)', async existing => {
