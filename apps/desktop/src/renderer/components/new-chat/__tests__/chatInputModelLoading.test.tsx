@@ -4315,6 +4315,50 @@ describe('ChatInput inline Skill selection', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it('cycles permissions on Shift+Tab without accepting an inline Skill', async () => {
+    roster.commands = skills;
+    h.deviceCapabilities = {
+      availableModels: [], hasFastMode: false, effortLevels: [],
+      permissionModes: [{ id: 'ask', displayName: 'Ask' }, { id: 'auto', displayName: 'Auto' }],
+    };
+    const onModeChange = vi.fn();
+    try {
+      render(<ChatInput {...props} sessionId={undefined} draftKey="inline-permission"
+        deviceLinkDeviceId={null} hideRuntimeControls={false} vendorKey="cc" runtimeAgentKind="claude-code"
+        initialPermissionMode="ask" onPermissionModeDidChange={onModeChange} onSend={vi.fn()} />);
+      const editor = h.editor!;
+      editor.view.setProps({ handleScrollToSelection: () => true });
+      act(() => { editor.commands.insertContent('src'); });
+      await typeSlashQuery(editor, 'lib');
+      await screen.findByRole('button', { name: 'lib' });
+      await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab', shiftKey: true }); });
+      expect(editor.getText()).toBe('src/lib');
+      expect(onModeChange).toHaveBeenCalledWith('auto');
+    } finally {
+      h.deviceCapabilities = null;
+    }
+  });
+
+  it('excludes an inline Skill replaced by a project plugin setup action', async () => {
+    roster.commands = [{ ...skills[0], name: 'pr' }];
+    const input = { ...companionProps(), sessionId: 'inline-plugin-setup', onSend: vi.fn() };
+    const view = render(<ChatInput {...input} />);
+    const editor = h.editor!;
+    editor.view.setProps({ handleScrollToSelection: () => true });
+    act(() => { editor.commands.insertContent('正文'); });
+    await typeSlashQuery(editor, 'pr');
+    await screen.findByRole('button', { name: 'pr' });
+
+    const onSelect = vi.fn();
+    view.rerender(<ChatInput {...input} pluginSkillSetup={{
+      entries: [{ skillName: 'pr', description: 'needs GitHub', replacesInstalled: true }], onSelect,
+    }} />);
+    expect(screen.queryByRole('button', { name: 'pr' })).toBeNull();
+    fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' });
+    expect(editor.getText()).toBe('正文/pr');
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('sends an unselected skill-like English path unchanged when Enter is pressed', async () => {
     localStorage.clear();
     _resetComposerSendShortcutPreferenceForTests();

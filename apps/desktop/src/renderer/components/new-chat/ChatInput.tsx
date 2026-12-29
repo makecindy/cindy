@@ -4548,10 +4548,12 @@ export function ChatInput({
   const pluginSkillSetupEntries = pluginSkillSetup?.entries;
   const slashPaletteCommands = useMemo(
     () => {
-      if (inlineSkill) return composerSlashCommands.filter(cmd => cmd.kind === 'agent-skill' && cmd.source === 'skill');
-      return slashCommandsReady && pluginSkillSetupEntries
+      const commands = slashCommandsReady && pluginSkillSetupEntries
         ? addPluginSkillSetupCommands(composerSlashCommands, pluginSkillSetupEntries)
         : composerSlashCommands;
+      return inlineSkill
+        ? commands.filter(cmd => cmd.kind === 'agent-skill' && cmd.source === 'skill')
+        : commands;
     },
     [composerSlashCommands, inlineSkill, pluginSkillSetupEntries, slashCommandsReady],
   );
@@ -5068,6 +5070,7 @@ export function ChatInput({
           case 'Tab':
             if (paletteOpen) {
               if (inlineSkill && e.key === 'Enter' && !inlineFocus?.keyboard) return false;
+              if (inlineSkill && key === 'Tab' && (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey)) return false;
               const focusedCommand = filteredCommands[
                 focusedSlashIndex < 0 ? firstAvailableSlashCommandIndex(filteredCommands) : focusedSlashIndex
               ];
