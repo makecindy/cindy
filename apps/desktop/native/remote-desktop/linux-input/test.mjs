@@ -6,6 +6,29 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+test('GNOME paste tries Ctrl+Shift+Insert before Shift+Insert and fails when unread', () => {
+  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-gnome-paste-test-'));
+  try {
+    const stubDir = path.join(output, 'gio');
+    fs.mkdirSync(stubDir, { recursive: true });
+    fs.writeFileSync(path.join(stubDir, 'gio.h'), '');
+    fs.writeFileSync(path.join(stubDir, 'gunixfdlist.h'), '');
+    const binary = path.join(output, 'gnome-paste-test');
+    const sourceDir = path.dirname(fileURLToPath(import.meta.url));
+    const compile = spawnSync(process.env.CC || 'cc', [
+      '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2',
+      '-I', output, '-I', sourceDir,
+      path.join(sourceDir, 'gnome-paste-test.c'), '-o', binary,
+    ], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(compile.status, 0, compile.stderr);
+    const result = spawnSync(binary, [], { encoding: 'utf8', timeout: 3000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^PASS:/);
+  } finally {
+    fs.rmSync(output, { recursive: true, force: true });
+  }
+});
+
 test('X11 text waits for client consumption before reusing its mapping', () => {
   const output = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-x11-text-test-'));
   try {

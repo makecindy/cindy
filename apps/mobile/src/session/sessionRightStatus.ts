@@ -1,5 +1,6 @@
-import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import {
+  getSessionListActivityAt,
+  pendingSessionInterruptionKind,
   projectSessionActivity,
   resolveSessionRightStatus,
   resolveCollapsedGroupRightStatus,
@@ -81,6 +82,8 @@ export function resolveMobileSessionRowStatus(
   const children = item.automationGroup?.items;
   const latest = latestMobileSessionRow(item);
   const error = children?.find((row) => resolveSingleRowStatus(row, false) === 'error');
+  const asking = !expanded && !error && children?.find((row) => pendingSessionInterruptionKind(row.session) === 'awaiting-answer');
+  if (asking) return { status: 'awaiting', target: asking };
   const hasDone = children?.some((row) => resolveSingleRowStatus(row, false) === 'done');
   return {
     status: resolveCollapsedGroupRightStatus({
