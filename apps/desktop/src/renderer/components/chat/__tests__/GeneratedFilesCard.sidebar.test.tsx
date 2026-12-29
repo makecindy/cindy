@@ -10,12 +10,13 @@ import { LinkOpenSection } from '@/components/settings/LinkOpenSection';
 import { Tooltip } from '@/components/ui/tooltip';
 import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import { _resetStore, getBucket } from '@/features/right-sidebar/store';
-import { _resetMediaPreviewOpenPreferenceForTests } from '@/hooks/useMediaPreviewOpenPreference';
+import { _resetMediaPreviewOpenPreferenceForTests, MEDIA_PREVIEW_OPEN_STORAGE_KEY } from '@/hooks/useMediaPreviewOpenPreference';
 import { i18n } from '@/i18n';
 import { _clearSmartResolveCache } from '@/lib/localPathResolver';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import { _clearLocalGeneratedFileStatCache, GeneratedFilesCard } from '../GeneratedFilesCard';
 import { MarkdownRenderer } from '../MarkdownRenderer';
+import { TextLightbox } from '../TextLightbox';
 
 beforeAll(async () => {
   await import('../TextLightbox');
@@ -200,6 +201,73 @@ it.each([
   expect(stat).toHaveBeenCalledWith({ workdir, relPath });
   expect(sendCommand).not.toHaveBeenCalled();
   expect(getBucket('s').tabs).toHaveLength(0);
+});
+
+it.each([
+  ['ssh', 'app.py', true],
+  ['device', 'app.py', true],
+  ['ssh', 'report.docx', true],
+  ['device', 'report.docx', true],
+  ['ssh', 'app.py', false],
+  ['device', 'app.py', false],
+] as const)('checks the %s project before routing %s (external symlink: %s)', async (kind, name, external) => {
+  const root = await mkdtemp(join(tmpdir(), 'sidebar-remote-'));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const workdir = join(root, 'project');
+  const dir = external ? join(root, 'outside') : workdir;
+  await mkdir(workdir);
+  if (external) {
+    await mkdir(dir);
+    await symlink(dir, join(workdir, 'linked'), 'junction');
+  }
+  const relPath = external ? 'linked/' + name : name;
+  const absPath = join(workdir, relPath);
+  const cachePath = join(dir, name);
+  await writeFile(cachePath, name === 'app.py' ? 'print(42)' : 'PK\0');
+  const origin = kind === 'ssh' ? { kind, remoteHostId: 'host' } : { kind, deviceId: 'peer' };
+  const stat = vi.fn(({ workdir, relPath }: { workdir: string; relPath: string }) => statEntry(workdir, relPath));
+  const invoke = vi.fn((_device, _channel, [args]) => stat(args));
+  const chatFetch = vi.fn(async () => ({ ok: true, cachePath, stale: false, size: 9 }));
+  vi.stubGlobal('electronAPI', {
+    platform: 'darwin',
+    deviceLink: { invoke },
+    fileBrowser: {
+      stat, chatFetch,
+      readCached: async () => ({ ok: true, kind: 'text', content: await readFile(cachePath, 'utf8') }),
+      readFile: async () => ({ ok: false, code: 'BINARY_FILE' }),
+      onTransferProgress: () => () => {},
+      onEvent: () => () => {},
+    },
+  });
+  localStorage.setItem(MEDIA_PREVIEW_OPEN_STORAGE_KEY, 'sidebar');
+  _resetMediaPreviewOpenPreferenceForTests();
+  const close = vi.fn();
+  render(
+    <ChatSessionFileProvider value={{ sessionId: 's', workingDir: workdir, origin }}>
+      <TextLightbox filePath={absPath} fileName={name} onClose={close} />
+    </ChatSessionFileProvider>, { wrapper: Tooltip.Provider },
+  );
+  if (external) {
+    if (name === 'app.py') {
+      await waitFor(() => expect(document.querySelector('[data-lightbox-layer] .cm-content')?.textContent).toBe('print(42)'));
+    } else {
+      const dialog = await screen.findByRole('dialog', { name });
+      expect(await within(dialog).findByRole('button', { name: i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem') })).toBeTruthy();
+    }
+    expect(chatFetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ origin, workdir, absPath }));
+    expect(close).not.toHaveBeenCalled();
+    expect(getBucket('s').tabs).toHaveLength(0);
+  } else {
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(getBucket('s').tabs).toMatchObject([{ kind: 'file-browser', state: { selectedFilePath: relPath } }]);
+    expect(chatFetch).not.toHaveBeenCalled();
+  }
+  if (kind === 'ssh') {
+    expect(stat).toHaveBeenCalledWith({ workdir, relPath, remoteHostId: 'host' });
+    expect(invoke).not.toHaveBeenCalled();
+  } else {
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('peer', 'file-browser:remote-op', [{ op: 'stat', workdir, relPath }]);
+  }
 });
 
 it('routes a script symlink inside the project to the detached sidebar after checking its target', async () => {

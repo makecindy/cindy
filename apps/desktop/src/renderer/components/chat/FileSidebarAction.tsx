@@ -3,6 +3,8 @@ import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNa
 import { isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { isDroppedFilePreviewSupported } from '@/features/right-sidebar/plugins/file-browser/dropExternalFile';
 import { isSafetyDowngradedAttachment } from '@/lib/chatAttachmentSave';
+import { fileBrowserApiFor } from '@/lib/fileBrowserTransport';
+import { originDeviceId } from '@/lib/sessionFileOrigin';
 import { basename } from '@/lib/utils';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 import { toWorkdirRel } from '../../../shared/workdirPath';
@@ -13,7 +15,7 @@ interface SidebarFileTarget {
   target: string;
   rel: string | null;
   localPath: string | null;
-  checkWorkdir?: string;
+  projectToCheck?: Pick<ChatSessionFileContextValue, 'workingDir' | 'origin'>;
 }
 
 export function resolveSidebarFileTarget({
@@ -37,17 +39,21 @@ export function resolveSidebarFileTarget({
   }
   if (!rel && (!localPath || !isDroppedFilePreviewSupported(localPath))) return null;
   const projectOnly = restricted || (attachmentPreviewKind(filePath) === 'file' && !isXlsxPath(filePath));
-  const checkWorkdir = rel && ctx.origin.kind === 'local' && projectOnly ? ctx.workingDir : undefined;
-  return { target, rel, localPath, checkWorkdir };
+  return { target, rel, localPath, projectToCheck: rel && projectOnly ? ctx : undefined };
 }
 
 export async function openResolvedFileInSidebar(
   resolved: SidebarFileTarget,
   isCurrent: () => boolean,
 ): Promise<boolean | undefined> {
-  if (resolved.checkWorkdir && resolved.rel) {
+  if (resolved.projectToCheck && resolved.rel) {
+    const { workingDir, origin } = resolved.projectToCheck;
     try {
-      const stat = await window.electronAPI.fileBrowser.stat({ workdir: resolved.checkWorkdir, relPath: resolved.rel });
+      const stat = await fileBrowserApiFor(originDeviceId(origin)).stat({
+        workdir: workingDir,
+        relPath: resolved.rel,
+        ...(origin.kind === 'ssh' ? { remoteHostId: origin.remoteHostId } : {}),
+      });
       if (stat.type !== 'file') return undefined;
     } catch {
       return undefined;
