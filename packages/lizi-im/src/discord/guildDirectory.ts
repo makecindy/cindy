@@ -10,6 +10,7 @@ export interface DiscordChannelPermissions {
 export interface DiscordGuildChannelInfo {
   id: string;
   name: string;
+  type: 'text' | 'forum';
   permissions: DiscordChannelPermissions;
 }
 
@@ -39,6 +40,7 @@ export interface DirectoryClientLike {
 }
 
 const GUILD_TEXT = 0;
+const GUILD_FORUM = 15;
 
 function values<T>(source: Iterable<T> | { values(): Iterable<T> } | undefined): T[] {
   if (!source) return [];
@@ -53,7 +55,7 @@ export function listBotGuilds(client: DirectoryClientLike | null | undefined): D
   for (const guild of values(client?.guilds?.cache)) {
     const me = guild.members?.me;
     const channels: DiscordGuildChannelInfo[] = values(guild.channels?.cache)
-      .filter((channel) => channel.type === GUILD_TEXT)
+      .filter((channel) => channel.type === GUILD_TEXT || channel.type === GUILD_FORUM)
       .sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0))
       .map((channel) => {
         const perms = me ? channel.permissionsFor?.(me) : null;
@@ -61,6 +63,7 @@ export function listBotGuilds(client: DirectoryClientLike | null | undefined): D
         return {
           id: channel.id,
           name: channel.name ?? channel.id,
+          type: channel.type === GUILD_FORUM ? 'forum' : 'text',
           permissions: {
             view: has('ViewChannel'),
             send: has('SendMessages'),

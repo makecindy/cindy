@@ -19,7 +19,10 @@ async function setup(scope: 'owner' | 'group' | 'companion' | 'missing' = 'owner
   const secrets = new Map([['discord-bot-token', 'fake-not-a-token'], ['discord-owner-user-id', '1'], ['discord-bot-lifecycle-announcement', 'false']]);
   const rest = { get: vi.fn(async () => []), post: vi.fn(async () => ({ id: '90' })), put: vi.fn(), delete: vi.fn(), patch: vi.fn() };
   const channel = { id: '30', guildId: '10', parentId: '20', parent: { id: '20', guildId: '10', type: 0 }, type: 11, name: 'thread', isTextBased: () => true, isSendable: () => true, messages: {}, permissionsFor: () => ({ has: () => true }), send: vi.fn<(payload: unknown) => Promise<{ id: string }>>(async () => ({ id: '91' })) };
-  const sdk = { user: { id: '2' }, rest, channels: { fetch: vi.fn(async () => { afterFetch(); return channel; }), cache: new Map([['30', channel]]) } };
+  const forum = { id: '40', guildId: '10', type: 15, name: 'dokii', isTextBased: () => false, permissionsFor: () => ({ has: () => true }) };
+  const parent = { id: '20', guildId: '10', type: 0, name: 'general', isTextBased: () => true, messages: {}, permissionsFor: () => ({ has: () => true }) };
+  const senderId = 'abcdef123456';
+  const sdk = { user: { id: '2' }, rest, channels: { fetch: vi.fn(async (id: string) => { afterFetch(); return id === '40' ? forum : id === '20' ? parent : channel; }), cache: new Map([['20', parent], ['30', channel], ['40', forum]]) } };
   const host: IMHost = {
     secrets: { read: key => secrets.get(key) ?? null, write: (key, value) => { secrets.set(key, value); return true; }, remove: key => { secrets.delete(key); }, isAvailable: () => true },
     ipc: { handle() {}, broadcast() {}, throwIpcError() { throw new Error('invalid'); } },
@@ -27,10 +30,12 @@ async function setup(scope: 'owner' | 'group' | 'companion' | 'missing' = 'owner
   };
   const im = new DiscordIM(host, { gatewayFactory: (ev: Parameters<DiscordGatewayFactory>[0]) => ({
     appId: '2', botTag: 'fake', client: sdk, connect: async () => ev.onStatus({ kind: 'connected', appId: 'fake' }), destroy: async () => {},
-  }) as unknown as ReturnType<DiscordGatewayFactory>, channelAccess: { read: () => ({ channels: [{ guildId: '10', channelId: '20', allowMembers: true }] }) } });
+    }) as unknown as ReturnType<DiscordGatewayFactory>, channelAccess: { read: () => ({ channels: [{ guildId: '10', channelId: '20', allowMembers: true }, { guildId: '10', channelId: '40', allowMembers: true }] }) } });
   await im.init();
-  const personalAccess = vi.fn(async () => {
+  const personalAccess = vi.fn(async (...args: unknown[]) => {
     if (scope !== 'owner') throw new DiscordOperationError('DISCORD_TRIGGER_TRANSPORT_REQUIRED');
+    const selectedSender = args[1];
+    if (typeof selectedSender === 'string' && selectedSender !== senderId) throw new DiscordOperationError('DISCORD_SENDER_UNAVAILABLE');
     return { im, assertCurrent: () => { if (!allowed) throw new DiscordOperationError('DISCORD_CALLER_CHANGED'); } };
   });
   if (scope === 'group' || scope === 'companion') release = beginChannelToolScope({ sessionId: 's', sessionInstanceId: 'i', scope: {
@@ -38,14 +43,15 @@ async function setup(scope: 'owner' | 'group' | 'companion' | 'missing' = 'owner
     assertCurrent: () => { if (!originCurrent) throw new DiscordOperationError('DISCORD_SCOPE_ACCOUNT_CHANGED'); },
   } });
   const authorizeFile = vi.fn(async () => true);
-  const server = createDiscordMcpServer({ getSessionContext: () => ({ agentKind: 'codex', sessionId: 's', sessionInstanceId: 'i', workingDir }), personalAccess, authorizeFile });
+  const server = createDiscordMcpServer({ getSessionContext: () => ({ agentKind: 'codex', sessionId: 's', sessionInstanceId: 'i', workingDir }), personalAccess,
+    listSenders: () => [{ senderId, botId: 'emberville-bug-reporter', botContextId: '2' }], authorizeFile });
   const client = new Client({ name: 'discord-test', version: '1' }); const [tx, sx] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(sx), client.connect(tx)]);
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const output = await client.callTool({ name, arguments: args });
     return { error: output.isError, body: JSON.parse((output.content as Array<{ text: string }>)[0].text) };
   };
-  return { call, rest, channel, personalAccess, authorizeFile, expire: () => release(), afterFetch: (fn: () => void) => { afterFetch = fn; }, revokeOrigin: () => { originCurrent = false; }, revokeAccount: () => { allowed = false; }, close: async () => { release(); await client.close(); await server.close(); await im.dispose(); } };
+  return { call, rest, channel, forum, senderId, personalAccess, authorizeFile, expire: () => release(), afterFetch: (fn: () => void) => { afterFetch = fn; }, revokeOrigin: () => { originCurrent = false; }, revokeAccount: () => { allowed = false; }, close: async () => { release(); await client.close(); await server.close(); await im.dispose(); } };
 }
 describe('Discord MCP host bridge', () => {
   it('lets an ordinary owner task discover schemas and actively send through the existing personal bot', async () => {
@@ -57,6 +63,60 @@ describe('Discord MCP host bridge', () => {
       expect((await h.call('call_tool', { name: 'send_message', args: { lane: 'g/10/20/30', text: 'hello' } })).error).not.toBe(true);
       expect(h.rest.post).toHaveBeenCalledTimes(1);
       h.revokeAccount(); expect((await h.call('status')).error).toBe(true);
+    } finally { await h.close(); }
+  });
+  it('lists connected partner senders and uses only an enumerated sender id for channel operations', async () => {
+    const h = await setup();
+    try {
+      const listed = await h.call('list_senders');
+      expect(listed.body.data.senders).toEqual([{ senderId: h.senderId, botId: 'emberville-bug-reporter', botContextId: '2' }]);
+      const channels = await h.call('call_tool', { name: 'list_channels', args: { sender_id: h.senderId } });
+      expect(channels.error).not.toBe(true);
+      expect(channels.body.data.lanes).toContainEqual(expect.objectContaining({ laneId: 'g/10/40', type: 'forum' }));
+      expect(h.personalAccess).toHaveBeenLastCalledWith(expect.anything(), h.senderId);
+      const denied = await h.call('call_tool', { name: 'send_message', args: { sender_id: '111111111111', lane: 'g/10/20/30', text: 'no' } });
+      expect(denied.body.errorCode).toBe('DISCORD_SENDER_UNAVAILABLE');
+      expect(h.rest.post).not.toHaveBeenCalled();
+    } finally { await h.close(); }
+  });
+  it('creates and reads back one Forum post through the selected sender and rejects direct messages', async () => {
+    const h = await setup();
+    const title = 'Controller pages test'; const body = 'Shoulder buttons do not turn pages.';
+    h.rest.get.mockResolvedValueOnce({ id: '90', name: title, parent_id: '40', guild_id: '10', type: 11 } as never)
+      .mockResolvedValueOnce([{ id: '91', channel_id: '90', author: { id: '2' }, content: body, attachments: [] }] as never);
+    try {
+      const created = await h.call('call_tool', { name: 'create_forum_post', args: { sender_id: h.senderId, lane: 'g/10/40', title, body } });
+      expect(created.error).not.toBe(true);
+      expect(created.body.data).toMatchObject({ channelId: '40', channelName: 'dokii', guildId: '10', threadId: '90', title, body, messageId: '91', url: 'https://discord.com/channels/10/90/91' });
+      expect(h.rest.post).toHaveBeenCalledWith('/channels/40/threads', expect.objectContaining({ body: { name: title, message: { content: body, allowed_mentions: { parse: [] } } } }));
+      const dm = await h.call('call_tool', { name: 'create_forum_post', args: { sender_id: h.senderId, lane: '1', title, body } });
+      expect(dm.body.errorCode).toBe('DISCORD_GUILD_LANE_REQUIRED');
+      expect(h.rest.post).toHaveBeenCalledTimes(1);
+    } finally { await h.close(); }
+  });
+  it('attaches an authorized task file to the initial Forum post and verifies the returned attachment', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-discord-forum-file-'));
+    const work = path.join(root, 'work'); await fs.mkdir(work);
+    const file = path.join(work, 'evidence.txt'); await fs.writeFile(file, 'proof');
+    const h = await setup('owner', work);
+    h.rest.get.mockResolvedValueOnce({ id: '90', name: 'File-backed Forum post', parent_id: '40', guild_id: '10', type: 11 } as never)
+      .mockResolvedValueOnce([{ id: '91', channel_id: '90', author: { id: '2' }, content: 'Body with file', attachments: [
+        { id: 'a1', filename: 'evidence.txt', url: 'https://cdn.invalid/evidence.txt', size: 5 },
+      ] }] as never);
+    try {
+      const result = await h.call('call_tool', { name: 'create_forum_post', args: { sender_id: h.senderId, lane: 'g/10/40',
+        title: 'File-backed Forum post', body: 'Body with file', path: file } });
+      expect(result.error).not.toBe(true);
+      expect(h.rest.post).toHaveBeenCalledWith('/channels/40/threads', expect.objectContaining({ files: [{ name: 'evidence.txt', data: Buffer.from('proof') }] }));
+      expect(result.body.data.attachments).toEqual([{ id: 'a1', name: 'evidence.txt', url: 'https://cdn.invalid/evidence.txt', size: 5 }]);
+      expect(h.authorizeFile).not.toHaveBeenCalled();
+    } finally { await h.close(); await fs.rm(root, { recursive: true, force: true }); }
+  });
+  it('does not allow a trigger-lane task to select a different Discord sender', async () => {
+    const h = await setup('companion');
+    try {
+      expect((await h.call('list_senders')).body.errorCode).toBe('DISCORD_SENDER_SCOPE_LOCKED');
+      expect((await h.call('call_tool', { name: 'list_channels', args: { sender_id: h.senderId } })).body.errorCode).toBe('DISCORD_SENDER_SCOPE_LOCKED');
     } finally { await h.close(); }
   });
   it('keeps public/member turns inside their lane and prevents member edits/deletes', async () => {

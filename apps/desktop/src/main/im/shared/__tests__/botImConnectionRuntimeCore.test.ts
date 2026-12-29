@@ -41,13 +41,17 @@ function fixture() {
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   };
   const runtime = createTeammateImRuntime(ports, {
-    create(_row, check) {
+    create(row, check) {
       guards.push(check);
       const im = { dispose, getOwnerOpenId: () => null, getStatus: () => ({ kind: 'idle' }),
         onStatusChange(listener: (status: IMStatus) => void) {
           callbacks.add(listener);
           return () => callbacks.delete(listener);
         } };
+      if (row.channel === 'discord') {
+        const discord = { ...im, botContextId: 'discord-app', getStatus: () => ({ kind: 'connected', appId: 'discord-app' }) };
+        return { kind: 'discord', im: discord as never, orchestrator: { unregister: vi.fn() } } as unknown as BotImTransportInstance;
+      }
       return { kind: 'feishu', im, orchestrator: { unregister: vi.fn() } } as unknown as BotImTransportInstance;
     },
     settingsIdentity: () => ({ telegramToken: null, feishuAppId: null, discordToken: null, wecomBotId: null, dingtalkAppKey: null }),
@@ -76,6 +80,18 @@ it('shares one live transport across consumers and delivers status to both windo
   await runtime.releaseInstance(row.id, live);
   expect(runtime.live(row.id)).toBe(successor);
   expect(dispose).toHaveBeenCalledTimes(2);
+  await runtime.stopBotImConnections(true);
+});
+
+it('lists only connected Discord teammate senders by their connection id and bot identity', async () => {
+  const { runtime } = fixture();
+  const discord = await addBotImConnectionRecord({ botId: 'emberville-bug-reporter', channel: 'discord' });
+  const feishu = await addBotImConnectionRecord({ botId: 'other-bot', channel: 'feishu' });
+  runtime.instantiate(discord, () => {});
+  runtime.instantiate(feishu, () => {});
+  expect(runtime.listBotImDiscordSenders()).toEqual([{
+    senderId: discord.id, botId: 'emberville-bug-reporter', botContextId: 'discord-app',
+  }]);
   await runtime.stopBotImConnections(true);
 });
 
