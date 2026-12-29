@@ -692,8 +692,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
 
   const hookScript = {
     resolveSessionWorkDir: async (sessionId: string) => (await getSessionRowSnapshot(sessionId))?.workingDir ?? undefined,
-    stabilizeCommand: ({ command, workingDir }: { command: string; workingDir?: string }) =>
-      stabilizeScheduleHookCommand({ command, workingDir }, ports.resolvePluginSkillProjection?.()),
+    stabilizeCommand: ({ command, workingDir, decoupledPrWatch }: { command: string; workingDir?: string; decoupledPrWatch?: boolean }) =>
+      stabilizeScheduleHookCommand({
+        command, workingDir, env: buildHostScheduleHookEnv(),
+        ...(decoupledPrWatch ? { decoupledPrWatch } : {}),
+      }, ports.resolvePluginSkillProjection?.()),
   };
   const createWithScheduler = (enforceHold: boolean) =>
     async <T>(operation: (services: ScheduleServices) => Promise<T>): Promise<T> => {

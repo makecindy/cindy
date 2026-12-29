@@ -233,29 +233,38 @@ export function hookCommandNeedsNode(command: string): boolean {
   return NODE_COMMAND_RE.test(command.trim());
 }
 
+type HookNodeProbeOutcome =
+  | { status: 'found'; version: string }
+  | { status: 'missing' }
+  | { status: 'inconclusive' };
+
 async function probeHookNodeVersion(
   env: NodeJS.ProcessEnv,
   options?: { cwd?: string; timeoutMs?: number },
-): Promise<string | undefined> {
+): Promise<HookNodeProbeOutcome> {
   const timeoutMs = options?.timeoutMs === undefined
     ? HOOK_NODE_PROBE_TIMEOUT_MS
     : Math.max(0, options.timeoutMs);
-  if (timeoutMs <= 0) return undefined;
+  if (timeoutMs <= 0) return { status: 'inconclusive' };
   return new Promise((resolve) => {
     let settled = false;
     let child: ReturnType<typeof spawn> | undefined;
-    const finish = (version: string | undefined): void => {
+    const finish = (outcome: HookNodeProbeOutcome): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(version);
+      resolve(outcome);
     };
     const timer = setTimeout(() => {
-      try {
-        child?.kill('SIGKILL');
-      } catch {
+      if (child?.pid) {
+        killProcessTree(child.pid, child);
+      } else {
+        try {
+          child?.kill('SIGKILL');
+        } catch {
+        }
       }
-      finish(undefined);
+      finish({ status: 'inconclusive' });
     }, timeoutMs);
     timer.unref?.();
     try {
@@ -264,10 +273,11 @@ async function probeHookNodeVersion(
         cwd: options?.cwd,
         env,
         windowsHide: true,
+        detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'ignore'],
       });
     } catch {
-      finish(undefined);
+      finish({ status: 'missing' });
       return;
     }
     let out = '';
@@ -275,14 +285,16 @@ async function probeHookNodeVersion(
       if (out.length > 64) return;
       out += chunk.toString('utf8');
     });
-    child.on('error', () => finish(undefined));
+    child.on('error', () => finish({ status: 'missing' }));
     child.on('close', (code) => {
       if (code !== 0) {
-        finish(undefined);
+        finish({ status: 'missing' });
         return;
       }
       const version = out.trim().split(/\s+/)[0];
-      finish(parseSemverTuple(version)[0] > 0 ? version : undefined);
+      finish(parseSemverTuple(version)[0] > 0
+        ? { status: 'found', version }
+        : { status: 'inconclusive' });
     });
   });
 }
@@ -302,19 +314,19 @@ async function resolveHookNodeAvailability(
     timer.unref?.();
   });
   try {
-    const version = await Promise.race([
-      (async () => {
+    const outcome = await Promise.race([
+      (async (): Promise<HookNodeProbeOutcome | undefined> => {
         const resolved = await resolveHookNodeEnv(env, {
           prGate: options?.prGate,
           fallbackDirs: options?.fallbackDirs,
         });
         const remaining = deadline - Date.now();
-        if (remaining <= 0) return undefined;
+        if (remaining <= 0) return { status: 'inconclusive' };
         return probeHookNodeVersion(resolved.env, { cwd: options?.cwd, timeoutMs: remaining });
       })(),
       expired,
     ]);
-    return { found: Boolean(version), version };
+    return outcome?.status === 'found' ? { found: true, version: outcome.version } : { found: false };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -344,14 +356,25 @@ export async function assertPreRunHookNodeAvailable(
 }
 
 export async function stabilizeScheduleHookCommand(
-  input: { command: string; workingDir?: string },
+  input: { command: string; workingDir?: string; env?: NodeJS.ProcessEnv; decoupledPrWatch?: boolean },
   pluginSkillProjection?: PluginSkillProjectionRemapTarget,
 ): Promise<string> {
   await assertPreRunHookCommandSyntax(input.command);
-  await assertPreRunHookNodeAvailable(input.command, undefined, {
-    cwd: input.workingDir?.trim() ? input.workingDir : os.homedir(),
-  });
+  const env = input.env ?? process.env;
+  const cwd = input.decoupledPrWatch === true && isCwdIndependentPrGateCommand(input.command, env)
+    ? await neutralPreRunHookCwd()
+    : input.workingDir?.trim() ? input.workingDir : os.homedir();
+  await assertPreRunHookNodeAvailable(input.command, env, { cwd });
   return stabilizeHookCommand(input.command, input.workingDir, undefined, undefined, pluginSkillProjection);
+}
+
+async function neutralPreRunHookCwd(): Promise<string> {
+  const dir = os.tmpdir();
+  try {
+    if ((await stat(dir)).isDirectory()) return dir;
+  } catch {
+  }
+  return os.homedir();
 }
 
 export type PreRunHookResult = PreRunHookRunResult;
@@ -896,11 +919,11 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
           let exitCode = code;
           if (code !== null && code !== 0 && code !== PRE_RUN_HOOK_SKIP_EXIT_CODE
             && hookCommandNeedsNode(input.command)) {
-            const version = await probeHookNodeVersion(resolvedEnv.env, {
+            const probe = await probeHookNodeVersion(resolvedEnv.env, {
               cwd: effectiveCwd,
               timeoutMs: currentRemainingMs(),
             });
-            if (!version) {
+            if (probe.status === 'missing') {
               stderrOverride = HOOK_NODE_MISSING_MESSAGE;
               exitCode = HOOK_NODE_MISSING_EXIT_CODE;
             }

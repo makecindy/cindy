@@ -276,7 +276,7 @@ export function registerScheduleHandlers(
   };
   const hookPathDeps = {
     resolveSessionWorkDir,
-    stabilizeCommand: async (input: { command: string; workingDir?: string }) => {
+    stabilizeCommand: async (input: { command: string; workingDir?: string; decoupledPrWatch?: boolean }) => {
       try {
         return await stabilizeScheduleHookCommand(input, getActiveOwnerPluginSkillProjection());
       } catch (error) {

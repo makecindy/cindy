@@ -1134,8 +1134,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return !!row?.agentDeviceId && !row.remoteHostId;
         },
         resolveSessionWorkDir: resolveHookSessionWorkDir,
-        stabilizeCommand: ({ command, workingDir }) =>
-          stabilizeScheduleHookCommand({ command, workingDir }, getActiveOwnerPluginSkillProjection()),
+        stabilizeCommand: (input) =>
+          stabilizeScheduleHookCommand(input, getActiveOwnerPluginSkillProjection()),
         install: async (input) => {
           const [{ getMaker }, { app }] = await Promise.all([
             import('../maker-host/index.js'),

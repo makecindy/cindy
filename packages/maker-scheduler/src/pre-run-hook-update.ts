@@ -1,3 +1,4 @@
+import { schedulePrTriggers } from './pr-trigger.js';
 import type { CreateScheduleInput, Schedule, UpdateScheduleInput } from './types.js';
 
 export type ResolveScheduleSessionWorkDir = (sessionId: string) => Promise<string | undefined>;
@@ -5,10 +6,23 @@ export type ResolveScheduleSessionWorkDir = (sessionId: string) => Promise<strin
 export type StabilizeScheduleHookCommand = (input: {
   command: string;
   workingDir?: string;
+  decoupledPrWatch?: boolean;
 }) => Promise<string>;
 
 function hasOwn(value: object, key: PropertyKey): boolean {
   return Object.prototype.hasOwnProperty.call(value, key);
+}
+
+function hasPrWatchTrigger(
+  schedule: Pick<CreateScheduleInput, 'prTrigger' | 'preRunHook' | 'recurring' | 'manual' | 'webhookTrigger'>,
+): boolean {
+  return schedulePrTriggers({
+    prTrigger: schedule.prTrigger ?? undefined,
+    preRunHook: schedule.preRunHook ?? undefined,
+    recurring: schedule.recurring,
+    manual: schedule.manual ?? false,
+    webhookTrigger: (schedule.webhookTrigger ?? undefined) as Schedule['webhookTrigger'],
+  }).length > 0;
 }
 
 async function resolveEffectiveWorkingDir(
@@ -36,9 +50,11 @@ export async function stabilizePreRunHookForCreate(
     input.workingDir,
     deps.resolveSessionWorkDir,
   );
+  const decoupledPrWatch = !input.workingDir?.trim() && hasPrWatchTrigger(input);
   const command = await deps.stabilizeCommand({
     command: input.preRunHook.command,
     workingDir,
+    ...(decoupledPrWatch ? { decoupledPrWatch: true } : {}),
   });
   if (command === input.preRunHook.command) return input;
   return { ...input, preRunHook: { ...input.preRunHook, command } };
@@ -75,9 +91,21 @@ export async function stabilizePreRunHookForUpdate(
         existing.workingDir,
         deps.resolveSessionWorkDir,
       );
+  const nextPrTrigger = hasOwn(patch, 'prTrigger') ? patch.prTrigger : existing.prTrigger;
+  const nextRecurring = hasOwn(patch, 'recurring') ? patch.recurring ?? existing.recurring : existing.recurring;
+  const nextManual = hasOwn(patch, 'manual') ? patch.manual : existing.manual;
+  const nextWebhookTrigger = hasOwn(patch, 'webhookTrigger') ? patch.webhookTrigger : existing.webhookTrigger;
+  const decoupledPrWatch = !nextWorkingDir?.trim() && hasPrWatchTrigger({
+    prTrigger: nextPrTrigger ?? undefined,
+    preRunHook: nextHook ?? undefined,
+    recurring: nextRecurring,
+    manual: nextManual,
+    webhookTrigger: (nextWebhookTrigger ?? undefined) as Schedule['webhookTrigger'],
+  });
   const command = await deps.stabilizeCommand({
     command: nextHook.command,
     workingDir,
+    ...(decoupledPrWatch ? { decoupledPrWatch: true } : {}),
   });
   if (command === nextHook.command) return patch;
   return { ...patch, preRunHook: { ...nextHook, command } };

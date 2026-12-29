@@ -12,7 +12,7 @@ import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-const spawnCalls = vi.hoisted(() => ({ commands: [] as string[], cwds: [] as Array<string | undefined> }));
+const spawnCalls = vi.hoisted(() => ({ commands: [] as string[], cwds: [] as Array<string | undefined>, envs: [] as Array<NodeJS.ProcessEnv | undefined> }));
 const spawnOverride = vi.hoisted(() => ({
   fn: null as null | ((...args: Parameters<typeof import('node:child_process').spawn>) => ReturnType<typeof import('node:child_process').spawn>),
 }));
@@ -23,6 +23,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     spawn: ((...args: Parameters<typeof actual.spawn>) => {
       spawnCalls.commands.push(String(args[0]));
       spawnCalls.cwds.push((args[1] as { cwd?: string } | undefined)?.cwd);
+      spawnCalls.envs.push((args[1] as { env?: NodeJS.ProcessEnv } | undefined)?.env);
       if (spawnOverride.fn) return spawnOverride.fn(...args);
       return actual.spawn(...args);
     }) as typeof actual.spawn,
@@ -247,6 +248,59 @@ describe('pre-run hook node dependency', () => {
       expect(Date.now() - startedAt).toBeLessThan(2_000);
     } finally {
       hangStatUnder.prefix = null;
+    }
+  });
+
+  it('preflights node with the caller hook environment', async () => {
+    stubNodeProbe('v22.15.0');
+    try {
+      const env = { PATH: path.dirname(process.execPath), HOME: process.env.HOME, CINDY_SANITIZED_HOOK_ENV: '1' };
+      spawnCalls.commands.length = 0;
+      spawnCalls.cwds.length = 0;
+      spawnCalls.envs.length = 0;
+      await stabilizeScheduleHookCommand({ command: PR_GATE_COMMAND, env });
+      const probe = spawnCalls.commands.indexOf('node --version');
+      expect(probe).toBeGreaterThanOrEqual(0);
+      expect(spawnCalls.envs[probe]).toBe(env);
+    } finally {
+      spawnOverride.fn = null;
+    }
+  });
+
+  it('preflights decoupled PR watches from the neutral cwd', async () => {
+    stubNodeProbe('v22.15.0');
+    try {
+      const env = { PATH: path.dirname(process.execPath), HOME: process.env.HOME };
+      spawnCalls.commands.length = 0;
+      spawnCalls.cwds.length = 0;
+      await stabilizeScheduleHookCommand({
+        command: PR_GATE_COMMAND, workingDir: '/tmp/removed-session-worktree', env, decoupledPrWatch: true,
+      });
+      const probe = spawnCalls.commands.indexOf('node --version');
+      expect(probe).toBeGreaterThanOrEqual(0);
+      expect(spawnCalls.cwds[probe]).toBe(os.tmpdir());
+    } finally {
+      spawnOverride.fn = null;
+    }
+  });
+
+  it('kills a stalled version probe and keeps the original hook failure', async () => {
+    const probeChild = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(), stderr: new EventEmitter(), pid: undefined, kill: vi.fn(),
+    });
+    spawnOverride.fn = (command: string) => {
+      if (command === 'node --version') return probeChild as unknown as ReturnType<typeof import('node:child_process').spawn>;
+      return fakeChild({ stderr: Buffer.from('hook failed'), code: 1 });
+    };
+    try {
+      const result = await executePreRunHook({ command: PR_GATE_COMMAND, stdinPayload: payload, timeoutMs: 200 });
+      expect(result.status).toBe('failed');
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('hook failed');
+      expect(result.stderr).not.toBe(HOOK_NODE_MISSING_MESSAGE);
+      expect(probeChild.kill).toHaveBeenCalledWith('SIGKILL');
+    } finally {
+      spawnOverride.fn = null;
     }
   });
 });
