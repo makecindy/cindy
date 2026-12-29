@@ -6705,6 +6705,8 @@ export function handleStreamEvent(
   const incomingMeta = event.agentMeta ?? null;
   const isSubagentProgressEvent =
     typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid.length > 0;
+  const isSubagentStream = typeof incomingMeta?.parentUuid === 'string' &&
+    isSubagentParentToolUseId(incomingMeta.parentUuid);
   const compactingFallbackStatus =
     isSubagentProgressEvent
       ? null
@@ -6756,6 +6758,7 @@ export function handleStreamEvent(
       };
       const snapshot = readRemoteTextSnapshot(event);
       if (snapshot?.truncated) return state;
+      if (isSubagentStream && !event.persistId && isFinal && !text) return state;
       if (snapshot && event.persistId && state.messages.some((message) =>
         message.clientId === event.persistId && message.role === 'assistant' && !message.isStreaming)) return state;
 
@@ -6792,6 +6795,28 @@ export function handleStreamEvent(
         const existing = state.messages.find(
           (message) => message.clientId === event.persistId && message.role === 'assistant',
         );
+        if (isSubagentStream && (!existing || existing.isStreaming)) {
+          if (!existing && !text) return state;
+          const current = existing?.content ?? '';
+          const content = isFinal
+            ? (text && (isFullText || text.startsWith(current)) ? text : current)
+            : reconcileRemoteText(current, text, { snapshot: snapshot !== undefined, durable: false });
+          const message: ChatMessage = {
+            ...existing,
+            clientId: event.persistId,
+            role: 'assistant',
+            content,
+            isStreaming: !isFinal || (existing?.isStreaming === true && !isFullText),
+            createdAt: snapshot?.createdAt ?? existing?.createdAt ?? new Date().toISOString(),
+            ...getAssistantMetaFields(),
+          };
+          return {
+            ...state,
+            messages: existing
+              ? replaceMessageByClientId(state.messages, event.persistId, () => message)
+              : appendMessage(state.messages, message),
+          };
+        }
         if (existing) {
           const assistantMetaFields = getAssistantMetaFields();
           if (!isFinal) {
@@ -7135,7 +7160,7 @@ export function handleStreamEvent(
       });
 
       const { mcpToolName } = (event.data ?? {}) as { mcpToolName?: unknown };
-      const finalized = finalizeStreamingInState(state);
+      const finalized = isSubagentStream ? state : finalizeStreamingInState(state);
       const clientId = event.persistId ?? crypto.randomUUID();
 
       const existingUpdatableToolIdx =
@@ -10613,7 +10638,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const change = raw as {
         status?: string; dataPathChangedDeviceId?: string; directDataDeviceIds?: string[];
       } | null;
-      if (remoteOutboxRelayUnavailable && change?.status === 'online') remoteQueueHistoryReconnects += 1;
+      const relayRecovered = remoteOutboxRelayUnavailable && change?.status === 'online';
+      if (relayRecovered) remoteQueueHistoryReconnects += 1;
       if (!remoteOutboxRelayUnavailable && change?.status !== 'online') markInterruptedInputQueries();
       const recheckRecovered = captureUnreachableRemoteSettling();
       const previousDirectDevices = remoteOutboxDirectDevices;
@@ -10623,10 +10649,18 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       for (const deviceId of previousDirectDevices) {
         if (isRemoteOutboxTransportDown(deviceId)) markInterruptedInputQueries(deviceId);
       }
+      if (relayRecovered) invalidateRemoteQueueConfirmations(undefined, true);
       if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
         invalidateRemoteQueueConfirmations(change?.dataPathChangedDeviceId);
       }
-      if (change?.status !== 'online') return;
+      if (change?.status !== 'online') {
+        for (const sessionId of remoteOptimisticSends.keys()) {
+          const head = firstUnacceptedRemoteOptimisticSend(sessionId);
+          if (head?.localDelivery && head.autoRecheckUntil && remoteOutboxDirectDevices.has(head.deviceId)
+              && !previousDirectDevices.has(head.deviceId)) pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+        }
+        return;
+      }
       const remoteOutboxSessionIds = new Set([
         ...remoteOptimisticSends.keys(),
         ...remoteClearFences.keys(),
@@ -12625,13 +12659,17 @@ function showRemoteQueueDelivery(
   });
 }
 
-function invalidateRemoteQueueConfirmations(deviceId?: string): void {
+function invalidateRemoteQueueConfirmations(deviceId?: string, automaticOnly = false): void {
   for (const [sessionId, records] of remoteOptimisticSends) {
     for (const record of records.values()) {
+      if (automaticOnly && !record.autoCheckDelivery) continue;
       if (deviceId && record.deviceId !== deviceId) continue;
       record.receiptEpoch = (record.receiptEpoch ?? 0) + 1;
       if (record.localDelivery?.checking && !record.accepted && isRemoteOptimisticSendRegistered(sessionId, record)) {
         showRemoteQueueDelivery(sessionId, record, record.autoCheckDelivery ?? { state: 'unconfirmed' });
+        if (record.autoRecheckUntil && remoteOutboxRelayUnavailable && remoteOutboxDirectDevices.has(record.deviceId)) {
+          scheduleRemoteOptimisticRetry(sessionId, record);
+        }
       }
     }
   }
@@ -12656,6 +12694,7 @@ async function confirmRemoteQueueDelivery(
   record: RemoteOptimisticSendRecord,
   confirmation: ReturnType<typeof beginRemoteQueueConfirmation>,
   allowDurableRetry = false,
+  readOnly = false,
 ): Promise<'accepted' | 'missing' | 'retry-safe' | 'occupied' | 'unknown'> {
   const clientId = record.queued.clientId;
   const { isCurrent } = confirmation;
@@ -12730,7 +12769,7 @@ async function confirmRemoteQueueDelivery(
     return record.accepted ? 'accepted' : 'occupied';
   }
   if (allowDurableRetry && record.retrySafe && projection.inputDeliveryVersion === 1) return 'retry-safe';
-  if (!exactMiss) return 'unknown';
+  if (readOnly || !exactMiss) return 'unknown';
   record.retrySafe = projection.inputDeliveryVersion === 1;
   return 'missing';
 }
@@ -12801,12 +12840,13 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
     return;
   }
   const confirmation = beginRemoteQueueConfirmation(sessionId, record);
+  const directCheck = automatic && remoteOutboxRelayUnavailable;
   const checking = { ...delivery, checking: true };
   showRemoteQueueDelivery(sessionId, record, checking);
-  const evidence = await confirmRemoteQueueDelivery(sessionId, record, confirmation, record.retrySafe)
+  const evidence = await confirmRemoteQueueDelivery(sessionId, record, confirmation, record.retrySafe, directCheck)
     .catch(() => 'unknown' as const);
   if (record.localDelivery !== checking || !isRemoteOptimisticSendRegistered(sessionId, record) || record.accepted) return;
-  if (!confirmation.isCurrent() || (evidence !== 'missing' && evidence !== 'retry-safe')) {
+  if (directCheck || !confirmation.isCurrent() || (evidence !== 'missing' && evidence !== 'retry-safe')) {
     if (automatic && deadline !== undefined && Date.now() <= deadline && evidence !== 'occupied') {
       record.autoRecheckUntil = deadline;
       scheduleRemoteOptimisticRetry(sessionId, record);
@@ -13133,9 +13173,11 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   if (!initialRecord || initialRecord.dispatching) return;
   if (initialRecord.localDelivery) {
     if (initialRecord.autoRecheckUntil && Date.now() <= initialRecord.autoRecheckUntil
-        && !remoteOutboxRelayUnavailable && !remoteOptimisticRetryTimers.has(sessionId)
+        && !remoteOptimisticRetryTimers.has(sessionId)
+        && getStickySessionDeviceId(sessionId) === initialRecord.deviceId
         && remotePresenceOnlineByDevice.get(initialRecord.deviceId) !== false
-        && !isRemoteDeviceMarkedDisconnected(initialRecord.deviceId)) {
+        && (remoteOutboxRelayUnavailable ? remoteOutboxDirectDevices.has(initialRecord.deviceId)
+          : !isRemoteDeviceMarkedDisconnected(initialRecord.deviceId))) {
       await retryRemotePendingMessage(sessionId, initialRecord.queued.clientId, true);
     }
     return;

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
+import { capturePreviewDeletion } from '@/features/device-link/remoteProjectsStore';
 import { beginBulkSessionAction } from '../lib/bulkSessionAction';
 
 export function callbacksFromSessionModule(file: string) {
@@ -10,7 +11,7 @@ export function callbacksFromSessionModule(file: string) {
   return (name: string, bindings: Record<string, unknown>) => {
     let expression: ts.Node | undefined;
     const visit = (node: ts.Node) => {
-      if (ts.isVariableDeclaration(node) && node.name.getText(source) === name &&
+      if (!expression && ts.isVariableDeclaration(node) && node.name.getText(source) === name &&
         node.initializer) {
         expression = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
       }
@@ -27,4 +28,4 @@ export function callbacksFromSessionModule(file: string) {
 
 const load = callbacksFromSessionModule('CCAgentSidebarUpper.tsx');
 export const loadSidebarCallback = (name: string, bindings: Record<string, unknown>) =>
-  load(name, { beginBulkSessionAction, ...bindings });
+  load(name, { beginBulkSessionAction, capturePreviewDeletion, ...bindings });
