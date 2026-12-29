@@ -1992,6 +1992,7 @@ function parseArithBuiltin(
 const MAX_ARITH_VAR_STEPS = 512;
 const MAX_ARITH_VAR_HOPS = 32;
 const MAX_NAMEREF_STEPS = 4_096;
+const OVERFLOW_VAR = '\0overflow';
 
 function recordVarValue(varValues: Map<string, Set<string>>, name: string, value: string): void {
   if (!value || !/[A-Za-z_$`]/.test(value)) return;
@@ -2000,7 +2001,9 @@ function recordVarValue(varValues: Map<string, Set<string>>, name: string, value
     set = new Set();
     varValues.set(name, set);
   }
+  if (set.has(value) || set.has(OVERFLOW_VAR)) return;
   if (set.size < 16) set.add(value);
+  else set.add(OVERFLOW_VAR);
 }
 
 function isHighRiskArithExpr(
@@ -2021,7 +2024,7 @@ function isHighRiskArithExpr(
     if (safeVars.has(ident) || seen.has(ident)) continue;
     const values = varValues.get(ident);
     if (!values) continue;
-    if (hops >= MAX_ARITH_VAR_HOPS) return true;
+    if (values.has(OVERFLOW_VAR) || hops >= MAX_ARITH_VAR_HOPS) return true;
     budget.steps += 1;
     if (budget.steps > MAX_ARITH_VAR_STEPS) return true;
     seen.add(ident);
@@ -2069,7 +2072,7 @@ function hasHighRiskCommand(
       const [current, hop] = queue[q]!;
       const targets = namerefs.get(current);
       if (!targets) continue;
-      if (hop >= MAX_ARITH_VAR_HOPS) return true;
+      if (targets.has(OVERFLOW_VAR) || hop >= MAX_ARITH_VAR_HOPS) return true;
       for (const target of targets) {
         namerefSteps += 1;
         if (namerefSteps > MAX_NAMEREF_STEPS) return true;
@@ -2496,6 +2499,7 @@ function formatPrintfFloat(
       text = text.replace(/(?=[eE]|$)/, '.');
     }
     extraLength = altForm ? Math.max(0, rawPrec - prec) : 0;
+    uncertain = true;
   } else {
     if (num === 0) {
       const frac = precision !== null && precision > 0 ? `.${'0'.repeat(Math.min(precision, 20))}` : altForm ? '.' : '';

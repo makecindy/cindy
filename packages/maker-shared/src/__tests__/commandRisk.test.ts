@@ -11,6 +11,36 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    `[[ "$(declare -a a; ${Array.from({ length: 16 }, (_, i) => `e=${String.fromCharCode(97 + i)}; `).join('')}e='a[$(true; git push)0]'; ((e)))" == ok ]]`,
+    `[[ "$(declare -a a; ${Array.from({ length: 16 }, (_, i) => `e=${String.fromCharCode(97 + i)}; `).join('')}e='a[$(true; git push)0]'; echo $((e)))" == ok ]]`,
+    `[[ "$(declare -a a; ${Array.from({ length: 16 }, (_, i) => `declare -n r=t${i}; `).join('')}declare -n r='a[$(true; git push)0]'; r=x)" == ok ]]`,
+  ])('fails closed when variable value history overflows before arithmetic or nameref evaluation: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    `[[ "$(${Array.from({ length: 20 }, (_, i) => `e=v${i}; `).join('')}echo ok)" == ok ]]`,
+    `[[ "$(${Array.from({ length: 16 }, (_, i) => `e=v${i}; `).join('')}((e)); echo 'true; sudo id')" == ok ]]`,
+  ])('leaves harmless assignments within cap or outside arithmetic/nameref evaluation alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "printf 'true; rm -fr%6g dist' 0.00001 | bash",
+    '[[ "$(printf \'true; rm -fr%6g dist\' 0.00001 | bash)" == ok ]]',
+    "printf 'true; rm -fr%6G dist' 0.00001 | bash",
+  ])('treats printf %g/%G conversions conservatively when piped to a shell: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    "printf 'echo %6g' 0.00001 | bash",
+    '[[ "$(printf \'echo %6g\' 0.00001 | bash)" == ok ]]',
+  ])('leaves harmless printf %g commands alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
     '[[ "$(declare -a a; declare -n ref=\'a[$(true; git push)0]\'; ref=x)" == ok ]]',
     '[[ "$(declare -a a; typeset -n ref=\'a[$(true; git push)0]\'; ref=x)" == ok ]]',
     '[[ "$(declare -a a; local -n ref=\'a[$(true; git push)0]\'; ref=x)" == ok ]]',
