@@ -59,6 +59,15 @@ it('lists a worker whose only request is a file access confirmation', () => {
   expect(listAttentionWorkers()).toEqual([]);
 });
 
+it('follows that confirmation for a worker known only from the task list', () => {
+  mocks.sessions = [{ id: 'lone', orcaRole: 'worker', status: 'active', orcaLeadSessionId: 'lead' }];
+  expect(listAttentionWorkers()).toEqual([]);
+  mocks.pending.set('lone', { pendingGhostGrantConfirm: { requestId: 'grant' } });
+  expect(listAttentionWorkers().map((item) => item.contentSessionId)).toEqual(['lone']);
+  mocks.pending.clear();
+  expect(listAttentionWorkers()).toEqual([]);
+});
+
 it('separates the proxy on the lead computer from the session on the worker computer', () => {
   mocks.projections = [['lead', {
     leadDeviceId: 'mini',

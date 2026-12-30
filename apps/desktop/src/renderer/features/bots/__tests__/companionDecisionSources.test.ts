@@ -115,6 +115,13 @@ describe('everything that lights the waiting dot can be answered from the main c
     expect(sources).toEqual([]);
   });
 
+  it('lists a dispatched task that holds a request its own status does not report', () => {
+    const tasks = [session('task', { autoContinuePending: true })];
+    expect(evaluate({ bots: [profile] }, tasks).count).toBe(0);
+    expect(evaluate({ bots: [profile], waitingSessionIds: new Set(['task']) }, tasks).sources)
+      .toMatchObject([{ sessionId: 'task', waiting: true }]);
+  });
+
   it('lists a main chat or topic that holds a question before any activity signal arrives', () => {
     const { sources, before } = evaluate({ bots: [profile], waitingSessionIds: new Set(['main', 'thread', 'group', 'old']) });
     expect(sources.map((source) => source.sessionId)).toEqual(['main', 'thread']);

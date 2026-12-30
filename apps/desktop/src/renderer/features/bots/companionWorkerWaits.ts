@@ -9,6 +9,7 @@ import {
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { getCurrentAuthDeviceId, subscribeCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getSessionAttentionKinds } from '@/lib/sessionAttentionStore';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -47,12 +48,16 @@ function hasFailed(sessionId: string, deviceId: string | null): boolean {
     && !makerChatStore.getRunningSnapshot().get(sessionId)?.isRunning;
 }
 
+function localSessions(): readonly Session[] {
+  return sessionsStore.getByFilter('active') ?? sessionsStore.getByFilter('all') ?? [];
+}
+
 function collectAttentionWorkers(): AttentionWorker[] {
   const result: AttentionWorker[] = [];
   const known = new Set<string>();
   const deviceNames = new Map(remoteProjectsStore.getDeviceList().map((device) => [device.deviceId, device.deviceName]));
   const listed = [
-    ...(sessionsStore.getByFilter('active') ?? sessionsStore.getByFilter('all') ?? []),
+    ...localSessions(),
     ...remoteProjectsStore.getVisibleMergedRemoteSessions(),
   ];
   const listedByKey = new Map(listed.map((session) => [`${session.deviceLinkDeviceId ?? ''}:${session.id}`, session]));
@@ -107,6 +112,10 @@ function collectAttentionWorkers(): AttentionWorker[] {
 
 function attentionInputs(): readonly unknown[] {
   const projections = listRetainedWorkerProjections();
+  const workerIds = [
+    ...projections.flatMap(([, { workers }]) => workers.map((worker) => worker.executionDevice?.remoteSessionId ?? worker.sessionId)),
+    ...localSessions().filter((session) => session.orcaRole === 'worker').map((session) => session.id),
+  ];
   return [
     sessionsStore.getByFilter('active') ?? sessionsStore.getByFilter('all'),
     remoteProjectsStore.getVisibleMergedRemoteSessions(),
@@ -116,8 +125,7 @@ function attentionInputs(): readonly unknown[] {
     makerChatStore.getRunningSnapshot(),
     getRemoteSessionActivityRevision(),
     ...projections.flat(),
-    ...projections.flatMap(([, { workers }]) => workers.map((worker) =>
-      isLocalSessionWaiting(worker.executionDevice?.remoteSessionId ?? worker.sessionId))),
+    ...workerIds.map(isLocalSessionWaiting),
   ];
 }
 

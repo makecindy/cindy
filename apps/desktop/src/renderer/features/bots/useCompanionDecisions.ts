@@ -98,6 +98,10 @@ export interface CollectedDecisionSources {
   failed: DecisionSource[];
 }
 
+function companionTasks(summary: DecisionSourceInput['summary']) {
+  return [...(summary?.inbox ?? []), ...(summary?.working ?? [])];
+}
+
 export function collectDecisionSources(input: DecisionSourceInput): CollectedDecisionSources {
   const sources = new Map<string, DecisionSource>();
   const failed = new Map<string, DecisionSource>();
@@ -121,7 +125,7 @@ export function collectDecisionSources(input: DecisionSourceInput): CollectedDec
       });
     }
   };
-  const tasks = [...(input.summary?.inbox ?? []), ...(input.summary?.working ?? [])];
+  const tasks = companionTasks(input.summary);
   const localTasks = new Map<string, Session>(tasks.filter(({ session }) => !session.deviceLinkDeviceId)
     .map(({ session }) => [session.id, session]));
 
@@ -150,14 +154,15 @@ export function collectDecisionSources(input: DecisionSourceInput): CollectedDec
   for (const { session, status } of tasks) {
     const deviceId = session.deviceLinkDeviceId ?? null;
     addWorkers(session.id, deviceId, session.title);
-    if (status === 'awaiting' || status === 'error') {
+    const waiting = status === 'awaiting' || (!deviceId && input.waitingSessionIds.has(session.id));
+    if (waiting || status === 'error') {
       add({
         sessionId: session.id,
         contentSessionId: session.id,
         deviceId,
         deviceName: session.deviceLinkDeviceName ?? null,
         title: session.title,
-        waiting: status === 'awaiting',
+        waiting,
         fallback: input.workersByLead.get(leadKey(session.id, deviceId))?.some((worker) => !worker.failed) ? 'lead' : undefined,
         hostUncertain: Boolean(session.remoteHostId),
       });
@@ -290,7 +295,9 @@ export function useCompanionDecisions(
   const ownRemoteBots = useMemo(() => remoteBots.filter((bot) => keyOf(bot) === companionKey), [remoteBots, keyOf, companionKey]);
   const localSessionIds = useMemo(() => localBotActivitySessionIds(ownBots), [ownBots]);
   const activities = useAgentIslandActivitiesFor(localSessionIds);
-  const waitingSessionIds = useWaitingSessionIds(localSessionIds);
+  const waitCandidates = useMemo(() => [...new Set([...localSessionIds, ...companionTasks(summary)
+    .filter(({ session }) => !session.deviceLinkDeviceId).map(({ session }) => session.id)])], [localSessionIds, summary]);
+  const waitingSessionIds = useWaitingSessionIds(waitCandidates);
   const workersByLead = useAttentionWorkersByLead();
   const storeRevision = useSyncExternalStore(
     subscribeCompanionDecisionStore, getCompanionDecisionRevision, getCompanionDecisionRevision);
