@@ -3296,6 +3296,10 @@
       "value": "Arrêter le partage"
     },
     {
+      "name": "guest_switch_discard",
+      "value": "Ouvrir une autre tâche supprimera le brouillon et les pièces jointes. Continuer ?"
+    },
+    {
       "name": "guest_leave_confirm",
       "value": "Vous n’aurez plus accès à cette tâche partagée. Quitter maintenant ?"
     },

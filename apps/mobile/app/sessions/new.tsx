@@ -530,6 +530,7 @@ import { getCachedProviderShareCatalogs } from '@/device-link/providerShareCatal
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  isHostModelGroupFallbackBlocked,
   bindHostModelGroupSession,
   buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
@@ -5658,10 +5659,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               if (!isCurrentOwner() || !ensureDeviceAlive()) return 'cancelled';
               if (!modelGroupResult) return null;
               const routedDraft = applyHostModelGroupRoute(baseDraft, modelGroupResult);
-              const belowReserveBlocked = modelGroupResult.outcome === 'unavailable'
-                && modelGroupResult.skipped?.some((entry) =>
-                  entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined));
-              if (belowReserveBlocked || (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim())) {
+              if (isHostModelGroupFallbackBlocked(modelGroupResult, baseDraft, deviceProvidersRef.current.providers) || (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim())) {
                 throw new Error(
                   hostModelGroupUnavailableText(
                     modelGroupResult,
@@ -6321,10 +6319,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         return;
       }
       const goalModeRouted = goalModelGroupResult?.outcome === 'routed';
-      const goalBelowReserveBlocked = goalModelGroupResult?.outcome === 'unavailable'
-        && goalModelGroupResult.skipped?.some((entry) =>
-          entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined));
-      if (goalBelowReserveBlocked) {
+      const goalBaseDraft = applyPluginEnginePick(applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
+      if (goalModelGroupResult && isHostModelGroupFallbackBlocked(goalModelGroupResult, goalBaseDraft, deviceProvidersRef.current.providers)) {
         setGoalError(
           hostModelGroupUnavailableText(
             goalModelGroupResult,
@@ -6429,9 +6425,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
 
       sessionId = createNewSessionId();
-      let effectiveDraft = applyPluginEnginePick(
-        applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
-      effectiveDraft = applyHostModelGroupRoute(effectiveDraft, goalModelGroupResult);
+      let effectiveDraft = applyHostModelGroupRoute(goalBaseDraft, goalModelGroupResult);
       if (
         worktreeIntent.applicable
         && worktreeIntent.enabled
