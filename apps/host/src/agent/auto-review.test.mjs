@@ -7,11 +7,14 @@ import path from 'node:path';
 
 import { createHostAgentGraph } from './runtime.ts';
 import { createHostAutoReview } from './auto-review.ts';
+import { readHostCodexAccountUsage, retireHostCodexAccountUsage } from './codexAccountUsageCore.ts';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { getModelAccessCredentialsStore } from '../../../desktop/src/main/model-access/credentialsStore.ts';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
-import { setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { updatePool } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { recordCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.ts';
+import { getActiveCatalog, setActiveCatalog, setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { resolveAutoReviewDecision, withAutoReviewContext } from '../../../../packages/maker-core/src/agents/shared/auto-review-decision.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
@@ -42,7 +45,7 @@ async function mockGateway(t) {
   return { url: `http://127.0.0.1:${server.address().port}`, requests, set(fn) { answer = fn; } };
 }
 
-async function fixture(t, { credential = 'fake-gateway-key', customChain, hasQueuedWorkerUserInput } = {}) {
+async function fixture(t, { credential = 'fake-gateway-key', customChain, hasQueuedWorkerUserInput, bridge } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-auto-review-'));
   t.after(() => { configureHostOwner({ userDataDir: profile, ownerId: null }); fs.rmSync(profile, { recursive: true, force: true }); });
   configureHostOwner({ userDataDir: profile, ownerId: 'auto-review-owner' });
@@ -63,7 +66,7 @@ async function fixture(t, { credential = 'fake-gateway-key', customChain, hasQue
       oauth: { readCachedGenericOAuthAccessToken: () => null },
       readKey: () => null,
     },
-    bridge: () => null,
+    bridge: bridge ?? (() => null),
     hasQueuedWorkerUserInput,
     logger: silent,
   });
@@ -245,3 +248,48 @@ test('a failing native Auto classifier moves an Auto Claude task to the Cindy re
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.deepEqual(switched, ['auto-task']);
 });
+
+for (const [selected, fallback, expected, retire] of [[10, 80, 0], [80, 10, 1], [35, 80, 0], [75, 80, 1, true]]) {
+  test(`remote text reserve uses selected login at ${selected}% instead of default at ${fallback}%${retire ? ' with login change' : ''}`, async t => {
+    t = lifoCleanup(t);
+    const providerId = 'extra-login';
+    const model = 'gpt-5.5';
+    const authenticated = [];
+    let credentialChecks = 0;
+    const { review } = await fixture(t, { bridge: () => ({
+      async getChatgptBridgeAuthForDispatch(id) {
+        authenticated.push(id);
+        return { accessToken: 'fixture', accountId: 'fixture', canDispatch: () => { credentialChecks++; return false; } };
+      },
+    }) });
+    const previous = getActiveCatalog();
+    t.after(() => setActiveCatalog(previous));
+    setActiveCatalog({ ...previous, providers: [...previous.providers, {
+      id: providerId, name: 'Extra', source: 'user', agents: ['codex'], auth: { method: 'oauth', native: 'codex' },
+      routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
+      models: { codex: [{ id: model, name: model, contextWindow: 272000 }] },
+    }] });
+    await updatePool('openai', () => ({
+      strategy: 'order', disconnected: false, accounts: [{ id: 'default', paused: false, weight: 1 }],
+    }));
+    for (const [id, remaining] of [[providerId, selected], ['openai', fallback]]) {
+      await recordCodexAccountUsageSnapshot({
+        source: 'codex-app-server', limitId: 'codex', updatedAt: Date.now(),
+        primary: { usedPercent: 100 - remaining, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 },
+      }, id);
+      assert.equal((await readHostCodexAccountUsage(id)).primary.usedPercent, 100 - remaining);
+    }
+    let dispatches = 0;
+    const result = await review.oneShot.requestExplicitUtilityText('fixture', {
+      source: 'remote-text', providerId, model, agentKind: 'codex', reservePercent: 35,
+      beforeDispatch: async () => {
+        dispatches++;
+        if (retire) await retireHostCodexAccountUsage(providerId, async () => {});
+        return dispatches === 1;
+      },
+    });
+    assert.equal(dispatches, expected, JSON.stringify(result));
+    assert.deepEqual(authenticated, expected ? [providerId] : []);
+    assert.equal(credentialChecks, retire ? 0 : expected);
+  });
+}

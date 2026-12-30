@@ -2,7 +2,7 @@ import { HostConnectionNotice } from '@/components/HostConnectionNotice';
 import { AppPreferenceControl } from './components/AppPreferenceControl';
 import { AppWindowSync } from './components/layout/AppWindowSync';
 import { readLocalWorkerCreationSelection } from './state/workerCreationPrefs';
-import { useModelFavoritesHost } from './state/useModelFavoritesHost';
+import { syncHostModelFavoritesForActiveOwner, useModelFavoritesHost } from './state/useModelFavoritesHost';
 import { useComposerDraftHost } from './state/useComposerDraftHost';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from './contexts/dataOwnerGeneration';
 import { RouterProvider } from 'react-router-dom';
@@ -42,6 +42,7 @@ import { installGithubStarPrompt } from '@/lib/githubStarPrompt';
 import { createGithubStarPromptEnvironment } from '@/lib/githubStarPromptHost';
 import { ToastContainer } from '@/components/ui/toast';
 import { Tooltip } from '@/components/ui/tooltip';
+import { RepositoryTrustHost } from '@/components/new-chat/RepositoryTrustHost';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { FindInPageBar } from '@/components/find-in-page/FindInPageBar';
 import { useVimModeEnabled } from '@/lib/vimModePreference';
@@ -246,6 +247,10 @@ function MakerBootstrap() {
       locale: effectiveLocale });
   }, [canEnterApp, mode, dataOwnerId, dataOwnerGeneration, dataOwnerRecoveryEpoch, effectiveLocale]);
   useNewMakerPrefsOwnerResync(syncNewMakerPrefs, syncWorkerPrefs);
+  useEffect(() => {
+    if (window.electronAPI?.hostClientMode !== true) return;
+    void syncHostModelFavoritesForActiveOwner(true);
+  }, [dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration]);
   return null;
 }
 
@@ -399,6 +404,9 @@ export function App() {
                 ...(fast !== undefined ? { fastMode: fast } : {}),
               });
             }
+            if (modelGroup !== undefined) {
+              applyRemoteDraftModelGroupPreference(modelGroup);
+            }
             if (permissionMode !== undefined) {
               setDraftPermissionMode(permissionMode);
             }
@@ -417,6 +425,9 @@ export function App() {
             fast,
             markModelChoice: active && markModelChoice !== false,
           });
+          if (active && modelGroup !== undefined) {
+            applyRemoteDraftModelGroupPreference(modelGroup);
+          }
           if (active && permissionMode !== undefined) {
             setDraftPermissionMode(permissionMode);
           }
@@ -540,6 +551,7 @@ export function App() {
                               <PluginModelPickerHost />
                               <LocalAgentConfirmationHost />
                               <MainConfirmationHost />
+                              <RepositoryTrustHost />
                               <RemoteControlConsentHost />
                               <ForgeOidcInstallConfirmHost />
                               <GhostInstallConsentHost />

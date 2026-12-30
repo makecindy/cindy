@@ -38,7 +38,13 @@ export {
   resolveReviewReadPath,
   type ReviewReadGrant,
 } from './agents/shared/review-read-scope.js';
-export { isReviewSensitiveCredentialPath, isSensitiveCredentialPath } from './agents/shared/sensitive-credential-paths.js';
+export {
+  isReviewSensitiveCredentialPath,
+  isReviewSensitiveCredentialPathWithinAnyRoot,
+  isReviewSensitiveCredentialPathWithinRoot,
+  isReviewSensitiveCredentialRoot,
+  isSensitiveCredentialPath,
+} from './agents/shared/sensitive-credential-paths.js';
 export { GITHUB_READ_ONLY_QUERIES, isReadOnlyGithubQueryArgs, permitsProjectQuery, resolveProjectQueryToolInput } from './agents/shared/project-query.js';
 export {
   buildStartupContextFootprint,

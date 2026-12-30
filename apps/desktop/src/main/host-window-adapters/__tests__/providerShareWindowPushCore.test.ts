@@ -27,6 +27,7 @@ function harness() {
     role: (window: (typeof windows)[number]) => window.role,
     currentOwner: () => state.owner,
     focusMain: () => windows.find(window => window.name === state.focused) ?? null,
+    openProviders: vi.fn(),
     notify: vi.fn((_title: string, _body: string, onClick: () => void) => { clicks.push(onClick); }),
     translate: (key: string, params: Readonly<Record<string, string>>) => `${key}${JSON.stringify(params)}`,
     notesChanged: vi.fn(() => true),
@@ -132,6 +133,41 @@ describe('provider share window push', () => {
     h.clicks[0]();
     expect(h.sent('main')).toEqual([]);
     expect(h.sent('side')).toEqual([]);
+  });
+
+  it('announces single and aggregated invitation notices on RECEIVED_CHANGED and opens providers on click while owner matches', () => {
+    const h = harness();
+    expect(h.push.receive(
+      PROVIDER_SHARE_IPC.RECEIVED_CHANGED,
+      envelope(1, [], { notice: { kind: 'invitation', name: 'Ada', provider: 'Claude' } }),
+      OWNER,
+    )).toBe(true);
+    expect(h.push.receive(
+      PROVIDER_SHARE_IPC.RECEIVED_CHANGED,
+      envelope(2, [{ shareId: 'x-1' }], { notice: { kind: 'invitation-multiple', name: '', provider: '', count: 3 } }),
+      OWNER,
+    )).toBe(true);
+    expect(h.sent('main')).toEqual([
+      [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, [], OWNER],
+      [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, [{ shareId: 'x-1' }], OWNER],
+    ]);
+    expect(h.sent('side')).toEqual([
+      [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, [], OWNER],
+      [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, [{ shareId: 'x-1' }], OWNER],
+    ]);
+    expect(h.ports.notify.mock.calls.map(([title, body]) => [title, body])).toEqual([
+      ['providerShare.notification.invitationTitle{"name":"Ada","provider":"Claude"}', 'providerShare.notification.invitationBody{}'],
+      ['providerShare.notification.invitationMultipleTitle{"count":"3"}', 'providerShare.notification.invitationBody{}'],
+    ]);
+    h.clicks[0]!();
+    h.clicks[1]!();
+    expect(h.ports.openProviders).toHaveBeenCalledTimes(2);
+    h.state.owner = { ...OWNER, ownerGeneration: 9 };
+    h.clicks[0]!();
+    expect(h.ports.openProviders).toHaveBeenCalledTimes(2);
+    expect(parseProviderShareHostPush(PROVIDER_SHARE_IPC.OWNED_CHANGED, envelope(3, null, { notice: { kind: 'invitation', name: 'Ada', provider: 'Claude' } }))).toBeNull();
+    expect(parseProviderShareHostPush(PROVIDER_SHARE_IPC.RECEIVED_CHANGED, envelope(4, [], { notice: { kind: 'invitation-multiple', name: '', provider: '', count: 1 } }))).toBeNull();
+    expect(parseProviderShareHostPush(PROVIDER_SHARE_IPC.RECEIVED_CHANGED, envelope(5, [], { notice: { kind: 'invitation-multiple', name: '', provider: '', count: 2.5 } }))).toBeNull();
   });
 
   it('forwards notes changes only for the live owner without broadcasting them itself', () => {

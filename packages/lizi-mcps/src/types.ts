@@ -312,6 +312,7 @@ export interface SchedulerHookScriptService {
     workingDir?: string;
     currentCommand?: string;
     keepCurrentLocation?: boolean;
+    timeoutMs?: number;
     providerId?: string;
     agentKind?: AgentKind;
     model?: string;
@@ -808,6 +809,7 @@ export type LiziMcpCallerKind = 'root' | 'descendant' | 'unknown';
 
 export interface LiziMcpSessionContext {
   agentKind: string;
+  claudeToolSearch?: string;
   workingDir: string;
   deviceId?: string;
   startupCatalogKey?: object;
@@ -833,6 +835,7 @@ export interface CodexHttpMcpConfig {
 
 export interface LiziMcpProvider {
   name: string;
+  readonly compactWhenClaudeToolSearchDisabled?: boolean;
   capability?: {
     title: string;
     description: string;

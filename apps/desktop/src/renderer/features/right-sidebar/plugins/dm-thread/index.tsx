@@ -4,13 +4,19 @@ import {
   hydrateDmThreadTabState,
   type DmThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
+import { useDmTopicTitle } from '@/features/bots/dmTopicTitle';
 import { supersedeDmThreadOpenFor } from '../../lib/dmThreadOpenIntent';
 import { registerTabKind } from '../../registry';
-import type { TabKindPlugin } from '../../types';
+import type { TabKindPlugin, TabPillRenderProps } from '../../types';
 
 const DmThreadTabBody = lazy(() =>
   import('./DmThreadTabBody').then((module) => ({ default: module.DmThreadTabBody })),
 );
+
+function DmThreadTabPillTitle({ state, t }: TabPillRenderProps<DmThreadTabState>) {
+  const title = useDmTopicTitle(state.threadSessionId, state.deviceId);
+  return <>{title || state.title || t('bots.groupChat.server.topic')}</>;
+}
 
 const dmThreadPlugin: TabKindPlugin<DmThreadTabState> = {
   kind: 'dm-thread',
@@ -22,7 +28,7 @@ const dmThreadPlugin: TabKindPlugin<DmThreadTabState> = {
     enabled: true,
     hiddenFromMenu: true,
   },
-  TabPillTitle: ({ state, t }) => <>{state.title || t('bots.groupChat.server.topic')}</>,
+  TabPillTitle: DmThreadTabPillTitle,
   TabPillIcon: () => <MessagesSquare size={13} />,
   TabBody: DmThreadTabBody,
   defaultState: () => ({ botId: '', rootSessionId: '', rootClientId: '' }),
