@@ -40,6 +40,7 @@ import { BrowserWindow, ipcMain as ipcMainType, type IpcMain, shell } from 'elec
 import './WorktreeManagerPorts.desktop.js';
 configureWorktreeCleanupFs(originalFs.promises);
 configureWorktreeCleanupRuntimeGuard(withLegacyWorktreeRuntimeGuard);
+import { readAgentSparseProfiles } from './agentSparseProfiles.js';
 import * as WorktreeManager from './WorktreeManager';
 import * as worktreeStore from './worktreeStore';
 import {
@@ -437,6 +438,11 @@ export function registerWorktreeIpc(
     const baseRepo = requireString(body.baseRepo, 'baseRepo');
     if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
       throwIpcError('INVALID_PARAMS', 'Invalid repository path');
+    }
+    if (isDeviceLinkInvoke() && body.includeDetails === true) {
+      const result = await readAgentSparseProfiles(baseRepo);
+      if (!result.ok) throwIpcError('INVALID_PARAMS', result.message);
+      return result;
     }
     return WorktreeManager.listWorktreeSparseProfiles(baseRepo);
   });

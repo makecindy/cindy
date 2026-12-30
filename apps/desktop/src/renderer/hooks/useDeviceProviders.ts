@@ -67,6 +67,7 @@ const EMPTY_PAYLOAD: DeviceProvidersPayload = { providers: [] };
 const cache = new Map<string, DeviceProvidersPayload>();
 const lastCheckedAt = new WeakMap<DeviceProvidersPayload, number>();
 const confirmedReadStartedAt = new WeakMap<DeviceProvidersPayload, number>();
+const shareReads = new WeakMap<DeviceProvidersPayload, { owner: ReturnType<typeof getDataOwnerGeneration>; startedAt: number }>();
 const displayCache = new Map<string, DeviceProvidersPayload>();
 const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const subscriptionFetchedAt = new Map<string, number>();
@@ -229,6 +230,7 @@ function recheckWhenRecovered(deviceId: string): void {
 
 function keepCachedAfterFailedCheck(deviceId: string, cached: DeviceProvidersPayload): DeviceProvidersPayload {
   confirmedReadStartedAt.delete(cached);
+  shareReads.delete(cached);
   if (lastCheckedAt.has(cached)) lastCheckedAt.set(cached, Date.now());
   else recheckWhenRecovered(deviceId);
   return cached;
@@ -384,6 +386,9 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           && (cached ? !lastCheckedAt.has(cached) : parseModelCatalogKey(deviceId) !== null);
         if (!stillUnchecked) lastCheckedAt.set(payload, Date.now());
         if (payload.providerContinuity?.stale === false) confirmedReadStartedAt.set(payload, requestedAt.mono);
+        if (deviceId.startsWith('share:') && !payload.providerContinuity?.stale) {
+          shareReads.set(payload, { owner: startOwner, startedAt: requestedAt.mono });
+        }
         cache.set(deviceId, payload);
         displayCache.set(deviceId, payload);
         if (deviceId.startsWith('share:') && payload.providers.some(provider => !!provider.subscriptionFastPolicy))
@@ -595,6 +600,12 @@ export function getCachedDeviceProviders(
 ): DeviceProvidersPayload | null {
   if (!expiry.valid(deviceId)) return null;
   return cache.get(deviceId) ?? (options?.allowRetainedDisplay ? displayCache.get(deviceId) ?? null : null);
+}
+
+export function isCurrentShareCatalog(deviceId: string, payload: DeviceProvidersPayload, since: number): boolean {
+  const read = shareReads.get(payload);
+  return !!read && isDataOwnerGenerationCurrent(read.owner) && read.startedAt > since
+    && lastCheckedAt.has(payload) && getCachedDeviceProviders(deviceId) === payload;
 }
 
 export function hasDeviceProvidersInterest(deviceId: string): boolean {

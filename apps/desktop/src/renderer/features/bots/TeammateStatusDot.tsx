@@ -45,6 +45,9 @@ export function TeammateStatusDot({
       t('sidebar.teammateUnreadMessageCount', { count: unreadCount }),
       ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : []),
     ].join(' · ');
+    const isOverflow = formattedCount.length >= 3;
+    const hasTrailingPlus = formattedCount.endsWith('+');
+    const countDigits = hasTrailingPlus ? formattedCount.slice(0, -1) : formattedCount;
     return (
       <span
         role="img"
@@ -56,10 +59,14 @@ export function TeammateStatusDot({
         className={cn(
           'teammate-unread-pill pointer-events-none shrink-0',
           formattedCount.length === 1 && 'teammate-unread-pill-single',
+          isOverflow && 'teammate-unread-pill-overflow',
           mentioned && 'teammate-unread-pill-mention',
         )}
       >
-        <span aria-hidden>{formattedCount}</span>
+        <span aria-hidden>
+          {countDigits}
+          {hasTrailingPlus ? <span className="teammate-unread-pill-plus">+</span> : null}
+        </span>
       </span>
     );
   }

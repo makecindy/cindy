@@ -111,8 +111,8 @@ import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/make
 import { attachmentPreviewKind, hasVideoCover, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { AuthorizationMessageCard } from './AuthorizationMessageCard';
 import { AskUserHistoryCard, type AskUserFollowUpSubmission } from './AskUserHistoryCard';
+import { findHistoryMobileAskSourceTarget } from './askUserContextMessages';
 import {
-  findAskQuestionContextTarget,
   type AskQuestionContextMessage,
   type AskUserFollowUpEntry,
 } from '@cindy/maker-shared/interaction';
@@ -905,20 +905,23 @@ function usePositionBoundHandler<Event, Position>(
   return useMemo(() => bindReadingPosition(runForPosition, position), [runForPosition, position]);
 }
 
-function createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey }: {
+function createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey, focusRunKey }: {
   actions: MessageActions;
   companionContinuationKeys: ReadonlySet<string>;
   focusedItemKey: string | null | undefined;
+  focusRunKey: string | null;
 }) {
   return ({ item }: { item: MobileMessageRenderItem }) => {
     if (__DEV__ || mobileDebugEnabled()) recordMobileMessageRenderItem();
+    const isFocused = item.key === focusedItemKey;
     return (
       <DisclosureRow rowKey={item.key}>
         <SidebarRowLayout />
         <RenderListItemView
           actions={actions}
           companionTurnContinuation={companionContinuationKeys.has(item.key)}
-          focused={item.key === focusedItemKey}
+          focused={isFocused}
+          focusExpandKey={isFocused ? focusRunKey : null}
           item={item}
         />
       </DisclosureRow>
@@ -4888,8 +4891,8 @@ export function MessageRenderer(incomingProps: {
   }, [silentTurns, queueSilentTurnRelease, listRevealed, payload, isAwayFromBottom, inlineEditorCount, focusedItemKey, historyActive]);
 
   const renderMessageItem = useMemo(
-    () => createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey }),
-    [actions, focusedItemKey, companionContinuationKeys],
+    () => createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey, focusRunKey }),
+    [actions, focusedItemKey, focusRunKey, companionContinuationKeys],
   );
   const messageListExtraData = useMemo(
     () => ({
@@ -5142,11 +5145,13 @@ const RenderItemView = memo(function RenderItemView({
   groupTimestamp,
   actions,
   focused = false,
+  focusExpandKey = null,
 }: {
   item: MobileMessageRenderItem | MobileWorkChildItem;
   groupTimestamp?: number;
   actions: MessageActions & { firstUserMessageClientId?: string };
   focused?: boolean;
+  focusExpandKey?: string | null;
 }) {
   const styles = useThemedStyles(makeStyles);
   const systemCardUserItem = useMemo(
@@ -5243,7 +5248,7 @@ const RenderItemView = memo(function RenderItemView({
       node = item.teammateJournal ? (
         <TeammateProcessCard item={item} actions={actions} />
       ) : (
-        <WorkGroupCard item={item} actions={actions} />
+        <WorkGroupCard item={item} actions={actions} focusExpandKey={focusExpandKey} />
       );
       break;
     case 'subagent_group':
@@ -5400,11 +5405,12 @@ function ListSizeHold({ holdRef }: { holdRef: RefObject<(() => void) | null> }) 
   return null;
 }
 
-const SilentTurnMessage = memo(function SilentTurnMessage({ item, actions, continuation, focusTarget }: {
+const SilentTurnMessage = memo(function SilentTurnMessage({ item, actions, continuation, focusTarget, focusExpandKey = null }: {
   item: MobileMessageRenderItem;
   actions: MessageActions;
   continuation: boolean;
   focusTarget: SilentTurnFocusTarget | null;
+  focusExpandKey?: string | null;
 }) {
   const itemActions = useMessageRowActions(actions, item.key, continuation);
   const viewRef = useRef<ViewInstance | null>(null);
@@ -5418,7 +5424,7 @@ const SilentTurnMessage = memo(function SilentTurnMessage({ item, actions, conti
   }, [focusTarget]);
   return (
     <View ref={viewRef} collapsable={false}>
-      <RenderItemView actions={itemActions} focused={focusTarget !== null} item={item}
+      <RenderItemView actions={itemActions} focused={focusTarget !== null} focusExpandKey={focusExpandKey} item={item}
         groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </View>
   );
@@ -5445,11 +5451,15 @@ function SilentTurnsCard({ item, actions }: { item: MobileSilentTurnsItem; actio
       <SilentTurns item={item} gate={gate} revealKey={focused ? focusRunKey : null}
         hostDeviceId={actions.remoteDeviceId} followOpening={followOpening}
         headerStyle={actions.companionAvatar ? styles.companionAvatarInset : undefined}
-        renderItem={child => (
-          <SilentTurnMessage key={child.key} item={child} actions={actions}
-            continuation={continuationKeys.has(child.key)}
-            focusTarget={focused && child.key === focusedItemKey ? focusTarget : null} />
-        )} />
+        renderItem={child => {
+          const isChildFocused = focused && child.key === focusedItemKey;
+          return (
+            <SilentTurnMessage key={child.key} item={child} actions={actions}
+              continuation={continuationKeys.has(child.key)}
+              focusTarget={isChildFocused ? focusTarget : null}
+              focusExpandKey={isChildFocused ? focusRunKey : null} />
+          );
+        }} />
     </View>
   );
 }
@@ -5458,11 +5468,13 @@ const RenderListItemView = memo(function RenderListItemView({
   item,
   actions,
   focused,
+  focusExpandKey = null,
   companionTurnContinuation,
 }: {
   item: MobileMessageRenderItem;
   actions: MessageActions & { firstUserMessageClientId?: string };
   focused: boolean;
+  focusExpandKey?: string | null;
   companionTurnContinuation: boolean;
 }) {
   const historyActive = useMessageHistoryActive();
@@ -5478,7 +5490,7 @@ const RenderListItemView = memo(function RenderListItemView({
     <GeneratedImagesShownOutsideContext.Provider value>
     <FullscreenVideoRow.Provider value={item.key}>
     <TableDocumentRow rowKey={item.key}>
-      <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
+      <RenderItemView actions={itemActions} focused={focused} focusExpandKey={focusExpandKey} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
     </FullscreenVideoRow.Provider>
     </GeneratedImagesShownOutsideContext.Provider>
@@ -6271,12 +6283,11 @@ function MessageBubble({
           requestId={item.message.askUserCard.requestId}
           sourceContextTarget={
             actions.askUserContextMessages
-              ? findAskQuestionContextTarget(actions.askUserContextMessages, {
+              ? findHistoryMobileAskSourceTarget(actions.askUserContextMessages, {
                   messageClientId: item.message.source.clientId,
                   persistId: item.message.source.id,
                   requestId: item.message.askUserCard.requestId,
                   questions: item.message.askUserCard.classification.items.map((entry) => entry.question),
-                  isPending: false,
                 })
               : null
           }
@@ -7575,10 +7586,12 @@ function WorkGroupCard({
   item,
   actions,
   onExpandSummary,
+  focusExpandKey = null,
 }: {
   item: MobileWorkGroupItem;
   actions: MessageActions & { firstUserMessageClientId?: string };
   onExpandSummary?: () => void;
+  focusExpandKey?: string | null;
 }) {
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
@@ -7664,6 +7677,18 @@ function WorkGroupCard({
     explorationSummary,
   ].filter(Boolean).join(' · ');
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
+  const lastFocusExpandKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusExpandKey) {
+      lastFocusExpandKeyRef.current = null;
+      return;
+    }
+    if (focusExpandKey === lastFocusExpandKeyRef.current) return;
+    lastFocusExpandKeyRef.current = focusExpandKey;
+    if (!expanded && !liveHeadless) {
+      onToggle();
+    }
+  }, [expanded, focusExpandKey, liveHeadless, onToggle]);
   const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
   const disclosureKey = `work-group:${item.key}`;
   useEffect(() => () => releaseTurnTopAnchor?.(null, disclosureKey), [disclosureKey, releaseTurnTopAnchor]);
@@ -7734,8 +7759,8 @@ function WorkGroupCard({
   const tailRows = tailCount > 0 ? (
     <View style={styles.stackSmall} testID="message.workFoldTail">
       {item.children.slice(item.children.length - tailCount).map((child) => (child.type === 'work_group'
-        ? <WorkGroupCard key={child.key} item={child} actions={childActions} onExpandSummary={isStreaming ? expandSummaryFromPreview : undefined} />
-        : <RenderItemView key={child.key} item={child} actions={childActions} />))}
+        ? <WorkGroupCard key={child.key} item={child} actions={childActions} focusExpandKey={focusExpandKey} onExpandSummary={isStreaming ? expandSummaryFromPreview : undefined} />
+        : <RenderItemView key={child.key} item={child} actions={childActions} focusExpandKey={focusExpandKey} />))}
     </View>
   ) : null;
   const stepsAndTail = runningToolSteps.length > 0 && tailRows ? (
@@ -7808,7 +7833,7 @@ function WorkGroupCard({
                   </View>
                 );
               }
-              return <RenderItemView key={child.key} item={child} actions={childActions} />;
+              return <RenderItemView key={child.key} item={child} actions={childActions} focusExpandKey={focusExpandKey} />;
             })}
           </View>
         )}
