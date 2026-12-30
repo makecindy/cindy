@@ -6217,6 +6217,25 @@ function isoFromEpochMs(value: unknown, fallbackMs = Date.now()): string {
   return new Date(ms).toISOString();
 }
 
+function hasToolResultForOccurrenceAfter(
+  messages: readonly ChatMessage[],
+  toolUseIdx: number,
+  toolUseId: string,
+  parentToolUseId: string | undefined,
+): boolean {
+  for (let i = toolUseIdx + 1; i < messages.length; i += 1) {
+    const row = messages[i];
+    if (
+      row.role === 'tool_result' &&
+      row.toolUseId === toolUseId &&
+      (!row.parentToolUseId || row.parentToolUseId === parentToolUseId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function upsertToolResultMessage(
   state: SessionChatState,
   persistId: string,
@@ -7137,20 +7156,82 @@ export function handleStreamEvent(
         role: 'tool_use', content: event.data,
       });
 
-      const { mcpToolName } = (event.data ?? {}) as { mcpToolName?: unknown };
+      const eventData = (event.data ?? {}) as {
+        mcpToolName?: unknown;
+        runtimeActivity?: unknown;
+        acpInputPatch?: unknown;
+      };
+      const { mcpToolName } = eventData;
+      const isSnapshot = eventData.runtimeActivity === 'snapshot';
+      const isAcpInputPatch = eventData.acpInputPatch === true;
+      const parentToolUseId =
+        typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid
+          ? incomingMeta.parentUuid
+          : undefined;
       const finalized = isSubagentStream ? state : finalizeStreamingInState(state);
       const clientId = event.persistId ?? crypto.randomUUID();
 
-      const existingUpdatableToolIdx =
-        toolName === 'update_plan' || toolName === 'web_search' || toolName === 'sleep'
-          ? finalized.messages.findIndex(
-              (m) => m.role === 'tool_use' && m.toolName === toolName && m.toolUseId === toolUseId,
+      if (isAcpInputPatch) {
+        const patchIdx = toolUseId
+          ? finalized.messages.findLastIndex(
+              (m) =>
+                m.role === 'tool_use' &&
+                m.toolUseId === toolUseId &&
+                (m.parentToolUseId ?? undefined) === parentToolUseId,
             )
+          : -1;
+        if (
+          patchIdx < 0 ||
+          (event.persistId && finalized.messages[patchIdx].clientId !== event.persistId) ||
+          hasToolResultForOccurrenceAfter(finalized.messages, patchIdx, toolUseId!, parentToolUseId)
+        ) {
+          return finalized;
+        }
+        const assistantMetaFields = getAssistantMetaFields();
+        const messages = finalized.messages.slice();
+        messages[patchIdx] = {
+          ...messages[patchIdx],
+          content: formatToolUseSummary(toolName, input),
+          toolName,
+          ...(typeof mcpToolName === 'string' ? { mcpToolName } : {}),
+          toolInput: input,
+          acp,
+          ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
+        };
+        return {
+          ...finalized,
+          messages,
+        };
+      }
+
+      const candidateUpdatableIdx =
+        toolUseId && (toolName === 'update_plan' || toolName === 'web_search' || toolName === 'sleep')
+          ? finalized.messages.findLastIndex(
+              (m) =>
+                m.role === 'tool_use' &&
+                m.toolName === toolName &&
+                m.toolUseId === toolUseId &&
+                (m.parentToolUseId ?? undefined) === parentToolUseId,
+            )
+          : -1;
+      const existingUpdatableToolIdx =
+        candidateUpdatableIdx >= 0 &&
+        (isSnapshot ||
+          (Boolean(event.source) &&
+            !acp &&
+            (!event.persistId || finalized.messages[candidateUpdatableIdx].clientId === event.persistId) &&
+            !hasToolResultForOccurrenceAfter(
+              finalized.messages,
+              candidateUpdatableIdx,
+              toolUseId!,
+              parentToolUseId,
+            )))
+          ? candidateUpdatableIdx
           : -1;
       if (existingUpdatableToolIdx >= 0) {
         const previous = finalized.messages[existingUpdatableToolIdx];
         if (toolName === 'update_plan' && !event.source &&
-            (event.data as { runtimeActivity?: unknown })?.runtimeActivity === 'snapshot' &&
+            isSnapshot &&
             (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) {
           skipCompactingFallback = true;
           return finalized;
@@ -7182,6 +7263,7 @@ export function handleStreamEvent(
         messages: appendMessage(finalized.messages, {
           clientId,
           role: 'tool_use',
+          ...(!event.source ? { persistedAgentKind: 'acp' } : {}),
           ...(remoteView && { remoteToolReceipt: {
             ...nextHistoryCacheReceipt(),
             workRevision: tail?.type === 'work' ? tail.summary.revision : undefined,
@@ -7200,9 +7282,7 @@ export function handleStreamEvent(
           ...(typeof incomingMeta?.model === 'string' && incomingMeta.model
             ? { model: incomingMeta.model }
             : {}),
-          ...(typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid
-            ? { parentToolUseId: incomingMeta.parentUuid }
-            : {}),
+          ...(parentToolUseId ? { parentToolUseId } : {}),
         }),
       };
     }
