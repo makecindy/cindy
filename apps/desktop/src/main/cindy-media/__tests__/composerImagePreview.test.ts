@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { crc32 } from 'node:zlib';
+import { crc32, deflateSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
@@ -9,10 +9,12 @@ import { resolveUserImageTileGeometry } from '@cindy/maker-shared/user-image-str
 import sharp, { type Sharp } from 'sharp';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
+import { markMediaReload } from '../../../shared/mediaReload';
 import * as thumbnails from '../../device-link/chatThumbnail';
 import { readIccCicp, readPngHdrChunks } from '../../hdrAvatarToSdr';
 import * as store from '../blobStore.desktop';
 import { registerCindyMediaProtocolHandler } from '../cindyMediaProtocol';
+import { renderLargeImage } from '../largeImageProcess';
 import { createComposerPreviewRenderer } from '../composerPreviewClient';
 
 const h = vi.hoisted(() => ({ dir: '', handle: vi.fn(), touch: vi.fn() }));
@@ -44,6 +46,142 @@ async function fixture(width = 1920, height = width / 2) {
 function hdrFixture(name: string) {
   return fs.readFileSync(new URL(`../../__tests__/fixtures/hdr-avatar/${name}`, import.meta.url));
 }
+
+it.each([
+  [4096, 4096],
+  [4000, 7500],
+  [12884, 23635],
+])('keeps the original on its own route when a %ix%i preview fails', async (width, height) => {
+  const { buffer } = await fixture(12, 8);
+  vi.spyOn(os, 'freemem').mockReturnValue(16 * 1024 ** 3);
+  const huge = Buffer.from(buffer);
+  huge.writeUInt32BE(width, 16);
+  huge.writeUInt32BE(height, 20);
+  const { url } = await store.writeBlob({ buffer: huge, mimeType: 'image/png' });
+  const large = vi.fn(async () => null);
+  const ordinary = vi.fn(async () => null);
+  registerCindyMediaProtocolHandler(ordinary, large);
+  const serve = h.handle.mock.calls.at(-1)![1] as typeof handler;
+  for (const kind of ['1', 'fit', 'thumb'] as const) {
+    const response = await serve(new Request(composerImagePreviewUrl(url, kind)));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.text()).toBe('');
+  }
+  expect(ordinary).not.toHaveBeenCalled();
+  expect(large).toHaveBeenCalledTimes(1);
+  expect(Buffer.from(await (await serve(new Request(url))).arrayBuffer())).toEqual(huge);
+});
+
+it('keeps reload marks out of preview parsing and the detail cache key', async () => {
+  vi.spyOn(os, 'freemem').mockReturnValue(16 * 1024 ** 3);
+  const { url } = await fixture(4096, 4096);
+  const large = vi.fn(async () => ({
+    fit: Buffer.from('fit'), hover: Buffer.from('hover'), thumb: Buffer.from('thumb'),
+  }));
+  registerCindyMediaProtocolHandler(undefined, large);
+  const serve = h.handle.mock.calls.at(-1)![1] as typeof handler;
+  const preview = composerImagePreviewUrl(url, 'thumb');
+  expect(await (await serve(new Request(markMediaReload(preview)))).text()).toBe('thumb');
+  const detail = { level: 0, x: 1, y: 2, columns: 2, rows: 1 };
+  const tile = composerImagePreviewUrl(url, detail);
+  for (const address of [markMediaReload(tile), markMediaReload(tile), tile]) {
+    const response = await serve(new Request(address));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.text()).toBe('fit');
+  }
+  expect(large).toHaveBeenCalledTimes(2);
+  expect(large).toHaveBeenLastCalledWith(expect.objectContaining({ detail }), expect.anything());
+  expect((await serve(new Request(tile + '#other'))).status).toBe(403);
+});
+
+function largePng(kind: 'animated' | 'hdr') {
+  function uint(value: number) {
+    const buffer = Buffer.alloc(4);
+    buffer.writeUInt32BE(value);
+    return buffer;
+  }
+  function chunk(type: string, ...parts: Buffer[]) {
+    const payload = Buffer.concat([Buffer.from(type), ...parts]);
+    return Buffer.concat([uint(payload.length - 4), payload, uint(crc32(payload))]);
+  }
+  const size = uint(4096);
+  const first = deflateSync(Buffer.alloc((512 + 1) * 4096));
+  const frame = (sequence: number, edge: Buffer) =>
+    chunk('fcTL', uint(sequence), edge, edge, uint(0), uint(0), Buffer.from([0, 1, 0, 10, 0, 0]));
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', size, size, Buffer.from([1, 0, 0, 0, 0])),
+    ...kind === 'animated' ? [
+      chunk('acTL', uint(2), uint(0)), frame(0, size), chunk('IDAT', first),
+      frame(1, uint(1)), chunk('fdAT', uint(2), deflateSync(Buffer.from([0, 128]))),
+    ] : [chunk('cICP', Buffer.from([9, 16, 0, 1])), chunk('IDAT', first)],
+    chunk('IEND'),
+  ]);
+}
+
+async function expectOriginalPreviews(buffer: Buffer, mimeType: string) {
+  vi.spyOn(os, 'freemem').mockReturnValue(16 * 1024 ** 3);
+  const { url } = await store.writeBlob({ buffer, mimeType });
+  const ordinary = vi.fn(async () => null);
+  registerCindyMediaProtocolHandler(ordinary, renderLargeImage);
+  const serve = h.handle.mock.calls.at(-1)![1] as typeof handler;
+  for (const kind of ['thumb', '1', 'fit'] as const) {
+    const response = await serve(new Request(composerImagePreviewUrl(url, kind)));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe(mimeType);
+    expect(Buffer.from(await response.arrayBuffer()).equals(buffer)).toBe(true);
+  }
+  expect(ordinary).not.toHaveBeenCalled();
+  const detail = composerImagePreviewUrl(url, { level: 0, x: 0, y: 0, columns: 1, rows: 1 });
+  expect((await serve(new Request(detail))).status).toBe(503);
+}
+
+it.each(['animated', 'hdr'] as const)('preserves %s PNG bytes at the large image threshold', async kind => {
+  const buffer = largePng(kind);
+  await expectOriginalPreviews(buffer, 'image/png');
+  const low = vi.spyOn(os, 'freemem').mockReturnValue(800 * 1024 ** 2);
+  registerCindyMediaProtocolHandler(undefined, renderLargeImage);
+  const serve = h.handle.mock.calls.at(-1)![1] as typeof handler;
+  const { url } = await store.writeBlob({ buffer, mimeType: 'image/png' });
+  const fit = composerImagePreviewUrl(url, 'fit');
+  expect((await serve(new Request(fit))).status).toBe(503);
+  low.mockReturnValue(1024 ** 3);
+  expect((await serve(new Request(fit))).status).toBe(200);
+});
+
+it('keeps a two-frame WebP on a large canvas animated at every preview size', async () => {
+  const raw = Buffer.concat([Buffer.alloc(768), Buffer.alloc(768, 255)]);
+  const buffer = await sharp(raw, { raw: { width: 16, height: 32, pageHeight: 16, channels: 3 } })
+    .webp({ delay: [100, 100] }).toBuffer();
+  expect(buffer.toString('ascii', 12, 16)).toBe('VP8X');
+  buffer.writeUIntLE(4095, 24, 3);
+  buffer.writeUIntLE(4095, 27, 3);
+  expect(await sharp(buffer).metadata()).toMatchObject({ width: 4096, height: 4096, pages: 2 });
+  await expectOriginalPreviews(buffer, 'image/webp');
+});
+
+it('keeps the HDR ICC signal when a JPEG reaches the large image threshold', async () => {
+  const input = await sharp(hdrFixture('pq-bt2100.jpg')).resize(4096, 4096, { fit: 'fill' })
+    .keepIccProfile().jpeg().toBuffer();
+  expect(readIccCicp((await sharp(input).metadata()).icc)?.transfer).toBe(16);
+  await expectOriginalPreviews(input, 'image/jpeg');
+});
+
+it('preserves exact small image bytes and avoids both renderers for a small fit request', async () => {
+  const { url, buffer } = await fixture(128, 80);
+  const large = vi.fn(async () => null);
+  const ordinary = vi.fn(async () => null);
+  registerCindyMediaProtocolHandler(ordinary, large);
+  const serve = h.handle.mock.calls.at(-1)![1] as typeof handler;
+  for (const kind of ['1', 'fit', 'thumb'] as const) {
+    const response = await serve(new Request(composerImagePreviewUrl(url, kind)));
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(buffer);
+  }
+  expect(large).not.toHaveBeenCalled();
+  expect(ordinary).not.toHaveBeenCalled();
+});
 
 it('serves a bounded transparent composer preview and keeps the original bytes and identity', async () => {
   const { url, hash, preview, buffer } = await fixture();

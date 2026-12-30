@@ -81,7 +81,7 @@ export interface WindowsShutdownIpcChannel {
   off(event: 'disconnect', listener: () => void): this;
   off(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
   off(event: 'error', listener: (error: Error) => void): this;
-  send?(message: unknown): boolean;
+  send?(message: unknown, callback?: (error: Error | null) => void): boolean;
   readonly connected?: boolean;
 }
 
@@ -121,12 +121,19 @@ export function createIpcWindowsShutdownSource(
     subscribe(onEvent) {
       let accepting = true;
       let chain = Promise.resolve();
+      const reportAckError = (error: unknown) => {
+        try {
+          options?.onAckError?.(error);
+        } catch {}
+      };
       const sendAck = (replyId: string, result: WindowsShutdownDispatchResult) => {
         if (!channel.send || channel.connected === false) return;
         try {
-          channel.send({ type: 'ack', replyId, result });
+          channel.send({ type: 'ack', replyId, result }, error => {
+            if (error) reportAckError(error);
+          });
         } catch (error) {
-          options?.onAckError?.(error);
+          reportAckError(error);
         }
       };
       const enqueue = (raw: unknown, replyId?: string) => {

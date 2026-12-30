@@ -41,6 +41,11 @@ export const OWNERSHIP_RULES = [
     reason: '本机桌面任务工作树与本地分支间的快进预览与执行，Host 客户端明确拒绝，设备链路不转发',
   },
   {
+    owner: 'B', kind: 'invoke', onlyModule: 'worktree/index.ts',
+    channel: /^worktree:repository-trust$/,
+    reason: '信任其他系统账号的仓库须由本机窗口里的用户当面确认',
+  },
+  {
     owner: 'B', reason: '可信桌面窗口撤销本机失败的待切换意图，不改生效路由或输入队列',
     kind: 'invoke', onlyModule: 'maker-ipc/register.ts',
     channel: /^maker:withdraw-failed-agent-switch$/,
