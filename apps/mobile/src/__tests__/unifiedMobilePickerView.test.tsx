@@ -51,7 +51,7 @@ vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: () => undef
 vi.mock('@/components/QuietSyncIndicator', () => ({ QuietSyncIndicator: () => null }));
 vi.mock('@/components/AppText', async () => {
   const { createElement: el } = await import('react');
-  return { Text: ({ children }: any) => el('span', null, children), TextInput: ({ onChangeText }: any) => el('input', { 'aria-label': 'Model search', onInput: (event: any) => onChangeText(event.target.value) }) };
+  return { Text: ({ children, numberOfLines }: any) => el('span', { 'data-lines': numberOfLines }, children), TextInput: ({ onChangeText }: any) => el('input', { 'aria-label': 'Model search', onInput: (event: any) => onChangeText(event.target.value) }) };
 });
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 40, bottom: 20 }) }));
 vi.mock('react-i18next', async () => {
@@ -195,6 +195,22 @@ it('shows both available providers and two folded Studio models in the new-task 
   const studioQuick = host.querySelector<HTMLElement>('[data-testid*="studio-reasoning"][data-testid$=".quick"]');
   expect(studioQuick).not.toBeNull();
 });
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'lets the combined remote window and version notice wrap fully on %s', async (_platform, Component) => {
+    const windowNotice = '上下文窗口未核实 · Cindy 版本不同。任务电脑 0.1.192，模型供应电脑 0.1.198。';
+    const row = { key: 'opus', entry: { displayName: 'Opus', modelId: 'opus' }, config: { agent: 'claude-code', effort: 'high' },
+      subtitle: 'Studio', effortLabel: 'High', providerMark: {}, windowNotice };
+    await act(async () => root.render(createElement(Component, {
+      visible: true, testID: 'picker', query: '', filter: 'all', filters: [],
+      groups: [{ key: 'favorites', title: 'Favorites', rows: [row] }],
+    } as any)));
+    const text = [...host.querySelectorAll('*')].find(el => el.childElementCount === 0 && el.textContent === windowNotice);
+    expect(text).toBeTruthy();
+    expect(text!.getAttribute('data-lines')).toBeNull();
+    expect(text!.getAttribute('data-modifiers') ?? '').not.toContain('lineLimit');
+  },
+);
+
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'shows progress only on the tapped model while the picker waits on %s', async (_platform, Component) => {
     const rows = ['first', 'second'].map(key => ({

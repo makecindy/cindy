@@ -14,6 +14,10 @@ sources:
   - "apps/desktop/src/main/startup-diagnostics.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
+  - "apps/desktop/src/main/remote-agent/host/groupRelayLimits.ts"
+  - "apps/desktop/src/shared/remoteAgentLimits.ts"
+  - "apps/mobile/src/session/agentErrorI18n.ts"
+  - "apps/desktop/src/main/remote-agent/host/runHost.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
   - "apps/desktop/src/main/remote-agent/controller/startRemote.ts"
   - "apps/desktop/src/main/maker-ipc/chatServerAgentTools.ts"
@@ -21,6 +25,8 @@ sources:
   - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
   - "apps/desktop/src/renderer/lib/catalogRecovery.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/main/maker-ipc/companionRequestTooLargeRecovery.ts"
+  - "packages/maker-shared/src/contextOverflowError.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
@@ -30,8 +36,12 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-26
-verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
+  - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
+  - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/main/companion-cloud/runtime.ts"
+verified: 2026-12-29
+verifiedRevision: 02b3a2549530582f4da611e1c3deebbef7179afc
 ---
 
 复制报错里的代码，用本站搜索或打开[错误代码速查](/docs/zh-cn/reference/errors/)。速查中的提示与当前仓库桌面版的文案一起更新。
@@ -39,10 +49,13 @@ verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
 - **本地数据暂时不可用。** 如果启动时提示另一个 Cindy 可能已无响应，请先退出占用本地数据的旧实例，再关闭提示框继续启动。如果已进入登录恢复页面，请在旧实例退出后点「重试」恢复原账号。未提示其他实例时，请稍后重试。也可以点「使用其他账号登录」。
 - **任务启动时自定义 MCP 连接失败。** 在桌面设置中打开「外部工具」。遇到 HTTP 401，请检查凭据。如果该连接可使用 OAuth 且服务器要求 Bearer 授权，请检查 OAuth 令牌或重新登录。遇到 HTTP 5xx，请稍后重试。若提示连接失败，请检查网络和服务器地址。初始化成功后提示会消失。
 - **桌面端读不到远程或共享模型**：打开任务输入框旁的模型选择器，选中原来的共享来源。连接恢复后，Cindy 会重新读取未加载成功的模型。暂时无法确认共享授权时，之前的模型名称可能仍然显示。你可以点 **重新读取模型**。对方电脑正忙时，新建任务可以直接发送：Cindy 会保留消息，读到模型后自动发出；最多等 2 分钟，期间可以取消。如果提示对方电脑离线，请等它上线。如果分享已移除，请换一个可用来源或请对方重新分享。
-- **任务因共享权限变更而中断**。先核对已经生成的文件、提交或发出的消息，避免重复操作。等共享恢复，或在原任务里切换到可用模型，再点错误提示中的 **重试**。
+- **共享模型提示中继任务过多**。同一分享下，你的多台设备共用中继额度。如果提示同时运行的任务过多，可以结束暂时不用的任务。如果提示短时间内新建的任务过多，请稍后再试，已有任务可以继续使用。建议更新 Cindy，让新任务优先直连执行电脑。
+- **切换主力电脑后提示本机没有可用的伙伴模型**。点击提示中的设置按钮，在**模型供应商 → 智能路由**中设置伙伴默认模型。Cindy 会自动重试。
+- **任务因共享权限变更而中断**。先核对已经生成的文件、提交或发出的消息，避免重复操作。等共享恢复，或在原任务里切换到可用模型，再点错误提示中的 **重试**。使用智能模型或智能供应商时，如果消息还没送达对方电脑，Cindy 会自动换到其他可用来源；没有其他来源时会等对方恢复后再发送。
 - **Pi 或插件引擎启动时提示所选模型不可用**。如果桌面端显示 **换个模型**，点它为当前任务选择可用模型，再点 **重试** 发送队首的原消息。只打开选择器不会发送消息。
 - 当 Codex 显示“本次请求超出可用预算。”时，可以等额度调整或重置后再试，也可以手动选择还有可用额度的模型连接。
 - **Codex 提示当前账号无权访问此模型**。请核对任务所选的账号，向供应商确认该账号能否使用这个模型，或切换到有权限的模型后重试。仅凭 HTTP 403 无法判断模型是否下架。
+- **Pi 伙伴读图后提示请求超过本机大小限制。** 在运行伙伴的电脑上打开原对话，点击 **压缩并恢复当前伙伴对话**。Cindy 会压缩上下文，必要时用文字进度重建上下文，保留伙伴身份和待发队列。如果仍提示超限，请精简当前消息或移除大附件后再试。
 - **模型返回 400**：先在原任务中记下模型和来源。在模型连接设置核对服务地址、接口协议和模型 ID，然后在新任务里用一条纯文字消息重试。供应商返回的说明可以区分模型不支持某项输入和请求参数错误。
 - **手机找不到电脑**：核对账号和版本，检查电脑是否在线以及是否开启同账号设备控制。[手机连接步骤](/docs/zh-cn/devices/mobile/)
 - **SSH 密钥代理不可用**：打开远端机器的 **管理密钥**，检查所选密钥对应的代理。[SSH 连接步骤](/docs/zh-cn/devices/ssh/)

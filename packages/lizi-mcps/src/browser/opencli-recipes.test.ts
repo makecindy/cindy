@@ -660,6 +660,206 @@ describe("bundled OpenCLI recipes", () => {
     expect(v2exNodes.map(row => [row.name, row.topics])).toEqual([['large', 120], ['mid', 42], ['small', 5]]);
   });
 
+  it('preserves mapped fields across the second map step in binance 24hr recipes', async () => {
+    const ticker24hrFixture = [
+      {
+        symbol: 'BTCUSDT',
+        lastPrice: '95000.50',
+        priceChangePercent: '4.25',
+        highPrice: '96200.00',
+        lowPrice: '91000.00',
+        volume: '12345.6',
+        quoteVolume: '1150000000.00',
+        count: 987654,
+      },
+      {
+        symbol: 'ETHUSDT',
+        lastPrice: '3400.20',
+        priceChangePercent: '-12.80',
+        highPrice: '3900.00',
+        lowPrice: '3350.00',
+        volume: '54321.0',
+        quoteVolume: '185000000.00',
+        count: 456789,
+      },
+      {
+        symbol: 'SOLUSDT',
+        lastPrice: '210.75',
+        priceChangePercent: '18.60',
+        highPrice: '215.00',
+        lowPrice: '175.50',
+        volume: '999999.0',
+        quoteVolume: '210000000.00',
+        count: 321000,
+      },
+      {
+        symbol: 'DOGEUSDT',
+        lastPrice: '0.32',
+        priceChangePercent: '-25.40',
+        highPrice: '0.43',
+        lowPrice: '0.31',
+        volume: '8888888.0',
+        quoteVolume: '2844444.00',
+        count: 112233,
+      },
+    ];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(ticker24hrFixture), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+
+    const losers = await executeAdapter('binance/losers', { limit: 2 }, {} as IPage);
+    expect(losers).toEqual([
+      { rank: 1, symbol: 'DOGEUSDT', price: '0.32', change_24h: '-25.40', volume: '2844444.00' },
+      { rank: 2, symbol: 'ETHUSDT', price: '3400.20', change_24h: '-12.80', volume: '185000000.00' },
+    ]);
+
+    const gainers = await executeAdapter('binance/gainers', { limit: 2 }, {} as IPage);
+    expect(gainers).toEqual([
+      { rank: 1, symbol: 'SOLUSDT', price: '210.75', change_24h: '18.60', volume: '210000000.00' },
+      { rank: 2, symbol: 'BTCUSDT', price: '95000.50', change_24h: '4.25', volume: '1150000000.00' },
+    ]);
+
+    const top = await executeAdapter('binance/top', { limit: 2 }, {} as IPage);
+    expect(top).toEqual([
+      { rank: 1, symbol: 'BTCUSDT', price: '95000.50', change_24h: '4.25', high: '96200.00', low: '91000.00', volume: '1150000000.00' },
+      { rank: 2, symbol: 'SOLUSDT', price: '210.75', change_24h: '18.60', high: '215.00', low: '175.50', volume: '210000000.00' },
+    ]);
+
+    const ticker = await executeAdapter('binance/ticker', { limit: 2 }, {} as IPage);
+    expect(ticker).toEqual([
+      {
+        symbol: 'BTCUSDT',
+        price: '95000.50',
+        change_pct: '4.25',
+        high: '96200.00',
+        low: '91000.00',
+        volume: '12345.6',
+        quote_vol: '1150000000.00',
+        trades: 987654,
+      },
+      {
+        symbol: 'SOLUSDT',
+        price: '210.75',
+        change_pct: '18.60',
+        high: '215.00',
+        low: '175.50',
+        volume: '999999.0',
+        quote_vol: '210000000.00',
+        trades: 321000,
+      },
+    ]);
+  });
+
+  it('rejects jimeng/generate when model is specified and generates normally when omitted', async () => {
+    const createFakeJimengPage = () => {
+      const gotos: string[] = [];
+      let clicks = 0;
+      let insertedPrompt = '';
+      const document = {
+        querySelectorAll: (selector: string) => {
+          if (selector === '[contenteditable="true"]') return [{ focus: () => {} }];
+          if (selector.includes('dreamina-sign')) {
+            return clicks > 0 ? [{ src: 'https://example.test/dreamina-sign/generated.png' }] : [];
+          }
+          return [];
+        },
+        querySelector: (selector: string) => selector === '.lv-btn.lv-btn-primary[class*="circle"]'
+          ? { click: () => { clicks += 1; } }
+          : null,
+        execCommand: (command: string, _ui: boolean, value?: string) => {
+          if (command === 'insertText' && typeof value === 'string') insertedPrompt = value;
+        },
+      };
+      const page = {
+        goto: async (url: string) => { gotos.push(url); },
+        wait: async () => {},
+        evaluate: async (js: string) => runInNewContext(js, { document, setTimeout: (run: () => void) => run() }),
+      } as unknown as IPage;
+      return { page, gotos, getClicks: () => clicks, getInsertedPrompt: () => insertedPrompt };
+    };
+
+    for (const model of ['high_aes_general_v40', 'high_aes_general_v50']) {
+      const fixture = createFakeJimengPage();
+      const onStart = vi.fn();
+      await expect(
+        executeAdapter('jimeng/generate', { prompt: '一只猫', model, wait: 1 }, fixture.page, undefined, onStart),
+      ).rejects.toThrow('即梦配方暂不支持指定模型');
+      expect(onStart).not.toHaveBeenCalled();
+      expect(fixture.gotos).toEqual([]);
+      expect(fixture.getClicks()).toBe(0);
+    }
+
+    const recipe = loadRecipes().get('opencli:jimeng/generate');
+    expect(recipe?.inputs?.model?.default).toBeUndefined();
+    expect(recipe?.inputs?.model?.description).toContain('暂不支持指定模型');
+
+    for (const extra of [{}, { model: '' }, { model: '   ' }]) {
+      const okFixture = createFakeJimengPage();
+      const onStart = vi.fn();
+      const result = await executeAdapter('jimeng/generate', { prompt: '一只猫', wait: 1, ...extra }, okFixture.page, undefined, onStart);
+      expect(onStart).toHaveBeenCalledTimes(1);
+      expect(okFixture.gotos).toEqual([
+        'https://jimeng.jianying.com',
+        'https://jimeng.jianying.com/ai-tool/generate?type=image&workspace=0',
+      ]);
+      expect(okFixture.getInsertedPrompt()).toBe('一只猫');
+      expect(okFixture.getClicks()).toBe(1);
+      expect(result).toEqual([{
+        status: 'success',
+        prompt: '一只猫',
+        image_count: 1,
+        image_urls: 'https://example.test/dreamina-sign/generated.png',
+      }]);
+    }
+  });
+
+  it('maps EastMoney northbound to s2n and southbound to n2s', async () => {
+    const payload = {
+      data: {
+        s2n: ['09:30,100000,130000,230000', '15:01,-,-,-'],
+        n2s: ['09:30,-500000,-610000,-1110000', '15:01,-,-,-'],
+      },
+    };
+    const fetch = vi.fn(async (_url: string | URL) => new Response(JSON.stringify(payload), {
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetch);
+
+    const expectedNorth = [{ time: '09:30', cumulativeNetYi: 10, minuteNetYi: 13, totalNetYi: 23 }];
+    const expectedSouth = [{ time: '09:30', cumulativeNetYi: -50, minuteNetYi: -61, totalNetYi: -111 }];
+
+    expect(await executeAdapter('eastmoney/northbound', {}, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'north' }, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'n' }, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'south' }, {} as IPage)).toEqual(expectedSouth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 's' }, {} as IPage)).toEqual(expectedSouth);
+    expect(String(fetch.mock.calls[0]?.[0])).toContain('push2.eastmoney.com/api/qt/kamtbs.rtmin/get');
+  });
+
+  it('reports the matched EastMoney direction key when data is empty', async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        s2n: [],
+        n2s: ['09:30,-500000,-610000,-1110000'],
+      },
+    }), { headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(executeAdapter('eastmoney/northbound', {}, {} as IPage))
+      .rejects.toThrow('No s2n data returned');
+
+    fetch.mockImplementation(async () => new Response(JSON.stringify({
+      data: {
+        s2n: ['09:30,100000,130000,230000'],
+        n2s: [],
+      },
+    }), { headers: { 'content-type': 'application/json' } }));
+
+    await expect(executeAdapter('eastmoney/northbound', { direction: 'south' }, {} as IPage))
+      .rejects.toThrow('No n2s data returned');
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');
@@ -911,6 +1111,142 @@ describe("bundled OpenCLI recipes", () => {
     await gemini.ensureGeminiPage(page);
     expect(await page.evaluate('fixture-response')).toBe('ready');
     expect(page.getActivePage()).toBe('gemini-target');
+  });
+
+  describe('gemini deep research export tab matching', () => {
+    const geminiUrl = 'https://gemini.google.com/app/research-1';
+    const userDocUrl = 'https://docs.google.com/document/d/user-private-doc/edit';
+    const reportDocUrl = 'https://docs.google.com/document/d/new-research-report/edit';
+
+    const createGeminiExportPage = (options: {
+      tabsBefore: Array<Record<string, unknown>> | Error;
+      tabsAfter: Array<Record<string, unknown>> | Error;
+      exportResult?: Record<string, unknown> | null;
+    }) => {
+      let exported = false;
+      return {
+        tabs: async () => {
+          const snapshot = exported ? options.tabsAfter : options.tabsBefore;
+          if (snapshot instanceof Error) throw snapshot;
+          return snapshot;
+        },
+        evaluate: async (js: string) => {
+          if (js === 'window.location.href') return geminiUrl;
+          exported = true;
+          return options.exportResult ?? { ok: false, step: 'export-docs', currentUrl: geminiUrl, urls: [] };
+        },
+      } as unknown as IPage;
+    };
+
+    it('ignores pre-existing Google Docs tabs when export opens no new tab', async () => {
+      const existingTabs = [
+        { page: 'gemini-1', url: geminiUrl, active: true },
+        { page: 'user-doc', url: userDocUrl, active: false },
+      ];
+      const page = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+    });
+
+    it('falls through to currentUrl and captured urls instead of returning a pre-existing Docs tab', async () => {
+      const existingTabs = [
+        { page: 'user-doc', url: userDocUrl, active: false },
+        { page: 'gemini-1', url: geminiUrl, active: true },
+      ];
+      const currentUrlPage = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+        exportResult: {
+          ok: true,
+          step: 'same-tab-docs',
+          currentUrl: reportDocUrl,
+          urls: [],
+        },
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(currentUrlPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'window-open',
+      });
+
+      const networkUrlPage = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+        exportResult: {
+          ok: true,
+          step: 'done',
+          currentUrl: geminiUrl,
+          urls: [`fetch-body-docs-id::${reportDocUrl}`],
+        },
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(networkUrlPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'network',
+      });
+    });
+
+    it('returns the newly opened report tab rather than an earlier user Docs tab', async () => {
+      const tabsBefore = [
+        { page: 'user-doc', url: userDocUrl, active: false },
+        { page: 'gemini-1', url: geminiUrl, active: true },
+      ];
+      const tabsAfter = [
+        ...tabsBefore,
+        { page: 'report-doc', url: reportDocUrl, active: true },
+      ];
+      const page = createGeminiExportPage({ tabsBefore, tabsAfter });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
+
+    it('returns the newly opened report tab when no Docs tab existed before export', async () => {
+      const page = createGeminiExportPage({
+        tabsBefore: [{ page: 'gemini-1', url: geminiUrl, active: true }],
+        tabsAfter: [
+          { page: 'gemini-1', url: geminiUrl, active: false },
+          { page: 'report-doc', url: reportDocUrl, active: true },
+        ],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
+
+    it('ignores a pre-existing Docs tab whose fragment changed or when baseline tabs cannot be read', async () => {
+      const fragmentChangedPage = createGeminiExportPage({
+        tabsBefore: [{ page: 'user-doc', url: userDocUrl, active: false }],
+        tabsAfter: [{ page: 'user-doc', url: `${userDocUrl}#heading=h.1`, active: false }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(fragmentChangedPage, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+
+      const failedBaselinePage = createGeminiExportPage({
+        tabsBefore: new Error('tabs unavailable'),
+        tabsAfter: [{ page: 'user-doc', url: userDocUrl, active: false }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(failedBaselinePage, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+
+      const idlessTabsPage = createGeminiExportPage({
+        tabsBefore: [{ url: userDocUrl }],
+        tabsAfter: [{ url: userDocUrl }, { url: reportDocUrl }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(idlessTabsPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
   });
 
   it.each(['target-id', 1])('preserves tab binding if explicit selection %s cannot focus', async target => {

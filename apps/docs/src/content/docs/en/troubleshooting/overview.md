@@ -14,6 +14,10 @@ sources:
   - "apps/desktop/src/main/startup-diagnostics.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
+  - "apps/desktop/src/main/remote-agent/host/groupRelayLimits.ts"
+  - "apps/desktop/src/shared/remoteAgentLimits.ts"
+  - "apps/mobile/src/session/agentErrorI18n.ts"
+  - "apps/desktop/src/main/remote-agent/host/runHost.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
   - "apps/desktop/src/main/remote-agent/controller/startRemote.ts"
   - "apps/desktop/src/main/maker-ipc/chatServerAgentTools.ts"
@@ -21,6 +25,8 @@ sources:
   - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
   - "apps/desktop/src/renderer/lib/catalogRecovery.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/main/maker-ipc/companionRequestTooLargeRecovery.ts"
+  - "packages/maker-shared/src/contextOverflowError.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
@@ -30,8 +36,12 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-26
-verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
+  - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
+  - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/main/companion-cloud/runtime.ts"
+verified: 2026-12-29
+verifiedRevision: 02b3a2549530582f4da611e1c3deebbef7179afc
 ---
 
 Copy the code from the message and search this site, or open the [error code reference](/docs/en/reference/errors/). The reference follows the desktop messages in the repository.
@@ -39,10 +49,13 @@ Copy the code from the message and search this site, or open the [error code ref
 - **Local data unavailable.** If a startup warning says another copy of Cindy may have stopped responding, quit that copy first, then dismiss the warning to continue. If you’re already on the sign-in recovery screen, select **Retry** after the other copy quits to restore your saved sign-in. If the message doesn’t mention another copy, wait a moment and try again. You can also select **Use another account**.
 - **A custom MCP server fails to connect when a task starts.** Open **External tools** in desktop settings. For HTTP 401, check the configured credentials. If the connection can use OAuth and the server requests Bearer authorization, check the OAuth token or sign in again. For HTTP 5xx, try again later. For a connection failure, check the network and server URL. The hint clears after successful initialization.
 - **Remote or shared models are missing on desktop.** Open the model picker next to the message box and select the original source. Cindy retries failed reads when the connection returns. A previous model name may still appear while Cindy checks access. Select **Reload models** to try again. If the other computer is busy, you can still send a new task: Cindy keeps the message and sends it once the models load. It waits up to 2 minutes, and you can cancel. If the other computer is offline, wait for it to reconnect. If the share was removed, choose another source or ask for a new invitation.
-- **A task stops because shared model access changed.** Check any files, commits, or messages the task already produced to avoid repeating completed actions. Wait for access to return or switch to an available model in the same task, then select **Retry** in the error banner.
+- **Too many relayed sessions on a shared model.** Your devices share one relay allowance for each invitation. If too many sessions are running, close any you no longer need. If you started too many sessions in a short time, try again later. You can keep using existing sessions. Update Cindy so new sessions can connect directly to the computer running them.
+- **This computer has no usable buddy model after a handover.** Open settings from the prompt and set the default buddy model under **Providers → Smart routing**. Cindy will retry automatically.
+- **A task stops because shared model access changed.** Check any files, commits, or messages the task already produced to avoid repeating completed actions. Wait for access to return or switch to an available model in the same task, then select **Retry** in the error banner. With a smart model or smart provider, if your message has not reached the other computer yet, Cindy switches to another available source. If there is none, it waits and sends the message when the share is available again.
 - **Pi or a plugin engine reports that the selected model is unavailable at startup.** If **Choose another model** appears on desktop, select an available model for this task, then click **Retry** to send the original queued message. Opening the picker leaves the message in the queue.
 - If Codex shows “This request exceeds the available budget.”, try again after the budget is adjusted or resets, or manually select a model connection with available budget.
 - **Codex says your account does not have access to this model.** Check which account the task uses. Verify model access with the provider or switch to a model that account can use and retry. HTTP 403 alone cannot tell you whether the provider has removed a model.
+- **A Pi buddy hits the local request size limit after reading images.** On the computer running the buddy, open the original conversation and select **Compact and resume buddy**. Cindy compacts the context or rebuilds it from text if needed. You keep the same buddy and queued messages. If the request is still too large, shorten your message or remove large attachments before trying again.
 - **Model returned HTTP 400** — Note the model and provider used in the task. Check the endpoint, protocol and model ID in the connection settings. Try a short text-only message in a new task. The provider's response may identify an unsupported input or invalid parameter.
 - **Phone cannot find computer** — Check the account, edition, computer status and same-account control permission. [Connect a phone](/docs/en/devices/mobile/)
 - **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)

@@ -1516,7 +1516,10 @@ describe("cindy_ghosts · server 构建", () => {
       "ghost_info",
       "ghost_list",
       "ghost_manual",
+      "ghost_mark_review_read",
       "ghost_my_plugins",
+      "ghost_plugin_reviews",
+      "ghost_reply_to_review",
       "media",
       "model_decisions",
       "model_rerank",
@@ -2056,13 +2059,20 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     });
     await handleForgePublish(deps, input);
     await handleForgePublish(deps, { token: "publish-token-4" });
+    for (const mode of ["all", "edit"]) {
+      await handleForgePublish(deps, ghostForgePublishInputSchema.parse({ token: "publish-token-5", audience_hint: { mode } }));
+    }
     expect(requests).toEqual([
       { token: "publish-token-3", audienceHint: { departments: ["技术部"], members: ["王一鸣"] } },
       { token: "publish-token-4" },
+      { token: "publish-token-5", audienceHint: { mode: "all" } },
+      { token: "publish-token-5", audienceHint: { mode: "edit" } },
     ]);
     for (const audience_hint of [
       { departments: ["技术部"], file: "/tmp/x.cindy" },
       { visibilityAudience: { type: "all" } },
+      { mode: "all", members: ["小明"] },
+      { mode: "skip" },
       { members: Array.from({ length: 21 }, (_, index) => `m${index}`) },
     ]) {
       expect(ghostForgePublishInputSchema.safeParse({ token: "t", audience_hint }).success).toBe(false);
@@ -3028,10 +3038,10 @@ describe('Cindy MCP transport', () => {
     const list = (args?: Record<string, string>) => client.callTool({ name: 'list_tools', arguments: args });
     expect(payload(await list())).toMatchObject({ ok: true, categories: [
       { name: 'plugins', tool_count: 4 },
-      { name: 'market', tool_count: 1 },
+      { name: 'market', tool_count: 2 },
       { name: 'media', tool_count: 4 },
       { name: 'forge', tool_count: 6 },
-      { name: 'contribution', tool_count: 7 },
+      { name: 'contribution', tool_count: 9 },
     ] });
     const forge = full.tools.filter(tool => tool.name.startsWith('ghost_forge_'));
     expect(payload(await list({ category: 'forge' })).tools).toEqual(forge.map(({ name, description }) => ({ name, description })));
@@ -3048,7 +3058,7 @@ describe('Cindy MCP transport', () => {
     expect(payload(await list({ name: 'nonexistent' }), true)).toMatchObject({ errorCode: 'NOT_FOUND' });
   });
 
-  it('discloses all 30 Cindy tools consistently with flat tools/list and dispatches deliver_files', async ({ onTestFinished }) => {
+  it('discloses all 33 Cindy tools consistently with flat tools/list and dispatches deliver_files', async ({ onTestFinished }) => {
     const deliverFiles = vi.fn(async (files: { path: string; title?: string }[]) => ({ ok: true, delivered: files }));
     const fullDeps = fakeDeps({
       searchMarket: async () => ({ ok: true, plugins: [] }),
@@ -3069,7 +3079,7 @@ describe('Cindy MCP transport', () => {
 
     const flatList = await flat.client.listTools();
     const progressiveList = await progressive.client.listTools();
-    expect(flatList.tools).toHaveLength(30);
+    expect(flatList.tools).toHaveLength(33);
     expect(progressiveList.tools.map(tool => tool.name).sort()).toEqual(['call_tool', 'list_tools']);
     expect(progressiveList.tools.find(tool => tool.name === 'list_tools')?.annotations).toEqual({
       readOnlyHint: true,
@@ -3242,6 +3252,12 @@ describe('Cindy MCP transport', () => {
         ['ghost_my_plugins', { query: 'hello', filter: 'needs_action', cursor: 'list-cursor' }],
         ['ghost_my_plugins', { plugin_id: 'plugin-1', cursor: 'history-cursor' }],
         ['ghost_my_plugins', { plugin_id: 'plugin-1', submission_id: 'submission-1' }],
+        ['ghost_plugin_reviews', { action: 'inbox', watch: 'watch-1' }],
+        ['ghost_plugin_reviews', { action: 'list', plugin_id: 'plugin-1', unreplied: true, sort: 'activity', limit: 10, text_only: true, include_threads: false }],
+        ['ghost_plugin_reviews', { action: 'mine', plugin_id: 'plugin-1' }],
+        ['ghost_plugin_reviews', { action: 'thread', plugin_id: 'plugin-1', review_id: 'row', before: '42' }],
+        ['ghost_reply_to_review', { review_ref: 'plugin-1.row.89d37db6-56b0-40b3-84d7-d05c6868384a', text: 'A reply', anonymous: false }],
+        ['ghost_mark_review_read', { plugin_id: 'plugin-1', kind: 'review' }],
       ] as const) {
         expect((await transport.client.callTool({ name, arguments: args })).isError).not.toBe(true);
       }
@@ -3255,6 +3271,12 @@ describe('Cindy MCP transport', () => {
         { action: 'list', query: 'hello', filter: 'needs_action', cursor: 'list-cursor' },
         { action: 'detail', pluginId: 'plugin-1', cursor: 'history-cursor' },
         { action: 'submission', pluginId: 'plugin-1', submissionId: 'submission-1' },
+        { action: 'read-reviews', query: { action: 'inbox', watch: 'watch-1' } },
+        { action: 'read-reviews', query: { action: 'list', pluginId: 'plugin-1', unreplied: true, sort: 'activity', limit: 10, textOnly: true, includeThreads: false } },
+        { action: 'read-reviews', query: { action: 'mine', pluginId: 'plugin-1' } },
+        { action: 'read-reviews', query: { action: 'thread', pluginId: 'plugin-1', reviewId: 'row', before: '42' } },
+        { action: 'reply-to-review', reviewRef: 'plugin-1.row.89d37db6-56b0-40b3-84d7-d05c6868384a', text: 'A reply', anonymous: false },
+        { action: 'mark-review-read', pluginId: 'plugin-1', kind: 'review' },
       ]);
       expect(forgePublish).not.toHaveBeenCalled();
     } finally { await transport.close(); }
@@ -3275,6 +3297,12 @@ describe('Cindy MCP transport', () => {
         ['ghost_cancel_plugin_review', { plugin_id: 'plugin-1', release_id: 'r', sha256: 'a'.repeat(64), revision: '2026-10-16T00:00:00.000Z', token: 'override' }],
         ['ghost_my_plugins', { plugin_id: 'plugin-1', scope: 'organization' }],
         ['ghost_my_plugins', { submission_id: 'submission-without-plugin' }],
+        ['ghost_reply_to_review', { review_ref: 'fake', text: 'A reply', token: 'forged' }],
+        ['ghost_reply_to_review', { review_ref: 'fake', text: '   ' }],
+        ['ghost_reply_to_review', { review_ref: 'fake', text: 'ok', anonymous: 'yes' }],
+        ['ghost_plugin_reviews', { action: 'list' }],
+        ['ghost_plugin_reviews', { action: 'thread', plugin_id: 'plugin-1', review_id: 'row', before: '1', after: '2' }],
+        ['ghost_mark_review_read', { plugin_id: 'plugin-1', kind: 'public' }],
       ] as const) {
         expect((await transport.client.callTool({ name, arguments: args })).isError).toBe(true);
       }

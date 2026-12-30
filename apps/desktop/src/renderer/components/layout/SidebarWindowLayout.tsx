@@ -8,6 +8,7 @@ import { ToastContainer } from '@/components/ui/toast';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
+import { settleSidebarCommand } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
 import {
   closeDisplayedSidebarTab,
@@ -213,9 +214,9 @@ export function SidebarWindowLayout() {
     let mounted = true;
     const off = window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
       const visibilityRevision = visibilityRevisionRef.current;
-      void executeSidebarCommand(cmd, undefined, (targetSessionId) =>
+      void settleSidebarCommand(cmd, executeSidebarCommand(cmd, undefined, (targetSessionId) =>
         mounted && visibilityRevisionRef.current === visibilityRevision &&
-        contextRef.current?.available === true && contextRef.current.sessionId === targetSessionId)
+        contextRef.current?.available === true && contextRef.current.sessionId === targetSessionId))
         .catch((err) => log.warn('sidebar command failed', err));
     });
     return () => {

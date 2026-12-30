@@ -285,7 +285,21 @@ it('writes desktop reply sync under the prior teammate lock and notifies once', 
   } finally { f.sql.close(); }
 });
 
-it.each(['reset', 'set', 'detach', 'sync'])('locks the prior teammate and stops %s immediately before publication', async op => {
+it('writes long-task processing notice under the prior teammate lock and notifies once', async () => {
+  const f = fixture();
+  try {
+    await expect(f.ops.setLongTaskProcessingNotice(false, f.request)).resolves.toMatchObject({
+      longTaskProcessingNotice: false, companionBotId: 'old',
+    });
+    expect(f.locks).toEqual([['old']]);
+    expect(f.changed).toHaveBeenCalledTimes(1);
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(false);
+    await expect(f.ops.setLongTaskProcessingNotice(true, f.request)).resolves.toMatchObject({ longTaskProcessingNotice: true });
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(true);
+  } finally { f.sql.close(); }
+});
+
+it.each(['reset', 'set', 'detach', 'sync', 'notice'])('locks the prior teammate and stops %s immediately before publication', async op => {
   const f = fixture();
   const before = fs.readFileSync(file);
   f.state.check = () => { if (fs.readdirSync(root).some(name => name.endsWith('.tmp'))) f.state.hold++; };
@@ -293,6 +307,7 @@ it.each(['reset', 'set', 'detach', 'sync'])('locks the prior teammate and stops 
     await expect(op === 'reset' ? f.ops.resetWorkingDirectory(f.request)
       : op === 'set' ? f.ops.setWorkingDirectory(os.tmpdir(), f.request)
         : op === 'sync' ? f.ops.setSyncDesktopReplies(true, f.request)
+          : op === 'notice' ? f.ops.setLongTaskProcessingNotice(false, f.request)
           : f.ops.setCompanion(null, false, f.request)).rejects.toThrow();
     expect(f.locks).toEqual([['old']]);
     expect(fs.readFileSync(file)).toEqual(before);

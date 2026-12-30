@@ -70,8 +70,10 @@ export const SAMPLE: Record<string, Record<string, unknown>> = {
   approve: { requestId: 'request-1' }, reject: { requestId: 'request-2' }, 'set-member': { memberId: MEMBER, status: 'pause' },
   'set-member-note': { memberId: MEMBER, note: 'friend' }, 'reshare-decide': { id: RESHARE, decision: 'reject' },
   'retry-model-catalog': { agentDeviceId: 'share:' + received.shareId }, preview: { link: INVITATION }, 'send-request': { link: INVITATION },
-  'get-request': { requestId: 'request-out' }, withdraw: { requestId: 'request-out' }, leave: { memberId: received.memberId },
+  'get-request': { requestId: 'request-out' }, withdraw: { requestId: 'request-out' }, 'accept-invitation': { memberId: 'member-invited' },
+  leave: { memberId: received.memberId },
   'get-credential-consent': { shareId: received.shareId }, 'set-credential-consent': { shareId: received.shareId, skip: true },
+  'get-custody': { providerId: PROVIDER }, 'set-custody': { providerId: PROVIDER, enabled: false },
 };
 
 export function latch() {
@@ -97,7 +99,8 @@ export async function shareEntryFixture(context: TestContext) {
   t.after(() => { clearCurrentDbClient(client); db.close(); });
 
   const state = {
-    held: false, routeGate: true, hold: 0, runs: { total: 3, devices: 1, largestDevice: 2 } as { total: number; devices: number; largestDevice: number } | null,
+    held: false, routeGate: true, hold: 0, accountKind: 'org' as 'personal' | 'org',
+    runs: { total: 3, devices: 1, largestDevice: 2 } as { total: number; devices: number; largestDevice: number } | null,
     requests: [request('request-1'), request('request-2')], members: [member(MEMBER)], received: [received],
     async beforePost(_route: string) {}, async beforeRoster() {}, async beforeStop() {}, async beforePeerReply() {}, async beforeQuota() {}, onPush() {},
   };
@@ -123,6 +126,7 @@ export async function shareEntryFixture(context: TestContext) {
       state.members = [...state.members, member('member-new')];
       return Response.json({ shareId: SHARE, memberId: 'member-new' });
     }
+    if (kind === 'received' && verb === 'accept') return Response.json({ shareId: SHARE, memberId: id, status: 'active', ownerPaused: false });
     if (kind === 'members') return Response.json({ memberId: id, status: verb === 'pause' ? 'paused' : 'active' });
     if (route === '/links') return Response.json({ shareId: SHARE, invitation: 'I'.repeat(43), expiresAt: later(), linkId: LINK });
     if (kind === 'links') return Response.json({ linkId: LINK, status: 'withdrawn' });
@@ -135,6 +139,26 @@ export async function shareEntryFixture(context: TestContext) {
   t.mock.method(hostOutbound, 'outboundFetch', async (url: string, init: RequestInit = {}, dispatch?: () => void) => {
     dispatch?.();
     if (String(url).startsWith(BASE)) return shareServer(String(url).slice(BASE.length), init.method ?? 'GET');
+    if (String(url).endsWith('/api/me/provider-shares/custody')) {
+      const method = init.method ?? 'GET';
+      if (method === 'GET') return Response.json({ enabled: true, consoleUrlPath: '/personal/provider-shares', items: [] });
+      await state.beforePost('/custody');
+      seen.posts.push('/custody');
+      const body = typeof init.body === 'string' ? JSON.parse(init.body) as { providerId?: string; enabled?: boolean } : {};
+      return Response.json({
+        item: {
+          custodyId: 'custody-1',
+          providerId: body.providerId ?? PROVIDER,
+          providerLabel: 'Anthropic',
+          deviceLinkShareId: SHARE,
+          status: body.enabled ? 'active' : 'stopped',
+          collaboratorsCount: 0,
+          collaboratorPreview: [],
+          updatedAt: JOINED,
+        },
+      });
+    }
+    if (/\/api\/me\/provider-shares\/custody\/[^/]+\/quota$/.test(String(url))) return Response.json({});
     assert.match(String(url), /\/api\/me\/identity-card$/);
     return Response.json({ card: 'synthetic-card' });
   });
@@ -198,7 +222,7 @@ export async function shareEntryFixture(context: TestContext) {
         withMutation: async (_id, work) => work() }) },
     remoteInvocationAllowed: () => true, pricing: { getGatewayModelPricing: async () => null }, usageService: () => null,
     enterpriseQuota: { readSnapshot: () => null, readQuotaClear: () => null, async triggerRefresh() {} },
-    accountKind: () => 'personal', serverApi, accountFacts, providerConfig: () => null, owner: () => owner,
+    accountKind: () => state.accountKind, serverApi, accountFacts, providerConfig: () => null, readProviderGroup: () => null, owner: () => owner,
     pushes: { providerChanged() {}, catalogChanged() {} },
   });
   t.after(() => domain.close());
