@@ -615,27 +615,42 @@ describe('Chat Server cloud companions', () => {
     expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(0);
   });
 
-  it('does not replay a rename after the home changes during token renewal', async () => {
+  it.each(['home', 'paused', 'name'])('does not replay a rename when %s changes during token renewal', async change => {
     home = 'desk-1'; claimed = true;
     await vi.advanceTimersByTimeAsync(2000);
     const socket = fixture.sockets[0]!;
     socket.emit('message', JSON.stringify({ type: 'ready' }));
-    renameWithLocalAvatar();
+    const profile = renameWithLocalAvatar();
     fixture.fetch.mockImplementation(async () => Response.json({}, { status: 422 }));
     const route = `/actors/${botActor}/profile`;
-    fixture.handle.mockImplementation((path, method, body) => path === route
-      ? { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } } : respond(path, method, body));
+    let cloudName = 'Mia';
+    fixture.handle.mockImplementation((path, method, body) => {
+      if (path === '/actors' && method === 'GET') return { body: [
+        { id: botActor, kind: 'bot', externalId: profile.id, name: cloudName, homeDeviceId: home },
+      ] };
+      if (path === route && method === 'POST') {
+        if (body.name === profile.displayName) return { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } };
+        cloudName = body.name;
+      }
+      return respond(path, method, body);
+    });
     fixture.refresh.mockImplementation(async () => {
-      home = 'laptop';
-      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '2',
-        changes: [{ type: 'actor.changed', entityId: botActor, data: { homeDeviceId: home } }] }));
+      if (change === 'home') {
+        home = 'laptop';
+        socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '2',
+          changes: [{ type: 'actor.changed', entityId: botActor, data: { homeDeviceId: home } }] }));
+      } else {
+        fixture.savedProfiles = [change === 'paused' ? { ...profile, status: 'paused' } : { ...profile, displayName: 'Newer' }];
+        signalBotProfilesChanged();
+      }
       fixture.token = 'refreshed-token';
       return true;
     });
     signalBotProfilesChanged();
     await vi.advanceTimersByTimeAsync(65_000);
     expect(fixture.refresh).toHaveBeenCalledOnce();
-    expect(calls(route, 'POST')).toHaveLength(1);
+    expect(calls(route, 'POST').map(call => call[2].name)).toEqual(change === 'name'
+      ? [profile.displayName, 'Newer'] : [profile.displayName]);
   });
 
   it('propagates profile rejection without advancing the actor or treating access errors as upload failures', async () => {

@@ -1431,12 +1431,14 @@ function createChatServer(
     const canPublish = () => !found.disabled && !disabledUntilRead.has(found.id) && (!companionHome
       || (found.homeDeviceId === selfDeviceId && !companion?.isShadowed(profile.id) && companion?.installConfirmed(profile.id, found.id)));
     if (keptLocal(profile.id) || !canPublish()) return;
+    const profileRevision = companionHome ? localProfilesRevision : localProfilesRead;
     const saved = companionHome ? await readCompanionActorProfile(profile.id) : { profile, keepCloudAvatar: false };
     if (saved.profile.status !== 'active') return;
     const assertCurrent = () => {
       if (!current()) throw new Error('OWNER_CHANGED');
       if (keptLocal(profile.id)) throw new Error('TEAMMATE_KEPT_LOCAL');
       if (!canPublish()) throw new Error('NOT_HOME');
+      if (profileRevision !== localProfilesRevision) throw new Error('COMPANION_STILL_CHANGING');
     };
     await publishCompanionActorProfile({
       actor: found, ...saved, assertCurrent, api: request, readAvatar: readMedia,
