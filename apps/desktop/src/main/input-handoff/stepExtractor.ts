@@ -27,6 +27,7 @@ export interface ExtractedStep {
   hiddenTaken?: number;
   hiddenCandidates?: string[];
   uncappedControls?: ScreenControl[];
+  planControls?: ScreenControl[];
   awayFieldIds?: ReadonlySet<string>;
   controlAreas?: ReadonlyMap<string, string>;
 }
@@ -491,12 +492,9 @@ function isFormEndAction(control: ScreenControl): boolean {
     (isSubmitAction(control) && CJK_FINAL_SUBMIT_LABEL.test(control.label));
 }
 
-function isContactField(control: ScreenControl, contactFieldIds?: ReadonlySet<string>): boolean {
-  return isOwnerField(control) && !control.multiline && (
-    contactFieldIds
-      ? contactFieldIds.has(control.id)
-      : control.contentType === 'tel' || control.contentType === 'email' || control.contentType === 'username'
-  );
+function isContactField(control: ScreenControl): boolean {
+  return isOwnerField(control) && !control.multiline &&
+    (control.contentType === 'tel' || control.contentType === 'email' || control.contentType === 'username');
 }
 
 function isOtpCodeField(
@@ -533,19 +531,18 @@ function isInlineOtpSend(
   run: Array<Extract<InputHandoffControl, { kind: 'text' }>>,
   otpFieldIds?: ReadonlySet<string>,
   controlAreas?: ReadonlyMap<string, string>,
-  contactFieldIds?: ReadonlySet<string>,
 ): boolean {
   const button = controls[index];
   if (!isBareSendAction(button) || !run.length) return false;
   const runInArea = run.filter((field) => sameWebArea(field, button, controlAreas));
   if (!runInArea.length) return false;
-  const hasContact = runInArea.some((field) => isContactField(field, contactFieldIds));
+  const hasContact = runInArea.some(isContactField);
   const hasOtp = runInArea.some((field) => isOtpCodeField(field, hasContact, otpFieldIds));
   if (!hasContact && !hasOtp) return false;
   if (!hasOtp) {
     if (runInArea.some((field) => field.multiline)) return false;
     const previous = runInArea[runInArea.length - 1];
-    if (!isContactField(previous, contactFieldIds) && previous.contentType !== 'password') return false;
+    if (!isContactField(previous) && previous.contentType !== 'password') return false;
   }
   for (let i = index + 1; i < controls.length; i++) {
     const candidate = controls[i];
@@ -565,7 +562,6 @@ function primaryActionIndex(
   away: ReadonlySet<string>,
   otpFieldIds?: ReadonlySet<string>,
   controlAreas?: ReadonlyMap<string, string>,
-  contactFieldIds?: ReadonlySet<string>,
 ): number {
   const lastField = controls.reduce((last, control, i) =>
     isOwnerField(control) && !away.has(control.id) ? i : last, -1);
@@ -576,11 +572,11 @@ function primaryActionIndex(
   for (let i = 0; i <= lastField; i++) {
     const control = controls[i];
     if (isOwnerField(control) && !away.has(control.id)) formFields.push(control);
-    else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, formFields, otpFieldIds, controlAreas, contactFieldIds)) {
+    else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, formFields, otpFieldIds, controlAreas)) {
       formFields.length = 0;
     }
   }
-  const hasContact = formFields.some((control) => isContactField(control, contactFieldIds));
+  const hasContact = formFields.some(isContactField);
   const hasCodeField = formFields.some((control) => isOtpCodeField(control, hasContact, otpFieldIds));
   if (lastField >= 0) {
     const exact = controls.findIndex((control, i) =>
@@ -676,12 +672,8 @@ function planTargets(fields: Array<Extract<InputHandoffControl, { kind: 'text' }
 
 export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): boolean {
   const fields = step.shown.filter((c): c is Extract<InputHandoffControl, { kind: 'text' }> => c.kind === 'text');
-  const hadContact = fields.some((c) => isContactField(c));
-  const contactFieldIds = new Set(
-    (step.uncappedControls ?? step.controls).filter((c) => isContactField(c)).map((c) => c.id),
-  );
   const used = new Set<string>();
-  const otpFieldIds = new Set<string>();
+  const plannedOtpFieldIds = new Set<string>();
   const replacements: Array<{ control: typeof fields[number]; binding: ControlBinding }> = [];
   for (const field of plan) {
     const matches = field.targets.map((target) => planTargets(fields, target.label, step.bindings));
@@ -700,24 +692,30 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
     const secure = textBindings.some((b) => b.secure) || field.contentType === 'password';
     const control = { ...originals[0], label: clip(field.label), contentType: secure ? 'password' as const : field.contentType };
     if (!originals.every((c) => c.filled)) delete control.filled;
-    if (field.contentType === 'one-time-code' || originals.some((c) => isOtpCodeField(c, hadContact))) {
-      otpFieldIds.add(control.id);
+    if (field.contentType === 'one-time-code') {
+      for (const original of originals) plannedOtpFieldIds.add(original.id);
     }
-    if (originals.some((c) => isContactField(c))) contactFieldIds.add(control.id);
     replacements.push({ control, binding: {
       ...textBindings[0], secure, nativeSecure: textBindings[0].secure,
       ...(split ? { segments: textBindings.map((b, i) => ({ ...b, length: field.targets[i].length! })) } : {}),
     } });
   }
   if (!used.size || used.size !== fields.length) return false;
+  const originalControls = step.planControls ?? step.uncappedControls ?? step.controls;
+  const shownIds = new Set(step.shown.map((control) => control.id));
+  const away = step.awayFieldIds ?? new Set(
+    originalControls.filter((control) => isOwnerField(control) && !shownIds.has(control.id)).map((control) => control.id),
+  );
+  const primaryIndex = primaryActionIndex(originalControls, away, plannedOtpFieldIds, step.controlAreas);
+  const primaryId = primaryIndex >= 0 ? originalControls[primaryIndex].id : undefined;
+  if (!step.uncappedControls) step.planControls = originalControls;
+  step.awayFieldIds ??= away;
   const replacementById = new Map(replacements.map((r) => [r.control.id, r.control]));
-  const replaceControls = (list: ScreenControl[]) => list.flatMap((c) => {
+  step.controls = step.controls.flatMap((c) => {
     if (!used.has(c.id)) return [c];
     const replacement = replacementById.get(c.id);
     return replacement ? [replacement] : [];
   });
-  step.controls = replaceControls(step.controls);
-  if (step.uncappedControls) step.uncappedControls = replaceControls(step.uncappedControls);
   step.shown = step.shown.flatMap((c) => {
     if (!used.has(c.id)) return [c];
     const replacement = replacementById.get(c.id);
@@ -728,16 +726,6 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
   step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
   if (step.hasSecure || replacements.some((r) => r.control.contentType === 'one-time-code')) step.signIn = true;
   for (const control of step.controls) if (control.kind === 'button') delete control.primary;
-  if (step.uncappedControls) {
-    for (const control of step.uncappedControls) if (control.kind === 'button') delete control.primary;
-  }
-  const fullControls = step.uncappedControls ?? step.controls;
-  const shownIds = new Set(step.shown.map((control) => control.id));
-  const away = step.awayFieldIds ?? new Set(
-    fullControls.filter((control) => isOwnerField(control) && !shownIds.has(control.id)).map((control) => control.id),
-  );
-  const primaryIndex = primaryActionIndex(fullControls, away, otpFieldIds, step.controlAreas, contactFieldIds);
-  const primaryId = primaryIndex >= 0 ? fullControls[primaryIndex].id : undefined;
   if (primaryId) {
     const target = step.controls.find((control): control is Extract<ScreenControl, { kind: 'button' }> =>
       control.id === primaryId && control.kind === 'button');

@@ -1450,6 +1450,105 @@ describe('logical field plans', () => {
       expect(phonePassword.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
     });
 
+    it('scopes OTP hints to each original form when an earlier form has an email field', () => {
+      const twoVisibleFormsEn = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/share', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Email', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: 'Submit', frame: [100, 150, 140, 36] }),
+        node('0.3', 'AXTextField', { title: 'Code', frame: [100, 220, 300, 30] }),
+        node('0.4', 'AXButton', { title: 'Send code', frame: [100, 270, 140, 36] }),
+        node('0.5', 'AXButton', { title: 'Continue editing', frame: [260, 270, 160, 36] }),
+      ]));
+      expect(twoVisibleFormsEn.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+      expect(applyFieldPlan(twoVisibleFormsEn, [
+        { label: 'Email', contentType: 'text', targets: [{ label: 'Email' }] },
+        { label: 'Code', contentType: 'text', targets: [{ label: 'Code' }] },
+      ])).toBe(true);
+      expect(twoVisibleFormsEn.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+
+      const twoVisibleFormsZh = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/share', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '邮箱', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '提交', frame: [100, 150, 140, 36] }),
+        node('0.3', 'AXTextField', { title: '口令', frame: [100, 220, 300, 30] }),
+        node('0.4', 'AXButton', { title: '发送验证码', frame: [100, 270, 140, 36] }),
+        node('0.5', 'AXButton', { title: '继续编辑', frame: [260, 270, 160, 36] }),
+      ]));
+      expect(twoVisibleFormsZh.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送验证码']);
+      expect(applyFieldPlan(twoVisibleFormsZh, [
+        { label: '邮箱', contentType: 'text', targets: [{ label: '邮箱' }] },
+        { label: '口令', contentType: 'text', targets: [{ label: '口令' }] },
+      ])).toBe(true);
+      expect(twoVisibleFormsZh.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送验证码']);
+    });
+
+    it('preserves interleaved-button boundaries when merging split OTP controls and keeps identity plans stable', () => {
+      const interleavedEn = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Code 1', frame: [100, 100, 60, 30] }),
+        node('0.2', 'AXButton', { title: 'Continue with password', frame: [100, 150, 220, 36] }),
+        node('0.3', 'AXTextField', { title: 'Code 2', frame: [180, 100, 60, 30] }),
+        node('0.4', 'AXButton', { title: 'Verify code', frame: [100, 220, 140, 36] }),
+      ]));
+      expect(interleavedEn.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Verify code']);
+      expect(applyFieldPlan(interleavedEn, [{
+        label: 'Code',
+        contentType: 'one-time-code',
+        targets: [{ label: 'Code 1', length: 1 }, { label: 'Code 2', length: 1 }],
+      }])).toBe(true);
+      expect(interleavedEn.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Verify code']);
+      expect(applyFieldPlan(interleavedEn, [{
+        label: 'OTP',
+        contentType: 'one-time-code',
+        targets: [{ label: 'Code' }],
+      }])).toBe(true);
+      expect(interleavedEn.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Verify code']);
+
+      const interleavedZh = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '验证码 1', frame: [100, 100, 60, 30] }),
+        node('0.2', 'AXButton', { title: '继续使用密码登录', frame: [100, 150, 220, 36] }),
+        node('0.3', 'AXTextField', { title: '验证码 2', frame: [180, 100, 60, 30] }),
+        node('0.4', 'AXButton', { title: '验证并登录', frame: [100, 220, 140, 36] }),
+      ]));
+      expect(interleavedZh.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['验证并登录']);
+      expect(applyFieldPlan(interleavedZh, [{
+        label: '验证码',
+        contentType: 'one-time-code',
+        targets: [{ label: '验证码 1', length: 1 }, { label: '验证码 2', length: 1 }],
+      }])).toBe(true);
+      expect(interleavedZh.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['验证并登录']);
+
+      const identitySteps = [
+        snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXButton', { title: '发送验证码', frame: [420, 150, 120, 30] }),
+          node('0.4', 'AXButton', { title: '下一步', frame: [100, 200, 140, 36] }),
+        ]),
+        snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '验证码', secure: true, frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXButton', { title: '发送验证码', frame: [420, 100, 120, 30] }),
+          node('0.3', 'AXButton', { title: '下一步', frame: [100, 160, 140, 36] }),
+        ]),
+      ];
+      for (const snap of identitySteps) {
+        const step = extractStep(snap);
+        const beforePrimary = step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []));
+        const identityPlan = step.shown.flatMap((c) => (c.kind === 'text' ? [{
+          label: c.label,
+          contentType: (c.contentType === 'password' || c.contentType === 'one-time-code' || c.contentType === 'username'
+            ? c.contentType
+            : 'text') as 'text' | 'username' | 'password' | 'one-time-code',
+          targets: [{ label: c.label }],
+        }] : []));
+        expect(applyFieldPlan(step, identityPlan)).toBe(true);
+        expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(beforePrimary);
+      }
+    });
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);
