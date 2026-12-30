@@ -248,6 +248,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         }
       }
       options?.preSend?.();
+      options?.beforeDispatch?.();
       const useSession = outboundBySession(dst);
       pruneStalledPeers();
       if (useSession || links.involves(dst)) log?.debug(`agent-net session route openLink peer=${dst.slice(0, 24)} session=${useSession} owned=${links.ownsOutbound(dst)}`
