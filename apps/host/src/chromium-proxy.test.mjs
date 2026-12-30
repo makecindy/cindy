@@ -312,6 +312,7 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
     reconcileHostSkillProjectionOwner: async () => undefined,
     warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },
     startHostSystemProxySettings, resolveAccountUser,
+    warmHostSystemCaInBackground: async () => undefined,
     unattended: undefined, stop() {},
     disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {},
   };
