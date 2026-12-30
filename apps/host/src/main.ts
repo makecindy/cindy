@@ -383,6 +383,7 @@ import { projectHostAuthState } from './auth-state.js';
 import { createHostModelAccess } from './agent/model-access.js';
 import { createHostUsagePricing } from './agent/usage-pricing.ts';
 import { createHostUsageRecording } from './agent/usage-recording.ts';
+import { createHostAnalyticsPreferenceNotifier, isHostProfileWriteBlocked, wireHostCompanyTokenReporting } from './assembly/company-token-reporting.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
@@ -2153,6 +2154,16 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
     },
+    imChannels: {
+      holdGeneration: () => inputQueue.profileHoldGeneration(),
+      getInputState: id => inputQueue.taskActionInput(id),
+      isActiveInputAccountScoped: id => inputQueue.isActiveInputAccountScoped(id),
+      isSharedGuestTurnActive,
+      isSessionSharedTaskActive,
+      authorizePath: request => pluginGateway?.authorizeSessionPath(request)
+        ?? Promise.resolve({ allowed: false, reason: 'Host plugin gateway is unavailable.' }),
+      getPersonalDiscordIm: check => telegram?.personalDiscordIm?.(check) ?? null,
+    },
   });
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
   chromiumReadiness = await pluginChromium.probe();
@@ -2886,6 +2897,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   });
   if (!inputQueue.isHeldForDesktop()) await migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
   runtime.state = 'ready';
+  hostCompanyTokenReporting.refresh();
   hostLearn.recover();
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
@@ -3911,6 +3923,7 @@ const runtimeSelection = createHostRuntimeSelection({
     if (!agentGraph) throw new Error('agent runtime is not ready');
     return agentGraph.modelWindow.contextWindowBudgetChangesEffectiveWindow(input);
   },
+  getContextWindowCatalog: () => agentGraph?.modelContext.getRoutingCatalog() ?? getActiveCatalog(),
   codexProxyAuthInjectionState: () => codexRuntime?.proxy.getCodexProxyAuthInjectionState() ?? null,
   inputQueue: inputQueue as unknown as Parameters<typeof createHostRuntimeSelection>[0]['inputQueue'],
   readProviderGroupBinding: sessionId => hostProviderBindings.readProviderGroupBinding(sessionId),
@@ -4538,6 +4551,7 @@ const refreshMcpHarnesses = createHostMcpHarnessRefresher({
       && current.ownerGeneration === ingress.ownerGeneration;
   },
 });
+const analyticsPreferenceChanges = createHostAnalyticsPreferenceNotifier();
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
   broadcastMcpChanged, refreshMcpHarnesses, setupPluginLifecycle: wave4.setupMarketLifecycle,
@@ -4574,7 +4588,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   maintenanceBridge: maintenanceSupervision.bridge, databaseMaintenanceSupervision: maintenanceSupervision.databaseMaintenance,
   memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
   deviceLink: () => deviceLink,
-  messageTurn, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
+  messageTurn, onAnalyticsPreferenceChanged: analyticsPreferenceChanges.notify, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
   profileHolds, profileWritableListeners, projectAuthState, publishCompanionProfileChanged,
   readSessionForRun, readSessionOwnerStamp, refreshByokOwner, runtime, runtimeCreatePorts, runtimeSelection, serverApi,
   sessionDraftPorts, skillhubMarketFetch, startupResume, taskWriteAdmission,
@@ -5573,7 +5587,9 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   remoteIdentityReady = false;
   cloudGuestCommands.stop();
   endAuthRefreshes();
-  coexistenceMonitor?.stop(); coexistenceMonitor = null;
+  hostCompanyTokenReporting.refresh();
+  coexistenceMonitor?.stop(); coexistenceMonitor = null; runtime.coexistence = undefined;
+  hostCompanyTokenReporting.suspend();
   const errors: unknown[] = [];
   const attempt = async (operation: () => unknown) => {
     try { await operation(); } catch (error) { errors.push(error); }
@@ -7350,6 +7366,16 @@ const stopMemoryLog = startMemoryLog({
   intervalMs: 10 * 60_000,
 });
 let shuttingDown = false;
+const hostCompanyTokenReporting = wireHostCompanyTokenReporting({
+  profileDir, fetch: hostAuthFetch, projectAuthState, getAccessToken: () => currentSessionToken,
+  getRealm: () => account.realm, isAuthClosed: () => authClosed, isShuttingDown: () => shuttingDown,
+  isProfileHeld: () => isHostProfileWriteBlocked({
+    holdReason: inputQueue.profileHoldReason(),
+    coexistenceState: runtime.coexistence?.state,
+    monitorActive: coexistenceMonitor !== null,
+  }), refreshAuth: refreshAuthSession,
+  eventHub, profileHolds, profileWritableListeners, subscribePreference: analyticsPreferenceChanges.subscribe,
+});
 let linuxInstallWatch: ReturnType<typeof startLinuxInstallWatch> | undefined;
 const runStop = (owner: HostStopOwner) => {
   if (shuttingDown) return;
@@ -7357,6 +7383,7 @@ const runStop = (owner: HostStopOwner) => {
     identityReady: remoteIdentityReady, boundaryPending: isAppSessionBoundaryPending(),
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
+  hostCompanyTokenReporting.dispose();
   cloudGuestCommands.stop();
   linuxInstallWatch?.dispose();
   maintenanceLifecycle.onBoundary();

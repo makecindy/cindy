@@ -4423,6 +4423,53 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
     await expect(
       im.sendMedia('111', { kind: 'document', absPath: path.join(tmpDir, 'missing.bin') }),
     ).rejects.toThrow('NOT_FOUND');
+
+    const postSendFile = path.join(tmpDir, 'post-send.png');
+    fs.writeFileSync(postSendFile, 'png-bytes');
+    const callsBeforePostHold = api.calls.length;
+    const assertAfterSend = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => {
+      throw new Error('HOST_HOLD');
+    });
+    const delivered = await im.sendMedia('111', {
+      kind: 'photo',
+      absPath: postSendFile,
+      assertCurrent: assertAfterSend,
+    });
+    expect(delivered.messageId).toBeTruthy();
+    expect(api.calls.length).toBe(callsBeforePostHold + 1);
+
+    let revokedDuringBackoff = false;
+    let photoRetryAttempts = 0;
+    const originalCall = api.call.bind(api);
+    api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+      if (method === 'sendPhoto') {
+        photoRetryAttempts += 1;
+        if (photoRetryAttempts === 1) {
+          throw new TelegramApiError('sendPhoto', 429, 'Too Many Requests: retry after 5', 5);
+        }
+      }
+      return originalCall(method, params, signal);
+    }) as FakeApi['call'];
+    vi.useFakeTimers();
+    try {
+      const pending = im.sendMedia('111', {
+        kind: 'photo',
+        url: 'https://example.com/pic.png',
+        assertCurrent: () => {
+          if (revokedDuringBackoff) throw new Error('HOST_HOLD');
+        },
+      });
+      const rejected = expect(pending).rejects.toThrow('HOST_HOLD');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(photoRetryAttempts).toBe(1);
+      revokedDuringBackoff = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      await rejected;
+      expect(photoRetryAttempts).toBe(1);
+    } finally {
+      api.call = originalCall;
+      vi.useRealTimers();
+    }
   });
 
   it('downloadFile: getFile + 直链下载落盘, 同名自动加序号, 超限拒绝', async () => {
@@ -4450,6 +4497,57 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
       expect(path.dirname(named.absPath)).toBe(dest);
       expect(named.fileName).toBe('x.txt');
       await expect(im.downloadFile('big', dest)).rejects.toThrow('TOO_LARGE');
+
+      const workRoot = path.join(tmpDir, 'work-root');
+      const outside = path.join(tmpDir, 'outside-escape');
+      fs.mkdirSync(workRoot, { recursive: true });
+      fs.mkdirSync(outside, { recursive: true });
+      const racedDest = path.join(workRoot, 'telegram-downloads');
+      vi.stubGlobal('fetch', async () => {
+        fs.symlinkSync(outside, racedDest, process.platform === 'win32' ? 'junction' : 'dir');
+        return new Response(Buffer.from('escaped-bytes'));
+      });
+      await expect(
+        im.downloadFile('f1', racedDest, 'escape.txt', { allowedRootDir: workRoot }),
+      ).rejects.toThrow('PERMISSION_DENIED');
+      expect(fs.readdirSync(outside)).toEqual([]);
+
+      const swapRoot = path.join(tmpDir, 'swap-root');
+      const swapOutside = path.join(tmpDir, 'swap-outside');
+      const swapBackup = path.join(tmpDir, 'swap-backup');
+      fs.mkdirSync(swapRoot, { recursive: true });
+      fs.mkdirSync(swapOutside, { recursive: true });
+      const victimFile = path.join(swapOutside, 'victim.txt');
+      fs.writeFileSync(victimFile, 'keep-me');
+      const swapDest = path.join(swapRoot, 'telegram-downloads');
+      vi.stubGlobal('fetch', async () => new Response(Buffer.from('payload')));
+      let guardCalls = 0;
+      let winRenameErrorCode: string | undefined;
+      await expect(
+        im.downloadFile('f1', swapDest, 'victim.txt', {
+          allowedRootDir: swapRoot,
+          assertCurrent: () => {
+            guardCalls += 1;
+            if (guardCalls === 5) {
+              if (process.platform === 'win32') {
+                try {
+                  fs.renameSync(swapDest, swapBackup);
+                } catch (err) {
+                  winRenameErrorCode = (err as NodeJS.ErrnoException).code;
+                }
+                throw new Error('HOST_HOLD');
+              }
+              fs.renameSync(swapDest, swapBackup);
+              fs.symlinkSync(swapOutside, swapDest, 'dir');
+              throw new Error('HOST_HOLD');
+            }
+          },
+        }),
+      ).rejects.toThrow('HOST_HOLD');
+      if (process.platform === 'win32') {
+        expect(['EPERM', 'EACCES', 'EBUSY']).toContain(winRenameErrorCode);
+      }
+      expect(fs.readFileSync(victimFile, 'utf8')).toBe('keep-me');
     } finally {
       vi.unstubAllGlobals();
     }
