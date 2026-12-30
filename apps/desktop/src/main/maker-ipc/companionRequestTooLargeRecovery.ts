@@ -99,6 +99,16 @@ async function isRebuildRejectionWithoutProgress({
 
 const liveProviderCheckFailures = new WeakSet<object>();
 
+/** True when the error or any error on its `cause` chain is a request-too-large rejection (wrapped 413s stay classified). */
+function isTooLargeInErrorChain(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 5 && current !== undefined && current !== null; depth += 1) {
+    if (isRequestBodyTooLargeErrorMessage(errorTextOf(current))) return true;
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return false;
+}
+
 function errorTextOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err ?? '');
 }
@@ -171,7 +181,7 @@ export async function compactOversizedCompanionSession(
       if (guardFailed || (typeof err === 'object' && err !== null && liveProviderCheckFailures.has(err))) throw err;
       const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
       if (code === 'SESSION_RUNNING') throw err;
-      if (isRequestBodyTooLargeErrorMessage(errorTextOf(err))) {
+      if (isTooLargeInErrorChain(err)) {
         sawTooLarge = true;
       }
       deps.log.warn('companion 413 native compaction failed; falling back to text handoff rebuild', {
@@ -210,7 +220,7 @@ export async function compactOversizedCompanionSession(
   } catch (err) {
     if (guardFailed || persistFailed) throw err;
     rebuildError = err;
-    if (isRequestBodyTooLargeErrorMessage(errorTextOf(err))) {
+    if (isTooLargeInErrorChain(err)) {
       sawTooLarge = true;
     }
     deps.log.warn('companion 413 text handoff rebuild failed', {

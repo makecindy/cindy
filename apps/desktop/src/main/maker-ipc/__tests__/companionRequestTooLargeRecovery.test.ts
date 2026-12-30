@@ -251,6 +251,20 @@ describe('compactOversizedCompanionSession', () => {
     expect(h.queue).toHaveLength(1);
   });
 
+  it('classifies a 413 carried only on the cause of a wrapped native compact error as still too large', async () => {
+    const h = makeHarness({
+      latestError: { sdkError: '413 Payload Too Large', createdAt: 200, rowid: 20 },
+      tryCompactLive: vi.fn(async () => {
+        throw new Error('Pi native context compaction failed', {
+          cause: new Error('413 {"error":{"type":"request_too_large"}}'),
+        });
+      }),
+      rebuildSession: vi.fn(async () => false),
+    });
+    await expect(compactOversizedCompanionSession(h.deps)).rejects.toThrow(COMPACT_STILL_TOO_LARGE_MARKER);
+    expect(h.deps.onCompactRecovered).not.toHaveBeenCalled();
+  });
+
   it('fails with recovery error when non-413 compact fails and rebuild throws', async () => {
     const h = makeHarness({
       latestError: { sdkError: '413 Payload Too Large', createdAt: 200, rowid: 20 },
