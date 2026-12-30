@@ -158,16 +158,14 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
   }
   assertCurrent();
   const operationId = value.operation!.operationId;
-  if (previous) {
-    await assertWrite();
-  } else {
+  if (!previous) {
     const values = pendingCommits(entry.owner).filter(item => item.operationId !== operationId);
     values.push({ operationId, request: value.request, instanceId: entry.summary.instanceId,
       installationDir: entry.installationDir, approvalToken: entry.approvalToken, contentSha256: entry.contentSha256 });
     writePendingCommits(entry.owner, values);
-    value.stage = 'processing';
-    await writer.commit(operationId);
   }
+  value.stage = 'processing';
+  await writer.commit(operationId);
   for (let attempt = 0; attempt < 8; attempt++) {
     assertCurrent();
     accept(await api.operation(operationId), operationId);
@@ -192,6 +190,7 @@ export interface SubmitAdmissionPorts {
   track(): void;
   execute(value: Submission): Promise<void>;
   safeCode(error: unknown): string;
+  reportUploadFailure(error: PluginPublisherPutError, operationId: string | undefined): void;
 }
 export async function admitContributionSubmit(preparedId: string, ports: SubmitAdmissionPorts,
   scope?: ContributionRequestScope, assertCaller?: () => Promise<void>): Promise<ContributionTransferView> {
@@ -248,10 +247,11 @@ export async function admitContributionSubmit(preparedId: string, ports: SubmitA
       value.errorCode = 'MUTATION_CANCELLED';
       return;
     }
-    const code = ports.safeCode(error);
     if (value.stage === 'uploading' && error instanceof PluginPublisherPutError) {
       value.errorCode = 'CONTRIBUTION_UPLOAD_UNCONFIRMED';
+      ports.reportUploadFailure(error, value.operation?.operationId);
     } else {
+      const code = ports.safeCode(error);
       value.errorCode = value.stage === 'processing' && code === 'INTERNAL' ? 'CONTRIBUTION_RESULT_UNCONFIRMED' : code;
     }
   }).finally(() => {

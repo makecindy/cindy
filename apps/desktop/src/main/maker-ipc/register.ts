@@ -390,7 +390,16 @@ import { resolveConnectedDefaultProviderIdForModel } from '../maker-host/provide
 import { bindGroupFastPolicy } from '../provider-group/fastPolicyRuntime.js';
 import { resolveConfiguredContextWindow, resolveDesktopHandoffWindow, contextWindowBudgetChangesEffectiveWindow, resolveDesktopModelContextProviderId, resolveSessionContextWindowBounds, readStoredSessionContextWindowBudget } from '../maker-host/model-context-settings.js';
 import { contextWindowBudgetSettledElsewhere } from '../maker-host/sessionContextBudgetCore.js';
-import { resolveRemoteSessionContextWindowBounds, resolveSessionContextWindowCompactionPercent } from './sessionContextWindowControl.js';
+import {
+  resolveRemoteSessionContextWindowBounds,
+  resolveRequestedSessionContextWindowProviderId,
+  resolveSessionContextWindowBoundsAcrossCatalogs,
+  resolveSessionContextWindowCompactionPercent,
+} from './sessionContextWindowControl.js';
+import {
+  getDesktopProviderLastConfirmedCatalog,
+  getDesktopProviderModelAccessCatalog,
+} from '../maker-host/subscriptionPoolCatalog.desktop.js';
 import { isSessionContextWindowBudgetCustomized, readSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
 import { MAX_CONTEXT_WINDOW_BUDGET, MIN_CONTEXT_WINDOW_BUDGET } from '../../shared/sessionContextWindowBudget.js';
 import { getCodexHome } from '../maker-host/auth-adapters.js';
@@ -9336,7 +9345,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         );
       }
     }).then(() => refreshActiveModelContextSettings({
-      targets, inferProviderId: (model, agent) => resolveDesktopModelContextProviderId(getActiveCatalog(), agent, null, model),
+      targets, inferProviderId: (model, agent) => resolveDesktopModelContextProviderId(getDesktopProviderModelAccessCatalog(), agent, null, model),
       withSessionLock: withSendToSessionLock,
       applyPiRefresh: applyPiModelSettingsRefresh,
       hasPendingSelection: (sessionId) => {
@@ -9354,7 +9363,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   configureAdditionalModelRuntime({ pricingChanged: broadcastReferenceModelPricing, refreshTools: async () => { await refreshCodexMcpEnvironment({ restartCodex: restartCodexAfterAuthModeChange, shutdownCodexEnvironment, onDeferred: () => deferredCodexRestartHolder?.schedule('Codex Browser capability routing changed'), logger: log }); }, refreshContext: () => refreshContextSettings(), accessChanged: () => { broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); } });
   const contextWindowBudgetReconcile = createSessionContextWindowBudgetReconcile({
-    getMakerIfReady, readStoredSessionContextWindowBudget, contextWindowBudgetChangesEffectiveWindow,
+    getMakerIfReady, getCatalog: () => getDesktopProviderModelAccessCatalog(), readStoredSessionContextWindowBudget, contextWindowBudgetChangesEffectiveWindow,
     getPendingCredentialSwitchTarget, registerPendingCredentialSwitchForSession, runtimeMutationDeps, log,
   });
   sessionContextWindowBudgetApplier = contextWindowBudgetReconcile.sessionContextWindowBudgetApplier;
@@ -23642,7 +23651,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agent: read.agent,
           providerId,
           modelId: read.modelId,
-          catalog: getActiveCatalog(),
+          catalog: getDesktopProviderModelAccessCatalog(),
           settledElsewhere: read.settledElsewhere,
         }),
       };
@@ -25874,7 +25883,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : resolveDesktopHandoffWindow(sessionId, { ...route, agentKind: dbToMakerAgentKind(route.agentKind) }),
     resolveVerifiedWindow: (agentKind, modelId, providerId) => {
       if (agentKind === 'acp') return null;
-      const catalog = getActiveCatalog();
+      const catalog = getDesktopProviderModelAccessCatalog();
       const makerAgentKind = dbToMakerAgentKind(agentKind);
       return resolveConfiguredContextWindow(catalog, makerAgentKind, providerId, modelId, undefined, 'required');
     },
@@ -30126,12 +30135,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       .where(eq(sessions.id, sessionId))
       .limit(1);
     if (!requestedRoute && isPluginEngineKind(row?.agentKind)) return null;
+    const savedAgent = dbToMakerAgentKind(row?.agentKind);
     const agent = requestedRoute
       ? requestedRoute.agent!
-      : dbToMakerAgentKind(row?.agentKind);
-    const providerId = requestedRoute
-      ? (requestedRoute.providerId ?? null)
-      : (getSessionProvider(sessionId) ?? row?.providerId ?? null);
+      : savedAgent;
+    const providerId = resolveRequestedSessionContextWindowProviderId({
+      requestedRoute,
+      savedAgent,
+      savedModel: row?.model ?? null,
+      liveProviderId: getSessionProvider(sessionId) ?? null,
+      savedProviderId: row?.providerId ?? null,
+    });
     const modelId = requestedRoute?.model ?? row?.model ?? null;
     if (!modelId) return null;
     const budget = readSessionContextWindowBudget(sessionId);
@@ -30157,13 +30171,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: true };
     }
-    const bounds = resolveSessionContextWindowBounds({
-      catalog: getActiveCatalog(),
-      agent,
-      providerId,
-      modelId,
-      budget,
-      budgetCustomized,
+    const bounds = resolveSessionContextWindowBoundsAcrossCatalogs({
+      catalogs: [getDesktopProviderModelAccessCatalog, getDesktopProviderLastConfirmedCatalog],
+      resolve: (catalog) => resolveSessionContextWindowBounds({
+        catalog,
+        agent,
+        providerId,
+        modelId,
+        budget,
+        budgetCustomized,
+      }),
     });
     return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: false };
   }
