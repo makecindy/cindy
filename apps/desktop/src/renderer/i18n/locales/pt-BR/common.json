@@ -27579,6 +27579,114 @@
       "duplicateLabel": "O rótulo {{label}} já é usado por outro Worker nesta equipe",
       "saveFailed": "Não foi possível salvar. Tente novamente",
       "labelLocked": "O rótulo deste Worker é referenciado por um plano de equipe de plugin ativo e não pode ser alterado até o plano terminar. Altere o nome da função ou libere o Worker primeiro."
+    },
+    "peerBoard": {
+      "entryButton": "Atividade",
+      "title": "Atividade de Colaboração",
+      "subtitle": "{{members}} membros · {{messages}} mensagens",
+      "backToTeam": "Voltar à equipe",
+      "readOnlyNote": "Somente leitura",
+      "viewModeGroup": "Modo de visualização",
+      "view": {
+        "map": "Mapa",
+        "center": "Fluxo"
+      },
+      "channelGroup": "Filtro de canal",
+      "channel": {
+        "all": "Tudo",
+        "peer": "Pares",
+        "leadReport": "Relatórios"
+      },
+      "followLatest": "Seguir mais recente",
+      "reload": "Recarregar",
+      "retry": "Tentar novamente",
+      "loading": "Carregando atividade de colaboração…",
+      "state": {
+        "disabled": "A colaboração entre pares está desativada.",
+        "unauthorized": "Sem acesso a este painel de atividade.",
+        "teamDeleted": "Esta equipe não está mais disponível."
+      },
+      "pendingReviewsBadge": "{{count}} revisões pendentes",
+      "canvasEmptyHint": "Ainda não há mensagens de colaboração neste canal.",
+      "inspectMemberQueue": "Ver fila de {{name}}",
+      "memberBusy": "Ocupado",
+      "memberIdle": "Livre",
+      "memberPaused": "Fila pausada",
+      "queuePopoverTitle": "Fila · {{name}}",
+      "queueCountText": "{{count}} na fila",
+      "queueEmpty": "Nenhuma mensagem na fila",
+      "hubTitle": "Centro de atividade",
+      "hub": {
+        "idle": "Aguardando atividade",
+        "reviewTriggered": "Aviso de revisão disparado",
+        "reviewResolved": "Revisão concluída",
+        "cancelled": "Cancelada antes da entrega",
+        "disconnected": "Invalidada após desconexão",
+        "merged": "Mesclada em outra entrega",
+        "correctionAdopted": "Correção adotada no relatório",
+        "correctionUnadopted": "Correção aguardando revisão",
+        "reportNeedsReview": "Relatório precisa de revisão ({{count}})",
+        "directReport": "Relatório direto ao Lead",
+        "peerLinked": "Troca entre pares"
+      },
+      "legend": {
+        "peerMessage": "Mensagem entre pares",
+        "systemNotice": "Aviso de revisão",
+        "working": "Em atividade",
+        "clickQueueHint": "Selecione um membro para ver sua fila"
+      },
+      "streamTitle": "Fluxo de mensagens",
+      "traceTitle": "Rastreio da mensagem",
+      "filter": {
+        "all": "Tudo",
+        "alerts": "Requer atenção"
+      },
+      "loadedSummary": "Carregadas {{loaded}} de {{total}}",
+      "emptyMessages": "Nenhuma mensagem ainda.",
+      "emptyAlerts": "Nenhum item requer atenção.",
+      "summaryUnavailable": "Resumo indisponível",
+      "systemNoticeSender": "Sistema",
+      "reviewTriggerLabel": "Aviso de revisão",
+      "originalReporter": "Relator original",
+      "tag": {
+        "correction": "Correção",
+        "pendingCorrections": "{{count}} pendentes"
+      },
+      "openTrace": "Ver rastreio",
+      "inspectDetail": "Ver detalhe",
+      "inspectEvidence": "Ver evidência",
+      "loadMore": "Carregar mensagens anteriores",
+      "loadingMore": "Carregando mensagens anteriores…",
+      "noMoreHistory": "Início do histórico alcançado",
+      "loadingDetail": "Carregando detalhe da mensagem…",
+      "detailEmpty": "Selecione uma mensagem para ver o rastreio completo.",
+      "detailInvalidated": "Esta mensagem foi cancelada, mesclada ou invalidada antes da entrega; o conteúdo permanece oculto.",
+      "detail": {
+        "adoptedTitle": "Evidências adotadas",
+        "unaddressedTitle": "Correções pendentes ({{count}})",
+        "correctionsTitle": "Correções relacionadas",
+        "independentDeliveryNote": "Os avisos ao Lead e ao relator são acompanhados de forma independente."
+      },
+      "receipt": {
+        "accepted": "Aceita",
+        "active": "Processando",
+        "queued": "Na fila",
+        "queuedPos": "Na fila #{{position}}",
+        "queuedHeld": "Na fila · retida",
+        "queuedHeldPos": "Na fila #{{position}} · retida",
+        "queuedPaused": "Na fila · pausada",
+        "queuedPausedPos": "Na fila #{{position}} · pausada",
+        "heldShort": "Retida",
+        "triggered": "Disparada",
+        "unknown": "Não confirmada",
+        "blocked": "Bloqueada",
+        "rejected": "Rejeitada",
+        "removed": "Removida",
+        "cancelled": "Cancelada",
+        "merged": "Mesclada",
+        "skippedInactive": "Ignorada (inativa)",
+        "pending": "Pendente"
+      }
     }
   },
   "splitGroup": {

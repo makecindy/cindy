@@ -33,9 +33,11 @@ export interface WorkerTeamMemberPermission {
 
 export interface WorkerTeamExistingMember {
   id: string;
+  sessionId?: string;
   name: string;
   identity?: WorkerIdentity;
   executionDeviceId: string | null;
+  isRemoteExecution?: boolean;
   permissionMode?: OrcaWorkerPermissionMode;
   agent?: CreateWorkerForm['agent'];
   agentDeviceId?: string;

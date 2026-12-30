@@ -27238,6 +27238,114 @@
       "duplicateLabel": "Label {{label}} is already used by another worker in this team",
       "saveFailed": "Failed to save. Try again.",
       "labelLocked": "This worker's label is referenced by an active plugin team plan and can't be changed until the plan finishes. Change the role name, or release the worker first."
+    },
+    "peerBoard": {
+      "entryButton": "Activity Board",
+      "title": "Collaboration Activity",
+      "subtitle": "{{members}} members · {{messages}} messages",
+      "backToTeam": "Back to team",
+      "readOnlyNote": "Read-only view",
+      "viewModeGroup": "Board view mode",
+      "view": {
+        "map": "Map",
+        "center": "Flow"
+      },
+      "channelGroup": "Channel filter",
+      "channel": {
+        "all": "All",
+        "peer": "Peer",
+        "leadReport": "Reports"
+      },
+      "followLatest": "Follow latest",
+      "reload": "Reload",
+      "retry": "Retry",
+      "loading": "Loading collaboration activity…",
+      "state": {
+        "disabled": "Peer collaboration is currently disabled.",
+        "unauthorized": "You do not have access to this activity board.",
+        "teamDeleted": "This team is no longer available."
+      },
+      "pendingReviewsBadge": "{{count}} pending review",
+      "canvasEmptyHint": "No collaboration messages in this channel yet.",
+      "inspectMemberQueue": "Inspect queue for {{name}}",
+      "memberBusy": "Busy",
+      "memberIdle": "Idle",
+      "memberPaused": "Queue paused",
+      "queuePopoverTitle": "Queue · {{name}}",
+      "queueCountText": "{{count}} queued",
+      "queueEmpty": "No queued messages",
+      "hubTitle": "Activity Hub",
+      "hub": {
+        "idle": "Waiting for activity",
+        "reviewTriggered": "Review reminder triggered",
+        "reviewResolved": "Review resolved",
+        "cancelled": "Cancelled before delivery",
+        "disconnected": "Voided after disconnect",
+        "merged": "Merged into another delivery",
+        "correctionAdopted": "Correction adopted in report",
+        "correctionUnadopted": "Correction awaiting review",
+        "reportNeedsReview": "Report needs review ({{count}})",
+        "directReport": "Direct report to Lead",
+        "peerLinked": "Peer exchange"
+      },
+      "legend": {
+        "peerMessage": "Peer message",
+        "systemNotice": "Review notice",
+        "working": "Working",
+        "clickQueueHint": "Select a member to inspect their queue"
+      },
+      "streamTitle": "Activity stream",
+      "traceTitle": "Message trace",
+      "filter": {
+        "all": "All",
+        "alerts": "Needs attention"
+      },
+      "loadedSummary": "Loaded {{loaded}} of {{total}}",
+      "emptyMessages": "No messages yet.",
+      "emptyAlerts": "No items need attention.",
+      "summaryUnavailable": "Summary unavailable",
+      "systemNoticeSender": "System",
+      "reviewTriggerLabel": "Review notice",
+      "originalReporter": "Original reporter",
+      "tag": {
+        "correction": "Correction",
+        "pendingCorrections": "{{count}} unaddressed"
+      },
+      "openTrace": "Inspect trace",
+      "inspectDetail": "View detail",
+      "inspectEvidence": "View evidence",
+      "loadMore": "Load older messages",
+      "loadingMore": "Loading older messages…",
+      "noMoreHistory": "Reached the start of history",
+      "loadingDetail": "Loading message detail…",
+      "detailEmpty": "Select a message to inspect its full trace.",
+      "detailInvalidated": "This message was cancelled, merged, or voided before delivery; its original body is hidden.",
+      "detail": {
+        "adoptedTitle": "Adopted peer evidence",
+        "unaddressedTitle": "Unaddressed corrections ({{count}})",
+        "correctionsTitle": "Related corrections",
+        "independentDeliveryNote": "Lead and reporter reminders are tracked independently."
+      },
+      "receipt": {
+        "accepted": "Accepted",
+        "active": "Processing",
+        "queued": "Queued",
+        "queuedPos": "Queued #{{position}}",
+        "queuedHeld": "Queued · held",
+        "queuedHeldPos": "Queued #{{position}} · held",
+        "queuedPaused": "Queued · paused",
+        "queuedPausedPos": "Queued #{{position}} · paused",
+        "heldShort": "Held",
+        "triggered": "Triggered",
+        "unknown": "Unconfirmed",
+        "blocked": "Blocked",
+        "rejected": "Rejected",
+        "removed": "Removed",
+        "cancelled": "Cancelled",
+        "merged": "Merged",
+        "skippedInactive": "Skipped (inactive)",
+        "pending": "Pending"
+      }
     }
   },
   "splitGroup": {

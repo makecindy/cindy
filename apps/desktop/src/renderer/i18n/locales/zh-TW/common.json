@@ -27053,6 +27053,114 @@
       "duplicateLabel": "標識 {{label}} 已被本團隊其他 Worker 使用",
       "saveFailed": "儲存失敗，請重試",
       "labelLocked": "該 Worker 的標識已被活躍的插件團隊計畫引用，計畫結束前不能修改；可改角色名，或先釋放該 Worker。"
+    },
+    "peerBoard": {
+      "entryButton": "協同動態",
+      "title": "協同動態",
+      "subtitle": "{{members}} 名成員 · {{messages}} 則訊息",
+      "backToTeam": "返回團隊",
+      "readOnlyNote": "唯讀檢視",
+      "viewModeGroup": "動態檢視切換",
+      "view": {
+        "map": "地圖檢視",
+        "center": "流向檢視"
+      },
+      "channelGroup": "頻道篩選",
+      "channel": {
+        "all": "全部",
+        "peer": "同伴互通",
+        "leadReport": "回報通道"
+      },
+      "followLatest": "跟隨最新",
+      "reload": "重新載入",
+      "retry": "重試",
+      "loading": "正在載入協同動態…",
+      "state": {
+        "disabled": "目前未開啟同伴協同功能。",
+        "unauthorized": "目前無權檢視此協同動態。",
+        "teamDeleted": "該團隊已不存在。"
+      },
+      "pendingReviewsBadge": "{{count}} 項待複核",
+      "canvasEmptyHint": "目前頻道尚無協同訊息。",
+      "inspectMemberQueue": "檢視 {{name}} 的排隊清單",
+      "memberBusy": "處理中",
+      "memberIdle": "閒置",
+      "memberPaused": "佇列已暫停",
+      "queuePopoverTitle": "{{name}} 的排隊清單",
+      "queueCountText": "{{count}} 則排隊中",
+      "queueEmpty": "目前無排隊訊息",
+      "hubTitle": "協同中樞",
+      "hub": {
+        "idle": "等待動態",
+        "reviewTriggered": "已觸發複核提醒",
+        "reviewResolved": "複核已解決",
+        "cancelled": "投遞前已撤回",
+        "disconnected": "斷開後已作廢",
+        "merged": "已合併至其他投遞",
+        "correctionAdopted": "更正已採納進回報",
+        "correctionUnadopted": "更正待複核",
+        "reportNeedsReview": "回報待複核（{{count}} 項）",
+        "directReport": "向 Lead 回報",
+        "peerLinked": "同伴交流"
+      },
+      "legend": {
+        "peerMessage": "同伴訊息",
+        "systemNotice": "複核提醒",
+        "working": "運作中",
+        "clickQueueHint": "點選成員檢視排隊詳情"
+      },
+      "streamTitle": "訊息動態",
+      "traceTitle": "訊息溯源",
+      "filter": {
+        "all": "全部",
+        "alerts": "僅看異常與待複核"
+      },
+      "loadedSummary": "已載入 {{loaded}} / {{total}}",
+      "emptyMessages": "尚無協同訊息。",
+      "emptyAlerts": "尚無異常或待複核項目。",
+      "summaryUnavailable": "尚無摘要",
+      "systemNoticeSender": "系統提醒",
+      "reviewTriggerLabel": "複核提醒",
+      "originalReporter": "原回報成員",
+      "tag": {
+        "correction": "更正",
+        "pendingCorrections": "{{count}} 項未回應"
+      },
+      "openTrace": "檢視溯源",
+      "inspectDetail": "檢視詳情",
+      "inspectEvidence": "檢視依據",
+      "loadMore": "載入較早訊息",
+      "loadingMore": "正在載入較早訊息…",
+      "noMoreHistory": "已到達最早紀錄",
+      "loadingDetail": "正在載入訊息詳情…",
+      "detailEmpty": "選擇一則訊息以檢視完整溯源。",
+      "detailInvalidated": "該訊息在投遞前已撤回、合併或因斷開作廢，原正文已隱藏。",
+      "detail": {
+        "adoptedTitle": "已採納的同伴依據",
+        "unaddressedTitle": "尚未回應的更正（{{count}}）",
+        "correctionsTitle": "相關更正",
+        "independentDeliveryNote": "發給 Lead 與原回報成員的提醒各自獨立追蹤狀態。"
+      },
+      "receipt": {
+        "accepted": "已接收",
+        "active": "處理中",
+        "queued": "排隊中",
+        "queuedPos": "排隊第 {{position}} 位",
+        "queuedHeld": "排隊中（已暫緩）",
+        "queuedHeldPos": "排隊第 {{position}} 位（已暫緩）",
+        "queuedPaused": "排隊中（佇列暫停）",
+        "queuedPausedPos": "排隊第 {{position}} 位（佇列暫停）",
+        "heldShort": "已暫留",
+        "triggered": "已觸發",
+        "unknown": "狀態待確認",
+        "blocked": "已攔截",
+        "rejected": "投遞失敗",
+        "removed": "已移除",
+        "cancelled": "已撤回",
+        "merged": "已合併",
+        "skippedInactive": "已略過（未活躍）",
+        "pending": "待處理"
+      }
     }
   },
   "splitGroup": {

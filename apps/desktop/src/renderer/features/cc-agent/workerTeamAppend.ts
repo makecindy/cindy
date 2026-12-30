@@ -74,6 +74,7 @@ export function snapshotWorkerTeamAppend(
       const worktreeBranch = localWorktree ? localWorktree.branch : worker.worktreeBranch || checkout?.[0];
       return {
         id: worker.workerId,
+        sessionId: worker.sessionId,
         name: formatWorkerTeamName(worker, t),
         identity: { workerId: worker.workerId, role: worker.role, label: worker.label, bot: worker.bot },
         agent: worker.agent,
@@ -86,6 +87,7 @@ export function snapshotWorkerTeamAppend(
         modelGroupRouteName: worker.modelGroupRouteName,
         effort: worker.effort,
         executionDeviceId: worker.executionDevice?.deviceId ?? null,
+        isRemoteExecution: Boolean(worker.executionDevice),
         ...(isOrcaWorkerPermissionMode(permissionMode) ? { permissionMode } : {}),
         projectLabel: directoryLabelKey ? t(directoryLabelKey) : projectPath ? pathBasename(projectPath) : undefined,
         projectPath,

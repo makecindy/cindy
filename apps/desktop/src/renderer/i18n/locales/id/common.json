@@ -27157,6 +27157,114 @@
       "duplicateLabel": "ID {{label}} sudah dipakai Worker lain di tim ini",
       "saveFailed": "Gagal menyimpan. Coba lagi.",
       "labelLocked": "ID Worker ini dirujuk oleh rencana tim Plugin yang aktif dan tidak bisa diubah sampai rencana itu selesai. Ubah nama perannya, atau lepaskan Worker ini lebih dulu."
+    },
+    "peerBoard": {
+      "entryButton": "Aktivitas Kolaborasi",
+      "title": "Aktivitas Kolaborasi",
+      "subtitle": "{{members}} anggota · {{messages}} pesan",
+      "backToTeam": "Kembali ke tim",
+      "readOnlyNote": "Hanya baca",
+      "viewModeGroup": "Mode tampilan",
+      "view": {
+        "map": "Peta",
+        "center": "Alur"
+      },
+      "channelGroup": "Filter kanal",
+      "channel": {
+        "all": "Semua",
+        "peer": "Rekan",
+        "leadReport": "Laporan"
+      },
+      "followLatest": "Ikuti terbaru",
+      "reload": "Muat ulang",
+      "retry": "Coba lagi",
+      "loading": "Memuat aktivitas kolaborasi…",
+      "state": {
+        "disabled": "Kolaborasi rekan saat ini dinonaktifkan.",
+        "unauthorized": "Tidak ada akses ke papan aktivitas ini.",
+        "teamDeleted": "Tim ini tidak lagi tersedia."
+      },
+      "pendingReviewsBadge": "{{count}} menunggu tinjauan",
+      "canvasEmptyHint": "Belum ada pesan kolaborasi di kanal ini.",
+      "inspectMemberQueue": "Lihat antrean {{name}}",
+      "memberBusy": "Sibuk",
+      "memberIdle": "Siaga",
+      "memberPaused": "Antrean dijeda",
+      "queuePopoverTitle": "Antrean · {{name}}",
+      "queueCountText": "{{count}} dalam antrean",
+      "queueEmpty": "Tidak ada pesan dalam antrean",
+      "hubTitle": "Pusat Aktivitas",
+      "hub": {
+        "idle": "Menunggu aktivitas",
+        "reviewTriggered": "Pengingat tinjauan dipicu",
+        "reviewResolved": "Tinjauan selesai",
+        "cancelled": "Dibatalkan sebelum terkirim",
+        "disconnected": "Batal setelah koneksi terputus",
+        "merged": "Digabung ke pengiriman lain",
+        "correctionAdopted": "Koreksi diterapkan ke laporan",
+        "correctionUnadopted": "Koreksi menunggu tinjauan",
+        "reportNeedsReview": "Laporan perlu tinjauan ({{count}})",
+        "directReport": "Laporan langsung ke Lead",
+        "peerLinked": "Pertukaran rekan"
+      },
+      "legend": {
+        "peerMessage": "Pesan rekan",
+        "systemNotice": "Pengingat tinjauan",
+        "working": "Sedang bekerja",
+        "clickQueueHint": "Pilih anggota untuk melihat antreannya"
+      },
+      "streamTitle": "Aliran aktivitas",
+      "traceTitle": "Jejak pesan",
+      "filter": {
+        "all": "Semua",
+        "alerts": "Perlu perhatian"
+      },
+      "loadedSummary": "Dimuat {{loaded}} dari {{total}}",
+      "emptyMessages": "Belum ada pesan.",
+      "emptyAlerts": "Tidak ada item yang perlu perhatian.",
+      "summaryUnavailable": "Ringkasan tidak tersedia",
+      "systemNoticeSender": "Sistem",
+      "reviewTriggerLabel": "Pengingat tinjauan",
+      "originalReporter": "Pelapor awal",
+      "tag": {
+        "correction": "Koreksi",
+        "pendingCorrections": "{{count}} belum ditanggapi"
+      },
+      "openTrace": "Lihat jejak",
+      "inspectDetail": "Lihat detail",
+      "inspectEvidence": "Lihat bukti",
+      "loadMore": "Muat pesan lebih lama",
+      "loadingMore": "Memuat pesan lebih lama…",
+      "noMoreHistory": "Sudah di awal riwayat",
+      "loadingDetail": "Memuat detail pesan…",
+      "detailEmpty": "Pilih pesan untuk melihat jejak lengkapnya.",
+      "detailInvalidated": "Pesan ini dibatalkan, digabung, atau batal sebelum terkirim; isi aslinya disembunyikan.",
+      "detail": {
+        "adoptedTitle": "Bukti rekan yang diterapkan",
+        "unaddressedTitle": "Koreksi belum ditanggapi ({{count}})",
+        "correctionsTitle": "Koreksi terkait",
+        "independentDeliveryNote": "Pengingat ke Lead dan pelapor dilacak secara terpisah."
+      },
+      "receipt": {
+        "accepted": "Diterima",
+        "active": "Diproses",
+        "queued": "Dalam antrean",
+        "queuedPos": "Antrean #{{position}}",
+        "queuedHeld": "Antrean · ditahan",
+        "queuedHeldPos": "Antrean #{{position}} · ditahan",
+        "queuedPaused": "Antrean · dijeda",
+        "queuedPausedPos": "Antrean #{{position}} · dijeda",
+        "heldShort": "Ditahan",
+        "triggered": "Dipicu",
+        "unknown": "Belum dikonfirmasi",
+        "blocked": "Diblokir",
+        "rejected": "Ditolak",
+        "removed": "Dihapus",
+        "cancelled": "Dibatalkan",
+        "merged": "Digabung",
+        "skippedInactive": "Dilewati (tidak aktif)",
+        "pending": "Menunggu"
+      }
     }
   },
   "splitGroup": {
