@@ -598,6 +598,30 @@ describe('request-owned Responses compatibility', () => {
   });
 
   it.each([
+    { label: 'LF then CRLF', delimiter: '\n\r\n' },
+    { label: 'CRLF then LF', delimiter: '\r\n\n' },
+  ])('restores streamed custom tools across mixed SSE line endings ($label)', async ({ delimiter }) => {
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    const request = adapter.adaptRequest({ tools: [{ type: 'custom', name: 'exec' }] }, 7) as { tools: Array<{ name: string }> };
+    const item = { type: 'function_call', name: request.tools[0]!.name, id: 'fc_a', call_id: 'call_a', arguments: '' };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: '{"input":"text(1)"}' },
+      { type: 'response.function_call_arguments.done', output_index: 0, item_id: item.id, arguments: '' },
+    ];
+    const transform = adapter.createResponseTransform(7, { contentType: 'text/event-stream', contentEncoding: '' })!;
+    const output = await responseText(transform, events.map(event => `data: ${JSON.stringify(event)}${delimiter}`).join(''));
+    expect(output.endsWith(delimiter)).toBe(true);
+    const frames = output.slice(0, -delimiter.length).split(delimiter);
+    expect(frames.map(frame => JSON.parse(frame.slice('data: '.length)))).toMatchObject([
+      { type: 'response.output_item.added', item: { type: 'custom_tool_call', id: 'ctc_a', name: 'exec' } },
+      { type: 'response.function_call_arguments.delta', item_id: 'ctc_a', delta: '{"input":"text(1)"}' },
+      { type: 'response.custom_tool_call_input.delta', item_id: 'ctc_a', delta: 'text(1)' },
+      { type: 'response.custom_tool_call_input.done', item_id: 'ctc_a', input: 'text(1)' },
+    ]);
+  });
+
+  it.each([
     { label: 'matching ids', itemId: 'fc_a', argumentId: 'fc_a', matches: true },
     { label: 'missing id on arguments', itemId: 'fc_a', argumentId: undefined, matches: true },
     { label: 'missing id on item', itemId: undefined, argumentId: 'fc_a', matches: true },
@@ -623,7 +647,8 @@ describe('request-owned Responses compatibility', () => {
       const restoredEvent = frames.find(frame => frame.type === 'response.custom_tool_call_input.done');
       expect(restoredEvent?.input).toBe(input);
       expect(restoredEvent?.item_id).toBe(itemId || argumentId ? 'ctc_a' : undefined);
-      expect(frames.some(frame => frame.type.startsWith('response.function_call_arguments.'))).toBe(false);
+      expect(frames.filter(frame => frame.type === 'response.function_call_arguments.delta')).toHaveLength(2);
+      expect(frames.some(frame => frame.type === 'response.function_call_arguments.done')).toBe(false);
     } else {
       expect(frames).toContainEqual(events[2]);
       expect(frames).toContainEqual(events[3]);

@@ -18,16 +18,17 @@ import { FileServiceRpcError, WorkdirWatchManager } from '@cindy/remote-file-ser
 import type { FsRpcMethods } from '@cindy/remote-file-service/protocol';
 
 import { createLogger } from '../logger.js';
+import { isSameOrInside } from '../git-snapshot/pathContainment.js';
 import {
   checkRemoteWorkingDir,
   remoteWorkingDirRejectionToIpcError,
 } from '../device-link/remote-workdir-guard.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { uploadLocalFile } from '../device-link/mediaTransfer.desktop.js';
-import { activeOwnerScopeKey } from '../appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { agentNetMediaCacheScope } from '../device-link/agentNetMediaRouting.js';
 import { resolveCompatMp4ForFile } from '../device-link/videoCompatCacheCore.js';
-import { createFileExports } from './exportUploadCacheCore.js';
+import { createFileExports, type FileExportScope } from './exportUploadCacheCore.js';
 import { pushToTopicSubscribers } from '../device-link/dispatch.desktop.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { sharedTaskFileOperation } from '../device-link/sharedTaskDispatch.js';
@@ -59,7 +60,9 @@ const log = createLogger('file-browser/device-op');
 
 const SEARCH_COLLECT_TIMEOUT_MS = 20_000;
 
-const fileExports = createFileExports((transferId, err) => log.warn('exportFile upload failed', { transferId }, err));
+const fileExports = createFileExports<FileExportScope & { controllerDeviceId: string | null }>(
+  (transferId, err) => log.warn('exportFile upload failed', { transferId }, err),
+);
 let dirExportDeps: DirExportDeps | undefined;
 
 async function sshSearchCollect(
@@ -321,22 +324,42 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       return { ok: true, url: url.toString(), size: st.size, mtimeMs: st.mtimeMs };
     }
     case 'exportFileStart': {
+      const ctx = getDeviceLinkInvokeContext();
+      const controllerDeviceId = ctx?.controllerDeviceId ?? null;
       const ownerScope = activeOwnerScopeKey();
       return fileExports.start(workdir, args, () => ({
+        controllerDeviceId,
         ownerScope,
-        dedupScope: [agentNetMediaCacheScope() ?? '', getDeviceLinkInvokeContext()?.sharedTask?.author.sharedTaskId ?? ''],
+        dedupScope: [
+          controllerDeviceId ?? '',
+          agentNetMediaCacheScope() ?? '',
+          ctx?.sharedTask?.author.sharedTaskId ?? '',
+        ],
         assertCurrent: () => {
-          if (activeOwnerScopeKey() !== ownerScope) throw new Error('DEVICE_LINK_SCOPE_CHANGED');
+          if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScope) {
+            throw new Error('DEVICE_LINK_SCOPE_CHANGED');
+          }
         },
         resolveCompat: (filePath) => resolveCompatMp4ForFile(filePath, undefined),
         upload: (filePath, opts) => uploadLocalFile(filePath, opts),
       }));
     }
-    case 'exportFileStatus':
-      return fileExports.status(args.transferId);
+    case 'exportFileStatus': {
+      const controllerDeviceId = getDeviceLinkInvokeContext()?.controllerDeviceId ?? null;
+      return fileExports.status(
+        args.transferId,
+        (scope) =>
+          scope.controllerDeviceId === controllerDeviceId &&
+          !isAppSessionBoundaryPending() &&
+          scope.ownerScope === activeOwnerScopeKey(),
+      );
+    }
     case 'exportDirStart': {
       const ctx = getDeviceLinkInvokeContext();
       if (!ctx?.controllerDeviceId || ctx.sharedTask) return bad('REMOTE_UNSUPPORTED');
+      const ownerScope = activeOwnerScopeKey();
+      const isCurrent = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScope;
+      if (!isCurrent()) return bad('DEVICE_LINK_SCOPE_CHANGED');
       try {
         const relPath = args.relPath ?? '';
         if (relPath && (await statEntry(workdir, relPath)).type !== 'directory') {
@@ -348,23 +371,33 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
         }
         const realAbs = await fsp.realpath(absDir);
         const realRoot = await fsp.realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
+        if (!isSameOrInside(realRoot, realAbs)) {
           return bad(`path escapes workdir: ${relPath}`);
         }
         if (!isDirectoryArchiveAllowed(realAbs)) {
           return bad('FORBIDDEN: path is not allowed');
         }
+        if (!isCurrent()) return bad('DEVICE_LINK_SCOPE_CHANGED');
         dirExportDeps ??= createDirExportDeps();
         return {
           ok: true as const,
-          transferId: startDirExport(realAbs, ctx.controllerDeviceId, dirExportDeps),
+          transferId: startDirExport(realAbs, ctx.controllerDeviceId, dirExportDeps, {
+            ownerScope,
+            isCurrent,
+          }),
         };
       } catch (err) {
         return bad(String(err));
       }
     }
     case 'exportDirStatus': {
-      const status = getDirExportStatus(args.transferId ?? '');
+      const ctx = getDeviceLinkInvokeContext();
+      if (!ctx?.controllerDeviceId || ctx.sharedTask) return bad('REMOTE_UNSUPPORTED');
+      if (isAppSessionBoundaryPending()) return bad(`unknown transfer: ${args.transferId ?? '<none>'}`);
+      const status = getDirExportStatus(args.transferId ?? '', {
+        controller: ctx.controllerDeviceId,
+        ownerScope: activeOwnerScopeKey(),
+      });
       if (!status) return bad(`unknown transfer: ${args.transferId ?? '<none>'}`);
       return { ok: true as const, ...status };
     }

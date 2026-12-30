@@ -6,7 +6,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 import { useSessionPaneDivider } from '../session/SessionPaneDivider';
 
 const state = vi.hoisted(() => ({ native: {} as Record<string, (...args: any[]) => any> }));
-vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn }));
+vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn, useSharedValue: (value: unknown) => ({ value }) }));
 vi.mock('expo-constants', () => ({ default: { executionEnvironment: 'standalone' }, ExecutionEnvironment: { StoreClient: 'storeClient' } }));
 vi.mock('@/platform/gestureHandler', () => ({
   Gesture: { Pan: () => {

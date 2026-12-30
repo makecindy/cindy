@@ -432,6 +432,7 @@
     "codexResumeNotReady": "O Codex não pode retomar esta tarefa agora. Tente novamente daqui a pouco.",
     "targetModelWindowUnverified": "Não foi possível verificar a janela de contexto do modelo de destino. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
     "remoteModelCatalogStale": "O catálogo remoto de modelos está desatualizado. Escolha o modelo anterior ou aguarde a atualização do catálogo e tente enviar novamente.",
+    "remoteModelVersions": "O computador da tarefa usa o Cindy {{host}} e o que fornece o modelo usa o Cindy {{supplier}}.",
     "remoteModelCatalogUnchecked": "Não foi possível consultar o catálogo remoto de modelos. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
     "acpModelNotOffered": "O mecanismo do plugin não ofereceu o modelo selecionado. O proprietário da tarefa pode experimentar escolher outro modelo ao lado do campo de mensagem e tentar novamente. Se não houver modelos disponíveis, verifique a conexão do mecanismo.",
     "workdirMissing": "O diretório de trabalho desta tarefa não existe mais, então sua mensagem não foi enviada. Restaure o diretório e tente novamente, ou inicie uma nova tarefa.",

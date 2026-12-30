@@ -10,6 +10,7 @@ export interface SocketUplink {
   readonly delegations?: Delegation[];
   readonly delegationRequests?: DelegationRequest[];
   readonly udp?: { session: Uint8Array; key: Uint8Array; probe?: boolean } | null;
+  setDatagramGuard?(guard: (deviceId: string) => boolean): void;
   send(deviceId: string, data: Uint8Array): void;
   presence(enabled: boolean, capabilities: readonly string[], metadata?: import('@cindy/agent-net-protocol').DeviceMetadata): void;
   onDatagram(receive: (deviceId: string, data: Uint8Array) => void): void;
@@ -23,12 +24,19 @@ export interface SocketClient {
   readonly certificate: DeviceCertificate;
   readonly identity: { deviceId: string; signingKey: string; transportKey: string };
   readonly delegation?: Delegation;
+  proofNow?(): number;
   connect(): Promise<SocketUplink>;
   directory?(signal?: AbortSignal): Promise<DeviceView[]>;
   directorySnapshot?(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }>;
   resetMediaRoutes?(): void;
 }
-export interface SocketDiscovery { start(): void; updatePort?(port: number): void; close(): void; }
+export interface SocketDiscovery {
+  start(): void;
+  syncPeers?(): void;
+  networkChanged?(): void;
+  updatePort?(port: number): void;
+  close(): void;
+}
 export interface PeerRule {
   allowed: readonly string[] | null;
   refused: readonly string[];
@@ -36,6 +44,7 @@ export interface PeerRule {
 export interface DiscoveryOptions {
   networkId: string;
   port: number;
+  peers(): ReadonlyMap<string, 'direct' | 'online' | 'offline'>;
   certificateFor(deviceId: string): DeviceCertificate | undefined;
   onCandidate(deviceId: string, candidate: { address: string; port: number }): void;
 }

@@ -54,6 +54,8 @@ function withoutSessionAttribution<T extends LiziMcpSessionContext>(fallback: T)
     sessionId: undefined,
     sessionInstanceId: undefined,
     remoteHostId: undefined,
+    memoryProjectOnly: undefined,
+    isMemoryAccessAllowed: undefined,
     vendorOptions: undefined,
     hostCaller: undefined,
     systemGhostRosterPrompt: undefined,

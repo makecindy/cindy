@@ -51,7 +51,7 @@ export function worktreeViewSignal(owner: string, viewId: string, directory: str
   return controller && !controller.signal.aborted && viewPaths.get(controller)?.has(directory) ? controller.signal : null;
 }
 
-type ProbeEntry = 'candidates' | 'overview' | 'clutter' | 'current-size' | 'candidate-size' | 'auto-cleanup' | 'removal';
+type ProbeEntry = 'candidates' | 'overview' | 'clutter' | 'current-size' | 'candidate-size' | 'unmerged-status' | 'auto-cleanup' | 'removal';
 const entryScope = new AsyncLocalStorage<ProbeEntry>();
 const totals = new Map<string, { count: number; elapsedMs: number }>();
 

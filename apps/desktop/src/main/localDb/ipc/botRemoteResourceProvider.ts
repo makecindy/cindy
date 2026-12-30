@@ -17,10 +17,11 @@ import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from
 import {
   getBotRemoteResourceSource,
   listBotRemoteResourceSources,
+  resolveBotTopicReadAt,
   updateBotProfile,
 } from './bots.js';
 import { RemoteResourceRegistryError, remoteResourceRegistry } from '../../device-link/remoteResourceRegistry.js';
-import { markBotReadPositions, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
+import { markBotReadPositions, readAcknowledgedBotReadPosition, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
 import { isIpcError } from '../../../shared/ipc-errors.js';
 import {
   BOT_REMOTE_RESOURCE_KIND,
@@ -171,8 +172,10 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
           )).limit(1);
           if (!link || !isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Topic unavailable');
           const key = `thread:${threadSessionId}`;
-          markBotReadPositions({ [key]: Math.min(Math.floor(at), Date.now()) });
-          return { effects: [], lastReadAt: readBotReadPosition(key) ?? 0 };
+          const readAt = await resolveBotTopicReadAt(threadSessionId, at);
+          if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
+          if (readAt > 0) markBotReadPositions({ [key]: readAt });
+          return { effects: [], lastReadAt: readAcknowledgedBotReadPosition(key) ?? 0 };
         }
         const latest = Math.max(source.lastMessageAt ?? 0, source.lastReplyAt ?? 0);
         if (latest > 0) markBotReadPositions({ [botId]: Math.min(Math.floor(at), latest) });

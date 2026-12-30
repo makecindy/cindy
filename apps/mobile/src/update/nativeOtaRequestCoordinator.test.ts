@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNativeOtaRequestCoordinator, type NativeOtaBridge } from './nativeOtaRequestCoordinator';
+import type { OtaCheckResult, OtaFetchResult, OtaRequestClient } from './otaRequestCoordinator';
+import { runStartupOtaUpdate, type StartupOtaDeps, type StartupOtaOutcome } from './startupOtaUpdate';
 
 function harness() {
   const events: string[] = [];
@@ -10,13 +12,27 @@ function harness() {
     cindyFinishSelfHostOtaRequest: vi.fn(() => { events.push('finish'); }),
   };
   const client = {
-    checkForUpdateAsync: vi.fn(async () => ({ isAvailable: true, manifest: { id: 'u2' } })),
-    fetchUpdateAsync: vi.fn(async () => ({ isNew: true, manifest: { id: 'u2' } })),
+    checkForUpdateAsync: vi.fn(async (): Promise<OtaCheckResult> => ({ isAvailable: true, manifest: { id: 'u2' } })),
+    fetchUpdateAsync: vi.fn(async (): Promise<OtaFetchResult> => ({ isNew: true, manifest: { id: 'u2' } })),
     reloadAsync: vi.fn(async () => { events.push('reload'); }),
   };
   return { events, bridge, client, coordinator: createNativeOtaRequestCoordinator(bridge, client) };
 }
 const options = { channel: 'beta' as const, currentUpdateId: 'u1', runtimeVersion: 'native-r1' };
+
+function startupDeps(client: OtaRequestClient): StartupOtaDeps {
+  return {
+    enabled: true,
+    configureUpdateUrl: () => undefined,
+    checkForUpdateAsync: client.checkForUpdateAsync,
+    fetchUpdateAsync: client.fetchUpdateAsync,
+    reloadAsync: client.reloadAsync,
+    isEmergencyLaunch: () => false,
+    currentUpdateId: () => 'u1',
+    isReloadBlocked: async () => false,
+    recordReload: async () => undefined,
+  };
+}
 afterEach(() => vi.useRealTimers());
 
 describe('native self-host OTA scheduling', () => {
@@ -82,5 +98,89 @@ describe('native self-host OTA scheduling', () => {
     const h = harness();
     vi.mocked(h.bridge.cindyFinishSelfHostOtaRequest).mockImplementation(() => { throw new Error('disk-full'); });
     await expect(h.coordinator.run(options, async () => true)).rejects.toThrow('disk-full');
+  });
+
+  it('returns startup check timeout at 2.5s while keeping queued requests behind the 40s native check', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.client.checkForUpdateAsync.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        setTimeout(() => resolve({ isAvailable: true, manifest: { id: 'u2' } }), 40_000);
+      }),
+    );
+
+    let outcome: StartupOtaOutcome | null = null;
+    const first = h.coordinator
+      .run(options, (client) => runStartupOtaUpdate(startupDeps(client)))
+      .then((value) => { outcome = value; return value; });
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(outcome).toBe('error');
+    expect(await first).toBe('error');
+    expect(h.events).toEqual(['begin:beta']);
+
+    const queued = h.coordinator.run({ ...options, channel: 'canary' }, async () => 'done');
+    await vi.advanceTimersByTimeAsync(37_499);
+    expect(h.events).toEqual(['begin:beta']);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await queued).toBe('done');
+    expect(h.events).toEqual(['begin:beta', 'finish', 'begin:canary', 'finish']);
+  });
+
+  it('returns startup fetch timeout at 8.5s while keeping queued requests behind the 90s native fetch', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.client.checkForUpdateAsync.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        setTimeout(() => resolve({ isAvailable: true, manifest: { id: 'u2' } }), 500);
+      }),
+    );
+    h.client.fetchUpdateAsync.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        setTimeout(() => resolve({ isNew: true, manifest: { id: 'u2' } }), 90_000);
+      }),
+    );
+
+    let outcome: StartupOtaOutcome | null = null;
+    const first = h.coordinator
+      .run(options, (client) => runStartupOtaUpdate(startupDeps(client)))
+      .then((value) => { outcome = value; return value; });
+
+    await vi.advanceTimersByTimeAsync(8_500);
+    expect(outcome).toBe('error');
+    expect(await first).toBe('error');
+    expect(h.events).toEqual(['begin:beta']);
+
+    const queued = h.coordinator.run({ ...options, channel: 'canary' }, async () => 'done');
+    await vi.advanceTimersByTimeAsync(81_999);
+    expect(h.events).toEqual(['begin:beta']);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await queued).toBe('done');
+    expect(h.events).toEqual(['begin:beta', 'finish', 'begin:canary', 'finish']);
+  });
+
+  it('completes normally and surfaces native finish failures once tracked requests settle', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.client.checkForUpdateAsync.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        setTimeout(() => resolve({ isAvailable: false }), 500);
+      }),
+    );
+
+    const fast = h.coordinator.run(options, (client) => runStartupOtaUpdate(startupDeps(client)));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await fast).toBe('up-to-date');
+    expect(h.events).toEqual(['begin:beta', 'finish']);
+
+    h.client.checkForUpdateAsync.mockResolvedValueOnce({ isAvailable: false });
+    vi.mocked(h.bridge.cindyFinishSelfHostOtaRequest).mockImplementationOnce(() => {
+      throw new Error('disk-full');
+    });
+    await expect(
+      h.coordinator.run(options, (client) => runStartupOtaUpdate(startupDeps(client))),
+    ).rejects.toThrow('disk-full');
   });
 });

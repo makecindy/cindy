@@ -131,15 +131,18 @@ import { isRetiredGroupWelcomeInput, ChatResponseError, REACTION_REVISION_MESSAG
 import { t } from '../../i18n.desktop.js';
 import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { projectBotGroupExecutionFailures } from '@cindy/maker-shared/botGroupPresentation';
-import { botGroupRuntimeFailureCode, settleClosedBotGroupTurn, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
+import { activeBotGroupInputId, botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic, settleClosedBotGroupTurn, settleStoppedBotGroupTurn, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
 import { authorizeGroupTool, reportGroupTaskCreated } from '../botGroupToolAuthorization.js';
 import { createQueuedDispatchReceipts } from '../queuedDispatchReceipts.js';
 import { createAutoPermissionReviewer, type AutoPermissionReviewerDeps } from '../../maker-host/auto-permission-reviewer.js';
+import { createAutoReviewAskText } from '../../maker-host/autoReviewAskText.js';
 import { createAutoReviewIntentProjection, verifiedOwnerRequestText } from '@cindy/maker-shared/auto-review-intent';
 import { buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
 import { buildBotGroupCapabilityNotice, botGroupQuoteFromMessage, buildBotGroupQuoteCard, buildBotGroupTaskCard, buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 import type { ChatHistoryState } from '@cindy/maker-shared/chat-history';
+
+const hostAskText = createAutoReviewAskText((key) => key);
 const realReplyFiles = await vi.importActual<typeof import('../chatServerReplyFiles.js')>('../chatServerReplyFiles.js');
 const realReplyFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
 
@@ -1798,6 +1801,37 @@ describe('Chat Server result delivery and refresh', () => {
     }
     const posts = () => fixture.handle.mock.calls.filter(([route, method]) => route.endsWith('/messages') && method === 'POST');
 
+    it('posts plugin cards directly in a group and a topic, including a card without text', async () => {
+      fixture.handle.mockImplementation(quoteResponse(quoted()));
+      const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+        data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' } as const;
+      const input = { groupId: roomId, text: '', clientId: 'card-group', pluginCard, mentions: { all: false, botIds: [] } };
+      expect(await service.sendMessage(input)).toMatchObject({ ok: true });
+      expect(await service.chatServer!.reply({ ...input, rootId: quotedId, text: 'Try this', clientId: 'card-topic' })).toMatchObject({ ok: true });
+      expect(posts().map(([, , body]) => body.content)).toEqual([[pluginCard], [{ type: 'text', text: 'Try this' }, pluginCard]]);
+      expect(posts()[1]![2].threadRootId).toBe(quotedId);
+    });
+
+    it.each(['pending', 'completed'])('only reuses a %s send for the same plugin card', async phase => {
+      fixture.handle.mockImplementation(quoteResponse(quoted()));
+      const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+        data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件]' } as const;
+      const input = { groupId: roomId, text: 'Try this', clientId: 'card-retry', mentions: { all: false, botIds: [] } };
+      const first = service.sendMessage({ ...input, pluginCard });
+      if (phase === 'completed') await first;
+      const duplicate = service.sendMessage({ ...input, pluginCard: structuredClone(pluginCard) });
+      const other = { ...pluginCard, data: { ...pluginCard.data, pluginId: 'c' + 'q'.repeat(24) } };
+      const changed = service.sendMessage({ ...input, pluginCard: other });
+      const removed = service.sendMessage(input);
+      expect(await first).toEqual({ ok: true, messageId: 'saved-quote' });
+      expect(await duplicate).toEqual(await first);
+      expect(await changed).toEqual({ ok: false, errorCode: 'INVALID_PARAMS', message: 'INVALID_PARAMS' });
+      expect(await removed).toEqual({ ok: false, errorCode: 'INVALID_PARAMS', message: 'INVALID_PARAMS' });
+      expect(posts()).toHaveLength(1);
+      expect(await service.sendMessage({ ...input, clientId: 'card-next', pluginCard: other })).toMatchObject({ ok: true });
+      expect(posts()[1]![2].content).toEqual([{ type: 'text', text: input.text }, other]);
+    });
+
     it('addresses the quoted companion without creating a Thread or requiring an explicit mention', async () => {
       fixture.handle.mockImplementation(quoteResponse(quoted()));
       expect(await service.sendMessage({ groupId: roomId, text: 'Agreed', clientId: 'quote-send-1', mentions: { all: false, botIds: [] },
@@ -2840,6 +2874,15 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deliveries()).toHaveLength(0);
   });
 
+  it('leaves a running execution unsettled when the shutdown interruption arrives after disposal', async () => {
+    await start();
+    const activeInputClientId = vi.mocked(deps.dispatch).mock.calls[0][0].clientId;
+    service.dispose();
+    expect(await service.settleLaneTurn({ sessionId: 'lane', activeInputClientId, outcome: 'done', resultText: '', interrupted: true })).toBe(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.handle.mock.calls.filter(([, , body]) => ['cancel', 'complete', 'fail'].includes(String(body?.action)))).toEqual([]);
+  });
+
   it('renews a live long task beyond the former wall-clock limit', async () => {
     deps.isGroupInputLive = vi.fn(() => true);
     await start();
@@ -2874,6 +2917,57 @@ describe('Chat Server result delivery and refresh', () => {
     expect(failures()).toHaveLength(1);
     release();
     await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it('cancels a task-page stop at once and starts the next message without waiting for the orphan grace', async () => {
+    const register = (await realReplyFs.readFile(new URL('../register.ts', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+    const handler = register.match(/onStoppedTurnRelease: (\(sessionId\) => \{[\s\S]*?\n    \}),\n/)?.[1];
+    if (!handler) throw new Error('Stop release handler not found');
+    let running = false;
+    const next = { ...execution, id: '40000000-0000-4000-8000-000000000002', source_message_id: '50000000-0000-4000-8000-000000000002' };
+    const queued = [execution, next];
+    fixture.handle.mockImplementation(route => route === '/executions/claim'
+      ? { body: { execution: queued.shift() ?? null } } : response(route));
+    const onStoppedTurnRelease = (sessionId: string) => new Function(
+      'settleStoppedBotGroupTurn', 'activeBotGroupInputId', 'botGroupChatServiceHolder', 'agentInputCoordinatorHolder', 'log',
+      `return ${handler}`,
+    )(settleStoppedBotGroupTurn, activeBotGroupInputId, service, coordinator, { warn: vi.fn() })(sessionId);
+    const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {}, steerToAgent: vi.fn(), createUserMessage: vi.fn(),
+      sendToAgent: async (_id, _message, _createOpts, opts) => {
+        running = true;
+        await opts.persistUserMessage?.onPersisted?.();
+        return { kind: 'session-dispatch', source: 'claude-code', dispatched: true };
+      },
+      abortSession: async () => { running = false; }, reconcileTurnIdle: () => !running, onStoppedTurnRelease,
+      isTurnRunning: () => running, hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => 'native', touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
+    });
+    deps.isGroupInputLive = (sessionId, clientId) => coordinator.isInputLive(sessionId, clientId);
+    deps.dispatch = vi.fn(async input => {
+      coordinator.enqueue('lane', { clientId: input.clientId!, text: 'question', persistedContent: 'question', model: 'fixture', effort: '',
+        workingDir: '/unused', permissionMode: 'auto', createOpts: { agentKind: 'claude-code', model: 'fixture', workingDir: '/unused' },
+        chatMessage: { clientId: input.clientId!, role: 'user', content: 'question', createdAt: '2026-10-03T00:00:00Z' } });
+      await input.onAccepted?.();
+      return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' };
+    });
+    const settled = () => fixture.handle.mock.calls.filter(([, , body]) => ['cancel', 'complete', 'fail'].includes(String(body?.action)))
+      .map(([route, , body]) => [String(route).split('/')[4], body.action, JSON.stringify(body.content ?? null)]);
+    await start();
+    const stoppedInput = vi.mocked(deps.dispatch).mock.calls[0][0].clientId!;
+    expect(coordinator.getActiveInputClientId('lane')).toBe(stoppedInput);
+    coordinator.stop('lane', { keepQueue: true, pauseQueue: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled()).toEqual([[execution.id, 'cancel', 'null']]);
+    await service.settleLaneTurn({ sessionId: 'lane', activeInputClientId: coordinator.getActiveInputClientId('lane'),
+      outcome: 'done', resultText: '', interrupted: true });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(deps.dispatch).toHaveBeenCalledTimes(2);
+    const nextInput = vi.mocked(deps.dispatch).mock.calls[1][0].clientId!;
+    await service.settleLaneTurn({ ...terminal, activeInputClientId: nextInput });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(settled()).toEqual([[execution.id, 'cancel', 'null'], [next.id, 'complete', expect.stringContaining('Finished reply')]]);
+    coordinator.onSessionClosed('lane');
   });
 
   it('resets the orphan grace when the original input becomes live again', async () => {
@@ -3245,7 +3339,7 @@ describe('Chat Server result delivery and refresh', () => {
     ];
     const posts: Array<{ operationId: string; threadRootId?: string; mentions: string[]; content: unknown[] }> = [];
     deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
-    deps.readInputSenderTask = vi.fn(async (_id, clientId) => clientId === 'return-input' ? 'task-1' : null);
+    deps.readInputSenderTask = vi.fn(async (_id, clientId) => clientId === 'return-input' ? 'task-1' : clientId === 'child-input' ? 'lane' : null);
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === '/executions/claim') { const next = claimed ? null : { ...execution, ...(threadRootId === execution.source_message_id ? { target_thread_root_id: threadRootId } : {}), requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
       if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
@@ -3367,6 +3461,7 @@ describe('Chat Server result delivery and refresh', () => {
     const posted: Array<{ operationId: string }> = [];
     const edits: Array<Record<string, unknown>> = [];
     let state: 'running' | 'idle' = 'running';
+    deps.readInputSenderTask = vi.fn(async (_id, input) => input === 'created-with' ? 'lane' : null);
     deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state }));
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
@@ -3438,6 +3533,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (method === 'PATCH' && route === `/conversations/${roomId}/messages/${replyId}`) return { body: { revision: 2 } };
       return response(route);
     });
+    deps.readInputSenderTask = vi.fn(async (_id, input) => input === 'created-with' ? 'lane' : null);
     await start();
     reportGroupTaskCreated('lane', { taskId: 'task-1', deviceId: null, title: 'Fix login' });
     await vi.advanceTimersByTimeAsync(0);
@@ -3638,7 +3734,7 @@ describe('Chat Server result delivery and refresh', () => {
   it.each([
     ['a card in the main group', null],
     ['a card inside a Thread', '70000000-0000-4000-8000-000000000009'],
-  ] as const)('posts each turn of a card task into its Thread and reports no result itself (%s)', async (_case, inThread) => {
+  ] as const)('posts only opener turns of a card task into its Thread and reports no result itself (%s)', async (_case, inThread) => {
     const cardId = '70000000-0000-4000-8000-000000000001';
     taskCardStore.value = { [cardId]: { roomId, botId, threadRootId: inThread, taskId: 'task-1', openerTaskId: 'opener', deviceId: null, title: 'Fix login',
       requesterName: 'Owner', botName: 'Bot (Owner)', state: 'running', revision: 1, createdAt: Date.now(), requesterId: selfId, quote: request } };
@@ -3646,7 +3742,7 @@ describe('Chat Server result delivery and refresh', () => {
     const cards: Array<Record<string, unknown>> = [];
     let unavailable = true;
     deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
-    deps.readInputSenderTask = vi.fn(async () => null);
+    deps.readInputSenderTask = vi.fn(async (_id, input) => input === 'created-with' ? 'opener' : null);
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === `/conversations/${roomId}/messages` && method === 'POST') {
         if (unavailable) { unavailable = false; return { status: 429, headers: { 'retry-after': '40' }, body: { error: { code: 'RATE_LIMITED' } } }; }
@@ -3671,12 +3767,18 @@ describe('Chat Server result delivery and refresh', () => {
     await service.settleLaneTurn({ ...ended, activeInputClientId: 'quiet', resultMessageClientId: 'reply-2', resultText: 'NO_REPLY' });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(posts).toHaveLength(1);
-    const asked = 'Should I bump Pi to 1.5.2?';
-    await service.settleLaneTurn({ ...ended, activeInputClientId: 'owner-typed', resultMessageClientId: 'reply-3', resultText: asked });
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(posts.slice(1).map(post => [post.threadRootId ?? null, post.content.at(-1)?.text])).toEqual([[thread, asked]]);
-    expect(new Set(posts.map(post => post.operationId)).size).toBe(posts.length);
-    expect(cards.at(-1)).toMatchObject({ summary: asked });
+    for (const state of ['running', 'waiting', 'failed', 'idle'] as const) {
+      deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state }));
+      await service.settleLaneTurn({ ...ended, activeInputClientId: 'owner-typed-' + state, outcome: state === 'failed' ? 'error' : 'done',
+        resultMessageClientId: 'reply-' + state, resultText: 'MARKER_DIRECT_' + state });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(taskCardStore.value[cardId]).toMatchObject({ state, lastLine: 'Preflight failed', summary: 'Preflight failed', outbox: [], turns: ['created-with:reply-1'] });
+    }
+    service.dispose();
+    service = startServer();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(posts).toHaveLength(1);
+    expect(cards.every(card => card.summary === 'Preflight failed')).toBe(true);
   });
 
   it.each([
@@ -3807,14 +3909,20 @@ describe('Chat Server result delivery and refresh', () => {
     if (!onlyImage) expect(verifiedOwnerRequestText(input.autoReviewUserText)).toBe(words);
     expect(buildMessageSourceNote(messageSourceSenderFromMeta({ origin: input.origin })))
       .toContain(`在群聊「Room」(group_id: ${roomId})的话题里发送`);
-    expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'owner-typed', resultText: 'Owner turn' })).toBe(false);
-    expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: input.clientId, resultText: 'Docs updated' })).toBe(true);
+    for (let i = 1; i <= 4; i++) {
+      expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'owner-typed-' + i,
+        resultText: 'MARKER_DIRECT_' + i, outcome: i === 3 ? 'error' : 'done' })).toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'steer', activeInputClientIds: [input.clientId, 'steer'], resultText: 'Docs updated' })).toBe(true);
     expect(deliveries()).toHaveLength(1);
     expect(deliveries()[0][2].content[0]).toEqual({ type: 'text', text: 'Docs updated' });
     expect(deps.abortLane).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(15_000);
     expect(fixture.handle.mock.calls.filter(([route, method]) => method === 'POST' && route === `/conversations/${roomId}/messages`)
-      .map(([, , body]) => [body.threadRootId ?? null, body.content.at(-1).text])).toEqual([[rootId, 'Owner turn']]);
+      .map(([, , body]) => [body.threadRootId ?? null, body.content.at(-1).text])).toEqual([]);
+    expect(taskCardStore.value[rootId]).toMatchObject({ lastLine: 'Docs updated' });
+    expect(deliveries()).toHaveLength(1);
   });
 
   it('delivers a recent task-thread attachment even when its text is omitted, without repeating it or downloading excluded files', async () => {
@@ -5092,7 +5200,7 @@ describe('Chat Server result delivery and refresh', () => {
     expect(await settleClosedBotGroupTurn(service, 'lane', inputId, true)).toBe(false);
     expect(await settleClosedBotGroupTurn(service, 'lane', 'bot-group:old-input', false)).toBe(false);
     expect(failures()).toHaveLength(0);
-    expect(await settleClosedBotGroupTurn(service, 'lane', inputId, false)).toBe(true);
+    expect(await settleClosedBotGroupTurn(service, 'lane', 'human', false, [inputId, 'human'])).toBe(true);
     expect(failures()).toHaveLength(1);
     expect(failures()[0][2]).toMatchObject({ action: 'fail', detail: 'cindy-runtime-error:RUNTIME_ERROR', epoch: execution.epoch });
     const heartbeats = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'heartbeat').length;
@@ -5661,6 +5769,17 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deliveries()[0][2].content).toEqual([{ type: 'text', text: 'Report' }, { type: 'media', mediaId: 'pdf', caption: 'report.pdf' }, processRecord]);
     expect(replyFiles.prepare).toHaveBeenCalledOnce();
     expect(deps.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it('reports rate limiting when the dispatch history request returns 429 without an error code', async () => {
+    fixture.handle.mockImplementation(route => route.includes('/messages?all=true&limit=100&before=')
+      ? { status: 429, body: {} } : response(route));
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).not.toHaveBeenCalled();
+    const failures = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
+    expect(failures).toHaveLength(1);
+    expect(failures[0][2]).toMatchObject({ detail: 'cindy-runtime-error:RATE_LIMITED' });
   });
 
   it.each([{ codexErrorInfo: 'serverOverloaded' }, { reason: 'upstream-overload' }, { errorStatus: 529 }])
@@ -6320,6 +6439,29 @@ describe('Chat Server result delivery and refresh', () => {
     expect(notice).toMatchObject({ sequence: 7, authorName: 'Bot', runtimeFailureCode: code === 'private token and path' ? 'RUNTIME_ERROR' : code });
     expect(notice.runtimeFailureReason).toBe(code === 'RUNTIME_TIMEOUT' ? 'unclaimed_timeout' : undefined);
     expect(JSON.stringify(notice)).not.toContain('private token and path');
+  });
+
+  it('keeps the terminal status on the executor and sends only the public failure code', async () => {
+    await start();
+    const failureDiagnostic = buildBotGroupLocalFailureDiagnostic({ raw: { status: 'interrupted' } }, 'runtime', 'lane');
+    await service.settleLaneTurn({ ...terminal, outcome: 'error', failureCode: 'RUNTIME_ERROR', failureDiagnostic });
+    const sent = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]![2]).toMatchObject({ detail: 'cindy-runtime-error:RUNTIME_ERROR' });
+    expect(JSON.stringify(sent)).not.toContain('interrupted');
+    fixture.handle.mockImplementation(route => route.includes('/execution-failures?')
+      ? { body: [{ ...execution, status: 'failed', failure_code: 'RUNTIME_ERROR' }] } : response(route));
+    const read = async () => {
+      const result = await service.getGroup(roomId, { sourceMessageIds: [execution.source_message_id] });
+      if (!result.ok) throw new Error(result.errorCode);
+      return result.group.executionFailures;
+    };
+    expect(await read()).toMatchObject([{ code: 'RUNTIME_ERROR', localDiagnostic: { summary: 'Turn ended with status: interrupted' } }]);
+    service.dispose();
+    service = startServer();
+    const other = await read();
+    expect(other).toMatchObject([{ code: 'RUNTIME_ERROR' }]);
+    expect(other?.[0]).not.toHaveProperty('localDiagnostic');
   });
 
   it.each(['failed', 'queued', 'running', 'succeeded', 'cancelled'])('returns failure state separately from the requested message page (status: %s)', async status => {
@@ -7256,7 +7398,7 @@ describe('Chat Server result delivery and refresh', () => {
     const userIntent = createAutoReviewIntentProjection().restore([{ clientId: input.clientId, role: 'user',
       content: input.persistedContent, agentMeta: { autoReviewUserText: input.autoReviewUserText, delivery: 'turn' } }]);
     const requestText = vi.fn<AutoPermissionReviewerDeps['requestText']>(async () => '{"verdict":"allow","reason":"Read requested repository history"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ hostAskText, requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     await expect(reviewer({ sessionId: 'lane', agentKind: 'pi', model: 'test-model', userIntent,
       action: { kind: 'exec', command: 'git log -1' }, workspaceRoots: [], platform: 'darwin' }))
       .resolves.toMatchObject({ verdict: 'allow' });

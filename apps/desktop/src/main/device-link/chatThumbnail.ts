@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { hdrTransferOf, readIccCicp } from '../hdrAvatarToSdr.js';
 import { createLogger } from '../logger.js';
 import { getSharp, type SharpModule } from '../utils/lazySharp.js';
 
@@ -16,6 +17,7 @@ export interface ChatThumbnailRenderOptions {
   maxEdge?: number;
   quality?: number;
   mimeType?: string;
+  skipHdr?: boolean;
 }
 
 export type ChatThumbnailRenderer<Input extends string | Buffer = string> = (
@@ -75,9 +77,13 @@ export async function renderChatThumbnailSharp(
       ? path.extname(input).toLowerCase() === '.webp'
       : input.toString('latin1', 0, 4) === 'RIFF' && input.toString('latin1', 8, 12) === 'WEBP');
   const image = sharp(input);
-  if (isWebp) {
+  if (isWebp || options.skipHdr) {
     const metadata = await image.metadata();
-    if ((metadata.pages ?? 1) > 1) return null;
+    if (isWebp && (metadata.pages ?? 1) > 1) return null;
+    if (options.skipHdr && (
+      hdrTransferOf(readIccCicp(metadata.icc)) ||
+      (metadata.format === 'jpeg' && metadata.gainMap)
+    )) return null;
   }
   return image
     .rotate()
