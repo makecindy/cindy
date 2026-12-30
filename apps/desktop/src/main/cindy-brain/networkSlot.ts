@@ -7,6 +7,7 @@ import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../shared/pluginAccountReuse.j
 
 import { sniffMediaMime, additionalMp3BytesNeeded } from '../cindy-media/sniffMediaMime.js';
 import { classifyFetchNetworkFailure, fetchTimeoutFailure } from './fetchFailure.js';
+import { formatOauthReconnectSuggestion } from './ghostOauthReconnectHints.js';
 import { connectionAudienceRejectionMessage, connectionTokenFailureMessage } from './connectionIdentityMessages.js';
 import type { ConnectionAudienceRejection } from './connectionAudienceResolver.js';
 import { ConnectionTokenError, type ConnectionTokenKind } from './connectionTokenProvider.js';
@@ -166,6 +167,8 @@ export interface NetworkSlotDeps {
           accountLabel?: string | null;
           isDefault?: boolean;
           otherConnectedCount?: number;
+          reauthorizationSuggested?: true;
+          reused?: true;
         }
     >;
     invalidateAccessToken(instanceKey: string, secretKey: string, accountId: string): void;
@@ -2077,6 +2080,9 @@ export class GhostNetworkSlot {
           case 'NETWORK':
             return { error: `凭证「${secret.label}」刷新令牌时网络失败,请稍后重试` };
           default:
+            if (result.reauthorizationSuggested) {
+              return { error: `凭证「${secret.label}」：${formatOauthReconnectSuggestion(result.reused === true)}` };
+            }
             return { error: `凭证「${secret.label}」刷新令牌失败${result.detail ? `:${result.detail}` : ''},请稍后重试` };
         }
       }

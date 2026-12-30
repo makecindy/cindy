@@ -1,5 +1,6 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
 import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { SNAPSHOT_CHECKOUT_DESCRIPTION, SNAPSHOT_CHECKOUT_HINT, SNAPSHOT_TASK_ACTIONS, snapshotCheckoutConfirmation } from '../shared/snapshot-checkout-text.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -95,7 +96,7 @@ import type {
   UsageSnapshot,
 } from '../../types/events.js';
 import { isTerminalAgentErrorEvent, isTurnWatchdogLivenessEvent } from '../../types/events.js';
-import type { AuthState, Effort, PermissionMode, UserMessage } from '../../types/common.js';
+import type { AuthState, Effort, PermissionMode, ReasoningDisplay, UserMessage } from '../../types/common.js';
 import type {
   AgentBuiltinCommand,
   ListAgentSkillsOptions,
@@ -285,6 +286,7 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
+import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
 import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
 import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
@@ -310,6 +312,7 @@ import {
   resolveEffectiveCredentialModeFromAuthSource,
 } from '../credential-mode.js';
 import {
+  JSONRPC_ERROR_CODE,
   Method,
   codexErrorInfoTag,
   type AskForApproval,
@@ -334,6 +337,7 @@ import {
   type CodexMcpServerStatusListResponse,
   type PermissionsRequestApprovalParams,
   type PermissionsRequestApprovalResponse,
+  type ReasoningSummary,
   type ServerRequestResolvedNotification,
   type SandboxMode,
   type SandboxPolicy,
@@ -423,6 +427,10 @@ export function clampEffortForCodex(
   if (e === 'minimal' && !CODEX_MINIMAL_EFFORT_MODELS.has(model)) return 'low';
   if (e === 'persistent' && options?.supportsPersistent === false) return 'ultra';
   return e;
+}
+
+export function resolveCodexReasoningSummary(displayReasoning?: ReasoningDisplay): ReasoningSummary {
+  return displayReasoning === 'off' ? 'none' : 'detailed';
 }
 
 function isStoredCodexEffort(value: unknown): value is Effort {
@@ -774,18 +782,14 @@ const IM_WORKTREE_TOOL: DynamicToolSpec = {
 const SNAPSHOT_WORKTREE_TOOL: DynamicToolSpec = {
   type: 'function',
   name: 'cindy_request_worktree',
-  description: 'Request an isolated checkout for edits, builds or local tests, or for a user-requested external read that approved project queries cannot perform. All snapshot checkout requests require user confirmation. '
-    + 'For edits, builds or local tests call cindy_request_worktree with {} or purpose "task" (never to bypass external plugin or web tool restrictions). '
-    + 'A blocked Bash or other tool call alone does not mean this is an external read. '
-    + 'When the user explicitly requests an external read, try approved project queries first. Only if those queries cannot perform that external read, call cindy_request_worktree with purpose "external_read". '
-    + 'Never bypass any denial. After success end this turn immediately without replying. Normal tool permissions still apply.',
+  description: SNAPSHOT_CHECKOUT_DESCRIPTION,
   inputSchema: {
     type: 'object',
     properties: {
       purpose: {
         type: 'string',
         enum: ['task', 'external_read'],
-        description: 'Omit or use "task" for edits, builds or local tests. Use "external_read" only when the user explicitly requested an external read that approved project queries cannot perform.',
+        description: 'Omit or use "task" for ' + SNAPSHOT_TASK_ACTIONS + '. Use "external_read" only when the user explicitly requested an external read that approved project queries cannot perform.',
       },
     },
     additionalProperties: false,
@@ -1005,6 +1009,16 @@ function missingResumeProvider(error: unknown, selectedProvider: string | undefi
 function isExactArchivedThreadResumeError(error: unknown, threadId: string): boolean {
   return isExactThreadLookupError(error,
     `codex app-server thread/resume error -32600: session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`);
+}
+
+function isSummaryForkRejection(error: unknown, threadId: string, summaryProvider: string | null | undefined): boolean {
+  if (!(error instanceof AppServerResponseError) || error.method !== Method.ThreadFork || error.data !== undefined) return false;
+  if (error.code === JSONRPC_ERROR_CODE.METHOD_NOT_FOUND) return error.detail === 'Method not found';
+  return error.code === JSONRPC_ERROR_CODE.INVALID_REQUEST && (
+    error.detail === `no rollout found for thread id ${threadId}`
+    || isExactArchivedThreadForkError(error, threadId)
+    || (!!summaryProvider && error.detail === `failed to load configuration: Model provider \`${summaryProvider}\` not found`)
+  );
 }
 
 function isExactArchivedThreadForkError(error: unknown, threadId: string): boolean {
@@ -1263,9 +1277,9 @@ const CODEX_EFFORTS: EffortDescriptor[] = [
   { id: 'medium', displayName: 'Medium', description: 'Balanced reasoning depth' },
   { id: 'high', displayName: 'High', description: 'Deeper reasoning for harder tasks' },
   { id: 'xhigh', displayName: 'Extra High', description: 'Extended reasoning budget' },
-  { id: 'max', displayName: 'Maximum', description: 'Very high reasoning budget (model-dependent)' },
-  { id: 'ultra', displayName: 'Ultra', description: 'Maximum reasoning budget (model-dependent)' },
-  { id: 'persistent', displayName: 'Persistent', description: 'Up to 24h persistent autonomous reasoning (model-dependent)' },
+  { id: 'max', displayName: 'Maximum', description: 'Deepest single-agent reasoning without proactive subagent delegation (model-dependent)' },
+  { id: 'ultra', displayName: 'Ultra', description: 'Maximum reasoning with automatic parallel subagent delegation (model-dependent)' },
+  { id: 'persistent', displayName: 'Persistent', description: 'Long-running autonomous single-agent work without proactive subagent delegation (model-dependent)' },
 ];
 
 const CODEX_PERMISSION_MODES: PermissionModeDescriptor[] = [
@@ -2231,6 +2245,7 @@ export class CodexAgent extends BaseAgent {
     promise: Promise<void> | null;
   }>();
   private hostRetirementResults = new WeakMap<AppServerHost, Promise<void>>();
+  private exitConfirmedHosts = new WeakSet<AppServerHost>();
 
   private codexHome: string | null = null;
 
@@ -2856,6 +2871,7 @@ export class CodexAgent extends BaseAgent {
       nativeSubscriptionAccount?: NativeSubscriptionAccount;
       providerId?: string;
       ignoreBindingLeases?: number;
+      dedicatedSessionId?: string;
       routeIsCurrent?: () => boolean;
       routeSignal?: AbortSignal;
       reuseExistingUtilityHost?: boolean;
@@ -3113,6 +3129,7 @@ assertRouteCurrent();
         opts.customContextProviderId,
         opts.nativeSubscriptionAccount,
         opts.linkedSessions,
+        opts.dedicatedSessionId,
       ).finally(() => {
         const current = this.hostPromises.get(key);
         if (current?.promise === promise) this.hostPromises.delete(key);
@@ -3379,6 +3396,7 @@ assertRouteCurrent();
     customContextProviderId?: string | null,
     nativeSubscriptionAccount?: NativeSubscriptionAccount,
     linkedSessions?: boolean,
+    dedicatedSessionId?: string,
   ): Promise<AppServerHost> {
     const assertCurrentGeneration = (stage: string): void => {
       if (routeIsCurrent && !routeIsCurrent()) throw new CodexRouteSelectionChangedError();
@@ -3693,6 +3711,7 @@ assertRouteCurrent();
           : catalogArgs,
         onProcessSpawned: (pid, child) => this.deps.registerLocalCodexAppServerProcess?.({
           pid, child,
+          ...(dedicatedSessionId ? { sessionId: dedicatedSessionId } : {}),
           role:
             hostPurpose === 'control-plane'
               ? 'control-plane-service'
@@ -3729,6 +3748,10 @@ assertRouteCurrent();
       codexOpenAiWebSocketsEnabled,
       codexSubagentRoutingProfile,
       onRetired: hostRetirementCleanup,
+      onProcessExitConfirmed: () => {
+        this.exitConfirmedHosts.add(host);
+        this.settleLateConfirmedHostExit(key, host);
+      },
       onAuthInvalidated: (reason) => {
         const usesLocalAuth = !remoteHostId && !nativeSubscriptionAccount && localAuthPolicy !== 'isolated';
         this.deps.logger.warn('codex auth invalidated', {
@@ -4952,6 +4975,7 @@ assertRouteCurrent();
       if ((item as { type?: unknown } | undefined)?.type !== 'contextCompaction') normalModelWorkTurnIds.add(turnId);
     };
     const SUMMARY_RECOVERY = 'remote-compaction-summary';
+    const SUMMARY_PROVIDER_MISMATCH = 'Codex did not apply the summary compaction provider';
     const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY = 'unsupported_persisted_item_context';
     const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE =
       /\bunsupported_persisted_item_context\b|persisted response contains[\s\S]{0,160}\bcannot replay\b/i;
@@ -4967,6 +4991,7 @@ assertRouteCurrent();
       inputAcceptedInNativeHistory: boolean;
       attempt: number;
       automaticRecoveryAttempted: boolean;
+      compactProxyMessage?: string;
       pendingAutomaticRecovery: { deadTurnId: string; reason: string } | null;
       timer: { kind: TurnReplayRetryPolicy['kind']; handle: ReturnType<typeof setTimeout> } | null;
       inFlight: boolean;
@@ -5563,6 +5588,8 @@ assertRouteCurrent();
       acquireHostBindingLeaseIfNeeded();
       return await this.getHost(opts.remoteHostId, credentialMode, {
         nativeSubscriptionAccount,
+        ...(sid && (accountSessionHost || reviewMode || usesCustomContextHost || guestCodexHome)
+          ? { dedicatedSessionId: sid } : {}),
         ...(localToolCatalog ? {keyOverride:currentHostKey,localToolCatalog} : {}),
         ...(companionEnvironment ? { keyOverride: currentHostKey } : {}),
         ...(accountProviderId ? { providerId: accountProviderId } : {}),
@@ -7059,6 +7086,7 @@ assertRouteCurrent();
             { supportsPersistent: persistentEffortSupported },
           ) ?? 'none',
         } : {}),
+        model_reasoning_summary: resolveCodexReasoningSummary(opts.displayReasoning),
         ...nativeContinuationConfig,
         'features.goals': false,
         ...taskShellEnvConfig,
@@ -8249,7 +8277,7 @@ assertRouteCurrent();
         }
         if (retainHistory && resp.modelProvider !== localSummaryProvider) {
           await unsubscribeDetachedThread(nextThreadId, 'summary fallback identity mismatch', false);
-          throw new Error('Codex did not apply the summary compaction provider');
+          throw new Error(SUMMARY_PROVIDER_MISMATCH);
         }
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
         if (nextThreadId !== previousThreadId) {
@@ -10920,12 +10948,11 @@ assertRouteCurrent();
         success: false,
         contentItems: [{ type: 'inputText', text: SNAPSHOT_CHECKOUT_DENIED_TEXT }],
       });
-      if (hardReadOnly && process.platform !== 'win32' && !requestWorktree && !projectQuery) {
-        return {
-          contentItems: [{ type: 'inputText', text: 'Cindy Review does not allow dynamic tools.' }],
-          success: false,
-        };
-      }
+      const unavailableTool = (): DynamicToolCallResponse => ({
+        success: false,
+        contentItems: [{ type: 'inputText', text: imQuery?.snapshot ? SNAPSHOT_CHECKOUT_HINT : 'Cindy Review does not allow dynamic tools.' }],
+      });
+      if (hardReadOnly && process.platform !== 'win32' && !requestWorktree && !projectQuery) return unavailableTool();
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) {
         if (snapshotRequestWorktree) return snapshotWorktreeDenied();
@@ -10950,9 +10977,8 @@ assertRouteCurrent();
           && params.threadId === threadId && params.turnId === currentTurnId
           && !turnInterruptOrigins.has(params.turnId)
           && !resolvedWhileBufferedRequestIds.has(String(meta.requestId));
-        if (!readIsActive() || params.namespace) {
-          return snapshotRequestWorktree && !params.namespace ? snapshotWorktreeDenied() : reviewReadDenied();
-        }
+        if (!readIsActive()) return snapshotRequestWorktree ? snapshotWorktreeDenied() : reviewReadDenied();
+        if (params.namespace) return imQuery?.snapshot ? unavailableTool() : reviewReadDenied();
         if (projectQuery && imQuery) {
           const policy = activeTurnPermissionPolicy;
           const result = await runProjectQuery(params.arguments, {
@@ -11005,9 +11031,7 @@ assertRouteCurrent();
               requestId: 'project-checkout-' + randomUUID(),
               toolName: 'cindy_request_worktree',
               input: inputForApproval,
-              description: externalRead
-                ? 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.'
-                : 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+              description: snapshotCheckoutConfirmation(externalRead),
             }, { turnId: params.turnId, serverRequestId: String(meta.requestId) });
             if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current()
               || (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) {
@@ -11025,8 +11049,9 @@ assertRouteCurrent();
           return { success: true, contentItems: [{ type: 'inputText', text: 'End this read-only turn now. The host will prepare a worktree and continue the request.' }] };
         }
         const response = await callReviewReadTool(params.tool, params.arguments, opts.workingDir, reviewReadGrants);
-        return await gateServerRequestTurn(params.turnId, params.threadId) && readIsActive()
-          ? response : reviewReadDenied();
+        if (!await gateServerRequestTurn(params.turnId, params.threadId) || !readIsActive()) return reviewReadDenied();
+        return !response.success && imQuery?.snapshot && !REVIEW_READ_TOOLS.some(tool => tool.name === params.tool)
+          ? unavailableTool() : response;
       }
       const toolUseId = activeDynamicToolUseId(params);
       if (isAskUserDynamicTool(params)) {
@@ -11504,6 +11529,19 @@ assertRouteCurrent();
       });
     }
 
+    const compactProxyMessage = (
+      error: Parameters<typeof classifyCodexError>[0],
+      downshiftRejection?: CodexDownshiftModelRejection,
+    ): string | undefined => {
+      const { message } = classifyCodexError(error, downshiftRejection, false, false, true, true);
+      return codexCompactProxyLimit(message) ? message : undefined;
+    };
+
+    const awaitingSummaryAfterProxyLimit = (turnId: string): boolean =>
+      !!overloadRetry?.compactProxyMessage && overloadRetry.automaticRecoveryAttempted
+      && threadModelProvider === localSummaryProvider
+      && !normalModelWorkTurnIds.has(turnId) && !completedSummaryRecoveryTurnIds.has(turnId);
+
     const retryTurnAfterAutomaticRecovery = (deadTurnId: string, reason: string): boolean => {
       const state = overloadRetry;
       if (!state || closed || state.automaticRecoveryAttempted || state.isCancelled()) return false;
@@ -11570,6 +11608,7 @@ assertRouteCurrent();
 
       state.inFlight = true;
       publishModelRequestRetry();
+      let recoveryLimitMessage: string | undefined;
       void (async () => {
         if (summaryRecovery) {
           const previousProvider = threadModelProvider;
@@ -11584,6 +11623,10 @@ assertRouteCurrent();
               threadModelProvider = previousProvider;
               threadUsesWebSocket = previousWebSocket;
               await host.selectModelProvider?.(previousProvider);
+              if (isSummaryForkRejection(error, previousThread, localSummaryProvider)
+                || (error instanceof Error && error.message === SUMMARY_PROVIDER_MISMATCH)) {
+                recoveryLimitMessage = state.compactProxyMessage;
+              }
             }
             throw error;
           }
@@ -11607,6 +11650,11 @@ assertRouteCurrent();
           reason,
           error: retryError instanceof Error ? retryError.message : String(retryError),
         });
+        if (summaryRecovery && awaitingSummaryAfterProxyLimit(currentTurnId ?? '')) {
+          const message = retryError instanceof AppServerResponseError && retryError.method === Method.TurnStart
+            ? retryError.detail : retryError instanceof Error ? retryError.message : String(retryError);
+          recoveryLimitMessage = compactProxyMessage({ message });
+        }
         quarantineTurnsAfterStartFailure('HTTP recovery turn/start retry failed', {
           ownsSession: sendGeneration === state.sendGen,
         });
@@ -11614,7 +11662,7 @@ assertRouteCurrent();
         eventQueue.push({
           type: 'error',
           data: {
-            message: `Codex automatic recovery failed: ${String(retryError)}`,
+            message: recoveryLimitMessage ?? `Codex automatic recovery failed: ${String(retryError)}`,
             isTerminal: true,
           },
           source: 'codex',
@@ -11650,10 +11698,12 @@ assertRouteCurrent();
       }
       const rawErrMsg = typeof error?.message === 'string' ? error.message : '';
       const rawErrDetails = typeof error?.additionalDetails === 'string' ? error.additionalDetails : '';
+      const proxyLimit = codexCompactProxyLimit(text, true);
       if (
         isProviderSafetyRefusalError(rawErrMsg) ||
         isProviderSafetyRefusalError(rawErrDetails) ||
-        /\b(?:content_policy_violation|request_too_large)\b/i.test(text)
+        /\bcontent_policy_violation\b/i.test(text) ||
+        (!proxyLimit && /\brequest_too_large\b/i.test(text))
       ) {
         return false;
       }
@@ -11676,7 +11726,7 @@ assertRouteCurrent();
       const rejectionStatuses = [400, 404, 405, 422, 500, 501, 502, 503];
       const proxyBodyTooLarge = /"type"\s*:\s*"proxy_error"\s*,\s*"reason"\s*:\s*"request_body_too_large"/i.test(text)
         || /\brequest body too large:\s*>?\d+ bytes exceeds proxy limit of \d+ bytes\b/i.test(text);
-      if (proxyBodyTooLarge) rejectionStatuses.push(413);
+      if (proxyBodyTooLarge || proxyLimit) rejectionStatuses.push(413);
       const rejectedRequest = rejectionStatuses.includes(httpStatus ?? 0);
       const responseStatuses = [...explicitStatuses, ...contextualStatuses, ...embeddedStatuses, httpStatus]
         .filter((status): status is number => status !== undefined);
@@ -11758,6 +11808,7 @@ assertRouteCurrent();
       if (hasProducedOutput && !summaryRecovery && reason !== UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY) {
         return false;
       }
+      state.compactProxyMessage = summaryRecovery ? compactProxyMessage(error, downshiftRejection) : undefined;
       state.pendingAutomaticRecovery = {
         deadTurnId,
         reason,
@@ -11873,7 +11924,7 @@ assertRouteCurrent();
       completedTurnIds.add(turn.id);
       asyncQuestionItemsByTurn.delete(turn.id);
       blockedAsyncQuestionItemsByTurn.delete(turn.id);
-      compactingTurnIds.delete(turn.id);
+      const wasCompacting = compactingTurnIds.delete(turn.id) || awaitingSummaryAfterProxyLimit(turn.id);
       normalModelWorkTurnIds.delete(turn.id);
       completedSummaryRecoveryTurnIds.delete(turn.id);
       abandonPendingCapabilitySteersForTurn(turn.id);
@@ -12046,7 +12097,7 @@ assertRouteCurrent();
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
             turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
-            turn.status === 'failed');
+            turn.status === 'failed', wasCompacting);
           eventQueue.push({
             type: 'error',
             data: {
@@ -13678,6 +13729,8 @@ assertRouteCurrent();
         translateErrorNotification(effectiveParams, errorEventQueue, {
           rt: translatorRt,
           log,
+          compacting: compactingTurnIds.has(effectiveParams.turnId || currentTurnId || '')
+            || awaitingSummaryAfterProxyLimit(effectiveParams.turnId || currentTurnId || ''),
           observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
           observedRequestBudgetExceeded: !effectiveParams.willRetry && !isTransportError
             && observedRequestBudgetExceeded(params.threadId, params.turnId, effectiveParams.error),
@@ -14080,7 +14133,7 @@ assertRouteCurrent();
           input: turnInput,
           ...turnWorkspaceConfig,
           effort: currentWireEffort(),
-          summary: 'auto',
+          summary: resolveCodexReasoningSummary(opts.displayReasoning),
           ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
           ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
           ...(collaborationMode ? { collaborationMode } : {}),
@@ -15520,6 +15573,7 @@ assertRouteCurrent();
   ): Promise<boolean> {
     if (opts.remoteHostId) return false;
     const observedHosts = new Set<AppServerHost>();
+    const retriedRetirements = new Set<AppServerHost>();
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const hosts = new Map([...this.hosts].filter(([key]) => key.startsWith('local')));
       const generations = new Map([...this.hostGenerations].filter(([key]) => key.startsWith('local')));
@@ -15537,7 +15591,12 @@ assertRouteCurrent();
       };
       const settleRetirements = async () => {
         for (const [key, entry] of this.retiringHosts) {
-          if (key.startsWith('local')) observedHosts.add(entry.host);
+          if (!key.startsWith('local')) continue;
+          if (!entry.promise && !observedHosts.has(entry.host) && !retriedRetirements.has(entry.host)) {
+            retriedRetirements.add(entry.host);
+            void this.beginHostRetirement(key, entry.host, 'recheck retirement before thread transfer').catch(() => undefined);
+          }
+          observedHosts.add(entry.host);
         }
         await awaitCodexRouteSelection(Promise.all([...observedHosts].map((host) =>
           this.hostRetirementResults.get(host))), this.routeResolutionAbort.signal);
@@ -16108,6 +16167,36 @@ assertRouteCurrent();
     await switchGuard.finalize();
   }
 
+  async disposeAllLocalHosts(reason = 'CodexAgent local runtime stopped'): Promise<void> {
+    const keys = new Set<string>();
+    for (const key of this.hosts.keys()) {
+      if (!key.startsWith('remote:')) keys.add(key);
+    }
+    for (const key of this.hostPromises.keys()) {
+      if (!key.startsWith('remote:')) keys.add(key);
+    }
+    for (const key of this.retiringHosts.keys()) {
+      if (!key.startsWith('remote:')) keys.add(key);
+    }
+    const retirements: Promise<unknown>[] = Array.from(keys, (key) =>
+      this.retireHostKey(key, reason, {
+        failIfActive: false,
+        logPrefix: 'codex local runtime stop',
+      }),
+    );
+    for (const host of Array.from(this.skillDiscoveryHosts)) {
+      retirements.push(
+        host.retire(reason, { throwOnTransportError: true }).finally(() => {
+          this.skillDiscoveryHosts.delete(host);
+        }),
+      );
+    }
+    if (retirements.length > 0) {
+      await Promise.allSettled(retirements);
+    }
+    this.codexHome = null;
+  }
+
   async forceDisposeLocalHostForAuthChange(
     reason = 'CodexAgent local auth changed',
     options: {
@@ -16171,6 +16260,15 @@ assertRouteCurrent();
     });
   }
 
+  private settleLateConfirmedHostExit(key: string, host: AppServerHost): void {
+    const retiring = this.retiringHosts.get(key);
+    if (!retiring || retiring.host !== host || retiring.promise) return;
+    this.exitConfirmedHosts.delete(host);
+    void this.beginHostRetirement(key, host, 'confirmed late app-server exit').then(() => {
+      this.deps.logger.info('codex retiring host exit confirmed; retirement completed', { key });
+    }, () => undefined);
+  }
+
   private beginHostRetirement(key: string, host: AppServerHost, reason: string): Promise<void> {
     this.cancelIdleHostRetirement(key);
     const existing = this.retiringHosts.get(key);
@@ -16180,14 +16278,19 @@ assertRouteCurrent();
       generation: this.hostGenerations.get(key) ?? 0,
       promise: null as Promise<void> | null,
     };
+    this.exitConfirmedHosts.delete(host);
     const promise = Promise.resolve().then(() => host.retire(reason, { throwOnTransportError: true }));
     entry.promise = promise;
     this.hostRetirementResults.set(host, promise);
     this.retiringHosts.set(key, entry);
     void promise.then(() => {
+      this.exitConfirmedHosts.delete(host);
       if (this.retiringHosts.get(key) === entry) this.retiringHosts.delete(key);
     }, () => {
       if (entry.promise === promise) entry.promise = null;
+      if (this.retiringHosts.get(key) === entry && this.exitConfirmedHosts.has(host)) {
+        this.settleLateConfirmedHostExit(key, host);
+      }
     });
     return promise;
   }

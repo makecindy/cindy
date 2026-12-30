@@ -201,5 +201,5 @@ function notifyProviderGroupChanged(providerId: string): void {
     return { reshareCleanups };
   });
 } const __testing = { normalize };
-return { readProviderGroup, listProviderGroups, onProviderGroupChanged, writeProviderGroup, listProviderGroupBindingCleanups, completeProviderGroupBindingCleanup, updateProviderGroup, listProviderGroupReshareCleanups, completeProviderGroupReshareCleanup, __testing };
+return { readProviderGroup, listProviderGroups, onProviderGroupChanged, notifyProviderGroupChanged, writeProviderGroup, listProviderGroupBindingCleanups, completeProviderGroupBindingCleanup, updateProviderGroup, listProviderGroupReshareCleanups, completeProviderGroupReshareCleanup, __testing };
 }

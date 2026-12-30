@@ -95,6 +95,11 @@
       "followAppHint": "この仲間を開いている間、アプリ全体に適用されます。現在はアプリの壁紙に従っています：{{name}}。",
       "companionHint": "この仲間を開いている間、アプリ全体に適用されます。「アプリに従う」を選ぶとアプリの壁紙に戻ります。"
     },
+    "workerReports": {
+      "title": "Worker の報告",
+      "preview": "プレビュー",
+      "oneLine": "1 行のみ"
+    },
     "userBubble": {
       "title": "自分のメッセージの吹き出しの色",
       "presets": "カラー",
@@ -690,7 +695,9 @@
     "cameraNeeded": "スキャンにはカメラが必要です",
     "grantCamera": "カメラを許可",
     "openSettings": "設定を開く",
-    "wrongCode": "Cindy のログインコードではありません"
+    "wrongCode": "Cindy のログインコードではありません",
+    "switchMessage": "続けると、このスマホはその PC でログイン中のアカウントに切り替わります。自分の PC で始めた操作でなければ、キャンセルしてください。",
+    "switchDevice": "リンクに記載された PC 名（未確認）：{{name}}"
   },
   "voice": {
     "sectionTitle": "音声",

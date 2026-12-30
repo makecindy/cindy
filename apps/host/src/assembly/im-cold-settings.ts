@@ -9,6 +9,7 @@ import type {
   ImExistingTask,
   ImExistingTasksFollowResult,
   ImExistingTasksView,
+  ImProjectUse,
 } from '../../../desktop/src/shared/imExistingTasks.js';
 import { createImChatSettingsCore } from '../agent/imChatSettingsCore.js';
 import { createImExistingTasksCore } from '../agent/imExistingTasksCore.js';
@@ -170,8 +171,11 @@ export const imColdSettingsFamily = {
       'result.tasks[]': existingTaskFields,
     },
     'maker:im-existing-tasks:list': {
-      result: { tasks: required } satisfies ResultFields<ImExistingTasksView>,
+      result: { tasks: required, projectUses: optional } satisfies ResultFields<ImExistingTasksView>,
       'result.tasks[]': existingTaskFields,
+      'result.projectUses[]': {
+        workspace: required, channel: required, scope: required, name: required,
+      } satisfies ResultFields<ImProjectUse>,
     },
     'telegramBot:set-behavior': telegramBehaviorFields,
     'telegramBot:set-group-activation': telegramBehaviorFields,

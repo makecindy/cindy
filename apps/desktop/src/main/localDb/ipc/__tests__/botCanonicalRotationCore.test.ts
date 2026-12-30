@@ -1,3 +1,5 @@
+import * as currentDb from '../../client/current.js';
+import { findPendingAgentHandoffEntry } from '../../agentHandoffPendingQueries.js';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,7 +23,7 @@ import type { DbClient } from '../../client/DbClient.js';
 import { currentDbRpcAdmissionClass } from '../../client/rpcAdmission.js';
 import type { DbTxName } from '../../client/tx/types.js';
 import { tx } from '../../worker/opHandlers/tx.js';
-import { createAgentHandoffPendingRegistry } from '../../../maker-ipc/agentHandoff.js';
+import { attachHandoffToUserMessage, createAgentHandoffPendingRegistry } from '../../../maker-ipc/agentHandoff.js';
 import { configureBotCanonicalReplacementCoordinator } from '../../../maker-ipc/botCanonicalReplacementCoordinator.js';
 import { tryBeginSessionWrite } from '../../../maker-ipc/clearSessionBoundary.js';
 import { throwIpcError } from '../../../utils/ipcValidate.js';
@@ -41,6 +43,8 @@ import {
   startBotCanonicalRotationMaintenance,
   type BotCanonicalRotationPolicy,
 } from '../botCanonicalRotationCore.js';
+import { rotateOversizedBotGroupMainLanes } from '../botSessionSlimmingCore.js';
+import { readShownCardClientIds } from '../../../git-context/shownCards.js';
 import {
   BOT_CANONICAL_ROTATE_HANDOFF_MAX_BYTES,
   buildBotNativeRotationHandoff,
@@ -323,6 +327,105 @@ describe('rotateOversizedBotCanonicalSessions', () => {
     ageMinMessages: 2,
     idleMs: 1_000,
   };
+
+  it.each(['sealed', 'clear in progress', 'owner changed'] as const)(
+    'keeps newer group handoff cache state when the rotation is interrupted (%s)',
+    async interruption => {
+      const { sqlite, client } = createFixtureDb();
+      const sessionId = 'group-guard';
+      try {
+        const lastActivityAt = 100_000;
+        seedCompanion(sqlite, {
+          botId: 'group-guard-bot',
+          sessionId,
+          createdAt: 1,
+          lastActivityAt,
+          messageCount: 40,
+          messageStartAt: 1,
+          messageContent: 'prior group conversation',
+        });
+        sqlite.prepare("UPDATE bot_session_links SET role = 'group', route_key = 'room:main' WHERE session_id = ?").run(sessionId);
+        const pending = createPendingHandoff();
+        pending.set(sessionId, 'old-group');
+        const clear = vi.spyOn(pending, 'clear');
+        let current = true;
+        const commit = client.tx.bind(client);
+        vi.spyOn(client, 'tx').mockImplementationOnce(async (...args) => {
+          const result = await commit(...args);
+          if (interruption === 'sealed') pending.sealClearBoundary(sessionId);
+          if (interruption === 'clear in progress') {
+            const release = tryBeginSessionWrite(sessionId, 'clear');
+            if (!release) throw new Error('Could not start clear');
+            onTestFinished(release);
+          }
+          if (interruption === 'owner changed') {
+            current = false;
+            pending.set(sessionId, 'new-owner');
+          }
+          return result;
+        });
+        const rotation = rotateOversizedBotGroupMainLanes({
+          client,
+          pendingHandoff: pending,
+          assertCurrent() {
+            if (!current) throw new Error('Account changed');
+          },
+          closeSession: async () => {},
+          now: () => lastActivityAt + 15 * 86_400_000,
+        });
+        if (interruption === 'owner changed') await expect(rotation).rejects.toThrow('Account changed');
+        else await expect(rotation).resolves.toEqual([]);
+        expect(clear).not.toHaveBeenCalled();
+        if (interruption === 'sealed') expect(await pending.peek(sessionId)).toBeNull();
+        else if (interruption === 'owner changed') expect(await pending.peek(sessionId)).toBe('new-owner');
+        else expect(await pending.peek(sessionId)).toBe('old-group');
+      } finally {
+        sqlite.close();
+      }
+    },
+  );
+
+  it('drops the cached miss when the group lane is archived during rotation', async () => {
+    const { sqlite, client } = createFixtureDb();
+    const sessionId = 'group-session';
+    try {
+      const lastActivityAt = 100_000;
+      seedCompanion(sqlite, {
+        botId: 'group-bot',
+        sessionId,
+        createdAt: 1,
+        lastActivityAt,
+        messageCount: 40,
+        messageStartAt: 1,
+        messageContent: 'prior group conversation',
+      });
+      sqlite.prepare("UPDATE bot_session_links SET role = 'group', route_key = 'room:main' WHERE session_id = ?").run(sessionId);
+      vi.spyOn(currentDb, 'getDbClient').mockReturnValue(client);
+      const pending = createAgentHandoffPendingRegistry(findPendingAgentHandoffEntry);
+      expect(await pending.peek(sessionId)).toBeNull();
+      const rotated = await rotateOversizedBotGroupMainLanes({
+        client,
+        pendingHandoff: pending,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {
+          sqlite.prepare('UPDATE bot_session_links SET archived_at = ? WHERE session_id = ?').run(lastActivityAt, sessionId);
+        }),
+        now: () => lastActivityAt + 15 * 86_400_000,
+      });
+      expect(rotated).toEqual([]);
+      expect(sqlite.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').pluck().get(sessionId)).toBeNull();
+      const saved = await findPendingAgentHandoffEntry(sessionId);
+      expect(saved?.text).toContain('prior group conversation');
+      expect(saved?.text).toContain('search_chat_history');
+      const first = attachHandoffToUserMessage('continue', (await pending.peek(sessionId)) ?? '');
+      expect(first.attached).toBe(true);
+      expect(first.wire).toBe(`${saved!.text}\n\ncontinue`);
+      pending.consume(sessionId);
+      expect(await pending.peek(sessionId)).toBeNull();
+    } finally {
+      sqlite.close();
+    }
+  });
 
   it('rotates only the backing native session in place while keeping canonical_session_id and all visible messages intact', async () => {
     const { sqlite, client } = createFixtureDb();
@@ -1010,6 +1113,7 @@ describe('restoreRotatedBotCanonicalSessions', () => {
     const hasPendingInput = vi.fn(() => false);
     const ports = {
       client, assertCurrent() {}, closeSession: vi.fn(async () => {}), onScheduleChanged,
+      pendingHandoff: createPendingHandoff(),
       getScheduleReplyOrigins: () => origins, ensureQueueRestored, hasPendingInput,
     };
     try {
@@ -1074,6 +1178,108 @@ describe('restoreRotatedBotCanonicalSessions', () => {
     }
   });
 
+  it.each(['rollback', 'stale link', 'owner change'] as const)('keeps the handoff cache intact on restore %s', async fault => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, { botId: 'bot', sessionId: 'current', createdAt: 1000, lastActivityAt: 2000, messageCount: 1 });
+      sqlite.exec(`
+        INSERT INTO sessions (id, title, status, source, created_at, updated_at, last_activity_at)
+        VALUES ('target', 'bot', 'archived', 'bot', 500, 900, 900);
+        INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at)
+        VALUES ('bot:target', 'bot', 'target', 1, 'history', 500, 900);
+        INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at)
+        VALUES ('event', 'bot', 'current', 'canonical-rotated', '{"previousCanonicalSessionId":"target"}', 1500);
+      `);
+      const pending = createPendingHandoff();
+      pending.set('target', 'target-old');
+      pending.set('current', 'current-old');
+      const clear = vi.spyOn(pending, 'clear');
+      let current = true;
+      const assertWritable = vi.fn(() => {
+        if (fault === 'rollback') {
+          sqlite.exec("CREATE TRIGGER reject_restore BEFORE INSERT ON bot_lifecycle_events BEGIN SELECT RAISE(ABORT, 'rejected'); END;");
+        } else if (fault === 'stale link') {
+          sqlite.prepare("DELETE FROM bot_session_links WHERE session_id = 'target'").run();
+        } else {
+          current = false;
+          pending.set('current', 'new-owner');
+        }
+      });
+      const result = restoreRotatedBotCanonicalSessions({
+        ...idleRestorePorts(),
+        pendingHandoff: pending,
+        client,
+        assertWritable,
+        closeSession: async () => {},
+        assertCurrent() {
+          if (!current) throw new Error('owner changed');
+        },
+      });
+      if (fault !== 'owner change') await expect(result).resolves.toEqual([]);
+      else await expect(result).rejects.toThrow('owner changed');
+      expect(assertWritable).toHaveBeenCalledOnce();
+      expect(sqlite.prepare('SELECT canonical_session_id FROM bot_profiles').pluck().get())
+        .toBe(fault === 'owner change' ? 'target' : 'current');
+      expect(clear).not.toHaveBeenCalled();
+      expect(await pending.peek('target')).toBe('target-old');
+      expect(await pending.peek('current')).toBe(fault === 'owner change' ? 'new-owner' : 'current-old');
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each(['sealed', 'clear in progress'] as const)(
+    'skips clearing a restore key whose clear state changed during the transaction (%s)',
+    async interruption => {
+      const { sqlite, client } = createFixtureDb();
+      try {
+        seedCompanion(sqlite, { botId: 'bot-key', sessionId: 'current', createdAt: 1000, lastActivityAt: 2000, messageCount: 1, messageContent: 'latest' });
+        sqlite.exec(`
+          INSERT INTO sessions (id, title, status, source, created_at, updated_at, last_activity_at)
+          VALUES ('target', 'bot-key', 'archived', 'bot', 500, 900, 900);
+          INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at)
+          VALUES ('bot-key:target', 'bot-key', 'target', 1, 'history', 500, 900);
+          INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at)
+          VALUES ('event-key', 'bot-key', 'current', 'canonical-rotated', '{"previousCanonicalSessionId":"target"}', 1500);
+          INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+          VALUES ('m-current', 'c-current', 'current', 'user', 'latest', 2200, NULL);
+        `);
+        const pending = createPendingHandoff();
+        pending.set('target', 'old-target');
+        pending.set('current', 'old-current');
+        const targetGeneration = pending.readGeneration('target');
+        const currentGeneration = pending.readGeneration('current');
+        const clear = vi.spyOn(pending, 'clear');
+        const commit = client.tx.bind(client);
+        vi.spyOn(client, 'tx').mockImplementationOnce(async (...args) => {
+          const result = await commit(...args);
+          if (interruption === 'sealed') pending.sealClearBoundary('target');
+          else {
+            const release = tryBeginSessionWrite('target', 'clear');
+            if (!release) throw new Error('Could not start clear');
+            onTestFinished(release);
+          }
+          return result;
+        });
+        const restored = await restoreRotatedBotCanonicalSessions({
+          ...idleRestorePorts(),
+          pendingHandoff: pending,
+          client,
+          assertCurrent: () => {},
+          closeSession: async () => {},
+          now: () => 30_000,
+        });
+        expect(restored).toHaveLength(1);
+        expect(clear.mock.calls.map(([id]) => id)).toEqual(['current']);
+        expect(pending.readGeneration('target')).toBe(targetGeneration + (interruption === 'sealed' ? 1 : 0));
+        expect(pending.readGeneration('current')).toBe(currentGeneration + 1);
+        expect(await pending.peek('target')).toBe(interruption === 'sealed' ? null : 'old-target');
+      } finally {
+        sqlite.close();
+      }
+    },
+  );
+
   it('automatically restores multi-hop legacy canonical rotations and merges post-rotation messages back', async () => {
     const { sqlite, client } = createFixtureDb();
     try {
@@ -1125,6 +1331,33 @@ describe('restoreRotatedBotCanonicalSessions', () => {
         "INSERT INTO im_bindings (channel, bot_context_id, user_id, scope_key, target_session_id, attached_at) VALUES ('feishu', 'app-1', 'u-1', '', 'sess-3', 20000)",
       ).run();
 
+      vi.spyOn(currentDb, 'getDbClient').mockReturnValue(client);
+      let finish!: (text: string) => void;
+      const delayed = new Promise<string>(resolve => { finish = resolve; });
+      const query = vi.fn(findPendingAgentHandoffEntry);
+      const pending = createAgentHandoffPendingRegistry(query);
+      expect(await pending.peek('sess-1')).toBeNull();
+      pending.set('sess-2', 'obsolete');
+      pending.set('unrelated', 'keep');
+      query.mockImplementationOnce(async () => ({ text: await delayed }));
+      const oldRead = pending.peek('sess-3');
+      let locked = false;
+      configureBotCanonicalReplacementCoordinator(async (_, operation) => {
+        locked = true;
+        try {
+          return await operation();
+        } finally {
+          locked = false;
+        }
+      });
+      const clearedInLock: string[] = [];
+      const pendingHandoff = {
+        readGeneration: (id: string) => pending.readGeneration(id),
+        clear: (id: string) => {
+          if (locked) clearedInLock.push(id);
+          pending.clear(id);
+        },
+      };
       const retargetSpy = vi.spyOn(bindingStore, 'retargetSession').mockResolvedValue(true);
       const closeSession = vi.fn(async () => {});
       const onSessionPatched = vi.fn();
@@ -1132,6 +1365,7 @@ describe('restoreRotatedBotCanonicalSessions', () => {
 
       const restored = await restoreRotatedBotCanonicalSessions({
         ...idleRestorePorts(),
+        pendingHandoff,
         client,
         assertCurrent: () => {},
         closeSession,
@@ -1152,6 +1386,15 @@ describe('restoreRotatedBotCanonicalSessions', () => {
         .toBe('sess-1');
       expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'sess-1' AND rewind_at IS NULL").pluck().get())
         .toBe(5);
+      finish('obsolete');
+      const saved = await findPendingAgentHandoffEntry('sess-1');
+      expect(saved?.text).toContain('latest message');
+      expect(await pending.peek('sess-1')).toBe(saved?.text);
+      expect(await oldRead).toBeNull();
+      expect(await pending.peek('sess-2')).toBeNull();
+      expect(await pending.peek('sess-3')).toBeNull();
+      expect(await pending.peek('unrelated')).toBe('keep');
+      expect(clearedInLock.sort()).toEqual(['sess-1', 'sess-2', 'sess-3']);
       expect(retargetSpy).toHaveBeenCalledWith('sess-3', 'sess-1');
       expect(onSessionPatched).toHaveBeenCalledTimes(1);
       expect(onSessionPatched).toHaveBeenCalledWith('sess-1', expect.objectContaining({
@@ -1176,6 +1419,38 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       expect(sqlite.prepare(`SELECT l.session_id, l.profile_version, s.permission_mode, s.sdk_session_id
         FROM bot_session_links l JOIN sessions s ON s.id = l.session_id WHERE l.bot_id = 'bot-legacy'`).all())
         .toEqual([{ session_id: 'sess-1', profile_version: 2, permission_mode: 'ask', sdk_session_id: null }]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each(['confirmed', 'saved without a reply'])('finds cards shown in the messages that a restore moves back into the companion task (%s)', async outcome => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, { botId: 'bot-cards', sessionId: 'old', createdAt: 1_000, lastActivityAt: 1_000, messageCount: 0 });
+      sqlite.exec(`
+        UPDATE sessions SET status = 'archived' WHERE id = 'old';
+        UPDATE bot_session_links SET role = 'history', archived_at = 2000 WHERE session_id = 'old';
+        UPDATE bot_profiles SET canonical_session_id = 'new' WHERE id = 'bot-cards';
+        INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('new', 'active', 3000, 3000);
+        INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at, archived_at)
+          VALUES ('new', 'bot-cards', 'new', 'canonical', 3000, NULL);
+        INSERT INTO bot_lifecycle_events VALUES
+          ('ev-new', 'bot-cards', 'new', 'canonical-rotated', '{"previousCanonicalSessionId":"old"}', 3000);
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+          VALUES ('moved', 'moved', 'new', 'tool_result', '{"ok":true,"xdt_card_id":"card-moved"}', 3100);
+      `);
+      const shown = () => readShownCardClientIds(client, 'old', null, () => true);
+      expect(await shown()).toEqual(new Map());
+      const ports = { ...idleRestorePorts(), client, assertCurrent: () => {}, closeSession: async () => {}, now: () => 9_000 };
+      const send = client.tx.bind(client) as (...args: unknown[]) => Promise<unknown>;
+      if (outcome === 'saved without a reply') vi.spyOn(client, 'tx').mockImplementationOnce((async (...args: unknown[]) => {
+        await send(...args);
+        throw new Error('reply lost');
+      }) as never);
+      await restoreRotatedBotCanonicalSessions(ports).catch(() => undefined);
+      expect(sqlite.prepare("SELECT session_id FROM messages WHERE id = 'moved'").pluck().get()).toBe('old');
+      expect(await shown()).toEqual(new Map([['card-moved', new Set(['moved'])]]));
     } finally {
       sqlite.close();
     }
@@ -1355,9 +1630,15 @@ describe('restoreRotatedBotCanonicalSessions', () => {
         "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES ('m-ce-pre', 'c-ce-pre', 'ce-2', 'user', 'secret before clear', 9000, NULL)",
       ).run();
 
+      vi.spyOn(currentDb, 'getDbClient').mockReturnValue(client);
+      const pending = createAgentHandoffPendingRegistry(findPendingAgentHandoffEntry);
+      sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('old', 'old', 'ce-1', 'context_rebuild', ?, 3000)")
+        .run(JSON.stringify({ handoff: 'obsolete', consumed: false }));
+      expect(await pending.peek('ce-1')).toBe('obsolete');
       const onSessionPatchedEmpty = vi.fn();
       await restoreRotatedBotCanonicalSessions({
         ...idleRestorePorts(),
+        pendingHandoff: pending,
         client,
         assertCurrent: () => {},
         closeSession: vi.fn(async () => {}),
@@ -1367,6 +1648,7 @@ describe('restoreRotatedBotCanonicalSessions', () => {
 
       expect(sqlite.prepare("SELECT cleared_at FROM sessions WHERE id = 'ce-1'").pluck().get()).toBe(12_000);
       expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'ce-1' AND role = 'context_rebuild'").pluck().get()).toBe(0);
+      expect(await pending.peek('ce-1')).toBeNull();
       expect(onSessionPatchedEmpty).toHaveBeenCalledWith('ce-1', expect.objectContaining({
         clearedAt: new Date(12_000).toISOString(),
         preview: null,

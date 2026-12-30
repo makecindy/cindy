@@ -21,6 +21,7 @@ import type { SkillUsageApplyMutationArgs } from '../tx/types.js';
 import * as currentDb from '../current.js';
 import { readAgentHandoffHistoryPage } from '../../agentHandoffHistory.js';
 import { buildHandoffText } from '../../../maker-ipc/agentHandoff.js';
+import { ARCHIVE_CANDIDATE_SELECT, IDLE_ARCHIVE_CANDIDATE_SELECT } from '../../../task-management/eligibility.js';
 
 const INIT_SQL = `
 CREATE TABLE mcp_app_view_states (
@@ -494,6 +495,17 @@ describe('db worker tx handlers', () => {
       await client.exec("UPDATE sessions SET updated_at = 123, snoozed_until = 1000, snoozed_at = 90 WHERE id = 'idle'");
       await client.exec("UPDATE sessions SET last_activity_at = 100 WHERE id = 'idle'");
       const archive = () => client.tx('sessions.setTerminalStatus', { sessionId: 'idle', status: 'archived', idleArchiveCutoff: 200 });
+      const handoff = { silentInput: true, origin: { kind: 'session' } };
+      await client.exec("INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES ('handoff', 'handoff', 'idle', 'user', 'work', ?, 150)", [JSON.stringify(handoff)]);
+      const candidate = () => client.queryOne(`${IDLE_ARCHIVE_CANDIDATE_SELECT} WHERE s.id = 'idle'`);
+      expect(await candidate()).toMatchObject({ lastActivityAt: 100 });
+      await client.exec("UPDATE messages SET agent_meta = ? WHERE id = 'handoff'", [JSON.stringify({ ...handoff, silentHandoffCompletedAt: 300 })]);
+      expect(await candidate()).toMatchObject({ lastActivityAt: 300 });
+      expect(await client.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = 'idle'`)).toMatchObject({ lastActivityAt: 100 });
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT last_activity_at FROM sessions WHERE id = 'idle'")).toEqual({ last_activity_at: 100 });
+      await client.exec("UPDATE messages SET rewind_at = 301 WHERE id = 'handoff'");
+      expect(await candidate()).toMatchObject({ lastActivityAt: 100 });
       await client.exec("UPDATE sessions SET last_activity_at = 300 WHERE id = 'idle'");
       await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       await client.exec("UPDATE sessions SET last_activity_at = 100 WHERE id = 'idle'");
@@ -1260,6 +1272,30 @@ describe('db worker tx handlers', () => {
       await expect(restarted.tx('message.insert', { ...args, publication: 'publish' })).resolves.toEqual({ changes: 1 });
       await expect(restarted.queryOne('SELECT COUNT(*) AS count FROM messages')).resolves.toEqual({ count: 1 });
       await expect(restarted.queryOne('SELECT COUNT(*) AS count FROM temp.cindy_pending_message_publications')).resolves.toEqual({ count: 0 });
+    }, { useInlineWorker });
+  });
+
+  it.each([false, true])('message.updateContent leaves an undone message alone only when asked to (inline=%s)', async (useInlineWorker) => {
+    await withClient(async (client) => {
+      await seedSession(client, 's1');
+      await client.exec("UPDATE sessions SET list_preview = 'keep me', list_preview_role = 'assistant' WHERE id = 's1'");
+      for (const [clientId, rewindAt] of [['shown', null], ['undone', 5]] as const) {
+        await client.exec("INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, 's1', 'assistant', 'Old', 1, ?)",
+          [clientId, clientId, rewindAt]);
+      }
+      const update = (clientId: string, content: string, unlessRewound?: boolean) =>
+        client.tx('message.updateContent', { sessionId: 's1', clientId, content, unlessRewound });
+      const text = async (clientId: string) =>
+        ((await client.queryOne('SELECT content FROM messages WHERE client_id = ?', [clientId])) as { content: string }).content;
+      const preview = async () =>
+        ((await client.queryOne("SELECT list_preview FROM sessions WHERE id = 's1'")) as { list_preview: string | null }).list_preview;
+
+      await expect(update('undone', 'New', true)).resolves.toEqual({ changes: 0 });
+      expect([await text('undone'), await preview()]).toEqual(['Old', 'keep me']);
+      await expect(update('undone', 'New')).resolves.toEqual({ changes: 1 });
+      expect([await text('undone'), await preview()]).toEqual(['New', 'keep me']);
+      await expect(update('shown', 'New', true)).resolves.toEqual({ changes: 1 });
+      expect([await text('shown'), await preview()]).toEqual(['New', null]);
     }, { useInlineWorker });
   });
 
@@ -5440,6 +5476,25 @@ describe('db worker tx handlers', () => {
         source: source('previous.jsonl', '5', 200),
         exposures: [exposure('previous', 'previous.jsonl', '5', 200)],
       });
+      await client.tx('skillUsage.applyMutation', {
+        kind: 'persist',
+        source: source('deleted.jsonl', '5', 200),
+        exposures: [exposure('deleted', 'deleted.jsonl', '5', 200)],
+      });
+      await client.tx('skillUsage.applyMutation', {
+        kind: 'carryForward',
+        fromVersion: '5',
+        toVersion: '6',
+        rawFilePaths: ['deleted.jsonl'],
+      });
+      await expect(client.query(
+        `SELECT s.raw_file_path AS path, s.analyzer_version AS source, e.analyzer_version AS exposure
+         FROM skill_usage_sources s JOIN skill_usage_exposures e USING (raw_file_path)
+         WHERE s.raw_file_path IN ('deleted.jsonl', 'previous.jsonl') ORDER BY path`,
+      )).resolves.toEqual([
+        { path: 'deleted.jsonl', source: '6', exposure: '6' },
+        { path: 'previous.jsonl', source: '5', exposure: '5' },
+      ]);
       await client.tx('skillUsage.applyMutation', { kind: 'promote', analyzerVersion: '6' });
       await expect(client.queryOne(
         "SELECT value FROM migration_meta WHERE key = 'skill_usage_analyzer_version'",

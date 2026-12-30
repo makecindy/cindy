@@ -1,5 +1,9 @@
 export const REMOTE_AGENT_CHANNEL = 'maker:remote-agent:v1';
 export const REMOTE_AGENT_VERSION = 1;
+export const REMOTE_TEXT_INPUT_CHARS = 131_072;
+export const REMOTE_TEXT_OUTPUT_CHARS = 262_144;
+export const REMOTE_TEXT_CHUNK_CHARS = 16_384;
+export type RemoteTextReply = { accepted: true } | { text: string; done: boolean } | { released: true };
 
 export const REMOTE_AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const;
 export type RemoteAgentKind = (typeof REMOTE_AGENT_KINDS)[number];
@@ -30,6 +34,10 @@ export const REMOTE_TEXT_DECISION_MAX_QUESTIONS = 40;
 export const REMOTE_DECISION_MAX_QUESTION_CHARS = 65_536;
 export const REMOTE_DECISION_MAX_STATE_CHARS = 98_304;
 export const REMOTE_NATIVE_DECISION_MAX_STATE_BYTES = 768 * 1024;
+export const REMOTE_UTILITY_TEXT_MAX_PROMPT_CHARS = 200_000;
+export const REMOTE_UTILITY_TEXT_MAX_INSTRUCTION_CHARS = 32_768;
+export const REMOTE_UTILITY_TEXT_MAX_TOKENS = 65_536;
+export const REMOTE_UTILITY_TEXT_MAX_TIMEOUT_MS = 60_000;
 
 export const REMOTE_AGENT_METHODS = [
   'send',
@@ -161,6 +169,10 @@ export type RemoteAgentRequest =
       fastPolicy?: Pick<RemoteAgentFastPolicy, 'group' | 'revision' | 'allowFast'> }
   | ({ op: 'fast-policy' } & RemoteAgentFastPolicy)
   | ({ op: 'fork' } & RemoteAgentForkRequest)
+  | { op: 'text'; action: 'start'; requestId: string; providerId: string; model: string;
+      agentKind: RemoteAgentKind; prompt: string; systemPrompt?: string; maxTokens: number; disableReasoning?: boolean }
+  | { op: 'text'; action: 'read'; requestId: string; offset: number }
+  | { op: 'text'; action: 'release'; requestId: string }
   | { op: 'shared-image'; action: 'start'; requestId: string; providerId: string; model: string;
       prompt: string; size?: string; aspectRatio?: string; quality?: string; resolution?: string;
       nativeParameters?: Record<string, unknown>;
@@ -172,6 +184,10 @@ export type RemoteAgentRequest =
       questions: Record<string, unknown>; state: unknown; executionMode?: 'native'; relay?: string; reshareKey?: string }
   | { op: 'decisions'; action: 'read'; requestId: string; relay?: string }
   | { op: 'decisions'; action: 'release'; requestId: string; relay?: string }
+  | { op: 'utility-text'; action: 'list'; relay?: string; reshareKey?: string }
+  | ({ op: 'utility-text'; action: 'start'; requestId: string; relay?: string; reshareKey?: string } & RemoteUtilityTextRequest)
+  | { op: 'utility-text'; action: 'read'; requestId: string; relay?: string }
+  | { op: 'utility-text'; action: 'release'; requestId: string; relay?: string }
   | { op: 'images'; sessionId: string; relay?: string; action: 'list'; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'read'; imageId: string; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'release'; imageId: string }
@@ -186,6 +202,19 @@ export type RemoteAgentRequest =
   | { op: 'forget'; directGuest: { shareId: string; memberId: string; guestDeviceId: string;
       forgetId: string; cleanupEpoch: number } }
   | { op: 'reshare'; entries: RemoteAgentReshareEntry[]; batch?: RemoteAgentReshareBatch };
+
+export interface RemoteUtilityTextRequest {
+  providerId: string;
+  agentKind: RemoteAgentKind;
+  model: string;
+  prompt: string;
+  systemPrompt?: string;
+  responseInstructions?: string;
+  maxTokens?: number;
+  timeoutMs?: number;
+  reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
+  disableReasoning?: boolean;
+}
 
 export interface RemoteAgentFastPolicy {
   group: string;
@@ -269,7 +298,9 @@ export interface RemoteAgentCaps {
   imageRecoveryRelay?: boolean;
   sharedImageGeneration?: boolean;
   sharedBuiltinOpenAiImage?: true;
+  text?: boolean;
   decisions?: boolean;
+  utilityText?: true;
   pluginEngines?: true;
   pluginEngineLocalApplication?: true;
   pluginEngineHostedSkills?: true;
@@ -627,6 +658,25 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       if (result.sourceSessionId === result.newSessionId) invalid();
       return { op: 'fork', ...result };
     }
+    case 'text': {
+      if ('relay' in v || 'reshareKey' in v) invalid();
+      const requestId = id(v.requestId);
+      const action = oneOf(v.action, ['start', 'read', 'release'] as const);
+      if (action === 'release') return { op: 'text', action, requestId };
+      if (action === 'read') return { op: 'text', action, requestId, offset: count(v.offset, REMOTE_TEXT_OUTPUT_CHARS) };
+      const providerId = text(v.providerId, 512).trim();
+      const model = text(v.model, 512).trim();
+      const maxTokens = count(v.maxTokens, 16_384);
+      if (!providerId || providerId.startsWith('share:') || !model || !maxTokens) invalid();
+      if (v.disableReasoning !== undefined && typeof v.disableReasoning !== 'boolean') invalid();
+      return {
+        op: 'text', action, requestId, providerId, model, maxTokens,
+        agentKind: oneOf(v.agentKind, REMOTE_AGENT_KINDS),
+        prompt: text(v.prompt, REMOTE_TEXT_INPUT_CHARS),
+        ...(v.systemPrompt === undefined || v.systemPrompt === '' ? {} : { systemPrompt: text(v.systemPrompt, REMOTE_TEXT_INPUT_CHARS) }),
+        ...(typeof v.disableReasoning === 'boolean' ? { disableReasoning: v.disableReasoning } : {}),
+      };
+    }
     case 'shared-image': {
       const requestId = id(v.requestId);
       const action = oneOf(v.action, ['start', 'read', 'release'] as const);
@@ -707,6 +757,41 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       }
       if (result.reshareKey && !result.relay) invalid();
       return result;
+    }
+    case 'utility-text': {
+      const action = oneOf(v.action, ['list', 'start', 'read', 'release'] as const);
+      const relayKeys: { relay?: string; reshareKey?: string } = {};
+      for (const field of ['relay', 'reshareKey'] as const) {
+        if (v[field] === undefined || (field === 'reshareKey' && action !== 'list' && action !== 'start')) continue;
+        const key = text(v[field], 64);
+        if (!REMOTE_AGENT_RELAY_KEY_PATTERN.test(key)) invalid();
+        relayKeys[field] = key;
+      }
+      if (relayKeys.reshareKey && !relayKeys.relay) invalid();
+      if (action === 'list') return { op: 'utility-text', action, ...relayKeys };
+      const requestId = id(v.requestId);
+      if (action !== 'start') return { op: 'utility-text', action, requestId, ...relayKeys };
+      if (v.disableReasoning !== undefined && typeof v.disableReasoning !== 'boolean') invalid();
+      const limit = (value: unknown, max: number): number => {
+        const parsed = count(value, max);
+        if (parsed < 1) invalid();
+        return parsed;
+      };
+      return {
+        op: 'utility-text', action, requestId, ...relayKeys,
+        providerId: text(v.providerId, 512),
+        agentKind: oneOf(v.agentKind, REMOTE_AGENT_KINDS),
+        model: text(v.model, 512),
+        prompt: text(v.prompt, REMOTE_UTILITY_TEXT_MAX_PROMPT_CHARS),
+        ...(v.systemPrompt !== undefined ? { systemPrompt: text(v.systemPrompt, REMOTE_UTILITY_TEXT_MAX_INSTRUCTION_CHARS) } : {}),
+        ...(v.responseInstructions !== undefined
+          ? { responseInstructions: text(v.responseInstructions, REMOTE_UTILITY_TEXT_MAX_INSTRUCTION_CHARS) } : {}),
+        ...(v.maxTokens !== undefined ? { maxTokens: limit(v.maxTokens, REMOTE_UTILITY_TEXT_MAX_TOKENS) } : {}),
+        ...(v.timeoutMs !== undefined ? { timeoutMs: limit(v.timeoutMs, REMOTE_UTILITY_TEXT_MAX_TIMEOUT_MS) } : {}),
+        ...(v.reasoningEffort !== undefined
+          ? { reasoningEffort: oneOf(v.reasoningEffort, ['minimal', 'low', 'medium', 'high'] as const) } : {}),
+        ...(typeof v.disableReasoning === 'boolean' ? { disableReasoning: v.disableReasoning } : {}),
+      };
     }
     case 'images': {
       const sessionId = v.sessionId;
@@ -912,7 +997,9 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.imageRecoveryRelay === true ? { imageRecoveryRelay: true } : {}),
     ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),
     ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
+    ...(v.text === true ? { text: true } : {}),
     ...(v.decisions === true ? { decisions: true } : {}),
+    ...(v.utilityText === true ? { utilityText: true as const } : {}),
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
     ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
     ...(v.pluginEngineHostedSkills === true ? { pluginEngineHostedSkills: true as const } : {}),

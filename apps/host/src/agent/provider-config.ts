@@ -14,8 +14,9 @@ import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js'
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { createProviderService } from '../../../desktop/src/main/maker-host/provider-service.js';
 import { hasCustomProviderCredential } from '../../../desktop/src/main/maker-host/provider-connection-state.js';
+import { isInstalledByokProvider, readByokCredential } from '../../../desktop/src/main/model-access/byokCredentials.js';
 import { withoutProviderHeaderCredentials } from '../../../desktop/src/main/maker-host/provider-public-view.js';
-import { loadCatalogWithSource, storedCustomProviderId, type CatalogSourceConfig } from '@cindy/model-providers';
+import { isOrganizationManagedProvider, loadCatalogWithSource, storedCustomProviderId, type CatalogSourceConfig } from '@cindy/model-providers';
 import type { GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
 import { createHeldGenericOAuth } from './held-generic-oauth.js';
 import { createHeldGrokLogins } from './xai-held-login.js';
@@ -26,7 +27,11 @@ import { readClaudeCliLoginStatusBySpawn } from '@cindy/maker-core/claude-cli-lo
 import { setActiveCatalog, setCustomProviders, setCustomProviderConfigs, setSubscriptionPoolProviders, setLocalCatalogOverrides, getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { publishSubscriptionPoolProviders } from '../../../desktop/src/main/maker-host/subscriptionPoolCatalog.js';
 import { apiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
-import { providerAccounts, readCreatedSubscriptionProvidersIfReadable } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import {
+  providerAccounts,
+  readCreatedSubscriptionProvidersIfReadable,
+  readSubscriptionAccountPoolViewFields,
+} from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { readPool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createCatalogCache } from '../../../desktop/src/main/maker-host/catalogCache.js';
@@ -45,6 +50,9 @@ import { createCodexAccountAuth } from '../../../desktop/src/main/maker-host/cod
 import { bindHostCodexUsageHolds } from './codexAccountUsageCore.js';
 import { createHostClaudeAccounts } from '../assembly/claude-accounts.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { createHostPiGoogleAiUltra } from '../assembly/pi-google-ai-ultra.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../desktop/src/shared/piGoogleAiUltra.js';
+import type { PtySpawnFn } from '../../../desktop/src/main/terminal/ptyFactory.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 
 export class ProviderConfigOwnerChangedError extends Error {
@@ -89,6 +97,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   gatewayConnected?(): boolean; getCodexBinary?(): string | null; getClaudeBinary?(): string | null; publish?(channel: string, payload: unknown): void;
   readByokDisplayProviders?(onUnavailable?: () => void): Promise<import('@cindy/model-providers').ProviderView[]>;
   getRemoteProviderInvocationEnabled?(providerId: string): boolean;
+  getPiBinary?(): string | null; spawnPiTerminal?: PtySpawnFn;
   isProfileHeld?(): boolean;
   profileHoldGeneration?(): number;
   credentials: {
@@ -154,6 +163,10 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: 'anthropic' });
     },
   });
+  const piGoogleAiUltra = createHostPiGoogleAiUltra({
+    piBinaryPath: () => options.getPiBinary?.() ?? null, isCurrent, held: profileHeld, spawnTerminal: options.spawnPiTerminal,
+    changed: () => { if (isCurrent()) options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: PI_GOOGLE_AI_ULTRA_PROVIDER }); },
+  });
   const captureMigrationGuard = (): (() => void) => {
     const generationAtStart = holdGeneration();
     return () => {
@@ -204,7 +217,15 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       options.credentials.remove(key(customProviderHeaderStorageKey(id, agent))); return { success: true };
     },
   });
-  const readKey = (id: string, agent: string) => options.credentials.read(key(customProviderSecretStorageKey(storedCustomProviderId(id), agent)));
+  const readKey = (id: string, agent: string) => {
+    check();
+    const byok = readByokCredential(id, agent);
+    if (byok) return byok;
+    if (isInstalledByokProvider(id) || isOrganizationManagedProvider(getActiveCatalog().providers.find(p => p.id === id))) {
+      return null;
+    }
+    return options.credentials.read(key(customProviderSecretStorageKey(storedCustomProviderId(id), agent)));
+  };
   const log = createLogger('host-provider-config');
   let listGeneration = 0;
   const list = async (listOptions: { migrate?: boolean; assertWritable?: () => void } = {}) => {
@@ -245,6 +266,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const cache = createCatalogCache(() => { check(); return options.profileDir; });
   const cancelLogins = async () => {
     claudeNative.cancelClaudeCliLogin();
+    piGoogleAiUltra.cancelLogin();
     oauth.stopGenericOAuth();
     grok.resetGrokOAuthMemoryCache();
     await codexAccounts.close();
@@ -268,6 +290,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     return hasClaudeNativeLogin();
   };
   const api = {
+    piGoogleAiUltra,
     list, readKey, readHeaders, oauth, grok, readStoredXaiLogin: grokStorage.readStrict, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
       try {
@@ -348,7 +371,11 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       };
       if (!readOnly()) await claudeAccounts.warm();
       const service = createProviderService({
-        getCatalog: getActiveCatalog,
+        getCatalog: () => piGoogleAiUltra.projectCatalog(getActiveCatalog()),
+        projectProvider: provider => {
+          const poolFields = readSubscriptionAccountPoolViewFields(provider.id);
+          return poolFields ? { ...provider, ...poolFields } : provider;
+        },
         getProviderConnectionIcons: readProviderConnectionIcons,
         getProviderPresentation: readProviderPresentation,
         getModelAccess: readModelDisableOverrides,
@@ -364,7 +391,8 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
           xai: () => safeRead('xai', hasGrokLogin, false),
         },
         customApiKeyConnected: provider => safeRead('custom provider', () => hasCustomProviderCredential(provider, readKey), false),
-        genericOAuthConnected: id => safeRead('generic OAuth', () => oauth.hasGenericOAuthLogin(storedCustomProviderId(id)), false),
+        genericOAuthConnected: id => safeRead('generic OAuth', () => id === PI_GOOGLE_AI_ULTRA_PROVIDER
+          ? piGoogleAiUltra.connected(readOnly()) : oauth.hasGenericOAuthLogin(storedCustomProviderId(id)), false),
         codexAccountConnected: id => safeRead('Codex account', () => codexAccounts.codexAccountState(id).authenticated, false),
         subscriptionPoolConnected: id => claudeAccounts.connected(id) ?? false,
         subscriptionReadUnavailable: claudeAccounts.unreadable,

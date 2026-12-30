@@ -95,6 +95,11 @@
       "followAppHint": "入此同伴时，全应用易为此壁纸；今从应用壁纸：{{name}}。",
       "companionHint": "入此同伴时，全应用易为此壁纸；择「从应用」即可复旧。"
     },
+    "workerReports": {
+      "title": "Worker 所报",
+      "preview": "预览",
+      "oneLine": "仅一行"
+    },
     "userBubble": {
       "title": "君讯气泡之色",
       "presets": "色",
@@ -690,7 +695,9 @@
     "cameraNeeded": "须用相机以扫码",
     "grantCamera": "许用相机",
     "openSettings": "启系统设置",
-    "wrongCode": "此非 Cindy 登门之码"
+    "wrongCode": "此非 Cindy 登门之码",
+    "switchMessage": "既续，此手机将易为彼电脑所登之名籍。若非君亲自于电脑发之，请罢。",
+    "switchDevice": "链接所书电脑之名（未核）：{{name}}"
   },
   "voice": {
     "sectionTitle": "声语",

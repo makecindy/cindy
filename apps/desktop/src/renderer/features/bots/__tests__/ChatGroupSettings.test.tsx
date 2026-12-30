@@ -6,6 +6,7 @@ import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID } from '../../../../shared/botRemoteSettings';
+import en from '../../../i18n/locales/en/common.json';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 import { ChatGroupSettings } from '../ChatGroupSettings';
 import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
@@ -494,6 +495,7 @@ it('lets an ordinary member move their group Cindy to a named computer', async (
   const { rerender } = render(<MemoryRouter><ChatGroupSettings group={initial} /></MemoryRouter>);
   const picker = () => screen.getByRole('combobox', { name: key('assistantComputer') });
   expect(picker().textContent).toContain('Studio');
+  expect(picker().parentElement?.classList.contains('flex-wrap')).toBe(false);
   fireEvent.click(picker());
   fireEvent.click(screen.getByRole('option', { name: 'Windows' }));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'assistantDevice', deviceId: 'win' } }));
@@ -575,7 +577,13 @@ it('lets an ordinary member choose notifications and follows the confirmed cross
   const initial = { ...group(), supportsNotificationSettings: true, notificationMode: 'all' as const };
   const { rerender } = render(<MemoryRouter><ChatGroupSettings group={initial} /></MemoryRouter>);
   const label = key('notifications.title');
-  fireEvent.click(screen.getByRole('combobox', { name: label }));
+  const trigger = screen.getByRole('combobox', { name: label });
+  expect(trigger.classList.contains('min-w-[108px]')).toBe(true);
+  fireEvent.click(trigger);
+  const menu = screen.getByRole('listbox');
+  expect(menu.classList.contains('w-max')).toBe(true);
+  expect(menu.classList.contains('min-w-[max(var(--radix-select-trigger-width),9rem)]')).toBe(true);
+  expect(menu.classList.contains('w-[var(--radix-select-trigger-width)]')).toBe(false);
   fireEvent.click(screen.getByRole('option', { name: key('notifications.mentions') }));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'notifications', mode: 'mentions' } }));
   expect(mocks.refresh).toHaveBeenCalledOnce();
@@ -873,6 +881,27 @@ it('offers sole human owner one-step leave-and-dissolve even when their own comp
   expect(row(key('manage'))).toBeTruthy();
 });
 
+it('requires a new selection if the chosen successor leaves before confirmation', async () => {
+  const initial = group(true);
+  const peers = ['u1', 'u2'].map(actorId => ({
+    actorId, botId: actorId, actorKind: 'human' as const, name: actorId, avatar: '', avatarColor: 'blue',
+    status: 'active' as const, isOwned: false, role: 'member' as const,
+  }));
+  const { update } = renderAt({ ...initial, members: [...initial.members, ...peers] });
+  fireEvent.click(row(LEAVE));
+  fireEvent.click(await screen.findByTestId('chat-group-transfer-candidate-u2'));
+  update({ ...initial, members: [...initial.members, peers[0]!] });
+  const confirm = screen.getByTestId('chat-group-transfer-leave-confirm');
+  expect(confirm.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(confirm);
+  expect(mocks.manage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId('chat-group-transfer-candidate-u1'));
+  fireEvent.click(confirm);
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: 'room', action: { type: 'member', actorId: 'me', action: 'leave', transferToActorId: 'u1' },
+  }));
+});
+
 it('lets an owner with other human members transfer ownership and leave in one dialog step, defaulting to admin', async () => {
   const peerMember = { actorId: 'u1', botId: 'u1', actorKind: 'human' as const, name: 'Early Member', avatar: '', avatarColor: 'blue', status: 'active' as const, isOwned: false, role: 'member' as const };
   const peerAdmin = { actorId: 'u2', botId: 'u2', actorKind: 'human' as const, name: 'Group Admin', avatar: '', avatarColor: 'green', status: 'active' as const, isOwned: false, role: 'admin' as const };
@@ -1141,6 +1170,60 @@ it('renders full per-group companion controls and persists prompt, read-only pro
     patch: { guestPermission: 'read-only-project' },
   }));
 });
+
+it('shows the named tools hint in the companion access editor', () => {
+  const data = group(true);
+  data.members[1] = { ...data.members[1]!, botId: 'unlisted', guestAccess: 'tools' };
+  renderAt(data, 'companion:bot');
+  expect(screen.getByRole('radio', { name: new RegExp(key('accessToolsTitle')) }).textContent)
+    .toContain(`${key('accessToolsHint')}:Partner`);
+});
+
+it('shows the tools disclosure before granting access from chat', async () => {
+  const data = group(true);
+  data.members[1] = { ...data.members[1]!, botId: 'unlisted' };
+  renderAt(data, 'companion:bot');
+  mocks.confirm.mockResolvedValueOnce(false);
+  await act(async () => fireEvent.click(screen.getByRole('radio', { name: new RegExp(key('accessToolsTitle')) })));
+  expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: key('toolsHint') }));
+});
+
+it.each([
+  ['readOnly', 'read-only-project'],
+  ['auto', 'auto'],
+  ['sameAsOwner', 'same-as-owner'],
+] as const)('shows the guest messaging limit in %s controls and any confirmation', async (choice, permission) => {
+  renderAt(group(true), 'companion:bot');
+  const prefix = key('botControls.guestPerm');
+  const radio = await screen.findByRole('radio', { name: new RegExp(`${prefix}.${choice}Title`) });
+  expect(radio.textContent).toContain(`${prefix}.${choice}Hint:Partner`);
+  if (permission !== 'read-only-project') {
+    await waitFor(() => expect((radio as HTMLButtonElement).disabled).toBe(false));
+    mocks.confirm.mockResolvedValueOnce(false);
+    await act(async () => { fireEvent.click(radio); });
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: `${key(`botControls.permissionConfirm.${permission}.description`)}:Partner`,
+    }));
+  }
+  for (const [locale, restriction] of [
+    [zhCN, '其他成员提问时，伙伴不能向其他任务发消息'],
+    [en, 'When other members ask, the buddy cannot send messages to other sessions'],
+  ] as const) {
+    const controls = locale.bots.groupChat.server.settings.botControls;
+    expect(controls.guestPerm[`${choice}Hint` as const]).toContain(restriction);
+    if (permission !== 'read-only-project') {
+      expect(controls.permissionConfirm[permission].description).toContain(restriction);
+    }
+  }
+});
+
+it.each(['toolsHint', 'accessToolsHint', 'ownedMemberAccessToolsHint', 'memberAccessToolsHint'] as const)(
+  'explains the guest task messaging restriction in %s',
+  hint => {
+    expect(zhCN.bots.groupChat.server.settings[hint]).toContain('其他成员提问时，伙伴不能向其他任务发消息');
+    expect(en.bots.groupChat.server.settings[hint]).toContain('When other members ask, the buddy cannot send messages to other sessions');
+  },
+);
 
 it('shows inline access hints for active personal companions with owner vs member wording while leaving assistant, paused, and human rows unchanged', () => {
   const data: BotGroupSummary = {

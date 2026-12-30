@@ -270,6 +270,180 @@ describe('Codex app-server stdout line limit', () => {
   });
 });
 
+describe('Codex app-server stdout EOF before process exit', () => {
+  async function endOutput(child: ReturnType<typeof makeChild>, tail = '') {
+    const ended = once(child.stdout, 'end');
+    child.stdout.end(tail);
+    await ended;
+  }
+
+  const eof = /stdout.*(end|eof|closed)/i;
+  it.each([
+    { phase: 'running', exit: null },
+    { phase: 'idle', exit: null },
+    { phase: 'pending', exit: null },
+    { phase: 'idle', exit: { ms: 50, code: 0, signal: null, reason: 'exit code=0' } },
+    { phase: 'running', exit: { ms: 50, code: 0, signal: null, reason: 'exit code=0' } },
+    { phase: 'pending', exit: { ms: 200, code: 17, signal: null, reason: 'exit code=17' } },
+    { phase: 'running', exit: { ms: 200, code: null, signal: 'SIGKILL', reason: 'signal=SIGKILL' } },
+  ])('retires the $phase host ($exit) and resumes without replaying the turn', async ({ phase, exit }) => {
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+    const children: ReturnType<typeof makeChild>[] = [];
+    const turns: [number, string][] = [];
+    const threadId = 'original';
+    mocks.spawn.mockImplementation(() => {
+      const child = makeChild(1000 + children.length);
+      children.push(child);
+      child.stdin.end.mockImplementation(() => {
+        child.emit('exit', 0, null);
+        child.emit('close', 0, null);
+      });
+      child.stdin.write.mockImplementation((line: string, _encoding: string, done: () => void) => {
+        const { id, method, params } = JSON.parse(line);
+        done();
+        if (id == null) return true;
+        if (method === 'turn/start') {
+          turns.push([child.pid, params.input[0].text]);
+          if (phase === 'pending' && child === children[0]) return true;
+        }
+        const result = method === 'thread/resume' ? { thread: { id: params.threadId } }
+          : method === 'thread/start' ? { thread: { id: threadId } }
+          : method === 'turn/start' ? { turn: { id: 't', status: 'inProgress' } } : {};
+        child.stdout.write(JSON.stringify({ id, result }) + '\n');
+        return true;
+      });
+      return child;
+    });
+    const host = new AppServerHost({
+      logger, clientInfo: { name: 'test', version: '0' },
+      createTransport: () => createStdioTransport({ binaryPath: 'codex', exclusiveReader: true }),
+    });
+    const send = (text: string) => host.request('turn/start', { threadId, input: [{ type: 'text', text }] });
+    const retired = vi.fn();
+    const started = vi.fn();
+    const completed = vi.fn();
+    const rejected = vi.fn();
+    try {
+      await host.request('thread/start');
+      host.subscribeThread(threadId, { hostForcedRetire: retired, turnStarted: started, turnCompleted: completed });
+      const first = children[0];
+      const request = send('first').catch(rejected);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(turns).toEqual([[1000, 'first']]);
+      expect(host.activeRequests).toBe(phase === 'pending' ? 1 : 0);
+      if (phase !== 'pending') {
+        await request;
+        first.stdout.write(JSON.stringify({ method: 'turn/started', params: { threadId, turn: { id: 't' } } }) + '\n');
+        expect(started).toHaveBeenCalledOnce();
+      }
+      const final = JSON.stringify({ method: 'turn/completed', params: { threadId, turn: { id: 't', status: 'completed' } } });
+      await endOutput(first, phase === 'idle' ? final : '');
+      if (exit) {
+        await vi.advanceTimersByTimeAsync(exit.ms);
+        first.emit('exit', exit.code, exit.signal);
+      }
+      await vi.advanceTimersByTimeAsync(249 - (exit?.ms ?? 0));
+      expect(completed).toHaveBeenCalledTimes(phase === 'idle' ? 1 : 0);
+      expect(retired).not.toHaveBeenCalled();
+      expect(rejected).not.toHaveBeenCalled();
+      expect(first.stdin.end).not.toHaveBeenCalled();
+      if (exit) first.emit('close', exit.code, exit.signal);
+      await vi.advanceTimersByTimeAsync(1);
+      const reason = exit ? expect.stringContaining(`child exited (${exit.reason})`) : expect.stringMatching(eof);
+      expect(retired).toHaveBeenCalledExactlyOnceWith({ reason });
+      if (phase === 'pending') {
+        expect(rejected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: reason }));
+      } else {
+        expect(rejected).not.toHaveBeenCalled();
+      }
+      expect(first.stdin.end).toHaveBeenCalledTimes(exit ? 0 : 1);
+      expect(host.activeRequests).toBe(0);
+      expect(host.activeSubscriptions).toBe(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(children).toHaveLength(1);
+      await expect(host.request('thread/resume', { threadId })).resolves.toEqual({ thread: { id: threadId } });
+      expect(children).toHaveLength(2);
+      expect(turns).toEqual([[1000, 'first']]);
+      await expect(send('next')).resolves.toMatchObject({ turn: { status: 'inProgress' } });
+      expect(turns).toEqual([[1000, 'first'], [1001, 'next']]);
+    } finally {
+      await host.retire();
+    }
+  });
+
+  it('waits for trailing SQLite diagnostics when the process exits inside the grace period', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const transport = createStdioTransport({ binaryPath: 'codex' });
+    const stderr = vi.fn();
+    const closed = vi.fn();
+    transport.onStderr?.(stderr);
+    transport.onClose(closed);
+    await endOutput(child);
+    await vi.advanceTimersByTimeAsync(200);
+    child.emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(closed).not.toHaveBeenCalled();
+    const diagnostic = 'Error: failed to initialize sqlite state runtime under /x: failed to initialize state runtime at /x';
+    child.stderr.emit('data', diagnostic);
+    child.emit('close', 1, null);
+    expect(stderr).toHaveBeenCalledExactlyOnceWith(diagnostic);
+    expect(closed).toHaveBeenCalledExactlyOnceWith({ reason: 'child exited (exit code=1)' });
+    expect(transport.nativeSqliteInitializationFailed?.()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('reports EOF once but keeps tracking the child until it exits at 300 ms', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const disposed = vi.fn();
+    const transport = createStdioTransport({ binaryPath: 'codex', onProcessSpawned: () => disposed });
+    const closed = vi.fn();
+    const stderr = vi.fn();
+    transport.onClose(closed);
+    transport.onStderr?.(stderr);
+    await endOutput(child);
+    await vi.advanceTimersByTimeAsync(250);
+    const notificationsAtDeadline = closed.mock.calls.slice();
+    expect(disposed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(50);
+    child.stderr.emit('data', 'late ');
+    child.emit('exit', 17, null);
+    child.stderr.emit('data', 'diagnostic');
+    child.emit('close', 17, null);
+    await transport.close();
+    expect(notificationsAtDeadline).toEqual([[{ reason: expect.stringMatching(eof) }]]);
+    expect(stderr).toHaveBeenCalledExactlyOnceWith('late diagnostic');
+    expect(disposed).toHaveBeenCalledOnce();
+    expect(closed).toHaveBeenCalledOnce();
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps a quiet pipe usable and preserves an explicit shutdown reason across EOF', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const transport = createStdioTransport({ binaryPath: 'codex' });
+    const closed = vi.fn();
+    const line = vi.fn();
+    transport.onClose(closed);
+    transport.onLine(line);
+    await vi.advanceTimersByTimeAsync(60_000);
+    child.stdout.write('still alive\n');
+    expect(line).toHaveBeenCalledExactlyOnceWith('still alive');
+    expect(closed).not.toHaveBeenCalled();
+    const closing = transport.close('explicit stop');
+    await endOutput(child);
+    await vi.advanceTimersByTimeAsync(300);
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+    await closing;
+    expect(closed).toHaveBeenCalledExactlyOnceWith({ reason: 'explicit stop' });
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe('createStdioTransport process observer', () => {
   it.each(['exit', 'pending', 'stdout', 'signal', 'other-error', 'different-path'])('classifies only a confirmed pre-protocol SQLite exit (%s)', (scenario) => {
     const child = makeChild();
@@ -597,5 +771,47 @@ describe('close() 强杀兜底 (#3699)', () => {
     child.emit('exit', 0, null);
     await closing;
     expect(child.stdin.end).toHaveBeenCalledOnce();
+  });
+
+  it('SIGKILL 确认超时后的延迟退出触发 onExitConfirmed，再次 close 立即完成且不重复发信号', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const dispose = vi.fn();
+    const transport = createStdioTransport({ binaryPath: '/codex', onProcessSpawned: () => dispose });
+    const activeHandler = vi.fn();
+    const unsubscribedHandler = vi.fn();
+    transport.onExitConfirmed?.(activeHandler);
+    const unsubscribe = transport.onExitConfirmed?.(unsubscribedHandler);
+    unsubscribe?.();
+
+    const closing = transport.close();
+    const failure = expect(closing).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+    await vi.advanceTimersByTimeAsync(3_000);
+    await failure;
+
+    expect(activeHandler).not.toHaveBeenCalled();
+    expect(unsubscribedHandler).not.toHaveBeenCalled();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+
+    child.emit('exit', null, 'SIGKILL');
+    child.emit('exit', null, 'SIGKILL');
+
+    expect(activeHandler).toHaveBeenCalledOnce();
+    expect(unsubscribedHandler).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledOnce();
+
+    await expect(transport.close()).resolves.toBeUndefined();
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const lateSubscriber = vi.fn();
+    const cancelledLateSubscriber = vi.fn();
+    transport.onExitConfirmed?.(lateSubscriber);
+    const cancelLate = transport.onExitConfirmed?.(cancelledLateSubscriber);
+    cancelLate?.();
+    await Promise.resolve();
+    expect(lateSubscriber).toHaveBeenCalledOnce();
+    expect(cancelledLateSubscriber).not.toHaveBeenCalled();
   });
 });

@@ -53,6 +53,8 @@ const agentNetNetworkChanged = vi.hoisted(() => vi.fn());
 const agentNetPeerStates = vi.hoisted(() => new Map<string, 'online' | 'offline'>());
 const agentNetDirectoryListeners = vi.hoisted(() => new Set<() => void>());
 const agentNetDirectory = vi.hoisted(() => ({ pending: false }));
+const agentNetFailedDialListeners = vi.hoisted(() => new Set<(peer: string) => void>());
+const agentNetSlowPeers = vi.hoisted(() => new Set<string>());
 vi.mock('../device-link/agentNetRuntime', async original => {
   const actual = await original<typeof import('../device-link/agentNetRuntime')>();
   return {
@@ -67,6 +69,11 @@ vi.mock('../device-link/agentNetRuntime', async original => {
       agentNetDirectoryListeners.add(listener);
       return () => { agentNetDirectoryListeners.delete(listener); };
     },
+    subscribeMobileAgentNetFailedDial: (listener: (peer: string) => void) => {
+      agentNetFailedDialListeners.add(listener);
+      return () => { agentNetFailedDialListeners.delete(listener); };
+    },
+    isMobileAgentNetPeerSlow: (peer: string) => agentNetSlowPeers.has(peer),
     mobileAgentNetSession: (peer: string) => peer === 'host' ? peerSession.current : null,
     notifyMobileAgentNetNetworkChanged: agentNetNetworkChanged,
     isMobileAgentNetActive: () => agentNetPrimary.socket !== null || actual.isMobileAgentNetActive(),
@@ -966,14 +973,14 @@ describe('Provider device roster reads', () => {
     await act(async () => { await context.openLink('host'); });
     expect(client.openLink).toHaveBeenCalledWith('host', expect.objectContaining({
       capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
-    }));
+    }), undefined, { beforeDispatch: expect.any(Function) });
     expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(true);
 
     const scoped = sharedTaskHostPeer('worker-activity', 'host');
     await act(async () => { await context.openLink(scoped); });
     expect(client.openLink).toHaveBeenCalledWith(scoped, expect.objectContaining({
       capabilities: expect.not.arrayContaining([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
-    }));
+    }), undefined, { beforeDispatch: expect.any(Function) });
 
     await act(async () => client.frame({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile',
       payload: { reason: 'shutdown' } } as Parameters<typeof client.frame>[0]));
@@ -1011,12 +1018,12 @@ describe('Provider device roster reads', () => {
       await act(async () => { await context.openLink('controlled'); });
       expect(client.openLink).toHaveBeenCalledWith('controlled', expect.objectContaining({
         capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1]),
-      }));
+      }), undefined, { beforeDispatch: expect.any(Function) });
       const scoped = sharedTaskHostPeer('catalog', 'controlled');
       await act(async () => { await context.openLink(scoped); });
       expect(client.openLink).toHaveBeenCalledWith(scoped, expect.objectContaining({
         capabilities: expect.not.arrayContaining([CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1]),
-      }));
+      }), undefined, { beforeDispatch: expect.any(Function) });
       let name = 'First';
       let groupRead = Promise.resolve();
       client.invoke.mockImplementation(async (_id, { channel }) => {
@@ -2037,6 +2044,27 @@ describe('Provider pre-send link recovery', () => {
       expect(read()).toEqual({ phase: 'before_handoff', retryCount: 1 });
       await act(async () => pending[1].resolve());
       expect(read()).toBeNull();
+    });
+
+    it.each([
+      ['CINDY_UPSTREAM_DISCONNECTED', 'SYNC_PEER_APP_DISCONNECTED'],
+      ['CINDY_APP_UPGRADING', 'SYNC_PEER_APP_UPGRADING'],
+      ['CINDY_DAEMON_UPGRADING', 'SYNC_PEER_APP_UPGRADING'],
+      ['CINDY_UPSTREAM_SUPERSEDED', 'SYNC_PEER_APP_SWITCHING'],
+      ['REMOTE_DAEMON_STOPPED', 'SYNC_PEER_APP_SWITCHING'],
+      ['DAEMON_OWNER_UNAVAILABLE', 'SYNC_PEER_APP_SWITCHING'],
+      ['UPSTREAM_INVOKE_TIMEOUT', 'SYNC_PEER_APP_TIMEOUT'],
+    ])('names a computer that answers without its app (%s) and sends the subscription once', async (message, errorCode) => {
+      const client = transport.clients[0];
+      client.openLink.mockResolvedValue(accepted(supported));
+      client.invoke.mockResolvedValue({ ok: false, error: { code: 'IPC_ERROR', message } });
+      vi.mocked(mobileDebugLog).mockClear();
+      const { done } = await subscribe();
+      await act(async () => { await done; });
+      expect(await done).toMatchObject({ message });
+      expect(mobileDebugLog).toHaveBeenCalledWith('info', 'device-link', 'recovery phase',
+        expect.objectContaining({ phase: 'subscription', outcome: 'failed', errorCode }));
+      expect(sentOn(client, 'device-link:subscribe')).toHaveLength(1);
     });
 
     it('counts the existing resend after a timeout', async () => {
@@ -3272,10 +3300,39 @@ describe('Provider shared-task relay compatibility', () => {
       client.crossAccountStatusChanged('connecting');
       client.crossAccountStatusChanged('online');
     });
-    expect(client.openLink).toHaveBeenCalledExactlyOnceWith(shared, expect.any(Object));
+    expect(client.openLink).toHaveBeenCalledExactlyOnceWith(shared, expect.any(Object), undefined, { beforeDispatch: expect.any(Function) });
     expect(scopedContext.status).toBe('online');
     expect(scopedContext.connectionEpoch).toBeGreaterThan(epoch);
     await act(async () => expect(await context.invoke(shared, historyChannel)).toBe('history page'));
+  });
+
+  it.each(['stays', 'leaves', 'is removed'] as const)('probes a stalled shared task only while the guest still takes part (guest %s)', async change => {
+    vi.useFakeTimers();
+    const client = transport.clients[0]!;
+    const shared = sharedTaskHostPeer('stalled-task', 'host');
+    client.openLink.mockResolvedValue(accepted(supported));
+    let answer!: (value: never) => void;
+    auth.apiFetch.mockImplementation(async (path: unknown) => String(path).includes('stalled-task')
+      ? new Promise<never>(resolve => { answer = resolve; }) : { devices: [] });
+    try {
+      await act(async () => {
+        for (let i = 0; i < 3; i++) settleDeviceSend(shared, acquireDeviceSendSlot(shared), 'timeout');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      for (let i = 0; i < 120 && !answer; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(answer).toBeTypeOf('function');
+      expect(client.openLink).not.toHaveBeenCalled();
+      await act(async () => {
+        if (change === 'leaves') context.closeLink(shared);
+        if (change === 'is removed') client.frame({ v: 1, kind: 'link-close', src: shared, payload: { reason: 'revoked' } } as never);
+        answer({ sharedTaskId: 'stalled-task', sessionId: 'session', status: 'active', title: 'Shared', ownerAccountId: 'owner', hostDeviceId: 'host', revision: 1, guests: [] } as never);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(client.openLink).toHaveBeenCalledTimes(change === 'stays' ? 1 : 0);
+    } finally {
+      await act(async () => { resetDeviceResponsivenessTracking(); revokedDevicesStore.clearAll(); });
+      vi.useRealTimers();
+    }
   });
 
   it('retains a shared catalog refresh across primary disconnection and records its own epoch', async () => {
@@ -3344,7 +3401,7 @@ describe('Provider shared-task relay compatibility', () => {
       client.crossAccountStatusChanged('online');
     });
     expect(context.presenceVersion).toBeGreaterThan(beforeReconnect);
-    expect(client.openLink).toHaveBeenCalledExactlyOnceWith(shared, expect.any(Object));
+    expect(client.openLink).toHaveBeenCalledExactlyOnceWith(shared, expect.any(Object), undefined, { beforeDispatch: expect.any(Function) });
     expect(context.getPresenceAvailability('disabled-host')).toBe(false);
     await act(async () => recovering.resolve(accepted(supported)));
     await act(async () => {
@@ -4318,6 +4375,100 @@ describe('Provider Agent-Net peer redial window', () => {
     vi.useRealTimers();
   });
 
+  const publishedStates = () => (context.lastPresenceBatch ?? []).filter(snap => snap.deviceId === 'host').map(snap => snap.online);
+  const knownState = () => context.getPresenceSnapshots?.().find(snap => snap.deviceId === 'host')?.online;
+
+  it('keeps a dropped computer out of the published offline states until the directory confirms it', async () => {
+    const { client } = await startDropped();
+    expect(publishedStates()).toEqual([true]);
+    expect(knownState()).toBe(true);
+    await act(async () => { client.presenceChanged(hostOnline); });
+    expect(knownState()).toBe(true);
+    await act(async () => { client.presenceChanged(dropped); });
+    expect(knownState()).toBe(true);
+    await act(async () => {
+      agentNetPeerStates.set('host', 'offline');
+      for (const listener of agentNetDirectoryListeners) listener();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(context.getPresenceAvailability('host')).toBe(false);
+    expect(publishedStates()).toEqual([false]);
+    expect(knownState()).toBe(false);
+  });
+
+  it('does not turn a cached computer list into offline computers while the live list is missing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+    const client = transport.clients[0];
+    agentNetDirectory.pending = true;
+    const cached = { ...dropped, deviceId: 'cached-host' };
+    await act(async () => { client.presenceChanged(cached); });
+    expect(context.getPresenceAvailability('cached-host')).toBeNull();
+    expect(context.getPresenceSnapshots?.().some(snap => snap.deviceId === 'cached-host')).toBe(false);
+    const refused = vi.fn();
+    await act(async () => {
+      void context.invoke('cached-host', 'maker:send', []).catch(error => refused(error.code));
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(refused).toHaveBeenCalledExactlyOnceWith('NOT_CONNECTED');
+    await act(async () => {
+      agentNetDirectory.pending = false;
+      agentNetPeerStates.set('cached-host', 'offline');
+      for (const listener of agentNetDirectoryListeners) listener();
+      await Promise.resolve();
+    });
+    expect(context.getPresenceAvailability('cached-host')).toBe(false);
+    expect(context.getPresenceSnapshots?.().find(snap => snap.deviceId === 'cached-host')?.online).toBe(false);
+  });
+
+  it('keeps a computer that the live list already reported offline as offline when the list goes stale', async () => {
+    const client = transport.clients[0];
+    agentNetPeerStates.set('host', 'offline');
+    await act(async () => { client.presenceChanged(dropped); });
+    expect(context.getPresenceAvailability('host')).toBe(false);
+    agentNetDirectory.pending = true;
+    await act(async () => { client.presenceChanged(dropped); });
+    expect(context.getPresenceAvailability('host')).toBe(false);
+  });
+
+  it.each([true, false])('reloads a computer when it connects only if a dial failed before (failed=%s)', async failed => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+    const client = transport.clients[0];
+    client.openLink.mockResolvedValue(accepted());
+    await act(async () => { client.presenceChanged(hostOnline); });
+    const release = vi.spyOn(remoteSessionStore, 'requestReseed');
+    try {
+      await act(async () => { await context.subscribe('home', 'host', ['sessions']); await vi.advanceTimersByTimeAsync(1_000); });
+      release.mockClear();
+      await act(async () => { if (failed) for (const listener of agentNetFailedDialListeners) listener('host'); });
+      await act(async () => { client.presenceChanged(hostOnline); await vi.advanceTimersByTimeAsync(1_000); });
+      expect(release.mock.calls.filter(([deviceId]) => deviceId === 'host').length > 0).toBe(failed);
+    } finally {
+      release.mockRestore();
+      await act(async () => { await context.unsubscribe('home', 'host', ['sessions']); });
+    }
+  });
+
+  it('describes a computer as slow only while nothing confirms or reaches it', async () => {
+    const client = transport.clients[0];
+    agentNetPeerStates.set('host', 'online');
+    agentNetSlowPeers.add('host');
+    try {
+      await act(async () => { client.presenceChanged(hostOnline); });
+      client.readyPeers.delete('host');
+      expect(context.isDeviceConnectionSlow?.('host')).toBe(true);
+      expect(context.isDeviceConnectionSlow?.('other')).toBe(false);
+      client.readyPeers.add('host');
+      expect(context.isDeviceConnectionSlow?.('host')).toBe(false);
+      client.readyPeers.delete('host');
+      agentNetPeerStates.set('host', 'offline');
+      await act(async () => { client.presenceChanged(dropped); });
+      expect(context.isDeviceConnectionSlow?.('host')).toBe(false);
+    } finally {
+      agentNetSlowPeers.clear();
+      client.readyPeers.delete('host');
+    }
+  });
+
   it('waits for the redial and sends the request once the computer is back', async () => {
     const { client, result } = await startDropped();
     expect(context.getPresenceAvailability('host')).toBeNull();
@@ -4365,11 +4516,11 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(result().done).toBe(false);
     expect(later).not.toHaveBeenCalled();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-    expect(result()).toMatchObject({ done: true, settled: { code: 'DEVICE_OFFLINE' } });
-    expect(later).toHaveBeenCalledWith(expect.objectContaining({ code: 'DEVICE_OFFLINE' }));
+    expect(result()).toMatchObject({ done: true, settled: { code: 'NOT_CONNECTED' } });
+    expect(later).toHaveBeenCalledWith(expect.objectContaining({ code: 'NOT_CONNECTED' }));
     const afterDeadline = vi.fn();
     await act(async () => { void context.invoke('host', 'maker:send', []).catch(afterDeadline); });
-    expect(afterDeadline).toHaveBeenCalledWith(expect.objectContaining({ code: 'DEVICE_OFFLINE' }));
+    expect(afterDeadline).toHaveBeenCalledWith(expect.objectContaining({ code: 'NOT_CONNECTED' }));
     expect(context.getPresenceAvailability('host')).toBeNull();
     expect(sends(client)).toHaveLength(0);
   });
@@ -4499,12 +4650,12 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(context.getPresenceAvailability(sharedPeer)).toBe(false);
   });
 
-  it('fails as before after the bounded wait', async () => {
+  it('reports a slow connection rather than an offline computer after the bounded wait', async () => {
     const { client, result } = await startDropped();
     await act(async () => { await vi.advanceTimersByTimeAsync(4_999); });
     expect(result().done).toBe(false);
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-    expect(result()).toMatchObject({ done: true, settled: { code: 'DEVICE_OFFLINE' } });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'NOT_CONNECTED' } });
     expect(sends(client)).toHaveLength(0);
   });
 

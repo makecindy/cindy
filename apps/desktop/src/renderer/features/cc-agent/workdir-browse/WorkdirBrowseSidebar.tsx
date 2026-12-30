@@ -324,6 +324,7 @@ export function WorkdirBrowseSidebar({
     setPendingCreate(null);
   }, []);
 
+  const { onFileDeleted } = tree;
   const handleDeleteFile = useCallback(
     async (entry: DirEntry) => {
       const ok = await confirmDialog({
@@ -344,6 +345,7 @@ export function WorkdirBrowseSidebar({
         toast.error(t('ccAgent.workdirBrowse.deleteFailed', { message: res.message }));
         return;
       }
+      onFileDeleted(entry.relPath);
       storeRemoveTab(workdir, entry.relPath);
       if (selectedPath === entry.relPath) {
         saveSelectedFile(workdir, null);
@@ -359,7 +361,7 @@ export function WorkdirBrowseSidebar({
         });
       }
     },
-    [confirmDialog, selectedPath, setSearchParams, workdir, t],
+    [confirmDialog, deviceId, onFileDeleted, remoteHostId, selectedPath, setSearchParams, workdir, t],
   );
 
   const handleRevealInFolder = useCallback(

@@ -390,16 +390,18 @@ describe('SkillhubDetailView save while typing and switching', () => {
       if (text === '# ALPHA SECOND') fireEvent.click(screen.getByRole('button', { name: 'skillhub.detail.back.exitEdit' }));
       fireEvent.click(await screen.findByRole('button', { name: 'skillhub.detail.edit' }));
       fireEvent.change(await screen.findByTestId('plaintext-editor'), { target: { value: text } });
-      readSkill.mockResolvedValueOnce({ success: true, content: text });
+      readSkill.mockResolvedValue({ success: true, content: text });
       fireEvent.click(screen.getByRole('button', { name: 'skillhub.detail.save' }));
       await waitFor(() => expect(finishRefresh).toHaveLength(text === '# ALPHA FIRST' ? 1 : 2));
     }
 
-    finishRefresh[1]();
-    expect(await screen.findByText('# ALPHA SECOND')).toBeTruthy();
     const saved = vi.spyOn(toast, 'success');
+    finishRefresh[1]();
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(getCachedContent('/fixture/alpha-skill/SKILL.md')).toBe('# ALPHA SECOND');
+    readSkill.mockResolvedValue({ success: true, content: '# ALPHA FIRST' });
     finishRefresh[0]();
-    await waitFor(() => expect(saved).toHaveBeenCalled());
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
     expect(screen.getByText('# ALPHA SECOND')).toBeTruthy();
     expect(getCachedContent('/fixture/alpha-skill/SKILL.md')).toBe('# ALPHA SECOND');
   });

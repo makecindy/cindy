@@ -20,15 +20,38 @@ export async function listActiveSessions(storage) {
     }));
 }
 
-export function listRunningSessions(maker, options, getSessionActivityMap, listProvisioningSnapshots) {
+function isPublishableActivitySummary(activity) {
+  return Boolean(activity) && (
+    activity.phase === 'running'
+    || activity.phase === 'needs-interaction'
+    || activity.attention === true
+  );
+}
+
+export function listRunningSessions(
+  maker,
+  options,
+  getSessionActivityMap,
+  listProvisioningSnapshots,
+  getPublishableActivityMap,
+) {
   const complete = options?.summary === true && options?.snapshotVersion === 2;
-  const activityMap = getSessionActivityMap?.(complete);
+  const activityMap = getSessionActivityMap ? getSessionActivityMap() : null;
+  const publishableMap = complete && getPublishableActivityMap ? getPublishableActivityMap() : null;
   const provisioningList = listProvisioningSnapshots ? listProvisioningSnapshots() : [];
   const provisioningById = new Map(provisioningList.map((snap) => [snap.sessionId, snap]));
   const activeIds = new Set();
   const sessions = (maker?.listActiveSessions() ?? []).map(session => {
     activeIds.add(session.id);
-    const activity = activityMap ? activityMap.get(session.id) : undefined;
+    const baseActivity = activityMap ? activityMap.get(session.id) : undefined;
+    const heldActivity = publishableMap?.get(session.id);
+    const useHeldRunning = Boolean(
+      heldActivity?.phase === 'running'
+      && baseActivity?.phase !== 'running'
+      && baseActivity?.phase !== 'needs-interaction'
+      && baseActivity?.attention !== true,
+    );
+    const activity = useHeldRunning ? heldActivity : baseActivity;
     const prov = provisioningById.get(session.id);
     return {
       sessionId: session.id,
@@ -36,7 +59,7 @@ export function listRunningSessions(maker, options, getSessionActivityMap, listP
       workDir: session.workDir,
       capabilities: session.capabilities,
       isTurnRunning: session.isTurnRunning(),
-      ...(activityMap ? {
+      ...(activityMap || publishableMap ? {
         activityPhase: prov
           ? (prov.status === 'provisioning' ? 'running' : 'error')
           : (activity?.phase ?? 'idle'),
@@ -56,6 +79,7 @@ export function listRunningSessions(maker, options, getSessionActivityMap, listP
   });
   for (const [sessionId, prov] of provisioningById) {
     if (activeIds.has(sessionId)) continue;
+    activeIds.add(sessionId);
     sessions.push({
       sessionId,
       agentKind: 'claude-code',
@@ -70,9 +94,25 @@ export function listRunningSessions(maker, options, getSessionActivityMap, listP
       ...(prov.error ? { worktreeProvisioningError: prov.error } : {}),
     });
   }
-  if (!complete) return sessions;
-  for (const [id, activity] of activityMap ?? []) {
-    if (activity.unreadRow && !activeIds.has(id) && !provisioningById.has(id)) sessions.push(activity.unreadRow);
+  const extraActivityMap = publishableMap ?? activityMap;
+  if (complete && extraActivityMap) {
+    for (const [sessionId, activity] of extraActivityMap) {
+      if (!sessionId || activeIds.has(sessionId) || !isPublishableActivitySummary(activity)) continue;
+      activeIds.add(sessionId);
+      sessions.push({
+        sessionId,
+        ...(typeof activity.agentKind === 'string' && activity.agentKind ? { agentKind: activity.agentKind } : {}),
+        workDir: '',
+        capabilities: undefined,
+        isTurnRunning: false,
+        activityPhase: activity.phase,
+        activityAttention: activity.attention,
+        ...(activity.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
+        ...(activity.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
+        ...(typeof activity.currentActionSummary === 'string' && activity.currentActionSummary.trim()
+          ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
+      });
+    }
   }
-  return { format: 'active-sessions-v2', sessions };
+  return complete ? { format: 'active-sessions-v2', sessions } : sessions;
 }

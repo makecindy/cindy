@@ -4,6 +4,7 @@ import { projectConversationShareMessage } from "@/session/conversationShareProj
 import { buildConversationShareHtml } from "@/session/conversationShareWebViewHtml";
 import { buildConversationShareSvgLayout } from "@/session/conversationShareSvgLayout";
 import { lightColors, darkColors } from "@/theme/tokens";
+import { i18n } from "@/i18n";
 
 const image = {
   uri: "data:image/png;base64,aGVsbG8=",
@@ -598,6 +599,24 @@ it("exports composed images, values, charts and vectors on both capture paths wi
     load,
   );
   expect(user[0]!.images!.size).toBe(0);
+});
+
+it("notes an omitted table column in both share formats", async () => {
+  const table = (columns: { key: string }[]) => "```cindy-ui\n" + JSON.stringify({
+    version: 1, seq: 1, op: "create", id: "costs", kind: "table",
+    props: { columns, rows: [{ "金额(元)": 12, "No.": 1 }] },
+  }) + "\n```";
+  const colors = { ...lightColors, background: lightColors.surface, codeSurface: lightColors.chatCodeSurface, inlineCode: lightColors.chatInlineCodeText, syntax: {} };
+  const notice = i18n.t("message.richAnswer.incomplete");
+  expect(notice).toBeTruthy();
+  for (const [columns, noted] of [[[{ key: "金额(元)" }], false], [[{ key: "金额(元)" }, { key: "No." }], true]] as const) {
+    const messages = await prepareConversationShareImages(
+      [{ clientId: "costs", kind: "assistant", body: table([...columns]) }], async () => image);
+    const html = buildConversationShareHtml({ allShareableIds: ["costs"], colors, contentWidth: 390, selectedMessages: messages });
+    const text = buildConversationShareSvgLayout({ allShareableIds: ["costs"], colors, width: 390, messages })
+      .bubbles.flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines)).join("");
+    expect([html, text].map((output) => output.includes(notice))).toEqual([noted, noted]);
+  }
 });
 
 it("keeps leading-whitespace component keys aligned with edited values and image visibility", async () => {

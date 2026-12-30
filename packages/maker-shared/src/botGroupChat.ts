@@ -1,3 +1,4 @@
+import type { BotGroupPluginCard } from './botGroupPluginShare.js';
 import type { BotGroupProcessRef } from './botGroupProcess.js';
 export * from './botGroupProcess.js';
 import type { BotGroupQuoteInput, BotGroupQuoteView } from './botGroupQuote';
@@ -10,6 +11,7 @@ export * from './botGroupSelectionQuote.js';
 export * from './botGroupTask';
 export * from './botGroupMessageEdit';
 export * from './botGroupAttachmentLinks.js';
+export * from './botGroupPluginShare.js';
 export { isOwnBotGroupSpeaker };
 
 export const BOT_GROUP_PERSONAL_REPLIES_ENABLED: boolean = false;
@@ -364,6 +366,7 @@ export function canStopBotGroupPlan(plan: { creator_id: string; steps?: Array<{ 
 export type BotGroupLiveTaskItem = BotGroupLiveTaskView & { openable?: boolean; here?: boolean };
 
 export interface BotGroupMessageView {
+  pluginCard?: BotGroupPluginCard;
   process?: BotGroupProcessRef;
   maskAttribution?: { self: ChatMaskIdentity; companion: ChatMaskIdentity; sourceMessageId: string };
   deleted?: boolean;
@@ -925,6 +928,7 @@ export interface BotGroupThreadShareView {
   authorBotId: string | null;
   authorName: string;
   sharedByAuthor: boolean;
+  pluginCard?: BotGroupPluginCard;
   mentions?: BotGroupMention;
   content: string;
   attachments: BotGroupAttachment[];
@@ -1287,6 +1291,7 @@ export interface BotGroupSetMembersInput {
 }
 
 export interface BotGroupSendInput {
+  pluginCard?: BotGroupPluginCard;
   conversationKind?: 'direct';
   groupId: string;
   text: string;
@@ -1448,6 +1453,7 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   supportsLocalReadSync?: boolean;
   supportsPersonalMask?: boolean;
   supportsAttachments?: boolean;
+  supportsPluginCards?: boolean;
   supportsMemberRemoval?: boolean;
   supportsSettingsManagement?: boolean;
   supportsAssistantManagement?: boolean;
@@ -1595,12 +1601,18 @@ export interface ChatMaskOriginal {
 }
 export interface ChatReactor { actorId: string; name: string | null; isSelf: boolean; formerMember: boolean }
 export interface BotGroupMessageReader { actorId: string; name: string | null; readAt: number | null; formerMember: boolean }
+export interface BotGroupMessageRelevantReaders {
+  readers: BotGroupMessageReader[];
+  unread: BotGroupMessageReader[];
+  truncated?: boolean;
+}
 export interface BotGroupMessageReaders {
   messageId: string;
   eligibleCount: number;
   readCount: number;
   listed: boolean;
   readers: BotGroupMessageReader[];
+  relevant?: BotGroupMessageRelevantReaders;
 }
 export interface ChatInvitePreview {
   groupId: string; name: string; expiresAt: string | null; joined: boolean;
@@ -1672,7 +1684,7 @@ export interface ChatServerApi {
     nextBefore: string | null;
   }>>;
   followThread(input: { groupId: string; rootId: string; following: boolean }): Promise<ChatServerResult<{ following: boolean }>>;
-  reply(input: { groupId: string; rootId: string; quote?: BotGroupQuoteInput; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[]; skipRootAuthorInference?: boolean }): Promise<ChatServerResult<{ messageId: string }>>;
+  reply(input: { groupId: string; rootId: string; pluginCard?: BotGroupPluginCard; quote?: BotGroupQuoteInput; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[]; skipRootAuthorInference?: boolean }): Promise<ChatServerResult<{ messageId: string }>>;
   editMessage?(input: {
     groupId: string;
     messageId: string;

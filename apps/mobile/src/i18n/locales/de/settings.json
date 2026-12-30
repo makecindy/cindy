@@ -95,6 +95,11 @@
       "followAppHint": "Gilt für die gesamte App mit diesem Freund. Folgt derzeit dem App-Hintergrundbild: {{name}}.",
       "companionHint": "Gilt für die gesamte App mit diesem Freund. Wähle „Wie App“, um zum App-Hintergrundbild zurückzukehren."
     },
+    "workerReports": {
+      "title": "Worker-Berichte",
+      "preview": "Vorschau",
+      "oneLine": "Eine Zeile"
+    },
     "userBubble": {
       "title": "Farbe meiner Nachrichtenblasen",
       "presets": "Farbe",
@@ -690,7 +695,9 @@
     "cameraNeeded": "Zum Scannen braucht Cindy die Kamera",
     "grantCamera": "Kamera erlauben",
     "openSettings": "Einstellungen öffnen",
-    "wrongCode": "Das ist kein Cindy-Anmeldecode"
+    "wrongCode": "Das ist kein Cindy-Anmeldecode",
+    "switchMessage": "Wenn du fortfährst, wechselt dieses Handy zu dem Konto, das auf diesem Computer angemeldet ist. Brich ab, wenn du das nicht selbst an deinem Computer gestartet hast.",
+    "switchDevice": "Computername im Link (nicht überprüft): {{name}}"
   },
   "voice": {
     "sectionTitle": "Sprache",

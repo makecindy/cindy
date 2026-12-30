@@ -56,6 +56,21 @@ describe('/clear help text', () => {
   });
 });
 
+describe('/issue command description', () => {
+  it('follows the main UI locale', async () => {
+    const { setMainLocale } = await import('../../i18n.desktop.js');
+    setMainLocale('zh-CN');
+    try {
+      const { registry } = makeHarness();
+      const issue = registry.list().find((command) => command.name === 'issue');
+      expect(issue?.description).toContain('反馈');
+      expect(issue?.description).toContain('/issue [');
+    } finally {
+      setMainLocale('en');
+    }
+  });
+});
+
 describe('/cindy-make composer entry', () => {
   it('stays out of the built-in catalog while Cindy Make is disabled', () => {
     const { registry } = makeHarness();

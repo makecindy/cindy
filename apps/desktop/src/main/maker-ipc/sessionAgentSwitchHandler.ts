@@ -15,7 +15,7 @@ import {
 } from '@cindy/device-link';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { modelSwitchNamesSuffix, readModelSwitchNames } from '../../shared/modelSwitchNames.js';
-import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
+import { modelGroupCandidateAccountId, modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
@@ -40,7 +40,7 @@ import {
   type HandoffSourceMessage,
 } from './agentHandoff.js';
 import {
-  cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
+  bindModelGroupSession, cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
   targetMatchesPickedKey, unbindModelGroupSession, type PendingModelGroupTarget,
 } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -57,7 +57,9 @@ import {
   type DbEngineKind,
 } from '../../shared/agentKindConversion.js';
 import {
+  cancelPendingSessionRuntimeMutation,
   captureSessionRuntimeOverrideCleanup,
+  getPendingSessionRuntimeMutation,
   recordSessionRuntimeRouteChange,
   sanitizeRouteChangeReason,
   type SessionRuntimeRouteChangeActor,
@@ -253,6 +255,7 @@ export interface AgentSwitchSessionRow {
   source?: string | null;
   agentDeviceId?: string | null;
   permissionMode?: string | null;
+  fastMode?: boolean | 'ultrafast' | null;
   scheduledModelBaseline?: string | null;
 }
 
@@ -261,6 +264,7 @@ const AGENT_DEVICE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 interface AdmittedPluginEngineTarget {
   model: string;
   effort: string;
+  fastMode: boolean | 'ultrafast';
   permissionMode: string;
   engineName: string;
 }
@@ -319,6 +323,8 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     providerId: string;
     model: string;
     effort?: unknown;
+    fastMode?: unknown;
+    carriedFastMode?: unknown;
     permissionMode?: string | null;
   }): AdmittedPluginEngineTarget | Promise<AdmittedPluginEngineTarget>;
   admitRemotePluginEngineTarget?(
@@ -327,6 +333,8 @@ export interface MakerSessionAgentSwitchHandlerDeps {
       providerId: string;
       model: string;
       effort?: unknown;
+      fastMode?: unknown;
+      carriedFastMode?: unknown;
       permissionMode?: string | null;
     },
   ): Promise<AdmittedPluginEngineTarget>;
@@ -425,6 +433,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   onPendingSwitchChanged?(
     sessionId: string,
     intent: PublicAgentSwitchIntent | null,
+    runtimeOptions?: { preserveEffective?: boolean },
   ): void;
   onUserRouteSelectionLanded?(sessionId: string): void | Promise<void>;
   log: {
@@ -474,6 +483,7 @@ export interface PendingAgentSwitchIntent {
   providerId: string | null | undefined;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
+  fastModeCarried?: true;
   confirmedContextWindow?: number;
   targetAgentDeviceId?: string | null;
   thinking?: boolean;
@@ -1145,6 +1155,7 @@ export async function performSessionAgentSwitch(
     providerId?: unknown;
     effort?: unknown;
     fastMode?: unknown;
+    fastModeCarried?: true;
     confirmedContextWindow?: unknown;
     agentDeviceId?: unknown;
     thinking?: unknown;
@@ -1310,6 +1321,9 @@ export async function performSessionAgentSwitch(
       providerId: normalizedProviderId as string,
       model,
       effort: admitBoundByok() ?? params.effort,
+      ...(params.fastMode === undefined || params.fastModeCarried || params.configStaged === true
+        ? { carriedFastMode: params.fastMode ?? (isPluginEngineKind(row.agentKind) ? row.fastMode ?? false : false) }
+        : { fastMode: params.fastMode }),
       permissionMode: permissionMode ?? row.permissionMode ?? null,
     };
     const admission = pluginTargetDeviceId
@@ -1543,7 +1557,7 @@ export async function performSessionAgentSwitch(
         model: pluginTarget?.model ?? model,
         providerId: normalizedProviderId,
         ...(typeof stagedEffort === 'string' && stagedEffort ? { effort: stagedEffort } : {}),
-        fastMode: false,
+        fastMode: pluginTarget?.fastMode ?? (params.fastMode === 'ultrafast' ? 'ultrafast' : params.fastMode === true),
         ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
       };
       rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
@@ -2059,7 +2073,7 @@ export async function performSessionAgentSwitch(
             providerId: normalizedProviderId,
             sdkSessionId: parked?.sdkSessionId ?? null,
             effort: pluginTarget.effort,
-            fastMode: false,
+            fastMode: pluginTarget.fastMode,
             permissionMode: pluginTarget.permissionMode,
             ...(agentDeviceChanges ? { agentDeviceId: targetAgentDeviceId } : {}),
           }
@@ -2069,7 +2083,8 @@ export async function performSessionAgentSwitch(
             providerId: normalizedProviderId,
             sdkSessionId: relocatedNativeId ?? parked?.sdkSessionId ?? null,
             ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
-            ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
+            ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast')
+              ? { fastMode: params.fastMode } : isPluginEngineKind(row.agentKind) ? { fastMode: false } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges) && targetAgentDeviceId)
               ? { agentDeviceId: targetAgentDeviceId }
@@ -2159,11 +2174,24 @@ export async function performSessionAgentSwitch(
         });
       }
     }
+    const { committedProviderId, switchAttribution } = preparedAttribution ?? switchAttributionFor();
     if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
+    } else if (params.providerGroupRelocation && committedProviderId) {
+      const existingBinding = readModelGroupSessionBinding(sessionId, { repair: false });
+      if (existingBinding) {
+        bindModelGroupSession(
+          sessionId,
+          existingBinding.selection,
+          modelGroupCandidateKey({
+            agentKind: toDbKind,
+            model,
+            providerId: committedProviderId,
+            agentDeviceId: targetAgentDeviceId ?? undefined,
+          }),
+        );
+      }
     }
-
-    const { committedProviderId, switchAttribution } = preparedAttribution ?? switchAttributionFor();
     recordSessionRuntimeRouteChange(
       sessionId,
       {
@@ -2478,6 +2506,15 @@ export function applyPendingAgentSwitchIfIdle(
     const intent = deps.pendingSwitches?.get(sessionId);
     if (!intent) return;
     const intentRevision = deps.pendingSwitches?.revision?.(sessionId);
+    const runtimePending = intent.rememberAgentSelection ? getPendingSessionRuntimeMutation(sessionId) : null;
+    const cancelRejectedRuntimePending = () => {
+      if (runtimePending?.source === 'agent' && runtimePending.profile.agentKind === intent.targetAgentKind
+        && runtimePending.profile.model === intent.model
+        && (runtimePending.profile.providerId ?? null) === (intent.providerId ?? null)
+        && getPendingSessionRuntimeMutation(sessionId) === runtimePending) {
+        cancelPendingSessionRuntimeMutation(sessionId, runtimePending.generation);
+      }
+    };
     const live = deps.getLiveSession(sessionId);
     if (live?.isTurnRunning()) return;
     const preparation = new AbortController();
@@ -2649,8 +2686,10 @@ export function applyPendingAgentSwitchIfIdle(
       throwIfAgentSwitchAborted(opts?.signal);
     } catch (err) {
       const applyFailureCode = isIpcError(err) ? err.code : undefined;
-      const automaticContextUsageUnknown = intent.configStaged === true
-        && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err));
+      const rejectedToolSelection = intent.sameAgentSelection && isExplicitAgentSwitchIntent(intent)
+        && !isDeviceLinkInvoke() && !opts?.signal?.aborted && applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN';
+      const clearRejectedSelection = rejectedToolSelection || (intent.configStaged === true
+        && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err)));
       const withdrawableContextFailure = deps.enableFailedSwitchWithdrawal && !opts?.signal?.aborted
         && applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent);
       if (withdrawableContextFailure && intentRevision !== undefined
@@ -2679,19 +2718,21 @@ export function applyPendingAgentSwitchIfIdle(
           deps.log.warn('agent-switch: could not save the blocked queued input', { sessionId });
         }
       }
-      if (automaticContextUsageUnknown || (intent.sameAgentSelection && requiresReselection)) {
+      if (clearRejectedSelection || (intent.sameAgentSelection && requiresReselection)) {
         if (!isUserPendingAgentSwitchIntent(intent) && deps.pendingSwitches?.get(sessionId) === intent) {
-          const revision = deps.pendingSwitches.revision?.(sessionId);
-          if (automaticContextUsageUnknown && deps.pendingSwitches.clearIfRevision && revision !== undefined) {
+          if (clearRejectedSelection && deps.pendingSwitches.clearIfRevision && intentRevision !== undefined) {
             try {
-              const cleared = await deps.pendingSwitches.clearIfRevision(sessionId, revision);
-              if (cleared !== null && !deps.pendingSwitches.get(sessionId)) deps.onPendingSwitchChanged?.(sessionId, null);
+              if (await clearPendingAgentSwitchIfUnchanged(deps.pendingSwitches, sessionId, { intent, revision: intentRevision })) {
+                cancelRejectedRuntimePending();
+                deps.onPendingSwitchChanged?.(sessionId, null);
+              }
             } catch {
-              deps.log.warn('agent-switch: could not clear the rejected automatic selection', { sessionId });
+              deps.log.warn('agent-switch: could not clear the rejected model selection', { sessionId });
             }
           } else {
             try {
               await deps.pendingSwitches.clear(sessionId);
+              cancelRejectedRuntimePending();
               deps.onPendingSwitchChanged?.(sessionId, null);
             } catch {
               deps.log.warn('agent-switch: could not clear the unavailable selection', { sessionId });

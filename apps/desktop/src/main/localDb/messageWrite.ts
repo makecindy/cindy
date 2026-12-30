@@ -6,6 +6,7 @@ import type { MessageInsertArgs, MessagePublicationGuard } from './client/tx/typ
 import { messages, sessions } from './schema.js';
 import { messageCreateToRow } from './mapper.js';
 import { createLogger } from '../logger.js';
+import { trackShownCardWrite } from '../git-context/shownCards.js';
 import type { MessageRole, AgentMeta } from '../../renderer/lib/ccAgent.types.js';
 
 type MessageRow = typeof messages.$inferSelect;
@@ -131,7 +132,19 @@ function trackUnconfirmedWrite(
   else publish();
 }
 
-export async function writeMessageRow(
+export function writeMessageRow(
+  dbClient: DbClient,
+  sessionId: string,
+  body: MessageWriteBody,
+  opts?: MessageWriteOptions,
+): Promise<{ row: MessageRow; created: boolean }> {
+  const write = () => insertMessageRow(dbClient, sessionId, body, opts);
+  return body.role === 'tool_result'
+    ? trackShownCardWrite(dbClient, { sessionId, clientId: body.clientId, content: body.content }, write)
+    : write();
+}
+
+async function insertMessageRow(
   dbClient: DbClient,
   sessionId: string,
   body: MessageWriteBody,

@@ -406,7 +406,7 @@ export function startHostEventStream(input: {
           const isPublisherProgress = channel === 'plugin-publisher:progress';
           const isGithubReleaseProgress = channel === 'ghosts:github-release:progress';
           const isWindowOpen = channel === 'ghosts:schedule-draft' || channel === 'ghosts:task-view-open'
-            || channel === 'ghosts:preview-open' || channel === 'ghosts:live-screen-view';
+            || channel === 'ghosts:preview-open' || channel === 'ghosts:live-screen-view' || channel === 'plugin-ui:action';
           const validPayload = !!payload && (
             (isRequestOrDismissChannel && typeof payload.requestId === 'string')
             || (isPublisherConfirm && (typeof payload.requestId === 'string' || typeof payload.dismissed === 'string'))
