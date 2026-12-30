@@ -1,7 +1,10 @@
 import type { BigIntStats } from 'node:fs';
 import { lstat, readlink, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { AdmissionError } from '@cindy/maker-core/handover-gate';
+import { AdmissionError, admissionDiagnosticCode } from '@cindy/maker-core/handover-gate';
+import { createLogger } from '../../../desktop/src/main/logger.js';
+
+const log = createLogger('host:profile-links');
 
 const EACH = '*';
 
@@ -95,6 +98,17 @@ export function profileLinkKind(profile: string, path: string): ProfileLinkKind 
   return listed ? 'recorded' : null;
 }
 
+type ProfileLinkStage = 'readlink' | 'plugin-target-realpath' | 'link-lstat';
+
+function failWithDiagnostic(stage: ProfileLinkStage) {
+  return (error: unknown): never => {
+    log.warn('profile link verification failed', JSON.stringify({
+      operation: 'read-profile-link', stage, code: admissionDiagnosticCode(error) ?? 'UNKNOWN',
+    }));
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  };
+}
+
 async function physicalPath(path: string): Promise<string> {
   const physical = await realpath(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null;
@@ -113,7 +127,7 @@ function strictlyInside(directory: string, path: string) {
 async function assertPluginSkillTarget(profile: string, path: string, target: string) {
   if (target.split(/[\\/]/).includes('..')) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const ownerRoot = join(profile, ...relative(profile, path).split(sep).slice(0, 2));
-  const destination = await physicalPath(resolve(dirname(path), target));
+  const destination = await physicalPath(resolve(dirname(path), target)).catch(failWithDiagnostic('plugin-target-realpath'));
   if (!PLUGIN_SKILL_SOURCES.some(source => strictlyInside(join(ownerRoot, ...source), destination)))
     throw new AdmissionError('HANDOVER_UNVERIFIED');
 }
@@ -121,15 +135,11 @@ async function assertPluginSkillTarget(profile: string, path: string, target: st
 export async function readProfileLink(
   profile: string, path: string, stat: BigIntStats, kind: ProfileLinkKind,
 ): Promise<string> {
-  try {
-    const target = await readlink(path, { encoding: 'buffer' });
-    if (kind === 'plugin-skill') await assertPluginSkillTarget(profile, path, target.toString());
-    const after = await lstat(path, { bigint: true });
-    if (after.isSymbolicLink() && after.dev === stat.dev && after.ino === stat.ino &&
-        after.birthtimeNs === stat.birthtimeNs && after.ctimeNs === stat.ctimeNs && after.mode === stat.mode)
-      return target.toString('base64');
-  } catch (error) {
-    if (error instanceof AdmissionError) throw error;
-  }
-  throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const target = await readlink(path, { encoding: 'buffer' }).catch(failWithDiagnostic('readlink'));
+  if (kind === 'plugin-skill') await assertPluginSkillTarget(profile, path, target.toString());
+  const after = await lstat(path, { bigint: true }).catch(failWithDiagnostic('link-lstat'));
+  if (!after.isSymbolicLink() || after.dev !== stat.dev || after.ino !== stat.ino ||
+      after.birthtimeNs !== stat.birthtimeNs || after.ctimeNs !== stat.ctimeNs || after.mode !== stat.mode)
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  return target.toString('base64');
 }

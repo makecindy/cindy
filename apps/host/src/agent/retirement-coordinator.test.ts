@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -1293,12 +1295,24 @@ test('untrusted codex-accounts and codex-global-plugins symlinks stay rejected',
   }
 });
 
+let diagnosticLogDir: string | undefined;
+
+function diagnosticLog() {
+  if (!diagnosticLogDir) {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-log-')));
+    process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+    initLogger({ logDir: dir, level: 'warn', isPackaged: true, version: 'retirement-coordinator-test' });
+    diagnosticLogDir = dir;
+  }
+  flushMainLogSync({ enterSyncMode: true });
+  return readdirSync(diagnosticLogDir, { withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
+    .join('');
+}
+
 test('managed codex link filesystem errors log only whitelisted diagnostic fields without paths or raw errors', async () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-codex-diag-')));
-  const logDir = join(base, 'logs');
-  mkdirSync(logDir, { recursive: true });
-  initLogger({ logDir, level: 'warn', isPackaged: true, version: 'retirement-coordinator-test' });
-  flushMainLogSync({ enterSyncMode: true });
   process.once('exit', () => rmSync(base, { recursive: true, force: true }));
 
   const home = join(base, 'home');
@@ -1321,15 +1335,8 @@ test('managed codex link filesystem errors log only whitelisted diagnostic field
   const authStat = lstatSync(authLink, { bigint: true });
   const skillStat = lstatSync(skillLink, { bigint: true });
 
-  const readAllLogs = () => {
-    flushMainLogSync({ enterSyncMode: true });
-    return readdirSync(logDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => readFileSync(join(logDir, entry.name), 'utf8'))
-      .join('');
-  };
   const readLines = () =>
-    readAllLogs()
+    diagnosticLog()
       .split('\n')
       .filter((line) => line.includes('managed codex link verification failed'));
 
@@ -1404,7 +1411,7 @@ test('managed codex link filesystem errors log only whitelisted diagnostic field
     { operation: 'verify-managed-codex-link', stage: 'auth-stat', code: 'UNKNOWN' },
     { operation: 'verify-managed-codex-link', stage: 'directory-realpath', code: 'EIO' },
   ]);
-  const fullLog = readAllLogs();
+  const fullLog = diagnosticLog();
   assert.equal(fullLog.includes(homeCodexAuth), false);
   assert.equal(fullLog.includes(homeCodexSkills), false);
   assert.equal(fullLog.includes('auth.json'), false);
@@ -1777,6 +1784,32 @@ test('a plugin skill may not reach outside through a second link among the plugi
   rmSync(plugin, { recursive: true });
   linkAt(plugin, outside, directoryLinkType);
   await assert.rejects(read(), handoverUnverified);
+});
+
+test('a link that cannot be read leaves the step and error code in the log, without paths', async t => {
+  const paths = linkProfile(t);
+  const link = await linkPluginSkill(paths);
+  const listed = lstatSync(link, { bigint: true });
+  const before = diagnosticLog().length;
+  for (const [step, code] of [['readlink', 'EIO'], ['realpath', 'EACCES'], ['lstat', 'EXDEV']] as const) {
+    const broken = t.mock.method(fsPromises, step, async () => {
+      throw Object.assign(new Error(`${code}: ${step} '${link}'`), { code, path: link });
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(readProfileLink(paths.profile, link, listed, 'plugin-skill'), handoverUnverified, step);
+    } finally {
+      broken.mock.restore();
+      syncBuiltinESMExports();
+    }
+  }
+  const written = diagnosticLog().slice(before);
+  assert.deepEqual([...written.matchAll(/profile link verification failed (.+)$/gm)].map(match => JSON.parse(match[1]!)), [
+    { operation: 'read-profile-link', stage: 'readlink', code: 'EIO' },
+    { operation: 'read-profile-link', stage: 'plugin-target-realpath', code: 'EACCES' },
+    { operation: 'read-profile-link', stage: 'link-lstat', code: 'UNKNOWN' },
+  ]);
+  for (const secret of [link, paths.profile, 'helper--guide', 'EXDEV']) assert.equal(written.includes(secret), false, secret);
 });
 
 test('a link replaced after it was listed is refused', async t => {
