@@ -1460,14 +1460,14 @@ test('local Telegram management validates, receives, resumes and removes the enc
       t.after(() => session.emit({ type: 'done', data: {} }));
       const current = () => getCurrentDbClientSnapshot() === dbScope;
       const confirmations = createHostConfirmations({ current });
-      let sharedGuest = false;
+      let blocked = '';
       const tools = createHostToolService({ profileDir: profile, ownerId, current, confirmations,
         owner: getActiveDataOwnerPushStamp, getGhost: () => null, t: key => key, getSession: maker.getSession,
         hasFeishuConnection: telegram.hasFeishuConnection,
         imChannels: {
           holdGeneration: () => queue.profileHoldGeneration(), getInputState: id => queue.taskActionInput(id),
           isActiveInputAccountScoped: id => queue.isActiveInputAccountScoped(id),
-          isSharedGuestTurnActive: () => sharedGuest, isSessionSharedTaskActive: () => false,
+          isSharedGuestTurnActive: () => blocked === 'guest turn', isSessionSharedTaskActive: () => blocked === 'shared task',
         },
       });
       t.after(() => { tools.close(); confirmations.close(); });
@@ -1486,10 +1486,11 @@ test('local Telegram management validates, receives, resumes and removes the enc
           actions: [{ name: 'save', form: 'details', mode: 'once', label: 'Save' }] },
       } });
       const cardFrame = () => feishuFrames.find(f => f.type === 'feishu.card.request' && f.payload.requestId === requestId);
-      sharedGuest = true;
-      assert.equal(JSON.parse((await createCard()).content[0].text).errorCode, 'CARD_SCOPE_UNAVAILABLE');
-      assert.equal(cardFrame(), undefined);
-      sharedGuest = false;
+      for (blocked of ['guest turn', 'shared task']) {
+        assert.equal(JSON.parse((await createCard()).content[0].text).errorCode, 'CARD_SCOPE_UNAVAILABLE', blocked);
+        assert.equal(cardFrame(), undefined);
+      }
+      blocked = '';
       const result = await createCard();
       const frame = cardFrame();
       assert.ok(frame, JSON.stringify(result.content));

@@ -272,6 +272,7 @@ export function createHostToolService(options: Options) {
   const feishuInteractiveCard: HostFeishuMcpPorts['interactiveCard'] = async (input, session) => {
     if (!current() || options.profileHold?.() || !session.sessionId || !session.sessionInstanceId ||
         options.imChannels?.isSharedGuestTurnActive(session.sessionId) ||
+        options.imChannels?.isSessionSharedTaskActive(session.sessionId) ||
         options.getSession(session.sessionId)?.instanceId !== session.sessionInstanceId) throw new Error('CARD_SCOPE_UNAVAILABLE');
     return runFeishuCard(input, session);
   };
