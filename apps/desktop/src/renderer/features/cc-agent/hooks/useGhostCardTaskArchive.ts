@@ -4,7 +4,6 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { useTranslation } from 'react-i18next';
 
 import {
-  cancelGhostCardTaskAutoArchive,
   enableGhostCardTaskAutoArchive,
   noteGhostCardTaskUserMessage,
   onGhostCardTaskArchiveRequest,
@@ -155,10 +154,7 @@ async function autoArchiveLeftTask(
     duration: 8000,
     action: {
       label: t('chat.ghostCall.taskAutoArchivedUndo'),
-      onClick: () => {
-        cancelGhostCardTaskAutoArchive(sessionId);
-        void unarchiveSession(sessionId);
-      },
+      onClick: () => { void unarchiveSession(sessionId); },
     },
   });
 }

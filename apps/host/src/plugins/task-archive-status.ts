@@ -45,7 +45,7 @@ export function readArchiveStatus(ctx: HostAssemblyContext, caller: HostIpcHandl
       if (!current() || !unbound()) return { status: 'disabled' };
       caller.registerReplyCheck?.(check);
       const result = await optedInArchiveStatus(refs, keys, batch =>
-        assembledPullRequestReader(ctx).statuses(caller, batch, undefined, false));
+        assembledPullRequestReader(ctx).archiveStatuses(caller, batch));
       return check() ? result : { status: 'disabled' };
     },
   });

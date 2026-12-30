@@ -153,14 +153,12 @@ describe('useGhostCardTaskArchive', () => {
     }
   });
 
-  it('archives an opened task on leaving and offers undo that cancels re-archiving', async () => {
+  it('archives an opened task on leaving and offers undo through the session lifecycle', async () => {
     await visit({ during: () => expect(isGhostCardTaskAutoArchivePending(session.id)).toBe(true) });
     expect(mocks.runSessionAction).toHaveBeenCalledWith(session.id, 'archive', expect.objectContaining({ activeSessionId: null }));
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
     mocks.toastSuccess.mock.calls[0][1].action.onClick();
     expect(mocks.unarchiveSession).toHaveBeenCalledWith(session.id);
-    await visit({ card: false });
-    expect(mocks.runSessionAction).toHaveBeenCalledTimes(1);
   });
 
   it('explains an uncommitted-worktree block without claiming success', async () => {

@@ -228,7 +228,9 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   if (current()?.status === 'active' || !isMobileAuthOwnerCurrent(owner)) return;
   const title = projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')).trim() || t('devices.list.untitled');
   showTaskArchiveUndo(title, () => {
-    taskAutoArchive.cancel(sessionId);
-    if (isMobileAuthOwnerCurrent(owner)) void patchSession({ ...target, status: 'archived' }, { status: 'active' }).catch(() => {});
+    if (!isMobileAuthOwnerCurrent(owner)) return;
+    void patchSession({ ...target, status: 'archived' }, { status: 'active' }).then(() => {
+      if (isMobileAuthOwnerCurrent(owner)) taskAutoArchive.resetAfterRestore(sessionId);
+    }).catch(() => {});
   });
 }

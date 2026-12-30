@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { transferableAbortController } from 'node:util';
 
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
@@ -132,6 +132,7 @@ import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/c
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import {
+  checkGhostTaskAfterLeave,
   enableGhostCardTaskAutoArchive,
   isGhostCardTaskAutoArchivePending,
   setGhostCardTaskAutoArchiveArmed,
@@ -1122,7 +1123,7 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveFailed');
   });
 
-  it('cancels pending ghost-card auto-archive after unarchive succeeds and preserves it on failure', async () => {
+  it('clears the old archive cycle on restore and accepts a later merge without a mounted card', async () => {
     const id = 'session-unarchive-cancel';
     const disable = enableGhostCardTaskAutoArchive(id);
     try {
@@ -1145,6 +1146,14 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     } finally {
       disable();
     }
+    const leave = enableGhostCardTaskAutoArchive(id);
+    const observed = vi.fn();
+    checkGhostTaskAfterLeave(id, {
+      continuedWithoutCard: leave(),
+      isOwnerCurrent: () => true,
+      read: async () => ({ status: 'ready' }),
+    }, async (_current, read) => { observed(await read()); });
+    await waitFor(() => expect(observed).toHaveBeenCalledWith('ready'));
   });
 
   it('restores a device-link row optimistically and releases the archived tombstone', async () => {
