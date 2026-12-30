@@ -11,6 +11,7 @@ import { createHostAssistantReplies } from './assistantReplyCore.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import path from 'node:path';
 import { holdError, holdRefusal, releaseFailure, type ProfileHold } from '../agent/profile-hold.js';
 import { createRequire } from 'node:module';
 import { setMaxListeners } from 'node:events';
@@ -98,7 +99,7 @@ import {
 } from '../../../desktop/src/main/cindy-brain/ghostAvailability.js';
 import type { ApprovedPluginSkillSnapshot } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.js';
 import { createManagedSkills } from '../../../desktop/src/main/maker-host/managedSkillsCore.js';
-import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { dataOwnerStorageKey, ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createLogger, type Logger } from '../../../desktop/src/main/logger.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import * as ledger from '../../../desktop/src/main/cindy-media/ledger.js';
@@ -2427,6 +2428,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return mutation.acquire();
     },
     runtimeStates: () => ({ states: runtime.listStates() }),
+    pendingMailAttachmentPaths(): Set<string> | null {
+      try {
+        return mailRecords.listPendingAttachmentPaths?.() ?? new Set();
+      } catch {
+        return null;
+      }
+    },
+    mailAttachmentOwnerKey: dataOwnerStorageKey(options.ownerId),
+    mailAttachmentProfileKey: dataOwnerStorageKey(path.resolve(options.profileDir)),
     callTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
       assertCurrent();
       return track(dispatcher.callGhostTool(request));
