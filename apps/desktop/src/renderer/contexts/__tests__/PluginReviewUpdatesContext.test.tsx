@@ -17,7 +17,8 @@ function Probe() {
   return <><output>{updates.filter(item => item.unread).map(item => item.key).join(',')}</output>
     <span data-testid="feedback">{feedback.map(item => `${item.pluginId}:${item.kind}`).join(',')}</span>
     <span data-testid="feedback-ready">{String(feedbackReady)}</span>
-    <button onClick={() => void refresh()}>refresh</button>
+    <button onClick={() => void refresh(true)}>refresh</button>
+    <button onClick={() => void refresh()}>page refresh</button>
     <button onClick={() => void markRead('plugin', 'approval')}>read result</button>
     <button onClick={() => void readFeedback('plugin', 'review')}>enter plugin</button></>;
 }
@@ -192,13 +193,16 @@ describe('in-app review result indicators', () => {
       expect(requestedAt).toEqual([1, 3, 7, 15, 30, 45, 60]);
       expect(harness.read).toHaveBeenCalledTimes(61);
     });
-    it('does not let focus or showing the window bypass the backoff', async () => {
+    it('does not let focus, showing the window or an automatic page refresh bypass the backoff', async () => {
       const { feedback } = await setup();
       await minutes(1);
       expect(feedback).toHaveBeenCalledTimes(2);
       await focus();
       await act(async () => { harness.windowHidden?.(true); });
       await act(async () => { harness.windowHidden?.(false); });
+      const reads = harness.read.mock.calls.length;
+      await act(async () => { fireEvent.click(screen.getByText('page refresh')); });
+      expect(harness.read).toHaveBeenCalledTimes(reads + 1);
       expect(feedback).toHaveBeenCalledTimes(2);
     });
     it('retries at once on an explicit refresh and polls every minute again after a success', async () => {
