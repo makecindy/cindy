@@ -11,6 +11,7 @@ export function createDesktopEngineStartup(ports: {
   hasCachedManifest(): boolean;
   fetchManifest(timeoutMs: number): Promise<unknown>;
   prepare(kind: AgentBinaryKind, options: PrepareOpts): Promise<PrepareResult>;
+  isEngineDisabled?(kind: 'claude-code' | 'codex'): boolean;
   cleanupObsoleteVersions?(kind: 'claude-code' | 'codex', activeBinaryPath: string): Promise<void> | void;
   isClaudeAuthRevoked(): boolean;
   refreshClaudeLoginStatus(): Promise<unknown>;
@@ -40,8 +41,14 @@ export function createDesktopEngineStartup(ports: {
 
       if (ports.isPackaged && !ports.hasCachedManifest()) await ports.fetchManifest(2_500);
       const localOptions = { localOnly: true, broadcastProgress: false, broadcastFailure: false };
-      const claude = await ports.prepare('claude-code', localOptions);
-      const codex = await ports.prepare('codex', localOptions);
+      const claudeDisabled = ports.isEngineDisabled?.('claude-code') === true;
+      const codexDisabled = ports.isEngineDisabled?.('codex') === true;
+      const claude: PrepareResult = claudeDisabled
+        ? { ready: false, error: 'engine_disabled', downloaded: false }
+        : await ports.prepare('claude-code', localOptions);
+      const codex: PrepareResult = codexDisabled
+        ? { ready: false, error: 'engine_disabled', downloaded: false }
+        : await ports.prepare('codex', localOptions);
       if (obsoleteCleanupState === 'pending') {
         obsoleteCleanupState = 'running';
         try {
@@ -54,10 +61,14 @@ export function createDesktopEngineStartup(ports: {
           }
         }
       }
-      if (claude.ready && !ports.isClaudeAuthRevoked()) void ports.refreshClaudeLoginStatus();
+      if (!claudeDisabled && claude.ready && !ports.isClaudeAuthRevoked()) void ports.refreshClaudeLoginStatus();
       const engines = {
-        claudeCode: { status: claude.ready ? 'passed' as const : 'failed' as const, path: claude.path },
-        codex: { status: codex.ready ? 'passed' as const : 'skipped' as const, path: codex.path },
+        claudeCode: claudeDisabled
+          ? skipped
+          : { status: claude.ready ? 'passed' as const : 'failed' as const, path: claude.path },
+        codex: codexDisabled
+          ? skipped
+          : { status: codex.ready ? 'passed' as const : 'skipped' as const, path: codex.path },
       };
 
       try {

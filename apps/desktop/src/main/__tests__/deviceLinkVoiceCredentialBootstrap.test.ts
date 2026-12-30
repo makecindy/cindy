@@ -34,6 +34,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
 import { requiresSessionLink } from '../device-link/linkRecovery';
 import { createSubscriptionReplayScheduler } from '../device-link/subscriptionReplayScheduler';
+import { logicalPoolShare } from '../device-link/agentNetPoolTarget';
 import {
   createResponsivenessTracker,
   isDeviceResponsivenessProbeEligible,
@@ -147,6 +148,7 @@ function providerRecoveryHarness() {
     parseProviderSharePeer, parseSharedTaskPeer, shortDeviceRef, isDeviceResponsivenessProbeEligible,
     isProviderShareHostProbeEligible,
     findReceivedShareForExecution: (shareId: string) => activeShares.get(shareId) ?? null,
+    logicalPoolShare,
     providerShareDirectTargetActive: (target: string) => activeDirectTargets.has(target),
     revokedByRemote: revoked, readDeviceLinkSettings: () => ({ disabledControlDeviceIds: disabled }),
     arbiter: { isOwner: () => owner }, hasOfflineDirectPath: (id: string) => id === retained,

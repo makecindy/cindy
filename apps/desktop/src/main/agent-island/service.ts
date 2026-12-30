@@ -509,6 +509,7 @@ export class AgentIslandService {
   private readonly replacementTurnDispatchingSessionIds = new Set<string>();
   private readonly stoppedProviderTurnIdBySession = new Map<string, string>();
   private readonly interactionEpochBySession = new Map<string, number>();
+  private readonly issueConfirmationTokens = new Map<string, symbol>();
   private interactionEpochSequence = 0;
   private unreadAttentionGenerationBySession = new Map<string, number>();
   private manualUnreadOpSeq = 0;
@@ -516,6 +517,10 @@ export class AgentIslandService {
   private readonly manualUnreadEntries = new Map<string, PersistedManualUnreadEntry>();
   private hydratedManualUnreadScopeKey: string | null = null;
   private readonly handedOffUnreadIds = new Set<string>();
+  private readonly restoredUnreadIds = new Set<string>();
+  private readonly pageSessionIds = new Set<string>();
+  private restoredValidationFlushScheduled = false;
+  private restoredValidationEpoch = 0;
   private readonly restoredAwaitingQuestions = new Map<string, { batch: string; cards: AwaitingQuestionCard[] }>();
   private readonly restoredAwaitingInputs = new Map<string, Set<string>>();
   private readonly restoredQuestionChecks = new Map<string, number>();
@@ -1215,10 +1220,16 @@ export class AgentIslandService {
     this.replacementTurnDispatchingSessionIds.clear();
     this.stoppedProviderTurnIdBySession.clear();
     this.interactionEpochBySession.clear();
+    this.issueConfirmationTokens.clear();
     this.sessionHadAttentionAtRunStart.clear();
     this.unreadAttentionGenerationBySession.clear();
     this.manualUnreadOpSeqBySession.clear();
     this.manualUnreadEntries.clear();
+    this.handedOffUnreadIds.clear();
+    this.restoredUnreadIds.clear();
+    this.pageSessionIds.clear();
+    this.restoredValidationFlushScheduled = false;
+    this.restoredValidationEpoch += 1;
     this.hydratedManualUnreadScopeKey = null;
     this.restoredAwaitingQuestions.clear();
     this.restoredAwaitingInputs.clear();
@@ -1567,6 +1578,19 @@ export class AgentIslandService {
     this.publish();
   }
 
+  captureIssueConfirmation(sessionId: string): () => boolean {
+    let token = this.issueConfirmationTokens.get(sessionId);
+    if (!token) {
+      token = Symbol();
+      this.issueConfirmationTokens.set(sessionId, token);
+    }
+    return () => this.issueConfirmationTokens.get(sessionId) === token;
+  }
+
+  invalidateIssueConfirmations(sessionId: string): void {
+    this.issueConfirmationTokens.delete(sessionId);
+  }
+
   captureInteractionEpoch(sessionId: string): number {
     const current = this.interactionEpochBySession.get(sessionId);
     if (current !== undefined) return current;
@@ -1611,8 +1635,8 @@ export class AgentIslandService {
     this.publish();
   }
 
-  handleInteractionDismissed(sessionId: string, requestId: string): void {
-    retireAnsweredMobileNotifications(sessionId, requestId);
+  handleInteractionDismissed(sessionId: string, requestId: string, options?: { localOnly: boolean }): void {
+    if (!options?.localOnly) retireAnsweredMobileNotifications(sessionId, requestId);
     this.permissionRequests.delete(requestId);
     const now = Date.now();
     applyAgentIslandInteractionDismissed(this.state, sessionId, requestId, now);
@@ -1629,7 +1653,7 @@ export class AgentIslandService {
     sessionId: string,
     requestId: string,
     detail: string,
-    kind: 'plugin_setup' | 'input_handoff' = 'plugin_setup',
+    kind: 'plugin_setup' | 'input_handoff' | 'issue_confirm' = 'plugin_setup',
   ): void {
     const hydrated = this.hydrateMeta({ sessionId });
     this.ensureLocalizedStrings();
@@ -1648,9 +1672,7 @@ export class AgentIslandService {
     applyAgentIslandInteractionRequest(
       this.state,
       hydrated,
-      kind === 'input_handoff'
-        ? { kind: 'input_handoff', requestId, detail }
-        : { kind: 'plugin_setup', requestId, detail },
+      { kind, requestId, detail },
       Date.now(),
     );
     this.ensureMetadata(hydrated.sessionId);
@@ -1735,6 +1757,7 @@ export class AgentIslandService {
     this.replacementTurnDispatchingSessionIds.delete(sessionId);
     this.stoppedProviderTurnIdBySession.delete(sessionId);
     this.interactionEpochBySession.delete(sessionId);
+    this.invalidateIssueConfirmations(sessionId);
     this.clearSilencedRunForSession(sessionId);
     this.sessionHadAttentionAtRunStart.delete(sessionId);
     for (const key of this.userPromptRollbackTokens.keys()) {
@@ -1752,6 +1775,8 @@ export class AgentIslandService {
       this.sidebarFacts.delete(sessionId);
       this.sidebarFactsLoading.delete(sessionId);
       this.forgetPersistedManualUnread(sessionId);
+      this.restoredUnreadIds.delete(sessionId);
+      this.pageSessionIds.delete(sessionId);
       removeAgentIslandSession(this.state, sessionId);
       this.sessionActivityRelay.ensureSessionTerminalClear(sessionId, { sessionRemoved: true });
     }
@@ -1760,6 +1785,7 @@ export class AgentIslandService {
   }
 
   handleSessionStopped(sessionId: string, providerTurnId: string | null = null): void {
+    this.invalidateIssueConfirmations(sessionId);
     this.advanceInteractionEpoch(sessionId);
     this.stoppedProviderTurnIdBySession.delete(sessionId);
     if (providerTurnId) {
@@ -1876,6 +1902,8 @@ export class AgentIslandService {
       return { cleared: true };
     }
     this.forgetPersistedManualUnread(sessionId);
+    this.restoredUnreadIds.delete(sessionId);
+    this.pageSessionIds.delete(sessionId);
     if (this.sessionHadAttentionAtRunStart.has(sessionId)) {
       this.sessionHadAttentionAtRunStart.set(sessionId, false);
     }
@@ -1919,6 +1947,10 @@ export class AgentIslandService {
     }
     hydrateAgentIslandManualUnread(this.state, this.manualUnreadEntries.entries(), now);
     this.handedOffUnreadIds.clear();
+    this.restoredUnreadIds.clear();
+    for (const sessionId of this.manualUnreadEntries.keys()) {
+      if (!this.state.sessions.has(sessionId)) this.restoredUnreadIds.add(sessionId);
+    }
     const handoff = takeUnreadHandoff(scope.userDataDir, scope.ownerId, now);
     this.restoredAwaitingQuestions.clear();
     this.restoredAwaitingInputs.clear();
@@ -1936,6 +1968,7 @@ export class AgentIslandService {
       if (this.archivedSessionIds.has(sessionId) || this.state.sessions.has(sessionId) || this.state.remoteUnreadTerminals.has(sessionId)) continue;
       this.state.remoteUnreadTerminals.set(sessionId, { sessionId, phase: 'completed', lastActivityAt: completedAt, completionToken, completionNotification: 'silent' });
       this.handedOffUnreadIds.add(sessionId);
+      this.restoredUnreadIds.add(sessionId);
     }
   }
 
@@ -2024,6 +2057,7 @@ export class AgentIslandService {
   private restoredQuestionsChanged(sessionId: string): void {
     this.scheduleRestoredAwaitingExpiry();
     this.notifyTaskOverview();
+    if (this.restoredAwaitingQuestions.has(sessionId)) this.scheduleRestoredValidationFlush();
     this.publishSessionActivityRelay();
     for (const win of BrowserWindow.getAllWindows()) {
       if (isAppContentWindow(win) && !win.webContents.isDestroyed()) win.webContents.send(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL);
@@ -2153,12 +2187,69 @@ export class AgentIslandService {
     return [...list.map((activity) => {
       if (!this.showsRestoredAwaiting(activity.sessionId, activity.phase, restored)) return activity;
       const { completionToken: _completionToken, ...rest } = activity;
-      return { ...rest, phase: 'needs-interaction' as const, attention: true, isTurnRunning: false };
+      return { ...rest, phase: 'needs-interaction' as const, attention: true, isTurnRunning: false, currentActionSummary: null };
     }), ...missing];
   }
 
+  private buildRelaySessionActivities(
+    payload = this.buildSessionActivityPayload(),
+  ): AgentIslandSessionActivity[] {
+    const validated = payload.filter((activity) => this.isValidatedRestoredUnread(activity.sessionId));
+    return this.withRestoredAwaiting(this.silencedRelayHolds.apply(validated));
+  }
+
+  private isValidatedRestoredUnread(sessionId: string): boolean {
+    if (!this.restoredUnreadIds.has(sessionId) || this.state.sessions.has(sessionId)) return true;
+    const meta = this.metadataCache.get(sessionId);
+    const facts = this.inboxFacts.get(sessionId);
+    return meta?.companion !== undefined
+      && !meta.companion?.groupId
+      && meta.source !== 'plugin-page'
+      && facts != null
+      && facts.status === 'active';
+  }
+
+  private ensureRestoredValidated(now: number, options: { loadMetadata?: boolean } = {}): void {
+    const loadMetadata = options.loadMetadata !== false;
+    let missingFacts = false;
+    for (const sessionId of this.restoredUnreadIds) {
+      if (this.state.sessions.has(sessionId) || this.archivedSessionIds.has(sessionId)
+        || !this.state.remoteUnreadTerminals.has(sessionId)) continue;
+      const meta = this.metadataCache.get(sessionId);
+      if (meta?.companion === undefined) {
+        if (loadMetadata) this.ensureMetadata(sessionId);
+        continue;
+      }
+      if (!meta.companion?.groupId && meta.source !== 'plugin-page' && this.inboxFacts.get(sessionId) === undefined) {
+        missingFacts = true;
+      }
+    }
+    if (!missingFacts) {
+      for (const sessionId of this.restoredAwaitingQuestions.keys()) {
+        if (this.archivedSessionIds.has(sessionId)) continue;
+        if (this.inboxFacts.get(sessionId) === undefined) {
+          missingFacts = true;
+          break;
+        }
+      }
+    }
+    if (missingFacts) this.collectTaskOverview(now, { loadMissing: false });
+  }
+
+  private scheduleRestoredValidationFlush(): void {
+    if (this.restoredValidationFlushScheduled) return;
+    this.restoredValidationFlushScheduled = true;
+    const epoch = this.restoredValidationEpoch;
+    queueMicrotask(() => {
+      if (this.restoredValidationEpoch !== epoch) return;
+      this.restoredValidationFlushScheduled = false;
+      this.ensureRestoredValidated(Date.now(), { loadMetadata: false });
+      this.publishSessionActivityRelay();
+    });
+  }
+
   private publishSessionActivityRelay(payload = this.buildSessionActivityPayload()): void {
-    this.sessionActivityRelay.publish(this.withRestoredAwaiting(this.silencedRelayHolds.apply(payload)));
+    this.sessionActivityRelay.publish(this.buildRelaySessionActivities(payload));
   }
 
   listRestoredAwaitingQuestions(): string[] {
@@ -2199,6 +2290,7 @@ export class AgentIslandService {
   }
 
   private dropHandedOffUnread(sessionId: string): void {
+    this.restoredUnreadIds.delete(sessionId);
     if (this.handedOffUnreadIds.delete(sessionId)) this.state.remoteUnreadTerminals.delete(sessionId);
   }
 
@@ -2245,6 +2337,7 @@ export class AgentIslandService {
     const result = markAgentIslandSessionManualUnread(this.state, sessionId, now);
     if (!result.marked || !result.completionToken) return { marked: false };
     this.bumpUnreadAttentionGeneration(sessionId);
+    this.restoredUnreadIds.delete(sessionId);
     this.manualUnreadEntries.set(sessionId, {
       markedAt: now,
       completionToken: result.completionToken,
@@ -2276,6 +2369,7 @@ export class AgentIslandService {
         this.state.remoteUnreadTerminals.get(sessionId)?.phase === 'error') return;
     const lastActivityAt = Date.now();
     this.bumpUnreadAttentionGeneration(sessionId);
+    this.pageSessionIds.add(sessionId);
     this.state.remoteUnreadTerminals.set(sessionId, { sessionId, phase: phase === 'error' ? 'error' : 'completed', lastActivityAt,
       completionNotification: 'silent' });
     this.publish();
@@ -2346,8 +2440,9 @@ export class AgentIslandService {
 
   replaySessionActivity(emit?: (payload: SessionActivityPayload) => void, sessionId?: string): void {
     this.ensureManualUnreadHydrated();
+    this.ensureRestoredValidated(Date.now());
     this.sessionActivityRelay.replay(
-      this.withRestoredAwaiting(this.silencedRelayHolds.apply(this.buildSessionActivityPayload())),
+      this.buildRelaySessionActivities(),
       emit,
       sessionId,
     );
@@ -2368,6 +2463,7 @@ export class AgentIslandService {
     if (!patched && !sidebarChanged) {
       if (this.state.remoteUnreadTerminals.has(sessionId) || this.restoredAwaitingQuestions.has(sessionId)
         || this.leadsWithRunningWorkers().has(sessionId)) this.notifyTaskOverview();
+      if (this.restoredUnreadIds.has(sessionId)) this.scheduleRestoredValidationFlush();
       return;
     }
     if (companion?.groupId && this.state.sessions.get(sessionId)?.phase === 'completed') {
@@ -2730,7 +2826,28 @@ export class AgentIslandService {
         ? [{ ...row, title: meta.title ?? '', ...(meta.agentKind ? { agentKind: meta.agentKind } : {}) }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
-    const extra = new Map([...this.leadRunningRows(now, loadMissing), ...this.restoredAwaitingRows(now)].map((row) => [row.sessionId, row]));
+    const restoredValidationRows: AgentIslandSessionSnapshot[] = [];
+    for (const sessionId of this.restoredUnreadIds) {
+      if (this.state.sessions.has(sessionId) || this.archivedSessionIds.has(sessionId)) continue;
+      const unread = this.state.remoteUnreadTerminals.get(sessionId);
+      if (!unread) continue;
+      const meta = this.metadataCache.get(sessionId);
+      if (loadMissing && meta?.companion === undefined) this.ensureMetadata(sessionId);
+      if (meta?.companion !== undefined && !meta.companion?.groupId && meta.source !== 'plugin-page') {
+        restoredValidationRows.push({
+          sessionId,
+          phase: unread.phase,
+          attention: true,
+          lastActivityAt: unread.lastActivityAt,
+          title: meta.title ?? '',
+        } as AgentIslandSessionSnapshot);
+      }
+    }
+    const extra = new Map([
+      ...this.leadRunningRows(now, loadMissing),
+      ...this.restoredAwaitingRows(now),
+      ...restoredValidationRows,
+    ].map((row) => [row.sessionId, row]));
     for (const row of rows) extra.delete(row.sessionId);
     this.refreshInboxFacts([...rows, ...extra.values()], now);
     return { rows, restored };
@@ -2851,27 +2968,58 @@ export class AgentIslandService {
       .filter((row) => !this.state.sessions.has(row.sessionId) && this.state.remoteUnreadTerminals.has(row.sessionId));
   }
 
-  listRestoredActiveSessions(): Array<{ sessionId: string } & Record<string, unknown>> {
-    const restored = new Map<string, { sessionId: string } & Record<string, unknown>>();
-    for (const row of this.listRestoredUnreadRows()) {
-      restored.set(row.sessionId, {
-        sessionId: row.sessionId, agentKind: row.agentKind, workDir: '', capabilities: undefined, isTurnRunning: false,
-        activityPhase: row.phase, activityAttention: true, activityStartedAtMs: row.startedAt, activityLastActivityAtMs: row.lastActivityAt,
-        ...(row.completionToken ? { activityCompletionToken: row.completionToken } : {}),
+  isUnvalidatedRestoredUnread(sessionId: string): boolean {
+    return !this.isValidatedRestoredUnread(sessionId);
+  }
+
+  private isPublishableActiveSessionActivity(activity: AgentIslandSessionActivity): boolean {
+    if (!activity.sessionId || this.archivedSessionIds.has(activity.sessionId)
+      || isSessionHiddenSync(activity.sessionId) || this.pageSessionIds.has(activity.sessionId)) return false;
+    if (!this.state.sessions.has(activity.sessionId)) {
+      const facts = this.inboxFacts.get(activity.sessionId);
+      if (facts && facts.status !== 'active') return false;
+    }
+    const meta = this.metadataCache.get(activity.sessionId);
+    if (meta?.companion?.groupId || meta?.source === 'plugin-page') return false;
+    if (isOrcaWorkerForActivity(activity.sessionId)) {
+      return activity.phase === 'running' || activity.phase === 'needs-interaction';
+    }
+    return activity.phase === 'running'
+      || activity.phase === 'needs-interaction'
+      || activity.attention === true;
+  }
+
+  listPublishableActiveSessions(): Array<{ sessionId: string } & Record<string, unknown>> {
+    this.ensureManualUnreadHydrated();
+    this.ensureRestoredValidated(Date.now());
+    const rows: Array<{ sessionId: string } & Record<string, unknown>> = [];
+    const seen = new Set<string>();
+    for (const activity of this.buildRelaySessionActivities()) {
+      if (seen.has(activity.sessionId) || !this.isPublishableActiveSessionActivity(activity)) continue;
+      seen.add(activity.sessionId);
+      const orcaWorker = isOrcaWorkerForActivity(activity.sessionId);
+      const manualUnread = activity.phase === 'completed' && isAgentIslandManualUnread(this.state, activity.sessionId);
+      const lastActivityAtMs = activity.errorOccurredAtMs
+        ?? (typeof activity.lastActivityAtMs === 'number' ? activity.lastActivityAtMs : undefined);
+      const summary = !orcaWorker && !manualUnread && typeof activity.currentActionSummary === 'string'
+        ? activity.currentActionSummary.trim()
+        : '';
+      rows.push({
+        sessionId: activity.sessionId,
+        agentKind: this.state.sessions.get(activity.sessionId)?.agentKind
+          ?? this.metadataCache.get(activity.sessionId)?.agentKind,
+        workDir: '',
+        capabilities: undefined,
+        isTurnRunning: false,
+        activityPhase: activity.phase,
+        activityAttention: orcaWorker ? false : activity.attention,
+        ...(!orcaWorker && activity.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
+        ...(typeof activity.startedAtMs === 'number' ? { activityStartedAtMs: activity.startedAtMs } : {}),
+        ...(typeof lastActivityAtMs === 'number' ? { activityLastActivityAtMs: lastActivityAtMs } : {}),
+        ...(summary ? { activityCurrentActionSummary: summary } : {}),
       });
     }
-    for (const task of this.restoredAwaitingQuestionTasks()) {
-      const existing = restored.get(task.sessionId);
-      restored.set(task.sessionId, {
-        sessionId: task.sessionId,
-        agentKind: existing?.agentKind ?? this.metadataCache.get(task.sessionId)?.agentKind,
-        workDir: '', capabilities: undefined, isTurnRunning: false,
-        activityPhase: 'needs-interaction', activityAttention: true,
-        ...(typeof existing?.activityStartedAtMs === 'number' ? { activityStartedAtMs: existing.activityStartedAtMs } : {}),
-        ...(typeof existing?.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: existing.activityLastActivityAtMs } : {}),
-      });
-    }
-    return [...restored.values()];
+    return rows;
   }
 
   subscribeTaskOverview(listener: () => void): () => void {
@@ -2986,7 +3134,9 @@ export class AgentIslandService {
 
   private hasActiveSidebarFallbackRules(): boolean {
     const rules = this.sidebarVisibility?.fallbackRules;
-    return Boolean(rules && (rules.hideAutomations || rules.hideIm || rules.hideTaskCreated || rules.hideTeammates));
+    return Boolean(
+      rules && (rules.hideAutomations || rules.hideIm || rules.hideTaskCreated || rules.hideGroupChat || rules.hideTeammates),
+    );
   }
 
   private isLocalSessionSidebarHidden(
@@ -3020,6 +3170,7 @@ export class AgentIslandService {
       if (
         !rules.hideAutomations
         && !rules.hideIm
+        && !rules.hideGroupChat
         && !rules.hideTeammates
         && activity
         && isSessionRightStatusWaitingOrError(resolveSessionRightStatus(activity))

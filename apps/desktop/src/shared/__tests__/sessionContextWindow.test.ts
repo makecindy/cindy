@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogModel, Provider } from '@cindy/model-providers';
-import { projectSessionContextWindow, resolveShareClientDefaultWindow, resolveRouteContextWindowBounds, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
+import {
+  allowsCustomModelContextLimitOverride,
+  projectSessionContextWindow,
+  resolveConfiguredContextWindowValue,
+  resolveConfiguredMaxEffectiveWindow,
+  resolveRouteContextWindowBounds,
+  resolveSessionContextWindow,
+  resolveShareClientDefaultWindow,
+  resolveVerifiedContextWindow,
+} from '../sessionContextWindow';
+import { MANAGED_LLAMACPP_PROVIDER_ID } from '../llamaCpp';
 import { shouldRebuildForModelWindowSwitch } from '../../main/maker-ipc/contextOverflowRollover';
 
 const model: CatalogModel = {
@@ -237,5 +247,169 @@ describe('share client default window', () => {
     expect(resolveShareClientDefaultWindow(600_000, 400_000, 1_000_000)).toBe(600_000);
     expect(resolveShareClientDefaultWindow(1_200_000, 400_000, null)).toBe(1_200_000);
     expect(resolveShareClientDefaultWindow(null, 400_000, 1_000_000)).toBe(400_000);
+  });
+});
+
+describe('custom user provider model context limit overrides', () => {
+  const declaredRow: CatalogModel = {
+    ...model,
+    id: 'Qwen3.8-FN-NVFP4-DQ6_K',
+    name: 'Qwen3.8',
+    contextWindow: 262_144,
+    contextWindowMax: 262_144,
+    contextWindowVerified: true,
+  };
+
+  function providerWith(overrides: Partial<Provider>, row: CatalogModel = declaredRow): Provider {
+    return {
+      ...provider(overrides.id ?? 'basalt', row),
+      auth: { method: 'apiKey' },
+      ...overrides,
+      models: { codex: [row], 'claude-code': [row], pi: [row] },
+    };
+  }
+
+  it.each(['pi', 'claude-code', 'codex'] as const)(
+    'honors an explicit modelLimit above the declared verified window for a user custom provider (%s) while keeping session budgets tighten-only',
+    (agent) => {
+      const basalt = providerWith({ id: 'basalt', source: 'user', auth: { method: 'apiKey' } });
+      const routes = { providers: [basalt] };
+      expect(allowsCustomModelContextLimitOverride(basalt)).toBe(true);
+      expect(
+        resolveConfiguredContextWindowValue({
+          catalog: routes,
+          agent,
+          sourceProviderId: 'basalt',
+          modelId: declaredRow.id,
+          modelLimit: 524_288,
+        }),
+      ).toBe(524_288);
+      expect(
+        resolveConfiguredContextWindowValue({
+          catalog: routes,
+          agent,
+          sourceProviderId: 'basalt',
+          modelId: declaredRow.id,
+          modelLimit: 524_288,
+          verification: 'required',
+        }),
+      ).toBe(524_288);
+      expect(
+        resolveConfiguredContextWindowValue({
+          catalog: routes,
+          agent,
+          sourceProviderId: 'basalt',
+          modelId: declaredRow.id,
+          sessionBudget: 300_000,
+          modelLimit: 524_288,
+        }),
+      ).toBe(300_000);
+      expect(
+        resolveConfiguredContextWindowValue({
+          catalog: routes,
+          agent,
+          sourceProviderId: 'basalt',
+          modelId: declaredRow.id,
+          sessionBudget: 700_000,
+          modelLimit: 524_288,
+        }),
+      ).toBe(524_288);
+      expect(
+        resolveConfiguredContextWindowValue({
+          catalog: routes,
+          agent,
+          sourceProviderId: 'basalt',
+          modelId: declaredRow.id,
+          sessionBudget: 524_288,
+          modelLimit: null,
+        }),
+      ).toBe(262_144);
+      expect(
+        resolveConfiguredMaxEffectiveWindow({
+          catalog: routes,
+          agent,
+          sourceProviderId: 'basalt',
+          modelId: declaredRow.id,
+          modelLimit: 524_288,
+        }),
+      ).toBe(524_288);
+      expect(
+        resolveConfiguredMaxEffectiveWindow({
+          catalog: routes,
+          agent,
+          sourceProviderId: 'basalt',
+          modelId: declaredRow.id,
+          modelLimit: null,
+        }),
+      ).toBe(262_144);
+    },
+  );
+
+  it('projects custom user provider contextWindowOverride on catalog and remote routes without raising share guest ceiling', () => {
+    const overriddenRow: CatalogModel = { ...declaredRow, contextWindowOverride: 524_288 };
+    const routes = { providers: [providerWith({ id: 'basalt', source: 'user' }, overriddenRow)] };
+    expect(resolveRouteContextWindowBounds(routes, 'pi', 'basalt', declaredRow.id, 'catalog')).toEqual({
+      providerId: 'basalt',
+      defaultWindow: 524_288,
+      maxWindow: 524_288,
+    });
+    expect(resolveRouteContextWindowBounds(routes, 'pi', 'basalt', declaredRow.id, 'remote')).toEqual({
+      providerId: 'basalt',
+      defaultWindow: 524_288,
+      maxWindow: 524_288,
+    });
+    expect(resolveRouteContextWindowBounds(routes, 'pi', 'basalt', declaredRow.id, 'share')).toEqual({
+      providerId: 'basalt',
+      defaultWindow: 262_144,
+      maxWindow: 262_144,
+    });
+  });
+
+  it.each([
+    { label: 'builtin provider', overrides: { id: 'xd', source: 'builtin' as const } },
+    { label: 'gateway provider with user source projection', overrides: { id: 'xd', source: 'user' as const } },
+    { label: 'organization provider', overrides: { id: 'org-gateway', source: 'organization' as const } },
+    { label: 'managed llama.cpp', overrides: { id: MANAGED_LLAMACPP_PROVIDER_ID, source: 'user' as const, auth: { method: 'none' as const } } },
+    { label: 'native codex subscription account', overrides: { id: 'codex-acct-2', source: 'user' as const, auth: { method: 'oauth' as const, native: 'codex' as const } } },
+    { label: 'native claude subscription account', overrides: { id: 'claude-acct-2', source: 'user' as const, auth: { method: 'oauth' as const, native: 'claude' as const } } },
+    { label: 'native xai subscription account', overrides: { id: 'xai-acct-2', source: 'user' as const, auth: { method: 'oauth' as const, native: 'xai' as const } } },
+    { label: 'subscription pool provider', overrides: { id: 'openai-pool-1', source: 'user' as const, auth: { method: 'oauth' as const }, subscriptionPool: 'openai' as const } },
+  ])('keeps $label strictly capped at the declared verified window', ({ overrides }) => {
+    const entry = providerWith(overrides, { ...declaredRow, contextWindowOverride: 524_288 });
+    const routes = { providers: [entry] };
+    expect(allowsCustomModelContextLimitOverride(entry)).toBe(false);
+    expect(
+      resolveConfiguredContextWindowValue({
+        catalog: routes,
+        agent: 'pi',
+        sourceProviderId: entry.id,
+        modelId: declaredRow.id,
+        modelLimit: 524_288,
+      }),
+    ).toBe(262_144);
+    expect(
+      resolveConfiguredContextWindowValue({
+        catalog: routes,
+        agent: 'pi',
+        sourceProviderId: entry.id,
+        modelId: declaredRow.id,
+        sessionBudget: 300_000,
+        modelLimit: 524_288,
+      }),
+    ).toBe(262_144);
+    expect(
+      resolveConfiguredMaxEffectiveWindow({
+        catalog: routes,
+        agent: 'pi',
+        sourceProviderId: entry.id,
+        modelId: declaredRow.id,
+        modelLimit: 524_288,
+      }),
+    ).toBe(262_144);
+    expect(resolveRouteContextWindowBounds(routes, 'pi', entry.id, declaredRow.id, 'remote')).toEqual({
+      providerId: entry.id,
+      defaultWindow: 262_144,
+      maxWindow: 262_144,
+    });
   });
 });

@@ -14,7 +14,9 @@ import {
   isTabPoppedOut,
 } from '@/lib/sidebarTabWindowState';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
+import { ensureRsbWindowStateLoaded, getRsbWindowUiState } from '@/lib/rightSidebarWindowState';
 import { addHostedTabId, isTabHostedHere, removeHostedTabId } from './tabHosting';
+import { beginDmThreadOpen } from './dmThreadOpenIntent';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import {
   addTab,
@@ -287,6 +289,16 @@ export async function toggleGroupThreadListTab(
   await openGroupThreadListTab({ groupId });
 }
 
+interface PendingPluginSelection {
+  sessionId: string;
+  pluginId: string;
+  isCurrent: () => boolean;
+  pending: number;
+  rollbackTabId?: string | null;
+}
+
+let pendingPluginSelection: PendingPluginSelection | null = null;
+
 export async function openDmThreadTab(opts: {
   botId: string;
   focusMessageId?: string;
@@ -298,7 +310,7 @@ export async function openDmThreadTab(opts: {
   deviceId?: string;
   deviceName?: string;
   botName?: string;
-}): Promise<string> {
+}): Promise<string | null> {
   const sessionId = opts.sidebarSessionId ?? opts.rootSessionId;
   const focusPatch = opts.focusMessageId ? { focusMessageId: opts.focusMessageId, focusNonce: nextFocusNonce() } : undefined;
   const initialState = {
@@ -315,7 +327,50 @@ export async function openDmThreadTab(opts: {
 
   const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId, opts.deviceId);
 
+  const previous = pendingPluginSelection;
+  if (previous && (previous.sessionId !== sessionId || !previous.isCurrent())) pendingPluginSelection = null;
+  const isCurrent = beginDmThreadOpen(sessionId, opts.threadSessionId);
+  if (pendingPluginSelection) pendingPluginSelection.isCurrent = isCurrent;
+  const reveal = () => {
+    setActiveGlobalTabId(null);
+    requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
+  };
+  let selection: PendingPluginSelection | null = null;
+  const revealOptimistically = () => {
+    const pluginId = getActiveGlobalTabId();
+    if (pluginId) pendingPluginSelection = { sessionId, pluginId, isCurrent, pending: 0 };
+    selection = pendingPluginSelection;
+    if (selection) selection.pending += 1;
+    reveal();
+  };
+  const markRollback = () => {
+    if (selection) selection.rollbackTabId = getBucket(sessionId).activeTabId;
+  };
+  const trackActivation = async <T>(activation: Promise<T>): Promise<T> => {
+    const origin = selection;
+    if (!origin) return activation;
+    try {
+      const result = await activation;
+      if (pendingPluginSelection === origin) pendingPluginSelection = null;
+      return result;
+    } finally {
+      origin.pending -= 1;
+      if (!origin.pending && pendingPluginSelection === origin) {
+        pendingPluginSelection = null;
+        if (
+          origin.rollbackTabId === getBucket(sessionId).activeTabId &&
+          origin.isCurrent() &&
+          getActiveGlobalTabId() === null &&
+          !isTabPoppedOut(origin.pluginId)
+        ) {
+          setActiveGlobalTabId(origin.pluginId);
+        }
+      }
+    }
+  };
+
   await ensureSidebarTabWindowsStateReady();
+  if (!isCurrent()) return null;
   const poppedTabId = findPoppedOutTabIdByTopicKey(topicKey);
   if (poppedTabId) {
     if (isSidebarTabWindow() && isTabHostedHere(poppedTabId)) {
@@ -327,7 +382,12 @@ export async function openDmThreadTab(opts: {
     return poppedTabId;
   }
 
-  await ensureHydrated(sessionId);
+  await Promise.all([ensureHydrated(sessionId), ensureRsbWindowStateLoaded()]);
+  if (!isCurrent()) return null;
+  const detached = getRsbWindowUiState().detached;
+  const revealAfterActivation = (tabId: string) => {
+    if (detached && isCurrent() && getBucket(sessionId).activeTabId === tabId) reveal();
+  };
   const bucket = getBucket(sessionId);
   const existing = bucket.tabs.find((tab) => {
     if (tab.kind !== 'dm-thread') return false;
@@ -354,8 +414,9 @@ export async function openDmThreadTab(opts: {
         };
       });
     }
-    if (deviceChanged || isSidebarTabWindow() || isTabPoppedOut(existing.id)) {
+    if (deviceChanged || isSidebarTabWindow() || isTabPoppedOut(existing.id) || detached || getActiveGlobalTabId() !== null) {
       await stateWrite;
+      if (!isCurrent()) return existing.id;
     }
     if (isSidebarTabWindow() && isTabHostedHere(existing.id)) {
       requestRevealSessionTab(sessionId, existing.id);
@@ -364,10 +425,13 @@ export async function openDmThreadTab(opts: {
     } else if (isSidebarTabWindow()) {
       await adoptInTabWindow(sessionId, existing.id, topicKey, focusPatch);
     } else {
-      const activation = setActiveTab(sessionId, existing.id);
-      setActiveGlobalTabId(null);
-      requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
-      await Promise.all([stateWrite, activation]);
+      const activation = setActiveTab(sessionId, existing.id, undefined, markRollback);
+      if (!detached) {
+        if (existing.id === bucket.activeTabId && pendingPluginSelection) reveal();
+        else revealOptimistically();
+      }
+      await Promise.all([stateWrite, trackActivation(activation)]);
+      revealAfterActivation(existing.id);
     }
     return existing.id;
   }
@@ -383,8 +447,10 @@ export async function openDmThreadTab(opts: {
     return tab.id;
   }
 
-  const tab = await addTab(sessionId, 'dm-thread', initialState);
-  setActiveGlobalTabId(null);
-  requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
+  const tab = await trackActivation(addTab(sessionId, 'dm-thread', initialState, detached ? undefined : {
+    onOptimisticAdd: revealOptimistically,
+    onActivationRollback: markRollback,
+  }));
+  revealAfterActivation(tab.id);
   return tab.id;
 }

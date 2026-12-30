@@ -1,6 +1,6 @@
 {
   "source": "apps/desktop/src/renderer/themes/colors.ts",
-  "count": 634,
+  "count": 635,
   "colors": [
     {
       "id": "surface",
@@ -1096,6 +1096,11 @@
       "id": "bot-unread-fg",
       "light": "#FFFFFF",
       "dark": "#FFFFFF"
+    },
+    {
+      "id": "bot-avatar-unread-pill-bg",
+      "light": "rgba(48, 48, 54, 0.52)",
+      "dark": "rgba(66, 66, 72, 0.71)"
     },
     {
       "id": "bot-group-mention-self-bg",

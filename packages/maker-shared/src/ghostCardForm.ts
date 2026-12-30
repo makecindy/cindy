@@ -178,6 +178,15 @@ export function readGhostCardSupersededBy(html: string): string | undefined {
 export function isLegacyMailCard(html: string): boolean {
   return !readMailCard(html) && !!readGhostCardFormChange(html)?.startsWith('mail:change:');
 }
+export const GHOST_CARD_CONTEXTUAL_ACTION_ATTRS = [
+  'data-ghost-prompt', 'data-ghost-submit', 'data-ghost-model-select', 'data-ghost-session-link',
+  'data-ghost-toggle', 'data-ghost-disclosure', 'data-ghost-pr-merge-ready',
+] as const;
+export function canOfferGhostCardTaskShortcut(html: string): boolean {
+  return html.includes('data-ghost-task-shortcut="') &&
+    !readGhostCardForm(html) && !readMailCard(html) && !isLegacyMailCard(html) &&
+    !readGhostCardSupersededBy(html) && !html.includes('data-ghost-pr-open-only=');
+}
 const NAME = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 export function mergeGhostCardFormValues(
   local: Record<string, string>,

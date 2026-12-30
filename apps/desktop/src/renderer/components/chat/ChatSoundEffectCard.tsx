@@ -16,7 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import type { ToolAudioTrack } from './AgentActionRow';
-import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
+import { useToolAudioPlayback } from '@/hooks/useToolAudioPlayback';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import { useSessionFileOrigin } from './ChatSessionFileContext';
 
@@ -88,7 +88,7 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
   }, []);
 
   const title = track.title || t('chat.media.soundEffectUntitled');
-  const displayAudioUrl = useRemoteMediaUrl(track.audioUrl, sessionId);
+  const { displayUrl: displayAudioUrl, src, togglePlay } = useToolAudioPlayback(track.audioUrl, sessionId);
   const audioRemote = isRemoteFileOrigin(useSessionFileOrigin());
   const localAudioPath = useMemo(
     () => (audioRemote ? null : getLocalAudioPath(displayAudioUrl)),
@@ -97,16 +97,6 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
   const canReveal = localAudioPath !== null || displayAudioUrl.startsWith('cindy-media://');
   const durationLabel = useMemo(() => formatDuration(duration), [duration]);
   const currentLabel = useMemo(() => formatDuration(currentTime), [currentTime]);
-
-  function handleTogglePlay(): void {
-    const el = audioRef.current;
-    if (!el) return;
-    if (el.paused) {
-      void el.play().catch(() => undefined);
-    } else {
-      el.pause();
-    }
-  }
 
   async function handleRevealInFolder(): Promise<void> {
     if (!canReveal) return;
@@ -137,7 +127,7 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
         <button
           type="button"
           data-chat-copy-exclude
-          onClick={handleTogglePlay}
+          onClick={() => togglePlay(audioRef.current)}
           aria-label={playing ? t('chat.media.audioPause') : t('chat.media.audioPlay')}
           className={CHAT_MEDIA_PLAY_BUTTON_CLASS}
         >
@@ -195,7 +185,7 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
 
       <audio
         ref={audioRef}
-        src={displayAudioUrl}
+        src={src}
         preload="metadata"
         className="hidden"
       />

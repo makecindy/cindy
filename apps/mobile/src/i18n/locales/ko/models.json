@@ -52,6 +52,15 @@
       "max": "최고",
       "ultra": "극한",
       "persistent": "지속"
+    },
+    "codexEffortDescriptions": {
+      "low": "빠른 응답과 가벼운 추론",
+      "medium": "속도와 추론 깊이의 균형",
+      "high": "어려운 작업을 위한 더 깊은 추론",
+      "xhigh": "복잡한 문제를 위한 확장 추론",
+      "max": "단일 Agent 최고 수준 추론(하위 에이전트를 자동 분배하지 않음)",
+      "ultra": "복잡한 다단계 작업을 위해 하위 에이전트를 자동 병렬 분배",
+      "persistent": "장시간 자율 실행(하위 에이전트를 자동 분배하지 않음)"
     }
   },
   "contextWindowSwitch": {
