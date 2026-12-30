@@ -13199,6 +13199,9 @@
           "title": "Koneksi terus terputus",
           "body": "Periksa jaringan dulu. Jika terus begitu, mulai ulang Cindy."
         },
+        "enrollment-untrusted": {
+          "line": "Pendaftaran Agent-Net tidak dapat diverifikasi"
+        },
         "relay-down": {
           "state": "Komputer ini, hanya langsung",
           "line": "Relay tidak terjangkau",

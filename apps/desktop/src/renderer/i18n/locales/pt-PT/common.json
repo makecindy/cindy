@@ -13341,6 +13341,9 @@
           "title": "A ligação cai repetidamente",
           "body": "Verifique primeiro a rede. Se continuar assim, reinicie o Cindy."
         },
+        "enrollment-untrusted": {
+          "line": "Não foi possível verificar o registo no Agent-Net"
+        },
         "relay-down": {
           "state": "Este computador, só direto",
           "line": "Relay inacessível",

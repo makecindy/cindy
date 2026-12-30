@@ -13341,6 +13341,9 @@
           "title": "La conexión se corta una y otra vez",
           "body": "Revisa primero la red. Si sigue igual, reinicia Cindy."
         },
+        "enrollment-untrusted": {
+          "line": "No se pudo verificar el registro en Agent-Net"
+        },
         "relay-down": {
           "state": "Este equipo, solo directa",
           "line": "Relé inaccesible, reconectando",

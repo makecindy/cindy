@@ -6,6 +6,7 @@ import { hardwareLabel, memoryLabel, systemLabel } from '@/components/settings/d
 import { resolveMobileDownloadUrl } from '@/components/sidebar/MobileDownloadDialog';
 import { Button } from '@/components/ui/button';
 import { useReplaceDeviceIdentity } from '@/features/device-link/DeviceIdentityConflict';
+import { useNetworkProtocolNotice } from '@/features/remote-connection-v2/useNetworkProtocolNotice';
 import {
   SELF_UPDATE_TARGET_ID,
   isNonDevAppVersion,
@@ -29,7 +30,24 @@ const HERE_ICON: Record<StatusHere, ReactNode> = {
   executing: <Activity size={16} aria-hidden />,
 };
 
-function SelfCallout({ issue }: { issue: Exclude<SelfIssue, 'connecting'> }) {
+function EnrollmentCallout() {
+  const { s, v2 } = useStatus();
+  const { notice } = useNetworkProtocolNotice(v2, s.rejoinGuidance);
+  if (!notice) return null;
+  const action = notice.action;
+  return (
+    <Callout
+      title={notice.text}
+      actions={action ? (
+        <Button variant="cta" size="sm" compact loading={action.busy} onClick={action.run}>
+          {action.label}
+        </Button>
+      ) : null}
+    />
+  );
+}
+
+function SelfCallout({ issue }: { issue: Exclude<SelfIssue, 'connecting' | 'enrollment-untrusted'> }) {
   const { t } = useTranslation();
   const { s, self, identityConflict, actions: go } = useStatus();
   const { replacing, replace } = useReplaceDeviceIdentity();
@@ -334,7 +352,8 @@ export function SelfDetail() {
           {t('statusDevices.self.signIn.body')}
         </Callout>
       ) : null}
-      {issue && issue !== 'connecting' ? <SelfCallout issue={issue} /> : null}
+      {issue === 'enrollment-untrusted' ? <EnrollmentCallout /> : null}
+      {issue && issue !== 'connecting' && issue !== 'enrollment-untrusted' ? <SelfCallout issue={issue} /> : null}
       {signedIn && list === 'ready' && entries.length === 0 ? <Starter /> : null}
       {signedIn ? (
         <>

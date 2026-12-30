@@ -13152,6 +13152,9 @@
           "title": "连接屡断屡续",
           "body": "请先察网络。若久而不愈，则重启 Cindy。"
         },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 注册未验讫"
+        },
         "relay-down": {
           "state": "此机，唯余直连",
           "line": "中转不能连，方重连",

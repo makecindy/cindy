@@ -13341,6 +13341,9 @@
           "title": "La connexion ne cesse de se couper",
           "body": "Vérifiez d’abord votre réseau. Si cela persiste, redémarrez Cindy."
         },
+        "enrollment-untrusted": {
+          "line": "L’inscription à Agent-Net n’a pas pu être vérifiée"
+        },
         "relay-down": {
           "state": "Cet ordinateur, direct uniquement",
           "line": "Relais injoignable",
