@@ -283,10 +283,10 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
 
     it('副本在草稿路由登记 pending 的同一刻落下,不等会话视图消费', () => {
       const pluginSendRemember = source.indexOf(
-        "rememberRecoverableHandoff(remoteSessionId, 'message', message)",
+        "rememberRecoverableHandoff(remoteSessionId, 'message', message, undefined, { ...submittedDraft, attachments: [] })",
       );
       const sendRemember = source.indexOf(
-        "rememberRecoverableHandoff(remoteSessionId, 'message', message, currentBuiltInSkillIntent())",
+        "rememberRecoverableHandoff(remoteSessionId, 'message', message, currentBuiltInSkillIntent(), { ...submittedDraft, attachments: [] })",
       );
       const goalRemember = source.indexOf(
         "rememberRecoverableHandoff(remoteSessionId, 'goal', objective)",

@@ -40,7 +40,9 @@ describe('/review command dispatch', () => {
   });
 
   it('restores a rejected pending first Review with both text and attachments', () => {
-    expect(sessionViewSource).toContain('if (!slashDispatch.accepted)');
+    expect(sessionViewSource).toContain(
+      'if (!slashDispatch.accepted && !restoreComposerSource(sessionId, recoveryId, pending.composerSource, pending.files)) {',
+    );
     expect(sessionViewSource).toContain('restoreRemoteOptimisticDraft(sessionId, {');
     expect(sessionViewSource).toContain('text: pending.recoveryDraftDoc ?? plainTextToTiptapDoc(pending.text)');
     expect(sessionViewSource).toContain('attachments: pending.files ?? []');
