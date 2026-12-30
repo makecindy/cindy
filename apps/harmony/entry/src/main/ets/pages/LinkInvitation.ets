@@ -35,7 +35,7 @@ export struct LinkInvitation {
       this.result=reply;
       if(reply.phase==='opened') this.close();
     } catch {
-      if (this.active) this.result={phase:this.provider && action==='confirm'?'uncertain':'failed'};
+      if (this.active) this.result={phase:this.links.failurePhase(action)};
     } finally { this.busy=false; }
   }
 

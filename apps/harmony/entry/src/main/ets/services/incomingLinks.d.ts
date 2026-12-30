@@ -13,5 +13,6 @@ export class IncomingLinks {
   kind:string;
   gift:string;
   clear():void;
+  failurePhase(action:string):string;
   run(action:string,value?:string):Promise<LinkReply>;
 }

@@ -64,6 +64,10 @@ export class IncomingLinks {
   get kind() { return this.intent?.kind || ''; }
   get gift() { return this.intent?.code || ''; }
   clear() { this.intent = undefined; }
+  failurePhase(action) {
+    const item = this.intent;
+    return action === 'confirm' && item?.kind === 'provider' && item.submitted ? 'uncertain' : 'failed';
+  }
   async run(action, value = '') {
     const app = this.app, item = this.intent;
     const owner = app.session?.id, epoch = app.authEpoch;

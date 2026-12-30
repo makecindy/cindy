@@ -12001,15 +12001,25 @@ test('provider acceptance can retry before a write but stays uncertain after a l
     if (failure === 'client') app.client = undefined;
     else app.show({ relay:'offline' });
     await assert.rejects(links.run('confirm'), error => error.feedbackKey === 'action_unavailable');
+    assert.equal(links.failurePhase('confirm'), 'failed');
     app.client = client;
     app.show({ relay:'online' });
   }
   assert.equal((await links.run('start')).phase, 'choose');
   await links.run('preview', 'desk');
   await assert.rejects(links.run('confirm'), /lost reply/);
+  assert.equal(links.failurePhase('confirm'), 'uncertain');
   assert.equal((await links.run('start')).phase, 'uncertain');
   await assert.rejects(links.run('confirm'));
   assert.deepEqual(sent, ['preview', 'preview', 'preview', 'accept']);
+  links.clear();
+  links.receive('https://device-link.cindy.com.cn/provider-share/join#' + 'B'.repeat(43) + '?app=cindycn');
+  await links.run('preview', 'desk');
+  client.invoke = async () => { throw Object.assign(Error('still in flight'), { inFlight:true }); };
+  await assert.rejects(links.run('confirm'), /still in flight/);
+  assert.equal(links.failurePhase('confirm'), 'uncertain');
+  assert.equal((await links.run('start')).phase, 'uncertain');
+  await assert.rejects(links.run('confirm'), error => error.feedbackKey === 'action_unavailable');
 });
 
 test('a lost group withdrawal reply reconciles pending state before another application', async t => {
