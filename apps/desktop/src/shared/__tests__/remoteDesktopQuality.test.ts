@@ -46,7 +46,7 @@ describe('remote desktop quality tiers', () => {
   it('lets the host own each tier while the viewer owns the frame rate', () => {
     expect(desktopVideoProfile()).toMatchObject({
       degradation: 'balanced',
-      contentHint: 'motion',
+      contentHint: 'detail',
       captureMaxEdge: 2560,
     });
     expect(desktopVideoProfile({ fps: 60, quality: 'saver', audio: false })).toMatchObject({
@@ -113,7 +113,7 @@ describe('remote desktop quality tiers', () => {
     ].join('\n');
     const lines = withDesktopBitrateHints(reordered, profile).split('\n');
     expect(lines.filter((line) => line.startsWith('a=fmtp:100'))).toEqual([
-      'a=fmtp:100 x-google-start-bitrate=4000;x-google-min-bitrate=1000;x-google-max-bitrate=20000',
+      'a=fmtp:100 x-google-start-bitrate=6000;x-google-min-bitrate=1000;x-google-max-bitrate=20000',
     ]);
     expect(lines.at(-1)).toBe('');
   });

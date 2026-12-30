@@ -19,14 +19,14 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
+import { BotDmThreadIndexPanel } from './BotDmThreadIndexPanel';
 import { BotDmThreadPanel, type BotDmThreadPanelState } from './BotDmThreadViews';
 import { isBotDmThreadUnread, isDmThreadUnavailable, useBotDmThreadList } from './botDmThreads';
-import { BotDmThreadIndexRows } from './BotDmThreadIndexRows';
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
-import { formatTopicTabTitle, hydrateDmThreadTabState } from './botGroupSidebarSession';
+import { hydrateDmThreadTabState } from './botGroupSidebarSession';
 import { useBotProfiles, type BotProfile } from './botStore';
+import { followDmTopicTitles, getConfirmedDmTopicTitle, newTopicTitle, topicTabTitle } from './dmTopicTitle';
 import { useThreadPanelResize } from './useThreadPanelResize';
-import { ThreadPanel } from './ThreadPanel';
 import { BOT_DM_THREAD_PARAM } from './botDmThreadRoute';
 import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
@@ -98,7 +98,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     NO_THREAD_OPEN_ANIMATION,
   );
   const openNativeThread = useCallback(
-    (rootClientId: string, knownSessionId?: string | null, origin = rootSessionId, focusMessageId?: string) => {
+    (rootClientId: string, knownSessionId?: string | null, origin = rootSessionId, focusMessageId?: string, listedTitle?: string) => {
       setIndexOpen(false);
       const root = makerChatStore
         .getSnapshot(origin)
@@ -107,14 +107,16 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         (session) => session.role === 'thread' && session.status !== 'deleted' && session.threadRoot?.rootSessionId === origin
           && session.threadRoot.rootClientId === rootClientId && (!knownSessionId || session.id === knownSessionId),
       );
+      const threadSessionId = knownSessionId ?? existingProjection?.id ?? null;
       void settleUserSidebarOpen(openDmThreadTab({
         botId: bot.id,
         sidebarSessionId: rootSessionId,
         rootSessionId: origin,
         rootClientId,
         ...(focusMessageId ? { focusMessageId } : {}),
-        threadSessionId: knownSessionId ?? existingProjection?.id ?? null,
-        title: formatTopicTabTitle(root?.content || existingProjection?.title),
+        threadSessionId,
+        title: topicTabTitle(getConfirmedDmTopicTitle(threadSessionId, undefined, listedTitle ?? existingProjection?.title))
+          ?? newTopicTitle(root?.content),
       }));
     },
     [bot.id, profile?.sessions, rootSessionId],
@@ -185,23 +187,42 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   const address = location.pathname + location.search + location.hash;
   const needsDetail = historyAvailable && (indexOpen || Boolean(linked && !topicProjections.some(row => row.id === linked)));
   const [detail, setDetail] = useState<Pick<BotProfile, 'id' | 'sessions'> | null>();
+  const [detailAttempt, setDetailAttempt] = useState(0);
   useEffect(() => {
     if (!windowShown) return;
+    setDetail((previous) => (needsDetail && previous?.id === bot.id ? previous : undefined));
+    if (!needsDetail) return;
     let current = true;
     const owner = getDataOwnerGeneration();
-    setDetail(previous => needsDetail && previous?.id === bot.id ? previous : undefined);
-    if (needsDetail) {
-      void window.electronAPI.localDb.bots.get(bot.id).then((value: unknown) => {
-        const result = value as BotProfile | null;
-        if (current && isDataOwnerGenerationCurrent(owner)) {
-          setDetail(result?.id === bot.id && Array.isArray(result.sessions) ? result : null);
-        }
-      }).catch(() => {
-        if (current && isDataOwnerGenerationCurrent(owner)) setDetail(null);
-      });
-    }
-    return () => { current = false; };
-  }, [bot.id, needsDetail, profile?.sessions, windowShown]);
+    const renamedWhileReading = new Map<string, string>();
+    let reading = true;
+    const unfollow = followDmTopicTitles((sessionId, title, deviceId) => {
+      if (deviceId) return;
+      if (reading) renamedWhileReading.set(sessionId, title);
+      setDetail((previous) => previous?.sessions.some((session) => session.id === sessionId)
+        ? { ...previous, sessions: previous.sessions.map((session) => session.id === sessionId ? { ...session, title } : session) }
+        : previous);
+    });
+    const finish = (next: Pick<BotProfile, 'id' | 'sessions'> | null) => {
+      if (current && isDataOwnerGenerationCurrent(owner)) setDetail(next);
+      reading = false;
+      renamedWhileReading.clear();
+    };
+    void window.electronAPI.localDb.bots.get(bot.id).then((value: unknown) => {
+      const result = value as BotProfile | null;
+      finish(result?.id === bot.id && Array.isArray(result.sessions) ? {
+        ...result,
+        sessions: result.sessions.map((session) => ({ ...session, title: renamedWhileReading.get(session.id) ?? session.title })),
+      } : null);
+    }).catch(() => finish(null));
+    return () => { current = false; unfollow(); };
+  }, [bot.id, detailAttempt, needsDetail, profile?.sessions, windowShown]);
+  const detailTopics = useMemo(() => {
+    const ended = new Set(profile?.sessions.filter((session) => session.status !== 'active' || session.threadLinkArchived)
+      .map((session) => session.id));
+    return (detail?.sessions ?? []).filter((session) => session.role === 'thread' && session.status === 'active'
+      && !session.threadLinkArchived && !ended.has(session.id));
+  }, [detail, profile?.sessions]);
   const openSessionId = open?.state.kind === 'ready' ? open.state.sessionId : null;
   useEffect(() => {
     if (!linked) { handledLink.current = null; linkIntent.current = null; return; }
@@ -213,7 +234,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       : previous.isCurrent;
     linkIntent.current = { threadId: linked, address, navigationKey: location.key, isCurrent };
     const projection = topicProjections.find(session => session.id === linked)
-      ?? (historyAvailable ? detail?.sessions.find(session => session.id === linked && session.role === 'thread' && session.status === 'active' && !session.threadLinkArchived) : undefined);
+      ?? (historyAvailable ? detailTopics.find(session => session.id === linked) : undefined);
     if (!projection?.threadRoot) return;
     const origin = projection.threadRoot.rootSessionId;
     if (focusMessageId && (projection.status !== 'active' || projection.threadLinkArchived || origin !== rootSessionId)) return;
@@ -224,7 +245,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     }
     setIndexOpen(false);
     if (useNativeSidebar) {
-      openNativeThread(projection.threadRoot.rootClientId, linked, origin, focusMessageId);
+      openNativeThread(projection.threadRoot.rootClientId, linked, origin, focusMessageId, projection.title);
       clearLink();
       return;
     }
@@ -240,7 +261,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       attempt.current += 1;
       showExisting(origin, projection.threadRoot.rootClientId, linked);
     }
-  }, [address, clearLink, enabled, historyAvailable, ensure, linked, linkKey, location.key, focusMessageId, openNativeThread, openSessionId, detail, rootSessionId, showExisting, topicProjections, useNativeSidebar]);
+  }, [address, clearLink, enabled, historyAvailable, ensure, linked, linkKey, location.key, focusMessageId, openNativeThread, openSessionId, detailTopics, rootSessionId, showExisting, topicProjections, useNativeSidebar]);
 
   const inlineOpenRootClientId = open?.rootSessionId === rootSessionId ? open.rootClientId : null;
   const value = useMemo<BotDmThreadsValue | null>(() => enabled ? {
@@ -265,11 +286,11 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
 
   const indexRows = useMemo(() => {
     if (!indexOpen) return [];
-    return (detail?.sessions ?? []).flatMap(session => {
-      if (session.role !== 'thread' || session.status !== 'active' || session.threadLinkArchived || !session.threadRoot) return [];
+    return detailTopics.flatMap(session => {
+      if (!session.threadRoot) return [];
       return [{ ...session, sessionId: session.id, ...session.threadRoot }];
     });
-  }, [indexOpen, detail]);
+  }, [indexOpen, detailTopics]);
   const openThread = open?.rootSessionId === rootSessionId ? threads.get(open.rootClientId) : undefined;
   return (
     <BotDmThreadsProvider value={value}>
@@ -283,23 +304,22 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
           {children}
         </div>
         {historyAvailable && indexOpen ? (
-          <ThreadPanel title={t('bots.groupChat.server.thread.indexTitle')} resize={threadResize} onClose={() => setIndexOpen(false)}>
-            <div className="min-h-0 flex-1 overflow-y-auto p-2">
-              <BotDmThreadIndexRows topics={indexRows} onOpen={(thread) => {
-                    setIndexOpen(false);
-                    if (useNativeSidebar) {
-                      openNativeThread(thread.rootClientId, thread.sessionId, thread.rootSessionId);
-                    } else {
-                      attempt.current += 1;
-                      showExisting(thread.rootSessionId, thread.rootClientId, thread.sessionId);
-                    }
-                  }} />
-              {indexRows.length === 0 && <p className="p-3 text-13 text-[var(--text-secondary)]">
-                {detail === undefined ? t('bots.groupChat.server.thread.syncingHistory')
-                  : detail === null ? t('bots.dmThread.openFailed') : t('bots.groupChat.server.thread.indexEmptySearch')}
-              </p>}
-            </div>
-          </ThreadPanel>
+          <BotDmThreadIndexPanel
+            rows={indexRows}
+            status={detail === undefined ? 'loading' : detail === null ? 'failed' : 'ready'}
+            resize={threadResize}
+            onRetry={() => setDetailAttempt((attempt) => attempt + 1)}
+            onClose={() => setIndexOpen(false)}
+            onOpen={thread => {
+              setIndexOpen(false);
+              if (useNativeSidebar) {
+                openNativeThread(thread.rootClientId, thread.sessionId, thread.rootSessionId, undefined, thread.title);
+              } else {
+                attempt.current += 1;
+                showExisting(thread.rootSessionId, thread.rootClientId, thread.sessionId);
+              }
+            }}
+          />
         ) : !useNativeSidebar && enabled && open ? (
           <BotDmThreadPanel
             key={JSON.stringify([open.rootSessionId, open.rootClientId])}

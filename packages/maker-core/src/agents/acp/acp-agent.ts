@@ -1,4 +1,5 @@
 import { isOrcaWorkerVendorOptions } from '@cindy/maker-shared/session-identity';
+import { measureContextBlocks } from '../shared/context-footprint.js';
 import { randomUUID } from 'node:crypto';
 import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import type { Effort } from '../../types/common.js';
@@ -29,6 +30,14 @@ import { expandPluginEngineSkillInvocation, formatPluginEngineAgentSkills } from
 import { listHostedPluginEngineSkills } from './hosted-skills.js';
 import type { AcpLineTransport } from './line-transport.js';
 import type { AcpMcpServer } from './protocol.js';
+import {
+  attachAcpNativeSession,
+  listAcpNativeSessions,
+  type AcpAttachedNativeSession,
+  type AcpNativeSessionList,
+  type AttachNativeSessionInput,
+  type ListNativeSessionsInput,
+} from './native-sessions.js';
 import {
   DEVICE_HOSTED_EXEC_MCP_SERVER,
   deviceHostedGhostRoster,
@@ -249,6 +258,26 @@ export class AcpAgent extends BaseAgent {
   override async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
     if (opts.remoteHostId || !this.acpDeps.listSessionSkills) return { skills: [] };
     return formatPluginEngineAgentSkills(await this.acpDeps.listSessionSkills({ workingDir: opts.workingDir }));
+  }
+
+  override async listNativeSessions({ providerId, cwd }: ListNativeSessionsInput): Promise<AcpNativeSessionList> {
+    return listAcpNativeSessions({ ...await this.connectNative(providerId), ...(cwd ? { cwd } : {}) });
+  }
+
+  override async attachNativeSession({ providerId, ...session }: AttachNativeSessionInput): Promise<AcpAttachedNativeSession> {
+    return attachAcpNativeSession({ ...await this.connectNative(providerId, session.cwd), ...session });
+  }
+
+  private async connectNative(providerId: string, workingDir?: string) {
+    const harnessKey = acpHarnessKeyFromProviderId(providerId);
+    if (!harnessKey) throw new Error('A plugin engine needs its harness id (acp-plugin:<plugin>:<harness>)');
+    return {
+      transport: workingDir
+        ? await this.acpDeps.endpoints.connect(harnessKey, { workingDir })
+        : await this.acpDeps.endpoints.connect(harnessKey),
+      clientInfo: this.acpDeps.clientInfo,
+      logger: this.deps.logger.child(`acp:${harnessKey}`),
+    };
   }
 
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
@@ -490,6 +519,10 @@ export class AcpAgent extends BaseAgent {
     ) => input
       ? renderPluginEngineCapabilityBriefingWithFootprint(input, acceptedMcpServers)
       : { text: '', ghostRoster: '', skills: '', builtinDevSkillsBytes: 0, schedulerHint: '' };
+    const assembleBriefing = (parts: ReadonlyArray<readonly [string, string]>) => ({
+      text: parts.flatMap(([, text]) => text.trim() ? [text] : []).join('\n\n'),
+      contextBytes: measureContextBlocks(parts).blocks,
+    });
     const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing() : null;
     const capabilities = !opts.resumeSessionId ? await loadCapabilitiesForBriefing() : null;
     const skillCommandNames = capabilities ? collectPluginEngineSkillNames(capabilities.skills) : [];
@@ -500,14 +533,18 @@ export class AcpAgent extends BaseAgent {
       if (reviewMode) return { text: '' };
       const memory = renderMemoryBriefing(memoryContext, acceptedMcpServers, skillCommandNames);
       const capability = renderCapabilityBriefing(capabilities, acceptedMcpServers);
+      const body = assembleBriefing([
+        ['host', hostedBriefing],
+        ['profile', companionBriefing],
+        ['memoryRules', memory.blocks.memoryRules ?? ''],
+        ['memoryIndex', memory.blocks.memoryIndex ?? ''],
+        ['plugins', capability.ghostRoster],
+        ['skills', capability.skills],
+        ['delivery', capability.schedulerHint],
+        ['host', roleBriefing],
+      ]);
       return {
-        text: [
-          hostedBriefing,
-          companionBriefing,
-          memory.text,
-          capability.text,
-          roleBriefing,
-        ].filter((part) => part.trim()).join('\n\n'),
+        ...body,
         footprintBlocks: {
           memoryRules: memory.blocks.memoryRules,
           memoryIndex: memory.blocks.memoryIndex,
@@ -526,14 +563,18 @@ export class AcpAgent extends BaseAgent {
       const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];
       const memory = renderMemoryBriefing(freshMemory, acceptedMcpServers, freshSkillNames);
       const capability = renderCapabilityBriefing(freshCapabilities, acceptedMcpServers);
-      const body = [
-        hostedBriefing,
-        companionBriefing,
-        memory.text,
-        capability.text,
-      ].filter((part) => part.trim()).join('\n\n');
+      const body = assembleBriefing([
+        ['host', hostedBriefing],
+        ['profile', companionBriefing],
+        ['memoryRules', memory.blocks.memoryRules ?? ''],
+        ['memoryIndex', memory.blocks.memoryIndex ?? ''],
+        ['plugins', capability.ghostRoster],
+        ['skills', capability.skills],
+        ['delivery', capability.schedulerHint],
+      ]);
       return {
-        text: reason === 'compaction' ? formatPluginEngineCompactionBriefing(body) : body,
+        ...body,
+        text: reason === 'compaction' ? formatPluginEngineCompactionBriefing(body.text) : body.text,
         skillCommandNames: freshSkillNames,
         footprintBlocks: {
           memoryRules: memory.blocks.memoryRules,
@@ -602,14 +643,17 @@ export class AcpAgent extends BaseAgent {
             const names = currentCapabilities ? collectPluginEngineSkillNames(currentCapabilities.skills) : [];
             const memoryBriefing = renderMemoryBriefing(memory, acceptedMcpServers, names);
             const capability = renderCapabilityBriefing(currentCapabilities, acceptedMcpServers);
-            const text = [
-              memoryBriefing.text,
-              capability.text,
-              personalSystemPrompt ?? '',
-            ].filter((part) => part.trim()).join('\n\n');
+            const context = assembleBriefing([
+              ['memoryRules', memoryBriefing.blocks.memoryRules ?? ''],
+              ['memoryIndex', memoryBriefing.blocks.memoryIndex ?? ''],
+              ['plugins', capability.ghostRoster],
+              ['skills', capability.skills],
+              ['delivery', capability.schedulerHint],
+              ['user', personalSystemPrompt ?? ''],
+            ]);
             return {
               snapshotId: randomUUID(),
-              text,
+              ...context,
               skillCommandNames: names,
               footprintBlocks: {
                 memoryRules: memoryBriefing.blocks.memoryRules,
@@ -713,6 +757,7 @@ export class AcpAgent extends BaseAgent {
           ...(companionBriefing ? { resumedCompanionBriefing: companionBriefing } : {}),
           ...(skillCommandNames.length > 0 ? { skillCommandNames } : {}),
           ...(expandSlashInvocation ? { expandSlashInvocation } : {}),
+          ...(extra?.readMcpCatalogFootprint ? { readMcpCatalogFootprint: (names) => extra?.readMcpCatalogFootprint?.(names) } : {}),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: (query) => extra?.takeMcpToolResult?.(query) ?? null } : {}),
           ...(observeContextWindow ? { observeContextWindow } : {}),
           ...(onPromptSent ? { onPromptSent } : {}),

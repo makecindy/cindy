@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import type { DurableOutboxRecord } from '../session/durableOutbox';
 
-const mocks = vi.hoisted(() => ({ discard: vi.fn(), removeFiles: vi.fn(async () => {}), data: new Map<string, string>() }));
+const mocks = vi.hoisted(() => ({ discard: vi.fn(), removeFiles: vi.fn(async () => {}), clearAllFiles: vi.fn(async () => {}), data: new Map<string, string>() }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getAllKeys: async () => [...mocks.data.keys()],
   getItem: async (key: string) => mocks.data.get(key) ?? null,
@@ -13,9 +13,11 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
     for (const [key, value] of entries) mocks.data.set(key, value);
   },
 } }));
-vi.mock('../session/durableOutboxFiles', () => ({ durableOutboxUploadUri: vi.fn(), removeOutboxFiles: mocks.removeFiles }));
+vi.mock('../session/durableOutboxFiles', () => ({ durableOutboxUploadUri: vi.fn(), removeOutboxFiles: mocks.removeFiles, clearAllOutboxFiles: mocks.clearAllFiles }));
 vi.mock('../session/mobileAttachmentUpload', () => ({ discardMobileUploadedAttachment: mocks.discard }));
-import { cleanupOutboxResources, discardOutboxUploads, getCurrentMobileOutboxRecords, mobileDurableOutbox, persistCancelledCreationDraft, reconcileMobileOutboxDrafts, suspendCreationDraftForCleanup } from '../session/mobileDurableOutbox';
+import { cleanupOutboxResources, clearAllMobileDurableOutbox, discardOutboxUploads, getCurrentMobileOutboxRecords, mobileDurableOutbox, persistCancelledCreationDraft, reconcileMobileOutboxDrafts, suspendCreationDraftForCleanup } from '../session/mobileDurableOutbox';
+import { clearAdoptedInFlightUploadsForTests, outboxUploadAdoptionKey, outboxUploadAdoptionPrefix, registerAdoptedInFlightUpload } from '../session/inFlightUploadAdoption';
+import { configureNativeBackgroundUploadRuntime } from '../session/nativeBackgroundUpload';
 import { __testing, composerDraftEditedAt, flushComposerDraftWrites, persistDetachedComposerSend, readComposerDocumentDraft, saveComposerDocumentDraft } from '../session/composerDraftStore';
 import { emptyComposerDocument, textComposerDocument } from '../session/composerDocument';
 import { preserveRecoveredLocalDraft, readSyncedComposerDraftSync, writeSyncedComposerDraft } from '../session/syncedComposerDraftStore';
@@ -36,6 +38,7 @@ beforeEach(async () => {
   mocks.data.clear();
   mocks.discard.mockReset();
   mocks.removeFiles.mockReset();
+  mocks.clearAllFiles.mockReset();
   setMobileAuthOwner('alice', 'global');
   await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
 });
@@ -208,4 +211,87 @@ it('uses the current owner token for confirmed cancellation and refuses a differ
   setMobileAuthOwner('alice', 'cn');
   discardOutboxUploads(own, getMobileAuthOwner(), async () => 'other-token');
   expect(mocks.discard).toHaveBeenCalledOnce();
+});
+
+it('clears all persisted outbox records and files on logout so re-login does not resurrect stuck sends', async () => {
+  const stuck = { ...record(), state: 'confirming' as const, enqueueStarted: true };
+  await mobileDurableOutbox.add(stuck);
+  expect(getCurrentMobileOutboxRecords()).toHaveLength(1);
+  expect(mocks.data.size).toBe(1);
+
+  await clearAllMobileDurableOutbox();
+  expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+  expect(mocks.data.size).toBe(0);
+  expect(mocks.clearAllFiles).toHaveBeenCalledOnce();
+
+  await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+  expect(getCurrentMobileOutboxRecords()).toEqual([]);
+});
+
+it('cancels persisted, active native, and adopted uploads on logout even after activate("") empties the active snapshot', async () => {
+  const uploading: DurableOutboxRecord = {
+    ...record(),
+    state: 'queued',
+    uploads: [{
+      slot: 0,
+      fileName: 'slot-0.png',
+      name: 'photo.png',
+      mimeType: 'image/png',
+      kind: 'image',
+      size: 10,
+      pendingTransfer: {
+        transferId: 'persisted-bg-transfer',
+        kind: 'oss',
+        key: 'oss-key-1',
+        mimeType: 'image/png',
+      },
+    }],
+  };
+  await mobileDurableOutbox.add(uploading);
+
+  const abortAdopted = vi.fn();
+  registerAdoptedInFlightUpload(
+    outboxUploadAdoptionKey(uploading, 0),
+    outboxUploadAdoptionPrefix(uploading),
+    {
+      promise: new Promise(() => {}),
+      abort: abortAdopted,
+      discard: vi.fn(),
+    },
+  );
+
+  const cancelledAtLedgerSize: Array<{ transferId: string; persistedKeys: number }> = [];
+  const cancelUpload = vi.fn(async (transferId: string) => {
+    cancelledAtLedgerSize.push({ transferId, persistedKeys: mocks.data.size });
+  });
+  const listActiveUploadIds = vi.fn(async () => ['active-native-only-transfer']);
+  configureNativeBackgroundUploadRuntime({
+    platform: 'ios',
+    native: {
+      startUpload: vi.fn(),
+      cancelUpload,
+      listActiveUploadIds,
+    },
+  });
+
+  try {
+    setMobileAuthOwner(null);
+    await mobileDurableOutbox.activate('');
+    expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+    expect(mocks.data.size).toBe(1);
+
+    await clearAllMobileDurableOutbox();
+    expect(abortAdopted).toHaveBeenCalledOnce();
+    expect(listActiveUploadIds).toHaveBeenCalledOnce();
+    expect(cancelUpload).toHaveBeenCalledTimes(2);
+    expect(cancelledAtLedgerSize).toEqual(expect.arrayContaining([
+      { transferId: 'persisted-bg-transfer', persistedKeys: 1 },
+      { transferId: 'active-native-only-transfer', persistedKeys: 1 },
+    ]));
+    expect(mocks.data.size).toBe(0);
+    expect(mocks.clearAllFiles).toHaveBeenCalledOnce();
+  } finally {
+    clearAdoptedInFlightUploadsForTests();
+    configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+  }
 });

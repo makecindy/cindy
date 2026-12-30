@@ -22,7 +22,9 @@ import {
   peekBrowserTabNavigation,
   subscribeBrowserTabNavigation,
 } from '../../lib/browserTabNavigation';
+import { browserWebviewPool } from '../../lib/browserWebviewPool';
 import { findNativePopupSurfaceForTab } from '../../lib/nativePopupTabs';
+import { useBrowserTabAutomationFeedback } from '../../lib/browserAutomationFeedback';
 import { forceKillBrowserTab, setForegroundBrowserTab } from '../../lib/rsbBrowserBridge';
 import { isLocalHtmlFileUrl } from '../../lib/openInSidebarBrowser';
 import { closeTab } from '../../store';
@@ -33,6 +35,7 @@ import { useNativePopupSurface } from '../../hooks/useNativePopupSurface';
 import type { TabKindHostContext } from '../../types';
 
 import { BookmarkStartPage } from './BrowserBookmarks';
+import { BrowserAutomationOverlay } from './BrowserAutomationOverlay';
 import { BrowserChrome, type BrowserChromeHandle } from './BrowserChrome';
 import { BrowserCommentPopover } from './BrowserCommentPopover';
 import {
@@ -90,6 +93,11 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     nativeFocusRequest,
   );
   const browser = isNativePopup ? nativeBrowser : webviewBrowser;
+  const pauseOrigin = state.pluginPreview?.pauseOrigin;
+  useEffect(() => {
+    if (webviewBrowser.wrapper) browserWebviewPool.setPauseOrigin(tabId, pauseOrigin);
+  }, [pauseOrigin, tabId, webviewBrowser.wrapper]);
+  const automationFeedback = useBrowserTabAutomationFeedback(tabId);
   const showBookmarks = !isNativePopup && (!state.url || state.url === 'about:blank') &&
     !browser.crash && (!browser.url || browser.url === 'about:blank');
   useHiddenPageAudioMute(webviewBrowser.webview, tabVisible);
@@ -463,11 +471,19 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         ref={slotRef}
         className="relative min-h-0 flex-1 overflow-hidden"
         data-browser-tab-slot={tabId}
+        data-agent-controlling={automationFeedback.controlled ? 'true' : undefined}
         data-swipe-nav-ignore=""
       >
         {showBookmarks && tabVisible && (
           <BookmarkStartPage onNavigate={openStartPageBookmark} onFocusAfterRemoval={focusBrowserAddress} />
         )}
+        <BrowserAutomationOverlay
+          visible={tabVisible && !showBookmarks && !browser.crash}
+          controlled={automationFeedback.controlled}
+          cursor={automationFeedback.cursor}
+          slotRef={slotRef}
+          nativeSurface={isNativePopup}
+        />
         <BrowserResourceNotices tabId={tabId} tabVisible={tabVisible} crash={browser.crash}
           resourceAlert={browser.resourceAlert} dismissResourceAlert={browser.dismissResourceAlert} onRecover={handleRecover} />
         <SwipeNavigationIndicator state={swipeIndicator} scope="local" />

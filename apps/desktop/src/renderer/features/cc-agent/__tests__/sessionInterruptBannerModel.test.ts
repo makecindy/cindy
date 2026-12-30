@@ -16,6 +16,14 @@ const baseInput = {
   session: interrupted,
 };
 
+it('suppresses generic resume only for a host-confirmed question on this interrupted turn', () => {
+  const candidate = (interruptedAwaitingAnswerAt: number) => resolveSessionInterruptCandidate({
+    ...baseInput, session: { ...interrupted, interruptedAwaitingAnswerAt },
+  });
+  expect(candidate(3_000)).toBe(false);
+  expect(candidate(2_000)).toBe(true);
+});
+
 it('远端已空闲但本地仍是未收尾的快照，未确认本轮中断时不提示继续', () => {
   for (const marker of [null, undefined, 2_000]) {
     const session = { ...interrupted, interruptedTurnStartedAt: marker };

@@ -1530,7 +1530,7 @@ SECTION 2: npm packages (605 packages)
 - negotiator@0.6.4 — MIT — https://github.com/jshttp/negotiator
 - negotiator@1.0.0 — MIT — https://github.com/jshttp/negotiator
 - node-fetch@2.7.0 — MIT — https://github.com/bitinn/node-fetch
-- node-forge@1.4.4 — BSD-3-Clause — https://github.com/digitalbazaar/forge
+- node-forge@1.5.0 — BSD-3-Clause — https://github.com/digitalbazaar/forge
 - node-int64@0.4.0 — MIT — https://github.com/broofa/node-int64
 - node-releases@2.0.69 — MIT — https://github.com/chicoxyzzy/node-releases
 - noxcturnal@0.1.12 — MIT — https://github.com/expo/noxcturnal
@@ -1654,7 +1654,7 @@ SECTION 2: npm packages (605 packages)
 - tr46@0.0.3 — MIT — https://github.com/Sebmaster/tr46.js
 - type-fest@0.21.3 — (MIT OR CC0-1.0) — https://github.com/sindresorhus/type-fest
 - type-fest@0.7.1 — (MIT OR CC0-1.0) — https://github.com/sindresorhus/type-fest
-- ua-parser-js@1.0.41 — MIT — https://github.com/faisalman/ua-parser-js
+- ua-parser-js@1.0.42 — MIT — https://github.com/faisalman/ua-parser-js
 - undici-types@7.24.6 — MIT — https://github.com/nodejs/undici
 - unicode-canonical-property-names-ecmascript@2.0.1 — MIT — https://github.com/mathiasbynens/unicode-canonical-property-names-ecmascript
 - unicode-match-property-ecmascript@2.0.0 — MIT — https://github.com/mathiasbynens/unicode-match-property-ecmascript
@@ -7111,7 +7111,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[154] Applies to: npm:node-forge@1.4.4
+[154] Applies to: npm:node-forge@1.5.0
 ------------------------------------------------------------------------------
 You may use the Forge project under the terms of either the BSD License or the
 GNU General Public License (GPL) Version 2.
@@ -9126,7 +9126,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[224] Applies to: npm:ua-parser-js@1.0.41
+[224] Applies to: npm:ua-parser-js@1.0.42
 ------------------------------------------------------------------------------
 MIT License
 
