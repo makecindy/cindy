@@ -748,9 +748,22 @@ export const textStyles = {
 } as const;
 
 export const teammateAvatarBadgeText = {
-  fontSize: 8,
-  lineHeight: 9,
+  fontSize: 9,
+  lineHeight: 10,
   fontWeight: fontWeight.semibold,
+} as const;
+
+export const teammateAvatarBadgeOverflowText = {
+  fontSize: 8.5,
+  lineHeight: 10,
+  fontWeight: fontWeight.semibold,
+  letterSpacing: -0.35,
+} as const;
+
+export const teammateAvatarBadgePlusText = {
+  fontSize: 7.2,
+  lineHeight: 9,
+  fontWeight: fontWeight.bold,
 } as const;
 
 export const iconSize = {

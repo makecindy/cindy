@@ -134,6 +134,7 @@ import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { getHomeDeviceDirectoryScopeKey, prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { prefetchChatHistoryDisk } from '@/chat/chatHistoryStore';
 import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
 import { useMobileOnboardingState } from '@/onboarding/mobileOnboardingStore';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
@@ -253,6 +254,7 @@ function NavigationGate() {
       const scopeKey = owner.accountKey ? getHomeDeviceDirectoryScopeKey(owner.accountKey) : auth.user.id;
       prefetchCachedHomeListState(auth.user.id, scopeKey);
       prefetchHistoryDiskIndex();
+      prefetchChatHistoryDisk();
     }
   }, [auth.isAuthenticated, auth.user?.id]);
 
