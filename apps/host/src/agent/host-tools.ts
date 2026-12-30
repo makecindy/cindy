@@ -1,3 +1,4 @@
+import { createHostImOutboundProvider, type HostImOutboundPorts } from '../assembly/im-outbound.js';
 import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
 import { createHostImChannelMcpProviders, type HostImChannelMcpPorts } from '../assembly/im-channel-mcps.js';
 import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
@@ -104,6 +105,7 @@ interface Options {
   asyncQuestions?: Pick<XdtHelperMcpDeps, 'askUserQuestionAsync' | 'manageUserQuestions'>;
   subscriptionUsage?: Omit<HostSubscriptionUsageToolPorts, 'current' | 'deviceId' | 'withAccountDataAccess'>;
   imChannels?: Omit<HostImChannelMcpPorts, 'current' | 'profileHold' | 'getSession'>;
+  imOutbound?: HostImOutboundPorts;
   t(key: string): string;
 }
 
@@ -482,6 +484,9 @@ export function createHostToolService(options: Options) {
       })
     : null;
   if (imChannelMcps) providers.push(...imChannelMcps.providers);
+  if (imChannelMcps && options.imOutbound) {
+    providers.push(createHostImOutboundProvider(imChannelMcps.caller, options.imOutbound));
+  }
 
   services.replace(providers);
   return {
