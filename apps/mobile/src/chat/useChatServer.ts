@@ -413,6 +413,7 @@ export function useChatServerRoster(enabled: boolean) {
         .map((room, index) => ({ room, index, priorityAt: roomPriorityAt(room) }))
         .sort((a, b) => b.priorityAt - a.priorityAt || a.index - b.index);
       const pollOnly = !fullMetadata && !run.reasons.includes('changed') && !run.reasons.includes('read-markers');
+      const settled = new Set<string>();
       for (let offset = 0; offset < orderedEntries.length; offset += 4) {
         await Promise.all(orderedEntries.slice(offset, offset + 4).map(async ({ room, index }) => {
           const prev = invalidated.has(room.id) ? undefined : snapshots.current.get(room.id);
@@ -428,6 +429,7 @@ export function useChatServerRoster(enabled: boolean) {
             } else {
               rows[index] = fallbackRow(room);
             }
+            settled.add(room.id);
             return;
           }
           let prefetchedActivity: ReturnType<typeof api.client.prefetchRosterActivity> | undefined;
@@ -467,14 +469,17 @@ export function useChatServerRoster(enabled: boolean) {
               rows[index] = fallbackRow(room);
             }
           } finally {
+            settled.add(room.id);
             if (current()) await prefetchedActivity;
           }
         }));
         if (!current()) return;
         if (offset + 4 < orderedEntries.length) {
-          const progressive = visibleRooms
-            .map((room, idx) => rows[idx] ?? fallbackRow(room))
-            .filter(row => !api.client.personalList.hidden(row.item.ref.id));
+          const progressive = visibleRooms.flatMap((room, idx) => {
+            if (api.client.personalList.hidden(room.id)) return [];
+            const row = rows[idx] ?? (settled.has(room.id) ? undefined : fallbackRow(room));
+            return row ? [row] : [];
+          });
           setState(old => ({
             owner: api.owner,
             rooms: progressive,
@@ -984,18 +989,10 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     freshRead.current = false;
     const started = Date.now();
     let stopTrackingPosts: (() => void) | undefined;
-    let loadSettled = false;
     try {
-      const forceListSync = run.reasons.some(reason => ['focus', 'visible', 'connected'].includes(reason))
-        || api.client.personalList.hidden(groupId);
-      let listSyncDone = false;
-      const listSync = waitForRemoteSync(run.signal, () => api.client.syncListState(forceListSync, { signal: run.signal }))
-        .then(() => { listSyncDone = true; });
-      if (api.client.personalList.hidden(groupId)) {
-        await listSync;
-        if (!current()) return;
-        if (api.client.personalList.hidden(groupId)) { loseAccess(); return; }
-      }
+      await waitForRemoteSync(run.signal, () => api.client.syncListState(run.reasons.some(reason => ['focus', 'visible', 'connected'].includes(reason)), { signal: run.signal }));
+      if (!current()) return;
+      if (api.client.personalList.hidden(groupId)) { loseAccess(); return; }
       const previousEntry = page.current?.identity === identity ? page.current : null;
       const previous = previousEntry?.page ?? null;
       const oldest = previous?.messages.filter(message => !threadRootId || message.threadRootId === threadRootId).reduce<string | undefined>((oldest, message) => !oldest || BigInt(message.seq) < BigInt(oldest) ? message.seq : oldest, undefined);
@@ -1047,8 +1044,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           ...(messageUpdates ? { messageUpdates } : {}),
         };
       };
-      const applyPartialMessages = (partial: ChatPage) => {
-        if (!current() || loadSettled || api.client.personalList.hidden(groupId)) return;
+      const onMessages = (partial: ChatPage) => {
+        if (!current()) return;
         api.optimisticReads.reconcileReads(groupId, partial.snapshot.reads);
         const selfId = previousEntry?.self ?? api.knownSelfId();
         if (!selfId) return;
@@ -1057,17 +1054,9 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         page.current = { identity, page: mergedPartial, self: selfId, actors: actorsList };
         setState(old => ({ identity, value: { kind: 'ready', group: view(mergedPartial, selfId, actorsList) }, online: true, verified: old.identity === identity && old.verified, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, loadingOlder: false }));
       };
-      const onMessages = (partial: ChatPage) => {
-        if (listSyncDone) {
-          applyPartialMessages(partial);
-          return;
-        }
-        void listSync.then(() => applyPartialMessages(partial), () => undefined);
-      };
       const metadataVersionAtLoad = deferredMetadataVersion.current;
       const shownMessageIds = readingIdsRef.current.ids.size ? [...readingIdsRef.current.ids] : undefined;
-      const [, loadedNext, self, actors] = await waitForRemoteSync(run.signal, () => Promise.all([
-        listSync,
+      const [loadedNext, self, actors] = await waitForRemoteSync(run.signal, () => Promise.all([
         api.client.load(groupId, oldest, threadRootId, 0, verified?.page, {
           previous: previous ?? undefined, skipMetadata, onMessages, ...(shownMessageIds ? { shownMessageIds } : {}),
         }),
@@ -1075,7 +1064,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         knownActors ?? api.client.actors().then(value => { if (current()) actorsRead.current = { identity, ok: true }; return value; },
           (): ChatActor[] => { if (current()) actorsRead.current = { identity, ok: false }; return []; }),
       ]));
-      loadSettled = true;
       if (!current()) return;
       if (api.client.personalList.hidden(groupId)) { loseAccess(); return; }
       api.optimisticReads.reconcileReads(groupId, loadedNext.snapshot.reads);
@@ -1132,7 +1120,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           recoveryControl.current.schedule(api.noteRateLimit(error));
         }
       }
-    } finally { loadSettled = true; stopTrackingPosts?.(); }
+    } finally { stopTrackingPosts?.(); }
   }, identity);
   const reload = useCallback(() => { api.client.invalidateHistory(groupId, true); void request({ reason: 'changed' }); }, [api, groupId, request]);
   useFocusEffect(useCallback(() => {

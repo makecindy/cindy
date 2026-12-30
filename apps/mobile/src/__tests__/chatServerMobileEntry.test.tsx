@@ -4566,7 +4566,7 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     await render();
   });
 
-  it('keeps a restored hidden group when /conversations finishes before /conversation-list-state and before opening the group', async () => {
+  it('keeps a restored hidden group when /conversations finishes before /conversation-list-state', async () => {
     h.auth.accountGeneration = 106;
     let hidden = true;
     let listRevision = 1;
@@ -4598,18 +4598,6 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     releaseListState();
     await act(async () => { await refreshDone; });
     expect(roster.items.map(row => row.item.ref.id)).toEqual([id]);
-
-    hidden = true;
-    listRevision += 1;
-    holdListState = null;
-    await act(async () => { await roster.refresh(); });
-    expect(roster.items).toHaveLength(0);
-
-    hidden = false;
-    listRevision += 1;
-    showChat = true;
-    await render();
-    expect(chat.state.kind).toBe('ready');
   });
 
   it('retries failed activity reads on the 30s poll instead of treating undefined activity as idle', async () => {
@@ -4648,40 +4636,47 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     }
   });
 
-  it('ignores deferred partial onMessages updates after group load fails before list sync finishes', async () => {
-    h.auth.accountGeneration = 107;
-    let releaseListState!: () => void;
-    const holdListState = new Promise<void>(resolve => { releaseListState = resolve; });
-    const msg = { id: '00000000-0000-4000-8000-000000000831', seq: '1', authorId: self, author: { kind: 'human' as const, name: 'Me' }, content: [{ type: 'text' as const, text: 'Hello' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
-    const snap = { room: { ...room, head: '1' }, members: [], messages: [msg], cursor: '1', reads: [] };
+  it('excludes access-lost and archived rooms from intermediate progressive roster updates', async () => {
+    const rooms = Array.from({ length: 5 }, (_, idx) => ({
+      ...room,
+      id: `00000000-0000-4000-8000-${String(860 + idx).padStart(12, '0')}`,
+      name: `Progressive Group ${idx + 1}`,
+      head: '1',
+      updated_at: `2026-10-09T00:00:0${5 - idx}Z`,
+    }));
+    let releaseSecondBatch!: () => void;
+    const holdSecondBatch = new Promise<void>(resolve => { releaseSecondBatch = resolve; });
     const original = h.auth.apiFetch.getMockImplementation()!;
     h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
-      if (path === '/v1/me') return { actor: { id: self, kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
-      if (path.startsWith('/v1/conversation-list-state?')) {
-        await holdListState;
-        return [];
+      if (path.startsWith('/v1/conversations?')) return rooms;
+      if (path === `/v1/conversations/${rooms[0]!.id}/snapshot`) {
+        throw Object.assign(new Error('FORBIDDEN'), { status: 403 });
       }
-      if (path === `/v1/conversations/${id}/snapshot`) return snap;
-      if (path.startsWith(`/v1/conversations/${id}/messages?`)) return [msg];
-      if (path === `/v1/conversations/${id}/executions`) {
-        throw Object.assign(new Error('INTERNAL_SERVER_ERROR'), { status: 500 });
+      if (path === `/v1/conversations/${rooms[1]!.id}/snapshot`) {
+        return { room: { ...rooms[1]!, archived: true }, members: [], messages: [], cursor: '1', reads: [] };
+      }
+      if (path === `/v1/conversations/${rooms[4]!.id}/snapshot`) {
+        await holdSecondBatch;
+        return { room: rooms[4]!, members: [], messages: [], cursor: '1', reads: [] };
+      }
+      const match = path.match(/^\/v1\/conversations\/([^/]+)\/snapshot$/);
+      if (match) {
+        const target = rooms.find(candidate => candidate.id === match[1])!;
+        return { room: target, members: [], messages: [], cursor: '1', reads: [] };
       }
       return original(path, options);
     });
 
-    showChat = true;
     await render();
     await vi.waitFor(() => {
-      expect(chat.state.kind).toBe('error');
-      expect(chat.online).toBe(false);
+      expect(roster.items.map(row => row.item.ref.id)).toEqual([rooms[2]!.id, rooms[3]!.id, rooms[4]!.id]);
     });
 
-    releaseListState();
     await act(async () => {
+      releaseSecondBatch();
       for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
     });
-    expect(chat.state.kind).toBe('error');
-    expect(chat.online).toBe(false);
+    expect(roster.items.map(row => row.item.ref.id)).toEqual([rooms[2]!.id, rooms[3]!.id, rooms[4]!.id]);
   });
 
   it('discovers a group joined between focus and websocket ready without re-reading unchanged rooms', async () => {
