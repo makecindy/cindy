@@ -1,8 +1,15 @@
-import type { AskQuestionContextMessage } from '@cindy/maker-shared/interaction';
+import {
+  findAskQuestionContextTarget,
+  isAnsweredAsyncQuestionClientId,
+  type AskQuestion,
+  type AskQuestionContextMessage,
+  type AskQuestionContextTarget,
+} from '@cindy/maker-shared/interaction';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { hasSubagentParent } from '@cindy/maker-shared/message-render';
 import { historyViewLeaves, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import { questionToolImageRefs } from '@cindy/maker-shared/payload-summary';
+import { isSyntheticTriggerText, parseInputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
 import type { RemoteMessage } from './types';
 
 function readMessageContentText(content: unknown): string {
@@ -12,6 +19,27 @@ function readMessageContentText(content: unknown): string {
     if (typeof text === 'string') return text;
   }
   return '';
+}
+
+function readUserMessageText(content: unknown): string {
+  if (typeof content === 'string') {
+    const trimmed = content.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as { text?: unknown };
+        if (typeof parsed?.text === 'string') return parsed.text;
+      } catch {
+      }
+    }
+    return content;
+  }
+  return readMessageContentText(content);
+}
+
+function isHiddenSyntheticUserMessage(msg: RemoteMessage): boolean {
+  if (msg.role !== 'user' || msg.agentMeta?.autoResume === true) return false;
+  const text = readUserMessageText(msg.content);
+  return isSyntheticTriggerText(text) && !parseInputHandoffEndRecord(text);
 }
 
 function readAskUserRequestId(content: unknown): string | undefined {
@@ -55,6 +83,7 @@ function toMobileAskQuestionContextMessage(msg: RemoteMessage): AskQuestionConte
       ...(msg.role === 'assistant' ? { text: readMessageContentText(msg.content) } : {}),
       ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
       ...(msg.role === 'ask_user' ? { askUserRequestId: readAskUserRequestId(msg.content) } : {}),
+      ...(isHiddenSyntheticUserMessage(msg) ? { isSyntheticTrigger: true } : {}),
     };
   }
   mobileAskQuestionContextCache.set(msg, result);
@@ -122,4 +151,97 @@ export function toMobileAskQuestionContextMessages(
     result.push(toMobileAskQuestionContextMessage(msg));
   }
   return result;
+}
+
+export function hasMobileAskQuestionAnchor(
+  messages: readonly AskQuestionContextMessage[],
+  anchor: {
+    messageClientId?: string | null;
+    persistId?: string | null;
+    requestId?: string | null;
+  },
+): boolean {
+  if (!anchor.messageClientId && !anchor.persistId && !anchor.requestId) return false;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]!;
+    if (
+      (anchor.messageClientId && msg.clientId === anchor.messageClientId)
+      || (anchor.persistId && (msg.id === anchor.persistId || msg.clientId === anchor.persistId))
+      || (anchor.requestId && msg.role === 'ask_user' && msg.askUserRequestId === anchor.requestId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasNewerTailContextForUnloadedAsk(
+  messages: readonly AskQuestionContextMessage[],
+): boolean {
+  const toolUseIds = new Set<string>();
+  for (const msg of messages) {
+    if (msg.role === 'tool_use' && msg.toolUseId && msg.clientId) {
+      toolUseIds.add(msg.toolUseId);
+    }
+  }
+  for (const msg of messages) {
+    if (
+      msg.role === 'user'
+      && msg.isSyntheticTrigger !== true
+      && !isAnsweredAsyncQuestionClientId(msg.clientId)
+      && (msg.text === undefined || !isSyntheticTriggerText(msg.text))
+    ) {
+      return true;
+    }
+    if (msg.role === 'assistant') {
+      if (
+        msg.text === undefined
+        || msg.text.trim().length > 0
+        || msg.hasImage === true
+        || (msg.imageRefs !== undefined && msg.imageRefs.length > 0)
+      ) {
+        return true;
+      }
+    }
+    if (
+      msg.role === 'tool_result'
+      && msg.toolUseId
+      && toolUseIds.has(msg.toolUseId)
+      && (msg.hasImage === true || (msg.imageRefs !== undefined && msg.imageRefs.length > 0))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function findPendingMobileAskSourceTarget(
+  messages: readonly AskQuestionContextMessage[],
+  anchor: {
+    persistId?: string | null;
+    requestId?: string | null;
+    questions?: readonly AskQuestion[];
+    hasUnloadedOlderHistory?: boolean;
+  },
+): AskQuestionContextTarget | null {
+  if (!messages.length) return null;
+  const persistId = anchor.persistId?.trim() || undefined;
+  if (
+    anchor.hasUnloadedOlderHistory
+    && persistId
+    && !hasMobileAskQuestionAnchor(messages, { persistId, requestId: anchor.requestId })
+  ) {
+    if (hasNewerTailContextForUnloadedAsk(messages)) {
+      return { clientId: persistId, kind: 'context', resolveAroundAnchor: true };
+    }
+    return null;
+  }
+  return findAskQuestionContextTarget(messages, {
+    persistId,
+    requestId: anchor.requestId,
+    questions: anchor.questions,
+    isPending: true,
+    hasUnloadedOlderHistory: anchor.hasUnloadedOlderHistory,
+    allowPendingAnchorTarget: false,
+  });
 }

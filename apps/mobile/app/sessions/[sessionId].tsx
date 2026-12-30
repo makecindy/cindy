@@ -324,6 +324,7 @@ import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscri
 import { InteractionPanel, type MobilePlanViewerState } from '@/session/InteractionPanel';
 import {
   collectMobileAskContextSourceMessages,
+  findPendingMobileAskSourceTarget,
   toMobileAskQuestionContextMessages,
 } from '@/session/askUserContextMessages';
 import type { AskUserFollowUpSubmission } from '@/session/AskUserHistoryCard';
@@ -331,7 +332,6 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import {
   buildAskUserFollowUpIndex,
-  findAskQuestionContextTarget,
   formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement,
   normalizeAskQuestions,
@@ -961,7 +961,7 @@ import {
 } from '@/session/historyWindowGap';
 import { dropSyntheticTriggerItems, isHiddenSyntheticTriggerItem, type MobileMessageRenderItem } from '@/session/messageRenderModel';
 import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
-import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
+import { classifyNavIndexError, mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
 import { resolveMobileAskQuestionSourceTarget } from '@/session/mobileQuestionJump';
 import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
@@ -6080,74 +6080,71 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           && (item.request as { persistId: string }).persistId.trim()
           ? (item.request as { persistId: string }).persistId.trim()
           : undefined);
-      return findAskQuestionContextTarget(pendingAskContextMessages, {
+      return findPendingMobileAskSourceTarget(pendingAskContextMessages, {
         persistId,
         requestId: readRequestId(item),
         questions: normalizeAskQuestions(item.request.questions),
-        isPending: true,
         hasUnloadedOlderHistory: hasUnloadedOlderHistoryForAsk,
       });
     },
     [pendingAskContextMessages, hasUnloadedOlderHistoryForAsk],
   );
-  const jumpToSourceMessage = useCallback(
-    (clientId: string) => {
-      if (!clientId) return;
-      const coldAskItem = pending.find((item) => {
-        if (item.request.kind !== 'ask_user_question') return false;
-        const target = getPendingAskSourceTarget(item);
-        return target?.resolveAroundAnchor === true && target.clientId === clientId;
-      });
-      if (!coldAskItem) {
-        void jumpToQuestion(clientId);
-        return;
-      }
-      if (!deviceId) return;
-      const stillSelected = questionReading.begin();
-      const authority = remoteSessionStore.captureSessionMessageAuthority(sessionId);
-      const owner = getMobileAuthOwner();
-      const isCurrent = () =>
-        stillSelected()
-        && isMobileAuthOwnerCurrent(owner)
-        && messageScreenFocusedRef.current
-        && remoteSessionStore.isSessionMessageAuthorityCurrent(authority);
-      void resolveMobileAskQuestionSourceTarget({
-        anchorClientId: clientId,
-        requestId: readRequestId(coldAskItem) ?? undefined,
-        questions: normalizeAskQuestions(coldAskItem.request.questions),
-        sessionId,
-        sideChatBoundary,
-        clearedAtMs,
-        around: maker.aroundMessagesByClientId,
-        isCurrent,
-      }).then(
-        (resolvedClientId) => {
-          if (!isCurrent()) return;
-          if (!resolvedClientId) {
-            setError(t('session.screen.locateMessageNotFound'));
-            return;
-          }
-          void jumpToQuestion(resolvedClientId);
-        },
-        (error) => {
-          if (!isCurrent()) return;
-          setError(formatRemoteError(error));
-        },
-      );
-    },
-    [
-      clearedAtMs,
-      deviceId,
-      getPendingAskSourceTarget,
-      jumpToQuestion,
-      maker.aroundMessagesByClientId,
-      pending,
-      questionReading,
+  const jumpToSourceMessage = useStableCallback((clientId: string) => {
+    if (!clientId) return;
+    const coldAskItem = pending.find((item) => {
+      if (item.request.kind !== 'ask_user_question') return false;
+      const target = getPendingAskSourceTarget(item);
+      return target?.resolveAroundAnchor === true && target.clientId === clientId;
+    });
+    if (!coldAskItem) {
+      void jumpToQuestion(clientId);
+      return;
+    }
+    if (!deviceId) return;
+    const stillSelected = questionReading.begin();
+    const authority = remoteSessionStore.captureSessionMessageAuthority(sessionId);
+    const owner = getMobileAuthOwner();
+    const isCurrent = () =>
+      stillSelected()
+      && isMobileAuthOwnerCurrent(owner)
+      && messageScreenFocusedRef.current
+      && remoteSessionStore.isSessionMessageAuthorityCurrent(authority);
+    void resolveMobileAskQuestionSourceTarget({
+      anchorClientId: clientId,
+      requestId: readRequestId(coldAskItem) ?? undefined,
+      questions: normalizeAskQuestions(coldAskItem.request.questions),
       sessionId,
       sideChatBoundary,
-      t,
-    ],
-  );
+      clearedAtMs,
+      around: maker.aroundMessagesByClientId,
+      isCurrent,
+    }).then(
+      (resolvedClientId) => {
+        if (!isCurrent()) return;
+        if (!resolvedClientId) {
+          showTransientNotice(t('session.screen.locateMessageNotFound'), SESSION_TRANSIENT_NOTICE_READ_MS);
+          return;
+        }
+        void jumpToQuestion(resolvedClientId);
+      },
+      (error) => {
+        if (!isCurrent()) return;
+        if (isHistoryViewUnavailable(error)) {
+          void requestSync({ reason: 'manual', replaceMessages: true }).catch(() => undefined);
+          return;
+        }
+        if (classifyNavIndexError(error).kind === 'aborted') return;
+        const failure = classifyRouteFocusFailure(error);
+        if (failure === 'notFound') {
+          showTransientNotice(t('session.screen.locateMessageNotFound'), SESSION_TRANSIENT_NOTICE_READ_MS);
+        } else if (failure === 'unreachable') {
+          showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS);
+        } else {
+          setError(formatRemoteError(error));
+        }
+      },
+    );
+  });
 
   const routeFocusForeground = useRouteFocusForeground(routeFocusKey, appStateActive);
   const routeFocusJump = useRouteFocusJump({

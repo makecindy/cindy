@@ -11,6 +11,7 @@ import {
 } from '../session/mobileQuestionJump';
 import {
   collectMobileAskContextSourceMessages,
+  findPendingMobileAskSourceTarget,
   toMobileAskQuestionContextMessages,
 } from '../session/askUserContextMessages';
 import type { RemoteMessage } from '../session/types';
@@ -566,4 +567,140 @@ it('resolves a cold pending ask anchor via around while filtering subagent inter
     isCurrent: () => true,
   });
   expect(blocked).toBeNull();
+
+  const aroundWithNewerImageAfterClear = vi.fn(async () => [
+    userOld,
+    draftOld,
+    askOld,
+    row('u-after-clear', 20, 'user'),
+    { ...row('tu-after-clear', 21, 'tool_use'), toolUseId: 'call-after', content: { toolName: 'image', input: {} } },
+    {
+      ...row('tr-after-clear', 22, 'tool_result'),
+      toolUseId: 'call-after',
+      content: JSON.stringify({ xdt_media_produced: [`cindy-media://blobs/${'b'.repeat(64)}.png`] }),
+    },
+  ]);
+  const blockedWithNewerImage = await resolveMobileAskQuestionSourceTarget({
+    anchorClientId: 'ask-old',
+    requestId: 'req-old',
+    questions: [{ id: 'q1', question: 'Publish now?' }],
+    sessionId: 'session',
+    clearedAtMs: 15_000,
+    around: aroundWithNewerImageAfterClear,
+    isCurrent: () => true,
+  });
+  expect(blockedWithNewerImage).toBeNull();
+});
+
+it('resolves unloaded pending ask anchors before scanning newer tail images', () => {
+  const imageTail = toMobileAskQuestionContextMessages([
+    row('u-new', 20, 'user'),
+    { ...row('new-image-tool', 21, 'tool_use'), toolUseId: 'call-new', content: { toolName: 'image', input: {} } },
+    {
+      ...row('new-image-result', 22, 'tool_result'),
+      toolUseId: 'call-new',
+      content: JSON.stringify({ xdt_media_produced: [`cindy-media://blobs/${'c'.repeat(64)}.png`] }),
+    },
+  ]);
+  expect(imageTail[2]?.hasImage).toBe(true);
+  expect(
+    findPendingMobileAskSourceTarget(imageTail, {
+      persistId: 'ask-old',
+      requestId: 'req-old',
+      questions: [{ id: 'q1', question: 'Approve the draft?' }],
+      hasUnloadedOlderHistory: true,
+    }),
+  ).toEqual({ clientId: 'ask-old', kind: 'context', resolveAroundAnchor: true });
+
+  const explicitImageCollisionTail = toMobileAskQuestionContextMessages([
+    row('u-new', 20, 'user'),
+    { ...row('asst-new-img', 21, 'assistant'), content: 'Updated ![cover](cover.png)' },
+  ]);
+  expect(
+    findPendingMobileAskSourceTarget(explicitImageCollisionTail, {
+      persistId: 'ask-old',
+      requestId: 'req-old',
+      questions: [{ id: 'q1', question: 'Keep cover.png?' }],
+      hasUnloadedOlderHistory: true,
+    }),
+  ).toEqual({ clientId: 'ask-old', kind: 'context', resolveAroundAnchor: true });
+
+  const toolOnlyImageTail = toMobileAskQuestionContextMessages([
+    { ...row('new-image-tool', 21, 'tool_use'), toolUseId: 'call-new', content: { toolName: 'image', input: {} } },
+    {
+      ...row('new-image-result', 22, 'tool_result'),
+      toolUseId: 'call-new',
+      content: JSON.stringify({ xdt_media_produced: [`cindy-media://blobs/${'d'.repeat(64)}.png`] }),
+    },
+  ]);
+  expect(toolOnlyImageTail[1]?.hasImage).toBe(true);
+  expect(
+    findPendingMobileAskSourceTarget(toolOnlyImageTail, {
+      persistId: 'ask-old',
+      requestId: 'req-old',
+      hasUnloadedOlderHistory: true,
+    }),
+  ).toEqual({ clientId: 'ask-old', kind: 'context', resolveAroundAnchor: true });
+
+  const emptyOnlyTail = toMobileAskQuestionContextMessages([
+    { ...row('asst-empty', 21, 'assistant'), content: '   ' },
+    { ...row('u-hidden-trigger', 22, 'user'), content: '[UI_ACTION_TRIGGER] continue' },
+  ]);
+  expect(emptyOnlyTail[1]?.isSyntheticTrigger).toBe(true);
+  expect(
+    findPendingMobileAskSourceTarget(emptyOnlyTail, {
+      persistId: 'ask-old',
+      requestId: 'req-old',
+      hasUnloadedOlderHistory: true,
+    }),
+  ).toBeNull();
+
+  const syntheticTriggerPendingContext = toMobileAskQuestionContextMessages([
+    { ...row('u-hidden-trigger', 10, 'user'), content: '[UI_ACTION_TRIGGER] continue' },
+    {
+      ...row('ask-synth', 11, 'ask_user'),
+      content: { requestId: 'req-synth', status: 'pending', questions: [{ id: 'q1', question: 'Continue?' }] },
+    },
+    row('u-next', 12, 'user'),
+  ]);
+  expect(
+    findPendingMobileAskSourceTarget(syntheticTriggerPendingContext, {
+      persistId: 'ask-synth',
+      requestId: 'req-synth',
+      hasUnloadedOlderHistory: false,
+    }),
+  ).toBeNull();
+
+  const loadedAnchorWithLaterImage = toMobileAskQuestionContextMessages([
+    row('u-1', 10, 'user'),
+    { ...row('asst-1', 11, 'assistant'), content: 'Original context' },
+    {
+      ...row('ask-1', 12, 'ask_user'),
+      content: { requestId: 'req-1', status: 'pending', questions: [{ id: 'q1', question: 'Ship?' }] },
+    },
+    row('u-2', 20, 'user'),
+    { ...row('later-img-tool', 21, 'tool_use'), toolUseId: 'call-later', content: { toolName: 'image', input: {} } },
+    {
+      ...row('later-img-res', 22, 'tool_result'),
+      toolUseId: 'call-later',
+      content: JSON.stringify({ xdt_media_produced: [`cindy-media://blobs/${'e'.repeat(64)}.png`] }),
+    },
+  ]);
+  expect(
+    findPendingMobileAskSourceTarget(loadedAnchorWithLaterImage, {
+      persistId: 'ask-1',
+      requestId: 'req-1',
+      questions: [{ id: 'q1', question: 'Ship?' }],
+      hasUnloadedOlderHistory: true,
+    }),
+  ).toEqual({ clientId: 'asst-1', kind: 'context' });
+
+  expect(
+    findPendingMobileAskSourceTarget(imageTail, {
+      persistId: 'ask-live',
+      requestId: 'req-live',
+      questions: [{ id: 'q1', question: 'Use this image?' }],
+      hasUnloadedOlderHistory: false,
+    }),
+  ).toEqual({ clientId: 'new-image-tool', kind: 'image' });
 });
