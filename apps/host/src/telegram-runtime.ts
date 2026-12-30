@@ -535,7 +535,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
             ui: createDiscordUiText(imText).ui,
             log,
             supportsChannelTools: true,
-            historyMediaToolsAvailable: true,
+            historyMediaToolsAvailable: false,
           },
           companionBotId: () => readPersonalChannelChoice('discord', ports.ownerRoot).companionBotId,
         })),

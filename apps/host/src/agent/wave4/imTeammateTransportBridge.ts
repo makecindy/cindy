@@ -240,7 +240,7 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
           ui: createDiscordUiText(imText).ui,
           log,
           supportsChannelTools: true,
-          historyMediaToolsAvailable: true,
+          historyMediaToolsAvailable: false,
         },
       }),
       feishu: {

@@ -893,7 +893,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     const firstReply = () => feishuDelivered.find(value => value.includes('Fixture reply for') && value.includes('Lark first'));
     await until(() => firstReply(), readTestLog);
     assert.match(firstReply(), /\[渠道说明\].*oc_feishu_owner/);
-    assert.doesNotMatch(firstReply(), /cindy_feishu_bot/);
+    assert.match(firstReply(), /cindy_feishu_bot/);
     const feishuSessions = opened.db.prepare("SELECT id, working_dir FROM sessions WHERE source = 'feishu'").all();
     assert.equal(feishuSessions.length, 1);
     assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_0000000000000003'));
@@ -1089,8 +1089,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(discordInputs.length, 2);
     assert.match(discordInputs[1], /Discord history proof.*fixture-history\.png/);
     assert.match(discordInputs[1], /cindy_discord/);
-    assert.match(discordInputs[1], /cindy_group_history/);
-    assert.doesNotMatch(discordInputs[1], /Discord blocked channel/);
+    assert.doesNotMatch(discordInputs[1], /cindy_group_history|Discord blocked channel/);
     const guildTasks = await client.drizzle.select().from(sessions).where(eq(sessions.source, 'discord'));
     assert.deepEqual(guildTasks.map(row => row.imUserId).sort(), [
       platform.ownerUserId, `g/${platform.guildId}/${platform.allowedChannelId}`,
