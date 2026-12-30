@@ -309,6 +309,28 @@ describe('images placed in a plugin card', () => {
   it('keeps undeclared result images outside the card', () => {
     expect(show({ blocks }, false, ['1', '2'])).toEqual({ inside: 2, outside: ['1', '2'] });
   });
+  it('reads the card from the session of the tool that anchors it', () => {
+    cardHarness.read.mockImplementation((...args: unknown[]) => args[1] === 'second' && args[2] === 'card'
+      ? { spawnCallIds: [], blocks }
+      : { spawnCallIds: [], error: true });
+    try {
+      const result = (digit: string, anchor: string, inCard: boolean) => JSON.stringify({ ok: true, result: {
+        xdt_image_urls: [blob(digit)], xdt_anchor_card_id: anchor, ...(inCard ? { xdt_images_in_card: true } : {}),
+      } });
+      const items = buildMobileMessageRenderItems([
+        msg('call-a', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-a' }, { sessionId: 'first' }),
+        msg('result-a', 'tool_result', result('5', 'other', false), { toolUseId: 'call-a', sessionId: 'first' }),
+        msg('call-b', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-b' }, { sessionId: 'second' }),
+        msg('result-b', 'tool_result', result('1', 'card', true), { toolUseId: 'call-b', sessionId: 'second' }),
+      ]);
+      const host = document.createElement('div');
+      host.innerHTML = renderToStaticMarkup(<MessageRenderer items={items} remoteDeviceId="mac" />);
+      const outside = [...host.querySelectorAll('[role="button"][aria-label*=".png"]')]
+        .filter((node) => !node.closest('[data-testid="message.pluginCardImageGrid"]'))
+        .map((node) => /([0-9])\1{63}\.png/.exec(node.getAttribute('aria-label')!)![1]);
+      expect(outside).toEqual(['5']);
+    } finally { cardHarness.read.mockImplementation(() => ({})); }
+  });
   it('lists the images shown outside cards from the results alone, first result deciding', () => {
     const result = (urls: string[], inCard: boolean) => JSON.stringify({ ok: true, result: {
       xdt_image_urls: urls.map(blob), xdt_anchor_card_id: 'card', ...(inCard ? { xdt_images_in_card: true } : {}),

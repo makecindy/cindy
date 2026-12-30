@@ -9986,7 +9986,10 @@ function ToolMediaBlock({
       ))}
       {media.filter((entry) => !entry.cardId).map(renderMedia)}
       {[...mediaByCard].map(([callId, entries]) => (
-        <MediaMissingFromCard key={callId} callId={callId} sessionId={item.tools[0].source.sessionId}
+        <MediaMissingFromCard key={callId} callId={callId}
+          sessionId={cards.find((card) => card.callId === callId)?.sessionId
+            ?? item.tools.find((tool) => tool.media?.some((entry) => entry.cardId === callId))?.source.sessionId
+            ?? item.tools[0].source.sessionId}
           deviceId={actions.remoteDeviceId} media={entries} render={renderMedia} />
       ))}
     </View>
