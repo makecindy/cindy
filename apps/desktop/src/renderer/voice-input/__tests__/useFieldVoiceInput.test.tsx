@@ -93,7 +93,7 @@ import { VoiceInputButton } from '../VoiceInputButton';
 import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 
-type Trigger = { id: string; phase?: 'start' | 'tap' | 'end' };
+type Trigger = { id: string; phase?: 'start' | 'tap' | 'end' | 'cancel' };
 const events = new Set<(event: VoiceInputRendererEvent) => void>();
 const shortcuts = new Set<(event: Trigger) => void>();
 const emit = (event: VoiceInputRendererEvent) => events.forEach((listener) => listener(event));
@@ -902,5 +902,46 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       for (const ctx of createdContexts) ctx.state = 'closed';
       vi.unstubAllGlobals();
     }
+  });
+
+  it('cancels dictation started by a global shortcut press when cancel arrives, without aborting hands-free stop', async () => {
+    render(
+      <Tooltip.Provider>
+        <FieldHarness id="chord-cancel" />
+      </Tooltip.Provider>,
+    );
+    const input = screen.getByRole('textbox', { name: 'chord-cancel' });
+    input.focus();
+
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p1', phase: 'start' }));
+    });
+    expect(voiceApi.start).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('chord-cancel-voice').getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p1', phase: 'cancel' }));
+    });
+    expect(voiceApi.cancel).toHaveBeenCalledTimes(1);
+    expect(voiceApi.stop).not.toHaveBeenCalled();
+    expect(screen.getByTestId('chord-cancel-voice').getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p2', phase: 'start' }));
+    });
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p2', phase: 'tap' }));
+    });
+    expect(screen.getByTestId('chord-cancel-voice').getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p3', phase: 'start' }));
+    });
+    expect(voiceApi.stop).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p3', phase: 'cancel' }));
+    });
+    expect(voiceApi.cancel).toHaveBeenCalledTimes(1);
   });
 });

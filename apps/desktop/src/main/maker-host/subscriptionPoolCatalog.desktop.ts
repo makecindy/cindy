@@ -25,3 +25,7 @@ export function projectDesktopSubscriptionPoolCatalog(catalog: Catalog, routingC
 export function getDesktopProviderModelAccessCatalog(): Catalog {
   return projectDesktopSubscriptionPoolCatalog(getActiveCatalog(), true);
 }
+
+export function getDesktopProviderLastConfirmedCatalog(): Catalog {
+  return projectDesktopSubscriptionPoolCatalog(getActiveCatalog(), false, undefined, true);
+}

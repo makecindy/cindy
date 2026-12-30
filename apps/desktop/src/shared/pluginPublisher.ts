@@ -15,6 +15,7 @@ export interface PluginPublisherConfirmDecision {
 }
 
 export interface PublisherAudienceHint {
+  mode?: 'all' | 'edit';
   departments?: string[];
   members?: string[];
   emails?: string[];

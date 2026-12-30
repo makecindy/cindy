@@ -1,10 +1,14 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const electronPaths = vi.hoisted(() => ({ userDataDir: '' }));
 
 vi.mock('electron', () => ({
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
-  app: { getPath: () => os.tmpdir(), getAppPath: () => os.tmpdir() },
+  app: { getPath: () => electronPaths.userDataDir || os.tmpdir(), getAppPath: () => os.tmpdir() },
 }));
 vi.mock('../remote-deps.js', () => ({ getRemoteFileBrowser: vi.fn() }));
 vi.mock('../../logger', () => ({
@@ -12,6 +16,8 @@ vi.mock('../../logger', () => ({
 }));
 
 import { isWorkdirRoot } from '../../../shared/workdirPath';
+import { configureUserDataDir } from '../../userDataPath';
+import { downloadChatEntry, type ChatDownloadDeps } from '../chat-download';
 import {
   buildDevicePathUrl,
   chatFileProgressRequestId,
@@ -21,6 +27,7 @@ import {
   toWorkdirRel,
   type ChatFileDeps,
 } from '../chat-file';
+import { fetchRemoteFileToCache, findStaleCached } from '../remote-file-cache';
 
 function makeDeps(overrides: Partial<ChatFileDeps> = {}): ChatFileDeps {
   return {
@@ -339,7 +346,7 @@ describe('fetchChatFile — device 来源', () => {
       expect.any(Function),
       noop,
       abort.signal,
-      undefined,
+      { revalidate: true },
     );
   });
 
@@ -491,5 +498,103 @@ describe('fetchChatFile — 参数校验', () => {
         deps,
       ),
     ).toEqual({ ok: false, code: 'BAD_ARGS' });
+  });
+});
+
+describe('fetchChatFile — device file outside the workdir, real disk cache', () => {
+  const args = { origin: { kind: 'device' as const, deviceId: 'd1' }, workdir: '/w', absPath: '/other/status.txt' };
+  const before = 'build: FAILED';
+  const sameSize = 'build: PASSED';
+  let root: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'chat-file-cache-'));
+    electronPaths.userDataDir = root;
+    configureUserDataDir(root);
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+    electronPaths.userDataDir = '';
+  });
+
+  function device(wire: 'inline' | 'oss') {
+    const remote = { content: before, offline: false };
+    const downloadToFile = vi.fn(async (_key: string, dest: string) => writeFile(dest, remote.content));
+    const deps = makeDeps({
+      deviceMediaFetch: vi.fn(async () => {
+        if (remote.offline) throw new Error('offline');
+        const size = Buffer.byteLength(remote.content);
+        return wire === 'inline'
+          ? { ossKey: '', size, inlineBase64: Buffer.from(remote.content).toString('base64') }
+          : { ossKey: 'k1', size };
+      }),
+      downloadToFile,
+      fetchToCache: fetchRemoteFileToCache,
+      findStale: findStaleCached,
+    });
+    const open = async () => {
+      const result = await fetchChatFile(args, noop, deps);
+      if (!result.ok) throw new Error(result.message);
+      return { content: await readFile(result.cachePath, 'utf8'), stale: result.stale };
+    };
+    return { remote, deps, downloadToFile, open };
+  }
+
+  it('stores the disk cache under the per-test temporary directory', async () => {
+    const { deps } = device('inline');
+    const result = await fetchChatFile(args, noop, deps);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.cachePath.startsWith(root + path.sep)).toBe(true);
+    expect(await readFile(result.cachePath, 'utf8')).toBe(before);
+  });
+
+  it.each(['inline', 'oss'] as const)('reopen shows a rewrite with the same byte count (%s)', async (wire) => {
+    const { remote, open } = device(wire);
+    expect(await open()).toEqual({ content: before, stale: false });
+    remote.content = sameSize;
+    expect(await open()).toEqual({ content: sameSize, stale: false });
+  });
+
+  it('does not return the first copy when the size changes and then changes back', async () => {
+    const { remote, open } = device('inline');
+    await open();
+    remote.content = 'build: RUNNING...';
+    await open();
+    remote.content = sameSize;
+    expect(await open()).toEqual({ content: sameSize, stale: false });
+  });
+
+  it('download saves the current content, not the earlier copy', async () => {
+    const { remote, deps, open } = device('inline');
+    await open();
+    remote.content = sameSize;
+    const fetchFile: ChatDownloadDeps['fetchFile'] = (request, onProgress, signal) =>
+      fetchChatFile(request, onProgress, deps, signal);
+    const result = await downloadChatEntry(args, noop, {
+      ...deps,
+      downloadsDir: () => path.join(root, 'downloads'),
+      fetchFile,
+    } as unknown as ChatDownloadDeps);
+    if (!result.ok) throw new Error(result.message);
+    expect(await readFile(result.path, 'utf8')).toBe(sameSize);
+  });
+
+  it('offline keeps showing the earlier copy and marks it stale', async () => {
+    const { remote, open } = device('inline');
+    await open();
+    remote.content = sameSize;
+    remote.offline = true;
+    expect(await open()).toEqual({ content: before, stale: true });
+  });
+
+  it('a refresh that fails halfway leaves the earlier copy intact', async () => {
+    const { remote, downloadToFile, open } = device('oss');
+    await open();
+    remote.content = sameSize;
+    downloadToFile.mockImplementationOnce(async (_key, dest) => {
+      await writeFile(dest, 'build');
+      throw new Error('connection lost');
+    });
+    expect(await open()).toEqual({ content: before, stale: true });
   });
 });

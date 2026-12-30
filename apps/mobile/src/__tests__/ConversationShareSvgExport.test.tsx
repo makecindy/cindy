@@ -37,9 +37,9 @@ vi.mock("@/session/conversationShareSvgLayout", async (importOriginal) => {
   };
 });
 vi.mock("@/session/mermaidWebView", () => ({
-  MermaidDiagramWebView: ({ onSnapshot }: { onSnapshot: typeof native.snapshot }) => {
+  MermaidDiagramWebView: ({ source, onSnapshot }: { source: string; onSnapshot: typeof native.snapshot }) => {
     native.snapshot.mockImplementation(onSnapshot);
-    return null;
+    return <span data-diagram={source} />;
   },
 }));
 vi.mock("@/theme", () => ({ monoFont: "monospace", typeScale: { body: 15 } }));
@@ -113,6 +113,7 @@ vi.mock("react-native-svg", async () => {
         return createElement("section", { "data-svg": "true", "data-height": height, "data-width": width }, children);
       },
     ),
+    Circle: element,
     ClipPath: element,
     Defs: element,
     Rect: element,
@@ -294,6 +295,58 @@ describe("SVG export lifecycle", () => {
     expect(host.textContent?.replaceAll("\u00a0", " ")).toContain("next layout content");
     expect(host.textContent?.replaceAll("\u00a0", " ")).not.toContain("first layout content");
     expect(host.querySelector<HTMLElement>('[data-svg="true"]')!.dataset.width).toBe("640");
+  });
+
+  const source = "graph LR\nA-->B";
+  const block = ["```mermaid", source, "```"].join("\n");
+  const groupMessage = {
+    clientId: "graph",
+    kind: "assistant" as const,
+    author: { key: "bot", name: "Bot", avatarText: "B" },
+    body: [block, block].join("\n\n"),
+  };
+
+  it("waits for both copies of a diagram in an iOS group share", async () => {
+    await act(async () => render(390, false, [groupMessage]));
+    expect(host.querySelector("[data-diagram]")).toBeNull();
+    const { result } = await start();
+    await act(async () => loadSvgExcept());
+    expect(host.querySelector("[data-diagram]")?.getAttribute("data-diagram")).toBe(source);
+    await act(async () => native.snapshot(source, { uri: good, width: 210, height: 70 }));
+    const copies = svgNodes(good);
+    expect(copies).toHaveLength(2);
+    await act(async () => native.svgLoads.get(Number(copies[0]!.dataset.svgImage))!());
+    expect(native.barrier).toBeUndefined();
+    await act(async () => native.svgLoads.get(Number(copies[1]!.dataset.svgImage))!());
+    await act(async () => native.barrier!());
+    await expect(result).resolves.toBe("png");
+    expect(host.textContent).not.toContain("A-->B");
+  });
+
+  it("continues after a failed diagram in an iOS SVG export", async () => {
+    await act(async () => render(390, false, [{
+      ...groupMessage, body: block.replace(source, "invalid") + "\n\n" + block,
+    }]));
+    const { result } = await start();
+    await act(async () => native.snapshot("invalid", null));
+    expect(host.querySelector("[data-diagram]")?.getAttribute("data-diagram")).toBe(source);
+    await act(async () => native.snapshot(source, { uri: good, width: 210, height: 70 }));
+    await act(async () => loadSvgExcept());
+    await act(async () => native.barrier!());
+    await expect(result).resolves.toBe("png");
+    expect(host.textContent).toContain("invalid");
+    expect(svgNodes(good)).toHaveLength(1);
+  });
+
+  it("cancels an iOS SVG export while the diagram is pending", async () => {
+    await act(async () => render(390, false, [groupMessage]));
+    const { result } = await start();
+    const cancelled = expect(result).rejects.toThrow("cancelled");
+    await act(async () => loadSvgExcept());
+    expect(native.barrier).toBeUndefined();
+    await act(async () => root.render(null));
+    await cancelled;
+    expect(native.capture).not.toHaveBeenCalled();
   });
 
   it("waits for the selected diagram to decode and reuses it for repeated blocks", async () => {

@@ -356,7 +356,7 @@ export class GhostCindySlot {
     try {
       const result = await this.deps.dispatchMediaRequest(payload, {
         owner, instance: ghost?.instanceKey ?? ghostId, sessionId, isCurrent,
-        resolveAudio: async hash => {
+        resolveMedia: async hash => {
           const media = await this.deps.resolveOwnedMedia(ghostId, hash, owner);
           return isCurrent() ? media?.absPath : undefined;
         },

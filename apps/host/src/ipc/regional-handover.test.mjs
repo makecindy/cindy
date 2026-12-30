@@ -310,6 +310,9 @@ test('fixed payloads, receipts and non-sensitive WeChat results are closed sets'
     assert.ok(valid(op, result));
     assert.ok(!valid(op, { ...result, token: 'private' }));
   }
+  assert.ok(valid('wx.settings', { ...state, companionBotId: 'buddy', syncDesktopReplies: true, longTaskProcessingNotice: false }));
+  assert.ok(!valid('wx.settings', { ...state, longTaskProcessingNotice: 'no' }));
+  assert.ok(!valid('wx.settings', { ...state, syncDesktopReplies: 'no' }));
   assert.ok(!valid('wx.query', { status: 'committed', result: open }));
   for (const url of ['http://weixin.qq.com', 'https://user@weixin.qq.com', 'https://notweixin.qq.com'])
     assert.ok(!valid('wx.next', { ...open, url }));

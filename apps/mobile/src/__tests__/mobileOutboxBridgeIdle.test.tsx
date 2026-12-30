@@ -222,6 +222,35 @@ describe('MobileOutboxBridge idle streaming guard', () => {
     expect(h.deliveryRun).toHaveBeenCalledOnce();
   });
 
+  it('wakes only the refreshed session when remote history view succeeds for a pending send', async () => {
+    const { getRemoteHistoryView, mountRemoteHistoryView, clearRemoteHistoryViews } = await import('@/session/remoteHistoryViews');
+    const record = {
+      deviceId: 'pc',
+      state: 'confirming',
+      enqueueStarted: true,
+      item: { sessionId: 's-refreshed', clientId: 'c-refreshed' },
+    } as DurableOutboxRecord;
+    h.records = [record];
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    h.deliveryWake.mockClear();
+    h.deliveryRun.mockClear();
+    const source = {
+      readHistoryView: vi.fn(async () => ({ version: 1 as const, items: [], hasMore: false, nextCursor: null })),
+      readWorkDetails: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+      setHistoryExpanded: vi.fn(async () => {}),
+    };
+    const entry = getRemoteHistoryView('pc', 's-refreshed', source);
+    const release = mountRemoteHistoryView(entry, source, true);
+    try {
+      await act(async () => { await entry.view.refresh(); });
+      expect(h.deliveryWake).toHaveBeenCalledWith('pc', 's-refreshed');
+      expect(h.deliveryRun).toHaveBeenCalled();
+    } finally {
+      release();
+      clearRemoteHistoryViews();
+    }
+  });
+
   it.each([false, true])('applies the restored cancellation result unless superseded (newer push: %s)', async (newerPush) => {
     const actual = await vi.importActual<typeof import('@/session/durableOutboxDelivery')>('@/session/durableOutboxDelivery');
     const disk = new Map<string, string>();

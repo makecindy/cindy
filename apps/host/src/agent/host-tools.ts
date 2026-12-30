@@ -1,4 +1,5 @@
 import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
+import { createHostImChannelMcpProviders, type HostImChannelMcpPorts } from '../assembly/im-channel-mcps.js';
 import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
@@ -7,6 +8,7 @@ import {
 } from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { readChannelToolScope } from '../../../desktop/src/main/im/shared/channelToolScope.js';
+import fs from 'node:fs';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import { hostModelPriceOverrides } from './modelPriceOverridesCore.js';
 import type { createHostSessionControl } from './session-control.js';
@@ -95,6 +97,7 @@ interface Options {
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
+  imChannels?: Omit<HostImChannelMcpPorts, 'current' | 'profileHold' | 'getSession'>;
   t(key: string): string;
 }
 
@@ -327,7 +330,7 @@ export function createHostToolService(options: Options) {
       ...(options.sessionControl ? { sessionControl: { ...options.sessionControl, crossDeviceAvailable: false },
         sessionQueue: {
           crossDeviceAvailable: false,
-          listSessionQueue: (id: string) => options.sessionControl!.listSessionQueue(id),
+          listSessionQueue: (id: string, callerSessionId?: string) => options.sessionControl!.listSessionQueue(id, callerSessionId),
           listSessionQueuedCounts: async (ids: string[]) => {
             const counts: Record<string, number> = {};
             for (const id of ids) {
@@ -431,9 +434,20 @@ export function createHostToolService(options: Options) {
     },
   });
 
+  const imChannelMcps = options.imChannels
+    ? createHostImChannelMcpProviders({
+        ...options.imChannels,
+        current,
+        profileHold: () => options.profileHold?.() ?? null,
+        getSession: options.getSession,
+      })
+    : null;
+  if (imChannelMcps) providers.push(...imChannelMcps.providers);
+
   services.replace(providers);
   return {
     providers, terminal, services,
+    imChannelCaller: imChannelMcps?.caller ?? null,
     catalogServicesForCapabilities: () => services.projectForCapabilities(supportsPluginServer),
     hasScheduler: Boolean(options.scheduler),
     hasModelRegistry: () => (getActiveCatalog().modelRegistry ?? null) !== null,
@@ -447,7 +461,24 @@ export function createHostToolService(options: Options) {
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         modelPriceOverrides: hostModelPriceOverrides,
-        createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
+        createRuntime: (server, caller) => {
+          if (!supportsPluginServer(server)) return null;
+          const root = server === 'cindy_docs' ? ownerScopedPath(options.profileDir, options.ownerId, 'ghost-fs', caller.pluginId) : '';
+          const runtime = createProviderHostToolRuntime(providers, server, caller, root);
+          if (!runtime || !root) return runtime;
+          return {
+            describe: tool => runtime.describe(tool),
+            close: () => runtime.close(),
+            call: async (tool, args) => {
+              if (!current() || !pageCurrent()) throw new Error('PERMISSION_DENIED');
+              const held = options.profileHold?.();
+              if (held) throw holdError(held);
+              await fs.promises.mkdir(root, { recursive: true });
+              if (!current() || !pageCurrent()) throw new Error('PERMISSION_DENIED');
+              return runtime.call(tool, args);
+            },
+          };
+        },
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'
             ? 'Computer control is not connected to this Node plugin runtime.'

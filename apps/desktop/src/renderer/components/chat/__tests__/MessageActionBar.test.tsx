@@ -16,6 +16,7 @@ vi.mock('react-i18next', async importOriginal => {
   return {
     ...(await importOriginal<typeof import('react-i18next')>()),
     useTranslation: () => ({ t: (key: string, options?: { cost?: string }) => {
+      if (key === 'chat.messageActionBar.turnCostEstimatedValue') return en.chat.messageActionBar.turnCostEstimatedValue.replace('{{cost}}', options?.cost ?? '');
       if (key === 'chat.messageActionBar.videoSettlementCharged') return `Video charge ${options?.cost}`;
       const value = key.startsWith('bots.voiceMode.') ? voice[key.slice('bots.voiceMode.'.length)] : null;
       return typeof value === 'string' ? value : key;
@@ -732,6 +733,23 @@ describe('MessageActionBar', () => {
       videoSettlements: [{ model: 'video-model', currency: 'CNY', state: 'complete', chargedAmount: '0' }] }} />);
     expect(screen.queryByText('chat.messageActionBar.videoSettlementPending')).toBeNull();
     expect(screen.getByText('Video charge ¥0')).toBeTruthy();
+  });
+
+  it.each([
+    [null, 'Worth ¥0.26'],
+    ['CNY', '¥1.00 + Worth ¥0.26'],
+    ['USD', '$1.00 + Worth ¥0.26'],
+  ] as const)('labels estimated media value separately with chat currency %s', (currency, label) => {
+    const media = { amount: 0.26, currency: 'CNY', approximate: true, kind: 'value-estimate' } as const;
+    const chat = currency && { amount: 1, currency, approximate: false, kind: 'actual-cost' } as const;
+    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="image" align="left"
+      userTurnMoney={chat ? currency === 'USD' ? chat : { ...chat, amount: 1.26, approximate: true } : media}
+      userTurnCostIsEstimate={currency !== 'USD'}
+      turnUsageDetails={{ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0,
+        totalTokens: 0, cacheHitRate: null, additionalCosts: [media],
+        userTurnConversationAmounts: chat ? [chat] : undefined,
+        userTurnAmounts: currency === 'USD' && chat ? [media, chat] : undefined }} />);
+    expect(screen.getByText(label)).toBeTruthy();
   });
 
   it('renders the user-turn total and aggregated details on separate lines', () => {
