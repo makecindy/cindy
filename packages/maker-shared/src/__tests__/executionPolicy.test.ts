@@ -3,6 +3,7 @@ import {
   ExecutionPolicyIntegrityError,
   adaptAutoReviewToExecutionSubject,
   adaptCloudGroupToExecutionSubject,
+  adaptDeviceShareToExecutionSubject,
   adaptImBotToExecutionSubject,
   adaptImHookToExecutionSubject,
   adaptPeerInboxToExecutionSubject,
@@ -219,6 +220,24 @@ describe('Self Zone equality across all outlets and permission modes', () => {
         isReceiptReply: true,
       }),
     ).toEqual({ verdict: 'allow-receipt-route' });
+  });
+});
+
+describe('External Zone Golden Compatibility Matrix for shared devices', () => {
+  it.each([
+    ['plan', 'plan', 'deny'], ['plan', 'ask', 'deny'], ['plan', 'bypassPermissions', 'deny'],
+    ['ask', 'plan', 'deny'], ['ask', 'ask', 'ask'], ['ask', 'bypassPermissions', 'ask'],
+    ['bypassPermissions', 'plan', 'deny'], ['bypassPermissions', 'ask', 'deny'],
+    ['bypassPermissions', 'bypassPermissions', 'allow'],
+  ] as const)('limits %s to the grant %s', (mode, maximum, expected) => {
+    const subject = adaptDeviceShareToExecutionSubject({ mode, maximum });
+    expect(subject).toMatchObject({
+      zone: 'external', surface: 'device-share-guest',
+      policy: { tier: expected === 'allow' ? 'trusted' : expected === 'ask' ? 'ask-guest' : 'read-only' },
+    });
+    for (const capability of ALL_CAPABILITIES) {
+      expect(evaluateCapabilityPolicy(subject, capability).verdict).toBe(capability === 'workspaceWrite' ? expected : 'deny');
+    }
   });
 });
 

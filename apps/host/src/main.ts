@@ -1,6 +1,7 @@
 import './boot-env.js';
 import './boot-settings.js';
 import './boot-cli.js';
+import { createDeviceShareSessionPorts } from '../../desktop/src/main/device-link/deviceShareSessionCore.js';
 import { currentUnattended, serviceStatus } from './unattended/cli.ts';
 import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
@@ -2699,6 +2700,17 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       onWorktreeChanged: hibernation.onWorktreeChanged,
       llamaCppPreflight: localModels.forGraph(),
       deviceLink: () => deviceLink,
+      deviceShareSession: createDeviceShareSessionPorts({
+        profile: ownerScopedPath(dataDir, ownerId),
+        getSession: id => agentGraph?.maker.getSession(id),
+        current: () => activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending(),
+        async invoke(shareId, request) {
+          if (!deviceLink) throw new Error('DEVICE_SHARE_UNAVAILABLE');
+          return deviceLink.invokeDeviceShare(shareId, request);
+        },
+        request: (session, request, signal, isCurrent) =>
+          interactionBroker.requestHost(session.id, request, signal, { session, isCurrent }),
+      }),
       sharedModels: {
         source: sharedModelSource,
         realm: hostAccountRealm,
@@ -7182,6 +7194,7 @@ function startDeviceLink(): void {
     unattended: !!unattended,
     maintenance,
     remotePluginCalls: () => pluginGateway,
+    deviceShare: { services: hostWiringServices, endpointDir: layout.configDir },
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
