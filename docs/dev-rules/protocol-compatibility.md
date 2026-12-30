@@ -169,9 +169,9 @@ Desktop 在 BYOK v3 目录请求头中声明 `byok_media_passthrough`，只接�
 
 ## 远端 Agent 技能与个人配置内容缓存
 
-- `maker:remote-agent:v1` 的 `caps` 响应追加可选字段 `personalFileCache?: { digests: Record<string, string>; managedDigests?: Record<string, string> }`，按控制端隔离上报执行端已落盘缓存的个人技能/配置包（三段路径键 → 64 位 SHA-256）及未本地安装的托管技能（`plugin:skill` → 64 位 SHA-256）。`open` 载荷追加可选 `acceptsCacheMiss?: true`，`personal` 追加可选 `cachedBundles?: Array<{ key: string; digest: string }>`；错误码集合追加 `REMOTE_AGENT_CACHE_MISS`。
-- 新控制端与新执行端协商时，命中的个人包改以 `cachedBundles` 引用并省略对应 `personal.files`，命中的缓存托管技能沿用 `managedSkills[].reuse = true` 并携带 `acceptsCacheMiss: true`。执行端在授权通过后按控制端缓存还原并做哈希与路径校验（访客经 `guestInstructionAsset` 清洗），任一缓存失效时返回 `REMOTE_AGENT_CACHE_MISS`，控制端自动以全量文件重发一次 `open`。
-- 供应商组中转（`relay` 存在）绝不读写目标成员的控制端缓存且拒绝携带 `cachedBundles`，避免跨访客串缓存；中转入口先在自身控制端缓存展开再转发给成员。`forget` 与 `purgeControllers` 同步清理对应控制端缓存目录。
+- `maker:remote-agent:v1` 的 `caps` 响应仅对同账号所有者直连控制端（`trust === 'owner'`）追加可选字段 `personalFileCache?: { digests: Record<string, string>; managedDigests?: Record<string, string> }`，按控制端隔离上报执行端已落盘缓存的个人技能/配置包（三段路径键 → 64 位 SHA-256）及未本地安装的托管技能（`plugin:skill` → 64 位 SHA-256）。`open` 载荷追加可选 `acceptsCacheMiss?: true`，`personal` 追加可选 `cachedBundles?: Array<{ key: string; digest: string }>`；错误码集合追加 `REMOTE_AGENT_CACHE_MISS`。
+- 新控制端与新执行端协商时，命中的个人包改以 `cachedBundles` 引用并省略对应 `personal.files`，命中的缓存托管技能沿用 `managedSkills[].reuse = true` 并携带 `acceptsCacheMiss: true`。执行端在授权通过后按控制端缓存还原并做哈希、路径与预算校验，任一缓存失效或超预算时返回 `REMOTE_AGENT_CACHE_MISS`，控制端自动以全量文件（同时保留主机自有已装技能 `managedSkills.digests`）重发一次 `open`。
+- 访客（`trust === 'guest'`）与供应商组中转（`relay` 存在）绝不声明 `personalFileCache`、绝不读写 `skill-cache` 持久化缓存且拒绝携带 `cachedBundles`，从根源保持共享访客的零持久化隐私边界。
 - 滚动兼容：新控制端连接未声明 `personalFileCache` 的旧执行端时不发送 `cachedBundles` 或 `acceptsCacheMiss`，沿用原全量上传；旧控制端连接新执行端时忽略 `personalFileCache`，仍照常全量上传且仅在 `managedSkills.digests` 命中执行端本地安装技能时复用。无新增中转帧、独立 IPC 通道或数据库迁移。
 
 

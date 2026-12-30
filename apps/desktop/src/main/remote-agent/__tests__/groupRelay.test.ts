@@ -1618,12 +1618,8 @@ describe('provider group relay for shared users', () => {
       const directRunId = runId(), relayRunId = runId();
       await host.handle(OWNER_DEVICE, grant('share-a', 'member-a', 'guest-pc'));
       await host.handle(OWNER_DEVICE, grant('share-b', 'member-b', 'other-pc', 1, 'task-other'));
-      await open(peer, 'task-direct', {
-        personal: { files: [{ path: '.claude/skills/private/SKILL.md', data: Buffer.from('peer secret').toString('base64') }] },
-      }, directRunId);
-      await open(other, 'task-other', {
-        personal: { files: [{ path: '.claude/skills/private/SKILL.md', data: Buffer.from('other secret').toString('base64') }] },
-      });
+      await open(peer, 'task-direct', {}, directRunId);
+      await open(other, 'task-other');
       await open(peer, 'task-relay', { relay: relayKeyFor(peer) }, relayRunId);
       await waitFor(() => started.length === 3);
       const directHome = started.find((item) => item.input.hostSessionId === hostSessionIdFor(peer, 'task-direct'))!.input.guestHome!;
@@ -1631,16 +1627,11 @@ describe('provider group relay for shared users', () => {
       const relayScope = `${peer}\0relay:${relayKeyFor(peer)}`;
       const relayHome = started.find((item) => item.input.hostSessionId === hostSessionIdFor(relayScope, 'task-relay'))!.input.guestHome!;
       const peerHash = createHash('sha256').update(peer).digest('hex').slice(0, 16);
-      const otherHash = createHash('sha256').update(other).digest('hex').slice(0, 16);
       const base = path.join(root, 'direct-member');
       const directWorkspace = path.join(base, 'workspaces', peerHash, hostSessionIdFor(peer, 'task-direct'));
       const directAttachments = path.join(base, 'attachments', peerHash, directRunId);
-      const directSkillCache = path.join(base, 'skill-cache', peerHash);
-      const otherSkillCache = path.join(base, 'skill-cache', otherHash);
       const relayWorkspace = path.join(base, 'workspaces', peerHash, hostSessionIdFor(relayScope, 'task-relay'));
       const relayAttachments = path.join(base, 'attachments', peerHash, relayRunId);
-      expect(fs.existsSync(directSkillCache)).toBe(true);
-      expect(fs.existsSync(otherSkillCache)).toBe(true);
       host.dispose();
       await waitFor(() => !fs.existsSync(directWorkspace) && !fs.existsSync(relayWorkspace)
         && !fs.existsSync(directAttachments) && !fs.existsSync(relayAttachments));
@@ -1660,8 +1651,6 @@ describe('provider group relay for shared users', () => {
       expect(fs.existsSync(relayHome)).toBe(true);
       expect(fs.existsSync(directWorkspace)).toBe(false);
       expect(fs.existsSync(directAttachments)).toBe(false);
-      expect(fs.existsSync(directSkillCache)).toBe(false);
-      expect(fs.existsSync(otherSkillCache)).toBe(true);
       expect(fs.existsSync(relayWorkspace)).toBe(true);
       expect(fs.existsSync(relayAttachments)).toBe(true);
       expect(purge).toHaveBeenCalledWith(expect.arrayContaining([hostSessionIdFor(peer, 'task-direct')]),

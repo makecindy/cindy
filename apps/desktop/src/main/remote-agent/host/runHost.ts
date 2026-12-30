@@ -3430,7 +3430,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   async function hydrateSkillCache(
     controller: string,
-    trust: RemoteAgentControllerTrust,
     payload: RemoteAgentOpenPayload,
   ): Promise<{
     payload: RemoteAgentOpenPayload;
@@ -3449,26 +3448,22 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           fail('REMOTE_AGENT_CACHE_MISS', 'cached personal files are no longer available');
         }
         usedPersonalKeys.push(bundle.key);
-        const expanded: RemoteAgentWireFile[] = [];
-        for (const file of cached) {
-          expanded.push(...(trust === 'guest' ? guestInstructionAsset(file) : [file]));
-        }
-        const addBytes = expanded.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
-        if (files.length + expanded.length > REMOTE_AGENT_MAX_PERSONAL_FILES
+        const addBytes = cached.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
+        if (files.length + cached.length > REMOTE_AGENT_MAX_PERSONAL_FILES
           || totalFileBytes + addBytes > REMOTE_AGENT_SYNC_TOTAL_BYTES) {
           if (payload.acceptsCacheMiss === true) {
             fail('REMOTE_AGENT_CACHE_MISS', 'cached personal files exceed sync budget');
           }
           continue;
         }
-        files.push(...expanded);
+        files.push(...cached);
         totalFileBytes += addBytes;
       }
     }
     let managedSkills = payload.personal.managedSkills;
     const managedFiles = payload.personal.managedFiles ? [...payload.personal.managedFiles] : [];
     if (managedSkills?.some((skill) => skill.reuse)) {
-      const own = await ownManagedSkills(trust === 'guest');
+      const own = await ownManagedSkills(false);
       let managedBytes = managedFiles.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
       const nextManagedSkills: RemoteAgentWireManagedSkill[] = [];
       for (const skill of managedSkills) {
@@ -3491,11 +3486,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           continue;
         }
         usedManagedCommands.push(skill.command);
-        const expanded: RemoteAgentWireFile[] = [];
-        for (const entry of cachedManaged) {
-          const wireFile: RemoteAgentWireFile = { path: `${skill.dir}/${entry.relative}`, data: entry.data };
-          expanded.push(...(trust === 'guest' ? guestInstructionAsset(wireFile) : [wireFile]));
-        }
+        const expanded: RemoteAgentWireFile[] = cachedManaged.map((entry) => ({
+          path: `${skill.dir}/${entry.relative}`,
+          data: entry.data,
+        }));
         const addBytes = expanded.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
         if (managedFiles.length + expanded.length <= MAX_MANAGED_SKILL_FILES
           && managedBytes + addBytes <= MAX_MANAGED_SKILL_BYTES) {
@@ -5085,10 +5079,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       directPaths.push(...[...workspaceIds].map((id) => path.join(deps.runsRoot, 'workspaces', prefix, id)),
         ...[...attachmentIds].map((id) => path.join(deps.runsRoot, 'attachments', prefix, id)));
     }
-    const skillCacheScopes = new Set([
-      ...[...controllers].map((controller) => controllerDir(controller)),
-      ...[...directControllers].map((controller) => controllerDir(controller)),
-    ]);
     const targets = [
       ...[...controllers].flatMap((controller) => ['workspaces', 'attachments'].map((dir) => path.join(deps.runsRoot, dir, controllerDir(controller)))),
       ...directPaths,
@@ -5096,13 +5086,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       ...[...scopes].map((scope) => workspaceLayouts.forget(controllerDir(scope))),
     ];
     guard?.();
-    const removals = [
-      ...targets.map((target) => {
-        const removal = fsp.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-        return strict ? removal : removal.catch(() => undefined);
-      }),
-      ...[...skillCacheScopes].map((scopeDir) => skillCache.forget(scopeDir, strict)),
-    ];
+    const removals = targets.map((target) => {
+      const removal = fsp.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      return strict ? removal : removal.catch(() => undefined);
+    });
     if (guard) {
       const failed = (await Promise.allSettled(removals)).find((result) => result.status === 'rejected');
       if (failed) throw failed.reason;
@@ -5854,7 +5841,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const guest = trustOf(controller) === 'guest';
         const poolGuest = isAgentNetPoolGuest(controller);
         const managedSkillDigests = await ownManagedSkillDigests(guest);
-        const cachedSkillDigests = await skillCache.listDigests(controllerDir(controller));
+        const cachedSkillDigests = guest ? null : await skillCache.listDigests(controllerDir(controller));
         const limits = deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS;
         const caps: RemoteAgentCaps = {
           ...(companyExecutionReporting()?.available() && { companyTokenReporting: true as const }),
@@ -5893,10 +5880,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(guest && deps.reshare && (deps.reshare.canUse?.(controller) ?? true) ? { reshareConsent: true } : {}),
           ...(guest && deps.reshare && (deps.reshare.canUse?.(controller) ?? true) ? { reshareBatch: true } : {}),
           managedSkills: { digests: managedSkillDigests },
-          personalFileCache: {
-            digests: cachedSkillDigests.personal,
-            ...(Object.keys(cachedSkillDigests.managed).length ? { managedDigests: cachedSkillDigests.managed } : {}),
-          },
+          ...(cachedSkillDigests ? {
+            personalFileCache: {
+              digests: cachedSkillDigests.personal,
+              ...(Object.keys(cachedSkillDigests.managed).length ? { managedDigests: cachedSkillDigests.managed } : {}),
+            },
+          } : {}),
         };
         return caps;
       }
@@ -5922,9 +5911,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
             }
-            if (deps.directGuestExecution.forget(controller, peer, request.directGuest.cleanupEpoch)) {
-              await skillCache.forget(controllerDir(peer), true);
-            }
+            deps.directGuestExecution.forget(controller, peer, request.directGuest.cleanupEpoch);
             return {};
           }
           if (record.controller !== peer || record.relay || record.directOwnerDeviceId !== controller
@@ -6068,7 +6055,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (reshareKey) fail('REMOTE_AGENT_RESHARE_NOT_ALLOWED', 'the owner of this computer has not agreed to this user');
           failProviderNotAllowed();
         }
-        const rawPersonalForCache = !relayKey ? payload.personal : null;
+        const rawPersonalForCache = trust === 'owner' && !relayKey ? payload.personal : null;
         if (trust === 'guest') {
           if (payload.virtualWorkspace !== true) {
             fail('REMOTE_AGENT_UNSUPPORTED', 'shared users need the virtual workspace; update Cindy on the other computer');
@@ -6125,12 +6112,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           managedFiles?: readonly RemoteAgentWireFile[];
           usedManagedCommands: readonly string[];
         } | null = null;
-        if (relayKey) {
+        if (trust !== 'owner' || relayKey) {
           if (payload.personal.cachedBundles?.length) {
-            fail('REMOTE_AGENT_INVALID', 'relayed open payload cannot reference cached personal bundles');
+            fail('REMOTE_AGENT_INVALID', 'cached personal bundles are only supported for direct owner sessions');
           }
         } else if (rawPersonalForCache) {
-          const hydrated = await hydrateSkillCache(controller, trust, payload);
+          const hydrated = await hydrateSkillCache(controller, payload);
           payload = hydrated.payload;
           skillCachePersist = {
             personalFiles: rawPersonalForCache.files,
@@ -6586,7 +6573,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       textJobs.cancel(match);
       await purgeGuests((run) => match(run.controller), (record) => match(record.controller), true,
         undefined, undefined, requireComplete, guard);
-      await skillCache.purgeMatching(match, requireComplete);
     },
     activeControllers(): string[] {
       return [...runs.values()].filter((run) => run.closedAt === undefined && !run.closing).map((run) => run.controller);
