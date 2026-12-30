@@ -112,8 +112,32 @@ async function copyDirectoryVerified(srcDir: string, dstDir: string): Promise<vo
 async function writeAtomicJson(filePath: string, value: unknown, mode = 0o600): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  await fs.writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode });
-  await fs.rename(tmp, filePath);
+  try {
+    await fs.writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode });
+    await fs.rename(tmp, filePath);
+  } catch (err) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+async function removeLinkIfExists(linkPath: string): Promise<void> {
+  try {
+    await fs.unlink(linkPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT') return;
+    if (process.platform === 'win32') {
+      try {
+        await fs.rmdir(linkPath);
+        return;
+      } catch (rmdirErr) {
+        if ((rmdirErr as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return;
+        throw rmdirErr;
+      }
+    }
+    throw err;
+  }
 }
 
 async function swapSymlinkAtomic(linkPath: string, targetPath: string): Promise<void> {
@@ -309,8 +333,9 @@ export class VersionedDaemonStore {
       await writeAtomicJson(this.paths.previousPointerFile, { version: prevVersion }, 0o600);
     }
 
-    await swapSymlinkAtomic(this.paths.currentLink, targetDir);
-    await writeAtomicJson(this.paths.currentPointerFile, { version: targetVersion }, 0o600);
+    const priorCurrentTarget = prevExists
+      ? prevDir
+      : await fs.readlink(this.paths.currentLink).catch(() => null);
 
     const next: PersistedUpgradeRecord = {
       ...record,
@@ -320,6 +345,26 @@ export class VersionedDaemonStore {
       applyAttempts: 0,
     };
     await this.writeUpgradeRecord(next);
+
+    try {
+      await swapSymlinkAtomic(this.paths.currentLink, targetDir);
+      await writeAtomicJson(this.paths.currentPointerFile, { version: targetVersion }, 0o600);
+    } catch (err) {
+      let linkRestored = false;
+      try {
+        if (priorCurrentTarget !== null) {
+          await swapSymlinkAtomic(this.paths.currentLink, priorCurrentTarget);
+        } else {
+          await removeLinkIfExists(this.paths.currentLink);
+        }
+        linkRestored = true;
+      } catch {
+      }
+      if (linkRestored) {
+        await this.writeUpgradeRecord(record).catch(() => {});
+      }
+      throw err;
+    }
 
     return {
       activatedVersion: targetVersion,
