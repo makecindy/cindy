@@ -466,6 +466,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
   const own = (connection: DeviceLinkClient): PeerLinks => ((connection as unknown) === target ? router : connection);
   const router: PeerLinks = {
     ...delegate(target, OWNED_BY_CONNECTION),
+    hasOfflineDirectPath: (dst) => target.connectionFor(dst).hasOfflineDirectPath(dst),
     onPeerTransportReset: (cb: (change: DeviceLinkPeerTransportReset) => void) =>
       target.onPeerTransportReset((change) => {
         if (targetIsSuperseded(change.deviceId)) return;
