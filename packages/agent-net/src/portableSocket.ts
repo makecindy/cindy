@@ -418,6 +418,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       || next.identity.deviceId !== previous.identity.deviceId || next.identity.signingKey !== previous.identity.signingKey
       || next.identity.transportKey !== previous.identity.transportKey) throw new Error('AGENT_NET_IDENTITY_CHANGED');
     this.options.client = next;
+    this.closeRetiredUplinks();
     const old = this.uplink; this.uplink = null; this.lastRelayConnectMs = null; this.clearRecoveryCheck(); old?.close();
     if (this.ready) this.acknowledgeHello(false);
     if (this.reconnect) { clearTimeout(this.reconnect); this.reconnect = null; }
@@ -1185,6 +1186,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     unrefTimer(timer);
     this.retiredUplinks.set(uplink, timer);
   }
+  private closeRetiredUplinks(): void {
+    const retired = [...this.retiredUplinks];
+    this.retiredUplinks.clear();
+    for (const [uplink, timer] of retired) { clearTimeout(timer); uplink.close(); }
+  }
   private lastAckCapabilitiesKey: string | null = null;
   private acknowledgeHello(force = true): void {
     const capabilities = [
@@ -1774,8 +1780,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (this.reconnect) clearTimeout(this.reconnect);
     this.reconnect = null; this.relayConnectAttempts = 0; this.lastRelayConnectMs = null; this.uplink?.close(); this.uplink = null;
     clearTimeout(this.switchTimer);
-    for (const [uplink, timer] of this.retiredUplinks) { clearTimeout(timer); uplink.close(); }
-    this.retiredUplinks.clear();
+    this.closeRetiredUplinks();
     for (const peer of this.peers.values()) { if (peer.presenceWait) clearTimeout(peer.presenceWait); peer.channel.close(); }
     this.peers.clear(); this.drainingChannels.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.initialDialFailures.clear(); this.pendingInitialRetryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear();
     const transportClosed = this.transport?.close() ?? Promise.resolve();

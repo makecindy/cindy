@@ -31,9 +31,11 @@ async function openSocket(first: Uplink, { guest = false } = {}) {
     new Promise<Uplink>((resolve, reject) => { attempts.push({ resolve, reject }); }));
   const callbacks = { onRelayConnected: vi.fn(), onRelayClosed: vi.fn(), onRelayReplaced: vi.fn() };
   const received: string[] = [], networkChanged = vi.fn(), closed = vi.fn();
+  const client = { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: guest ? peerIdentity : local, connect,
+    ...(delegation ? { delegation } : {}) };
+  const renewedClient = () => ({ ...client, delegation: createDelegation(local, bootstrap.ownerCertificate, { guest: peerIdentity, kind: 'provider-share', resourceId: 'share' }) });
   const opening = AgentNetSocket.openWithBindings({
-    client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: guest ? peerIdentity : local, connect,
-      ...(delegation ? { delegation } : {}) },
+    client,
     userId: bootstrap.ownerCertificate.subject, ...callbacks,
     bindings: { verifyCertificate, verifyDelegation, createTransport: async (options: TransportOptions) => {
       options.relay!.uplink.onDatagram((_id, data) => { received.push(Buffer.from(data).toString()); });
@@ -46,7 +48,7 @@ async function openSocket(first: Uplink, { guest = false } = {}) {
   const socket = await opening;
   socket.on('close', closed);
   socket.send(JSON.stringify({ v: 1, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
-  return { socket, connect, attempts, received, networkChanged, closed, peer, ...callbacks };
+  return { socket, connect, attempts, received, networkChanged, closed, peer, renewedClient, ...callbacks };
 }
 
 it('opens the next relay connection before it retires the announced one', async () => {
@@ -250,5 +252,52 @@ it.each([4409, 1012, 1006, 4408])('stays on the next connection when the one bei
     expect(socket.relayConnected()).toBe(true);
     expect(connect).toHaveBeenCalledTimes(2);
     for (const callback of [onRelayClosed, onRelayReplaced]) expect(callback).not.toHaveBeenCalled();
+  } finally { socket.close(); }
+});
+
+it.each([4408, 4410])('keeps a renewed guest session when the connection retired under the old grant ends with %i', async code => {
+  const first = makeUplink(), second = makeUplink(), renewed = makeUplink();
+  const { socket, attempts, closed, renewedClient, onRelayClosed } = await openSocket(first, { guest: true });
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    first.emit('reconnect');
+    await vi.advanceTimersByTimeAsync(0);
+    attempts[1]!.resolve(second);
+    await vi.advanceTimersByTimeAsync(0);
+    const renewal = socket.replaceClient(renewedClient());
+    expect(first.close).toHaveBeenCalledOnce();
+    attempts[2]!.resolve(renewed);
+    await renewal;
+    first.emit('close', code);
+    second.emit('close', code);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(socket.relayConnected()).toBe(true);
+    expect(renewed.close).not.toHaveBeenCalled();
+    for (const callback of [onRelayClosed, closed]) expect(callback).not.toHaveBeenCalled();
+  } finally { socket.close(); }
+});
+
+it.each([
+  ['AGENT_NET_UPGRADE_403', 4403], ['AGENT_NET_CLOSED_4408', 4408],
+])('keeps the working connection when the next one is refused with %s, and reports the refusal once it ends', async (refusal, code) => {
+  const first = makeUplink();
+  const { socket, attempts, closed, connect, onRelayClosed } = await openSocket(first, { guest: true });
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    first.emit('reconnect');
+    await vi.advanceTimersByTimeAsync(0);
+    attempts[1]!.reject(new Error(refusal));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(socket.relayConnected()).toBe(true);
+    for (const callback of [onRelayClosed, closed]) expect(callback).not.toHaveBeenCalled();
+    first.emit('close', 1012);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(connect).toHaveBeenCalledTimes(3);
+    attempts[2]!.reject(new Error(refusal));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(onRelayClosed.mock.calls.map(call => call[0])).toEqual([1012, code]);
+    expect(onRelayClosed.mock.calls[1]![3]).toMatchObject({ id: expect.any(String), expiresAt: expect.any(Number) });
+    expect(closed).toHaveBeenCalledOnce();
+    expect(connect).toHaveBeenCalledTimes(3);
   } finally { socket.close(); }
 });
