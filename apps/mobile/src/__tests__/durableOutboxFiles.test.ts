@@ -36,6 +36,7 @@ vi.mock('expo-file-system', () => ({ Directory: class {
   delete() { fs.removeStage(); }
 } }));
 import {
+  clearAllOutboxFiles,
   durableOutboxDirectory,
   durableOutboxUploadUri,
   retainOutboxFile,
@@ -290,5 +291,16 @@ describe("outbox-owned attachment bytes", () => {
         fileName: "../other/file.jpg",
       } as DurableUpload),
     ).toThrow("OUTBOX_FILE_INVALID");
+  });
+  it("clears both outbox attachment directories and resets initialization flags", async () => {
+    await initializeOutboxFiles();
+    initializeComposerAttachmentStage();
+    fs.deleteAsync.mockClear();
+    fs.removeStage.mockClear();
+    await clearAllOutboxFiles();
+    expect(fs.deleteAsync).toHaveBeenCalledWith("file:///sandbox/Documents/message-outbox/", { idempotent: true });
+    expect(fs.deleteAsync).toHaveBeenCalledWith("file:///sandbox/Documents/outbox-attachment-stage/", { idempotent: true });
+    initializeComposerAttachmentStage();
+    expect(fs.removeStage).toHaveBeenCalledTimes(1);
   });
 });

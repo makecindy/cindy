@@ -1142,16 +1142,14 @@ export async function updateManagedHostFields(
   const existing = existingBytes.toString('utf8');
   assertManagedConfigOwnership(existing);
   if (!existing) throw new Error(`managed SSH host not found: ${host.id}`);
-  const parsed = SSHConfig.parse(existing) as SshConfigSection[];
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+  const parsed = SSHConfig.parse(ensureTrailingNewline(existing, eol)) as SshConfigSection[];
   const section = findSingleHostSection(parsed, host.id);
   if (!section?.config) throw new Error(`managed SSH host not found or ambiguous: ${host.id}`);
-  projectManagedFields(section, host, existing.includes('\r\n') ? '\r\n' : '\n');
-  await writeAtomicPreservingTarget(
-    managedConfigPath,
-    (parsed as unknown as { toString(): string }).toString(),
-    existing,
-    assertCurrent,
-  );
+  projectManagedFields(section, host, eol);
+  const next = (parsed as unknown as { toString(): string }).toString();
+  assertManagedHostRoundTrip(next, host);
+  await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent);
 }
 
 export async function renameManagedHost(
@@ -1168,18 +1166,16 @@ export async function renameManagedHost(
   const existing = existingBytes.toString('utf8');
   assertManagedConfigOwnership(existing);
   if (!existing) throw new Error(`managed SSH host not found: ${fromAlias}`);
-  const parsed = SSHConfig.parse(existing) as SshConfigSection[];
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+  const parsed = SSHConfig.parse(ensureTrailingNewline(existing, eol)) as SshConfigSection[];
   const section = findSingleHostSection(parsed, fromAlias);
   if (!section?.config) throw new Error(`managed SSH host not found or ambiguous: ${fromAlias}`);
   if (findAnyHostSection(parsed, host.id)) throw new Error(`host already exists in managed SSH config: ${host.id}`);
   section.value = host.id;
   section.quoted = false;
-  projectManagedFields(section, host, existing.includes('\r\n') ? '\r\n' : '\n');
+  projectManagedFields(section, host, eol);
   const next = (parsed as unknown as { toString(): string }).toString();
-  const reparsed = SSHConfig.parse(next) as SshConfigSection[];
-  if (!findSingleHostSection(reparsed, host.id) || findAnyHostSection(reparsed, fromAlias)) {
-    throw new Error(`managed SSH host rename did not round-trip: ${fromAlias}`);
-  }
+  assertManagedHostRoundTrip(next, host, fromAlias);
   await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent);
 }
 
@@ -1223,10 +1219,11 @@ export async function upsertHost(host: HostConfig, filePath: string): Promise<vo
 export async function updateHostFields(host: HostConfig, filePath: string): Promise<void> {
   const existing = await readRawConfig(filePath);
   if (!existing) return upsertHost(host, filePath);
-  const parsed = SSHConfig.parse(existing) as SshConfigSection[];
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+  const parsed = SSHConfig.parse(ensureTrailingNewline(existing, eol)) as SshConfigSection[];
   const section = findHostSection(parsed, host.id);
   if (!section?.config) return upsertHost(host, filePath);
-  projectManagedFields(section, host, existing.includes('\r\n') ? '\r\n' : '\n');
+  projectManagedFields(section, host, eol);
   await writeAtomicPreservingTarget(
     filePath,
     (parsed as unknown as { toString(): string }).toString(),
@@ -1246,7 +1243,26 @@ export async function removeHost(alias: string, filePath: string): Promise<void>
   );
 }
 
-function projectManagedFields(section: SshConfigSection, host: HostConfig, eol: string): void {
+function ensureTrailingNewline(content: string, eol: string): string {
+  if (!content || content.endsWith('\n')) return content;
+  return content.endsWith('\r') ? `${content}\n` : `${content}${eol}`;
+}
+
+function ensureLineBreakBeforeInsert(
+  section: SshConfigSection,
+  children: SshConfigSection[],
+  insertIndex: number,
+  eol: string,
+): void {
+  const previous = insertIndex > 0 ? children[insertIndex - 1] : section;
+  if (!previous) return;
+  const after = previous.after ?? '';
+  if (!after.endsWith('\n')) {
+    previous.after = after.endsWith('\r') ? `${after}\n` : `${after}${eol}`;
+  }
+}
+
+function desiredManagedDirectives(host: HostConfig): Array<[string, string | null]> {
   const hasIdentity = !!host.identityFile;
   const pinned = host.hostKeyAlias !== undefined;
   const desired: Array<[string, string | null]> = [
@@ -1265,8 +1281,76 @@ function projectManagedFields(section: SshConfigSection, host: HostConfig, eol: 
       ['CheckHostIP', host.strictHostKeyChecking ? 'no' : null],
     );
   }
-  for (const [name, value] of desired) applyDirective(section, name, value, eol);
+  return desired;
+}
+
+function projectManagedFields(section: SshConfigSection, host: HostConfig, eol: string): void {
+  for (const [name, value] of desiredManagedDirectives(host)) applyDirective(section, name, value, eol);
   applyAuthMarker(section, host.authMethod, eol);
+}
+
+function assertManagedHostRoundTrip(
+  next: string,
+  host: HostConfig,
+  removedAlias?: string,
+): void {
+  const fail = (): never => {
+    if (removedAlias !== undefined) {
+      throw new Error(`managed SSH host rename did not round-trip: ${removedAlias}`);
+    }
+    throw new Error(`managed SSH host update did not round-trip: ${host.id}`);
+  };
+  if (!hasManagedConfigMarker(next)) fail();
+  const reparsed = SSHConfig.parse(next) as SshConfigSection[];
+  if (!findSingleHostSection(reparsed, host.id)) fail();
+  if (removedAlias !== undefined && findAnyHostSection(reparsed, removedAlias)) fail();
+
+  let inTargetHost = false;
+  let targetHostCount = 0;
+  const markers: AuthMarker[] = [];
+  const directives = new Map<string, Array<{ raw: string; words: string[] }>>();
+
+  for (const line of next.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('#')) {
+      if (inTargetHost) {
+        const marker = parseAuthMarker(trimmed);
+        if (marker) markers.push(marker);
+      }
+      continue;
+    }
+    const directive = parseDirectiveLine(trimmed);
+    if (!directive) continue;
+    if (directive.keyword === 'host') {
+      const patterns = splitWords(directive.value);
+      if (removedAlias !== undefined && patterns.includes(removedAlias)) fail();
+      inTargetHost = patterns.length === 1 && patterns[0] === host.id;
+      if (inTargetHost) targetHostCount += 1;
+      continue;
+    }
+    if (directive.keyword === 'match') {
+      inTargetHost = false;
+      continue;
+    }
+    if (!inTargetHost) continue;
+    const entries = directives.get(directive.keyword) ?? [];
+    entries.push({ raw: directive.value, words: splitWords(directive.value) });
+    directives.set(directive.keyword, entries);
+  }
+
+  if (targetHostCount !== 1) fail();
+  if (markers.length !== 1 || markers[0] !== host.authMethod) fail();
+  for (const [name, expected] of desiredManagedDirectives(host)) {
+    const entries = directives.get(name.toLowerCase()) ?? [];
+    if (expected === null) {
+      if (entries.length !== 0) fail();
+      continue;
+    }
+    if (entries.length !== 1) fail();
+    const entry = entries[0]!;
+    if (entry.words.length > 1 || firstWordOrRaw(entry.raw) !== expected) fail();
+  }
 }
 
 function findAnyHostSection(parsed: SshConfigSection[], alias: string): SshConfigSection | null {
@@ -1335,6 +1419,7 @@ function applyDirective(
     next.push(child);
   }
   if (!found) {
+    ensureLineBreakBeforeInsert(section, next, next.length, eol);
     next.push({
       type: SSH_CONFIG_DIRECTIVE_TYPE,
       before: '  ',
@@ -1354,16 +1439,28 @@ function applyAuthMarker(
   eol: string,
 ): void {
   const children = section.config ?? [];
-  const next = children.filter((child) => !(child.type === SSH_CONFIG_COMMENT_TYPE
-    && (child.content ?? '').trim().startsWith(AUTH_MARKER_PREFIX)));
+  const next: SshConfigSection[] = [];
+  for (const child of children) {
+    if (child.type === SSH_CONFIG_COMMENT_TYPE
+      && (child.content ?? '').trim().startsWith(AUTH_MARKER_PREFIX)) {
+      const previous = next[next.length - 1] ?? section;
+      if ((child.after ?? '').endsWith('\n') && !(previous.after ?? '').endsWith('\n')) {
+        previous.after = `${previous.after ?? ''}${child.after}`;
+      }
+      continue;
+    }
+    next.push(child);
+  }
   const identityIndex = next.findIndex((child) => child.param?.toLowerCase() === 'identityfile');
+  const insertIndex = identityIndex >= 0 ? identityIndex : next.length;
+  ensureLineBreakBeforeInsert(section, next, insertIndex, eol);
   const marker: SshConfigSection = {
     type: SSH_CONFIG_COMMENT_TYPE,
     before: '  ',
     after: eol,
     content: `${AUTH_MARKER_PREFIX}${method}`,
   };
-  next.splice(identityIndex >= 0 ? identityIndex : next.length, 0, marker);
+  next.splice(insertIndex, 0, marker);
   section.config = next;
 }
 
