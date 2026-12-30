@@ -140,8 +140,8 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   };
   const builtinStore: Pick<ProviderSecretStore, 'get' | 'set' | 'remove'> = {
     get: id => { check(); return options.credentials.read(key(providerSecretStorageKey(id))); },
-    set: (id, value) => { options.credentials.write(key(providerSecretStorageKey(id)), value); return true; },
-    remove: id => { options.credentials.remove(key(providerSecretStorageKey(id))); return { success: true }; },
+    set: (id, value) => { options.credentials.write(key(providerSecretStorageKey(id)), value); if (id === 'openai-images') mediaModelDiscovery.credentialChanged(); return true; },
+    remove: id => { options.credentials.remove(key(providerSecretStorageKey(id))); if (id === 'openai-images') mediaModelDiscovery.credentialChanged(); return { success: true }; },
   };
   const heldLogins = { isProfileHeld: () => options.isProfileHeld?.() === true, holdGeneration: () => options.profileHoldGeneration?.() ?? 0,
     outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal };

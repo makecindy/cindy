@@ -31,7 +31,28 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
   const touched = new Set<string>();
   let closed = false;
 
-  const deps = (providerId: string, assertCurrent?: () => void): XaiModelDiscoveryDeps => ({
+  const guards = new Set<() => void>();
+  const assertSomeCallerCurrent = () => {
+    let failure: unknown;
+    for (const guard of guards) {
+      try { guard(); return; } catch (error) { failure ??= error; }
+    }
+    if (failure !== undefined) throw failure;
+  };
+  const guarded = async <T>(guard: (() => void) | undefined, work: () => Promise<T>): Promise<T> => {
+    if (!guard) return work();
+    guard();
+    guards.add(guard);
+    try {
+      const result = await work();
+      guard();
+      return result;
+    } finally {
+      guards.delete(guard);
+    }
+  };
+
+  const deps = (providerId: string): XaiModelDiscoveryDeps => ({
     fetchImpl: ports.fetchImpl,
     getAccessToken: () => ports.grok.getGrokAccessToken(providerId),
     peekAccessToken: () => ports.grok.peekGrokAccessToken(providerId),
@@ -39,7 +60,7 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
       && (providerId === 'xai' || subscriptionAccountKind(providerId) === 'xai'),
     cacheFilePath: () => ownerScopedUserDataPath('model-discovery', `${providerId}-models.json`),
     applySnapshot: models => {
-      assertCurrent?.();
+      assertSomeCallerCurrent();
       if (!closed && ports.isCurrent()) { touched.add(providerId); apply(models, providerId); }
     },
     invalidateAuth: failure => invalidation.invalidateXaiBridgeAuth(failure, providerId),
@@ -53,15 +74,14 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
   const ids = () => ['xai', ...ports.accountIds().filter(id => id !== 'xai')];
 
   return {
-    refreshAccount: (providerId: string, assertCurrent?: () => void) => refreshXaiModelsFromHttp(deps(providerId, assertCurrent)),
+    refreshAccount: async (providerId: string, assertCurrent?: () => void) =>
+      await guarded(assertCurrent, () => refreshXaiModelsFromHttp(deps(providerId))) && !closed,
     async hydrateFromCache() {
       for (const id of ids()) await loadXaiModelsFromDiskCache(deps(id)).catch(() => false);
     },
     async discoverScoped(scope: CredentialsRotationScope): Promise<() => boolean> {
-      scope.assertBeforeCommit();
-      const applied = await refreshXaiModelsFromHttp(deps('xai', scope.assertBeforeCommit));
-      scope.assertBeforeCommit();
-      return () => applied;
+      const applied = await guarded(() => scope.assertBeforeCommit(), () => refreshXaiModelsFromHttp(deps('xai')));
+      return () => applied && !closed;
     },
     close() {
       if (closed) return;

@@ -17,7 +17,7 @@ const cleanups: Array<() => void> = [];
 const cacheFile = (providerId: string) => ownerScopedUserDataPath('model-discovery', `${providerId}-models.json`);
 const signInAs = (profileDir: string, ownerId: string | null) => configureHostOwner({ userDataDir: profileDir, ownerId });
 
-function fixture(options: { accounts?: string[]; tokens?: Record<string, string> } = {}) {
+function fixture(options: { accounts?: string[]; tokens?: Record<string, string>; hold?: Promise<void> } = {}) {
   const cleared: string[] = [];
   const profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'xai-discovery-')));
   configureUserDataDir(profileDir);
@@ -31,6 +31,7 @@ function fixture(options: { accounts?: string[]; tokens?: Record<string, string>
   const fetchImpl = (async (url: string, init?: { headers?: Record<string, string> }) => {
     const token = String(init?.headers?.Authorization ?? '').replace(/^Bearer /, '');
     calls.push({ url, token });
+    if (options.hold && !url.includes('/user')) await options.hold;
     if (failing.has(token)) return json({}, 500);
     if (url.includes('/user')) return json({ userId: 'user-' + token });
     return json({ data: (served[token] ?? []).map(model => ({ model })) });
@@ -147,5 +148,28 @@ test('closing the Host clears the published list of every Grok account and publi
   f.discovery.close();
   assert.deepEqual([...f.cleared].sort(), ['grok-work', 'xai']);
   await f.discovery.refreshAccount('xai');
+  assert.deepEqual(f.applied, []);
+});
+
+test('a refresh that replaces an ended one still publishes the list the shared request brings back', async () => {
+  let release!: () => void;
+  const f = fixture({ hold: new Promise<void>(resolve => { release = resolve; }) });
+  let firstEnded = false;
+  const first = f.discovery.discoverScoped({ signal: new AbortController().signal, assertBeforeCommit() { if (firstEnded) throw new Error('ended'); } });
+  const firstSettled = first.then(() => 'resolved', () => 'rejected');
+  const second = f.discovery.discoverScoped({ signal: new AbortController().signal, assertBeforeCommit() {} });
+  firstEnded = true;
+  release();
+  assert.equal(await firstSettled, 'rejected');
+  assert.equal((await second)(), true);
+  assert.deepEqual(f.applied, [{ providerId: 'xai', ids: ['xai/grok-4.5'] }]);
+  assert.equal(f.calls.filter(call => !call.url.includes('/user')).length, 1);
+});
+
+test('a refresh that finishes after the Host closed reports nothing applied', async () => {
+  const f = fixture();
+  f.discovery.close();
+  assert.equal(await f.discovery.refreshAccount('xai'), false);
+  assert.equal((await f.discovery.discoverScoped({ signal: new AbortController().signal, assertBeforeCommit() {} }))(), false);
   assert.deepEqual(f.applied, []);
 });

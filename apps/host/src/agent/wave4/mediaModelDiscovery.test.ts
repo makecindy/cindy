@@ -13,6 +13,7 @@ const cleanups: Array<() => void> = [];
 let ownerSeq = 0;
 
 function fixture(options: { imagesKey?: string | null; signedIn?: boolean; status?: number; holdXai?: Promise<void> } = {}) {
+  const key = { value: options.imagesKey === undefined ? 'sk-images' : options.imagesKey };
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'media-discovery-')));
   configureUserDataDir(dir);
   configureHostOwner({ userDataDir: dir, ownerId: `owner-media-${process.pid}-${++ownerSeq}` });
@@ -37,13 +38,13 @@ function fixture(options: { imagesKey?: string | null; signedIn?: boolean; statu
       recoverGrokAuthAfterRejection: async () => 'failed',
       setGrokAuthInvalidatedHandler: () => {},
     } as never,
-    readImagesApiKey: () => options.imagesKey === undefined ? 'sk-images' : options.imagesKey,
+    readImagesApiKey: () => key.value,
     fetchImpl,
     isCurrent: () => true,
     applyMedia: (providerId, snapshot) => { applied.push({ providerId, snapshot }); },
     setImagesKeyConfigured: configured => { keyFlags.push(configured); },
   });
-  return { discovery, urls, applied, keyFlags };
+  return { discovery, urls, applied, keyFlags, key };
 }
 
 const scope = (ended = () => false) => ({ signal: new AbortController().signal, assertBeforeCommit() { if (ended()) throw new Error('ended'); } });
@@ -126,4 +127,30 @@ test('closing the Host clears the published Grok and ChatGPT media lists and the
   const after = f.applied.length;
   await f.discovery.discoverXaiMediaScoped(scope());
   assert.equal(f.applied.length, after);
+});
+
+test('a ChatGPT refresh that arrives after the Host closed leaves the images key flag alone and reports nothing applied', async () => {
+  const f = fixture();
+  f.discovery.close();
+  f.keyFlags.length = 0;
+  assert.equal((await f.discovery.discoverOpenAiMediaScoped(scope()))(), false);
+  assert.deepEqual(f.keyFlags, []);
+});
+
+test('removing the images key clears the published ChatGPT media list and the flag, and saving one refreshes it', async () => {
+  const f = fixture();
+  await f.discovery.discoverOpenAiMediaScoped(scope());
+  f.applied.length = 0;
+  f.keyFlags.length = 0;
+  f.key.value = null;
+  f.discovery.credentialChanged();
+  assert.deepEqual(f.applied, [{ providerId: 'openai', snapshot: null }]);
+  assert.deepEqual(f.keyFlags, [false]);
+  f.key.value = 'sk-new';
+  f.urls.length = 0;
+  f.discovery.credentialChanged();
+  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.keyFlags, [false, true]);
+  assert.ok(f.urls.length > 0 && f.urls.every(call => call.auth === 'Bearer sk-new'));
+  assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
 });
