@@ -1812,6 +1812,26 @@ describe('Chat Server result delivery and refresh', () => {
       expect(posts()[1]![2].threadRootId).toBe(quotedId);
     });
 
+    it.each(['pending', 'completed'])('only reuses a %s send for the same plugin card', async phase => {
+      fixture.handle.mockImplementation(quoteResponse(quoted()));
+      const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+        data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件]' } as const;
+      const input = { groupId: roomId, text: 'Try this', clientId: 'card-retry', mentions: { all: false, botIds: [] } };
+      const first = service.sendMessage({ ...input, pluginCard });
+      if (phase === 'completed') await first;
+      const duplicate = service.sendMessage({ ...input, pluginCard: structuredClone(pluginCard) });
+      const other = { ...pluginCard, data: { ...pluginCard.data, pluginId: 'c' + 'q'.repeat(24) } };
+      const changed = service.sendMessage({ ...input, pluginCard: other });
+      const removed = service.sendMessage(input);
+      expect(await first).toEqual({ ok: true, messageId: 'saved-quote' });
+      expect(await duplicate).toEqual(await first);
+      expect(await changed).toEqual({ ok: false, errorCode: 'INVALID_PARAMS', message: 'INVALID_PARAMS' });
+      expect(await removed).toEqual({ ok: false, errorCode: 'INVALID_PARAMS', message: 'INVALID_PARAMS' });
+      expect(posts()).toHaveLength(1);
+      expect(await service.sendMessage({ ...input, clientId: 'card-next', pluginCard: other })).toMatchObject({ ok: true });
+      expect(posts()[1]![2].content).toEqual([{ type: 'text', text: input.text }, other]);
+    });
+
     it('addresses the quoted companion without creating a Thread or requiring an explicit mention', async () => {
       fixture.handle.mockImplementation(quoteResponse(quoted()));
       expect(await service.sendMessage({ groupId: roomId, text: 'Agreed', clientId: 'quote-send-1', mentions: { all: false, botIds: [] },
