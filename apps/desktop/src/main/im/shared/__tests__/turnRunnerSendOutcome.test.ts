@@ -6781,6 +6781,36 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
+    it('does not restart typing if retry auto-review options cannot be read', async () => {
+      vi.useFakeTimers();
+      const runtime = readImRuntimePorts();
+      const original = Object.getOwnPropertyDescriptor(runtime, 'readAutoReviewHistory');
+      const { adapter, setTyping } = makeTypingAdapter();
+      const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+      mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+      const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards, {
+        canSwitchAccount: vi.fn(async () => true),
+        prepareUnhealthySession: vi.fn(async () => undefined),
+      });
+      try {
+        await localRunner.runAgentTurn({ botContextId: BOT_ID, userId: USER_ID, text: 'retry', attachments: [] });
+        await vi.advanceTimersByTimeAsync(0);
+        harness.emit({ type: 'error', data: { message: 'Selected model is at capacity. Please try a different model.',
+          reason: 'upstream-overload', isTerminal: true } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
+        Object.defineProperty(runtime, 'readAutoReviewHistory', { configurable: true, get: () => { throw new Error('synthetic'); } });
+        await vi.advanceTimersByTimeAsync(1_600);
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
+        expect(harness.send).toHaveBeenCalledTimes(1);
+      } finally {
+        if (original) Object.defineProperty(runtime, 'readAutoReviewHistory', original);
+        else Reflect.deleteProperty(runtime, 'readAutoReviewHistory');
+        await localRunner.disposeAllSessions();
+        vi.useRealTimers();
+      }
+    });
+
     it('stops typing once on session cleanup while a turn is active', async () => {
       const { adapter, setTyping } = makeTypingAdapter();
       mocks.feishuIm.startStreamingText.mockResolvedValue(makeStreamHandle('stream-typing-cleanup'));
