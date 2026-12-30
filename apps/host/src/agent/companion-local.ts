@@ -31,7 +31,7 @@ import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupCha
 import type { createHostMemoryManager } from './memory.ts';
 import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 import type { HostCompanionHome } from './companion-entry.js';
-import { publishCompanionActorProfile, readCompanionActorProfile } from '../../../desktop/src/main/companion-cloud/actorProfile.js';
+import { createAvatarWarning, publishCompanionActorProfile, readCompanionActorProfile } from '../../../desktop/src/main/companion-cloud/actorProfile.js';
 import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import { finishCompanionEnvironmentRemoval } from './companion-connections.js';
 import { createHostCompanionRemoval } from './companion-removal.js';
@@ -179,6 +179,7 @@ export function createHostCompanionMemory(captureOwner: () => BotDirectoryOwner,
 }
 
 export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
+  const warnAvatar = createAvatarWarning(ports.log);
   const captureOwner = () => {
     const scope = activeOwnerScopeKey();
     const owner = getCurrentDbClientSnapshot();
@@ -314,13 +315,14 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
       await settle?.();
       assertCurrent();
       if (saved.profile.status !== 'active') throw new Error('PROFILE_UNAVAILABLE');
-      await publishCompanionActorProfile({ actor, ...saved, api, assertCurrent, ...(settle ? { settle } : {}),
-        readAvatar: hostBlobStore.readFile,
+      const failure = await publishCompanionActorProfile({ warnAvatar, actor, ...saved, api, assertCurrent, ...(settle ? { settle } : {}),
+        readAvatar: async url => url.startsWith('cindy-media://') ? hostBlobStore.readFile(url) : null,
         uploadAvatar: async image => {
           await settle?.();
           assertCurrent();
           return ports.coordination!.uploadAvatar(image, assertCurrent, settle);
         } });
+      if (failure) throw failure;
     } : undefined,
     deliverClaimed: (home: HostCompanionHome, botId: string, message: string, clientId: string, files?: BotGroupAttachment[]) =>
       deliverToCanonical(botId, message, clientId, files, home),

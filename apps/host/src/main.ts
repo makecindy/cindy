@@ -7001,7 +7001,7 @@ function startDeviceLink(): void {
             return hostOutbound.outboundFetch(url, init);
           },
         }, { scene: 'avatar', contentType: image.mimeType, body: image.buffer });
-        if (!result.ok) throw new Error('AVATAR_UPLOAD_FAILED');
+        if (!result.ok) throw Object.assign(new Error('AVATAR_UPLOAD_FAILED'), { stage: result.stage });
         return result.publicUrl;
       },
     },

@@ -92,7 +92,7 @@ import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupStepSettledE
 import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage, readBotGroupListMessagePage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
-import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
+import { createAvatarWarning, publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
 import { readCompanionDeletionMarker, startCompanionCloud, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../companion-cloud/runtime.js';
 import type { CompanionCloudSyncSetting } from '../../shared/companionCloudSync.js';
 import { settleBounded, settledValues } from './chatTaskAttachments.js';
@@ -737,6 +737,7 @@ function createChatServer(
     get validate() { return deps.validateProjectDir; },
   });
   const unsubscribeProjects = onProjectCatalogChanged(projectFolders.invalidate);
+  const warnAvatar = createAvatarWarning(deps.log);
   let profileFailures = new Map<string, unknown>();
   let profileRefreshedAt = 0;
   const rooms = new Map<string, string>();
@@ -1433,12 +1434,13 @@ function createChatServer(
       if (!current()) throw new Error('OWNER_CHANGED');
       if (keptLocal(profile.id)) throw new Error('TEAMMATE_KEPT_LOCAL');
     };
-    await publishCompanionActorProfile({
+    return publishCompanionActorProfile({
+      warnAvatar,
       actor: found, ...saved, assertCurrent, api: request, readAvatar: readCompanionAvatarForUpload,
       async uploadAvatar(media) {
         const uploaded = await uploadPublicAsset({ fetchImpl: net.fetch, getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: getAccessToken },
           { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
-        if (!uploaded.ok) throw new Error('AVATAR_UPLOAD_FAILED');
+        if (!uploaded.ok) throw Object.assign(new Error('AVATAR_UPLOAD_FAILED'), { stage: uploaded.stage });
         return uploaded.publicUrl;
       },
     });
@@ -1532,7 +1534,10 @@ function createChatServer(
         if (profile.status !== 'active' || keptLocal(profile.id)) continue;
         const found = actors.find(a => a.kind === 'bot' && a.externalId === profile.id);
         if (!found) continue;
-        try { await publishActorProfile(profile, found, request); } catch (error) {
+        try {
+          const failure = await publishActorProfile(profile, found, request);
+          if (failure) failures.set(profile.id, failure);
+        } catch (error) {
           if (!current()) throw error;
           if (keptLocal(profile.id)) continue;
           failures.set(profile.id, error);

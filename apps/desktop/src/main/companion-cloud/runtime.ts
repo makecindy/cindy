@@ -51,7 +51,7 @@ import { resolveCompanionSkillFiles } from './skillFiles.js';
 import { isCindyCompanion, readProfileSnapshot } from './merge.js';
 import { CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS, hasLocalCloudMessage, importCloudHistoryDetailed, importCloudHistoryMessages, removedCloudHistoryIds } from './materialize.js';
 import type { CompanionBotState, CompanionCloudState } from './state.js';
-import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
+import { chatRejection, CompanionAvatarSyncError, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 import { buildCompanionProfileConfigSnapshot } from './profileConfigSnapshot.js';
 import { createCompanionStore, readCompanionKeyVersions, readCompanionRestoreValue, readCompanionRowsWithVersions, readPreference, type CompanionCloudKeyVersion, type CompanionRow, type CompanionStoreTransfer } from './store.js';
 import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SESSION_CLEAR_KEY, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, parseCompanionSessionClear, type CompanionPreferenceValue } from './uploader.js';
@@ -1269,7 +1269,7 @@ export function startCompanionCloud(input: {
       return { ok: true };
     }
     catch (error) {
-      input.log?.warn('Companion flush did not finish', { code: errorCode(error) });
+      if (!(error instanceof CompanionAvatarSyncError)) input.log?.warn('Companion flush did not finish', { code: errorCode(error) });
       return syncFailure(error);
     }
   }
@@ -1317,7 +1317,7 @@ export function startCompanionCloud(input: {
       await checkProfileSources(actor);
     }
     catch (error) {
-      input.log?.warn('Companion hand-over stopped: sync did not finish', { actorId: actor.id, code: errorCode(error) });
+      if (!(error instanceof CompanionAvatarSyncError)) input.log?.warn('Companion hand-over stopped: sync did not finish', { actorId: actor.id, code: errorCode(error) });
       if (error instanceof MissingRunnableCopy && actorOf(actor.externalId)?.homeDeviceId === input.selfDeviceId) {
         return { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' };
       }

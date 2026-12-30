@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { LIVE_BLACK_CAT_AVATAR } from '../../../shared/botAvatarValue.js';
-import { publishCompanionActorProfile } from '../actorProfile.js';
+import { createAvatarWarning, publishCompanionActorProfile } from '../actorProfile.js';
 import { fakeApi } from './fakes.js';
 
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: vi.fn() }));
@@ -14,9 +14,10 @@ function fixture(avatar: string | null = LIVE_BLACK_CAT_AVATAR) {
   const readAvatar = vi.fn(async () => ({ buffer: Buffer.from('image'), mimeType: 'image/png' }));
   const uploadAvatar = vi.fn(async () => uploaded);
   const actor = { id: 'bot', name: 'Old', ...previous };
-  const input = { actor, profile: { displayName: 'New', avatar }, keepCloudAvatar: false,
+  const warn = vi.fn();
+  const input = { warnAvatar: createAvatarWarning({ warn }), actor, profile: { displayName: 'New', avatar }, keepCloudAvatar: false,
     api, assertCurrent: vi.fn(), readAvatar, uploadAvatar };
-  return { ...input, publish: () => publishCompanionActorProfile(input) };
+  return { ...input, warn, publish: () => publishCompanionActorProfile(input) };
 }
 
 describe('companion actor profile publication', () => {
@@ -68,10 +69,28 @@ describe('companion actor profile publication', () => {
     if (failure === 'invalid') f.readAvatar.mockResolvedValueOnce({ buffer: Buffer.alloc(0), mimeType: 'text/plain' });
     if (failure === 'failed') f.uploadAvatar.mockRejectedValueOnce(new Error('upload'));
     if (failure === 'bad-url') f.uploadAvatar.mockResolvedValueOnce('file:///private/photo.png');
-    await f.publish();
+    expect(await f.publish()).toMatchObject({ message: failure === 'missing' || failure === 'invalid' ? 'INVALID_AVATAR' : 'AVATAR_UPLOAD_FAILED' });
     expect(f.api).toHaveBeenCalledWith('/actors/bot/profile', 'POST', { name: 'New', ...previous });
-    await f.publish();
+    expect(await f.publish()).toBeUndefined();
     expect(f.actor.avatar).toBe(uploaded);
+  });
+
+  it('limits read diagnostics to a controlled stage and code, and suppresses repeats', async () => {
+    const f = fixture();
+    f.readAvatar.mockRejectedValue(Object.assign(new Error('/private/photo.png'), { code: 'EACCES' }));
+    expect(await f.publish()).toBeUndefined();
+    await f.publish();
+    expect(f.warn.mock.calls).toEqual([['Companion avatar sync failed', { stage: 'read', code: 'AVATAR_READ_FAILED' }]]);
+  });
+
+  it('silently keeps the cloud avatar on optional file absence or cancellation', async () => {
+    const f = fixture();
+    f.readAvatar.mockRejectedValueOnce(Object.assign(new Error(), { code: 'ENOENT' }));
+    f.uploadAvatar.mockRejectedValueOnce(Object.assign(new Error(), { name: 'AbortError' }));
+    expect(await f.publish()).toBeUndefined();
+    expect(await f.publish()).toBeUndefined();
+    expect(f.warn).not.toHaveBeenCalled();
+    expect(f.actor).toMatchObject({ name: 'New', ...previous });
   });
 
   it('does not publish a fallback after losing ownership during upload', async () => {
@@ -82,5 +101,6 @@ describe('companion actor profile publication', () => {
     });
     await expect(f.publish()).rejects.toThrow('OWNER_CHANGED');
     expect(f.api).not.toHaveBeenCalled();
+    expect(f.warn).not.toHaveBeenCalled();
   });
 });

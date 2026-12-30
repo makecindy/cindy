@@ -26,6 +26,8 @@ export type CompanionAutomationRestoreIssue = typeof companionAutomationRestoreI
 
 export type CompanionAutomationRestoreResult = CompanionAutomationRestoreIssue | 'retired-review';
 
+export class CompanionAvatarSyncError extends Error {}
+
 export interface CompanionLog {
   warn: (message: string, meta?: Record<string, unknown>) => void;
   info?: (message: string, meta?: Record<string, unknown>) => void;

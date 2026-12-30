@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
+import * as companionAvatar from '../../companionPresetAvatar.js';
+import * as publicUpload from '../../ossPublicUpload.js';
 import { applyActorChangedEvent, type Actor } from '../chatServerGroupCore.js';
 const fixture = vi.hoisted(() => ({ handle: vi.fn(), token: 'isolated-test-token', refresh: vi.fn(async () => true),
   profiles: [] as unknown[], savedProfiles: null as unknown[] | null,
@@ -9,7 +11,7 @@ vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'ht
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.fn(async () => []), download: vi.fn(async () => ({ id: sourceId, category: 'image', name: 'a.png', mimeType: 'image/png', size: 12, url: 'cindy-media://image', path: null })) }) }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
-vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
+vi.mock('electron', () => ({ net: { fetch: vi.fn() }, app: { isPackaged: false, getPath: () => '/isolated' } }));
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
@@ -527,6 +529,37 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(calls(`/actors/${botActor}/profile`, 'POST').map(call => call[2])).toEqual([expect.objectContaining({ name: 'Mia (renamed)' })]);
     expect(calls(`/actors/${broken}/profile`, 'POST')).toHaveLength(0);
+  });
+
+  it.each(['presign', 'put'] as const)('publishes the rename but keeps the home until %s succeeds', async stage => {
+    home = 'desk-1'; claimed = true;
+    const profile = { key: 'companion.profile.v1', value: { name: 'Renamed', description: '', soul: '', user: '', systemPrompt: '' } };
+    host.readValues = async () => [profile];
+    host.listDevices = async () => [{ deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null,
+      online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false }];
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Renamed', avatar: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png', status: 'active' }];
+    vi.spyOn(companionAvatar, 'readCompanionAvatarForUpload').mockResolvedValue({ buffer: Buffer.from('image'), mimeType: 'image/png' });
+    const upload = vi.spyOn(publicUpload, 'uploadPublicAsset').mockResolvedValue({ ok: false, stage, status: 503, code: 'private details' });
+    const actor = { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: home };
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'GET') return { body: [{ ...profile, revision: 1 }] };
+      if (route === '/actors' && method === 'GET') return { body: [actor] };
+      if (route === `/actors/${botActor}/profile`) Object.assign(actor, body);
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(actor.name).toBe('Renamed');
+    const runtime = activeCompanionCloud()!;
+    expect(await runtime.transfer('local-bot', 'laptop')).toEqual({ ok: false, code: 'FAILED' });
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(0);
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(1);
+    expect(vi.mocked(deps.log!.warn).mock.calls.filter(([name]) => name.includes('avatar') || name.includes('hand-over stopped'))).toEqual([
+      ['Companion avatar sync failed', { stage, code: 'AVATAR_UPLOAD_FAILED' }],
+    ]);
+    upload.mockResolvedValue({ ok: true, key: 'avatar', publicUrl: 'https://cdn.example/new.png' });
+    expect(await runtime.transfer('local-bot', 'laptop')).toEqual({ ok: true });
+    expect(actor).toMatchObject({ avatar: 'https://cdn.example/new.png' });
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(1);
   });
 
   it('publishes the name only from the home, after the home is known', async () => {
