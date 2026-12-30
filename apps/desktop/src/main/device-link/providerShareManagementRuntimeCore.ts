@@ -9,8 +9,8 @@ export const PROVIDER_SHARE_COMMAND_ACTIONS = [
   'get-member-token-limit', 'set-member-token-limit', 'get-owner-token-limit', 'set-owner-token-limit', 'get-visibility', 'set-visibility',
   'quota-account', 'insights', 'get-run-limits', 'reset-run-limits', 'set-run-limits', 'owned', 'shared-provider-ids',
   'own-usage', 'usage-history', 'create-link', 'revoke-link', 'approve', 'reject', 'set-member', 'set-member-note', 'reshare-decide',
-  'received', 'retry-model-catalog', 'received-snapshot', 'preview', 'send-request', 'get-request', 'withdraw', 'leave',
-  'get-credential-consent', 'set-credential-consent',
+  'received', 'retry-model-catalog', 'received-snapshot', 'preview', 'send-request', 'get-request', 'withdraw', 'accept-invitation', 'leave',
+  'get-credential-consent', 'set-credential-consent', 'get-custody', 'set-custody',
 ] as const satisfies readonly ProviderShareCommand['action'][];
 
 export const PROVIDER_SHARE_PURE_NODE_ACTIONS = ['get-visibility', 'set-visibility', 'get-credential-consent'] as const;

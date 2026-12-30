@@ -1,12 +1,14 @@
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
+import { buffer as readBody } from 'node:stream/consumers';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginPublisherApi } from '../api.js';
-import { PluginPublisherPutError } from '../putObject.js';
+import { PluginPublisherPutError, putLocalFile } from '../putObject.js';
 import { createPluginPublisherOrchestrator } from '../orchestrator.js';
 import { PluginPublisherApiError } from '../api.js';
 import {
@@ -447,14 +449,16 @@ describe('PluginPublisherOrchestrator', () => {
     expect(status).not.toHaveBeenCalled();
   });
 
-  it('retries the same putUrl when the request never reached storage, otherwise commits', async () => {
+  it('retries the same putUrl with the verified file after a refused connection', async () => {
     const filePath = await packagePath();
     const snapshots: PluginPublisherProgress[] = [];
-    let puts = 0;
+    const urls: string[] = [];
+    let received: Buffer | undefined;
+    const commit = vi.fn(async () => ({ uploadId: 'upload-1', status: 'validating' as const }));
     const orch = createPluginPublisherOrchestrator({
       api: {
         prepare: async () => prepared,
-        commit: async () => ({ uploadId: 'upload-1', status: 'validating' }),
+        commit,
         status: async () => ({
           uploadId: 'upload-1',
           status: 'succeeded',
@@ -469,20 +473,32 @@ describe('PluginPublisherOrchestrator', () => {
       inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
       confirm: async () => true,
       identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
-      putFile: async () => {
-        puts += 1;
-        if (puts === 1) {
-          throw new PluginPublisherPutError('dns', 'retry_same_url');
-        }
-        return { bytesSent: 24 };
-      },
+      putFile: (handle, options) => putLocalFile(handle, {
+        ...options,
+        resolveDispatcher: async () => undefined,
+        requestImpl: async (url, { body }) => {
+          urls.push(url);
+          if (urls.length === 1) {
+            await once(body, 'readable');
+            throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' });
+          }
+          received = await readBody(body);
+          return { statusCode: 200, body: { dump: async () => undefined } };
+        },
+      }),
       sleep: async () => undefined,
       onProgress: (progress) => snapshots.push({ ...progress }),
     });
     orch.start(filePath);
-    await waitFor(snapshots, (progress) => progress.stage === 'succeeded');
-    expect(puts).toBe(2);
+    const result = await waitFor(snapshots, progress => progress.stage === 'succeeded' || progress.stage === 'failed');
+    expect(result.stage).toBe('succeeded');
+    expect(urls).toEqual([prepared.putUrl, prepared.putUrl]);
+    expect(received).toEqual(await fs.readFile(filePath));
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
 
+  it('commits once when either PUT attempt has an uncertain result', async () => {
+    const filePath = await packagePath();
     const snapshots2: PluginPublisherProgress[] = [];
     let puts2 = 0;
     const commit = vi.fn(async () => ({ uploadId: 'upload-2', status: 'validating' as const }));
@@ -641,26 +657,34 @@ describe('PluginPublisherOrchestrator', () => {
     expect(snapshots.some((progress) => progress.message === '服务端繁忙，重试中')).toBe(true);
   });
 
-  it('maps two retry_same_url failures to a network error instead of INTERNAL', async () => {
+  it('stops after two connection timeouts without committing or polling', async () => {
     const filePath = await packagePath();
     const snapshots: PluginPublisherProgress[] = [];
+    const commit = vi.fn();
+    const status = vi.fn();
+    const requestImpl = vi.fn(async () => {
+      throw Object.assign(new Error('connection failed'), { code: 'UND_ERR_CONNECT_TIMEOUT' });
+    });
     const orch = createPluginPublisherOrchestrator({
       api: {
         prepare: async () => prepared,
-        commit: vi.fn(),
-        status: vi.fn(),
+        commit,
+        status,
       } as unknown as PluginPublisherApi,
       inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
       confirm: async () => true,
       identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
-      putFile: async () => {
-        throw new PluginPublisherPutError('dns', 'retry_same_url');
-      },
+      putFile: (handle, options) => putLocalFile(handle, {
+        ...options, resolveDispatcher: async () => undefined, requestImpl,
+      }),
       onProgress: (progress) => snapshots.push({ ...progress }),
     });
     orch.start(filePath);
     const failed = await waitFor(snapshots, (progress) => progress.stage === 'failed');
     expect(failed.errorCode).toBe('NETWORK_UNREACHABLE');
+    expect(requestImpl).toHaveBeenCalledTimes(2);
+    expect(commit).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
   });
 
   it('refreshes reviewStatus after succeeded when asked', async () => {

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
@@ -52,6 +52,7 @@ export async function piGrep(
   input: PiGrepInput,
   signal?: AbortSignal,
   skipFile?: (absolutePath: string) => boolean,
+  onLocalProcess?: (child: ChildProcess) => void,
 ): Promise<PiGrepResult> {
   const stat = await fsp.stat(root);
   const rootIsDirectory = stat.isDirectory();
@@ -76,6 +77,7 @@ export async function piGrep(
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(rgPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], signal, windowsHide: true });
+    onLocalProcess?.(child);
     let stopped = false;
     onLines(child.stdout, (raw) => {
       if (stopped) return;
