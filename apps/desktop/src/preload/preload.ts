@@ -1099,6 +1099,8 @@ if (process.platform === 'win32' && typeof window !== 'undefined') {
   }, true);
 }
 
+const deviceShareManagementChannel = 'device-share:manage';
+
 contextBridge.exposeInMainWorld('electronAPI', {
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
   orcaSuggestWorkerLabels: (roles: readonly string[]): Promise<import('../shared/orcaWorkerLabelSuggestion').OrcaWorkerLabelSuggestions> =>
@@ -5303,6 +5305,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     account: (command: import('@cindy/device-link').SharedTaskAccountCommand): Promise<unknown> =>
       ipcRenderer.invoke('shared-task:account', command),
   },
+  deviceShare: {
+    list: () => ipcRenderer.invoke(deviceShareManagementChannel, { op: 'list' }),
+    received: () => ipcRenderer.invoke(deviceShareManagementChannel, { op: 'received' }),
+    create: policy => ipcRenderer.invoke(deviceShareManagementChannel, { op: 'create', policy }),
+    join: invitation => ipcRenderer.invoke('device-share:manage', { op: 'join', invitation }),
+    update: (shareId, policy) => ipcRenderer.invoke(deviceShareManagementChannel, { op: 'update', shareId, policy }),
+    revoke: shareId => ipcRenderer.invoke(deviceShareManagementChannel, { op: 'revoke', shareId }),
+    prepare: input => ipcRenderer.invoke(deviceShareManagementChannel, { ...input, op: 'prepare' }),
+  } satisfies import('../shared/deviceShare').DeviceShareApi,
   providerShare: {
     readReceivedNotes: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>> =>
       ipcRenderer.invoke(PROVIDER_SHARE_IPC.READ_NOTES, owner),
