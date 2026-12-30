@@ -11,7 +11,7 @@ import {
   type ClipboardEvent,
   type KeyboardEvent,
 } from 'react';
-import { buildBotGroupPluginCard, type BotGroupPluginCard } from '@cindy/maker-shared/botGroupChat';
+import { botGroupPluginCardSignature, buildBotGroupPluginCard, type BotGroupPluginCard } from '@cindy/maker-shared/botGroupChat';
 import { GroupPluginPicker, readOrganizationPlugin } from './GroupPluginShare';
 import { Paperclip, Plus, Puzzle, Users, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -550,7 +550,8 @@ export function BotGroupComposer({
     const files = attachmentState.attachments;
     const attachmentSignature = botGroupAttachmentSignature(files);
     const previous = getBotGroupThreadReplyAttempt(draftKey);
-    const retry = previous && previous.text === outgoingText && previous.plugin?.pluginId === plugin?.pluginId
+    const pluginSignature = botGroupPluginCardSignature(pluginCard);
+    const retry = previous && previous.text === outgoingText && previous.pluginSignature === pluginSignature
       && previous.quoteMessageId === quoteView?.messageId
       && previous.attachmentSignature === attachmentSignature
       && sameBotGroupMentions(mention.resolve(text, previous.roster), previous.mentions) ? previous : null;
@@ -561,7 +562,7 @@ export function BotGroupComposer({
       retry ?? {
             text: outgoingText, draft: text, clientId: crypto.randomUUID(), attachmentSignature, files,
             quoteMessageId: quoteView?.messageId, quote: quoteView,
-            plugin,
+            plugin, pluginSignature,
             mentions: mention.resolve(text), roster: members, tracked: mention.tracked, sending: true,
           };
     setBotGroupThreadReplyAttempt(draftKey, { ...attempt, sending: true, errorKey: undefined, restored: false });

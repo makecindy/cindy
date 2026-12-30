@@ -16,6 +16,10 @@ export function buildBotGroupPluginCard(pluginId: string, scope: GroupPluginScop
   return { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1, data: { pluginId, scope }, fallback: title ? fallback + ' ' + title : fallback };
 }
 
+export function botGroupPluginCardSignature(card?: BotGroupPluginCard) {
+  return card && JSON.stringify(card);
+}
+
 export function isBotGroupPluginCard(value: unknown): value is BotGroupPluginCard {
   if (!value || typeof value !== 'object') return false;
   const card = value as Partial<BotGroupPluginCard>;

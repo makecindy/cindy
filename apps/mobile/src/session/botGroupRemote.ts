@@ -7,6 +7,7 @@ import {
   BOT_GROUP_MEMBER_LINK_REL,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
+  botGroupPluginCardSignature,
   isBotGroupRuntimeFailureCode,
   isBotGroupPluginCard,
   normalizeBotGroupTopicTitle,
@@ -25,6 +26,7 @@ import {
   type BotGroupMemberStatus,
   type BotGroupMemberView,
   type BotGroupMention,
+  type BotGroupPluginCard,
   type BotGroupMessageView,
   type BotGroupOpenPlanSummary,
   type BotGroupPlanStepView,
@@ -658,7 +660,7 @@ export function botGroupMemberAvatar(member: Pick<BotGroupMemberView, 'avatar' |
 }
 
 export interface BotGroupSendAttempt {
-  pluginId?: string;
+  pluginSignature?: string;
   text: string;
   division: boolean;
   attachmentIds: readonly string[];
@@ -677,12 +679,13 @@ export function nextBotGroupSendAttempt(
   mentions?: BotGroupMention,
   quoteMessageId?: string,
   topicTitle?: string,
-  pluginId?: string,
+  pluginCard?: BotGroupPluginCard,
 ): BotGroupSendAttempt {
+  const pluginSignature = botGroupPluginCardSignature(pluginCard);
   const mentionSignature = mentions === undefined ? undefined : JSON.stringify([mentions.all, mentions.allBots === true, mentions.botIds]);
   return previous && previous.text === text && previous.division === division
     && previous.quoteMessageId === quoteMessageId
-    && previous.topicTitle === topicTitle && previous.pluginId === pluginId
+    && previous.topicTitle === topicTitle && previous.pluginSignature === pluginSignature
     && previous.mentionSignature === mentionSignature
     && previous.attachmentIds.length === attachmentIds.length
     && previous.attachmentIds.every((attachmentId, index) => attachmentId === attachmentIds[index])
@@ -690,5 +693,5 @@ export function nextBotGroupSendAttempt(
     : { text, division, attachmentIds: [...attachmentIds], clientId: newClientId(),
       ...(mentionSignature === undefined ? {} : { mentionSignature }),
       ...(quoteMessageId ? { quoteMessageId } : {}),
-      ...(pluginId ? { pluginId } : {}), ...(topicTitle ? { topicTitle } : {}) };
+      ...(pluginSignature ? { pluginSignature } : {}), ...(topicTitle ? { topicTitle } : {}) };
 }

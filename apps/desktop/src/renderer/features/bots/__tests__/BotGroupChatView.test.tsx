@@ -7862,7 +7862,7 @@ describe('thread previews and posting to the main chat', () => {
     expect(mocks.shareToMain).toHaveBeenCalledTimes(retrying ? 2 : 1);
   });
 
-  it('restores a failed plugin-only reply with its original card and client ID on remount', async () => {
+  it.each([false, true])('reuses a failed plugin-only reply ID on remount only for an identical card (label changed: %s)', async changed => {
     const item = { pluginId: 'c' + '3'.repeat(24), name: 'Calendar', scope: 'public', sourceType: 'server', icon: null };
     const url = 'https://share.cindy.app/s/' + 't'.repeat(32);
     const prepareShare = vi.fn().mockResolvedValue({ url });
@@ -7881,14 +7881,27 @@ describe('thread previews and posting to the main chat', () => {
     fireEvent.click(panel.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
     await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(1));
     view.unmount();
+    if (changed) {
+      const original = mocks.t;
+      const translate = vi.spyOn(mocks, 't').mockImplementation((key, options) => key === 'settings.tabs.ghosts' ? 'Plugins' : original(key, options));
+      onTestFinished(() => { translate.mockRestore(); });
+    }
     renderView();
     const reopened = await open();
     await reopened.findByText(item.name);
     fireEvent.click(reopened.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
     await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(2));
     expect(prepareShare).not.toHaveBeenCalled();
-    expect(mocks.reply.mock.calls[1][0]).toMatchObject({ text: '', pluginCard: { data: { pluginId: item.pluginId, scope: 'public' } },
-      clientId: mocks.reply.mock.calls[0][0].clientId });
+    const first = mocks.reply.mock.calls[0][0];
+    const retry = mocks.reply.mock.calls[1][0];
+    expect(retry).toMatchObject({ text: '', pluginCard: { data: { pluginId: item.pluginId, scope: 'public' } } });
+    if (changed) {
+      expect(retry.pluginCard.fallback).not.toBe(first.pluginCard.fallback);
+      expect(retry.clientId).not.toBe(first.clientId);
+    } else {
+      expect(retry.pluginCard).toEqual(first.pluginCard);
+      expect(retry.clientId).toBe(first.clientId);
+    }
   });
 
   it('keeps one send identity across a failed reply and never posts to the main chat before it lands', async () => {

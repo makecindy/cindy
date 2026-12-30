@@ -3468,6 +3468,38 @@ describe('group attachments', () => {
     expect(readLink).not.toHaveBeenCalled();
   });
 
+  it('reuses a failed plugin send only while the selected card stays identical', async () => {
+    const api = await import('@/plugins/groupPluginShare');
+    const id = 'c' + '1'.repeat(24);
+    const query = vi.spyOn(api, 'groupPluginPage');
+    onTestFinished(() => query.mockRestore());
+    await render(group({ openPlan: null }), 'ready', undefined, '');
+    const choose = async (name: string) => {
+      query.mockResolvedValue({ items: [{ id, name, currentRelease: { icon: null } } as any], nextCursor: null });
+      await click('botGroup.composer.more');
+      vi.useFakeTimers();
+      try {
+        await click('botGroup.contextSheetPluginRow');
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      } finally { vi.useRealTimers(); }
+      const item = [...node.querySelectorAll('button')].find(button => button.textContent === name);
+      await act(async () => item!.click());
+    };
+    await choose('Calendar');
+    h.chat.act.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ clientId: 'uuid-1' }));
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ clientId: 'uuid-1' }));
+    await click('botGroup.pluginDraft');
+    await choose('Team calendar');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenCalledTimes(3);
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      clientId: 'uuid-2', pluginCard: expect.objectContaining({ fallback: expect.stringContaining('Team calendar') }),
+    }));
+  });
+
   it('shares a public plugin without attachments and never opens the plugin picker in a direct chat', async () => {
     const api = await import('@/plugins/groupPluginShare');
     const pluginId = 'c' + '1'.repeat(24);

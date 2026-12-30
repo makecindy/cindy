@@ -532,8 +532,10 @@ export function BotGroupComposer({
         allLabels: [allLabel], allBotLabels,
         tracked: draftTracked,
       });
+      const pluginCard = plugin ? buildBotGroupPluginCard(plugin.pluginId, plugin.organization ? 'organization' : 'public',
+        plugin.name, t(plugin.organization ? 'groupChat.composer.organizationPlugins' : 'plugins.title')) : undefined;
       const attempt = nextBotGroupSendAttempt(
-        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId, normalizedTitle ?? undefined, plugin?.pluginId,
+        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId, normalizedTitle ?? undefined, pluginCard,
       );
       attemptRef.current = attempt;
       release = tray.holdForSend(attachmentIds);
@@ -544,8 +546,7 @@ export function BotGroupComposer({
       };
       await onSend({
         text: attempt.text,
-        ...(plugin ? { pluginCard: buildBotGroupPluginCard(plugin.pluginId, plugin.organization ? 'organization' : 'public',
-          plugin.name, t(plugin.organization ? 'groupChat.composer.organizationPlugins' : 'plugins.title')) } : {}),
+        ...(pluginCard ? { pluginCard } : {}),
         ...(normalizedTitle ? { title: normalizedTitle } : {}),
         mentions,
         clientId: attempt.clientId,
