@@ -56,11 +56,11 @@ import { hostAuthFetch } from './auth-fetch.mjs';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 
 
-function openInSystemBrowser(url) {
-  const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
-  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+export function openInSystemBrowser(url, { platform = process.platform, spawnProcess = spawn } = {}) {
+  const command = platform === 'darwin' ? 'open' : platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
+  const args = platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+    const child = spawnProcess(command, args, { detached: true, stdio: 'ignore' });
     child.once('error', reject);
     child.once('spawn', () => {
       child.unref();
