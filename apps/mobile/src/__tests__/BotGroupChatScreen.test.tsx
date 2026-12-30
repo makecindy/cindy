@@ -13565,6 +13565,108 @@ describe('group composer draft persistence', () => {
     resetBotGroupDraftStoreForTest();
     expect(await readBotGroupDraft(scope)).toBeUndefined();
   });
+
+  it('guards still-mounted failed rollback when a second same-scope composer has edited a newer draft', async () => {
+    const hosted = group({
+      id: 'g-dual-mounted-rollback',
+      serverBacked: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    const scope = { deviceId: 'mac-1', groupId: 'g-dual-mounted-rollback', topicId: '' };
+    let rejectSendA!: (error: Error) => void;
+    h.chat.act = vi.fn(() => new Promise<never>((_, reject) => { rejectSendA = reject; }));
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-dual-mounted-rollback');
+    await act(async () => {
+      h.row.onChangeText('旧实例待发 A');
+    });
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const node2 = document.createElement('div');
+    const root2 = createRoot(node2);
+    try {
+      const screen2 = el(BotGroupChatScreen, {
+        drawerCoveringChat: false,
+        deviceId: 'mac-1',
+        deviceName: 'Mac',
+        groupId: 'g-dual-mounted-rollback',
+        sessionEntry: h.sessionEntry,
+      });
+      await act(async () => root2.render(el(testThemeContext.Provider, { value: h.themeMode }, screen2)));
+      await act(async () => {
+        h.row.onChangeText('新实例草稿 B');
+      });
+
+      await act(async () => {
+        rejectSendA(new Error('network error'));
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await flushBotGroupDraftWrites();
+      expect(readBotGroupDraftSync(scope)?.text).toBe('新实例草稿 B');
+      resetBotGroupDraftStoreForTest();
+      expect((await readBotGroupDraft(scope))?.text).toBe('新实例草稿 B');
+
+      saveBotGroupComposerDraft(scope, { text: '' }, { immediate: true });
+      await flushBotGroupDraftWrites();
+      expect(readBotGroupDraftSync(scope)?.text).toBe('旧实例待发 A');
+    } finally {
+      await act(async () => root2.unmount());
+    }
+  });
+
+  it('guards unmount flush when a second same-scope composer has already sent or replaced the draft', async () => {
+    const hosted = group({
+      id: 'g-dual-mounted-unmount',
+      serverBacked: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    const scope = { deviceId: 'mac-1', groupId: 'g-dual-mounted-unmount', topicId: '' };
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-dual-mounted-unmount');
+    await act(async () => {
+      h.row.onChangeText('旧实例旧草稿 A');
+    });
+
+    const node2 = document.createElement('div');
+    const root2 = createRoot(node2);
+    try {
+      h.chat.act = vi.fn().mockResolvedValue({ effects: [] });
+      const screen2 = el(BotGroupChatScreen, {
+        drawerCoveringChat: false,
+        deviceId: 'mac-1',
+        deviceName: 'Mac',
+        groupId: 'g-dual-mounted-unmount',
+        sessionEntry: h.sessionEntry,
+      });
+      await act(async () => root2.render(el(testThemeContext.Provider, { value: h.themeMode }, screen2)));
+      const sendBtn2 = node2.querySelector('[data-testid="botGroup.composer.send"]') as HTMLButtonElement | null;
+      expect(sendBtn2).not.toBeNull();
+      await act(async () => {
+        sendBtn2!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(readBotGroupDraftSync(scope)).toBeUndefined();
+
+      await remount();
+      await flushBotGroupDraftWrites();
+      expect(readBotGroupDraftSync(scope)).toBeUndefined();
+      resetBotGroupDraftStoreForTest();
+      expect(await readBotGroupDraft(scope)).toBeUndefined();
+    } finally {
+      await act(async () => root2.unmount());
+    }
+  });
 });
 
 describe('group entry and send motion stability', () => {

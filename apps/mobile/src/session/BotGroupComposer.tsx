@@ -76,6 +76,8 @@ import {
   BotGroupDraftStorageError,
   deferBotGroupDraftToRecovered,
   failBotGroupPendingSubmission,
+  getBotGroupComposerDraftEpoch,
+  getBotGroupReplyQuoteDraftEpoch,
   isBotGroupDraftHydrated,
   queueBotGroupPreHydrationDraftTransform,
   readBotGroupDraft,
@@ -218,6 +220,7 @@ export function BotGroupComposer({
   const draftOwnerRef = useRef(getMobileAuthOwner());
   const mountedRef = useRef(true);
   const composerDirtyRef = useRef(false);
+  const lastSavedComposerEpochRef = useRef<number | null>(null);
   const hasAttachmentsRef = useRef(false);
   const attachmentOwnerTokenRef = useRef<symbol | null>(null);
   if (!attachmentOwnerTokenRef.current) {
@@ -322,9 +325,11 @@ export function BotGroupComposer({
     if (!draftHydratedRef.current) {
       if (dirtyFieldsRef.current.size === 0) return;
       saveBotGroupComposerDraftFields(draftScope, buildDirtyComposerDraftPatch(), options);
+      lastSavedComposerEpochRef.current = getBotGroupComposerDraftEpoch(draftScope);
       return;
     }
     saveBotGroupComposerDraft(draftScope, buildComposerDraftPatch(), options);
+    lastSavedComposerEpochRef.current = getBotGroupComposerDraftEpoch(draftScope);
   };
   const updateText = (value: string) => {
     textRef.current = value;
@@ -517,6 +522,7 @@ export function BotGroupComposer({
       }
       applyRestoredComposerDraft(restored);
       composerDirtyRef.current = false;
+      lastSavedComposerEpochRef.current = null;
     });
   }, [draftScope, draftScopeKey]);
   useEffect(() => {
@@ -525,6 +531,12 @@ export function BotGroupComposer({
       mountedRef.current = false;
       if (!draftScope || !composerDirtyRef.current) return;
       if (!isMobileAuthOwnerCurrent(draftOwnerRef.current)) return;
+      if (
+        lastSavedComposerEpochRef.current !== null
+        && getBotGroupComposerDraftEpoch(draftScope) !== lastSavedComposerEpochRef.current
+      ) {
+        return;
+      }
       persistComposerDraft({ immediate: true });
     };
   }, [draftScope]);
@@ -913,6 +925,7 @@ export function BotGroupComposer({
     dirtyFieldsRef.current.clear();
     queuedTransformFieldsRef.current.clear();
     composerDirtyRef.current = false;
+    lastSavedComposerEpochRef.current = null;
     let submissionSettled = false;
     const settlePendingSubmission = () => {
       if (submissionSettled) return;
@@ -926,7 +939,11 @@ export function BotGroupComposer({
       submissionSettled = true;
       inFlightPluginRef.current = undefined;
       inFlightAlsoSendRef.current = false;
-      const canRestoreIntoMountedComposer = mountedRef.current && !textRef.current;
+      const scopeEpochMatches = !pendingSubmission || !sendScope || (
+        getBotGroupComposerDraftEpoch(sendScope) === pendingSubmission.composerEpoch
+        && getBotGroupReplyQuoteDraftEpoch(sendScope) === pendingSubmission.replyQuoteEpoch
+      );
+      const canRestoreIntoMountedComposer = mountedRef.current && !textRef.current && scopeEpochMatches;
       if (canRestoreIntoMountedComposer) {
         updateSelectionQuotes(current => [...draftQuotes, ...current], false);
         updateText(draft);
@@ -958,6 +975,7 @@ export function BotGroupComposer({
             dirtyFieldsRef.current.add('text');
             composerDirtyRef.current = true;
             saveBotGroupComposerDraft(sendScope, buildComposerDraftPatch(), { immediate: true });
+            lastSavedComposerEpochRef.current = getBotGroupComposerDraftEpoch(sendScope);
           } else if (pendingSubmission) {
             failBotGroupPendingSubmission(sendScope, pendingSubmission.submissionId, {
               preserveInRecovered: true,

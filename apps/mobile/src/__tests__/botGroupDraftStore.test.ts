@@ -24,6 +24,7 @@ import {
   saveBotGroupComposerDraft,
   saveBotGroupComposerDraftFields,
   saveBotGroupReplyQuoteDraft,
+  setBotGroupComposerHasAttachments,
   settleBotGroupPendingSubmission,
   subscribeBotGroupDraft,
 } from '@/session/botGroupDraftStore';
@@ -702,5 +703,98 @@ describe('botGroupDraftStore', () => {
       warnSpy.mockRestore();
       vi.mocked(AsyncStorage.getItem).mockImplementation(defaultGetItem);
     }
+  });
+
+  it('preserves an orphaned pending submission in recoveredSubmissions when pre-hydration edits arrive before cold-start read resolves', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-prehydration-preserves-orphan', topicId: '' };
+    const defaultGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    beginBotGroupPendingSubmission(scope, { text: '重启前未确认提交 A' });
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+      if (key.includes('g-prehydration-preserves-orphan')) {
+        await readGate;
+      }
+      return defaultGetItem(key);
+    });
+    try {
+      const readPromise = readBotGroupDraft(scope);
+      saveBotGroupComposerDraftFields(scope, { text: '重启后抢先输入 B' });
+      releaseRead();
+      const restored = await readPromise;
+      await flushBotGroupDraftWrites();
+
+      expect(restored?.text).toBe('重启后抢先输入 B');
+      expect(readBotGroupDraftSync(scope)?.text).toBe('重启后抢先输入 B');
+
+      saveBotGroupComposerDraft(scope, { text: '' }, { immediate: true });
+      await flushBotGroupDraftWrites();
+      expect(readBotGroupDraftSync(scope)?.text).toBe('重启前未确认提交 A');
+    } finally {
+      vi.mocked(AsyncStorage.getItem).mockImplementation(defaultGetItem);
+    }
+  });
+
+  it('keeps an attachment-only submission active across handoff attachment clearing until settlement promotes queued recovery', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-attach-only-active-handoff', topicId: '' };
+    const token = Symbol('composer-attachments');
+    const handleA = beginBotGroupPendingSubmission(scope, { text: '队列中的失败草稿 A' });
+    expect(handleA).not.toBeNull();
+    setBotGroupComposerHasAttachments(scope, token, true);
+    expect(failBotGroupPendingSubmission(scope, handleA?.submissionId, {
+      composer: { patch: { text: '队列中的失败草稿 A' }, expectedEpoch: handleA!.composerEpoch },
+    })).toBe(false);
+
+    const notified: Array<string | undefined> = [];
+    const unsubscribe = subscribeBotGroupDraft(scope, (draft) => {
+      notified.push(draft?.text);
+    });
+    try {
+      const handleAttachOnly = beginBotGroupPendingSubmission(scope, { text: '' });
+      expect(handleAttachOnly).not.toBeNull();
+
+      setBotGroupComposerHasAttachments(scope, token, false, { promoteIfIdle: true });
+      expect(notified).toEqual([]);
+      expect(readBotGroupDraftSync(scope)).toBeUndefined();
+
+      settleBotGroupPendingSubmission(scope, handleAttachOnly?.submissionId);
+      expect(notified).toEqual(['队列中的失败草稿 A']);
+      expect(readBotGroupDraftSync(scope)?.text).toBe('队列中的失败草稿 A');
+    } finally {
+      unsubscribe();
+      setBotGroupComposerHasAttachments(scope, token, false, { promoteIfIdle: false });
+    }
+  });
+
+  it('restores a failed quoted attachment-only submission atomically without attaching its quote to an older queued recovery draft', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-atomic-quoted-attach-fail', topicId: '' };
+    const handleA = beginBotGroupPendingSubmission(scope, { text: '较早失败的纯文本 A' });
+    expect(handleA).not.toBeNull();
+    saveBotGroupReplyQuoteDraft(scope, sampleQuote, { immediate: true });
+    expect(failBotGroupPendingSubmission(scope, handleA?.submissionId, {
+      composer: { patch: { text: '较早失败的纯文本 A' }, expectedEpoch: handleA!.composerEpoch },
+      replyTo: { quote: null, expectedEpoch: handleA!.replyQuoteEpoch },
+    })).toBe(false);
+
+    const handleB = beginBotGroupPendingSubmission(scope, { text: '', replyTo: sampleQuote });
+    expect(handleB).not.toBeNull();
+
+    expect(failBotGroupPendingSubmission(scope, handleB?.submissionId, {
+      composer: { patch: { text: '' }, expectedEpoch: handleB!.composerEpoch },
+      replyTo: { quote: sampleQuote, expectedEpoch: handleB!.replyQuoteEpoch },
+    })).toBe(true);
+
+    const active = readBotGroupDraftSync(scope);
+    expect(active?.text).toBe('');
+    expect(active?.replyTo).toEqual(sampleQuote);
+
+    saveBotGroupReplyQuoteDraft(scope, null, { immediate: true });
+    await flushBotGroupDraftWrites();
+    const promoted = readBotGroupDraftSync(scope);
+    expect(promoted?.text).toBe('较早失败的纯文本 A');
+    expect(promoted?.replyTo).toBeUndefined();
   });
 });
