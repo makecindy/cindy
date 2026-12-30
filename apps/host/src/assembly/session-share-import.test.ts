@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -20,8 +20,11 @@ import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore
 import { consumeWritableDirectoryPickerGrants, issueWritableDirectoryPickerGrant } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { buildPlainFile, sealPayload } from '../../../desktop/src/main/session-share/xdtshareCrypto.js';
 import { installSessionShareWindow, invokeSessionShareImport, pickSessionShareDirectory } from '../../../desktop/src/main/session-share/sessionShareWindowCore.js';
+import { XDTSHARE_PLAIN_HEADER_LENGTH } from '../../../desktop/src/main/session-share/xdtshareFormat.pure.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createHostCodexThreadStorage } from '../agent/codex-thread-storage.js';
+import { legacyCodexAccountHome } from '../../../desktop/src/main/maker-host/codex-account-path.js';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
@@ -134,10 +137,13 @@ async function fixture(context: TestContext) {
     currentGateway: () => null, listProviders: async () => ({ providers: [] }), profileDir: profile, captureWave4: owners.capture,
     admission: occupancy.admission, taskWriteAdmission: authority, inputQueue: queue, sessionControlAdmission: control,
     captureDocument: (req: never) => confirmations.captureDocument(req, readOwner, occupancy.admission),
-    hostLog: { warn() {}, info() {}, error() {}, debug() {} } };
+    layout, agentGraph: null, hostLog: { warn() {}, info() {}, error() {}, debug() {} } };
   const wired = wireSessionShareImport(services as never);
-  t.after(() => wired.sessionShareImport.close());
+  t.after(() => { wired.sessionShareImport.close(); wired.sessionShareExport.close(); });
+  const mismatches: string[] = [];
+  t.after(() => assert.deepEqual(mismatches, []));
   const route = createHostIpcRoute({ entries, instanceId, readOwnerStamp: readOwner,
+    log: (event: { channel: string; detail?: string }) => { if (event.detail) mismatches.push(`${event.channel} ${event.detail}`); },
     assertWritable: authority.assertWritable, bindings: sessionShareImport.bind(wired as never) });
   const token = randomUUID();
   const server = createHostServer({ token, instanceId, ipcRoute: route, events, requiresNativeOwnerEvent, isOwnerReady: () => true,
@@ -148,7 +154,8 @@ async function fixture(context: TestContext) {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())); });
   const url = 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port;
-  const dialog = { next: plain as string | null, during: undefined as undefined | (() => void), opened: 0, parents: [] as object[] };
+  const dialog = { next: plain as string | null, during: undefined as undefined | (() => void), opened: 0, parents: [] as object[],
+    save: null as string | null, suggested: [] as string[] };
   const clock = { skew: 0 };
   let senders = 0;
   const windows = new Map<object, object>();
@@ -160,6 +167,11 @@ async function fixture(context: TestContext) {
       dialog.parents.push(parent);
       dialog.during?.();
       return dialog.next ? { canceled: false, filePaths: [dialog.next] } : { canceled: true, filePaths: [] };
+    }, async showSaveDialog(parent, options) {
+      dialog.parents.push(parent);
+      dialog.suggested.push(options.defaultPath ?? '');
+      dialog.during?.();
+      return dialog.save ? { canceled: false, filePath: dialog.save } : { canceled: true, filePath: '' };
     } },
   });
   async function window() {
@@ -204,6 +216,8 @@ async function fixture(context: TestContext) {
       doc, direct, calls, frame, contents,
       inspect: (input?: object) => adapter('inspect', input) as Promise<{ draftId: string; encrypted: boolean; preview?: unknown }>,
       commit: (input: object) => adapter('commit', input) as Promise<{ sessionId: string }>,
+      export: (input: object) => adapter('export', input) as Promise<{ status: string; filePath?: string; mediaMissing?: number; missingTranscripts?: string[];
+        mediaBytes?: number; limitBytes?: number }>,
       reloadedCommit: (input: object) => adapter('commit', input, randomUUID()),
       win,
       async grant(draftId: string, directory = project, id = doc) {
@@ -216,7 +230,13 @@ async function fixture(context: TestContext) {
     };
   }
   const rows = () => client.query<{ id: string; working_dir: string | null }>("SELECT id, working_dir FROM sessions WHERE status != 'deleted'", []);
-  return { state, queue, window, rows, project, plain, sealed, profile, root, dialog, created, clock };
+  return { state, db: db.db, queue, window, rows, project, plain, sealed, profile, root, dialog, created, clock };
+}
+
+async function imported(f: Awaited<ReturnType<typeof fixture>>, a: Awaited<ReturnType<typeof f.window>>) {
+  const { draftId } = await a.inspect();
+  await a.grant(draftId);
+  return (await a.commit({ draftId, workingDir: f.project })).sessionId;
 }
 
 async function code(promise: Promise<unknown>) {
@@ -236,6 +256,16 @@ test('a window imports the file it picked into the directory it picked, once', a
   assert.deepEqual(await a.commit({ draftId: inspected.draftId, workingDir: f.project, draftPrefs: { model: 'example' } }), done);
   assert.deepEqual(f.created, [done.sessionId]);
   assert.equal((await f.rows()).length, 1);
+});
+
+test('canceling a second directory pick keeps the directory picked before', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  const { draftId } = await a.inspect();
+  assert.deepEqual(await a.grant(draftId), { success: true, path: f.project });
+  assert.deepEqual(await a.grant(draftId, null as never), { success: true, path: null });
+  const done = await a.commit({ draftId, workingDir: f.project });
+  assert.deepEqual(await f.rows(), [{ id: done.sessionId, working_dir: f.project }]);
 });
 
 test('the encrypted draft opens only for the inspecting window and the password never reaches disk or logs', async t => {
@@ -440,3 +470,98 @@ for (const reason of ['hold', 'reload', 'account', 'lease'] as const) {
     }
   });
 }
+
+test('a window exports a task to the file it chose, and the exported file imports again', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  const sessionId = await imported(f, a);
+  f.dialog.save = path.join(f.root, 'inbox', 'exported.cshare');
+  const done = await a.export({ sessionId, password, excludeMedia: false });
+  assert.deepEqual([done.status, done.filePath, done.mediaMissing], ['ok', f.dialog.save, 0]);
+  assert.deepEqual(f.dialog.suggested, ['分享会话.cshare']);
+  assert.equal(readFileSync(f.dialog.save).includes('imported-attachment-bytes'), false);
+  f.dialog.next = f.dialog.save;
+  const { draftId, encrypted } = await a.inspect();
+  assert.equal(encrypted, true);
+  const unlocked = await a.direct('unlock', { draftId, password });
+  assert.deepEqual([unlocked.status, unlocked.result?.title], [200, '分享会话']);
+  assert.deepEqual(readdirSync(path.join(f.root, 'inbox')).filter(name => name.endsWith('.tmp')), []);
+});
+
+for (const account of ['shared', 'additional']) {
+  test(`a Codex task exports the native history of its ${account} account without a running agent`, async t => {
+    const f = await fixture(t);
+    const a = await f.window();
+    const sessionId = await imported(f, a);
+    const thread = '04111111-2222-4333-8444-555555555551';
+    const name = `rollout-2026-07-04T00-00-00-${thread}.jsonl`;
+    const history = JSON.stringify({ timestamp: '2026-07-04T00:00:00.000Z', type: 'session_meta',
+      payload: { id: thread, timestamp: '2026-07-04T00:00:00.000Z', cwd: f.project } }) + '\n';
+    const accountHome = (id: string) => legacyCodexAccountHome(f.profile, 'fixture', id);
+    const home = account === 'shared' ? path.join(f.profile, 'codex-home') : accountHome('second');
+    const folder = path.join(home, 'sessions', '2026', '07', '04');
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, name), history);
+    if (account === 'additional') await createHostCodexThreadStorage({ profileDir: f.profile, check() {}, accounts: { codexAccountHome: accountHome } })
+      .deps.recordCodexThreadLocation(thread, home, path.join(folder, name));
+    f.db.prepare("UPDATE sessions SET agent_kind = 'codex', sdk_session_id = ? WHERE id = ?").run(thread, sessionId);
+    f.dialog.save = path.join(f.root, 'inbox', 'codex.cshare');
+    const done = await a.export({ sessionId });
+    assert.deepEqual([done.status, done.missingTranscripts], ['ok', []]);
+    const zip = await JSZip.loadAsync(readFileSync(f.dialog.save).subarray(XDTSHARE_PLAIN_HEADER_LENGTH));
+    assert.equal(await zip.file(`transcripts/codex/${name}`)?.async('string'), history);
+  });
+}
+
+test('a task exports to a folder the file system does not allow to be held open', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  const sessionId = await imported(f, a);
+  const folder = path.join(f.root, 'write-only');
+  await mkdir(folder);
+  f.dialog.save = path.join(folder, 'task.cshare');
+  await chmod(folder, 0o300);
+  try { assert.equal((await a.export({ sessionId })).status, 'ok'); }
+  finally { await chmod(folder, 0o700); }
+  assert.ok(readFileSync(f.dialog.save).length > 0);
+});
+
+test('a task too large to export reports its size to the window and writes nothing', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  const sessionId = await imported(f, a);
+  const attachment = files(f.profile).find(name => readFileSync(name).equals(Buffer.from('imported-attachment-bytes')));
+  assert.ok(attachment);
+  await truncate(attachment, 300 * 1024 * 1024);
+  f.db.prepare('UPDATE messages SET content = ? WHERE session_id = ?').run(JSON.stringify(`xdt-file://local/?path=${encodeURIComponent(attachment)}`), sessionId);
+  f.dialog.save = path.join(f.root, 'inbox', 'large.cshare');
+  const done = await a.export({ sessionId });
+  assert.deepEqual([done.status, done.mediaBytes, done.limitBytes], ['oversize', 300 * 1024 * 1024, 256 * 1024 * 1024]);
+  assert.equal(existsSync(f.dialog.save), false);
+});
+
+test('an export without its original window choice writes nothing', async t => {
+  const f = await fixture(t);
+  const a = await f.window(), b = await f.window();
+  const sessionId = await imported(f, a);
+  const folder = path.join(f.root, 'exports');
+  await mkdir(folder);
+  const file = path.join(folder, 'task.cshare');
+  const { dev, ino } = await import('node:fs').then(fs => fs.statSync(folder, { bigint: true }));
+  const target = { document: a.doc, file, dev: String(dev), ino: String(ino) };
+  const begin = async () => (await a.direct('export', { start: true, sessionId })).result.ticket;
+  assert.equal((await a.direct('export', { ticket: randomUUID(), target })).error?.code, 'PRECONDITION_FAILED');
+  assert.equal((await b.direct('export', { ticket: await begin(), target: { ...target, document: b.doc } })).error?.code, 'PERMISSION_DENIED');
+  assert.equal((await a.direct('export', { start: true, sessionId: 'missing' })).error?.code, 'NOT_FOUND');
+  assert.notEqual((await a.device('export', { start: true, sessionId })).status, 200);
+  assert.deepEqual(await a.export({ sessionId }), { status: 'canceled' });
+  f.dialog.save = file;
+  f.dialog.during = () => { (a.contents as { mainFrame: object }).mainFrame = { ...a.frame }; };
+  assert.equal(await code(a.export({ sessionId })), 'PERMISSION_DENIED');
+  (a.contents as { mainFrame: object }).mainFrame = a.frame;
+  const ticket = await begin();
+  renameSync(folder, folder + '-moved');
+  await mkdir(folder);
+  assert.equal((await a.direct('export', { ticket, target })).error?.code, 'PRECONDITION_FAILED');
+  assert.deepEqual([readdirSync(folder), readdirSync(folder + '-moved')], [[], []]);
+});

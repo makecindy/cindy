@@ -1,26 +1,32 @@
-import { isModelDisabled, isProviderDisabled, type MediaCapability, type ModelDisableOverrides } from '@cindy/model-providers';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { isModelDisabled, isOrganizationManagedProvider, isProviderDisabled, type MediaCapability, type ModelDisableOverrides } from '@cindy/model-providers';
+import { getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { supportsMediaCapability } from '../../../desktop/src/main/cindy-media/mediaCapabilities.js';
 import { configureProviderMediaRuntime, type ProviderMediaRuntimeModel } from '../../../desktop/src/main/cindy-media/providerMediaRuntime.js';
+import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { normalizeByokInferenceBase } from '../../../desktop/src/main/model-access/byokCredentials.js';
 import {
   byokMediaGuideScope,
+  byokMediaOwnerScope,
   byokMediaRuntimeModels,
   isByokMediaModelPaused,
   resolveByokMediaConnection,
+  type ByokMediaOwnerScope,
   type ByokMediaSource,
 } from '../../../desktop/src/main/model-access/byokMedia.js';
 import type { HostByokMediaDirectory } from './byok-projection.js';
 
 export interface HostByokMediaPorts {
   directory(): HostByokMediaDirectory | null;
+  waitForDirectory(): Promise<void>;
   refresh(): Promise<void>;
-  ownerScope?(): string | null;
+  ownerScope?(): ByokMediaOwnerScope | null;
   disableOverrides?(): ModelDisableOverrides;
+  sources?: Parameters<typeof configureProviderMediaRuntime>[0];
 }
 
 export interface HostEnterpriseMedia {
+  waitForDirectory(): Promise<void>;
   models(capabilities?: readonly MediaCapability[]): ProviderMediaRuntimeModel[];
   findModel(providerId: string | undefined, modelId: string): ProviderMediaRuntimeModel | undefined;
   paused(providerId: string | undefined, modelId: string): boolean;
@@ -33,7 +39,9 @@ export function hostEnterpriseMedia(): HostEnterpriseMedia | null {
 }
 
 export function installHostByokMediaRuntime(ports: HostByokMediaPorts): HostEnterpriseMedia {
-  const ownerScope = () => ports.ownerScope ? ports.ownerScope() : isAppSessionBoundaryPending() ? null : activeOwnerScopeKey();
+  const ownerScope = () => ports.ownerScope
+    ? ports.ownerScope()
+    : byokMediaOwnerScope(getActiveAppSession(), isAppSessionBoundaryPending());
   const disableOverrides = () => ports.disableOverrides ? ports.disableOverrides() : readModelDisableOverrides();
   const connection = (providerId: string) => ports.directory()?.connections.find(entry => entry.provider.id === providerId);
   const source: ByokMediaSource = {
@@ -66,19 +74,33 @@ export function installHostByokMediaRuntime(ports: HostByokMediaPorts): HostEnte
     connection(providerId)?.provider.mediaModels?.find(model => model.id === modelId);
   const paused = (providerId: string | undefined, modelId: string) => ports.directory()?.connections.some(({ provider }) =>
     (providerId === undefined || provider.id === providerId) && isByokMediaModelPaused(provider.mediaModels, modelId)) === true;
+  const { sources } = ports;
+  const catalogProvider = (providerId: string) => getActiveCatalog().providers.find(provider => provider.id === providerId);
+  const managed = (providerId: string) => isOrganizationManagedProvider(catalogProvider(providerId));
+  const passthroughOnly = (providerId: string, modelId: string) => managed(providerId) &&
+    (catalogProvider(providerId)?.byokMediaModels?.some(model => model.id === modelId) === true ||
+      !catalogProvider(providerId)?.imageModels?.some(model => model.id === modelId));
+  const personal = (list?: ProviderMediaRuntimeModel[]) => list?.filter(model => !managed(model.providerId)) ?? [];
   configureProviderMediaRuntime({
-    guideScope: target => publishedModel(target.providerId, target.modelId) ? byokMediaGuideScope(target.providerId, target.modelId) : null,
-    guideProtocol: target => publishedModel(target.providerId, target.modelId)?.nativeApi,
+    ...sources,
+    guideTarget: target => publishedModel(target.providerId, target.modelId) ? target : sources?.guideTarget?.(target) ?? target,
+    guideScope: target => publishedModel(target.providerId, target.modelId)
+      ? byokMediaGuideScope(target.providerId, target.modelId) : passthroughOnly(target.providerId, target.modelId) ? null : sources?.guideScope?.(target) ?? null,
+    guideProtocol: target => publishedModel(target.providerId, target.modelId)?.nativeApi ?? sources?.guideProtocol?.(target),
     guideOfficialOnly: target => publishedModel(target.providerId, target.modelId) !== undefined,
     pausedModel: paused,
     resolveHttpConnection: (providerId, modelId, capability, agent) => publishedModel(providerId, modelId)
-      ? resolveByokMediaConnection(providerId, modelId, capability, agent, ownerScope, source) : null,
-    listModels: () => [],
-    listExecutableModels: () => [],
-    listGuideModels: capabilities => models(capabilities),
-    listExecutableGuideModels: () => models(),
-    invoke: async () => { throw new Error('Host provider media only runs enterprise models through their official Guide'); },
+      ? resolveByokMediaConnection(providerId, modelId, capability, agent, ownerScope, source)
+      : managed(providerId) ? null : sources?.resolveHttpConnection?.(providerId, modelId, capability, agent) ?? null,
+    listModels: capabilities => sources?.listModels(capabilities) ?? [],
+    listExecutableModels: () => sources?.listExecutableModels?.() ?? [],
+    listGuideModels: capabilities => [...models(capabilities), ...personal(sources?.listGuideModels?.(capabilities))],
+    listExecutableGuideModels: () => [...models(), ...personal(sources?.listExecutableGuideModels?.())],
+    invoke: request => {
+      if (!sources) throw new Error('Host provider media sources are not connected');
+      return sources.invoke(request);
+    },
   });
-  installed = { models, findModel, paused };
+  installed = { waitForDirectory: () => ports.waitForDirectory(), models, findModel, paused };
   return installed;
 }

@@ -58,6 +58,10 @@ export function isStartupResumableBotSession(companion: CompanionFailoverSnapsho
   return true;
 }
 
+export interface AutomaticContinueOptions {
+  accountSwitch?: boolean;
+}
+
 export function createAutomaticContinueEligibility(deps: {
   ownerEpoch(): string;
   isPaused(sessionId: string): boolean;
@@ -68,11 +72,13 @@ export function createAutomaticContinueEligibility(deps: {
   ownsCompanionInput(sessionId: string, context: ProviderGroupEligibilityContext): boolean;
   ownsScheduledQuotaInput?(sessionId: string, clientId?: string): boolean;
 }) {
-  async function eligible(sessionId: string, context?: ProviderGroupEligibilityContext): Promise<boolean> {
+  async function eligible(sessionId: string, context?: ProviderGroupEligibilityContext,
+    options?: AutomaticContinueOptions): Promise<boolean> {
     const owner = deps.ownerEpoch();
     if (deps.isPaused(sessionId)) return false;
     const row = await deps.readSession(sessionId);
-    if (!row || (!context && (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)))) return false;
+    if (!row || (!context && (!!parseOrcaRemoteLead(row.orcaRemoteLead)
+      || (row.orcaRole === 'worker' && !options?.accountSwitch)))) return false;
     const ownsQuota = () => !!row.agentDeviceId && !row.remoteHostId
       && (!context || context.kind === 'before-send' || (context.kind === 'failure' && context.token !== undefined))
       && (deps.ownsScheduledQuotaInput?.(sessionId, context?.kind === 'before-send' ? context.clientId : undefined) ?? false);
@@ -93,7 +99,7 @@ export function createAutomaticContinueEligibility(deps: {
       && !deps.isShared(sessionId) && ownsInput());
   }
   return {
-    usageLimit: (sessionId: string) => eligible(sessionId),
+    usageLimit: (sessionId: string, options?: AutomaticContinueOptions) => eligible(sessionId, undefined, options),
     providerGroup: (sessionId: string, context: ProviderGroupEligibilityContext) => eligible(sessionId, context),
   };
 }

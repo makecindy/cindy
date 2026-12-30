@@ -9,12 +9,14 @@ import { messageToCamel } from '../localDb/mapper';
 import { listProvisionalSessionIds } from '../localDb/provisionalSessions';
 import { ordinaryTaskListFilter } from '../localDb/sessionQueries';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn';
+import { TASK_PR_MARKER } from '../../shared/ghostCardTaskPr.js';
 import { ghostCardRootCallId } from '../../shared/ghost';
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import { createLogger } from '../logger.js';
 import {
   CARD_PR_ATTR_LIKE, cardHtmlMayDeclarePr, extractCardPrRefs, extractPrRefs, messageContentToText, type PrRef,
 } from './prRefExtractor.js';
+import { invalidateShownCards, mayShowCard, readShownCardClientIds, shownCardId } from './shownCards.js';
 import { parseGithubPr, parseGithubReadArgs, prStatusKey, type SessionPrRefAction } from '@cindy/maker-shared';
 import { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
 import { throwIpcError } from '../utils/ipcValidate';
@@ -35,21 +37,6 @@ export interface SessionPrRef extends PrRef {
 }
 
 const SCANNED_ROLES = new Set(['user', 'assistant']);
-
-const CARD_ID_IN_CONTENT_RE = /xdt_card_id/;
-const CARD_ID_IN_CONTENT_LIKE = '%xdt_card_id%';
-
-function shownCardId(content: unknown): string | null {
-  const text = messageContentToText(content);
-  if (!CARD_ID_IN_CONTENT_RE.test(text)) return null;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    const id = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).xdt_card_id : undefined;
-    return typeof id === 'string' && id.length > 0 ? id : null;
-  } catch {
-    return null;
-  }
-}
 
 const LEGACY_PR_PRIORITY_THRESHOLD = 1000000000000;
 
@@ -72,9 +59,10 @@ function prRefColumns() {
   return { ...getTableColumns(sessionPrRefs), priority: manualPrPriority().as('priority') };
 }
 
-let onRefsChanged: ((sessionId: string, client: DbClient) => void) | null = null;
+type PrRefsChanged = (sessionId: string, client: DbClient, pluginTaskPrOnly?: true) => void;
+let onRefsChanged: PrRefsChanged | null = null;
 
-export function setPrRefsChangedListener(cb: (sessionId: string, client: DbClient) => void): void {
+export function setPrRefsChangedListener(cb: PrRefsChanged): void {
   onRefsChanged = cb;
 }
 
@@ -87,13 +75,13 @@ export async function recordPrRefsForMessage(msg: {
 }, scope?: PrRefsRecomputeScope): Promise<void> {
   const text = messageContentToText(msg.content);
   const mentions = SCANNED_ROLES.has(msg.role) && /(?:\/pull\/|\/-\/merge_requests\/)/.test(text);
-  const showsCard = msg.role === 'tool_result' && CARD_ID_IN_CONTENT_RE.test(text);
+  const showsCard = msg.role === 'tool_result' && mayShowCard(msg.content);
   if (!mentions && !showsCard) return;
   try {
     const dbClient = scope?.dbClient ?? getDbClient();
     await reconcilePrRefsForSession(msg.sessionId,
       scope ?? { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
-      { messageId: mentions ? msg.id : null, cards: showsCard });
+      { messageId: mentions ? msg.id : null, cards: showsCard && 'tool_result' });
   } catch (err) {
     if (scope?.commit) throw err;
     log.warn('record pr refs failed', {
@@ -107,7 +95,7 @@ export async function recordPrRefsForCards(sessionId: string): Promise<void> {
     const dbClient = getDbClient();
     await reconcilePrRefsForSession(sessionId,
       { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
-      { messageId: null, cards: true });
+      { messageId: null, cards: 'declaration' });
   } catch (err) {
     log.warn('record card pr refs failed', {
       sessionId, err: err instanceof Error ? err.message : String(err),
@@ -310,48 +298,75 @@ interface PrMention {
   origin: 'message' | 'card';
 }
 
+const LOOKUP_ROWS = 500;
+
+function chunks<T>(values: Iterable<T>): T[][] {
+  const unique = [...new Set(values)];
+  return Array.from({ length: Math.ceil(unique.length / LOOKUP_ROWS) }, (_, index) =>
+    unique.slice(index * LOOKUP_ROWS, (index + 1) * LOOKUP_ROWS));
+}
+
 async function readVisibleCardMentions(
-  db: DbClient['drizzle'],
+  dbClient: DbClient,
   sessionId: string,
   clearedAt: number | null,
+  isCurrent: () => boolean,
+  historyChanged: boolean,
 ): Promise<PrMention[]> {
+  const db = dbClient.drizzle;
   const cards = await db
     .select({ callId: ghostCards.callId, html: ghostCards.html })
     .from(ghostCards)
     .where(and(
       eq(ghostCards.sessionId, sessionId),
-      or(...CARD_PR_ATTR_LIKE.map(pattern => like(ghostCards.html, pattern))),
+      or(
+        ...CARD_PR_ATTR_LIKE.map(pattern => like(ghostCards.html, pattern)),
+        historyChanged ? sql`instr(${ghostCards.html}, ${TASK_PR_MARKER}) > 0` : undefined,
+      ),
     ));
+  if (historyChanged && isCurrent() && cards.some(card => card.html.includes(TASK_PR_MARKER))) {
+    onRefsChanged?.(sessionId, dbClient, true);
+  }
   const declared = cards
     .filter(card => !readGhostCardSupersededBy(card.html))
     .map(card => ({ root: ghostCardRootCallId(card.callId), refs: extractCardPrRefs(card.html) }))
     .filter(card => card.refs.length > 0);
   if (declared.length === 0) return [];
-  const anchors = await db
-    .select({ clientId: messages.clientId, role: messages.role, content: messages.content, createdAt: messages.createdAt })
-    .from(messages)
-    .where(and(
-      eq(messages.sessionId, sessionId),
-      isNull(messages.rewindAt),
-      clearedAt !== null ? gt(messages.createdAt, clearedAt) : undefined,
-      or(
-        like(messages.content, CARD_ID_IN_CONTENT_LIKE),
-        inArray(messages.clientId, [...new Set(declared.map(card => card.root))]),
-      ),
-    ))
-    .orderBy(desc(messages.createdAt));
-  const mentions: PrMention[] = [];
-  for (const card of declared) {
-    const anchor = anchors.find(row => row.clientId === card.root
-      || (row.role === 'tool_result' && shownCardId(row.content) === card.root));
-    if (anchor) mentions.push({ at: anchor.createdAt, refs: card.refs, origin: 'card' });
+  const shownBy = await readShownCardClientIds(dbClient, sessionId, clearedAt, isCurrent);
+  if (!shownBy) return [];
+  const declaredRoots = [...new Set(declared.map(card => card.root))];
+
+  const shownAt = new Map<string, number>();
+  const noteShownAt = (root: string | null, createdAt: number) => {
+    if (root === null || (clearedAt !== null && createdAt <= clearedAt)) return;
+    shownAt.set(root, Math.max(createdAt, shownAt.get(root) ?? createdAt));
+  };
+  for (const roots of chunks(declaredRoots)) {
+    const drawnOn = await db
+      .select({ root: messages.clientId, createdAt: messages.createdAt })
+      .from(messages)
+      .where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, roots), isNull(messages.rewindAt)));
+    for (const row of drawnOn) noteShownAt(row.root, row.createdAt);
   }
-  return mentions;
+  for (const clientIds of chunks(declaredRoots.flatMap(root => [...(shownBy.get(root) ?? [])]))) {
+    const results = await db
+      .select({ content: messages.content, createdAt: messages.createdAt })
+      .from(messages)
+      .where(and(
+        eq(messages.sessionId, sessionId), inArray(messages.clientId, clientIds),
+        eq(messages.role, 'tool_result'), isNull(messages.rewindAt),
+      ));
+    for (const row of results) noteShownAt(shownCardId(row.content), row.createdAt);
+  }
+  return declared.flatMap(({ root, refs }) => {
+    const at = shownAt.get(root);
+    return at === undefined ? [] : [{ at, refs, origin: 'card' as const }];
+  });
 }
 
 interface ReconcileTarget {
   messageId: string | null;
-  cards: boolean;
+  cards: 'tool_result' | 'declaration' | false;
 }
 
 async function reconcilePrRefsForSession(
@@ -390,8 +405,9 @@ async function reconcilePrRefsForSession(
       .from(messages)
       .where(and(...conds))
       .orderBy(asc(messages.createdAt));
+    if (!target) invalidateShownCards(dbClient, sessionId);
     const cardMentions = !target || target.cards
-      ? await readVisibleCardMentions(db, sessionId, clearedAt)
+      ? await readVisibleCardMentions(dbClient, sessionId, clearedAt, () => !scope || scope.isCurrent(), target?.cards !== 'declaration')
       : [];
 
     if (scope && !scope.isCurrent()) return;

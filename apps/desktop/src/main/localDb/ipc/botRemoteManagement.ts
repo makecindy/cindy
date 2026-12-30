@@ -1,4 +1,4 @@
-import { fillBotModelGroupRoutes, listBotModelGroupsForRemote, readEffectiveBotModelChain, writeBotModelChainSettings } from '../../maker-host/bot-model-chain-settings-store.js';
+import { fillBotModelGroupRoutes, listBotModelGroupsForRemote, readEffectiveBotModelChain, readEffectiveBotPrimaryRoute, writeBotModelChainSettings } from '../../maker-host/bot-model-chain-settings-store.js';
 import { extractIpcError } from '../../../shared/ipcError.js';
 import { RemoteResourceRegistryError, type RemoteResourceHostContext } from '../../device-link/remoteResourceRegistry.js';
 import { botRemoteResourceFromSource } from './botRemoteResourceProjection.js';
@@ -29,7 +29,12 @@ import { teammateWorkspaceDir } from '../../maker-ipc/botProjectMemory.js';
 import { readBotGroupProjectDir } from '../../maker-ipc/botGroupRemoteResourceProvider.js';
 import { createGroupBotSettingsService } from '../../maker-ipc/groupBotSettingsStore.js';
 import { listVisibleRegisteredProjectPaths, validateGroupProjectDir } from '../../mcp-integrations/projectManagementCore.js';
-import { extractGroupBotProfileFallback, type GroupBotSettingsEntry } from '../../../shared/groupBotSettings.js';
+import {
+  extractGroupBotProfileFallback,
+  groupBotModelRoute,
+  groupBotModelRouteOverrideOf,
+  type GroupBotSettingsEntry,
+} from '../../../shared/groupBotSettings.js';
 
 async function validateModelChain(chain: BotModelRoute[]) {
   const scope = activeOwnerScopeKey();
@@ -190,7 +195,16 @@ const groupBotSettings = createGroupBotSettingsService({
   validateProjectDir: validateGroupProjectDir,
   readBotProfileFallback: async (botId) => {
     const profile = await readBotSettingsProfile(botId).catch(() => null);
-    return extractGroupBotProfileFallback((profile as { capabilities?: unknown } | null)?.capabilities);
+    const caps = (profile as { capabilities?: unknown } | null)?.capabilities;
+    if (!caps || typeof caps !== 'object' || Array.isArray(caps)) return undefined;
+    const parsed = caps as Record<string, unknown>;
+    const primary = await readEffectiveBotPrimaryRoute(parsed).catch(() => null);
+    return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
+  },
+  readModelGroups: listBotModelGroupsForRemote,
+  fillModelGroupRoute: async (route) => {
+    const [filled] = await fillBotModelGroupRoutes([groupBotModelRoute(route)]);
+    return filled ? groupBotModelRouteOverrideOf(filled) : route;
   },
 });
 

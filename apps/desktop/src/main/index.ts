@@ -3,9 +3,10 @@ import './personalBuildMonitor.js';
 import { configureWindowsDirectoryPin } from './utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
 import './personalLaunchCwd.js';
+import './loopback-tunnel/ownLoopbackPorts.js';
 import fixPath from 'fix-path';
 import { ensureMacPackageManagerPath } from './agentToolPath.js';
-import { app, dialog, protocol, utilityProcess } from 'electron';
+import { app, dialog, protocol, safeStorage, utilityProcess } from 'electron';
 import { configureGhostSnapshotProcess } from './cindy-brain/ghostSnapshotCapability.js';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -25,14 +26,26 @@ import { acquirePendingBetaProfile } from './betaRecoveryAdmission.js';
 import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope } from './host-cutover-launch.js';
 import {
   applyAttachedClientElectronPaths,
+  ensureAttachedClientDataDirs,
   prepareAttachedClientDataDir,
+  resolveAttachedClientDataPlan,
   type AttachedClientDataLayout,
 } from './attachedClientDataCore.js';
+import {
+  formatWindowDataCopyErrorCode,
+  runAttachedWindowDataStartupCopy,
+  stripHandoverResultArg,
+} from './attachedWindowDataCopyCore.js';
+import { promptAttachedWindowDataCopyFailure } from './attachedWindowDataCopyPrompt.js';
+import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
-import { enterManagedDesktop } from './profileHandoverLauncher.js';
+import { enterManagedDesktop, managedHandoverStarted } from './profileHandoverLauncher.js';
+import { installHandoverSwitch } from './hostHandoverSwitchCore.js';
+import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
+import { desktopCredentialKey } from './desktopCredentialKey.js';
 import { recoveryMessage, resolveRestart } from './profileHandoverRecovery.js';
 import { linuxDesktopLaunchPaths, linuxDesktopTarget, type LinuxPaths } from './linuxCutoverBinding.js';
 import { launchDesktop, showStartupErrorBox } from './desktopStartupLifecycle.js';
@@ -48,7 +61,6 @@ import { configureIsolatedDevDeviceName } from './device-link/deviceName.js';
 import { isUnusedProfileDir, seedNewProfileDeviceLinkSettings } from './device-link/newProfileDefaults.js';
 import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
 import { configureGpuRenderingPolicy, readPersistedGpuRenderingPolicy } from './gpuRenderingPolicy.js';
-import { registerGpuCompositingBroadcast } from './gpuCompositingBroadcast.js';
 import { recognizeLinuxDebDesktopName } from './linuxDesktopName.js';
 import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxInstallation.js';
 import { bufferCindyVersionOpenEvents, prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
@@ -69,6 +81,7 @@ import {
 } from './devKeychainName.js';
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
+import { enableBaselineCodeFlushing } from './process-monitor/v8-code-flushing.js';
 
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
@@ -80,8 +93,9 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
+  const baselineCodeFlushing = enableBaselineCodeFlushing(app.commandLine);
+  bufferCindyVersionOpenEvents();
   clearInheritedServiceAttachment(process.env);
-  registerGpuCompositingBroadcast();
   const instanceConfig = initializeInstanceConfig();
   if (instanceConfig) {
     app.commandLine.appendSwitch('disable-dev-shm-usage');
@@ -133,7 +147,6 @@ async function startDesktop(): Promise<void> {
       ? 'SharedArrayBuffer,AllowWgcScreenCapturer,AllowWgcScreenZeroHz'
       : 'SharedArrayBuffer',
   );
-  app.commandLine.appendSwitch('force-fieldtrials', 'WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:0/');
   const source = app.getPath('userData');
   let linuxPaths: LinuxPaths | undefined;
   let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
@@ -142,7 +155,10 @@ async function startDesktop(): Promise<void> {
     packaged: app.isPackaged, customInstance: !!instanceConfig, platform: process.platform,
     region: CURRENT_CINDY_REGION, env: process.env, argv: process.argv,
   });
-  const findService = () => defaultDesktop ? installedService(process.platform, CURRENT_CINDY_REGION) : null;
+  const profileDiagnostics = createProfileStartupDiagnostics(line => { stderr.write(line); });
+  const handover = profileDiagnostics('handover', 'discovery', 'linux-target');
+  const findService = (diagnostic: StartupDiagnostic) => defaultDesktop
+    ? installedService(process.platform, CURRENT_CINDY_REGION, undefined, diagnostic) : null;
   let service: ReturnType<typeof installedService> = null;
   try {
     const resetId = process.argv.find(value => value.startsWith('--reset-host-handover='))?.slice('--reset-host-handover='.length);
@@ -153,62 +169,141 @@ async function startDesktop(): Promise<void> {
         resetId, result, handover: process.argv.includes('--handover-to-host'),
       });
     }
+    const appData = app.getPath('appData');
+    const handoverSwitch = installHandoverSwitch({
+      packaged: typeof __CINDY_PACKAGED_HANDOVER__ === 'undefined' ? null : __CINDY_PACKAGED_HANDOVER__,
+      appData, region: CURRENT_CINDY_REGION, argv: process.argv,
+      started: () => managedHandoverStarted({ source, appData, region: CURRENT_CINDY_REGION, platform: process.platform }),
+    });
     const pin = typeof __CINDY_MANAGED_RELEASE__ === 'undefined' ? null : __CINDY_MANAGED_RELEASE__;
     const verify = coldStartVerifier(originalFs, pin, {
       platform: process.platform, arch: process.arch, region: CURRENT_CINDY_REGION, version: app.getVersion(),
       resources: process.resourcesPath, executable: process.execPath, packaged: app.isPackaged, custom: !!instanceConfig,
       reset: resetId !== undefined, api: !!process.env.CINDY_HOST_API, unused: !!unusedProfileDirAtLaunch, result,
-    });
-    service = findService();
+    }, handover.record);
+    handover.checking('service-registration-stat');
+    service = findService(handover.record);
     let expectedRelease: CutoverReleaseIdentity | undefined;
     if (!service && verify && CURRENT_CINDY_REGION !== 'dev') {
-      const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
-        appData: app.getPath('appData'), platform: process.platform }, process.resourcesPath, async () => {
-        const check = await verify();
-        expectedRelease = check.release;
-        return check;
-      }, result);
-      if (route === 'coordinate') exit(0);
-      managedAttach = route === 'attach';
+      const switching = result !== undefined || managedHandoverStarted({
+        source, appData, region: CURRENT_CINDY_REGION, platform: process.platform,
+      }, handover.record);
+      if (switching || handoverSwitch.open()) {
+        handover.select('managed');
+        handover.checking('managed-route');
+        const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
+          appData, platform: process.platform }, process.resourcesPath, async () => {
+          const check = await verify();
+          expectedRelease = check.release;
+          return check;
+        }, result, handover.record, desktopCredentialKey(app.getName(), async () => {
+          await app.whenReady();
+          safeStorage.isEncryptionAvailable();
+        })).catch((error: unknown) => {
+          if (switching || handoverSwitch.abandon() === 'refused') throw error;
+          handover.reject(error);
+          return 'legacy' as const;
+        });
+        if (route === 'coordinate') exit(0);
+        managedAttach = route === 'attach';
+      }
     }
+    handover.checking('linux-target');
     const linuxTarget = linuxPaths && linuxDesktopTarget(linuxPaths, source, resetId);
-    if (managedAttach && !isHostProfileAdopted(linuxTarget ?? source)) throw new AdmissionError('HANDOVER_UNVERIFIED');
-    if (service || linuxTarget || app.isPackaged && !instanceConfig && isHostProfileAdopted(source)) {
-      if (service && (linuxTarget || isHostProfileAdopted(source) || isHostProfileAdopted(service.profile)))
+    handover.checking('profile-route');
+    if (managedAttach && !isHostProfileAdopted(linuxTarget ?? source, handover.record)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    if (service || linuxTarget || app.isPackaged && !instanceConfig && isHostProfileAdopted(source, handover.record)) {
+      handover.select(service ? 'unattended' : linuxTarget ? 'linux-cutover' : 'adopted');
+      if (service && (linuxTarget || isHostProfileAdopted(source, handover.record) || isHostProfileAdopted(service.profile, handover.record)))
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       if (service && verify) {
         try { expectedRelease = (await verify()).release; }
         catch { throw recoveryFailure('VERIFY'); }
       }
       if (!expectedRelease && app.isPackaged && !instanceConfig && CURRENT_CINDY_REGION !== 'dev') {
+        handover.checking('packaged-release');
         expectedRelease = readPackagedDesktopExpectedRelease(
-          originalFs, process.resourcesPath, app.getVersion(), CURRENT_CINDY_REGION,
+          originalFs, process.resourcesPath, app.getVersion(), CURRENT_CINDY_REGION, process.platform, handover.record,
         ) ?? undefined;
       }
       const businessProfile = service?.profile ?? linuxTarget ?? source;
       earlyGpuPolicy = configureGpu(false, businessProfile);
-      bufferCindyVersionOpenEvents();
       let attachedScope: string | undefined;
       if (service) {
-        const release = expectedRelease ?? desktopServiceRelease(process.resourcesPath, app.getVersion(), service.region);
-        attachedScope = await attachUnattendedDesktop(service, release, process.env);
+        const release = expectedRelease ?? desktopServiceRelease(process.resourcesPath, app.getVersion(), service.region, handover.record);
+        attachedScope = await attachUnattendedDesktop(service, release, process.env, undefined, handover.record);
         app.setPath('userData', service.profile);
       } else {
+        handover.checking('adopted-attachment');
         await attachAdoptedDesktop(businessProfile, process.env, expectedRelease);
       }
       if (linuxPaths && linuxTarget) {
+        handover.checking('linux-target');
         if (linuxDesktopTarget(linuxPaths, source) !== linuxTarget) throw new AdmissionError('HANDOVER_UNVERIFIED');
         app.setPath('userData', linuxTarget);
       } else {
-        attachedClientData = prepareAttachedClientDataDir({
+        handover.checking('attached-client-directory');
+        const attachedInput = {
           appDataDir: app.getPath('appData'),
           profileDir: businessProfile,
           region: CURRENT_CINDY_REGION,
           platform: process.platform,
           sameDirectoryCutover: !service,
-          ...(service ? { unattendedService: true } : {}),
+          ...(service ? { unattendedService: true as const } : {}),
           expectedScope: attachedScope ?? cutoverScope(businessProfile),
-        });
+        };
+        if (!service) {
+          const plan = resolveAttachedClientDataPlan(attachedInput);
+          if (plan) {
+            let copyOutcome: 'continue' | 'relaunch' | 'abort' = 'continue';
+            try {
+              copyOutcome = await runAttachedWindowDataStartupCopy({
+                plan,
+                platform: process.platform,
+                isCloudGuest: () => isUnattendedCloudGuest(),
+                onWarn: (message, error) => {
+                  stderr.write(`[cindy] ${message}: code=${formatWindowDataCopyErrorCode(error)}\n`);
+                },
+                prepareDialog: async () => {
+                  let promptDir: string;
+                  try {
+                    promptDir = originalFs.mkdtempSync(path.join(plan.parent, `.${plan.name}.prompt-${process.pid}-`));
+                  } catch {
+                    promptDir = originalFs.mkdtempSync(path.join(os.tmpdir(), `cindy-window-copy-prompt-${process.pid}-`));
+                  }
+                  app.setPath('userData', promptDir);
+                  app.setPath('sessionData', path.join(promptDir, 'session'));
+                  app.setPath('crashDumps', path.join(promptDir, 'Crashpad'));
+                  await app.whenReady();
+                  return () => originalFs.rmSync(promptDir, { recursive: true, force: true });
+                },
+                promptChoice: async () => {
+                  const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+                  return promptAttachedWindowDataCopyFailure(dialog, t);
+                },
+                createEmptyTarget: () => {
+                  ensureAttachedClientDataDirs(plan, process.platform);
+                },
+              });
+            } catch (error) {
+              if (error instanceof AdmissionError) throw error;
+              const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+              await showStartupErrorBox(app, dialog, t('profileHandover.WINDOW_DATA_COPY_FAILED'));
+              app.exit(1);
+              return;
+            }
+            if (copyOutcome === 'relaunch') {
+              app.relaunch({ args: stripHandoverResultArg(process.argv.slice(1)) });
+              app.exit(0);
+              return;
+            }
+            if (copyOutcome === 'abort') {
+              app.exit(0);
+              return;
+            }
+          }
+        }
+        attachedClientData = prepareAttachedClientDataDir(attachedInput);
         if (attachedClientData && readPersistedGpuRenderingPolicy(attachedClientData.root, false)) {
           earlyGpuPolicy = configureGpu(false, attachedClientData.root);
         }
@@ -216,25 +311,32 @@ async function startDesktop(): Promise<void> {
     }
   } catch (error) {
     if (!(error instanceof AdmissionError)) throw error;
+    handover.reject(error);
     const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
     const message = service && recoveryStage(error) === 'UPDATE'
       ? t('profileHandover.SERVICE_UPDATE')
-      : recoveryMessage(await resolveRestart(error, linuxPaths), t);
+      : recoveryMessage(await resolveRestart(error, linuxPaths), t, recoveryStage(error) === 'REBOOT' && isHostProfileAdopted(source));
     await showStartupErrorBox(app, dialog, message);
     exit(1);
   }
   const occupied = new Set<string>();
   function acquireStartupProfile(directory: string): void {
+    const admission = profileDiagnostics('profile-admission', 'profile-selection', 'client-singleton');
     try {
       const clientRegistry = authenticatedClientSingleton(directory, process.env);
-      if (!clientRegistry && (process.platform === 'linux' || process.platform === 'darwin')) rejectDirectServiceOpen(directory);
+      admission.checking('direct-service-open');
+      if (!clientRegistry && (process.platform === 'linux' || process.platform === 'darwin')) rejectDirectServiceOpen(directory, admission.record);
       if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;
-      const recovery = app.isPackaged ? acquirePendingBetaProfile(directory) : undefined;
-      const occupancy = recovery ?? enterLegacyWriter(directory);
+      admission.select('embedded');
+      admission.checking('beta-recovery');
+      const recovery = app.isPackaged ? acquirePendingBetaProfile(directory, admission.record) : undefined;
+      admission.checking('legacy-admission');
+      const occupancy = recovery ?? enterLegacyWriter(directory, admission.record);
       occupied.add(directory);
       process.once('exit', occupancy.release);
     } catch (error) {
       if (!(error instanceof AdmissionError)) throw error;
+      admission.reject(error);
       const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
       const message = recoveryMessage(error, t);
       stderr.write(`[cindy] ${message}\n`);
@@ -456,6 +558,7 @@ async function startDesktop(): Promise<void> {
   } else if (gpuPolicy.skiaGraphiteDisabled) {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
   }
+  if (baselineCodeFlushing) log.info('V8 baseline machine code flushing requested on arm64');
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
   if (attachedClientData) {
     applyAttachedClientElectronPaths(app, attachedClientData);
@@ -491,10 +594,12 @@ async function startDesktop(): Promise<void> {
     process.once('exit', cleanupDevInstance);
     app.once('will-quit', cleanupDevInstance);
     if (defaultDesktop) {
+      const recheck = profileDiagnostics('service-recheck', 'discovery', 'service-registration-changed');
       try {
-        if (findService()?.profile !== service?.profile) throw recoveryFailure('BUSY');
+        if (findService(recheck.record)?.profile !== service?.profile) throw recoveryFailure('BUSY');
       } catch (error) {
         if (!(error instanceof AdmissionError)) throw error;
+        recheck.reject(error);
         const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
         await showStartupErrorBox(app, dialog, recoveryMessage(error, t));
         exit(1);

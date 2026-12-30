@@ -790,3 +790,76 @@ it('keeps local session-store unread changes immediate while the server fetch st
     vi.useRealTimers();
   }
 });
+
+it('counts a waiting remote worker once when its lead task is visible', async () => {
+  await saveHomeViewPreferences({ hideAutomations: true });
+  publishHomeDevices([
+    { deviceId: 'mac-studio', name: 'Studio', online: true },
+    { deviceId: 'mac-other', name: 'Other', online: true },
+  ]);
+  const lead = makeSession('lead-1', { deviceLinkDeviceId: 'mac-studio', orcaRole: 'lead' });
+  const worker = makeSession('worker-1', {
+    deviceLinkDeviceId: 'mac-other',
+    orcaRole: null,
+    orcaRemoteLead: {
+      leadDeviceId: 'mac-studio', leadDeviceName: 'Studio', leadSessionId: 'lead-1',
+      leadTitle: 'Lead', workerLabel: 'Worker',
+    },
+  });
+  receiveHomeList('mac-studio', 'Studio', [lead]);
+  receiveHomeList('mac-other', 'Other', [worker]);
+  remoteSessionStore.applyRemotePush('mac-other', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: worker.id, phase: 'needs-interaction', attention: true, interactionKind: 'ask_user_question',
+  });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.badge).toHaveBeenLastCalledWith(1);
+  } finally { await act(async () => root.unmount()); }
+});
+
+it('attributes a filtered-out worker question while an unread failed run keeps its lead visible', async () => {
+  setMobileAuthOwner('owner', 'global');
+  const root = createRoot(document.createElement('div'));
+  try {
+    await saveHomeViewPreferences({ hideTaskCreated: true, vendorFilter: ['codex'] });
+    publishHomeDevices([
+      { deviceId: 'mac-studio', name: 'Studio', online: true },
+      { deviceId: 'mac-other', name: 'Other', online: true },
+    ]);
+    const lead = makeSession('lead', {
+      orcaRole: 'lead',
+      createdBySession: { kind: 'session', sessionId: 'source', deviceId: 'mac-studio' },
+    });
+    const worker = makeSession('worker', {
+      deviceLinkDeviceId: 'mac-other', agentKind: 'pi', orcaRole: null,
+      orcaRemoteLead: {
+        leadDeviceId: 'mac-studio', leadDeviceName: 'Studio', leadSessionId: lead.id,
+        leadTitle: 'Lead', workerLabel: 'Worker',
+      },
+    });
+    receiveHomeList('mac-studio', 'Studio', [lead]);
+    receiveHomeList('mac-other', 'Other', [worker]);
+    remoteSessionStore.applyRemotePush('mac-other', SESSION_ACTIVITY_CHANNEL, {
+      sessionId: worker.id, phase: 'needs-interaction', attention: true, interactionKind: 'ask_user_question',
+    });
+    const ownedSharedSessions = new Set<string>();
+    const publish = (failed: boolean) => publishHomeTaskFilterMetadata(getMobileAuthOwner(), 'home', true, {
+      ownedSharedSessions,
+      scheduleIndex: failed ? new Map([[lead.id, {
+        scheduleId: 'schedule', scheduleName: 'Schedule', unreadRunIds: ['run'], unreadCount: 1,
+        hasUnreadFailedRun: true, running: false, latestRunAt: 1,
+      }]]) : new Map(),
+    });
+    publish(false);
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.badge).toHaveBeenLastCalledWith(0);
+    await act(async () => publish(true));
+    expect(h.badge).toHaveBeenLastCalledWith(1);
+    await act(async () => publish(false));
+    expect(h.badge).toHaveBeenLastCalledWith(0);
+  } finally {
+    await act(async () => root.unmount());
+    setMobileAuthOwner(null);
+  }
+});

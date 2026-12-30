@@ -84,6 +84,7 @@ export interface WechatOutboxRecord {
   receivedAt: number;
   taskPayloadJson: string;
   attempts: number;
+  contextNonce: string;
 }
 
 export interface WechatActiveBinding {
@@ -459,6 +460,7 @@ export class WechatTaskStore {
          o.text,
          o.media_json AS mediaJson,
          o.attempts,
+         i.context_nonce AS contextNonce,
          o.created_at AS createdAt,
          CASE WHEN i.platform_created_at > 0
            THEN i.platform_created_at ELSE i.received_at END AS receivedAt,
@@ -467,6 +469,13 @@ export class WechatTaskStore {
        INNER JOIN wechat_inbox i
          ON i.binding_epoch = o.binding_epoch AND i.id = o.task_id
        WHERE o.binding_epoch = ? AND o.status = 'pending' AND o.next_retry_at <= ?
+         AND NOT EXISTS (
+           SELECT 1 FROM wechat_outbox prev
+           WHERE prev.binding_epoch = o.binding_epoch
+             AND prev.task_id = o.task_id
+             AND prev.chunk_index < o.chunk_index
+             AND prev.status != 'delivered'
+         )
        ORDER BY o.created_at ASC, o.chunk_index ASC
        LIMIT ?`,
       [bindingEpoch, now, Math.max(1, Math.min(100, Math.floor(limit)))],
@@ -483,12 +492,19 @@ export class WechatTaskStore {
     return { peerId: row.peerId, contextToken: decryptWechatContextToken(row, this.#dataKey, bindingEpoch, taskId) };
   }
 
-  async claimOutbox(bindingEpoch: string, outboxId: string): Promise<boolean> {
+  async claimOutbox(bindingEpoch: string, outboxId: string, expectedAttempts: number): Promise<boolean> {
     const result = await this.#db.exec(
       `UPDATE wechat_outbox
        SET status = 'sending', attempts = attempts + 1
-       WHERE binding_epoch = ? AND id = ? AND status = 'pending'`,
-      [bindingEpoch, outboxId], bindingEpoch,
+       WHERE binding_epoch = ? AND id = ? AND status = 'pending' AND attempts = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM wechat_outbox prev
+           WHERE prev.binding_epoch = wechat_outbox.binding_epoch
+             AND prev.task_id = wechat_outbox.task_id
+             AND prev.chunk_index < wechat_outbox.chunk_index
+             AND prev.status != 'delivered'
+         )`,
+      [bindingEpoch, outboxId, expectedAttempts], bindingEpoch,
     );
     return result.changes === 1;
   }
@@ -505,13 +521,7 @@ export class WechatTaskStore {
     });
   }
 
-  recordOutboxFailure(args: {
-    bindingEpoch: string;
-    outboxId: string;
-    nextRetryAt: number;
-    terminal: boolean;
-    errorCode: string;
-  }): Promise<WechatRecordOutboxFailureResult> {
+  recordOutboxFailure(args: DbTxArgsByName['wechatRecordOutboxFailure']): Promise<WechatRecordOutboxFailureResult> {
     return this.#db.tx('wechatRecordOutboxFailure', args);
   }
 

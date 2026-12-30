@@ -16,6 +16,8 @@ import { isManagedScheduledTarget, restoreScheduledTarget } from './restore-targ
 import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
 import { MakerScheduleRunner as SharedScheduleRunner, type MakerScheduleRunnerDeps } from './runner.js';
 import { didSystemSuspendSince } from '../sleepAware.js';
+import { deviceName } from '../device-link/deviceName.js';
+import { readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
 export * from './runner.js';
 
 export class MakerScheduleRunner extends SharedScheduleRunner {
@@ -36,13 +38,14 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
         return {
           hasTarget: delivery.targetRoute !== null,
           finish: delivery.finish,
-          advancePersistentBinding: delivery.advancePersistentBinding,
+          advanceHostScheduleUpdate: delivery.advanceHostScheduleUpdate,
         };
       },
       didSystemSuspendSince: (sinceMs) => didSystemSuspendSince(sinceMs),
       terminalErrorText: data => terminalErrorText(data),
       billingWaitMessage: () => t('scheduler.billingWait'),
       remotePiNotFoundHint: () => t('scheduler.remotePiNotFoundHint'),
+      describeAgentDevice: deviceId => deviceId ? readLastKnownDeviceNames()[deviceId] ?? null : deviceName(),
       withReplySource: (sessionId, request, send) => withChannelTurnSource(sessionId, 'scheduled-followup', send, request),
       shouldApplyExclusiveProviderRerouteLive: (...args) => shouldApplyExclusiveProviderRerouteLive(...args),
       createMessage: (...args) => createMessage(...args),

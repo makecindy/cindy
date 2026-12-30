@@ -15,7 +15,11 @@ import {
   botGroupTextAttachmentPreviewKind,
 } from '@/session/BotGroupTextAttachmentPreview';
 
-const downloadState = vi.hoisted(() => ({ text: '', tooLargeCount: 0, failedCount: 0 }));
+const downloadState = vi.hoisted(() => ({ text: '', diskFullCount: 0, failedCount: 0 }));
+const large = vi.hoisted(() => ({
+  enabled: false, whole: vi.fn(), close: vi.fn(), read: vi.fn(), html: vi.fn(),
+}));
+vi.mock('@/session/staticHtmlPreview', () => ({ startStaticHtmlPreview: large.html }));
 const nativeList = vi.hoisted(() => ({ scrollToIndex: vi.fn() }));
 
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => children }));
@@ -36,7 +40,7 @@ vi.mock('@/theme', async () => {
 });
 vi.mock('@legendapp/list/react-native', async () => ({ LegendList: (await import('react-native')).FlatList }));
 vi.mock('@/session/messageActions', () => ({ writeClipboardText: vi.fn().mockResolvedValue(undefined) }));
-vi.mock('expo-file-system', () => ({ File: class {} }));
+vi.mock('expo-file-system', () => ({ File: class {}, FileMode: { ReadOnly: 'read' } }));
 vi.mock('expo-sharing', () => ({ shareAsync: vi.fn() }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: ({ visible, children }: any) => visible ? children : null }));
@@ -50,10 +54,11 @@ vi.mock('@/components/AppText', async () => {
 vi.mock('@/session/HtmlFileReader', async () => {
   const React = await import('react');
   return {
-    HtmlFileReader: ({ html, javaScriptEnabled, testID, onFailure }: any) => React.createElement('div', {
+    HtmlFileReader: ({ html, javaScriptEnabled, testID, onFailure, previewUrl }: any) => React.createElement('div', {
       onClick: () => onFailure(),
       'data-testid': testID,
       'data-javascript-enabled': String(javaScriptEnabled),
+      'data-url': previewUrl,
     }, html),
   };
 });
@@ -123,8 +128,13 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  large.enabled = false;
+  large.whole.mockReset();
+  large.read.mockReset();
+  large.close.mockClear();
+  large.html.mockReset();
   downloadState.text = '';
-  downloadState.tooLargeCount = 0;
+  downloadState.diskFullCount = 0;
   downloadState.failedCount = 0;
   vi.mocked(Alert.alert).mockClear();
   vi.mocked(downloadRemoteMediaShareTemp).mockReset();
@@ -135,16 +145,29 @@ beforeEach(() => {
     _maxBytes,
     read,
     _signal,
-    onTooLarge,
+    onDiskFull,
   ) => {
-    if (downloadState.tooLargeCount > 0) {
-      downloadState.tooLargeCount -= 1;
-      onTooLarge?.();
+    if (downloadState.diskFullCount > 0) {
+      downloadState.diskFullCount -= 1;
+      onDiskFull?.();
       return null;
     }
     if (downloadState.failedCount > 0) {
       downloadState.failedCount -= 1;
       return null;
+    }
+    if (large.enabled) {
+      const data = new TextEncoder().encode(downloadState.text);
+      return read({
+        uri: 'file:///attachment', size: 11 * 1024 * 1024, text: large.whole,
+        open: () => ({
+          offset: 0, close: large.close,
+          async readBytes(length: number) {
+            large.read(this.offset, length);
+            return data.slice(this.offset, this.offset + length);
+          },
+        }),
+      } as never);
     }
     return read({ text: async () => downloadState.text } as never);
   });
@@ -175,6 +198,36 @@ async function renderPreview(kind: 'html' | 'markdown' | 'json', fileName: strin
   });
   return { container: host, resolve, onClose, url: resolvedUrls[0]! };
 }
+
+it('reports copy failure without re-reading the open JSON and retries only on another tap', async () => {
+  const text = '{"fixture":"kept in the preview"}';
+  const { container, resolve } = await renderPreview('json', 'test.json', text);
+  const preview = container.querySelector('[data-testid="groupChat.server.attachmentJsonPreview"]');
+  expect(preview?.textContent).toContain('kept in the preview');
+  const copy = container.querySelector<HTMLButtonElement>('[aria-label="message.renderer.copyDetailContent"]')!;
+  const clipboard = vi.mocked(writeClipboardText).mockClear()
+    .mockRejectedValueOnce(new Error('clipboard unavailable')).mockResolvedValueOnce(undefined);
+  await act(async () => copy.click());
+  expect(clipboard).toHaveBeenCalledExactlyOnceWith(text);
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('message.renderer.copyStateFailed');
+  expect(preview?.textContent).toContain('kept in the preview');
+  await act(async () => copy.click());
+  expect(clipboard).toHaveBeenCalledTimes(2);
+  expect(clipboard).toHaveBeenLastCalledWith(text);
+  expect(Alert.alert).toHaveBeenCalledOnce();
+  expect(resolve).toHaveBeenCalledOnce();
+});
+
+it('does not present a late clipboard error after the caller has closed the attachment', async () => {
+  const { container } = await renderPreview('json', 'notes.json', '{"ready":true}');
+  let reject!: (error: Error) => void;
+  vi.mocked(writeClipboardText).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  const copy = container.querySelector<HTMLButtonElement>('[aria-label="message.renderer.copyDetailContent"]')!;
+  await act(async () => copy.click());
+  act(() => root!.render(null));
+  await act(async () => reject(new Error('clipboard unavailable')));
+  expect(Alert.alert).not.toHaveBeenCalled();
+});
 
 describe('bot-group text attachment preview kinds', () => {
   it.each([
@@ -303,10 +356,57 @@ describe('BotGroupTextAttachmentPreview', () => {
     expect(reader?.textContent).toBe(body);
   });
 
-  it('shows a size error, retries with fresh authorization, then displays numbered JSON lines', async () => {
-    downloadState.tooLargeCount = 1;
+  it('pages large attachments without a whole-file read and cancels when closed', async () => {
+    large.enabled = true;
+    const body = 'alpha' + 'a'.repeat(65531) + '\nbeta' + 'b'.repeat(70000);
+    const { container } = await renderPreview('json', 'report.json', body);
+    expect(large.read).toHaveBeenCalledExactlyOnceWith(0, 65536 + 2048);
+    expect(container.textContent).toContain('alpha');
+    expect(container.textContent).not.toContain('beta');
+    const next = container.querySelector('[aria-label="message.attachmentPreview.nextPage"]') as HTMLButtonElement;
+    await act(async () => next.click());
+    expect(container.textContent).toContain('beta');
+    expect(container.textContent).not.toContain('alpha');
+    expect(large.close).toHaveBeenCalledTimes(2);
+    const previous = container.querySelector('[aria-label="message.attachmentPreview.previousPage"]') as HTMLButtonElement;
+    await act(async () => previous.click());
+    expect(container.textContent).toContain('alpha');
+    expect(large.read).toHaveBeenCalledTimes(2);
+    expect(large.whole).not.toHaveBeenCalled();
+    const call = vi.mocked(withDownloadedRemoteMediaFile).mock.calls[0]!;
+    expect(call[2]).toBeUndefined();
+    expect(call[4]?.aborted).toBe(false);
+    act(() => root!.unmount());
+    root = undefined;
+    expect(call[4]?.aborted).toBe(true);
+  });
+
+  it('opens a large HTML attachment without scripts, falling back to paged source if the renderer dies', async () => {
+    large.enabled = true;
+    large.html.mockResolvedValue('http://127.0.0.1/preview/index.html');
+    const { container } = await renderPreview('html', 'page.html', '<h1>Report</h1>' + ' '.repeat(70000));
+    const html = container.querySelector('[data-url]') as HTMLElement;
+    expect(html.getAttribute('data-javascript-enabled')).toBe('false');
+    expect(html.getAttribute('data-url')).toBe('http://127.0.0.1/preview/index.html');
+    const signal = large.html.mock.calls[0]![1];
+    await act(async () => html.click());
+    expect(signal.aborted).toBe(true);
+    expect(container.textContent).toContain('<h1>Report</h1>');
+    expect(large.whole).not.toHaveBeenCalled();
+  });
+
+  it('stops on binary data in a large document before starting a rich renderer', async () => {
+    large.enabled = true;
+    const { container } = await renderPreview('html', 'page.html', 'abc\x00' + ' '.repeat(70000));
+    expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.binary"]')).not.toBeNull();
+    expect(large.html).not.toHaveBeenCalled();
+    expect(large.whole).not.toHaveBeenCalled();
+  });
+
+  it('shows a disk space error, retries with fresh authorization, then displays numbered JSON lines', async () => {
+    downloadState.diskFullCount = 1;
     const { container, resolve } = await renderPreview('json', 'summary.json', '{"first":1}\n{"second":2}');
-    expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.too-large"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.no-space"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="groupChat.server.attachmentPreviewOpenOutside"]')).not.toBeNull();
     const retry = container.querySelector('[data-testid="groupChat.server.attachmentPreviewRetry"]') as HTMLButtonElement;
     await act(async () => {
@@ -361,14 +461,14 @@ describe('BotGroupTextAttachmentPreview', () => {
   });
 
   it('keeps the retry and browser fallback reachable together in a scrollable error view', async () => {
-    downloadState.tooLargeCount = 1;
+    downloadState.diskFullCount = 1;
     const { container } = await renderPreview('markdown', 'notes.md', 'body');
     const retry = container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewRetry"]')!;
     const outside = container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewOpenOutside"]')!;
     const scroller = retry.closest('[data-scroll-axis="vertical"]');
     expect(scroller).not.toBeNull();
     expect(scroller?.contains(outside)).toBe(true);
-    expect(scroller?.textContent).toContain('groupChat.server.attachmentPreviewTooLarge');
+    expect(scroller?.textContent).toContain('groupChat.server.attachmentPreviewNoSpace');
     expect(scroller?.getAttribute('data-content-flex-grow')).toBe('1');
     expect(scroller?.hasAttribute('data-content-flex')).toBe(false);
     await act(async () => retry.click());
@@ -376,7 +476,7 @@ describe('BotGroupTextAttachmentPreview', () => {
   });
 
   it('renews the attachment URL before opening the browser fallback', async () => {
-    downloadState.tooLargeCount = 1;
+    downloadState.diskFullCount = 1;
     const expiredUrl = 'https://files.example.test/expired.md';
     const renewedUrl = 'https://files.example.test/renewed.md';
     const { container, resolve, onClose } = await renderPreview('markdown', 'notes.md', 'body', [expiredUrl, renewedUrl]);

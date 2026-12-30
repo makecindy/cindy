@@ -97,7 +97,7 @@ export function ModelIconMark({
   withMargin?: boolean;
   dense?: boolean;
 }) {
-  const kind = resolveModelIconKind(icon, logoKind, customIcon);
+  const kind = resolveModelIconKind(icon, logoKind);
   if (kind) {
     const common = cn(withMargin && 'mr-1.5', 'shrink-0', colorClass);
     const markSize = dense ? 12.3 : 13;

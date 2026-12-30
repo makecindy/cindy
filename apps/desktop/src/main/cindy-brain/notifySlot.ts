@@ -16,6 +16,7 @@ export interface GhostNotifyPush {
 }
 
 export interface NotifySlotDeps {
+  onAccepted?(id: string): void;
   getGhost(id: string): InstalledGhost | null;
   broadcast(payload: GhostNotifyPush): void;
   deliverMobile?(pageId: string, payload: GhostNotifyPush): boolean;
@@ -88,6 +89,7 @@ export class GhostNotifySlot {
       if (!this.deps.deliverMobile?.(p.mobilePageId, notice)) return { ok: false, message: 'Mobile page is no longer available' };
     } else this.deps.broadcast(notice);
     this.lastSentAt.set(ghostId, now);
+    try { this.deps.onAccepted?.(ghostId); } catch { }
     this.deps.log?.info('ghost notify shown', { ghostId, tone, chars: text.length });
     return { ok: true };
   }

@@ -1,4 +1,5 @@
 import type { MachineStatus } from '@cindy/device-link';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 
 export type TranslateFn = (key: string, options?: Record<string, unknown>) => string;
 
@@ -12,7 +13,7 @@ export const HIGH_DISK_PERCENT_THRESHOLD = 90;
 export function isDesktopDevicePlatform(platform: string | null | undefined): boolean {
   if (!platform) return true;
   const normalized = platform.toLowerCase();
-  return normalized !== 'ios' && normalized !== 'android';
+  return !isMobilePlatform(normalized);
 }
 
 export function clampPercent(value: number): number {

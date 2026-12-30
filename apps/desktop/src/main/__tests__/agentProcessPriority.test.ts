@@ -436,4 +436,40 @@ describe('agent process discovery', () => {
     expect(script).toContain(`ParentProcessId -eq ${process.pid}`);
     expect(script).toContain('ParentProcessId=$');
   });
+
+  it('discovers Windows registered local CLI processes without matching unrelated runs or recycled PIDs', async () => {
+    const selfPid = process.pid;
+    const codexExe = 'D:\\开发 工具\\my-codex.exe';
+    const claudeExe = 'E:\\Tools\\claude.exe';
+    const codexPid = selfPid + 10;
+    const claudePid = selfPid + 11;
+    const recycledPid = selfPid + 12;
+    const unrelatedPid = selfPid + 13;
+    cpMock.stdout = [
+      `${unrelatedPid}|999999|"${codexExe}" app-server`,
+      `LOCAL|${codexPid}|${selfPid}|${codexExe}|"${codexExe}" app-server`,
+      `LOCAL|${claudePid}|${selfPid}||"${claudeExe}" --print`,
+      `LOCAL|${recycledPid}|${selfPid}|C:\\Windows\\System32\\git.exe|git status`,
+      `LOCAL|${unrelatedPid}|999999|${codexExe}|"${codexExe}" app-server`,
+    ].join('\r\n');
+
+    await expect(
+      __testing.scanWindows([], [
+        { pid: codexPid, kind: 'codex', executablePath: codexExe },
+        { pid: claudePid, kind: 'claude', executablePath: claudeExe },
+        { pid: recycledPid, kind: 'codex', executablePath: codexExe },
+      ]),
+    ).resolves.toEqual([
+      { pid: codexPid, kind: 'codex' },
+      { pid: claudePid, kind: 'claude' },
+    ]);
+
+    const argv = (cpMock.lastArgs[1] as string[] | undefined) ?? [];
+    const script = String(argv[argv.indexOf('-Command') + 1] ?? '');
+    expect(script.split(/\r?\n/, 1)[0]).toBe('[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)');
+    expect(cpMock.lastArgs[2]).toMatchObject({ encoding: 'utf8' });
+    expect(script).toContain(`ProcessId=${codexPid} OR ProcessId=${claudePid} OR ProcessId=${recycledPid}`);
+    expect(script).not.toContain(codexExe);
+    expect(script).not.toContain(claudeExe);
+  });
 });

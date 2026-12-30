@@ -5,6 +5,7 @@ import type { AgentRuntimeConfig } from '../../../interfaces/runtime-config.js';
 import {
   EXPLORE_INHERIT_CAP_DISABLE_ENV,
   SENSITIVE_ANTHROPIC_ENV_KEYS,
+  applyClaudeContextWindow,
   applyClaudeEntrypoint,
   applyExploreInheritCapEnv,
   applySubagentModelEnv,
@@ -629,35 +630,58 @@ describe('buildClaudeEnv', () => {
       restore('NODE_DEBUG', origNodeDebug);
     });
 
-    it('injects ANTHROPIC_LOG=debug (full request incl. headers) + NODE_DEBUG when toggle on', async () => {
+    it('enables NODE_DEBUG without ANTHROPIC_LOG when toggle on', async () => {
       process.env.XDT_CC_DEBUG_NET = '1';
       delete process.env.ANTHROPIC_LOG;
       delete process.env.NODE_DEBUG;
 
       const env = await buildClaudeEnv(createAuthAdapter(), {});
 
-      expect(env.ANTHROPIC_LOG).toBe('debug');
+      expect(env).not.toHaveProperty('ANTHROPIC_LOG');
       expect(env.NODE_DEBUG).toBe('http,https,net,tls');
     });
 
-    it('does NOT inject ANTHROPIC_LOG / NODE_DEBUG when toggle off (env deleted)', async () => {
+    it('does not inject NODE_DEBUG when toggle off', async () => {
       delete process.env.XDT_CC_DEBUG_NET;
       delete process.env.ANTHROPIC_LOG;
       delete process.env.NODE_DEBUG;
 
       const env = await buildClaudeEnv(createAuthAdapter(), {});
 
-      expect(env.ANTHROPIC_LOG).toBeUndefined();
+      expect(env).not.toHaveProperty('ANTHROPIC_LOG');
       expect(env.NODE_DEBUG).toBeUndefined();
     });
 
-    it('respects an explicit ANTHROPIC_LOG override (escape hatch to降噪) when toggle on', async () => {
-      process.env.XDT_CC_DEBUG_NET = '1';
-      process.env.ANTHROPIC_LOG = 'info';
+    it.each([
+      { toggle: '1', mode: 'local' },
+      { toggle: undefined, mode: 'local' },
+      { toggle: '1', mode: 'remote' },
+    ] as const)(
+      'keeps SDK request logs off the stream-json stdout (toggle=$toggle, mode=$mode)',
+      async ({ toggle, mode }) => {
+        restore('XDT_CC_DEBUG_NET', toggle);
+        process.env.ANTHROPIC_LOG = 'debug';
 
-      const env = await buildClaudeEnv(createAuthAdapter(), {});
+        const env = await buildClaudeEnv(
+          createAuthAdapter(),
+          { behaviorFlags: { ANTHROPIC_LOG: 'info' } },
+          { mode },
+        );
 
-      expect(env.ANTHROPIC_LOG).toBe('info');
+        expect(env).not.toHaveProperty('ANTHROPIC_LOG');
+      },
+    );
+
+    it('removes differently cased ANTHROPIC_LOG names as well', async () => {
+      process.env.anthropic_log = 'debug';
+
+      try {
+        const env = await buildClaudeEnv(createAuthAdapter(), { behaviorFlags: { Anthropic_Log: 'info' } });
+
+        expect(Object.keys(env).filter((key) => key.toUpperCase() === 'ANTHROPIC_LOG')).toEqual([]);
+      } finally {
+        delete process.env.anthropic_log;
+      }
     });
   });
 
@@ -1053,5 +1077,38 @@ describe('applySubagentModelEnv', () => {
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBe('xai/grok-4.5');
     applySubagentModelEnv(env, null);
     expect('CLAUDE_CODE_SUBAGENT_MODEL' in env).toBe(false);
+  });
+});
+
+describe('applyClaudeContextWindow', () => {
+  it('omits CLAUDE_AUTOCOMPACT_PCT_OVERRIDE for engine-native default on windows >= 100K', () => {
+    const env: Record<string, string> = { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80' };
+    applyClaudeContextWindow(env, 400_000, undefined);
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('400000');
+    expect(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBeUndefined();
+
+    const env1m: Record<string, string> = { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '90' };
+    applyClaudeContextWindow(env1m, 1_000_000, undefined);
+    expect(env1m.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('1000000');
+    expect(env1m.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBeUndefined();
+  });
+
+  it('scales CLAUDE_AUTOCOMPACT_PCT_OVERRIDE below Claude 100K floor even in engine-native mode', () => {
+    const env: Record<string, string> = {};
+    applyClaudeContextWindow(env, 50_000, undefined);
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('50000');
+    expect(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('50');
+  });
+
+  it('applies explicit custom percentage on >= 100K windows and scales it below 100K', () => {
+    const env400k: Record<string, string> = {};
+    applyClaudeContextWindow(env400k, 400_000, 80);
+    expect(env400k.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('400000');
+    expect(env400k.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('80');
+
+    const env50k: Record<string, string> = {};
+    applyClaudeContextWindow(env50k, 50_000, 80);
+    expect(env50k.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('50000');
+    expect(env50k.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('40');
   });
 });

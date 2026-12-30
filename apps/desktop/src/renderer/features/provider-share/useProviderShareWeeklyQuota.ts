@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
-import { modelBrand } from '@cindy/model-providers/model-brand';
+import { isGeminiModel } from '@cindy/model-providers/model-identity';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import {
   getDataOwnerGeneration,
@@ -52,10 +52,7 @@ function isGeminiShareWindow(window: { label: string | null; models?: string[] }
   const group = parsePluginQuotaWindowLabel(window.label ?? '').groupName ?? '';
   if (/\bgemini\b/i.test(group)) return true;
   return Boolean(
-    window.models?.some((id) => {
-      const normalized = id.trim();
-      return /^gemini(?:-|$)/i.test(normalized) || /\bgemini\b/i.test(normalized) || modelBrand({ id: normalized })?.key === 'google';
-    }),
+    window.models?.some((id) => isGeminiModel({ id: id.slice(id.lastIndexOf('/') + 1) })),
   );
 }
 

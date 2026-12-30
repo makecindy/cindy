@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DeviceLinkError, sharedTaskHostPeer } from '@cindy/device-link';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { HomePopupsDismissedContext } from '@/session/homePopupState';
 import { sessionAllowsProjectMove, useSessionProjectMoveSheet } from '@/session/SessionProjectMoveSheet';
 import type { NewTaskSelectionSheetProps } from '@/session/NewTaskSelectionSheet';
 import type { RemoteSession } from '@/session/types';
@@ -25,7 +26,11 @@ vi.mock('@/session/remoteSessionStore', () => ({
   },
 }));
 vi.mock('@/session/NewTaskSelectionSheet', () => ({
-  NewTaskSelectionSheet: (props: NewTaskSelectionSheetProps) => { h.picker = props; return null; },
+  NewTaskSelectionSheet: (props: NewTaskSelectionSheetProps) => {
+    h.picker = props;
+    useEffect(() => () => { h.picker = null; }, []);
+    return null;
+  },
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
@@ -40,15 +45,27 @@ const session = {
 let root: Root;
 let container: HTMLDivElement;
 let move: ReturnType<typeof useSessionProjectMoveSheet>;
-function Harness() { move = useSessionProjectMoveSheet(); return move.sheet; }
+let popupsDismissed = false;
+function Harness({ dismissed }: { dismissed: boolean }) {
+  return createElement(HomePopupsDismissedContext.Provider, { value: dismissed }, createElement(Probe));
+}
+function Probe() {
+  move = useSessionProjectMoveSheet();
+  return move.sheet;
+}
+const showDrawerClosed = (dismissed: boolean) => act(() => {
+  popupsDismissed = dismissed;
+  root.render(createElement(Harness, { dismissed: popupsDismissed }));
+});
 beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   vi.clearAllMocks(); h.platform = 'ios'; h.invoke.mockReset(); h.picker = null; h.running = false;
+  popupsDismissed = false;
   setMobileAuthOwner('owner-a');
   h.invoke.mockResolvedValue({ supported: true, projects: ['/project'] });
   container = document.createElement('div');
   root = createRoot(container);
-  act(() => root.render(createElement(Harness)));
+  act(() => root.render(createElement(Harness, { dismissed: popupsDismissed })));
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
 async function open(target = session) {
@@ -60,6 +77,20 @@ async function open(target = session) {
   expect(h.picker?.workspaces.map(({ title, workingDir }) => ({ title, workingDir }))).toEqual([{ title: 'project', workingDir: '/project' }]);
   return h.picker;
 }
+
+it('closes the project picker when the owning task drawer closes and drops latent opens', async () => {
+  await open();
+  showDrawerClosed(true);
+  expect(h.picker).toBeNull();
+  act(() => move.open(session, vi.fn()));
+  await act(async () => move.parentClosed());
+  expect(h.picker).toBeNull();
+  showDrawerClosed(false);
+  await act(async () => {});
+  expect(h.picker).toBeNull();
+  await open();
+  expect(h.picker).not.toBeNull();
+});
 
 it('opens only after dismissal, sends to the current computer, and updates the physical shard only after success', async () => {
   await open();

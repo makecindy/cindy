@@ -1,5 +1,6 @@
 import { useAdaptiveWindow, PaneViewportProvider, FloatingSheetContext } from '@/platform/AdaptiveWindowContext';
 import { modalLayout } from '@/platform/modalLayout';
+import { bottomSheetRegion } from '@/platform/windowGeometry';
 import { NativeBottomSheet } from './NativeBottomSheet';
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
@@ -38,15 +39,18 @@ export interface SheetModalProps {
 export function SheetModal(props: SheetModalProps) {
   const geometry = useAdaptiveWindow();
   const { floating } = modalLayout(geometry, 0);
-  const nativeForWindow = Platform.OS === 'android' && !!props.nativePresentation && !floating && geometry.regions.length === 0;
-  const lastVisibleNative = useRef(nativeForWindow);
+  const requested = Platform.OS === 'android' && !!props.nativePresentation;
+  const nativeForWindow = requested && !floating && geometry.regions.length === 0;
+  const presentation = useRef({ visible: props.visible, requested, native: nativeForWindow });
+  const previous = presentation.current;
+  const native = props.visible && (!previous.visible || previous.requested !== requested) ? nativeForWindow : previous.native;
   useLayoutEffect(() => {
-    if (props.visible) lastVisibleNative.current = nativeForWindow;
-  }, [props.visible, nativeForWindow]);
-  if (props.visible ? nativeForWindow : lastVisibleNative.current) {
+    presentation.current = { visible: props.visible, requested, native };
+  }, [props.visible, requested, native]);
+  if (native) {
     return <NativeBottomSheet visible={props.visible} onClose={props.onBackdropPress} onClosed={props.onClosed}>{props.children}</NativeBottomSheet>;
   }
-  return <CompatibleSheetModal {...props} />;
+  return <CompatibleSheetModal {...props} keyboardAvoidingBehavior={props.keyboardAvoidingBehavior ?? (requested ? 'padding' : undefined)} />;
 }
 
 function CompatibleSheetModal({
@@ -78,7 +82,8 @@ function CompatibleSheetModal({
     awaitDismiss: Platform.OS === 'ios',
   });
   const keyboard = useMobileKeyboardState(keyboardAvoiding && (visible || mounted) && Platform.OS !== 'android');
-  const { region, floating } = modalLayout(geometry, keyboard.height);
+  const { region: controls, floating } = modalLayout(geometry, keyboard.height);
+  const region = floating ? controls : bottomSheetRegion(geometry, controls);
   const displaced = floating || geometry.regions.length > 0 || geometry.barEdge !== 'none'
     || geometry.insets.left > 0 || geometry.insets.right > 0;
 

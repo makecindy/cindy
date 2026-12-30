@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 import { shouldPruneSkillScanDirectory } from '@cindy/maker-core/skill-scan-limits';
 
 import { createLogger } from '../logger';
@@ -124,7 +124,7 @@ export async function listInstalledSkills(): Promise<{ entries: InstalledSkillEn
     const dirName = path.basename(target.dir);
     try {
       const raw = await fs.readFile(path.join(target.dir, target.skillFile), 'utf8');
-      const parsed = matter(raw);
+      const parsed = parseFrontmatterDocument(raw);
       const data = parsed.data as Record<string, unknown>;
       const name = redactPromptMetadata(String(data.name ?? dirName)) || dirName;
       const description = redactPromptMetadata(String(data.description ?? '')).slice(0, DESC_CAP);

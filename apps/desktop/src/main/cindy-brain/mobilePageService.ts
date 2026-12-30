@@ -6,6 +6,7 @@ import {
   PLUGIN_PAGE_MAX_MESSAGE_BYTES,
   isPluginPageSurface,
   parsePluginMobileDeclaration,
+  type PluginComputerPreviewIntent,
   type PluginPageDocument,
   type PluginPagePoll,
   type PluginPageSurface,
@@ -82,14 +83,17 @@ interface Dependencies {
   setupAssessment?(id: string): GhostSetupAssessment;
   configuration?(id: string, assessment?: GhostSetupAssessment): PluginConfigurationSummary;
   runtimeState?(id: string): string;
+  reconnectSuggestion?: import('./remoteAccountReconnect.js').ReconnectSuggestionLookup;
   revision(ghost: InstalledGhost): string;
   captureOwner(): () => boolean;
   captureController(controllerId: string): () => boolean;
+  opensComputerPreview?(controllerId: string): boolean;
   unread(id: string): { at: number; summary?: string } | null;
   clearUnread(id: string, seenAt: number): void;
   setEnabled(id: string, enabled: boolean): Promise<void>;
   bundle(ghost: InstalledGhost, entry: string): Promise<PluginPageFile[]>;
   asset(ghost: InstalledGhost, file: PluginPageFile, offset: number): Promise<PluginPageAsset>;
+  onOpened?(instanceId: string, surface: 'mainView' | 'panel'): void;
   connect(ghost: InstalledGhost, pageId: string, channels: string[]): Promise<void>;
   post(ghost: InstalledGhost, pageId: string, channel: string, data: unknown, sourceId?: string): Promise<void>;
   poll(ghost: InstalledGhost, pageId: string, after: number): Promise<PluginPagePoll['events']>;
@@ -541,7 +545,7 @@ export class MobilePluginPages {
     pluginId: string,
     intent:
       | { kind: 'task'; taskId: string }
-      | { kind: 'preview'; url: string }
+      | { kind: 'preview'; url: string; computer?: PluginComputerPreviewIntent }
       | { kind: 'schedule'; name: string; prompt: string; intervalMs?: number }
       | { kind: 'media'; path: string; mediaKind: 'image' | 'video' },
   ): boolean {
@@ -560,6 +564,14 @@ export class MobilePluginPages {
     } catch {
       return false;
     }
+  }
+  presentPreview(pageId: string, pluginId: string, { url, computer }: { url?: string; computer?: PluginComputerPreviewIntent }): 'computer' | 'page' | null {
+    const page = this.source(pageId);
+    const forComputer = computer && page && this.deps.opensComputerPreview?.(page.controller) ? computer : undefined;
+    const address = url ?? forComputer?.url;
+    if (address === undefined
+      || !this.present(pageId, pluginId, { kind: 'preview', url: address, ...(forComputer ? { computer: forComputer } : {}) })) return null;
+    return forComputer ? 'computer' : 'page';
   }
   notify(pageId: string, pluginId: string, text: string): boolean {
     this.sweep();
@@ -669,6 +681,11 @@ export class MobilePluginPages {
       list: async (context, request) => {
         this.sweep();
         return projection.list(context, request);
+      },
+      get: async (context, request) => {
+        const owner = this.deps.captureOwner();
+        const resource = await projection.get(context, request);
+        return owner() ? resource : fail();
       },
       invoke: async (context, request) => {
         this.sweep();
@@ -839,6 +856,7 @@ export class MobilePluginPages {
             throw error;
           }
           this.pages.set(page.id, page);
+          if (surface === 'mainView' || surface === 'panel') this.deps.onOpened?.(installedGhostStoragePart(ghost), surface);
           const result: PluginPageDocument = {
             pageId: page.id,
             pluginId: installedGhostStoragePart(ghost),

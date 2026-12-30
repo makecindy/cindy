@@ -4,6 +4,7 @@ import { request as httpsRequest } from 'node:https';
 import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { ID_PATTERN } from '@cindy/agent-net-protocol';
+import { forwardedHeaders } from './forwardedHeaders.js';
 
 export const RELAY_CLUSTER_COMPAT = 1;
 
@@ -117,7 +118,7 @@ export function createClusterRouter(options: { secret: string; source?: (req: In
     return outgoing;
   };
   const forward = (req: IncomingMessage, target: RelayClusterMember, upgrade = false) => send(target, req.url ?? '/', req.method ?? 'GET',
-    { ...req.headers, [HOP_HEADER]: options.secret, [CLIENT_HEADER]: clientAddress(req) }, upgrade);
+    { ...forwardedHeaders(req), [HOP_HEADER]: options.secret, [CLIENT_HEADER]: clientAddress(req) }, upgrade);
   return {
     trusted, clientAddress,
     http(req: IncomingMessage, res: ServerResponse, target: RelayClusterMember): void {

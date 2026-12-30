@@ -789,6 +789,7 @@ function compactWorkingCopy(
     let compactedToolResultRows = 0;
     let compactedToolResultOriginalBytes = 0;
     let prunedSubagentTranscriptRows = 0;
+    let prunedBotTranscriptRows = 0;
     reportProgress(options, 'cleaning', 44, true);
     const cleanup = activeDb.transaction(() => {
       if (messagesFtsDeleteTriggerSql) {
@@ -845,6 +846,17 @@ function compactWorkingCopy(
               AND (im_channel IS NULL OR im_channel = 'im')`,
         );
       }
+      const botSlimming = compactOfflineBotHistoryAndTranscripts(activeDb, {
+        compactedAt: Math.floor(request.scannedAt),
+        toolResultMinBytes: DB_SLIMMING_TOOL_RESULT_MIN_BYTES,
+        includeTempTargets: true,
+        extractDiagnostics: extractToolResultDiagnostics,
+        compactCardResult: compactToolCardResult,
+      });
+      compactedToolResultRows = botSlimming.compactedToolResultRows;
+      compactedToolResultOriginalBytes = botSlimming.compactedToolResultOriginalBytes;
+      prunedSubagentTranscriptRows = botSlimming.prunedSubagentTranscriptRows;
+      prunedBotTranscriptRows = botSlimming.prunedBotTranscriptRows;
       activeDb.exec(
         `DELETE FROM messages
           WHERE session_id IN (SELECT id FROM temp.db_slimming_targets)`,
@@ -946,16 +958,6 @@ function compactWorkingCopy(
         }
       }
       clearedChatCacheRows = clearAllChatCacheTables(activeDb);
-      const botSlimming = compactOfflineBotHistoryAndTranscripts(activeDb, {
-        compactedAt: Math.floor(request.scannedAt),
-        toolResultMinBytes: DB_SLIMMING_TOOL_RESULT_MIN_BYTES,
-        includeTempTargets: true,
-        extractDiagnostics: extractToolResultDiagnostics,
-        compactCardResult: compactToolCardResult,
-      });
-      compactedToolResultRows = botSlimming.compactedToolResultRows;
-      compactedToolResultOriginalBytes = botSlimming.compactedToolResultOriginalBytes;
-      prunedSubagentTranscriptRows = botSlimming.prunedSubagentTranscriptRows;
       if (messagesFtsDeleteTriggerSql) activeDb.exec(messagesFtsDeleteTriggerSql);
     });
     cleanup();
@@ -987,7 +989,14 @@ function compactWorkingCopy(
       before: beforeDiagnostics,
       after: afterDiagnostics,
     });
-    return targetCounts;
+    return {
+      ...targetCounts,
+      messageCount:
+        targetCounts.messageCount
+        + clearedChatCacheRows
+        + compactedToolResultRows
+        + prunedBotTranscriptRows,
+    };
   } catch (error) {
     if (error instanceof DbSlimmingMaintenanceError) throw error;
     throw new DbSlimmingMaintenanceError('cleanup-failed', 'database cleanup failed', true, {
@@ -1073,6 +1082,11 @@ function pathExistsNoFollow(filePath: string): boolean {
   return lstatOrNull(filePath) !== null;
 }
 
+function isRegularFile(filePath: string): boolean {
+  const stat = lstatOrNull(filePath);
+  return stat !== null && !stat.isSymbolicLink() && stat.isFile();
+}
+
 function isNonEmptyRegularFile(filePath: string): boolean {
   const stat = lstatOrNull(filePath);
   return stat !== null && !stat.isSymbolicLink() && stat.isFile() && stat.size > 0n;
@@ -1138,8 +1152,12 @@ async function verifyInterruptedDisplacedRollback(
   if (request.phase === 'committed') throw new Error('committed cleanup has unexpected displaced recovery files');
   const displaced = displacedStagingBase(paths.work);
   const displacedExists = pathExistsNoFollow(displaced);
-  if (displacedExists && !isNonEmptyRegularFile(displaced)) {
-    throw new Error('displaced recovery database must be a non-empty regular file');
+  if (displacedExists && !(request.displacedRollbackVerified === true ? isRegularFile(displaced) : isNonEmptyRegularFile(displaced))) {
+    throw new Error(
+      request.displacedRollbackVerified === true
+        ? 'displaced recovery database must be a regular file'
+        : 'displaced recovery database must be a non-empty regular file',
+    );
   }
   assertNoPendingDatabaseSidecars(displaced, 'displaced recovery database');
   assertNoPendingDatabaseSidecars(paths.work, 'database cleanup working copy');

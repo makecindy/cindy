@@ -362,6 +362,69 @@ posixReceipt('G1 macOS: adopted abnormal exit with fresh reboot witness returns 
   expect(await managedRoute(f.context())).toBe('attach');
 });
 
+posixReceipt('G1 macOS: adopted abnormal exit survives quietSinceBoot=false repeat across reboot and recovers on clean reboot', async () => {
+  const f = await createCutoverFixture('darwin');
+  const retired = await exitedChild(0);
+  const binding = managedBinding(f.context());
+
+  expect(await f.runPreflight(binding, retired.pid!)).toBe('REBOOT');
+  f.state.boot = 'darwin:' + randomUUID();
+  const ep1 = { instanceId: randomUUID(), pid: process.pid + 42013, baseUrl: 'http://127.0.0.1:42013' };
+  let live1: { crash(keepStale?: boolean): Promise<void> } | undefined;
+  expect(await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      live1 = await f.admitAndServe(ep1);
+      return { pid: ep1.pid, exitCode: null, signalCode: null };
+    },
+  })).toBe('CLIENT');
+  await live1!.crash(false);
+
+  const exit75 = await exitedChild(75);
+  expect(await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      const gate = await f.openGate();
+      try { await gate.cutover.verifyRetirement(f.target); }
+      catch (err) { expect(err).toBeInstanceOf(AdmissionError); }
+      finally { await gate.release(); }
+      return exit75;
+    },
+  })).toBe('REBOOT');
+  const routeErr = await managedRoute(f.context(), 'REBOOT').catch(e => e);
+  expect(recoveryMessage(routeErr, k => k)).toContain('[PH-REBOOT]');
+
+  f.state.boot = 'darwin:' + randomUUID();
+  f.state.quietSinceBoot = false;
+  const exit75Unquiet = await exitedChild(75);
+  expect(await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      const gate = await f.openGate();
+      let code = 1;
+      try { await gate.cutover.verifyRetirement(f.target); }
+      catch (err) { if (err instanceof AdmissionError && err.code === 'WRITER_RESTART_REQUIRED') code = 75; }
+      finally { await gate.release(); }
+      expect(code).toBe(75);
+      return exit75Unquiet;
+    },
+  })).toBe('REBOOT');
+  const routeErrUnquiet = await managedRoute(f.context(), 'REBOOT').catch(e => e);
+  expect(recoveryMessage(routeErrUnquiet, k => k)).toContain('[PH-REBOOT]');
+
+  f.state.boot = 'darwin:' + randomUUID();
+  f.state.quietSinceBoot = true;
+  const ep2 = { instanceId: randomUUID(), pid: process.pid + 42014, baseUrl: 'http://127.0.0.1:42014' };
+  expect(await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      await f.admitAndServe(ep2);
+      return { pid: ep2.pid, exitCode: null, signalCode: null };
+    },
+  })).toBe('CLIENT');
+  expect(await managedRoute(f.context())).toBe('attach');
+});
+
 it('G1 negative controls: never enters REBOOT on bare exit 75, forged witness, clean row, wrong version, signal kill or exit 1', async () => {
   const f = await createCutoverFixture('win32');
   const retired = await exitedChild(0);
@@ -556,6 +619,147 @@ const spawnFailureTitle = 'G2 spawn failure before PID creation on %s rolls back
 it.each(['win32'] as const)(spawnFailureTitle, spawnFailureRollsBack);
 posixReceipt.each(['darwin'] as const)(spawnFailureTitle, spawnFailureRollsBack);
 linuxOwnedDirectory.each(['linux'] as const)(spawnFailureTitle, spawnFailureRollsBack);
+
+linuxOwnedDirectory('G2 Linux unadopted Host exit rolls back started safely, allows retry and preserves fail-closed boundaries', async () => {
+  const retired = await exitedChild(0);
+
+  const fExit1 = await createCutoverFixture('linux');
+  const bindExit1 = managedBinding(fExit1.context());
+  expect(await fExit1.runPreflight(bindExit1, retired.pid!)).toBe('REBOOT');
+  fExit1.state.boot = 'linux:' + randomUUID();
+  const exit1 = await exitedChild(1);
+  let exit1Starts = 0;
+  expect(await runManagedCoordinator(fExit1.context(), retired.pid!, bindExit1, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      exit1Starts++;
+      return exit1;
+    },
+  })).toBe('OFFLINE');
+  expect(isHostProfileAdopted(fExit1.target)).toBe(false);
+  expect(exit1Starts).toBe(1);
+
+  const ep1 = { instanceId: randomUUID(), pid: process.pid + 42081, baseUrl: 'http://127.0.0.1:42081' };
+  expect(await runManagedCoordinator(fExit1.context(), retired.pid!, bindExit1, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      exit1Starts++;
+      await fExit1.admitAndServe(ep1);
+      return { pid: ep1.pid, exitCode: null, signalCode: null };
+    },
+  })).toBe('CLIENT');
+  expect(exit1Starts).toBe(2);
+  expect(isHostProfileAdopted(fExit1.target)).toBe(true);
+
+  const fExit75 = await createCutoverFixture('linux');
+  const bindExit75 = managedBinding(fExit75.context());
+  expect(await fExit75.runPreflight(bindExit75, retired.pid!)).toBe('REBOOT');
+  fExit75.state.boot = 'linux:' + randomUUID();
+  const exit75 = await exitedChild(75);
+  let exit75Starts = 0;
+  expect(await runManagedCoordinator(fExit75.context(), retired.pid!, bindExit75, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      exit75Starts++;
+      return exit75;
+    },
+  })).toBe('REBOOT');
+  expect(isHostProfileAdopted(fExit75.target)).toBe(false);
+  const rebootRouteErr = await managedRoute(fExit75.context(), 'REBOOT').catch(e => e);
+  expect(recoveryMessage(rebootRouteErr, k => k)).toContain('[PH-REBOOT]');
+
+  fExit75.state.boot = 'linux:' + randomUUID();
+  const ep75 = { instanceId: randomUUID(), pid: process.pid + 42082, baseUrl: 'http://127.0.0.1:42082' };
+  expect(await runManagedCoordinator(fExit75.context(), retired.pid!, bindExit75, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      exit75Starts++;
+      await fExit75.admitAndServe(ep75);
+      return { pid: ep75.pid, exitCode: null, signalCode: null };
+    },
+  })).toBe('CLIENT');
+  expect(exit75Starts).toBe(2);
+  expect(isHostProfileAdopted(fExit75.target)).toBe(true);
+
+  const fKilled = await createCutoverFixture('linux');
+  const bindKilled = managedBinding(fKilled.context());
+  expect(await fKilled.runPreflight(bindKilled, retired.pid!)).toBe('REBOOT');
+  fKilled.state.boot = 'linux:' + randomUUID();
+  let killedStarts = 0;
+  expect(await runManagedCoordinator(fKilled.context(), retired.pid!, bindKilled, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      killedStarts++;
+      return { pid: process.pid + 42083, exitCode: null, signalCode: 'SIGKILL' };
+    },
+  })).toBe('OFFLINE');
+  expect(await runManagedCoordinator(fKilled.context(), retired.pid!, bindKilled, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      killedStarts++;
+      return exit1;
+    },
+  })).toBe('VERIFY');
+  expect(killedStarts).toBe(1);
+
+  const fEndpoint = await createCutoverFixture('linux');
+  const bindEndpoint = managedBinding(fEndpoint.context());
+  expect(await fEndpoint.runPreflight(bindEndpoint, retired.pid!)).toBe('REBOOT');
+  fEndpoint.state.boot = 'linux:' + randomUUID();
+  let endpointStarts = 0;
+  expect(await runManagedCoordinator(fEndpoint.context(), retired.pid!, bindEndpoint, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      endpointStarts++;
+      writeFileSync(join(fEndpoint.target, 'host-endpoint.json'), JSON.stringify({
+        instanceId: randomUUID(), pid: process.pid + 42085, baseUrl: 'http://127.0.0.1:42085',
+      }));
+      return exit1;
+    },
+  })).toBe('OFFLINE');
+  rmSync(join(fEndpoint.target, 'host-endpoint.json'), { force: true });
+  expect(await runManagedCoordinator(fEndpoint.context(), retired.pid!, bindEndpoint, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      endpointStarts++;
+      return exit1;
+    },
+  })).toBe('VERIFY');
+  expect(endpointStarts).toBe(1);
+
+  const fPending = await createCutoverFixture('linux');
+  const bindPendingV1 = managedBinding(fPending.context());
+  expect(await fPending.runPreflight(bindPendingV1, retired.pid!)).toBe('REBOOT');
+  fPending.state.boot = 'linux:' + randomUUID();
+  let pendingStarts = 0;
+  expect(await runManagedCoordinator(fPending.context(), retired.pid!, bindPendingV1, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      pendingStarts++;
+      await expect(acquireHostAdmission(fPending.target, {
+        async verifyRetirement() {},
+        async prepareProfile() { throw new AdmissionError('HANDOVER_UNVERIFIED'); },
+        async fenceDatabases() {},
+      }, true)).rejects.toThrow(AdmissionError);
+      return exit1;
+    },
+  })).toBe('VERIFY');
+  expect(isHostProfileAdopted(fPending.target)).toBe(true);
+  fPending.state.version = '1.2.4';
+  expect(await managedRoute(fPending.context())).toBe('coordinate');
+  const bindPendingV2 = managedBinding(fPending.context());
+  const epPending = { instanceId: randomUUID(), pid: process.pid + 42084, baseUrl: 'http://127.0.0.1:42084' };
+  expect(await runManagedCoordinator(fPending.context(), retired.pid!, bindPendingV2, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      pendingStarts++;
+      await fPending.admitAndServe(epPending);
+      return { pid: epPending.pid, exitCode: null, signalCode: null };
+    },
+  })).toBe('CLIENT');
+  expect(pendingStarts).toBe(2);
+  expect(await managedRoute(fPending.context())).toBe('attach');
+});
 
 posixReceipt('G2 fail-closed negative matrix on darwin: late process and lost start confirmation never start a second Host', async () => {
   const fLate = await createCutoverFixture('darwin');

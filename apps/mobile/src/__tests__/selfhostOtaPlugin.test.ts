@@ -43,7 +43,9 @@ describe('self-host native OTA build contract', () => {
     const android = 'android/src/main/java/expo/modules/updates/';
     expect(patched.get(android + 'loader/LoaderTask.kt')).toContain('.observeEmbedded(embeddedUpdate)');
     expect(patched.get(android + 'procedures/FetchUpdateProcedure.kt')).toContain('loadUpdateWithId(availableUpdate.id)');
-    expect(patched.get('ios/EXUpdates/Procedures/FetchUpdateProcedure.swift')).toContain('self.database.update(withId: update.updateId');
+    const fetch = patched.get('ios/EXUpdates/Procedures/FetchUpdateProcedure.swift');
+    expect(fetch).toContain('self.database.update(withId: update.updateId');
+    expect(fetch).not.toContain('databaseQueue.sync');
     expect(patched.get(android + 'errorrecovery/ErrorRecoveryHandler.kt')).toContain('if (cindyActive) super.dispatchMessage(msg)');
     expect(patched.get('ios/EXUpdates/Procedures/StartupProcedure.swift')).toContain('errorRecovery.cindyRetire()');
   });

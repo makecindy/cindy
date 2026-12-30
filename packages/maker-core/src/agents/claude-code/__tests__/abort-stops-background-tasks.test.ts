@@ -495,7 +495,14 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent abort stops background wake tasks', () => {
-  it.each(['graceful-result', 'zero-usage-result', 'steered-abort'] as const)('does not report zero context before API usage in a resumed session (%s)', async (mode) => {
+  it.each([
+    'graceful-result',
+    'zero-usage-result',
+    'zero-prompt-delta',
+    'all-zero-delta',
+    'output-only-result',
+    'steered-abort',
+  ] as const)('does not report zero context before API usage in a resumed session (%s)', async (mode) => {
     const resumeSessionId = 'fb-1008-resumed';
     const { handle, stream, events, collected, fakeQuery } = await startSessionWithStream(undefined, {
       resumeSessionId,
@@ -507,14 +514,33 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       if (mode === 'steered-abort') {
         await handle.steer!({ type: 'user', content: 'additional input' });
         await handle.abort();
+        await waitFor(() => events.some(isProductTerminal), 'steered stop terminal');
+        expect(events.find(isProductTerminal)?.data).toMatchObject({ reason: 'user_stop_steered_query', replyInterrupted: true });
       } else {
+        if (mode === 'zero-prompt-delta' || mode === 'all-zero-delta') {
+          stream.emit({
+            type: 'stream_event',
+            event: {
+              type: 'message_delta',
+              usage: {
+                input_tokens: 0,
+                output_tokens: mode === 'zero-prompt-delta' ? 1 : 0,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          });
+          await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'zero-prompt delta');
+        }
         await handle.requestGracefulStop?.();
         expect(fakeQuery.interrupt).toHaveBeenCalledOnce();
         stream.emit({
           ...turnResult('stopped'),
           usage: mode === 'zero-usage-result'
             ? { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
-            : undefined,
+            : mode === 'output-only-result'
+              ? { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+              : undefined,
           session_id: resumeSessionId,
         });
       }
@@ -533,7 +559,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
   });
 
   it.each([
-    [0, 0, undefined, 0],
     [320_000, 0, undefined, 320_000],
     [320_000, 0, { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, 320_000],
     [300_000, 20_000, { input_tokens: 0, output_tokens: 0 }, 320_000],
@@ -558,6 +583,75 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       await waitFor(() => events.some(isProductTerminal), 'stop terminal');
       const status = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
       expect(status?.data).toMatchObject({ contextTokens: expectedContextTokens, contextWindow: 1_048_576, isRunning: false });
+    } finally {
+      stream.end();
+      await handle.close();
+      await collected;
+    }
+  });
+
+  it.each([
+    ['zero-prompt delta', { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, undefined],
+    ['output-only result', { input_tokens: 320_000, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+  ] as const)('keeps the measured context when a resumed turn stops with %s after message_start usage', async (_label, deltaUsage, stopUsage) => {
+    const { handle, stream, events, collected } = await startSessionWithStream(undefined, {
+      resumeSessionId: 'fb-1008-resumed',
+      resolveModelContextLimit: () => 1_048_576,
+    });
+    try {
+      await handle.send({ type: 'user', content: 'resume conversation' });
+      stream.emit({
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: 'measured-request', usage: { input_tokens: 320_000 } } },
+      });
+      stream.emit({
+        type: 'stream_event',
+        event: { type: 'message_delta', usage: deltaUsage },
+      });
+      await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'measured usage');
+      await handle.requestGracefulStop?.();
+      stream.emit({ ...turnResult('stopped'), usage: stopUsage, session_id: 'fb-1008-resumed' });
+      await waitFor(() => events.some(isProductTerminal), 'stop terminal');
+      const status = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(status?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576, isRunning: false });
+    } finally {
+      stream.end();
+      await handle.close();
+      await collected;
+    }
+  });
+
+  it('keeps the measured context when a later turn stops after a zero-prompt complete delta', async () => {
+    const resumeSessionId = 'fb-1008-resumed';
+    const { handle, stream, events, collected } = await startSessionWithStream(undefined, {
+      resumeSessionId,
+      resolveModelContextLimit: () => 1_048_576,
+    });
+    try {
+      await handle.send({ type: 'user', content: 'first turn' });
+      stream.emit({
+        ...turnResult('ok'),
+        usage: { input_tokens: 320_000, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        session_id: resumeSessionId,
+      });
+      await waitFor(() => events.some(isProductTerminal), 'first terminal');
+      const firstDone = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(firstDone?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576 });
+
+      await handle.send({ type: 'user', content: 'second turn' });
+      stream.emit({
+        type: 'stream_event',
+        event: {
+          type: 'message_delta',
+          usage: { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+      });
+      await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'second delta');
+      await handle.requestGracefulStop?.();
+      stream.emit({ ...turnResult('stopped'), usage: undefined, session_id: resumeSessionId });
+      await waitFor(() => events.filter(isProductTerminal).length === 2, 'second terminal');
+      const doneStatuses = events.filter(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(doneStatuses.at(-1)?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576 });
     } finally {
       stream.end();
       await handle.close();
@@ -698,6 +792,52 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       await session.close();
       await collecting;
     }
+  });
+
+  it('reports a background wait only between foreground segments with a wake task still running', async () => {
+    const { agent, handle, stream } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({
+      id: 'background-wait', agentKind: 'claude-code', workDir: path.join('workspace', 'repo'),
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0,
+    });
+    const seen: AgentEvent[] = [];
+    const waitingAtBoundary: boolean[] = [];
+    session.onEvent((event) => {
+      seen.push(event);
+      if (event.type === 'done') waitingAtBoundary.push(session.isAwaitingBackgroundTasks());
+    });
+    const boundaries = () => seen.filter((event) => event.type === 'done').length;
+    try {
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      await session.send('spawn background agent');
+      stream.emit(taskStarted('worker', 'local_agent'));
+      await waitFor(() => taskEvents(seen).length === 1, 'background start');
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(turnResult('waiting'));
+      await waitFor(() => boundaries() === 1, 'first boundary');
+      expect(session.isTurnRunning()).toBe(true);
+
+      await session.steer('how is it going');
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(assistantText('still working'));
+      await waitFor(() => JSON.stringify(seen).includes('still working'), 'answer');
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(turnResult('answered'));
+      await waitFor(() => boundaries() === 2, 'second boundary');
+
+      stream.emit(taskNotification('worker', 'completed'));
+      await waitFor(() => taskEvents(seen).length === 2, 'background completion');
+      expect(session.isTurnRunning()).toBe(true);
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(assistantText('all done'));
+      stream.emit(turnResult('complete'));
+      await waitFor(() => seen.filter(isProductTerminal).length === 1, 'product terminal');
+      expect(waitingAtBoundary).toEqual([true, true, false]);
+    } finally {
+      stream.end();
+      await session.close();
+    }
+    expect(session.isAwaitingBackgroundTasks()).toBe(false);
   });
 
   it('does not deliver a waiting-turn steer when Stop wins during attachment conversion', async () => {
@@ -842,6 +982,7 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     expect(fakeQuery.stopTask).not.toHaveBeenCalled();
     expect(fakeQuery.interrupt).toHaveBeenCalledOnce();
     await waitFor(() => events.filter(isProductTerminal).length === 1, 'cancellation terminal observed');
+    expect(events.find(isProductTerminal)?.data).toMatchObject({ replyInterrupted: true });
     expect(handle.beginTurnContinuationWait?.(continuationId)).toBeNull();
     expect(handle.isTurnRunning?.()).toBe(false);
 
@@ -883,6 +1024,48 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       expect(handle.isTurnRunning?.()).toBe(false);
       expect(fakeQuery.stopTask).not.toHaveBeenCalled();
       expect(fakeQuery.interrupt).not.toHaveBeenCalled();
+
+      stream.end();
+      await handle.close().catch(() => undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps work that resumes from a background command after the wake contract timed out', async () => {
+    vi.useFakeTimers();
+    try {
+      const { handle, stream, events, fakeQueries } = await startSessionWithStream();
+
+      await handle.send({ type: 'user', content: 'spawn background work' });
+      stream.emit(taskStarted('task-agent', 'local_agent'));
+      stream.emit(taskStarted('task-build', 'local_bash'));
+      await vi.advanceTimersByTimeAsync(0);
+      stream.emit(taskNotification('task-agent', 'completed'));
+      stream.emit(turnResult('waiting for the build'));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(WAKE_CONTRACT_GRACE_MS + 1_000);
+      if (handle.isTurnRunning?.()) throw new Error('the wake contract should have settled the turn');
+      const settled = events.length;
+
+      stream.emit(taskNotification('task-build', 'completed'));
+      stream.emit(assistantText('the build finished, here is the report'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      stream.emit(turnResult('report delivered'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      const late = events.slice(settled);
+      expect(late).toContainEqual(expect.objectContaining({
+        type: 'status',
+        data: expect.objectContaining({ isRunning: true, providerInitiatedTurn: true }),
+      }));
+      expect(JSON.stringify(late.filter((event) => event.type === 'text'))).toContain('here is the report');
+      expect(late.filter(isProductTerminal)).toHaveLength(1);
+      expect(handle.isTurnRunning?.()).toBe(false);
+
+      await handle.send({ type: 'user', content: 'next message' });
+      expect(fakeQueries).toHaveLength(1);
 
       stream.end();
       await handle.close().catch(() => undefined);
@@ -1315,6 +1498,7 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     expect(fakeQuery.close).toHaveBeenCalledTimes(1);
     const closeCallsBeforeSend = fakeQuery.close.mock.calls.length;
     await waitFor(() => events.filter(isProductTerminal).length === 1, 'synthetic terminal observed');
+    expect(events.find(isProductTerminal)?.data).toMatchObject({ replyInterrupted: true });
     await waitFor(() => handle.isTurnRunning?.() === false, 'synthetic terminal acknowledged');
 
     await handle.send({ type: 'user', content: 'fresh turn after cancellation' });
@@ -1611,6 +1795,7 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
         ),
       'stopTask cancellation boundary observed',
     );
+    expect(events.find(isProductTerminal)?.data).not.toHaveProperty('replyInterrupted');
     expect(handle.beginTurnContinuationWait?.(continuationId)).toBeNull();
     expect(handle.isTurnRunning?.()).toBe(false);
 
@@ -2130,7 +2315,23 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     stream.emit(interruptedTurnResult());
     await waitFor(() => events.filter(isProductTerminal).length === 1, 'ordinary stopped terminal observed');
+    expect(events.find(isProductTerminal)?.data).toMatchObject({ replyInterrupted: true });
     await waitFor(() => handle.isTurnRunning?.() === false, 'ordinary stopped turn settled');
+
+    stream.end();
+    await handle.close().catch(() => undefined);
+  });
+
+  it('keeps a reply that finished before Stop took effect', async () => {
+    const { handle, stream, events } = await startSessionWithStream();
+
+    await handle.send({ type: 'user', content: 'ordinary foreground turn' });
+    await handle.abort();
+    stream.emit(turnResult('finished reply'));
+    await waitFor(() => events.some(isProductTerminal), 'finished terminal observed');
+
+    expect(events.find(isProductTerminal)?.data).toMatchObject({ result: 'finished reply' });
+    expect(events.find(isProductTerminal)?.data).not.toHaveProperty('replyInterrupted');
 
     stream.end();
     await handle.close().catch(() => undefined);
@@ -2693,6 +2894,7 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     await expect(handle.abort()).resolves.toBeUndefined();
     await new Promise((resolve) => setTimeout(resolve, 20));
 
+    expect(handle.wasStopRejected?.()).toBe(true);
     expect(fakeQuery.stopTask).toHaveBeenCalledTimes(1);
     expect(handle.beginTurnContinuationWait?.(continuationId)).toBe('awaiting');
     expect(handle.isTurnRunning?.()).toBe(true);
@@ -3136,6 +3338,50 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     await handle.close().catch(() => undefined);
   });
 
+  it.each(['enter', 'fallback', 'restore'])('cleans up a compact bridge during Plan cancellation at %s', async (stage) => {
+    const { handle, stream, events, fakeQueries } = await startSessionWithStream(
+      undefined,
+      { autoCompactThresholdPct: 50, capturePrompts: true },
+    );
+
+    await handle.send({ type: 'user', content: 'spawn background work' });
+    stream.emit(taskStarted('task-agent', 'local_agent'));
+    await waitFor(() => taskEvents(events).length >= 1, 'wake task observed');
+    stream.emit({ ...turnResult('waiting'), usage: { input_tokens: 400_000, output_tokens: 1 } });
+    await waitFor(() => events.some((event) => event.type === 'done'), 'parent done observed');
+    await handle.abort();
+    await waitFor(() => events.filter(isProductTerminal).length === 1, 'synthetic terminal observed');
+    await waitFor(() => handle.isTurnRunning?.() === false, 'synthetic terminal acknowledged');
+
+    await handle.setModel?.('claude-sonnet-5');
+    const controller = new AbortController();
+    const build = sdkMock.query.getMockImplementation()!;
+    sdkMock.query.mockImplementationOnce((options: unknown) => {
+      const query = build(options);
+      const mode = fakeQueries.at(-1)!.setPermissionMode;
+      mode.mockImplementationOnce(async () => {
+        controller.abort();
+        if (stage !== 'enter') throw new Error('entry rejected');
+      });
+      if (stage === 'restore') mode.mockRejectedValueOnce(new Error('restore rejected'));
+      return query;
+    });
+    await expect(handle.send({ type: 'user', content: 'Plan' }, {
+      planMode: true, signal: controller.signal,
+    })).rejects.toThrow('cancelled before acceptance');
+    expect(fakeQueries[1]?.close).toHaveBeenCalledOnce();
+    await waitFor(() => events.filter(isProductTerminal).length === 2, 'cancelled Plan terminal');
+    expect(handle.isTurnRunning?.()).toBe(false);
+    await handle.send({ type: 'user', content: 'Retry' });
+    expect(fakeQueries).toHaveLength(3);
+    const prompt = (sdkMock.query.mock.calls[2]?.[0] as { prompt: AsyncIterable<unknown> }).prompt;
+    const inputs = prompt[Symbol.asyncIterator]();
+    expect((await inputs.next()).value?.message?.content).toBe('/compact');
+    expect((await inputs.next()).value?.message?.content).toBe('Retry');
+    stream.end();
+    await handle.close();
+  });
+
   it('Stop during a cancellation compact bridge retries with a fresh query and no rewind target', async () => {
     const { handle, stream, streams, events, fakeQueries } = await startSessionWithStream(
       undefined,
@@ -3511,6 +3757,266 @@ it('applies an explicit model window to Claude runtime and compression accountin
 });
 
 describe('completed Bash runtime retention', () => {
+  it.each([true, false])('keeps the next turn running when the stopped result arrives late (streamed=%s)', async streamed => {
+    const { agent, handle, stream } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'late-stop', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const terminals: Array<{ generation?: number; result: unknown }> = [];
+    session.onEvent(e => {
+      if (e.type === 'done' || e.type === 'error') terminals.push({ generation: e.sessionTurnGeneration, result: (e.data as { result?: unknown }).result });
+    });
+    try {
+      await session.send('first');
+      if (streamed) stream.emit(assistantText('half a reply'));
+      await new Promise(resolve => setImmediate(resolve));
+      await session.abort();
+      expect(session.isTurnRunning()).toBe(false);
+      await session.send('second');
+      stream.emit(interruptedTurnResult());
+      await new Promise(resolve => setImmediate(resolve));
+      expect(session.isTurnRunning()).toBe(true);
+      expect(terminals.filter(terminal => terminal.generation === session.getTurnGeneration())).toEqual([]);
+      stream.emit(assistantText('second reply'));
+      stream.emit(turnResult('second reply'));
+      await waitFor(() => terminals.some(terminal => terminal.result === 'second reply'), 'second turn completed');
+      expect(terminals.at(-1)).toEqual({ generation: session.getTurnGeneration(), result: 'second reply' });
+    } finally { stream.end(); await session.close(); }
+  });
+
+  it('reports a rejected Stop until the next stop or turn', async () => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'rejected-stop', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    fakeQuery.interrupt.mockRejectedValueOnce(new Error('control rejected'));
+    try {
+      await session.send('first');
+      expect(session.wasStopRejected()).toBe(false);
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(true);
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(false);
+    } finally { stream.end(); await session.close(); }
+  });
+
+  it('keeps reporting repeated rejected Stops until the turn ends', async () => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'repeated-rejected-stop', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const results: unknown[] = [];
+    session.onEvent(e => { if (e.type === 'done') results.push((e.data as { result?: unknown }).result); });
+    fakeQuery.interrupt.mockRejectedValue(new Error('control rejected'));
+    try {
+      await session.send('first');
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(true);
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(true);
+      stream.emit(assistantText('finished reply'));
+      stream.emit(turnResult('finished reply'));
+      await waitFor(() => results.length > 0, 'the finished reply');
+      expect(results).toEqual(['finished reply']);
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(false);
+    } finally { stream.end(); await session.close(); }
+  });
+
+  it.each([false, true])('remembers a rejected Stop while later ones overlap (last one succeeds=%s)', async succeeds => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'three-stops', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const terminals: Array<{ type: string; result: unknown }> = [];
+    session.onEvent(e => {
+      if (e.type === 'done' || e.type === 'error') terminals.push({ type: e.type, result: (e.data as { result?: unknown }).result });
+    });
+    const slow = createDeferred<void>();
+    fakeQuery.interrupt.mockRejectedValueOnce(new Error('control rejected'))
+      .mockImplementationOnce(() => slow.promise)
+      .mockRejectedValueOnce(new Error('control rejected'));
+    try {
+      await session.send('first');
+      stream.emit(assistantText('half a reply'));
+      await new Promise(resolve => setImmediate(resolve));
+      await session.abort();
+      const second = session.abort();
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(true);
+      if (succeeds) slow.resolve(); else slow.reject(new Error('control rejected'));
+      await second;
+      expect(session.wasStopRejected()).toBe(!succeeds);
+      expect(terminals).toEqual([]);
+      stream.emit(succeeds ? interruptedTurnResult() : turnResult('finished reply'));
+      await waitFor(() => terminals.length > 0, 'the end of the turn');
+      await new Promise(resolve => setImmediate(resolve));
+      expect(terminals.map(terminal => terminal.type)).toEqual(['done']);
+      if (!succeeds) expect(terminals[0].result).toBe('finished reply');
+    } finally { stream.end(); await session.close(); }
+  });
+
+  it.each(['aborted_streaming', undefined])('ends as interrupted when a Stop succeeds after a rejected one (%s)', async terminalReason => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'rejected-then-stopped', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const terminals: string[] = [];
+    session.onEvent(e => { if (e.type === 'done' || e.type === 'error') terminals.push(e.type); });
+    fakeQuery.interrupt.mockRejectedValueOnce(new Error('control rejected'));
+    try {
+      await session.send('first');
+      stream.emit(assistantText('half a reply'));
+      await new Promise(resolve => setImmediate(resolve));
+      await session.abort();
+      await session.abort();
+      stream.emit({ ...interruptedTurnResult(), is_error: true, ...(terminalReason && { terminal_reason: terminalReason }) } as never);
+      await waitFor(() => terminals.length > 0, 'the interrupted turn');
+      await new Promise(resolve => setImmediate(resolve));
+      expect(terminals).toEqual(['done']);
+    } finally { stream.end(); await session.close(); }
+  });
+
+  it.each([
+    ['earlier Stop rejected first', 0, true],
+    ['earlier Stop rejected last', 0, false],
+    ['later Stop rejected first', 1, true],
+    ['later Stop rejected last', 1, false],
+  ] as const)('keeps the next turn intact after overlapping Stops (%s)', async (_order, rejected, rejectedFirst) => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'overlapping-stops', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const terminals: Array<{ type: string; result: unknown }> = [];
+    session.onEvent(e => {
+      if (e.type === 'done' || e.type === 'error') terminals.push({ type: e.type, result: (e.data as { result?: unknown }).result });
+    });
+    const attempts = [createDeferred<void>(), createDeferred<void>()];
+    fakeQuery.interrupt.mockImplementationOnce(() => attempts[0].promise).mockImplementationOnce(() => attempts[1].promise);
+    try {
+      await session.send('first');
+      stream.emit(assistantText('half a reply'));
+      await new Promise(resolve => setImmediate(resolve));
+      const stops = [session.abort(), session.abort()];
+      const reject = async () => { attempts[rejected].reject(new Error('control rejected')); await stops[rejected]; };
+      const confirm = async () => { attempts[1 - rejected].resolve(); await stops[1 - rejected]; };
+      if (rejectedFirst) await reject();
+      await confirm();
+      expect(session.wasStopRejected()).toBe(false);
+      await session.send('second');
+      if (!rejectedFirst) await reject();
+      stream.emit(interruptedTurnResult());
+      await new Promise(resolve => setImmediate(resolve));
+      expect(session.isTurnRunning()).toBe(true);
+      expect(terminals).toEqual([]);
+      stream.emit(assistantText('second reply'));
+      stream.emit(turnResult('second reply'));
+      await waitFor(() => terminals.length > 0, 'second turn completed');
+      expect(terminals).toEqual([{ type: 'done', result: 'second reply' }]);
+    } finally { stream.end(); await session.close(); }
+  });
+
+  it('ignores an unanswered Stop that times out after the next turn started', async () => {
+    vi.useFakeTimers();
+    const { handle, stream, fakeQuery } = await startSessionWithStream();
+    try {
+      fakeQuery.interrupt.mockImplementationOnce(() => new Promise<void>(() => {}));
+      await handle.send({ type: 'user', content: 'first' });
+      const unanswered = handle.abort();
+      await handle.abort();
+      await handle.send({ type: 'user', content: 'second' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await unanswered;
+      expect(fakeQuery.close).not.toHaveBeenCalled();
+      expect(handle.isTurnRunning?.()).toBe(true);
+    } finally { vi.useRealTimers(); stream.end(); await handle.close(); }
+  });
+
+  it('settles once at the interrupt timeout while a confirmed Stop still waits for background work', async () => {
+    const { handle, stream, events, fakeQuery } = await startSessionWithStream();
+    const stopTask = createDeferred<void>();
+    try {
+      await handle.send({ type: 'user', content: 'spawn background work' });
+      stream.emit(taskStarted('task-1', 'local_agent'));
+      await waitFor(() => taskEvents(events).length >= 1, 'task_started observed');
+      stream.emit(turnResult('waiting for task'));
+      await waitFor(() => events.some(event => event.type === 'done'), 'foreground done observed');
+      handle.beginTurnContinuationWait?.(events.find(event => event.type === 'done')!.turnContinuationId!);
+      const terminalsBefore = events.filter(isProductTerminal).length;
+      vi.useFakeTimers();
+      fakeQuery.interrupt.mockImplementationOnce(() => new Promise<void>(() => {}));
+      fakeQuery.stopTask!.mockImplementation(() => stopTask.promise);
+      const unanswered = handle.abort();
+      const confirmed = handle.abort();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await unanswered;
+      expect(handle.isTurnRunning?.()).toBe(false);
+      expect(handle.wasStopRejected?.()).toBe(false);
+      const stopped = events.filter(isProductTerminal).slice(terminalsBefore);
+      expect(stopped).toHaveLength(1);
+      expect(stopped[0].data).toMatchObject({ replyInterrupted: true });
+      await handle.send({ type: 'user', content: 'second' });
+      const closes = fakeQuery.close.mock.calls.length;
+      stopTask.resolve();
+      await confirmed;
+      expect(handle.isTurnRunning?.()).toBe(true);
+      expect(fakeQuery.close).toHaveBeenCalledTimes(closes);
+      expect(events.filter(isProductTerminal)).toHaveLength(terminalsBefore + 1);
+    } finally { vi.useRealTimers(); stopTask.resolve(); stream.end(); await handle.close(); }
+  });
+
+  it('releases a foreground turn at the interrupt timeout while a confirmed Stop still waits for background work', async () => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'foreground-timeout', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const done: unknown[] = [];
+    let taskSeen = false;
+    session.onEvent(e => {
+      if (e.type === 'done') done.push(e.data);
+      if (JSON.stringify(e.data ?? null).includes('task-1')) taskSeen = true;
+    });
+    const stopTask = createDeferred<void>();
+    try {
+      await session.send('first', { turnAttemptToken: 1 });
+      stream.emit(taskStarted('task-1', 'local_agent'));
+      stream.emit(assistantText('half a reply'));
+      await waitFor(() => taskSeen, 'task_started observed');
+      vi.useFakeTimers();
+      fakeQuery.interrupt.mockImplementationOnce(() => new Promise<void>(() => {}));
+      fakeQuery.stopTask!.mockImplementation(() => stopTask.promise);
+      const unanswered = session.abort();
+      const confirmed = session.abort();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await unanswered;
+      expect(done).toHaveLength(1);
+      expect(done[0]).toMatchObject({ replyInterrupted: true });
+      stopTask.resolve();
+      await confirmed;
+      await session.send('second');
+      expect(session.isTurnRunning()).toBe(true);
+      expect(done).toHaveLength(1);
+    } finally { vi.useRealTimers(); stopTask.resolve(); stream.end(); await session.close(); }
+  });
+
+  it('delivers a completed result received with the interrupt receipt by the next tick', async () => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'raced-stop', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const done: unknown[] = [];
+    session.onEvent(e => { if (e.type === 'done') done.push(e.data); });
+    const interrupt = createDeferred<void>();
+    fakeQuery.interrupt.mockImplementationOnce(() => interrupt.promise);
+    try {
+      await session.send('first');
+      stream.emit(assistantText('whole reply'));
+      await new Promise(resolve => setImmediate(resolve));
+      const stopped = session.abort();
+      stream.emit(turnResult('whole reply'));
+      interrupt.resolve();
+      await stopped;
+      await new Promise(resolve => setImmediate(resolve));
+      expect(done).toHaveLength(1);
+      expect(done[0]).toMatchObject({ result: 'whole reply' });
+      expect(done[0]).not.toHaveProperty('replyInterrupted');
+    } finally { stream.end(); await session.close(); }
+  });
+
   it('bounds Bash retention if rejected Stop leaves no provider terminal', async () => {
     const { handle, stream, events, collected, fakeQuery } = await startSessionWithStream();
     const interrupt = createDeferred<void>();

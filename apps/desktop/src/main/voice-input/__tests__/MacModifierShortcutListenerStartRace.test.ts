@@ -92,6 +92,25 @@ describe('MacModifierShortcutListener start race', () => {
     expect(result).toMatchObject({ ok: false });
   });
 
+  it('announces release of a registered hotkey when its helper exits after stop', async () => {
+    const onReleased = vi.fn();
+    const listener = new MacModifierShortcutListener({
+      registeredHotKey: true, onTrigger: vi.fn(), onRegisteredHotKeyReleased: onReleased,
+    });
+    const starting = listener.setShortcut({
+      code: 'KeyU', key: 'u', modifiers: { ctrl: true, alt: true, shift: false, meta: false, fn: false },
+    });
+    await flush();
+    mocks.pendingCompilations[0]();
+    await flush();
+    mocks.stdoutDataHandlers[0]('{"type":"ready"}\n');
+    await expect(starting).resolves.toMatchObject({ ok: true });
+    listener.stop();
+    expect(onReleased).not.toHaveBeenCalled();
+    mocks.spawnedChildren[0].get('exit')?.(null, 'SIGTERM');
+    expect(onReleased).toHaveBeenCalledOnce();
+  });
+
   it('only spawns for the latest start when two starts overlap', async () => {
     const listener = new MacModifierShortcutListener({ onTrigger: vi.fn() });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -266,6 +285,41 @@ describe('MacModifierShortcutListener start race', () => {
     listener.stop();
   });
 
+  it('registers Option+Space without monitoring and handles repeat, tap and hold releases', async () => {
+    const onTrigger = vi.fn();
+    const listener = new MacModifierShortcutListener({ registeredHotKey: true, onTrigger });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const starting = listener.setShortcut({
+        code: 'Space', key: ' ',
+        modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false },
+      });
+      await flush();
+      mocks.pendingCompilations[0]();
+      await flush();
+      expect(mocks.spawn).toHaveBeenCalledWith(expect.any(String), ['--hotkey', '49', '2048'], { stdio: ['pipe', 'pipe', 'pipe'] });
+      const emit = (payload: object) => mocks.stdoutDataHandlers[0](JSON.stringify(payload) + '\n');
+      emit({ type: 'ready' });
+      await expect(starting).resolves.toEqual({ ok: true });
+      emit({ type: 'hotkey', down: true });
+      emit({ type: 'hotkey', down: false });
+      emit({ type: 'hotkey', down: true });
+      emit({ type: 'hotkey', down: false, cancelled: true });
+      emit({ type: 'hotkey', down: true });
+      vi.advanceTimersByTime(450);
+      emit({ type: 'hotkey', down: true });
+      emit({ type: 'hotkey', down: false });
+      emit({ type: 'hotkey', down: true });
+      vi.advanceTimersByTime(500);
+      emit({ type: 'hotkey', down: false, cancelled: true });
+      emit({ type: 'hotkey', down: false });
+      expect(onTrigger.mock.calls.flat()).toEqual(['start', 'tap', 'start', 'end', 'start', 'end', 'start', 'end']);
+    } finally {
+      listener.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('ends a held function key once and replaces the helper on a system release', async () => {
     const onTrigger = vi.fn();
     const listener = new MacModifierShortcutListener({ onTrigger });
@@ -301,5 +355,117 @@ describe('MacModifierShortcutListener start race', () => {
     expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'end']);
     expect(mocks.pendingCompilations).toHaveLength(2);
     listener.stop();
+  });
+
+  it.each([
+    { code: 'MetaRight', key: 'Meta', modifiers: { meta: true, ctrl: false, alt: false, shift: false, fn: false } },
+    { code: 'AltLeft', key: 'Alt', modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false } },
+    { code: 'ControlLeft', key: 'Control', modifiers: { meta: false, ctrl: true, alt: false, shift: false, fn: false } },
+    { code: 'Fn', key: 'Fn', modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: true } },
+  ] as const)(
+    'cancels single-modifier $code immediately when another key is pressed before release',
+    async ({ code, key, modifiers }) => {
+      const onTrigger = vi.fn();
+      const listener = new MacModifierShortcutListener({ onTrigger });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const starting = listener.setShortcut({
+          trigger: 'modifier',
+          code,
+          key,
+          modifiers,
+        });
+        await flush();
+        mocks.pendingCompilations[0]();
+        await flush();
+        mocks.stdoutDataHandlers[0]?.('{"type":"ready"}\n');
+        await expect(starting).resolves.toMatchObject({ ok: true });
+
+        const emitKeys = (keys: string[]) =>
+          mocks.stdoutDataHandlers[0]?.(`${JSON.stringify({ type: 'keys', keys })}\n`);
+
+        emitKeys([code]);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start']);
+
+        emitKeys([code, 'KeyCode:8']);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+        emitKeys([code]);
+        emitKeys([code, 'KeyCode:9']);
+        emitKeys([code]);
+        emitKeys([]);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+        onTrigger.mockClear();
+        emitKeys([code]);
+        emitKeys([code, 'KeyCode:8']);
+        emitKeys(['KeyCode:8']);
+        emitKeys([]);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+        onTrigger.mockClear();
+        emitKeys([code]);
+        emitKeys([]);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'tap']);
+
+        onTrigger.mockClear();
+        emitKeys([code]);
+        vi.advanceTimersByTime(500);
+        emitKeys([]);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'end']);
+      } finally {
+        listener.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('cancels a held single modifier when another key is pressed before or after the hold threshold', async () => {
+    const onTrigger = vi.fn();
+    const listener = new MacModifierShortcutListener({ onTrigger });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const starting = listener.setShortcut({
+        trigger: 'modifier',
+        code: 'MetaRight',
+        key: 'Meta',
+        modifiers: { meta: true, ctrl: false, alt: false, shift: false, fn: false },
+      });
+      await flush();
+      mocks.pendingCompilations[0]();
+      await flush();
+      mocks.stdoutDataHandlers[0]?.('{"type":"ready"}\n');
+      await expect(starting).resolves.toMatchObject({ ok: true });
+
+      const emitKeys = (keys: string[]) =>
+        mocks.stdoutDataHandlers[0]?.(`${JSON.stringify({ type: 'keys', keys })}\n`);
+
+      emitKeys(['MetaRight']);
+      vi.advanceTimersByTime(200);
+      emitKeys(['MetaRight', 'KeyCode:8']);
+      vi.advanceTimersByTime(700);
+      emitKeys(['MetaRight']);
+      emitKeys([]);
+      expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+      onTrigger.mockClear();
+      emitKeys(['MetaRight']);
+      vi.advanceTimersByTime(500);
+      emitKeys(['MetaRight', 'KeyCode:8']);
+      expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+      emitKeys(['MetaRight']);
+      emitKeys([]);
+      expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+      onTrigger.mockClear();
+      emitKeys(['MetaRight']);
+      vi.advanceTimersByTime(500);
+      emitKeys([]);
+      expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'end']);
+    } finally {
+      listener.stop();
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,8 +1,8 @@
 import { createReadStream, createWriteStream, promises as fsp } from 'node:fs';
-import readline from 'node:readline';
 import { createZstdDecompress } from 'node:zlib';
 import { Readable } from 'node:stream';
 
+import { splitJsonlLines } from '@cindy/maker-core/jsonl-lines';
 import { readZstdFrames } from './zstdFrames.js';
 import { pipeline } from 'node:stream/promises';
 
@@ -46,17 +46,15 @@ function openText(file: string, opts: LineReadOptions): { stream: Readable; clos
 
 export async function* readLines(file: string, opts: LineReadOptions = {}): AsyncGenerator<string> {
   const { stream, close } = openText(file, opts);
-  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
   let seen = 0;
   try {
-    for await (const line of rl) {
+    for await (const { line } of splitJsonlLines(stream)) {
       if (opts.signal?.aborted) return;
       seen += Buffer.byteLength(line) + 1;
       yield line;
       if (opts.maxBytes !== undefined && isZstdPath(file) && seen >= opts.maxBytes) return;
     }
   } finally {
-    rl.close();
     close();
   }
 }

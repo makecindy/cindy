@@ -22,6 +22,8 @@ import {
 } from '../../shared/modelGroups.js';
 import {
   candidateReservePercent,
+  isBelowReserveInTrace,
+  isLimitedInTrace,
   modelGroupCandidateHasQuota,
   modelGroupHeadroom,
   pickModelGroupCandidate,
@@ -151,15 +153,6 @@ export interface ModelGroupTurnRoutingDeps {
   ): Promise<ModelGroupCandidateFacts[]>;
   pickWithRouteState?(input: ModelGroupStatefulPickInput): Promise<ModelGroupStatefulPick>;
   now(): number;
-}
-
-function isLimitedInTrace(traceEntry: { state: string; why: string; limitedUntilMs?: number | null } | undefined): boolean {
-  if (!traceEntry) return false;
-  return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
-}
-
-function isBelowReserveInTrace(traceEntry: { state: string; why: string } | undefined): boolean {
-  return traceEntry?.state === 'skipped' && traceEntry.why === 'belowReserve';
 }
 
 export async function evaluateModelGroupBeforeSend(
@@ -514,7 +507,8 @@ export async function evaluateModelGroupBeforeSend(
       : 'cache-expired';
   let picked: ReturnType<typeof pickModelGroupCandidate> | null = null;
   if (cause !== 'cache-expired') {
-    const sameExhaustedSource = cause === 'preflight-unavailable' && (isLimitedInTrace(currentTrace) || nativeAccountMismatch)
+    const sameExhaustedSource = cause === 'preflight-unavailable'
+      && ((currentFact?.available === true && isLimitedInTrace(currentTrace)) || nativeAccountMismatch)
       ? (c: ModelGroupCandidate) => c.providerId === current.providerId
         && (c.agentDeviceId || undefined) === currentLocation
         && (!currentAccountId || !c.accountId || c.accountId === currentAccountId)

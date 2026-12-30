@@ -370,6 +370,12 @@ describe('mermaidWebView', () => {
     const minViewportMarginPx = 8;
     expect(soloNodeX + soloRectX - vbX).toBeGreaterThanOrEqual(minViewportMarginPx - 0.1);
     expect(vbX + vbW - (soloNodeX + soloRectX + soloRectW)).toBeGreaterThanOrEqual(minViewportMarginPx - 0.1);
+
+    const stores = await renderWithBundledMermaid('flowchart LR\nA[(Local)] --> db:prod[(Users)] --> db/archive[(Archive)]');
+    const storesSvg = new JSDOM(stores.svgHtml).window.document.querySelector('svg')!;
+    expect(storesSvg.querySelectorAll('.flowchart-link')).toHaveLength(2);
+    expect(storesSvg.querySelectorAll('.node .database-icon')).toHaveLength(3);
+    expect(storesSvg.querySelectorAll('rect.label-container.database')).toHaveLength(3);
   });
 
   it('smooths step links on pure-rect flowcharts, falls back when database layout fails, and respects explicit themes', async () => {

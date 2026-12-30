@@ -36,6 +36,8 @@ export function PluginNativeIntent({
   readMedia,
   reconnecting = false,
   pushRefreshActive = true,
+  minimized,
+  onMinimize,
 }: {
   intent: Intent;
   deviceId: string;
@@ -44,6 +46,8 @@ export function PluginNativeIntent({
   reconnecting?: boolean;
   readMedia(path: string, offset: number): Promise<PluginPageFetchResult>;
   pushRefreshActive?: boolean;
+  minimized?: boolean;
+  onMinimize?(): void;
 }) {
   const { t } = useTranslation(),
     styles = useThemedStyles(makeStyles),
@@ -83,7 +87,8 @@ export function PluginNativeIntent({
     );
   const cover = reconnecting ? <View style={styles.cover} accessibilityViewIsModal><ActivityIndicator /></View> : null;
   if (local) return (
-    <PluginWebPreview key={intent.id} intent={intent} deviceId={deviceId} read={readPreview} onClose={onClose} cover={cover} />
+    <PluginWebPreview key={intent.id} intent={intent} deviceId={deviceId} read={readPreview} onClose={onClose} cover={cover}
+      minimized={minimized} onMinimize={onMinimize} />
   );
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>

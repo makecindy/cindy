@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ComponentProps } from 'react';
 import { DEFAULT_AUTO_UPDATE_WINDOW_DURATION_HOURS } from '@cindy/device-link';
 import {
   Button,
@@ -54,6 +54,12 @@ export function DeviceInformationNativeList({
   subtitle,
   statusText,
   power,
+  remoteControl,
+  remoteControlFooter,
+  powerActions,
+  powerActionsTitle,
+  powerActionsFooter,
+  powerActionsPlacement = 'bottom',
   onOpenRemoteTerminal,
   onImportSessions,
   onOpenProviderShares,
@@ -169,6 +175,20 @@ export function DeviceInformationNativeList({
   ) : updateFootnotes.length > 0 ? (
     <Text testID="deviceInformation.peerUpdate.feedback">{updateFootnotes.join('\n')}</Text>
   ) : undefined;
+  const powerActionsSection = powerActions || powerActionsFooter ? (
+    <Section
+      footer={powerActionsFooter ? (
+        <Text testID="deviceInformation.power.feedback">{powerActionsFooter}</Text>
+      ) : undefined}
+      title={powerActionsTitle ?? t('devices.management.wol.powerSectionTitle')}
+    >
+      {powerActions ? (
+        <VStack modifiers={clearRow}>
+          <RNHostView matchContents={{ vertical: true }}>{powerActions}</RNHostView>
+        </VStack>
+      ) : null}
+    </Section>
+  ) : null;
 
   return (
     <Host style={{ flex: 1, backgroundColor: colors.surface }} colorScheme={mode}>
@@ -328,6 +348,20 @@ export function DeviceInformationNativeList({
           </Section>
         ) : null}
 
+        {remoteControl ? (
+          <Section
+            footer={remoteControlFooter ? (
+              <Text testID="deviceInformation.control.feedback">{remoteControlFooter}</Text>
+            ) : undefined}
+          >
+            <VStack modifiers={clearRow}>
+              <RNHostView matchContents={{ vertical: true }}>{remoteControl}</RNHostView>
+            </VStack>
+          </Section>
+        ) : null}
+
+        {powerActionsPlacement === 'top' ? powerActionsSection : null}
+
         {liveStatus ? (
           <Section title={t('devices.management.liveStatus.sectionTitle')}>
             <VStack modifiers={clearRow}>
@@ -353,63 +387,152 @@ export function DeviceInformationNativeList({
           ))}
         </Section>
 
-        <Section title={t('devices.management.manageSection')}>
-          {onOpenRemoteTerminal ? (
-            <Button
-              label={t('remoteTerminal.title')}
-              onPress={onOpenRemoteTerminal}
-              modifiers={[disabled(busy), tint(colors.textPrimary)]}
-              testID="deviceInformation.remoteTerminal"
-            />
-          ) : null}
-          {onImportSessions ? (
-            <Button
-              label={t('devices.sessionImport.entry')}
-              onPress={onImportSessions}
-              modifiers={[disabled(busy), tint(colors.textPrimary)]}
-              testID="deviceInformation.sessionImport"
-            />
-          ) : null}
-          {onOpenProviderShares ? (
-            <Button
-              label={t('providerShare.manage.list.title')}
-              onPress={onOpenProviderShares}
-              modifiers={[disabled(busy), tint(colors.textPrimary)]}
-              testID="deviceInformation.providerShares"
-            />
-          ) : null}
-          {onOpenMcpServers ? (
-            <Button
-              label={t('settings.mcp.title')}
-              onPress={onOpenMcpServers}
-              modifiers={[disabled(busy), tint(colors.textPrimary)]}
-              testID="deviceInformation.mcpServers"
-            />
-          ) : null}
+        {(onOpenRemoteTerminal || onImportSessions || onOpenProviderShares || onOpenMcpServers) ? (
+          <Section title={t('devices.management.manageSection')}>
+            {onOpenRemoteTerminal ? (
+              <ManageRow
+                colors={colors}
+                disabled={busy}
+                label={t('remoteTerminal.title')}
+                onPress={onOpenRemoteTerminal}
+                systemImage="terminal"
+                testID="deviceInformation.remoteTerminal"
+              />
+            ) : null}
+            {onImportSessions ? (
+              <ManageRow
+                colors={colors}
+                disabled={busy}
+                label={t('devices.sessionImport.entry')}
+                onPress={onImportSessions}
+                systemImage="square.and.arrow.down"
+                testID="deviceInformation.sessionImport"
+              />
+            ) : null}
+            {onOpenProviderShares ? (
+              <ManageRow
+                colors={colors}
+                disabled={busy}
+                label={t('providerShare.manage.list.title')}
+                onPress={onOpenProviderShares}
+                systemImage="person.2"
+                testID="deviceInformation.providerShares"
+              />
+            ) : null}
+            {onOpenMcpServers ? (
+              <ManageRow
+                colors={colors}
+                disabled={busy}
+                label={t('settings.mcp.title')}
+                onPress={onOpenMcpServers}
+                systemImage="puzzlepiece.extension"
+                testID="deviceInformation.mcpServers"
+              />
+            ) : null}
+          </Section>
+        ) : null}
+
+        {powerActionsPlacement !== 'top' ? powerActionsSection : null}
+
+        <Section>
           {onEditIcon ? (
-            <Button
+            <ManageRow
+              colors={colors}
+              disabled={busy}
               label={t('devices.management.iconEditor.edit')}
               onPress={onEditIcon}
-              modifiers={[disabled(busy), tint(colors.textPrimary)]}
+              systemImage="paintbrush"
               testID="deviceInformation.editIcon"
             />
           ) : null}
-          <Button
+          <ManageRow
+            colors={colors}
+            disabled={busy}
             label={t('devices.list.menu.renameDevice')}
             onPress={onRename}
-            modifiers={[disabled(busy), tint(colors.textPrimary)]}
+            systemImage="pencil"
             testID="deviceInformation.rename"
           />
-          <Button
+        </Section>
+
+        <Section>
+          <ManageRow
+            chevron={false}
+            colors={colors}
+            destructive
+            disabled={busy}
             label={t('devices.management.deleteDevice')}
-            role="destructive"
             onPress={onDelete}
-            modifiers={[disabled(busy)]}
+            systemImage="trash"
             testID="deviceInformation.delete"
           />
         </Section>
       </List>
     </Host>
+  );
+}
+
+function ManageRow({
+  label,
+  systemImage,
+  chevron = true,
+  destructive = false,
+  disabled: isDisabled,
+  onPress,
+  testID,
+  colors,
+}: {
+  label: string;
+  systemImage: NonNullable<ComponentProps<typeof Image>['systemName']>;
+  chevron?: boolean;
+  destructive?: boolean;
+  disabled: boolean;
+  onPress(): void;
+  testID: string;
+  colors: {
+    textPrimary: string;
+    textSecondary: string;
+    textTertiary: string;
+    destructive: string;
+  };
+}) {
+  return (
+    <Button
+      onPress={onPress}
+      role={destructive ? 'destructive' : undefined}
+      modifiers={[disabled(isDisabled), accessibilityLabel(label)]}
+      testID={testID}
+    >
+      <HStack
+        alignment="center"
+        spacing={spacing.md}
+        modifiers={[frame({ maxWidth: Infinity, alignment: 'leading' }), contentShape(shapes.rectangle())]}
+      >
+        <Image
+          systemName={systemImage}
+          size={iconSize.md}
+          color={destructive ? colors.destructive : colors.textSecondary}
+          modifiers={[frame({ width: 22 })]}
+        />
+        <Text
+          modifiers={[
+            font({ textStyle: 'body' }),
+            foregroundStyle(destructive ? colors.destructive : colors.textPrimary),
+            lineLimit(1),
+          ]}
+        >
+          {label}
+        </Text>
+        <Spacer />
+        {chevron ? (
+          <Image
+            systemName="chevron.right"
+            size={iconSize.xs}
+            color={colors.textTertiary}
+          />
+        ) : null}
+      </HStack>
+    </Button>
   );
 }
 

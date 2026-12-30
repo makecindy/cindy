@@ -142,7 +142,7 @@ function joinProxyPath(baseUrl: string, endpointPath: string): string {
   return `${baseUrl.trim().replace(/\/+$/, '')}/${endpointPath.trim().replace(/^\/+/, '')}`;
 }
 
-function fileNameForMimeType(mimeType: string | undefined): string {
+export function fileNameForMimeType(mimeType: string | undefined): string {
   if (mimeType === 'audio/wav' || mimeType === 'audio/wave' || mimeType === 'audio/x-wav') return 'dictation.wav';
   if (mimeType === 'audio/mp4' || mimeType === 'audio/m4a' || mimeType === 'audio/x-m4a') return 'dictation.m4a';
   if (mimeType === 'audio/mpeg') return 'dictation.mp3';
@@ -151,7 +151,7 @@ function fileNameForMimeType(mimeType: string | undefined): string {
   return 'dictation.bin';
 }
 
-function makePcm16Wav(pcm: Buffer, sampleRate: number): Buffer {
+export function makePcm16Wav(pcm: Buffer, sampleRate: number): Buffer {
   const channels = 1;
   const bitsPerSample = 16;
   const byteRate = sampleRate * channels * (bitsPerSample / 8);
@@ -175,7 +175,7 @@ function makePcm16Wav(pcm: Buffer, sampleRate: number): Buffer {
   return Buffer.concat([header, pcm]);
 }
 
-function transcriptionErrorMessage(parsed: unknown, raw: string, status: number): string {
+export function transcriptionErrorMessage(parsed: unknown, raw: string, status: number): string {
   if (isRecord(parsed)) {
     const detail = parsed.detail;
     if (typeof detail === 'string') return detail;
@@ -186,6 +186,6 @@ function transcriptionErrorMessage(parsed: unknown, raw: string, status: number)
   return raw.trim() || `Transcription failed with HTTP ${status}`;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }

@@ -6,17 +6,23 @@ import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
 import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
+import { isSharedTaskHostedHere, useOwnedShareHost } from '@/features/device-link/ownedSharedTasks';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { parseSessionDeepLinkHref } from '@/lib/deepLink';
+import { parseGroupThreadLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { getSessionRouteOwnerId, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { resolveSessionMessageText } from '@/lib/sessionMessageText';
 import { ApiError } from '@/lib/httpClient';
 import * as sessionService from '@/lib/sessionService';
-import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
-import { remoteBotRouteForSession } from '@/features/bots/botSessionOwners';
+import { remoteProjectsStore, useRemoteProjectSessions, useRemoteSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { remoteBotRouteForSession, resolveLocalDmThreadRoute } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import {
   useSessionNavigationIntent,
@@ -29,6 +35,15 @@ import { useLinkContextMenu } from './useLinkContextMenu';
 import { activateInlineLinkFromKeyboard, isSeparateLinkActivation } from './linkInteraction';
 
 const MESSAGE_LINK_LABEL_MAX = 240;
+const MAX_PENDING_MESSAGE_READS = 2;
+
+interface MessageReads {
+  owner: ReturnType<typeof getDataOwnerGeneration>;
+  started: number;
+  pending: number;
+  acceptedRead: number;
+  readAgain: boolean;
+}
 
 export interface SessionLinkChipProps {
   href: string;
@@ -70,11 +85,18 @@ export function useSessionLinkTarget(href: string) {
     const active = () => navigationRequestVersionRef.current === navigationRequestVersion && isDataOwnerGenerationCurrent(owner);
     const resolveTargetRoute = async () => {
       let deviceId = targetDeviceId ?? getStickySessionDeviceId(sessionId);
+      let hostedPeer: string | null = null;
+      const assertStillHostedHere = () => {
+        if (hostedPeer && (getStickySessionDeviceId(sessionId) || !isSharedTaskHostedHere(hostedPeer, sessionId))) {
+          throw new Error('Conflicting local session origin');
+        }
+      };
       if (targetDeviceId) {
         const selfDeviceId = localDeviceId ?? (await window.electronAPI.getDeviceId());
         if (!active()) return null;
         const known = getStickySessionDeviceId(sessionId);
-        if (targetDeviceId === selfDeviceId || targetDeviceId === 'local') {
+        if (!separate && messageClientId && isSharedTaskHostedHere(targetDeviceId, sessionId)) hostedPeer = targetDeviceId;
+        if (targetDeviceId === selfDeviceId || targetDeviceId === 'local' || hostedPeer) {
           if (known) throw new Error('Conflicting local session origin');
           deviceId = undefined;
         } else {
@@ -104,6 +126,7 @@ export function useSessionLinkTarget(href: string) {
           }
         }
         if (!active()) return null;
+        assertStillHostedHere();
         if (localSession?.status === 'deleted') {
           toast.error(t('ccAgent.jumpSession.notFound'));
           return null;
@@ -122,7 +145,16 @@ export function useSessionLinkTarget(href: string) {
         await window.electronAPI.maker.openSessionInNewWindow(sessionId, deviceId, messageClientId);
         return null;
       }
-      return resolveSessionRoute(sessionId, localSession ?? remoteSession, { remote: !!deviceId });
+      if (!deviceId && localSession?.source === 'bot') {
+        const route = await resolveLocalDmThreadRoute(sessionId, active);
+        if (active()) assertStillHostedHere();
+        if (route || !active()) return route;
+      }
+      const route = await resolveSessionRoute(sessionId, localSession ?? remoteSession, {
+        remote: !!deviceId, ...(messageClientId ? { messageClientId } : {}),
+      });
+      if (active()) assertStillHostedHere();
+      return route;
     };
     await resolveTargetRoute().then((route) => {
       if (!route || !active()) return;
@@ -148,7 +180,37 @@ export function useSessionLinkTarget(href: string) {
   return { openTarget, navigationMode };
 }
 
-export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
+export function SessionLinkChip(props: SessionLinkChipProps) {
+  const navigate = useNavigate();
+  const navigationMode = useSessionNavigationMode();
+  const { t } = useTranslation();
+  const target = parseGroupThreadLink(props.href);
+  if (!target) return <SessionTargetChip {...props} />;
+  const search = new URLSearchParams({ messageId: target.messageId, threadRootId: target.threadRootId });
+  const route = `/bots/groups/${target.groupId}?${search}`;
+  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (navigationMode === 'sidebar-embedded' || isSeparateLinkActivation(event)) {
+      void window.electronAPI.maker.openSessionInNewWindow(route).catch(
+        () => toast.error(t('chat.markdownRenderer.openLinkFailed')),
+      );
+      return;
+    }
+    navigate(route);
+  };
+  return <button
+    type="button"
+    className="inline-flex max-w-full align-middle"
+    onClick={handleClick}
+    onAuxClick={event => { if (event.button === 1) handleClick(event); }}
+    onKeyDown={activateInlineLinkFromKeyboard}
+  >
+    <QuoteChip quote={{ text: props.label || props.href }} className="underline underline-offset-2" />
+  </button>;
+}
+
+function SessionTargetChip({ href, label }: SessionLinkChipProps) {
   const { openTarget, navigationMode } = useSessionLinkTarget(href);
   const { t } = useTranslation();
   const localDeviceId = useOptionalAuthDeviceId();
@@ -180,23 +242,81 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
     };
   }, [sessionId, messageClientId, explicitLabel, targetsOtherDevice]);
 
-  useEffect(() => {
-    setMessageText(null);
-    if (!sessionId || !messageClientId) return;
-    let cancelled = false;
-    resolveSessionMessageText(sessionId, messageClientId)
-      .then((text) => {
-        if (!cancelled && text) setMessageText(text);
-      })
-      .catch(() => {
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, messageClientId]);
-
+  const host = useOwnedShareHost(messageClientId ? targetDeviceId : null, sessionId) ?? targetDeviceId;
   const remoteSession = remoteSessions.find((s) =>
-    s.id === sessionId && (!targetDeviceId || s.deviceLinkDeviceId === targetDeviceId)) ?? null;
+    s.id === sessionId && (!host || s.deviceLinkDeviceId === host)) ?? null;
+  const sourceDeviceId = useRemoteSessionDeviceId(sessionId ?? undefined);
+  const remoteStatus = remoteSession?.deviceLinkConnectionStatus ?? 'connected';
+  const messageSourceReady = !host || (host !== localDeviceId && targetDeviceId !== 'local'
+    ? sourceDeviceId === host && remoteStatus === 'connected'
+    : sourceDeviceId === undefined);
+  const messageSourceIdentity = targetDeviceId ? localDeviceId : null;
+  const messageReadsRef = useRef<MessageReads | null>(null);
+  const messageResolvedRef = useRef(false);
+  const messageOwnerIdRef = useRef<string | null>(null);
+  const [messageOwner, setMessageOwner] = useState(getDataOwnerGeneration);
+
+  useEffect(() => {
+    if (!messageClientId || !targetDeviceId) return;
+    messageOwnerIdRef.current ??= getDataOwnerGeneration().dataOwnerId;
+    return subscribeDataOwnerGeneration(() => {
+      const owner = getDataOwnerGeneration();
+      messageOwnerIdRef.current ??= owner.dataOwnerId;
+      if (owner.dataOwnerId !== null && owner.dataOwnerId === messageOwnerIdRef.current) setMessageOwner(owner);
+    });
+  }, [messageClientId, targetDeviceId]);
+
+  useEffect(() => {
+    messageResolvedRef.current = false;
+    setMessageText(null);
+    return () => {
+      messageReadsRef.current = null;
+    };
+  }, [sessionId, messageClientId, targetDeviceId, messageSourceIdentity]);
+
+  useEffect(() => {
+    const owner = getDataOwnerGeneration();
+    let reads = messageReadsRef.current;
+    if (targetDeviceId && reads && !isDataOwnerIdCurrent(reads.owner)) {
+      if (owner.dataOwnerId === null) return;
+      messageReadsRef.current = null;
+      reads = null;
+      messageResolvedRef.current = false;
+      setMessageText(null);
+    }
+    if (!sessionId || !messageClientId || !messageSourceReady || messageResolvedRef.current) return;
+    if (!reads) {
+      reads = { owner, started: 0, pending: 0, acceptedRead: 0, readAgain: false };
+      messageReadsRef.current = reads;
+    }
+    const current = reads;
+    const read = () => {
+      const readNumber = ++current.started;
+      current.pending += 1;
+      current.readAgain = false;
+      (targetDeviceId
+        ? resolveSessionMessageText(sessionId, messageClientId, targetDeviceId)
+        : resolveSessionMessageText(sessionId, messageClientId))
+        .catch(() => null)
+        .then((text) => {
+          current.pending -= 1;
+          if (messageReadsRef.current !== current) return;
+          if (text && readNumber > current.acceptedRead) {
+            current.acceptedRead = readNumber;
+            messageResolvedRef.current = true;
+            setMessageText(text);
+          } else if (current.readAgain && !messageResolvedRef.current && isDataOwnerIdCurrent(current.owner)) {
+            read();
+          }
+        });
+    };
+    if (current.pending < MAX_PENDING_MESSAGE_READS) read();
+    else current.readAgain = true;
+    return () => {
+      current.readAgain = false;
+    };
+  }, [sessionId, messageClientId, targetDeviceId, messageSourceIdentity, messageSourceReady, messageOwner]);
+
   const remoteTitle = fetchedTitle ? null : remoteSession?.title?.trim() || null;
   const handleMouseDown = (event: MouseEvent<HTMLElement>) => {
     if (event.button === 0 && event.shiftKey) event.preventDefault();

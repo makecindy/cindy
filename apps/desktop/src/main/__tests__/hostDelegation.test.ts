@@ -181,6 +181,31 @@ describe('host proxies', () => {
     expect(send.body.item.text).toBe('hello');
     expect(send.body.item.model).toBe('m1');
   });
+
+  it('sends only local folder and plugin worktree creations through the calling window', async () => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const ipcMain = { removeHandler() {}, handle: (key: string, handler: never) => { handlers.set(key, handler); } };
+    const direct: unknown[] = [];
+    const client = { request: async (_path: string, body?: unknown) => { direct.push(body); return { id: 'direct' }; } };
+    const trusted = {} as IpcMainInvokeEvent;
+    const createWindowTask = vi.fn(async () => ({ id: 'window' }));
+    registerHostDelegatedIpc({ client, ipcMain: ipcMain as never, createWindowTask, assertTrusted(event) {
+      if (event !== trusted) throw new Error('untrusted page');
+    } });
+    const create = async (body: unknown, event = trusted) => handlers.get('local-db:sessions:create')!(event, body);
+    const local = [{ writableDirs: ['/fixture'] }, { localPluginWorktree: { name: 'tree', sourceBranch: 'main' } }];
+    for (const body of local) {
+      expect(await create(body)).toEqual({ id: 'window' });
+      expect(createWindowTask).toHaveBeenLastCalledWith(trusted, body);
+      await expect(create(body, {} as IpcMainInvokeEvent)).rejects.toThrow('untrusted page');
+    }
+    expect(createWindowTask).toHaveBeenCalledTimes(2);
+    expect(direct).toEqual([]);
+    const ordinary = [{ model: 'm' }, { writableDirs: [] }, { writableDirs: ['/fixture'], remoteHostId: 'ssh' }];
+    for (const body of ordinary) expect(await create(body)).toEqual({ id: 'direct' });
+    expect(direct).toEqual(ordinary);
+    expect(createWindowTask).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('host proxy round trip', () => {
@@ -1142,6 +1167,69 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
   }
 });
 
+it('uses the refreshed plugin roster for trusted task review batches without re-fetching it', async () => {
+  let resolve!: (value: unknown) => void;
+  const request = vi.fn().mockResolvedValueOnce([['review', 'Reviews']])
+    .mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  const roster = registerHostDelegatedSync({
+    channel: 'ghosts:list', path: '/api/ghosts', client: { request }, ipcMain: { on: vi.fn() },
+  });
+  await roster.ready;
+  const readTaskPrPlugins = vi.fn(async () => await roster.readCurrent() as [string, string][]);
+  const channel = 'ghosts:card:list-by-session';
+  const cards = vi.fn().mockResolvedValue({ taskPrs: [{ ghostId: 'review' }] });
+  let trusted = false;
+  let ownerGeneration = 1;
+  registerHostDelegatedIpc({
+    client: { request: cards }, ipcMain: { handle: invokeRegistry.register, removeHandler: vi.fn() },
+    assertTrusted: () => { if (!trusted) throw new Error('UNTRUSTED_RENDERER'); },
+    readOwnerStamp: () => ({ dataOwnerId: 'test', ownerGeneration }), readTaskPrPlugins,
+  });
+  const query = [{ taskPrSessionIds: ['one'] }];
+  await expect(dispatchLocalInvoke(channel, query)).rejects.toThrow('UNTRUSTED_RENDERER');
+  expect(cards).not.toHaveBeenCalled();
+  cards.mockResolvedValueOnce({ cards: [] });
+  await expect(dispatchLocalInvoke(channel, ['one'])).resolves.toEqual({ cards: [] });
+  expect(readTaskPrPlugins).not.toHaveBeenCalled();
+  trusted = true;
+  const refresh = roster.refresh();
+  const batch = dispatchLocalInvoke(channel, query);
+  await vi.waitFor(() => expect(readTaskPrPlugins).toHaveBeenCalledOnce());
+  resolve([]);
+  await refresh;
+  await expect(batch).resolves.toEqual({ taskPrs: [{ ghostId: 'review' }], taskPrPlugins: [] });
+  expect(request).toHaveBeenCalledTimes(2);
+  request.mockResolvedValueOnce([['review', 'Reviews']]).mockRejectedValueOnce(new Error('offline'));
+  await roster.refresh();
+  await expect(roster.readCurrent()).resolves.toEqual([['review', 'Reviews']]);
+  await expect(roster.refresh()).rejects.toThrow('offline');
+  request.mockResolvedValueOnce([['review', 'Reviews']]);
+  await expect(dispatchLocalInvoke(channel, query)).rejects.toMatchObject({ code: 'CONNECTION_FAILED' });
+  const recovered = await Promise.all([dispatchLocalInvoke(channel, query), dispatchLocalInvoke(channel, query)]);
+  expect(recovered).toEqual(Array(2).fill({ taskPrs: [{ ghostId: 'review' }], taskPrPlugins: [['review', 'Reviews']] }));
+  expect(request).toHaveBeenCalledTimes(5);
+  const changed = dispatchLocalInvoke(channel, query);
+  ownerGeneration++;
+  await expect(changed).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+});
+
+it('shapes a delegated sync reply for the window that asked without changing the cache', async () => {
+  const listeners = new Map<string, (event: { returnValue: unknown }) => void>();
+  const guest = { returnValue: undefined as unknown };
+  const handle = registerHostDelegatedSync({
+    channel: 'ghosts:list', path: '/api/ghosts',
+    client: { request: async () => ['shared', 'trusted-only'] },
+    replyFor: (event, value) => event === guest ? (value as string[]).slice(0, 1) : value,
+    ipcMain: { on: (channel, listener) => { listeners.set(channel, listener); } },
+  });
+  await handle.ready;
+  const trusted = { returnValue: undefined as unknown };
+  listeners.get('ghosts:list')!(guest);
+  listeners.get('ghosts:list')!(trusted);
+  expect(guest.returnValue).toEqual(['shared']);
+  expect(trusted.returnValue).toEqual(['shared', 'trusted-only']);
+});
+
 it('clears and refreshes registerHostDelegatedSync caches on account switch and discards stale in-flight A responses (§8.6)', async () => {
   const listeners = new Map<string, (event: { returnValue: unknown }) => void>();
   const ipcMain = {
@@ -1182,12 +1270,15 @@ it('clears and refreshes registerHostDelegatedSync caches on account switch and 
   expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-a' }] });
 
   const staleRefresh = handle.refresh();
+  const staleRead = handle.readCurrent();
   handle.clear();
   expect(readSync()).toEqual({ ghosts: [] });
 
   await handle.refresh();
   resolveA([{ id: 'stale-ghost-a' }]);
   await staleRefresh;
+  await expect(staleRead).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  await expect(handle.readCurrent()).resolves.toEqual({ ghosts: [{ id: 'ghost-b' }] });
   expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-b' }] });
 
   const failedListeners = new Map<string, (event: { returnValue: unknown }) => void>();
@@ -1491,4 +1582,56 @@ it('routes negotiated wallpaper progress only to the original stream, document, 
     expect(stream.signal.aborted).toBe(true);
     expect(() => stream.subscribe(b, 'another', second.signal, right)).toThrow();
   } finally { stop(); }
+});
+
+it('forwards string withdrawalReason on interaction_dismissed SSE events without forwarding decision', async () => {
+  const dismissed: unknown[] = [];
+  const broadcasts: unknown[] = [];
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+
+  const server = http.createServer((req, res) => {
+    if (req.url?.startsWith('/events')) {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      res.flushHeaders();
+      res.write('data: {"seq":1,"type":"interaction_dismissed","sessionId":"s1","requestId":"ask-1","reason":"question_withdrawn","withdrawalReason":"已从日志确认","decision":{"kind":"ask_user_question","answers":{"q1":"private-draft"}}}\n\n');
+      res.write('data: {"seq":2,"type":"interaction_dismissed","sessionId":"s1","requestId":"ask-empty","reason":"question_withdrawn","withdrawalReason":""}\n\n');
+      res.write('data: {"seq":3,"type":"interaction_dismissed","sessionId":"s1","requestId":"ask-nonstring","reason":"question_withdrawn","withdrawalReason":123}\n\n');
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const stop = startHostEventBridge({
+    baseUrl: `http://127.0.0.1:${port}`,
+    token: 'test-token',
+    broadcast: (payload) => broadcasts.push(payload),
+    onInteractionDismissed: (payload) => {
+      dismissed.push(payload);
+      if (dismissed.length >= 3) resolveDone();
+    },
+  });
+
+  try {
+    await done;
+  } finally {
+    stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  expect(broadcasts).toEqual([]);
+  expect(dismissed).toEqual([
+    { sessionId: 's1', requestId: 'ask-1', reason: 'question_withdrawn', withdrawalReason: '已从日志确认' },
+    { sessionId: 's1', requestId: 'ask-empty', reason: 'question_withdrawn', withdrawalReason: '' },
+    { sessionId: 's1', requestId: 'ask-nonstring', reason: 'question_withdrawn' },
+  ]);
 });

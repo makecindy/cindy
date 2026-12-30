@@ -32,6 +32,7 @@ import type {
   DaemonInboundLinkSnapshot,
   DeviceLinkTransportMode,
 } from '../protocol.js';
+import { releaseVersionOf } from '../paths.js';
 import type { RemoteDaemonServer } from './daemonServer.js';
 
 const OVERSIZED_INVOKE_RESULT: InvokeResultPayload = {
@@ -112,7 +113,7 @@ export class DeviceLinkEdge {
       return {
         platform: process.platform,
         deviceName,
-        appVersion: this.daemon.version,
+        appVersion: releaseVersionOf(this.daemon.version),
         remoteControlEnabled: settings.remoteControlEnabled,
         remoteDesktopEnabled: settings.remoteControlEnabled && settings.remoteDesktopEnabled,
         busy: this.daemon.remoteDesktop.hasActiveSession(),
@@ -421,13 +422,20 @@ export class DeviceLinkEdge {
     return [...this.presenceSnapshots.values()];
   }
 
-  reconcileUpstreamCapabilities(nextCapabilities: readonly string[]): void {
+  reconcileUpstreamCapabilities(
+    nextCapabilities: readonly string[],
+    options?: { resetNonDesktopInboundLinks?: boolean },
+  ): void {
     const nextSet = new Set(nextCapabilities);
     const activeDesktopPeer = this.daemon.remoteDesktop.getActiveSummary()?.peer ?? null;
+    const resetNonDesktop = options?.resetNonDesktopInboundLinks === true;
     for (const [peer, entry] of [...this.inboundLinks.entries()]) {
-      if (entry.negotiatedUpstreamCapabilities.length === 0) continue;
-      const stillSupported = entry.negotiatedUpstreamCapabilities.every((cap) => nextSet.has(cap));
-      if (stillSupported || peer === activeDesktopPeer) continue;
+      if (peer === activeDesktopPeer) continue;
+      const stillSupported =
+        entry.negotiatedUpstreamCapabilities.length === 0
+          ? nextSet.size === 0
+          : entry.negotiatedUpstreamCapabilities.every((cap) => nextSet.has(cap));
+      if (!resetNonDesktop && stillSupported) continue;
       this.inboundLinks.delete(peer);
       this.daemon.emitInboundLinkClosed(peer, entry.connectionEpoch, entry.linkGeneration, 'upstream-capabilities-changed');
       try {
@@ -504,7 +512,7 @@ export class DeviceLinkEdge {
       }
       const negotiatedUpstreamCapabilities = this.daemon.getUpstreamCapabilities();
       this.client.sendLinkAccept(src, env.id, {
-        appVersion: this.daemon.version,
+        appVersion: releaseVersionOf(this.daemon.version),
         allowlistHash: computeAllowlistHash(),
         ...(negotiatedUpstreamCapabilities.length > 0
           ? { capabilities: negotiatedUpstreamCapabilities }
@@ -550,7 +558,7 @@ export class DeviceLinkEdge {
     if (env.kind === 'push') {
       const p = env.payload as PushPayload | undefined;
       if (p && typeof p.channel === 'string') {
-        this.daemon.emitRemotePush(src, p.channel, p.payload, p.ownerStamp);
+        this.daemon.emitRemotePush(src, p.channel, p.payload, p.ownerStamp, env.id);
       }
       return;
     }

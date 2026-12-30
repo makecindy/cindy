@@ -95,13 +95,13 @@ function gitBlobSha(content: Buffer, oidLength: number): string {
 
 export async function resolveWorktreeGitDir(
   worktreePath: string,
-  opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal'>,
+  opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'avoidMacGitInstallPrompt'>,
   exec: typeof gitExec = gitExec,
 ): Promise<string> {
   const { stdout } = await exec(
     ['rev-parse', '--path-format=absolute', '--git-dir'],
     worktreePath,
-    { ...opts, extraEnv: { GIT_OPTIONAL_LOCKS: '0' } },
+    { ...opts, avoidMacGitInstallPrompt: true, extraEnv: { GIT_OPTIONAL_LOCKS: '0' } },
   );
   const gitDir = stdout.trim();
   if (!gitDir) throw new Error('unable to resolve worktree git-dir');
@@ -191,7 +191,7 @@ export async function inspectGitOperationStateInDir(gitDir: string): Promise<Git
 
 export async function inspectGitOperationState(
   worktreePath: string,
-  opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal'>,
+  opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'avoidMacGitInstallPrompt'>,
   exec: typeof gitExec = gitExec,
 ): Promise<GitOperationStateKind> {
   const gitDir = (await resolveWorktreeGitDirFast(worktreePath))
@@ -209,7 +209,7 @@ export async function hasPreservableGitDirStateInDir(gitDir: string): Promise<bo
 
 export async function hasActiveGitOperation(
   worktreePath: string,
-  opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal'>,
+  opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'avoidMacGitInstallPrompt'>,
   exec: typeof gitExec = gitExec,
 ): Promise<boolean> {
   return (await inspectGitOperationState(worktreePath, opts, exec)) === 'active';

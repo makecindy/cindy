@@ -60,3 +60,18 @@ export const FILE_VISUAL_LABELS: Record<FileVisualKind, string | null> = {
   code: '<>', text: 'TXT', pdf: 'PDF', document: 'DOC', sheet: 'XLS', slide: 'PPT',
   image: 'IMG', audio: 'AUD', video: 'VID', archive: 'ARC', database: 'DB', file: null,
 };
+
+export const DELIVERY_VISIBLE_LIMIT = 5;
+
+export function deliveryFileDetail(name: string, size?: number): string {
+  const extension = /\.([a-z0-9]{1,12})$/i.exec(name)?.[1].toUpperCase();
+  if (!size || !Number.isFinite(size) || size < 0) return extension ?? '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = size;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index++;
+  }
+  return [extension, Math.round(value * 10) / 10 + ' ' + units[index]].filter(Boolean).join(' · ');
+}

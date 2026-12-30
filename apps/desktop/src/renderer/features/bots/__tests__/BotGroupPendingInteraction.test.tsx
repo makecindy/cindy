@@ -87,7 +87,7 @@ describe('BotGroupPendingInteraction', () => {
     mocks.light = { ...EMPTY, pendingPermission: { requestId: 'r1', toolName: 'Bash', input: {} } };
     render(<BotGroupPendingInteraction sessionId="lane" bot={bot} />);
     fireEvent.click(screen.getByRole('button', { name: 'permission:咪咪' }));
-    expect(mocks.respondToPermission).toHaveBeenCalledWith('lane', { behavior: 'allow' });
+    expect(mocks.respondToPermission).toHaveBeenCalledExactlyOnceWith('lane', { behavior: 'allow' }, { requestId: 'r1' });
   });
 
   it('reuses the question card for the lane', () => {

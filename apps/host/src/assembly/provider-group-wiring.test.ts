@@ -26,6 +26,7 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { createProfileHoldNotifier } from '../agent/profile-hold.js';
 import { createProviderGroupWriterSlot } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
+import { hostProviderGroupOpenAiAccounts } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
 import { createHostShareAccess, type ScopedShareRuntime } from '../agent/wave4/providerShareAccessCore.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
@@ -95,7 +96,7 @@ function fakeLink() {
   };
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: Pick<ProviderGroupWiringSources, 'execution'> = {}) {
   const cleanup = lifoCleanup(t), tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-runtime-')));
   cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion()), importSource = path.join(tmp, 'empty');
@@ -229,7 +230,9 @@ async function fixture(t: TestContext) {
     },
     profileHolds: holds,
     hostLog: { warn: (_message: string, data?: { code?: string }) => { state.warnings.push(String(data?.code)); } } as unknown as ProviderGroupWiringServices['hostLog'],
-    inputQueue: { isHeldForDesktop: () => held, isTurnRunning: (id: string) => hosts.queued.has(id), isTurnRecovering: () => false },
+    inputQueue: {
+      isHeldForDesktop: () => held, isTurnRunning: (id: string) => hosts.queued.has(id), isTurnRecovering: () => false, orcaCoordinator: () => null,
+    },
     eventHub: {
       publish(event: { type: string; channel?: string }) {
         state.effects.push(event.channel ?? event.type);
@@ -262,6 +265,7 @@ async function fixture(t: TestContext) {
     cutover,
     hostUsageService: () => hosts.usage as unknown as ReturnType<ProviderGroupWiringSources['hostUsageService']>,
     codexRuntime: () => hosts.codex,
+    ...options,
   };
   const wired = wireProviderGroup(services, group);
   cleanup.after(() => wired.close());
@@ -315,7 +319,7 @@ async function fixture(t: TestContext) {
   const groupsFile = () => ownerScopedUserDataPath('provider-group-prefs.json');
   const files = [groupsFile(), ownerScopedUserDataPath('provider-group-fast-policy.json'), ownerScopedUserDataPath('provider-group-bindings.json')];
   return {
-    open, state, link, writer, storage, wired, holds, useDb, shareRuntime, swapShareRuntime, hosts, codexRuntime,
+    open, state, link, writer, storage, wired, holds, useDb, shareRuntime, swapShareRuntime, hosts, codexRuntime, services,
     exec: (sql: string) => db!.exec(sql),
     clearDb: () => clearCurrentDbClient(),
     snapshot: () => files.map(file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null)),
@@ -648,6 +652,49 @@ test('a quota read still in flight when the Host usage service is replaced is re
   assert.deepEqual([first.reads, next.reads], [['openai'], ['openai']]);
 });
 
+test('production wiring passes no execution source, so a bound session gets no rebalance suggestion and its turn is never even looked up', async t => {
+  const f = await fixture(t);
+  const asked: string[] = [];
+  f.hosts.graph = { maker: {
+    getSession: (id: string) => { asked.push(id); return { isTurnRunning: () => false }; },
+    listActiveSessions: () => [],
+  } } as unknown as ProviderGroupWiringServices['agentGraph'];
+  const w = await f.open();
+  await w.invoke(save);
+  await f.storage.bindings.writeProviderGroupBinding('s1', { providerId: 'anthropic', memberKey: 'local' });
+  assert.equal(await w.invoke({ action: 'rebalance-suggestion', sessionId: 's1' }), null);
+  assert.deepEqual(asked, []);
+  assert.equal(f.wired.execution(), null);
+});
+
+test('an execution source handed to the wiring reaches the owner: execution() is its core on the same runtime, sessions may move, and drained covers the hand-over', async t => {
+  const f = await fixture(t, { execution: {
+    assertDeviceAuthorized() {}, acquireAccount: async () => null, reserveTarget: async () => null, isMakerTurnRunning: () => false,
+    relocate: async () => {},
+  } });
+  const asked: string[] = [];
+  f.hosts.graph = { maker: {
+    getSession: (id: string) => { asked.push(id); return { isTurnRunning: () => false }; },
+    listActiveSessions: () => [],
+  } } as unknown as ProviderGroupWiringServices['agentGraph'];
+  const w = await f.open();
+  await w.invoke(save);
+  const first = f.wired.execution();
+  assert.ok(first);
+  assert.equal(first.runtime, f.wired.providerGroup());
+  assert.deepEqual(f.state.warnings, []);
+  await f.storage.bindings.writeProviderGroupBinding('s1', { providerId: 'anthropic', memberKey: 'local' });
+  assert.equal(await w.invoke({ action: 'rebalance-suggestion', sessionId: 's1' }), null);
+  assert.ok(asked.includes('s1'));
+  f.hold();
+  await f.wired.drained();
+  assert.equal(f.writer.policy(), null);
+  f.unhold();
+  const next = f.wired.execution();
+  assert.ok(next);
+  assert.notEqual(next, first);
+});
+
 test('the assembled group inputs count a turn as running while the session runs it or the input queue still runs or recovers it', () => {
   const running = new Set(['queued']), recovering = new Set(['recovering']), live = new Set(['live']);
   const services = {
@@ -684,4 +731,21 @@ test('get shows a local member running the Host turns by saved or implicit provi
   assert.equal(await runningOf(), 2);
   f.hosts.queued.delete('b2');
   assert.equal(await runningOf(), 1);
+});
+
+test('group API key reads come from the OpenAI accounts of the live bundle: one instance while it lives, none while the profile is held, a new one with the next bundle and none after closing', async t => {
+  const f = await fixture(t), w = await f.open();
+  await w.invoke(save);
+  const first = hostProviderGroupOpenAiAccounts(f.services);
+  assert.ok(first, 'the live bundle hands out its OpenAI account reads');
+  assert.equal(hostProviderGroupOpenAiAccounts(f.services), first, 'every read reaches the same instance');
+  f.hold();
+  assert.equal(hostProviderGroupOpenAiAccounts(f.services), null, 'a held profile has no bundle and so no reads');
+  f.unhold();
+  await f.drained();
+  await w.invoke(saveOff);
+  const second = hostProviderGroupOpenAiAccounts(f.services);
+  assert.ok(second && second !== first, 'the next bundle has its own instance');
+  await f.wired.close();
+  assert.equal(hostProviderGroupOpenAiAccounts(f.services), null, 'closing the wiring drops the reads');
 });

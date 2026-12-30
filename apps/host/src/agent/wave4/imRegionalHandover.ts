@@ -46,7 +46,7 @@ export function createImRegionalHandover(ports: RegionalHostPorts) {
         return null;
       }
       try {
-        lease.assertCurrent();
+        lease.assertDeliveryCurrent();
       } catch {
         ownership.releaseRetired();
         return null;

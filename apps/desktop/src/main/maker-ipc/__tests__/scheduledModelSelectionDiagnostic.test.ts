@@ -154,6 +154,30 @@ describe('scheduled model selection diagnostic', () => {
     );
   });
 
+  it.each(['qwen2.5:7b', 'xd/codex/gpt-5.6-sol'])('shows a catalog-confirmed custom model identifier (%s)', async (model) => {
+    const providerId = 'custom-providerwithanexactregisteredruntimeid';
+    const provider = {
+      id: providerId, name: providerId, source: 'user', connected: true, agents: ['codex'],
+      auth: { method: 'none' },
+      routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'none' } },
+      models: { codex: [{ id: model, name: model, contextWindow: 128_000, efforts: [], defaultEffort: null }] },
+    } satisfies ProviderView;
+    const selection: ScheduledModelSelection = {
+      agentKind: 'codex', agentDeviceId: 'fixture-device', model, providerId, effort: null, fastMode: false,
+    };
+    await expect(applyScheduledModelSelection(selection, {
+      getTarget: async () => ({ agentKind: 'codex', agentDeviceId: selection.agentDeviceId, status: 'active' }),
+      isBusy: () => false,
+      resolveSelection: async route => resolveScheduledModelSelection(route, [provider]),
+      switchHarness: async () => ({ engineReady: true }),
+      applyModel: async route => {
+        await applyScheduledRuntimeModelSelection(async () => ({ deferred: false, superseded: true }), 'fixture-session', route);
+      },
+    })).rejects.toMatchObject({
+      message: `${prefix} (model: ${model}, source: ${providerId}; reason: the selection was superseded)`,
+    });
+  });
+
   it('shows a namespaced custom model after exact runtime catalog resolution for a remote selection', async () => {
     const model = 'meta/llama-4-405b';
     const providerId = 'custom-providerwithanexactregisteredruntimeid';

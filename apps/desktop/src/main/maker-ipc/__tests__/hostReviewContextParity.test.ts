@@ -12,6 +12,7 @@ import type { PeerLinks } from '@cindy/agent-net';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { buildAutoPermissionReviewPrompt, createAutoPermissionReviewer } from '../../maker-host/auto-permission-reviewer.js';
+import { createAutoReviewAskText } from '../../maker-host/autoReviewAskText.js';
 import { appendAutoReviewUserIntent, normalizeAutoReviewUserIntent, resolveAutoReviewDecision, toolAutoReviewAction, withAutoReviewContext } from '../../../../../../packages/maker-core/src/agents/shared/auto-review-decision.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
 import { createOrcaLeadReviewContext } from '../orcaLeadReviewContext.js';
@@ -20,6 +21,8 @@ import { createOrcaCatalogAuthority } from '../../device-link/orcaCatalogAuthori
 import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
 import { readWorkerAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
+
+const hostAskText = createAutoReviewAskText((key) => key);
 
 type Provenance = { clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; delegatedRequest?: unknown };
 type Resolve = (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
@@ -440,7 +443,8 @@ it('gives both Auto reviewers the verified catalog for the exact remote Worker r
     const f = catalogFixture(launcher);
     await f.queryThroughMcp();
     const review = createAutoPermissionReviewer({
-      logger: { debug() {}, warn() {} },
+      hostAskText,
+      logger: { debug() {}, info() {}, warn() {} },
       async requestText(_request, prompt) {
         const [instructions, evidence] = prompt.split('\n<review_input>\n');
         instructionsWithEvidence.push(instructions!);
@@ -498,6 +502,79 @@ it.each([
     modelSourceConfirmed: true, revision: 'untrusted' } } as AutoReviewRequest;
   expect((await f.prepareRequest(forged)).verifiedOrcaWorkerRoute).toBeUndefined();
   expect(f.catalogReads()).toBe(2);
+});
+
+it('recognizes strict cindy_orca call_tool envelopes across Claude, Pi, and Codex and rejects malformed envelopes', async () => {
+  const f = catalogFixture();
+  await f.queryCatalogs();
+
+  const validRequests: AutoReviewRequest[] = [
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp:cindy_orca:call_tool', { name: 'create_worker', args: workerArgs }) },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs },
+        message: 'Allow create_worker',
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolParams: { name: 'create_worker', args: workerArgs },
+        message: 'Allow create_worker',
+      }),
+    },
+  ];
+
+  for (const request of validRequests) {
+    const prepared = await f.prepareRequest(request);
+    expect(prepared.verifiedOrcaWorkerRoute).toEqual({
+      executionDeviceConfirmed: true,
+      modelSourceConfirmed: true,
+      revision: expect.any(String),
+    });
+  }
+
+  const invalidRequests: AutoReviewRequest[] = [
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: ' create_worker', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: workerArgs, extra: true }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_workers', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: [] }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker' }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__different_server__call_tool', { name: 'create_worker', args: workerArgs }) },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'list_workers',
+        toolParams: { name: 'create_worker', args: workerArgs },
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'other_server',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs },
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs, extra: 1 },
+      }),
+    },
+  ];
+
+  for (const request of invalidRequests) {
+    expect((await f.prepareRequest(request)).verifiedOrcaWorkerRoute).toBeUndefined();
+  }
 });
 
 type CatalogFixture = ReturnType<typeof catalogFixture>;

@@ -25,7 +25,11 @@ import { modelGroupAlignmentTarget } from '../../shared/modelGroupNextTurn.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
+import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
+import { invalidateSyncBatchKey, readInSyncBatch } from '../readBatchScope.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+
+const MODEL_GROUP_BINDINGS_BATCH_KEY = Symbol('modelGroupSessionBindings');
 import { modelGroupAlignmentExpired } from './alignmentCore.js';
 
 const log = createLogger('model-group-session-bindings');
@@ -174,8 +178,9 @@ function readFrom(file: string, { repair = true }: { repair?: boolean } = {}): B
   }
 }
 
-let dispatchIndex: { file: string; state: Promise<BindingsState> } | undefined;
-let syncCache: { file: string; state: BindingsState } | undefined;
+let dispatchIndex: { key: string; state: Promise<BindingsState> } | undefined;
+let syncCache: { key: string; state: BindingsState } | undefined;
+const cacheKey = (file: string) => file + profileHandoverEpoch();
 const bindingListeners = new Set<(sessionId: string) => void>();
 
 export function subscribeModelGroupSessionBindings(listener: (sessionId: string) => void): () => void {
@@ -202,9 +207,9 @@ async function readIfPresent(file: string): Promise<string | null> {
   }
 }
 
-async function loadDispatchIndex(file: string): Promise<BindingsState> {
+async function loadDispatchIndex(file: string, key: string): Promise<BindingsState> {
   const loaded = parseState(await readIfPresent(file) ?? await readIfPresent(`${file}.bak`));
-  if (file === filePath()) syncCache = { file, state: cloneState(loaded) };
+  if (file === filePath()) syncCache = { key, state: cloneState(loaded) };
   return loaded;
 }
 
@@ -212,11 +217,12 @@ async function readDispatchState(): Promise<BindingsState | null> {
   const file = filePath();
   if (!file) return null;
   while (file === filePath()) {
-    if (dispatchIndex?.file !== file) dispatchIndex = { file, state: loadDispatchIndex(file) };
+    const key = cacheKey(file);
+    if (dispatchIndex?.key !== key) dispatchIndex = { key, state: loadDispatchIndex(file, key) };
     const current = dispatchIndex;
     try {
       const state = await current.state;
-      if (dispatchIndex === current && file === filePath()) return state;
+      if (dispatchIndex === current && file === filePath() && key === cacheKey(file)) return state;
     } catch (error) {
       if (dispatchIndex !== current) continue;
       dispatchIndex = undefined;
@@ -302,8 +308,9 @@ function writeTo(file: string, state: BindingsState): boolean {
       bindings: Object.fromEntries(newestBindings),
       ...(newestDetached.length > 0 ? { detached: Object.fromEntries(newestDetached) } : {}),
     }));
-    dispatchIndex = { file, state: Promise.resolve(cloneState(nextState)) };
-    syncCache = { file, state: nextState };
+    dispatchIndex = { key: cacheKey(file), state: Promise.resolve(cloneState(nextState)) };
+    syncCache = { key: cacheKey(file), state: nextState };
+    invalidateSyncBatchKey(MODEL_GROUP_BINDINGS_BATCH_KEY);
     return true;
   } catch (error) {
     log.warn('model group session binding not saved', { error: error instanceof Error ? error.name : 'unknown' });
@@ -441,6 +448,18 @@ export function markModelGroupSessionTaskEffort(sessionId: string, effort?: stri
   return true;
 }
 
+export function linkModelGroupManualChoice(sessionId: string, pickedKey: string, revision: string): boolean {
+  const file = filePath();
+  if (!file || !validSessionId(sessionId)) return false;
+  const state = readFrom(file);
+  const current = state.bindings.get(sessionId);
+  if (current?.pickedKey !== pickedKey || current.manualChoiceRevision === revision) return false;
+  const next = binding({ ...current, manualChoiceRevision: revision });
+  if (!next) return false;
+  state.bindings.set(sessionId, next);
+  return writeTo(file, state);
+}
+
 export function unbindModelGroupSession(
   sessionId: string,
   now: number = Date.now(),
@@ -485,30 +504,38 @@ export function clearModelGroupSessionState(sessionId: string): void {
   notifyBindingChanged(sessionId);
 }
 
+function cachedState(file: string): BindingsState {
+  if (syncCache?.key !== cacheKey(file)) syncCache = { key: cacheKey(file), state: readFrom(file) };
+  return syncCache.state;
+}
+
 export function isModelGroupSessionDetached(sessionId: string): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
-  if (syncCache?.file !== file) {
-    syncCache = { file, state: readFrom(file) };
-  }
-  return syncCache.state.detached.has(sessionId);
+  return cachedState(file).detached.has(sessionId);
 }
 
 export function readModelGroupSessionBinding(sessionId: string, { repair = true }: { repair?: boolean } = {}): ModelGroupSessionBinding | null {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return null;
   const state = readFrom(file, { repair });
-  if (repair) syncCache = { file, state };
+  if (repair) {
+    syncCache = { key: cacheKey(file), state };
+    invalidateSyncBatchKey(MODEL_GROUP_BINDINGS_BATCH_KEY);
+  }
   return state.bindings.get(sessionId) ?? null;
 }
 
-export function peekModelGroupSessionBinding(sessionId: string): ModelGroupSessionBinding | null {
+function currentBindingsMap(): Bindings | null {
   const file = filePath();
-  if (!file || !validSessionId(sessionId)) return null;
-  if (syncCache?.file !== file) {
-    syncCache = { file, state: readFrom(file) };
-  }
-  return syncCache.state.bindings.get(sessionId) ?? null;
+  if (!file) return null;
+  return cachedState(file).bindings;
+}
+
+export function peekModelGroupSessionBinding(sessionId: string): ModelGroupSessionBinding | null {
+  if (!validSessionId(sessionId)) return null;
+  const bindings = readInSyncBatch(MODEL_GROUP_BINDINGS_BATCH_KEY, currentBindingsMap);
+  return bindings?.get(sessionId) ?? null;
 }
 
 export interface ModelGroupSessionTarget {
@@ -585,6 +612,14 @@ export async function readActiveModelGroupBindingForDispatch(
 ): Promise<ModelGroupSessionBinding | null> {
   const entry = await readModelGroupBindingForDispatch(sessionId);
   return entry && targetMatchesPickedKey(entry.pickedKey, target) ? entry : null;
+}
+
+export async function readRecordedModelGroupSelection(
+  sessionId: string,
+  target: ModelGroupSessionTarget & { scheduledModelBaseline?: string | null },
+): Promise<ModelGroupSelection | null> {
+  if (!target.providerId || !target.model || readScheduledBaselineModelGroupState(target.scheduledModelBaseline).active) return null;
+  return (await readModelGroupBindingForDispatch(sessionId))?.selection ?? null;
 }
 
 export function matchingModelGroupBinding(
