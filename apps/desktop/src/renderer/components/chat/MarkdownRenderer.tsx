@@ -124,7 +124,9 @@ import {
   toRemoteMediaPreviewUrl,
   type RemoteMediaOrigin,
 } from '../../../shared/remoteMediaUrl';
+import { useAudioPlayback } from '@/hooks/useAudioPlayback';
 import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
+import { AudioPlaybackStatus } from './AudioPlaybackControls';
 import { ChatSessionFileProvider, useChatSessionFile } from './ChatSessionFileContext';
 import { LOCAL_FILE_ORIGIN, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { toast } from '@/lib/toast';
@@ -686,21 +688,25 @@ function stripPrivilegedMarkdownTarget(target: MarkdownTarget): MarkdownTarget {
 
 function InlineXdtAudioPlayer({ src, sessionId }: { src: string; sessionId?: string }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const playback = useAudioPlayback(audioRef, src, { reportIdleErrors: true });
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
     return registerMedia(el);
   }, []);
   return (
-    <span className="inline-flex max-w-full items-center gap-1">
-      <audio
-        ref={audioRef}
-        controls
-        preload="metadata"
-        controlsList="nodownload"
-        src={src}
-      />
-      <MediaSidebarAction kind="audio" src={src} sessionId={sessionId} mediaRef={audioRef} />
+    <span className="inline-flex max-w-full flex-col gap-1">
+      <span className="inline-flex max-w-full items-center gap-1">
+        <audio
+          ref={audioRef}
+          controls
+          preload="metadata"
+          controlsList="nodownload"
+          src={src}
+        />
+        <MediaSidebarAction kind="audio" src={src} sessionId={sessionId} mediaRef={audioRef} />
+      </span>
+      <AudioPlaybackStatus state={playback} onRetry={playback.retry} />
     </span>
   );
 }

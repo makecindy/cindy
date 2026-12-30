@@ -462,7 +462,7 @@ import {
 import { fetchRemoteMediaImageBytes, openRemoteMediaForSave } from './device-link/remoteMediaProtocol';
 import { saveMediaStream } from './mediaSaveStream';
 import * as imageCacheStore from './imageCacheStore.desktop';
-import { readCachedImage } from './cindy-media/readCachedImage';
+import { readCachedImage, readPreviewSize } from './cindy-media/readCachedImage';
 import { forwardAttachment, isAttachmentTransfer } from './cindy-media/attachmentTransferCore.js';
 import { captureSessionImageOwner, forwardSessionImage } from './cindy-media/sessionImageClient.js';
 import { openNoFollowLocalSaveSource, registerLightboxMediaIpc } from './lightboxMediaIpc';
@@ -11661,6 +11661,12 @@ const registerIpcHandlers = () => {
       });
     }
   }
+
+  ipcMain.handle('image-cache:preview-size', async (event, params: { url: string }) => {
+    assertTrustedAppRendererEvent(event);
+    requireString(params?.url, 'url');
+    return readPreviewSize(params, resolveBusinessUserDataDir(app.getPath('userData')));
+  });
 
   ipcMain.handle(
     'image-cache:read-base64',

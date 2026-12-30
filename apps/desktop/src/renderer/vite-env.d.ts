@@ -4638,6 +4638,7 @@ interface ElectronAPI {
     mimeType: string;
     suggestedName?: string;
   }) => Promise<{ url: string; filename: string }>;
+  readImagePreviewSize: (params: { url: string }) => Promise<{ width: number; height: number }>;
   /** Read a cached image as base64 (renderer-side fallback path). */
   readCachedImageAsBase64: (params: {
     url: string;
@@ -5408,6 +5409,7 @@ interface ElectronAPI {
   worktreeDetectCwd: (req: {
     cwd: string;
   }) => Promise<import('@/lib/worktree.types').DetectCwdResp>;
+  worktreeRepositoryTrust?: (req: import('../shared/repositoryTrust').RepositoryTrustRequest) => Promise<import('../shared/repositoryTrust').RepositoryTrustReply>;
   worktreeGetForSession: (
     sessionId: string,
   ) => Promise<import('@/lib/worktree.types').WorktreeMeta | null>;

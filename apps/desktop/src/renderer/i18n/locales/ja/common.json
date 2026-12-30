@@ -19555,6 +19555,15 @@
       "progressCheckout": "チェックアウト中",
       "progressRefreshingIndex": "インデックスを更新中"
     },
+    "repositoryTrust": {
+      "title": "この git リポジトリを信頼しますか？",
+      "description": "このフォルダは、別のシステムアカウントが所有する git リポジトリの中にあります。管理者が作成したフォルダや、外付けドライブ、ネットワークドライブ上のフォルダではよくあることです。",
+      "effect": "信頼すると、リポジトリ内の設定によってこのコンピュータでプログラムが実行されることがあります。この選択は git のグローバル設定に保存され、ターミナルやほかのツールもこのリポジトリを信頼するようになります。入手元がわかるリポジトリだけを信頼してください。",
+      "declineHint": "信頼しない場合も、git 機能のない通常のフォルダとして使えます。",
+      "confirm": "リポジトリを信頼",
+      "decline": "信頼しない",
+      "failed": "選択を保存できませんでした。通常のフォルダとして開きます。"
+    },
     "worktree": {
       "detecting": "環境を検出中…",
       "detectFailed": "環境の検出に失敗しました。worktree は現在使用できません",
@@ -19790,6 +19799,7 @@
       "credentialSwitchDeferred": "モデルプロバイダーを切り替えました。現在のタスク終了後に有効になります。",
       "effortRuntimeDirty": "推論強度を更新しています。少し待ってからもう一度送信してください。",
       "steerNotSent": "送信されていません。現在は割り込みできません。下書きは保持されています。",
+      "clearNotDelivered": "クリアされませんでした。もう一度 /clear を実行してください。",
       "credentialSwitchApplied": "モデルプロバイダーの切り替えが有効になりました。",
       "credentialSwitchFailed": "モデルプロバイダーの切り替えに失敗しました。モデルを選び直してください。",
       "credentialSwitchKeptSettings": "切り替えは完了しませんでした。タスクは引き続き元の設定を使用します。",
@@ -21191,6 +21201,7 @@
       "openModelFailed": "モデルを開けませんでした",
       "modelLoading": "3D モデルを読み込み中…",
       "modelLoadFailed": "3D モデルを読み込めませんでした",
+      "modelRemoteOnly": "3D モデルを回転して見られるのは、現在タスクがあるコンピューターだけです。",
       "videoCopied": "動画をコピーしました",
       "copyVideo": "動画をコピー",
       "revealVideo": "動画のフォルダを開く",
@@ -21200,6 +21211,11 @@
       "audioDescriptionCopied": "説明をコピーしました",
       "revealAudio": "音声のフォルダを開く",
       "audioUnavailable": "音声が利用できません",
+      "audioLoading": "音声を読み込み中。クリックでキャンセル",
+      "audioSlow": "通信が遅くなっています。読み込みを続けています…",
+      "audioUnreachable": "タスクがあるコンピューターに接続できません。オンラインになってから再試行してください。",
+      "audioMissing": "この音声ファイルは、タスクがあるコンピューターにもうありません。",
+      "audioLoadFailed": "音声を読み込めませんでした。",
       "audioUntitled": "無題",
       "soundEffectUntitled": "無題の効果音",
       "revealSoundEffect": "効果音のフォルダを開く"
@@ -26533,7 +26549,7 @@
       "title": {
         "permissionDenied": "worktree ディレクトリにアクセスできません",
         "gitCryptLocked": "git-crypt リポジトリがロック解除されていません",
-        "dubiousOwnership": "git リポジトリの所有権が疑わしい",
+        "dubiousOwnership": "この git リポジトリは別のシステムアカウントが所有しています",
         "lfsError": "git-lfs の同期に失敗しました",
         "notAGitRepo": "現在のディレクトリは git リポジトリではありません",
         "gitNotInstalled": "git が検出されません",
@@ -26542,7 +26558,7 @@
       "hint": {
         "permissionDenied": "ディレクトリの権限を確認するか、別の作業ディレクトリで再試行してください。",
         "gitCryptLocked": "ターミナルで `git-crypt unlock` を実行してから再試行してください。",
-        "dubiousOwnership": "safe.directory の自動追加を試みましたが失敗しました。git のグローバル設定を手動で確認してください。",
+        "dubiousOwnership": "リポジトリがあるコンピュータで Cindy を開き、このフォルダを選び直して信頼することを確認してください。",
         "lfsError": "git-lfs がインストールされ、リモートにアクセスできることを確認するか、`git lfs pull` を実行してください。",
         "notAGitRepo": "作業ディレクトリを git リポジトリのルートに切り替えてください。",
         "gitNotInstalled": "git をインストールし、システム PATH に含めてください。",
