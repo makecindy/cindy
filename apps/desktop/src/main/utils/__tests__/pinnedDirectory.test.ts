@@ -32,6 +32,27 @@ afterEach(() => {
   fs.rmSync(scratch, { recursive: true, force: true });
 });
 
+it.skipIf(process.platform === 'win32')('rejects an ancestor link retargeted after resolution but before pinning', () => {
+  const alias = path.join(scratch, 'alias');
+  const parent = path.join(scratch, 'real');
+  const other = path.join(scratch, 'other');
+  for (const base of [parent, other]) fs.mkdirSync(path.join(base, 'ws'), { recursive: true });
+  fs.symlinkSync(parent, alias);
+  const root = path.join(alias, 'ws');
+  const original = fs.openSync;
+  const open = vi.spyOn(fs, 'openSync').mockImplementationOnce((...args: Parameters<typeof fs.openSync>) => {
+    fs.unlinkSync(alias);
+    fs.symlinkSync(other, alias);
+    return original(...args);
+  });
+  try {
+    expect(() => pinDirectory(root, root, { assertRoot: vi.fn() }).close()).toThrow(pinFailure);
+    expect(fs.realpathSync.native(alias)).toBe(other);
+  } finally {
+    open.mockRestore();
+  }
+});
+
 it('verifies the pinned root before opening a missing child and releases it on rejection', () => {
   const directory = path.join(scratch, 'verified-root');
   fs.mkdirSync(directory);

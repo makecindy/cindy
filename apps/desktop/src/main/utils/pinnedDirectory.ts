@@ -173,9 +173,8 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
     const resolution = resolveApprovedUserDataRoot(root);
     if (resolution.status === 'invalidated') changed();
     if (resolution.status === 'missing') missing();
-    const physicalRoot = resolution.status === 'approved'
-      ? resolution.configuredPhysicalPath
-      : options?.assertRoot ? path.resolve(root) : path.join(fs.realpathSync.native(path.dirname(root)), path.basename(root));
+    const resolvePhysicalRoot = () => path.join(fs.realpathSync.native(path.dirname(root)), path.basename(root));
+    const physicalRoot = resolution.status === 'approved' ? resolution.configuredPhysicalPath : resolvePhysicalRoot();
     let pinned = physicalRoot;
     let traversalOnlyAncestors = 0;
     function openDirectory(name: string) {
@@ -204,6 +203,7 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
       for (const segment of path.relative(volume, physicalRoot).split(path.sep).filter(Boolean)) {
         pinned = openDirectory(path.join(pinned, segment));
       }
+      if (resolution.status !== 'approved' && resolvePhysicalRoot() !== physicalRoot) changed();
     } else {
       pinned = openDirectory(physicalRoot);
     }
