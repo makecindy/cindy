@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, type Envelope, type LinkAcceptPayload } from '@cindy/device-link';
+import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, RELAY_AUTH_CHANNEL, type DeviceLinkFrameAuth, type Envelope, type LinkAcceptPayload } from '@cindy/device-link';
 
 const net = vi.hoisted(() => ({
   dials: [] as Array<(connected: boolean) => void>,
@@ -24,6 +24,8 @@ vi.mock('../device-link/agentNetRuntime', async original => {
     connectMobileAgentNetSessionPeer: () => new Promise<boolean>(resolve => { net.dials.push(resolve); }),
   };
 });
+const selfHosted = vi.hoisted(() => ({ auth: null as DeviceLinkFrameAuth | null }));
+vi.mock('../device-link/selfHostedRelayFrameAuth', () => ({ currentSelfHostedRelayFrameAuth: () => selfHosted.auth }));
 vi.mock('../device-link/unresponsiveDevicesStore', async original => {
   const actual = await original<typeof import('../device-link/unresponsiveDevicesStore')>();
   return { ...actual, settleDeviceSend: vi.fn(actual.settleDeviceSend) };
@@ -166,6 +168,7 @@ beforeEach(async () => {
   app.state = 'active';
   wire.sockets.length = 0; wire.sent.length = 0; wire.answer = env => acceptFor(env);
   net.dials.length = 0; net.session = null; net.encryptedPrimary = false;
+  selfHosted.auth = null;
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -334,6 +337,67 @@ describe('opening a control link while the computer is still being dialed', () =
   });
 });
 
+describe('opening a control link while a self-hosted relay still checks the computer', () => {
+  let proof: 'ready' | 'needed';
+  beforeEach(async () => {
+    proof = 'needed';
+    const session = {};
+    selfHosted.auth = { sign: () => ({ signature: 'unit' }), verify: () => true, peerChallenge: { session, state: () => proof } };
+    await mount();
+  });
+  const prove = () => act(async () => {
+    proof = 'ready';
+    relay().push({ v: 1, kind: 'push', id: 'proof', src: 'host', dst: 'mobile', payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } } });
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  async function openWhileUnproven() {
+    const open = await openWhileDialing();
+    await finishDial('relay');
+    expect(wire.sent.some(env => (env.payload as { channel?: string }).channel === RELAY_AUTH_CHANNEL)).toBe(true);
+    expect([opens(), open.result()]).toEqual([0, undefined]);
+    vi.mocked(settleDeviceSend).mockClear();
+    return open;
+  }
+
+  it.each([
+    ['nothing changed', () => {}, true],
+    ['the app moved to the background', background, false],
+    ['the app moved to the background and came back', async () => {
+      background(); await vi.advanceTimersByTimeAsync(1_000); foreground();
+    }, true],
+  ] as const)('decides when the check ends after %s', async (_name, change, sends) => {
+    const open = await openWhileUnproven();
+    await act(async () => { await change(); await vi.advanceTimersByTimeAsync(0); });
+    await prove();
+    expect(opens()).toBe(sends ? 1 : 0);
+    expect(open.result()).toMatchObject(sends ? { value: { appVersion: 'test' } } : { error: { code: 'NOT_CONNECTED' } });
+    expect(vi.mocked(settleDeviceSend).mock.calls.map(([device, , outcome]) => [device, outcome])).toEqual([['host', 'inconclusive']]);
+  });
+
+  it('does not write after the account changes', async () => {
+    const open = await openWhileUnproven();
+    await act(async () => { setMobileAuthOwner('owner-b'); });
+    await prove();
+    await act(async () => { auth.accountGeneration += 1; render(); await vi.advanceTimersByTimeAsync(10); });
+    expect(opens()).toBe(0);
+    expect(open.result()?.error).toBeDefined();
+  });
+
+  it('keeps resending and accepts the answer when the app moves to the background after the first write', async () => {
+    wire.answer = () => null;
+    const open = await openWhileUnproven();
+    await prove();
+    const writes = () => wire.sent.filter(env => env.kind === 'link-open');
+    expect(writes()).toHaveLength(1);
+    await act(async () => { background(); presence(true); presence(false); await vi.advanceTimersByTimeAsync(500); });
+    await act(async () => { presence(true); await vi.advanceTimersByTimeAsync(10); });
+    expect(writes().length).toBeGreaterThan(1);
+    expect(opens()).toBe(1);
+    await act(async () => { relay().push(acceptFor(writes()[0]!)); await vi.advanceTimersByTimeAsync(0); });
+    expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
+  });
+});
+
 it.each([false, true])('checks again before moving a compatible link to the encrypted connection (closed=%s)', async closed => {
   net.encryptedPrimary = true;
   auth.deviceId = 'mobile';
@@ -347,5 +411,21 @@ it.each([false, true])('checks again before moving a compatible link to the encr
   if (closed) await act(async () => { context.closeLink('host'); });
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
   expect(via()).toEqual(closed ? ['relay'] : ['relay', 'encrypted']);
+  expect(open.result()).toMatchObject(closed ? { error: { code: 'LINK_NOT_OPEN' } } : { value: { appVersion: 'test' } });
+});
+
+it.each([false, true])('checks again when the encrypted session becomes ready during that move (closed=%s)', async closed => {
+  net.encryptedPrimary = true;
+  auth.deviceId = 'mobile';
+  await mount();
+  for (let i = 0; i < 20 && wire.sent.filter(env => env.kind === 'hello').length < 2; i++) await act(async () => { await vi.advanceTimersByTimeAsync(5); });
+  wire.answer = env => acceptFor(env, env.via === 'relay' ? { transportAttestation: { enabled: true } } : {});
+  const open = await openWhileDialing();
+  await finishDial('relay');
+  expect([opens(), sessionOpens(), open.result()]).toEqual([1, 0, undefined]);
+  if (closed) await act(async () => { context.closeLink('host'); });
+  await finishDial('session');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect([opens(), sessionOpens()]).toEqual(closed ? [1, 0] : [1, 1]);
   expect(open.result()).toMatchObject(closed ? { error: { code: 'LINK_NOT_OPEN' } } : { value: { appVersion: 'test' } });
 });
