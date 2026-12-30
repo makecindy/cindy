@@ -1,3 +1,4 @@
+import type { ComposerSource } from '@/lib/composerSource';
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
@@ -125,7 +126,8 @@ interface UseCCAgentChatReturn {
       onRemoteCleared?: (delivered: boolean) => void;
       onLocalInputRejected?: () => void;
       onRemoteInputRejected?: () => void;
-      onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+      onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => boolean | void;
+      composerSource?: ComposerSource;
       annotationBurnFailure?: 'abort';
     },
   ) => Promise<boolean>;
@@ -153,7 +155,8 @@ interface UseCCAgentChatReturn {
       replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
       beforeEnqueue?: () => Promise<boolean>;
       onInputCreated?: (clientId: string) => void;
-      onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+      onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => boolean | void;
+      composerSource?: ComposerSource;
       annotationBurnFailure?: 'abort';
     },
   ) => Promise<boolean>;
@@ -477,7 +480,8 @@ export function useCCAgentChat(
         onRemoteCleared?: (delivered: boolean) => void;
         onLocalInputRejected?: () => void;
         onRemoteInputRejected?: () => void;
-        onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+        onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => boolean | void;
+        composerSource?: ComposerSource;
         annotationBurnFailure?: 'abort';
       },
     ): Promise<boolean> => {
@@ -536,7 +540,8 @@ export function useCCAgentChat(
         replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
         beforeEnqueue?: () => Promise<boolean>;
         onInputCreated?: (clientId: string) => void;
-        onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+        onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => boolean | void;
+        composerSource?: ComposerSource;
         annotationBurnFailure?: 'abort';
       },
     ) => {

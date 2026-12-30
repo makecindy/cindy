@@ -27,6 +27,7 @@ import { discardProvisionalDraftTask } from '@/features/cc-agent/provisionalDraf
 import { consumePendingRemoteCollab } from '@/features/cc-agent/remoteCollabHandoff';
 import { resumePersistedRemoteCreation } from '@/features/cc-agent/remoteSessionHandoff';
 import { i18n } from '@/i18n';
+import { fromOutboxComposerSource } from '@/lib/composerSource';
 import {
   createRecoveredRemoteOptimisticFailureHandler,
   makerChatStore,
@@ -93,6 +94,7 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
     sessionProviderId: createArgs.providerId ?? null,
   });
   let persistenceFailed = false;
+  const composerSource = fromOutboxComposerSource(firstMessage.composerSource, files);
   const accepted = await makerChatStore.sendMessage(
     sessionId,
     firstMessage.content,
@@ -127,9 +129,10 @@ export async function dispatchRecoveredRemoteCreationFirstMessage(input: {
         createdAt: firstMessage.createdAt,
       },
       onRemoteOutboxPersistenceFailed: () => { persistenceFailed = true; },
+      composerSource,
       onRemoteOptimisticFailure: createRecoveredRemoteOptimisticFailureHandler(
         sessionId,
-        firstMessage.content,
+        composerSource,
         files,
         () => {
           remoteProjectsStore.clearPendingTitlePreview(sessionId);

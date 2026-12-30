@@ -3,7 +3,7 @@ import fsPromises from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
 import path from 'node:path';
-import { isValidComposerDraftBlobUrl } from '@cindy/device-link';
+import { COMPOSER_DRAFT_MAX_TEXT_BYTES, isValidComposerDraftBlobUrl, utf16ByteLength } from '@cindy/device-link';
 import {
   DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
   DESKTOP_REMOTE_OUTBOX_MAX_DEVICE_ID_LENGTH,
@@ -40,6 +40,13 @@ export interface DesktopRemoteOutboxAttachment {
   remoteStagedPath?: string;
 }
 
+export interface DesktopRemoteOutboxComposerSource {
+  text: Record<string, unknown> | null;
+  builtInSkillIntent?: { name: string; commandName: string };
+  voiceDictation?: boolean;
+  browserComments?: Array<Record<string, unknown> & { id: string; screenshotId: string }>;
+}
+
 export interface DesktopRemoteOutboxMessagePayload {
   clientId: string;
   content: string;
@@ -57,6 +64,7 @@ export interface DesktopRemoteOutboxMessagePayload {
   planModeAtSend?: boolean;
   skipQueue?: boolean;
   annotationBurnFailure?: 'abort';
+  composerSource?: DesktopRemoteOutboxComposerSource;
 }
 
 export interface DesktopRemoteOutboxMessageRecord {
@@ -198,6 +206,41 @@ function sanitizeAttachment(raw: unknown): DesktopRemoteOutboxAttachment | null 
   };
 }
 
+function isComposerDocument(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value) || value.type !== 'doc') return false;
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!isRecord(node) || typeof node.type !== 'string') return false;
+    if (node.type === 'text' && typeof node.text !== 'string') return false;
+    if (node.content === undefined) continue;
+    if (!Array.isArray(node.content)) return false;
+    for (const child of node.content) pending.push(child);
+  }
+  return true;
+}
+
+function sanitizeComposerSource(raw: unknown): DesktopRemoteOutboxComposerSource | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { text, builtInSkillIntent: intent, voiceDictation, browserComments: comments } = raw;
+  if (text !== null && !isComposerDocument(text)) return undefined;
+  if (intent !== undefined &&
+      !(isRecord(intent) && typeof intent.name === 'string' && typeof intent.commandName === 'string')) return undefined;
+  if (comments !== undefined && !(Array.isArray(comments) && comments.every(comment => isRecord(comment) &&
+      typeof comment.id === 'string' && typeof comment.screenshotId === 'string'))) return undefined;
+  const source = {
+    text,
+    ...(intent ? { builtInSkillIntent: { name: intent.name, commandName: intent.commandName } } : {}),
+    ...(voiceDictation === true ? { voiceDictation: true } : {}),
+    ...(comments ? { browserComments: comments } : {}),
+  } as DesktopRemoteOutboxComposerSource;
+  try {
+    return utf16ByteLength(JSON.stringify(source)) <= COMPOSER_DRAFT_MAX_TEXT_BYTES ? source : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload | null {
   if (!isRecord(raw)) return null;
   const clientId = readNonEmptyString(raw.clientId, DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH);
@@ -209,6 +252,7 @@ function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload
         .map(sanitizeAttachment)
         .filter((item): item is DesktopRemoteOutboxAttachment => item !== null)
     : undefined;
+  const composerSource = sanitizeComposerSource(raw.composerSource);
   return {
     clientId,
     content,
@@ -230,6 +274,7 @@ function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload
     ...(typeof raw.planModeAtSend === 'boolean' ? { planModeAtSend: raw.planModeAtSend } : {}),
     ...(raw.skipQueue === true ? { skipQueue: true } : {}),
     ...(raw.annotationBurnFailure === 'abort' ? { annotationBurnFailure: 'abort' as const } : {}),
+    ...(composerSource ? { composerSource } : {}),
   };
 }
 

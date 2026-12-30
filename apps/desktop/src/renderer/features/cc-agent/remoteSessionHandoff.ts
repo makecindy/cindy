@@ -23,10 +23,14 @@ import {
   clearDraftAndNotify,
   flushDraft,
   getDraft as getComposerDraft,
-  restoreRemoteOptimisticDraft,
   saveDraft as saveComposerDraft,
 } from '@/lib/composerDraftStore';
-import { plainTextToComposerDocument } from '@/lib/composerListDocument';
+import {
+  fromOutboxComposerSource,
+  restoreComposerSource,
+  toOutboxComposerSource,
+  type ComposerSource,
+} from '@/lib/composerSource';
 import { remoteWorktreeProjectKey } from '@cindy/maker-shared/worktree-paths';
 import { resolveTaskWorktreeName } from '@/lib/worktreeModelNaming';
 import { patchDraft, setProjectWorktreePreference } from '@/state/newMakerDraft';
@@ -78,6 +82,7 @@ export interface RemoteSessionHandoffParams {
   worktree?: DesktopRemoteOutboxWorktreeIntent;
   mentions?: MentionedResource[];
   collabOptions?: Record<string, unknown>;
+  composerSource?: ComposerSource;
   modelDisplayName?: string;
   catalogDeviceId?: string;
   modelGroupBinding?: Session['modelGroupBinding'];
@@ -185,6 +190,7 @@ export async function previewRemoteCreation(p: RemoteSessionHandoffParams, title
           : {}),
         permissionModeAtSend: p.createArgs.permissionMode,
         ...(p.createArgs.planMode !== undefined ? { planModeAtSend: p.createArgs.planMode } : {}),
+        ...toOutboxComposerSource(p.composerSource),
       },
       ...(p.worktree ? { worktree: p.worktree } : {}),
       ...(p.collabOptions ? { collabOptions: p.collabOptions } : {}),
@@ -366,6 +372,7 @@ export async function resumePersistedRemoteCreation(
     ...(record.createArgs as unknown as DeviceLinkCreateArgs),
   };
   const files = fromOutboxAttachments(record.firstMessage.attachments);
+  const composerSource = fromOutboxComposerSource(record.firstMessage.composerSource, files);
   const nowIso = record.firstMessage.createdAt;
   const message: ChatMessage = {
     clientId: record.firstMessage.clientId,
@@ -416,6 +423,7 @@ export async function resumePersistedRemoteCreation(
         ? { mentions: record.firstMessage.mentions as MentionedResource[] }
         : {}),
       ...(record.collabOptions ? { collabOptions: record.collabOptions } : {}),
+      composerSource,
     },
     record.title || null,
     message,
@@ -653,19 +661,8 @@ export async function resumePersistedRemoteCreation(
     }
     if (!isCurrentCreation()) return;
     if (!accepted) {
-      const text =
-        record.firstMessage.content.trim().length > 0
-          ? plainTextToComposerDocument(record.firstMessage.content)
-          : null;
-      const attachments = files ? [...files] : [];
-      if (text || attachments.length > 0) {
-        flushDraft(record.sessionId);
-        restoreRemoteOptimisticDraft(record.sessionId, {
-          clientId: record.firstMessage.clientId,
-          text,
-          attachments,
-          browserComments: [],
-        });
+      if (!restoreComposerSource(record.sessionId, record.firstMessage.clientId, composerSource, files)) {
+        throw new Error('First message was not sent and has no saved input');
       }
       remoteProjectsStore.clearPendingTitlePreview(record.sessionId);
       remoteProjectsStore.clearPendingFirstSend(record.sessionId);
@@ -692,6 +689,7 @@ export async function resumePersistedRemoteCreation(
   function showFailedPreview(preview: CreationPreview): void {
     const editAfterFailure = () => {
       if (
+        !composerSource ||
         !isDataOwnerGenerationCurrent(owner) ||
         remoteProjectsStore.getCreationPreview(record.sessionId)?.editAfterFailure !== editAfterFailure
       ) {
@@ -704,14 +702,7 @@ export async function resumePersistedRemoteCreation(
       flushDraft(record.sessionId);
       const followup = getComposerDraft(record.sessionId);
       if (followup) saveComposerDraft(recoveredKey, followup);
-      restoreRemoteOptimisticDraft(recoveredKey, {
-        clientId: record.firstMessage.clientId,
-        text: record.firstMessage.content
-          ? plainTextToComposerDocument(record.firstMessage.content)
-          : null,
-        attachments: files ?? [],
-        browserComments: [],
-      });
+      restoreComposerSource(recoveredKey, record.firstMessage.clientId, composerSource, files);
       clearDraftAndNotify(record.sessionId, { reason: 'sent' });
       const restoreWorkingDir = record.worktree?.workingDir ?? effectiveCreateArgs.workingDir ?? '';
       if (record.worktree?.enabled && restoreWorkingDir) {
@@ -733,6 +724,6 @@ export async function resumePersistedRemoteCreation(
       failPendingRemoteCreation(record.sessionId);
       options?.onEditAfterFailureNavigate?.(record.sessionId);
     };
-    remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure });
+    remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure, editUnavailable: !composerSource });
   }
 }

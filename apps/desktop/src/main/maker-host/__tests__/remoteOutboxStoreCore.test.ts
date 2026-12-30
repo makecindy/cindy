@@ -3,6 +3,7 @@ import os from 'node:os';
 import * as pinnedDirectory from '../../utils/pinnedDirectory.js';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { COMPOSER_DRAFT_MAX_TEXT_BYTES } from '@cindy/device-link';
 import {
   DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
   DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
@@ -39,6 +40,60 @@ describe('remoteOutboxStoreCore', () => {
       now: () => clock,
     });
   }
+
+  describe('the saved original input', () => {
+    const original = {
+      text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'typed' }] }] },
+      builtInSkillIntent: { name: 'demo', commandName: 'demo' },
+      voiceDictation: true,
+      browserComments: [{ id: 'comment', comment: 'here', screenshotId: 'shot' }],
+    };
+    const payload = (clientId: string, composerSource: unknown) => ({
+      clientId, content: 'sent text', createdAt: new Date(clock).toISOString(),
+      attachments: [{ id: 'shot', name: 'shot.png', path: '', ext: '.png', size: 1, category: 'image', url: BLOB_A }],
+      composerSource,
+    });
+    const base = (clientId: string) => ({
+      id: clientId, deviceId: 'mac-mini', sessionId: clientId, clientId, createdAt: clock, updatedAt: clock, localSeq: 1, state: 'queued',
+    });
+    const records = (composerSource: unknown) => [
+      { ...base('m1'), kind: 'message', deliveryMode: 'queue', queued: payload('m1', composerSource) },
+      { ...base('c1'), kind: 'creation', title: 'Task', createArgs: { agentKind: 'codex' }, firstMessage: payload('c1', composerSource) },
+      { ...base('m2'), kind: 'message', deliveryMode: 'queue', queued: payload('m2', original) },
+    ];
+    const reload = async (composerSource: unknown) => {
+      const file = path.join(tmpDir, owner, 'desktop-remote-outbox.json');
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, JSON.stringify({
+        version: 1, nextSeq: 4, records: records(composerSource).map((row, index) => ({ ...row, localSeq: index + 1 })),
+      }));
+      const loaded = await makeStore().list();
+      return new Map(loaded.map((row) => [row.clientId, row.kind === 'message' ? row.queued : row.firstMessage]));
+    };
+
+    it('survives a restart for both messages and new tasks', async () => {
+      const loaded = await reload(original);
+      expect(loaded.get('m1')?.composerSource).toEqual(original);
+      expect(loaded.get('c1')?.composerSource).toEqual(original);
+    });
+
+    it.each([
+      ['not an object', 'typed'],
+      ['no document', { builtInSkillIntent: original.builtInSkillIntent }],
+      ['a broken document', { ...original, text: { type: 'doc', content: [{ type: 'paragraph', content: 'typed' }] } }],
+      ['a broken skill', { ...original, builtInSkillIntent: { name: 'demo' } }],
+      ['a comment without its screenshot', { ...original, browserComments: [{ id: 'comment' }] }],
+      ['too much text', { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x'.repeat(COMPOSER_DRAFT_MAX_TEXT_BYTES) }] }] } }],
+    ])('is dropped alone when it is %s, keeping every record readable', async (_name, damaged) => {
+      const loaded = await reload(damaged);
+      expect([...loaded.keys()].sort()).toEqual(['c1', 'm1', 'm2']);
+      for (const id of ['m1', 'c1']) {
+        expect(loaded.get(id)).toMatchObject({ content: 'sent text', attachments: [{ id: 'shot' }] });
+        expect(loaded.get(id)).not.toHaveProperty('composerSource');
+      }
+      expect(loaded.get('m2')?.composerSource).toEqual(original);
+    });
+  });
 
   it('persists creation and follow-up message records in strict localSeq order across restarts', async () => {
     const store = makeStore();

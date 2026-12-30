@@ -63,7 +63,7 @@ describe('resending an edited message when its attachment cannot be read', () =>
     dataOwnerTesting.reset();
   });
 
-  async function edit(failure: string, options: { quotesEncoded?: boolean; text?: string } = {}) {
+  async function edit(failure: string, options: { quotesEncoded?: boolean; text?: string; ghosts?: unknown[] } = {}) {
     const sessionId = `edit-failure-${sequence++}`;
     const text = options.text ?? 'read this again';
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -72,6 +72,7 @@ describe('resending an edited message when its attachment cannot be read', () =>
     vi.stubGlobal('window', {
       electronAPI: {
         logToMain: () => {},
+        ghosts: { listSync: () => ({ ghosts: options.ghosts ?? [] }) },
         remoteOutbox: { list: async () => [], upsert: async () => {}, remove: removed, removeSession: async () => {} },
         maker: {
           onEvent: off, onStatusChanged: off, onInputProjection: off, onInteractionRequest: off, onInteractionDismissed: off,
@@ -84,7 +85,7 @@ describe('resending an edited message when its attachment cannot be read', () =>
             const id = args[0] as string;
             if (channel === 'maker:input:enqueue') {
               const queued = args[1] as { text: string };
-              if (queued.text === text) {
+              if (queued.text.includes(text)) {
                 const attempt = gate.then(() => { throw new Error(failure); });
                 attempts.push(attempt);
                 await attempt;
@@ -155,9 +156,9 @@ describe('resending an edited message when its attachment cannot be read', () =>
 
   it('leaves the plugin instructions added for sending out of the input box', async () => {
     const typed = '$demo draw this';
-    const text = expandGhostCommand(typed, [{ enabled: true, manifest: { id: 'demo', name: 'Demo', command: 'demo' } }]);
-    expect(text).not.toBe(typed);
-    const sessionId = await edit(FAILURES[0]!, { text });
+    const ghosts = [{ enabled: true, manifest: { id: 'demo', name: 'Demo', command: 'demo' } }];
+    expect(expandGhostCommand(typed, ghosts)).not.toBe(typed);
+    const sessionId = await edit(FAILURES[0]!, { text: typed, ghosts });
     release();
     await settled(sessionId);
     expect(getDraft(sessionId)?.text?.content?.[0]).toEqual(plainTextToTiptapDoc(typed).content?.[0]);

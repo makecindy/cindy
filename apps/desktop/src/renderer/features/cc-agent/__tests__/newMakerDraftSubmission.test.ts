@@ -1,4 +1,5 @@
 import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
+import { restoreComposerSource, type ComposerSource } from '@/lib/composerSource';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -411,6 +412,7 @@ async function submit(options: {
   message?: string;
   files?: AttachedFile[];
   builtInSkillIntent?: BuiltInSkillDraftIntent;
+  composerSource?: ComposerSource;
   skills?: AgentSkillCommand[];
   worktreeSkills?: AgentSkillCommand[];
   worktreeResult?: { ok: false; error: { kind: string; message: string } };
@@ -429,7 +431,7 @@ async function submit(options: {
   deviceId?: string;
   deviceName?: string;
   navigate?: (path: string, options: unknown) => void;
-  onPreview?: (params: { remoteSessionId: string }, title: unknown, message: { clientId: string; createdAt: string; content: string }) => void;
+  onPreview?: (params: Parameters<typeof previewRemoteCreation>[0], title: unknown, message: { clientId: string; createdAt: string; content: string }) => void;
   createLocal?: (body: Record<string, unknown>) => Promise<Record<string, unknown>>;
   sendAccepted?: boolean;
   createRemote?: (id: string) => Promise<{ sessionId: string; workDir: string }>;
@@ -1062,6 +1064,7 @@ async function submit(options: {
           selectedSlashCommand: options.selectedSlashCommand,
           ...(options.recoveryDraftDoc ? { recoveryDraftDoc: options.recoveryDraftDoc } : {}),
           ...(options.agentReferences ? { agentReferences: options.agentReferences } : {}),
+          ...(options.composerSource ? { composerSource: options.composerSource, voiceDictation: options.composerSource.voiceDictation } : {}),
         },
       );
     }
@@ -1675,7 +1678,7 @@ describe('new-task team submission', () => {
       },
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
-      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()), restoreComposerSource,
       remoteProjectsStore,
       flushComposerDraft: vi.fn(),
       sendMessage: send, dispatchDeferredUiAssignment: vi.fn(), startReviewOnDevice: startReview,
@@ -2045,7 +2048,9 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(createRemote).toHaveBeenCalledTimes(1);
     expect(result.sendMessage).toHaveBeenCalledTimes(1);
     expect(result.sendMessage.mock.calls[0][0]).toBe('remote-created');
-    expect(result.environment.rememberRecoverableHandoff).toHaveBeenCalledWith('remote-created', 'message', 'hello', undefined);
+    expect(result.environment.rememberRecoverableHandoff).toHaveBeenCalledWith(
+      'remote-created', 'message', 'hello', undefined, expect.objectContaining({ text: plainTextToTiptapDoc('hello'), attachments: [] }),
+    );
   });
 
   it.each([null, { type: 'route', id: 'selected-route' }] as const)(
@@ -5921,6 +5926,38 @@ describe('local draft submission with a host-routed plugin engine', () => {
   });
 });
 
+describe('first message to another computer keeps what the user typed', () => {
+  const composerSource: ComposerSource = {
+    text: { type: 'doc', content: [{ type: 'paragraph', content: [
+      { type: 'composerQuote', attrs: { text: 'quoted', sourcePath: null, startLine: null, endLine: null } },
+      { type: 'text', text: 'typed words' },
+    ] }] },
+    voiceDictation: true,
+  };
+  const message = '> <!-- cindy-composer-quote -->\n> quoted\n\ntyped words';
+
+  it.each([undefined, syntheticPluginEngine])('sends it directly and saves the original with the new task (engine: %s)', async activePluginEngine => {
+    const previews: Array<Parameters<typeof previewRemoteCreation>[0]> = [];
+    const result = await submit({ message, composerSource, activePluginEngine, deviceId: 'task-computer',
+      providers: [provider('source-fixture', ['medium'])], providerId: 'source-fixture',
+      workingDir: '/fixture/repo', onPreview: params => { previews.push(params); } });
+    expect(result.errors).toEqual([]);
+    expect(result.setPending).not.toHaveBeenCalled();
+    expect(previews).toMatchObject([{ composerSource }]);
+    expect(JSON.stringify(previews[0]!.createArgs)).not.toContain('composerSource');
+    expect(result.sendMessage.mock.calls[0]?.[8]).toMatchObject({ composerSource });
+    expect(JSON.stringify(result.invokeRemote.mock.calls)).not.toContain('composerSource');
+  });
+
+  it.each([undefined, syntheticPluginEngine])('hands the original to the task page when collaboration starts first (engine: %s)', async activePluginEngine => {
+    const result = await submit({ message, composerSource, activePluginEngine, deviceId: 'task-computer',
+      providers: [provider('source-fixture', ['medium'])], providerId: 'source-fixture',
+      workingDir: '/fixture/repo', collab: { enabled: true, worker: 'codex' } });
+    expect(result.errors).toEqual([]);
+    expect(result.setPending).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({ composerSource: expect.objectContaining(composerSource) }));
+  });
+});
+
 describe('plugin engine draft collaboration', () => {
   it.each([null, '/cindy:cindy-plugin-creator hello'])('delivers remote plugin pending text without a stale built-in lookup (%s)', async rewritten => {
     const message = '/cindy-plugin-creator hello';
@@ -5948,7 +5985,7 @@ describe('plugin engine draft collaboration', () => {
       consumePendingRemoteCollab: enable, sessionsStore: { refreshInBackground: vi.fn() },
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
-      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()), restoreComposerSource,
       remoteProjectsStore,
       flushComposerDraft: vi.fn(),
       sendMessage: send, dispatchDeferredUiAssignment: async () => undefined,
@@ -6033,7 +6070,7 @@ describe('plugin engine draft collaboration', () => {
       revealOrcaWorkersTab: async () => undefined,
       log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff,
-      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()), restoreComposerSource,
       remoteProjectsStore,
       flushComposerDraft,
       restoreRemoteOptimisticDraft,
@@ -6125,7 +6162,7 @@ describe('plugin engine draft collaboration', () => {
       revealOrcaWorkersTab: async () => undefined,
       log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
-      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()), restoreComposerSource,
       remoteProjectsStore,
       flushComposerDraft: vi.fn(),
       restoreRemoteOptimisticDraft: vi.fn(),

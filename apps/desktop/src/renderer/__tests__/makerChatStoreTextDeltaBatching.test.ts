@@ -6456,7 +6456,7 @@ describe('makerChatStore text delta batching', () => {
       { clientId, text: drafts.plainTextToTiptapDoc('first'), attachments: [file], browserComments: [] },
       { text: drafts.plainTextToTiptapDoc(later), attachments: [], browserComments: [] }));
     await makerChatStore.sendMessage(SESSION_ID, 'first', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR,
-      [file], undefined, { onRemoteOptimisticFailure: restored });
+      [file], undefined, { onRemoteOptimisticFailure: (clientId) => { restored(clientId); } });
     later = 'still typing';
     result.resolve();
     await flushPromises();
@@ -7691,7 +7691,8 @@ describe('makerChatStore text delta batching', () => {
       return projection(SESSION_ID, { clearBoundaryMs, pendingQueue: [item] });
     });
     makerChatStore.clearSession(SESSION_ID);
-    await makerChatStore.sendMessage(SESSION_ID, 'check first', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await makerChatStore.sendMessage(SESSION_ID, 'check first', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR,
+      undefined, undefined, { composerSource: { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'check first' }] }] } } });
     expect(sent).toEqual([]);
     cleared = true;
     resolveClear(projection(SESSION_ID, { clearBoundaryMs }));
@@ -7842,7 +7843,10 @@ describe('makerChatStore text delta batching', () => {
         localSeq: 1, createdAt: clearBoundaryMs, updatedAt: clearBoundaryMs,
         deliveryMode: 'queue', state: 'confirming', needsDeliveryProof: true,
         expectedClearBoundaryMs: clearBoundaryMs,
-        queued: { clientId, content: 'check receipt', createdAt: new Date(clearBoundaryMs).toISOString() },
+        queued: {
+          clientId, content: 'check receipt', createdAt: new Date(clearBoundaryMs).toISOString(),
+          composerSource: { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'check receipt' }] }] } },
+        },
       };
       vi.mocked(window.electronAPI!.remoteOutbox!.list).mockResolvedValueOnce([saved]);
       registerDesktopRemoteOutboxHandlers({ onRehydrateMessage: makerChatStore.rehydratePersistedRemoteOptimisticSend });

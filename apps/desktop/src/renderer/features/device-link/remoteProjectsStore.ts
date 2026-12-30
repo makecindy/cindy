@@ -64,6 +64,7 @@ export type CreationPreview = {
   handedOff?: boolean;
   dispatching?: boolean;
   editAfterFailure?: () => void;
+  editUnavailable?: boolean;
   failureMessage?: string;
 };
 const creationPreviews = new Map<string, CreationPreview>();

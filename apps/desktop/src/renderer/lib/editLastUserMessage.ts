@@ -8,16 +8,12 @@ import {
   areAttachedFileSnapshotsEqual,
   captureDraftRecoveryScope,
   draftHasContent,
-  plainTextToTiptapDoc,
   tiptapDocHasContent,
   type ComposerDraft,
 } from '@/lib/composerDraftStore';
-import { parseChatQuoteSegments } from '@/lib/chatQuotes';
 import { insertComposerDocumentForRestore } from '@/lib/composerListDocument';
-import {
-  prependLegacyQuotesToComposerDocument,
-  quoteSegmentsToComposerDocument,
-} from '@/lib/composerQuoteDocument';
+import { prependLegacyQuotesToComposerDocument } from '@/lib/composerQuoteDocument';
+import { composerSourceFromText } from '@/lib/composerSource';
 import type { JSONContent } from '@tiptap/core';
 import { expandGhostCommand } from '@/cindy-brain/ghostCommand';
 import { filterGhostsForWorkdir } from '@/cindy-brain/ghostWorkdirFilter';
@@ -269,6 +265,7 @@ export async function commitEditAndResend(
   });
   deps.dropMessagesFromClientId(opts.sessionId, opts.clientId);
 
+  const composerSource = composerSourceFromText(opts.text, opts.quotesEncoded);
   const dispatched = await deps.sendMessage(
     opts.sessionId,
     (deps.expandForSend ?? defaultExpandForSend)(opts.text, session.workingDir ?? opts.fallbackWorkingDir ?? null),
@@ -278,28 +275,19 @@ export async function commitEditAndResend(
     session.workingDir ?? opts.fallbackWorkingDir,
     attachments.length > 0 ? attachments : undefined,
     undefined,
-    opts.quotesEncoded ||
-    opts.agentReferences?.length ||
-    opts.pastedTextRanges?.length ||
-    opts.slashCommandRanges !== undefined
-      ? {
-          ...(opts.quotesEncoded ? { quotesEncoded: true } : {}),
-          ...(opts.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
-          ...(opts.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
-          ...(opts.slashCommandRanges !== undefined ? { slashCommandRanges: opts.slashCommandRanges } : {}),
-        }
-      : undefined,
+    {
+      ...(opts.quotesEncoded ? { quotesEncoded: true } : {}),
+      ...(opts.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
+      ...(opts.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
+      ...(opts.slashCommandRanges !== undefined ? { slashCommandRanges: opts.slashCommandRanges } : {}),
+      composerSource,
+    },
   );
   if (!dispatched) {
-    const document = opts.quotesEncoded
-      ? quoteSegmentsToComposerDocument(parseChatQuoteSegments(opts.text))
-      : opts.text.trim()
-        ? plainTextToTiptapDoc(opts.text)
-        : null;
     if (draftRecovery) {
-      deps.saveDraftFallback(opts.sessionId, document, attachments, draftRecovery);
+      deps.saveDraftFallback(opts.sessionId, composerSource.text, attachments, draftRecovery);
     } else {
-      deps.saveDraftFallback(opts.sessionId, document, attachments);
+      deps.saveDraftFallback(opts.sessionId, composerSource.text, attachments);
     }
     return false;
   }

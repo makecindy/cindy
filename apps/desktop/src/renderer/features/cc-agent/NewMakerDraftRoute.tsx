@@ -275,6 +275,7 @@ import {
   watchRemoteComposerDraft,
   clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
+import type { ComposerSource } from '@/lib/composerSource';
 import { useProvisionalDraftEmptyCleanup } from './hooks/useProvisionalDraftEmptyCleanup';
 import {
   canOpenProvisionalDraftTask,
@@ -6048,6 +6049,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
         recoveryDraftDoc?: JSONContent;
+        composerSource?: ComposerSource;
         onAccepted?: () => void;
       },
     ): Promise<boolean> => {
@@ -6247,10 +6249,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               file: t('ccAgent.autoTitle.file'),
             });
             const submittedDraft = {
-              text: opts?.recoveryDraftDoc ?? sourceDraft?.text ?? plainTextToTiptapDoc(message),
+              text: opts?.recoveryDraftDoc ?? (opts?.composerSource
+                ? opts.composerSource.text : sourceDraft?.text ?? plainTextToTiptapDoc(message)),
               attachments: excludeCommentScreenshots(files, sourceDraft?.browserComments ?? []),
               browserComments: sourceDraft?.browserComments ?? [],
             };
+            const composerSource = { ...submittedDraft, voiceDictation: opts?.voiceDictation };
             if (!isCurrentDataOwner()) return;
             const previewMessage = {
               ...firstMessageIdentity, role: 'user' as const, content: message,
@@ -6261,6 +6265,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               await previewRemoteCreation({
                 deviceId: remoteDeviceId, deviceName: remoteDeviceName, remoteSessionId: presetSessionId,
                 createArgs, workDir: selectedWorkingDir, nowIso, logTag: 'draft send plugin engine',
+                composerSource,
                 ...(mentions?.length ? { mentions } : {}),
                 ...(wantsWorktree && selectedWorkingDir
                   ? {
@@ -6553,7 +6558,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               logTag: 'draft send plugin engine',
               markFirstSend: remoteDirectSend,
             });
-            rememberRecoverableHandoff(remoteSessionId, 'message', message);
+            rememberRecoverableHandoff(remoteSessionId, 'message', message, undefined, { ...submittedDraft, attachments: [] });
             markedStartingSessionId = remoteSessionId;
             failedPreview = () => {
               if (!isCurrentDataOwner()) return;
@@ -6599,6 +6604,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       }
                       return true;
                     },
+                    composerSource,
                     onRemoteOptimisticFailure: (clientId) => {
                       restoreRemoteOptimisticDraft(remoteSessionId, { ...recoveryFragment(), clientId });
                       remoteProjectsStore.clearPendingTitlePreview(remoteSessionId);
@@ -6620,6 +6626,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             setPending(remoteSessionId, {
               text: message,
+              composerSource,
               files: rehydratedFiles,
               mentions,
               ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -7032,6 +7039,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         slashCommandRanges?: SlashCommandRange[];
         selectedSlashCommand?: UnifiedCommand;
         recoveryDraftDoc?: JSONContent;
+        composerSource?: ComposerSource;
         onAccepted?: () => void;
       },
     ): Promise<boolean | undefined> => {
@@ -7569,11 +7577,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             const firstMessageIdentity = { clientId: makeDraftSessionId(), createdAt: nowIso };
             const title = optimisticFirstMessageTitle(message, files, mentions, opts, autoTitleLabels);
             const submittedDraft = {
-              text: opts?.recoveryDraftDoc ?? sourceDraft?.text ?? plainTextToTiptapDoc(builtInSkillDraftMessage),
+              text: opts?.recoveryDraftDoc ?? (opts?.composerSource
+                ? opts.composerSource.text : sourceDraft?.text ?? plainTextToTiptapDoc(builtInSkillDraftMessage)),
               attachments: excludeCommentScreenshots(files, sourceDraft?.browserComments ?? []),
               browserComments: sourceDraft?.browserComments ?? [],
               builtInSkillIntent,
             };
+            const composerSource = { ...submittedDraft, voiceDictation: opts?.voiceDictation };
             if (!isCurrentDataOwner()) return;
             const remoteCollabOptions = shouldEnableCollab && !effectiveCollab.team
               ? await draftEnableOrcaOptions(
@@ -7606,6 +7616,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             await previewRemoteCreation({
               deviceId, deviceName, remoteSessionId: presetSessionId, createArgs, workDir: selectedWorkingDir,
               nowIso, logTag: 'draft send',
+              composerSource,
               ...(remoteSeedModelName ? { modelDisplayName: remoteSeedModelName } : {}),
               ...(remoteSeedCatalogDeviceId ? { catalogDeviceId: remoteSeedCatalogDeviceId } : {}),
               ...(modelGroupAtSend && modelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed'
@@ -7848,7 +7859,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               markFirstSend: remoteDirectSend,
               discardModelGroupPreview: !bindingConfirmed,
             });
-            rememberRecoverableHandoff(remoteSessionId, 'message', message, currentBuiltInSkillIntent());
+            rememberRecoverableHandoff(remoteSessionId, 'message', message, currentBuiltInSkillIntent(), { ...submittedDraft, attachments: [] });
             markedStartingSessionId = remoteSessionId;
             failedPreview = () => {
               if (!isCurrentDataOwner()) return;
@@ -7907,6 +7918,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       }
                       return true;
                     },
+                    composerSource,
                     onRemoteOptimisticFailure: (clientId) => {
                       restoreRemoteOptimisticDraft(remoteSessionId, { ...recoveryFragment(), clientId });
                       remoteProjectsStore.clearPendingTitlePreview(remoteSessionId);
@@ -7928,6 +7940,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             setPending(remoteSessionId, {
               text: message,
+              composerSource,
               builtInSkillIntent: currentBuiltInSkillIntent(),
               ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
               files: rehydratedFiles,

@@ -161,6 +161,7 @@ import {
   registerDraftFlush,
   tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
+import type { ComposerSource } from '@/lib/composerSource';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -641,6 +642,7 @@ interface ChatInputProps {
       selectedSlashCommand?: UnifiedCommand;
       onAccepted?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+      composerSource?: ComposerSource;
       onDeferredAccepted?: () => void;
       onLocalClearResolved?: (localClear: boolean) => void;
       captureReviewAction?: (sourceSessionId: string) => string | null;
@@ -6263,6 +6265,12 @@ export function ChatInput({
               ...(selectedSlashCommand ? { selectedSlashCommand } : {}),
               ...(usedGhost ? { onAccepted: markRecentPluginUsage } : {}),
               ...(onRemoteOptimisticFailure ? { onRemoteOptimisticFailure } : {}),
+              composerSource: {
+                text: tiptapDocHasContent(documentBeforeOptimisticClear) ? documentBeforeOptimisticClear : null,
+                builtInSkillIntent,
+                browserComments: commentsBeforeOptimisticClear,
+                voiceDictation,
+              },
               onDeferredAccepted,
               onLocalClearResolved: (localClear) => { localClearResolution = localClear; },
               ...(sourceSessionId ? { annotationBurnFailure: 'abort' as const } : {}),

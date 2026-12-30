@@ -6,6 +6,7 @@ import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projec
 import type { NewTaskTeamDraft } from '@/features/cc-agent/newTaskTeamDraft';
 import type { DeferredUiAssignment } from '@/features/cc-agent/deferredUiAssignment';
 import type { BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
+import type { ComposerSource } from '@/lib/composerSource';
 import type { UnifiedCommand } from '@/lib/slashCommands';
 
 export type PendingRemoteCollab = {
@@ -29,6 +30,7 @@ export interface PendingPayload {
   files?: AttachedFile[];
   mentions?: MentionedResource[];
   recoveryDraftDoc?: JSONContent | null;
+  composerSource?: ComposerSource;
   browserComments?: BrowserCommentDraftItem[];
   vendorOptions?: Record<string, unknown>;
   quotesEncoded?: boolean;

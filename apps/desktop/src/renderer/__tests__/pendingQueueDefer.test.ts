@@ -2262,6 +2262,7 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       queued: {
         clientId: 'burn-fail-1',
         content: 'recover me after burn failure',
+        composerSource: { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'recover me after burn failure' }] }] } },
         createdAt: '2026-12-09T00:00:00.000Z',
         model: MODEL,
         effort: EFFORT,
@@ -2322,6 +2323,7 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       queued: {
         clientId: 'dispatch-fail-1',
         content: 'recover me after dispatch failure',
+        composerSource: { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'recover me after dispatch failure' }] }] } },
         createdAt: '2026-12-09T00:00:00.000Z',
         model: MODEL,
         effort: EFFORT,
@@ -2382,7 +2384,7 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
         },
         onRemoteOptimisticFailure: createRecoveredRemoteOptimisticFailureHandler(
           creationSid,
-          'recover creation first message',
+          { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'recover creation first message' }] }] } },
           creationFiles,
           onAfterRestore,
         ),
@@ -3087,6 +3089,8 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       PERM,
       WD,
       [croppedFile],
+      undefined,
+      { composerSource: { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'remote first message without callback' }] }] } } },
     );
     expect(accepted).toBe(true);
 
@@ -3147,7 +3151,7 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
         WD,
         [annotatedFile],
         undefined,
-        { annotationBurnFailure: 'abort' },
+        { annotationBurnFailure: 'abort', composerSource: { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'abort on burn fail' }] }] } } },
       );
       expect(persisted[0]?.queued.annotationBurnFailure).toBe('abort');
 
@@ -3266,6 +3270,7 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
         queued: {
           clientId,
           content: 'first cropped team message',
+          composerSource: { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'first cropped team message' }] }] } },
           createdAt: '2026-12-23T00:00:00.000Z',
           model: MODEL,
           effort: EFFORT,

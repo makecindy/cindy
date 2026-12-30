@@ -635,13 +635,14 @@ export async function persistRemoteOutboxMessage(input: {
 
 export async function persistRemoteDispatchState(
   sessionId: string, clientId: string, deviceId: string, expectedClearBoundaryMs: number | null | undefined,
-  state: 'queued' | 'confirming',
+  state: 'queued' | 'confirming' | 'failed',
+  needsDeliveryProof = state === 'confirming',
 ): Promise<boolean> {
   const key = messageRecordKey(sessionId, clientId);
   const existing = persistedMessagesByKey.get(key);
   if (!existing || existing.deviceId !== deviceId || !isRemoteOutboxPersistenceAvailable()) return false;
   const updated: DesktopRemoteOutboxMessageRecord = {
-    ...existing, deliveryMode: 'queue', state, needsDeliveryProof: state === 'confirming',
+    ...existing, deliveryMode: 'queue', state, needsDeliveryProof,
     expectedClearBoundaryMs, updatedAt: Date.now(),
   };
   const owner = getDataOwnerGeneration();

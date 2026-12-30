@@ -531,6 +531,7 @@ import {
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
+import { restoreComposerSource, type ComposerSource } from '@/lib/composerSource';
 import { hasPendingRemoteCreation } from '@/lib/desktopRemoteOutbox';
 import { useLastLocalWorkingDir } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
@@ -1947,7 +1948,8 @@ function CCAgentSessionContent({
     voiceDictation?: boolean;
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
-    onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+    onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => boolean | void;
+    composerSource?: ComposerSource;
     onDeferredAccepted?: () => void;
     literalText?: boolean;
     resolveSubmission?: (accepted: boolean) => void;
@@ -5056,6 +5058,7 @@ function CCAgentSessionContent({
                   ...(pending.onRemoteOptimisticFailure
                     ? { onRemoteOptimisticFailure: pending.onRemoteOptimisticFailure }
                     : {}),
+                  composerSource: pending.composerSource,
                   ...(pending.onDeferredAccepted
                     ? { onDeferredAccepted: pending.onDeferredAccepted }
                     : {}),
@@ -5198,7 +5201,8 @@ function CCAgentSessionContent({
       voiceDictation?: boolean;
       pastedTextRanges?: PastedTextRange[];
       slashCommandRanges?: SlashCommandRange[];
-      onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+      onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => boolean | void;
+      composerSource?: ComposerSource;
       onDeferredAccepted?: () => void;
       annotationBurnFailure?: 'abort';
       firstMessageIdentity?: { clientId: string; createdAt: string };
@@ -5278,7 +5282,8 @@ function CCAgentSessionContent({
         voiceDictation?: boolean;
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
-        onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+        onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => boolean | void;
+        composerSource?: ComposerSource;
         onDeferredAccepted?: () => void;
         onLocalClearResolved?: (localClear: boolean) => void;
         annotationBurnFailure?: 'abort';
@@ -5340,6 +5345,7 @@ function CCAgentSessionContent({
           restoreDraft: () => {
             if (!isDataOwnerGenerationCurrent(owner) || !composerDraftKey
               || onPendingSendStateChange?.(false) === false) return;
+            if (restoreComposerSource(composerDraftKey, optimisticMessage.clientId, opts?.composerSource, files)) return;
             restoreRemoteOptimisticDraft(composerDraftKey, {
               clientId: optimisticMessage.clientId,
               text: plainTextToTiptapDoc(message),
@@ -5620,6 +5626,7 @@ function CCAgentSessionContent({
           ...(opts?.onRemoteOptimisticFailure
             ? { onRemoteOptimisticFailure: opts.onRemoteOptimisticFailure }
             : {}),
+          composerSource: opts?.composerSource,
           ...(opts?.onDeferredAccepted ? { onDeferredAccepted: opts.onDeferredAccepted } : {}),
         };
         setFolderPickerOpen(true);
@@ -5693,6 +5700,7 @@ function CCAgentSessionContent({
         ...(opts?.onRemoteOptimisticFailure
           ? { onRemoteOptimisticFailure: opts.onRemoteOptimisticFailure }
           : {}),
+        ...(opts?.composerSource ? { composerSource: opts.composerSource } : {}),
         ...(opts?.onDeferredAccepted ? { onDeferredAccepted: opts.onDeferredAccepted } : {}),
         ...(opts?.annotationBurnFailure
           ? { annotationBurnFailure: opts.annotationBurnFailure }
@@ -6313,7 +6321,7 @@ function CCAgentSessionContent({
       handoffRestoredRef.current = restoreKey;
       clearComposerVoiceDictation(sessionId);
       saveComposerDraft(sessionId, {
-        text: payload.draft?.text ?? plainTextToTiptapDoc(payload.text),
+        text: payload.draft?.text === undefined ? plainTextToTiptapDoc(payload.text) : payload.draft.text,
         attachments: payload.draft?.attachments ?? [],
         ...(payload.draft?.browserComments?.length ? { browserComments: payload.draft.browserComments } : {}),
         builtInSkillIntent: payload.builtInSkillIntent,
@@ -6371,10 +6379,9 @@ function CCAgentSessionContent({
         const hasFiles = (pending.files?.length ?? 0) > 0;
         if (!pending.builtInSkillIntent && !hasText && !hasFiles) return;
         flushComposerDraft(sessionId);
-        restoreRemoteOptimisticDraft(sessionId, {
-          clientId: pending.builtInSkillIntent
-            ? `pending-built-in:${pending.createdAt}`
-            : `pending-handoff:${pending.createdAt}`,
+        const recoveryId = `${pending.builtInSkillIntent ? 'pending-built-in' : 'pending-handoff'}:${pending.createdAt}`;
+        if (!restoreComposerSource(sessionId, recoveryId, pending.composerSource, pending.files)) restoreRemoteOptimisticDraft(sessionId, {
+          clientId: recoveryId,
           text: pending.builtInSkillIntent || hasText ? plainTextToTiptapDoc(pending.text) : null,
           ...(pending.builtInSkillIntent ? { builtInSkillIntent: pending.builtInSkillIntent } : {}),
           attachments: pending.files ?? [],
@@ -6426,9 +6433,10 @@ function CCAgentSessionContent({
         pendingText = slashDispatch.message;
         if (slashDispatch.handled) {
           if (newTaskTeam || pending.teamLeadInputPending) orcaTeamEnableRuns.captureLeadInputRejection(sessionId)?.();
-          if (!slashDispatch.accepted) {
+          const recoveryId = `pending-review:${pending.createdAt}`;
+          if (!slashDispatch.accepted && !restoreComposerSource(sessionId, recoveryId, pending.composerSource, pending.files)) {
             restoreRemoteOptimisticDraft(sessionId, {
-              clientId: `pending-review:${pending.createdAt}`,
+              clientId: recoveryId,
               text: pending.recoveryDraftDoc ?? plainTextToTiptapDoc(pending.text),
               builtInSkillIntent: pending.builtInSkillIntent,
               attachments: pending.files ?? [],
@@ -6491,15 +6499,12 @@ function CCAgentSessionContent({
         const onRemoteFirstMessageFailure = remoteDeviceId
           ? createRecoveredRemoteOptimisticFailureHandler(
               sessionId,
-              pending.text,
+              pending.composerSource,
               pending.files,
               () => {
                 remoteProjectsStore.clearPendingTitlePreview(sessionId);
                 remoteProjectsStore.clearPendingFirstSend(sessionId);
               },
-              pending.builtInSkillIntent
-                ? { builtInSkillIntent: pending.builtInSkillIntent }
-                : undefined,
             )
           : undefined;
         const delivered = await deliverRecoverableHandoff(sessionId, () =>
@@ -6522,6 +6527,7 @@ function CCAgentSessionContent({
                   ...(rejectTeamLeadInput && localTeamHandoff ? { onLocalInputRejected: rejectTeamLeadInput } : {}),
                   ...(rejectTeamLeadInput && remoteDeviceId ? { onRemoteInputRejected: rejectTeamLeadInput } : {}),
                   ...(onRemoteFirstMessageFailure ? { onRemoteOptimisticFailure: onRemoteFirstMessageFailure } : {}),
+                  ...(pending.composerSource ? { composerSource: pending.composerSource } : {}),
                   ...(firstMessageIdentity ? { firstMessageIdentity } : {}),
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -7810,7 +7816,9 @@ function CCAgentSessionContent({
 
         {creationPreview?.editAfterFailure && <div role="alert" className="flex items-center justify-center gap-2 text-13 text-muted-foreground">
           {creationPreview.failureMessage ?? t('ccAgent.draft.createSessionFailed')}
-          <Button variant="secondary" onClick={creationPreview.editAfterFailure}>{t('ccAgent.draft.directoryRecovery.edit')}</Button>
+          {!('editUnavailable' in creationPreview && creationPreview.editUnavailable) && (
+            <Button variant="secondary" onClick={creationPreview.editAfterFailure}>{t('ccAgent.draft.directoryRecovery.edit')}</Button>
+          )}
         </div>}
         {remoteLoading === 'loading' && <RemoteSessionLoading />}
         {sessionId && !remoteDeviceId && !botChatIdentity && !firstMessagePreview && !historyLoaded && !messages.length && !pendingQueue.length && (

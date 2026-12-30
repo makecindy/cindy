@@ -467,6 +467,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
         firstMessage: {
           clientId: 'client-rec-1',
           content: 'do not lose this first message',
+          composerSource: { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'do not lose this first message' }] }] } },
           createdAt: '2026-12-09T00:00:00.000Z',
           workingDir: '/deleted/project',
           attachments: [
@@ -510,7 +511,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId: id, clientId, title: 'Missing directory',
       createArgs: { id, agentKind: 'codex', workingDir: '/missing', workspaceKind: 'project', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
       firstMessage: {
-        clientId, content: 'keep my first message', createdAt: '2026-12-15T05:06:18.000Z',
+        clientId, content: 'keep my first message', composerSource: { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'keep my first message' }] }] } }, createdAt: '2026-12-15T05:06:18.000Z',
         attachments: [{
           id: 'kept-file', name: 'diagram.png', path: '/tmp/diagram.png', ext: '.png',
           size: 1024, category: 'image', mimeType: 'image/png', url: `cindy-media://blobs/${'a'.repeat(64)}.png`,
@@ -999,6 +1000,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
         firstMessage: {
           clientId: 'c1',
           content: 'must stay in worktree',
+          composerSource: { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'must stay in worktree' }] }] } },
           createdAt: '2026-12-09T00:00:00.000Z',
           workingDir: '/repo/base',
         },
@@ -1099,6 +1101,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
         createArgs,
         nowIso: '2026-12-09T00:00:00.000Z',
         logTag: 'test-dispatch-false',
+        composerSource: { text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'must restore on false dispatch' }] }] } },
       },
       'Fallback task',
       {

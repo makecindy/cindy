@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { composerSourceFromText } from '@/lib/composerSource';
 import type { Mock } from 'vitest';
 
 vi.mock('@/lib/sessionService', () => ({
@@ -175,7 +176,7 @@ describe('commitEditAndResend', () => {
       deps,
     );
     let sendArgs = (deps.sendMessage as unknown as Mock).mock.calls[0];
-    expect(sendArgs[8]).toEqual({ quotesEncoded: true });
+    expect(sendArgs[8]).toEqual({ quotesEncoded: true, composerSource: composerSourceFromText('> quoted\n\nbody', true) });
 
     const { deps: deps2 } = makeDeps();
     await commitEditAndResend(
@@ -183,7 +184,7 @@ describe('commitEditAndResend', () => {
       deps2,
     );
     sendArgs = (deps2.sendMessage as unknown as Mock).mock.calls[0];
-    expect(sendArgs[8]).toBeUndefined();
+    expect(sendArgs[8]).toEqual({ composerSource: composerSourceFromText('plain') });
   });
 
   it('原消息语义引用与 chip ranges 由编辑框确认未修改后透传到重发 opts', async () => {
@@ -209,7 +210,9 @@ describe('commitEditAndResend', () => {
       deps,
     );
     const sendArgs = (deps.sendMessage as unknown as Mock).mock.calls[0];
-    expect(sendArgs[8]).toEqual({ agentReferences, pastedTextRanges, slashCommandRanges: [] });
+    expect(sendArgs[8]).toEqual({
+      agentReferences, pastedTextRanges, slashCommandRanges: [], composerSource: composerSourceFromText('pasted body'),
+    });
   });
 
   it('session 行 workingDir 为 null 时回落到 fallbackWorkingDir', async () => {

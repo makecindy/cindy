@@ -530,10 +530,14 @@ import {
   parseUserContent,
   stringifyUserContent,
 } from '@/lib/imageRef';
-import { splitGhostDirective } from '@/cindy-brain/ghostCommand';
-import { parseChatQuoteSegments } from '@/lib/chatQuotes';
 import * as composerDraftStore from '@/lib/composerDraftStore';
-import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
+import {
+  composerSourceFromText,
+  fromOutboxComposerSource,
+  restoreComposerSource,
+  toOutboxComposerSource,
+  type ComposerSource,
+} from '@/lib/composerSource';
 import {
   clearIssueConfirmDraft,
   clearIssueConfirmDraftsForSession,
@@ -999,7 +1003,7 @@ interface RemoteOptimisticSendRecord {
   onRemoteCleared?: SendMessageOpts['onRemoteCleared'];
   onRemoteInputRejected?: SendMessageOpts['onRemoteInputRejected'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
-  recoveryFiles?: readonly AttachedFile[];
+  rematerialize?: () => void;
   attachmentUrls: string[];
   onMaterializationReady?: (queued: QueuedMessage) => void;
   onPlanModeRestore?: () => void;
@@ -1802,8 +1806,11 @@ function registerRemoteOptimisticSend(
     onRemoteAccepted: opts?.onRemoteAccepted,
     onRemoteCleared: opts?.onRemoteCleared,
     onRemoteInputRejected: opts?.onRemoteInputRejected,
-    onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
-    recoveryFiles: recoveryFiles ? [...recoveryFiles] : queued.chatMessage.retryFiles,
+    onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure ?? (opts?.composerSource
+      ? createRecoveredRemoteOptimisticFailureHandler(
+          sessionId, opts.composerSource, recoveryFiles ?? queued.chatMessage.retryFiles,
+        )
+      : undefined),
     attachmentUrls: [
       ...new Set([
         ...collectRemoteOptimisticAttachmentUrls(queued.files),
@@ -1847,6 +1854,7 @@ function registerRemoteOptimisticSend(
         ...(opts?.annotationBurnFailure === 'abort'
           ? { annotationBurnFailure: 'abort' as const }
           : {}),
+        ...toOutboxComposerSource(opts?.composerSource),
       },
     });
   }
@@ -2646,11 +2654,18 @@ function cancelRemoteOptimisticSendsForRemoteClear(
   for (const recovery of recoveries) {
     if (restored.has(recovery.clientId)) continue;
     restored.add(recovery.clientId);
+    let returned: boolean | void = false;
     try {
-      recovery.callback(recovery.clientId, undefined);
+      returned = recovery.callback(recovery.clientId, undefined);
     } catch (error) {
       log.warn('remote optimistic composer restore failed at clear boundary:', error);
     }
+    const record = remoteOptimisticSendRecords(sessionId)?.get(recovery.clientId);
+    if (returned !== false || !record) continue;
+    recordClientIds.delete(recovery.clientId);
+    record.clearGeneration = currentClearGeneration;
+    record.expectedClearBoundaryMs = clearBoundaryMs;
+    retainUnrestoredRemoteSend(sessionId, record);
   }
   for (const clientId of recordClientIds) {
     clearRemoteOptimisticSend(sessionId, clientId);
@@ -13774,6 +13789,12 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
   const delivery = record?.localDelivery;
   if (!record || !delivery || delivery.checking || record.dispatching || record.accepted
       || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
+  if (record.materializationPending) {
+    if (!record.rematerialize) return;
+    showRemoteQueueDelivery(sessionId, record);
+    record.rematerialize();
+    return;
+  }
   const deadline = record.autoRecheckUntil;
   if (!automatic) record.autoRecheckUntil = undefined;
   if (delivery.state === 'failed' && !record.needsDeliveryProof) {
@@ -13960,13 +13981,12 @@ async function dispatchRemoteOptimisticSend(
     return { kind: 'accepted' };
   } catch (error) {
     if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
-    if (isRemoteInputPreparationSupersededError(error)) {
+    const attachmentUnreadable = isUnreadableAttachmentError(error);
+    if (attachmentUnreadable && !record.needsDeliveryProof) return { kind: 'failed', error };
+    if (!attachmentUnreadable && isRemoteInputPreparationSupersededError(error)) {
       return { kind: 'failed', error: undefined };
     }
     if (record.deliveryMode === 'queue') {
-      if (isUnreadableAttachmentError(error) && !record.needsDeliveryProof) {
-        return { kind: 'failed', error };
-      }
       const refusal = remoteInputRefusalForError(error);
       if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
           && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
@@ -14082,6 +14102,18 @@ async function dispatchRemoteOptimisticSend(
   }
 }
 
+function retainUnrestoredRemoteSend(sessionId: string, record: RemoteOptimisticSendRecord): void {
+  const { clientId } = record.queued;
+  clearSteerPlanModeIntent(sessionId, clientId);
+  record.deliveryMode = 'queue';
+  record.autoRecheckUntil = undefined;
+  void persistRemoteDispatchState(
+    sessionId, clientId, record.deviceId, record.expectedClearBoundaryMs, 'failed', record.needsDeliveryProof === true,
+  );
+  showRemoteQueueDelivery(sessionId, record, { state: 'failed' });
+  if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
+}
+
 function settleRemoteOptimisticFailure(sessionId: string, clientId: string, error?: unknown): void {
   traceRemoteSendDropped(clientId);
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
@@ -14098,21 +14130,20 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
     restorePlanMode?.();
   }
   if (record?.composerResolvedOptimistically && isDataOwnerGenerationCurrent(record.dataOwner)) {
+    let returned: boolean | void = false;
     try {
-      const onFailure =
-        record.onRemoteOptimisticFailure ??
-        (isAnnotationBurnInError(error) || isUnreadableAttachmentError(error)
-          ? createRecoveredRemoteOptimisticFailureHandler(
-              sessionId,
-              splitGhostDirective(record.queued.text)?.body ?? record.queued.text,
-              record.recoveryFiles ?? record.queued.chatMessage.retryFiles,
-              undefined,
-              { quotesEncoded: record.queued.chatMessage.quotesEncoded === true },
-            )
-          : undefined);
-      onFailure?.(clientId, error);
+      returned = record.onRemoteOptimisticFailure
+        ? record.onRemoteOptimisticFailure(clientId, error)
+        : !isAnnotationBurnInError(error) && !isUnreadableAttachmentError(error);
     } catch (restoreError) {
       log.warn('remote optimistic composer restore failed:', restoreError);
+    }
+    if (returned === false) {
+      retainUnrestoredRemoteSend(sessionId, record);
+      if (error !== undefined) {
+        setState(sessionId, (s) => ({ ...s, ...transientBannerErrorPatch(remoteErrorMessageForBanner(error)) }));
+      }
+      return;
     }
   }
   clearSteerPlanModeIntent(sessionId, clientId);
@@ -14233,14 +14264,10 @@ function resumeRemoteOptimisticSends(sessionId?: string): void {
 
 export function createRecoveredRemoteOptimisticFailureHandler(
   sessionId: string,
-  content: string,
+  source: ComposerSource | undefined,
   files: readonly AttachedFile[] | undefined,
   onAfterRestore?: () => void,
-  options?: {
-    builtInSkillIntent?: composerDraftStore.RemoteOptimisticDraftFragment['builtInSkillIntent'];
-    quotesEncoded?: boolean;
-  },
-): (clientId: string, error?: unknown) => void {
+): (clientId: string, error?: unknown) => boolean | void {
   return (clientId: string, error?: unknown) => {
     if (
       isRemoteOptimisticSessionPurgedError(error) ||
@@ -14248,35 +14275,9 @@ export function createRecoveredRemoteOptimisticFailureHandler(
     ) {
       return;
     }
-    const text = options?.quotesEncoded
-      ? quoteSegmentsToComposerDocument(parseChatQuoteSegments(content))
-      : content.trim().length > 0
-        ? composerDraftStore.plainTextToTiptapDoc(content)
-        : null;
-    const attachments = files ? [...files] : [];
-    const builtInSkillIntent = options?.builtInSkillIntent;
-    if (text || attachments.length > 0 || builtInSkillIntent) {
-      if (typeof composerDraftStore.flushDraft === 'function') {
-        composerDraftStore.flushDraft(sessionId);
-      }
-      if (typeof composerDraftStore.restoreRemoteOptimisticDraft === 'function') {
-        composerDraftStore.restoreRemoteOptimisticDraft(sessionId, {
-          clientId,
-          text,
-          ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
-          attachments,
-          browserComments: [],
-        });
-      } else {
-        composerDraftStore.saveDraft(sessionId, {
-          text,
-          ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
-          attachments,
-          browserComments: [],
-        });
-      }
-    }
+    if (!restoreComposerSource(sessionId, clientId, source, files)) return false;
     onAfterRestore?.();
+    return true;
   };
 }
 
@@ -14321,11 +14322,10 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     { clientId: record.queued.clientId, createdAt: record.queued.createdAt },
   );
   const needsMaterialize = needsAnnotationMaterialize(files);
-  const onRecoveredFailure = createRecoveredRemoteOptimisticFailureHandler(
-    sessionId,
-    record.queued.content,
-    files,
-  );
+  const composerSource = fromOutboxComposerSource(record.queued.composerSource, files);
+  const onRecoveredFailure = createRecoveredRemoteOptimisticFailureHandler(sessionId, composerSource, files);
+  let expectedClearBoundaryMs = record.expectedClearBoundaryMs;
+  let failed = record.state === 'failed';
   const knownBoundary = observedRemoteInputClearBoundary(sessionId);
   if (
     awaitingProof &&
@@ -14336,10 +14336,14 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     (record.expectedClearBoundaryMs === null ||
       (typeof record.expectedClearBoundaryMs === 'number' && record.expectedClearBoundaryMs < knownBoundary))
   ) {
-    onRecoveredFailure(record.clientId);
-    remoteProjectsStore.settleOutboxOrigin(sessionId, record.clientId);
-    removeRemoteOutboxMessage(sessionId, record.clientId);
-    return;
+    if (onRecoveredFailure(record.clientId) !== false) {
+      remoteProjectsStore.settleOutboxOrigin(sessionId, record.clientId);
+      removeRemoteOutboxMessage(sessionId, record.clientId);
+      return;
+    }
+    failed = true;
+    expectedClearBoundaryMs = knownBoundary;
+    void persistRemoteDispatchState(sessionId, record.clientId, record.deviceId, knownBoundary, 'failed', true);
   }
   markLocalSentUserMessage(sessionId, queued.clientId);
   const remoteRecord = registerRemoteOptimisticSend(
@@ -14349,8 +14353,9 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     record.deliveryMode,
     dataOwner,
     nextRemoteOptimisticRecoverySequence++,
-    record.expectedClearBoundaryMs,
+    expectedClearBoundaryMs,
     {
+      composerSource,
       onRemoteOptimisticFailure: onRecoveredFailure,
       onRemoteInputRejected: () => releaseRejectedLeadInputRequirement(sessionId, record.clientId),
     },
@@ -14359,10 +14364,8 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     true,
   );
   remoteRecord.composerResolvedOptimistically = true;
-  if (awaitingProof) {
-    remoteRecord.needsDeliveryProof = true;
-    remoteRecord.localDelivery = { state: 'unconfirmed' };
-  }
+  if (awaitingProof) remoteRecord.needsDeliveryProof = true;
+  if (awaitingProof || failed) remoteRecord.localDelivery = { state: failed ? 'failed' : 'unconfirmed' };
   const current = getOrCreateState(sessionId);
   const waitingForPrevious =
     firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
@@ -14403,7 +14406,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
           },
     );
   }
-  if (needsMaterialize && files) {
+  const materialize = () => {
     const stripAnnotationMeta = isRemoteMediaSession(sessionId);
     let fellBack = false;
     void materializeAnnotatedAttachmentsForSend(files, sessionId, {
@@ -14437,6 +14440,10 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
       .catch((error) => {
         failRemoteOptimisticMaterialization(sessionId, queued.clientId, error);
       });
+  };
+  if (needsMaterialize) {
+    remoteRecord.rematerialize = materialize;
+    if (!failed) materialize();
     return;
   }
   pumpRemoteOptimisticSendsAfterCurrent(sessionId);
@@ -17585,8 +17592,9 @@ type SendMessageOpts = {
   onRemoteAccepted?: () => void;
   onRemoteCleared?: (delivered: boolean) => void;
   onRemoteInputRejected?: () => void;
-  onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+  onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => boolean | void;
   annotationBurnFailure?: 'abort';
+  composerSource?: ComposerSource;
 };
 
 function isRemoteMediaSession(sessionId: string): boolean {
@@ -18119,8 +18127,9 @@ function steerMessage(
     slashCommandRanges?: SlashCommandRange[];
     beforeEnqueue?: () => Promise<boolean>;
     onInputCreated?: (clientId: string) => void;
-    onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+    onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => boolean | void;
     annotationBurnFailure?: 'abort';
+    composerSource?: ComposerSource;
   },
 ): Promise<boolean> {
   if (!sessionId || (!text.trim() && (!files || files.length === 0)) || !workingDir) {
@@ -18276,8 +18285,9 @@ async function steerMessageCore(
     slashCommandRanges?: SlashCommandRange[];
     beforeEnqueue?: () => Promise<boolean>;
     onInputCreated?: (clientId: string) => void;
-    onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+    onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => boolean | void;
     annotationBurnFailure?: 'abort';
+    composerSource?: ComposerSource;
   },
   clearGenerationAtStart = 0,
   imageOwner: DataOwnerGeneration = getDataOwnerGeneration(),
@@ -18509,6 +18519,7 @@ async function resendBlockedMessage(
           ? { slashCommandRanges: opts.slashCommandRanges }
           : {}),
         ...(typeof retryPlanMode === 'boolean' ? { planMode: retryPlanMode } : {}),
+        composerSource: composerSourceFromText(newText, opts?.quotesEncoded),
       };
       const dispatched = await sendMessage(
         sessionId,
@@ -18519,7 +18530,7 @@ async function resendBlockedMessage(
         row.workingDir,
         msg.retryFiles,
         msg.retryMentions,
-        Object.keys(sendOpts).length > 0 ? sendOpts : undefined,
+        sendOpts,
       );
       if (!dispatched) throw new Error('resendBlockedMessage: enqueue failed');
     } catch (err) {

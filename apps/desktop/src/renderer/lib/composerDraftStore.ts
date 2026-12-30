@@ -1538,7 +1538,8 @@ export function restoreRemoteOptimisticDraft(
 
   let restoredText = currentText;
   let restoredIntent = baseDraft.builtInSkillIntent;
-  if (opts?.textAfterCurrent && tiptapDocHasContent(fragment.text) && tiptapDocHasContent(currentText)) {
+  const keepsCurrentSkill = recovery.textPrefix.length === 0 && baseDraft.builtInSkillIntent !== undefined;
+  if ((opts?.textAfterCurrent || keepsCurrentSkill) && tiptapDocHasContent(fragment.text) && tiptapDocHasContent(currentText)) {
     restoredText = insertComposerDocumentForRestore(currentText!, fragment.text!).document;
   } else if (tiptapDocHasContent(fragment.text)) {
     if (recovery.textPrefix.length === 0) restoredIntent = fragment.builtInSkillIntent;

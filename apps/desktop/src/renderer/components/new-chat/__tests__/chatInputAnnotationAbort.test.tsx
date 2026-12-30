@@ -2013,6 +2013,7 @@ it('restores text, attachments and strokes after an aborted annotated send', asy
   const [, , , , sentFiles, , sendOpts] = onSend.mock.calls[0];
   expect(sendOpts).toEqual(expect.objectContaining({ annotationBurnFailure: 'abort' }));
   expect(sentFiles).toEqual([expect.objectContaining({ id: 'tray-annotated', annotationStrokes: strokes })]);
+  expect(JSON.stringify(sendOpts.composerSource.text)).toContain('Look at the circled button');
 
   await waitFor(() => expect(h.editor!.getText().trim()).toBe('Look at the circled button'));
   expect(clearFiles).toHaveBeenCalled();
@@ -2050,6 +2051,7 @@ it('rechecks the built-in creator on every restored-task retry', async () => {
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
   expect(onSend.mock.calls[0][0]).toBe('/cindy:cindy-plugin-creator Make a plugin');
   expect(onSend.mock.calls[0][6].builtInSkillIntent).toEqual({ ...intent, commandName: 'cindy:cindy-plugin-creator' });
+  expect(onSend.mock.calls[0][6].composerSource).toMatchObject({ builtInSkillIntent: intent, text: plainTextToTiptapDoc(text) });
   expect(h.listAgentSkills).toHaveBeenCalledWith('claude-code', { workingDir: '/fixture/worktree', forceReload: true });
   await waitFor(() => expect(h.editor?.getText().trim()).toBe(text));
   expect(getDraft('composer-regression')?.builtInSkillIntent).toEqual(intent);
