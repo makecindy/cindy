@@ -312,6 +312,7 @@ export interface SchedulerHookScriptService {
     workingDir?: string;
     currentCommand?: string;
     keepCurrentLocation?: boolean;
+    timeoutMs?: number;
     providerId?: string;
     agentKind?: AgentKind;
     model?: string;

@@ -390,7 +390,16 @@ import { resolveConnectedDefaultProviderIdForModel } from '../maker-host/provide
 import { bindGroupFastPolicy } from '../provider-group/fastPolicyRuntime.js';
 import { resolveConfiguredContextWindow, resolveDesktopHandoffWindow, contextWindowBudgetChangesEffectiveWindow, resolveDesktopModelContextProviderId, resolveSessionContextWindowBounds, readStoredSessionContextWindowBudget } from '../maker-host/model-context-settings.js';
 import { contextWindowBudgetSettledElsewhere } from '../maker-host/sessionContextBudgetCore.js';
-import { resolveRemoteSessionContextWindowBounds, resolveSessionContextWindowCompactionPercent } from './sessionContextWindowControl.js';
+import {
+  resolveRemoteSessionContextWindowBounds,
+  resolveRequestedSessionContextWindowProviderId,
+  resolveSessionContextWindowBoundsAcrossCatalogs,
+  resolveSessionContextWindowCompactionPercent,
+} from './sessionContextWindowControl.js';
+import {
+  getDesktopProviderLastConfirmedCatalog,
+  getDesktopProviderModelAccessCatalog,
+} from '../maker-host/subscriptionPoolCatalog.desktop.js';
 import { isSessionContextWindowBudgetCustomized, readSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
 import { MAX_CONTEXT_WINDOW_BUDGET, MIN_CONTEXT_WINDOW_BUDGET } from '../../shared/sessionContextWindowBudget.js';
 import { getCodexHome } from '../maker-host/auth-adapters.js';
@@ -1429,6 +1438,7 @@ import {
 import { registerPrecreatedWorktreeDiscardHandler } from './precreatedWorktreeDiscardHandler.js';
 import { registerNewMakerWorktreePreferenceHandler } from './newMakerWorktreePreferenceHandler.js';
 import { registerNewMakerWorktreeBranchPreferenceHandler } from './newMakerWorktreeBranchPreferenceHandler.js';
+import { checkWorktreeSparseProfileArg } from '@cindy/maker-shared/worktree-paths';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { isInSystemTemporaryDirectory } from '../worktree/temporaryLocation.js';
 import { handoffSourceResolvers } from './handoffSourceResolvers.js';
@@ -5008,6 +5018,7 @@ type SendToSessionInternalResult =
       steerFallbackReason?: SessionHandoffSteerFallbackReason;
       worktreePath?: string | null;
       worktreeBaseRef?: string;
+      worktreeSparseProfile?: string;
       worktreeBaseStaleReason?: string;
       worktreeTemporaryLocation?: true;
       worktreeMultiboxWarnings?: string[];
@@ -5237,6 +5248,7 @@ interface OrcaCollabService {
     title?: string;
     useWorktree?: boolean;
     baseRef?: string;
+    sparseProfile?: string;
     projectDir?: string | null;
     workingDir?: string;
     execution?: Omit<SendToSessionExecutionOverrides, 'agentKind'> & { agentKind?: EngineKind };
@@ -9353,7 +9365,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         );
       }
     }).then(() => refreshActiveModelContextSettings({
-      targets, inferProviderId: (model, agent) => resolveDesktopModelContextProviderId(getActiveCatalog(), agent, null, model),
+      targets, inferProviderId: (model, agent) => resolveDesktopModelContextProviderId(getDesktopProviderModelAccessCatalog(), agent, null, model),
       withSessionLock: withSendToSessionLock,
       applyPiRefresh: applyPiModelSettingsRefresh,
       hasPendingSelection: (sessionId) => {
@@ -9371,7 +9383,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   configureAdditionalModelRuntime({ pricingChanged: broadcastReferenceModelPricing, refreshTools: async () => { await refreshCodexMcpEnvironment({ restartCodex: restartCodexAfterAuthModeChange, shutdownCodexEnvironment, onDeferred: () => deferredCodexRestartHolder?.schedule('Codex Browser capability routing changed'), logger: log }); }, refreshContext: () => refreshContextSettings(), accessChanged: () => { broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); } });
   const contextWindowBudgetReconcile = createSessionContextWindowBudgetReconcile({
-    getMakerIfReady, readStoredSessionContextWindowBudget, contextWindowBudgetChangesEffectiveWindow,
+    getMakerIfReady, getCatalog: () => getDesktopProviderModelAccessCatalog(), readStoredSessionContextWindowBudget, contextWindowBudgetChangesEffectiveWindow,
     getPendingCredentialSwitchTarget, registerPendingCredentialSwitchForSession, runtimeMutationDeps, log,
   });
   sessionContextWindowBudgetApplier = contextWindowBudgetReconcile.sessionContextWindowBudgetApplier;
@@ -15891,6 +15903,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     title?: string;
     useWorktree?: boolean;
     baseRef?: string;
+    sparseProfile?: string;
     projectDir?: string | null;
     workingDir?: string;
     execution?: Omit<SendToSessionExecutionOverrides, 'agentKind'> & { agentKind?: EngineKind };
@@ -16227,6 +16240,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return { ok: false, errorCode: 'INVALID_ARGS', message: checkedBaseRef.message };
       }
       const baseRef = checkedBaseRef.value;
+      const { sparseProfile } = params;
+      const profileFailure = checkWorktreeSparseProfileArg(sparseProfile, useWorktree);
+      if (profileFailure) return profileFailure;
       let createdPreviewSessionId: string | null = null;
       let createdPreviewClientId: string | null = null;
       let createdPreviewStarted = false;
@@ -16432,6 +16448,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 },
                 effectiveDispatcherId,
                 resolvedWorkDir,
+                sparseProfile,
               );
               if (callerSignal?.aborted) return cancelledResult();
               if (preflight.baseRepo === null) {
@@ -16460,9 +16477,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                     },
                     effectiveDispatcherId,
                     resolvedWorkDir,
-                    baseRef || callerSignal
+                    baseRef || sparseProfile || callerSignal
                       ? {
                           ...(baseRef ? { sourceRef: baseRef } : {}),
+                          ...(sparseProfile ? { sparseProfile } : {}),
                           ...(callerSignal ? { signal: callerSignal } : {}),
                         }
                       : undefined,
@@ -16518,6 +16536,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               baseRepo: asyncWorktreePreflight.baseRepo,
               workingDir: asyncWorktreePreflight.workingDir,
               dispatcherSessionId: asyncWorktreePreflight.dispatcherSessionId,
+              ...(sparseProfile ? { sparseProfile } : {}),
               ...(asyncWorktreePreflight.sourceRef ? { sourceRef: asyncWorktreePreflight.sourceRef } : {}),
               ...(callerSignal ? { callerSignal } : {}),
             });
@@ -16612,6 +16631,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   agentKind: inherited.agentKind,
                   wakeKind: 'provisioning',
                   worktreeStatus: 'provisioning',
+                  ...(sparseProfile ? { worktreeSparseProfile: sparseProfile } : {}),
                   targetTitle: newTitle,
                   targetLastUserSendAt: null,
                   queuedMessageId: clientId,
@@ -16679,6 +16699,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 targetLastUserSendAt: null,
                 worktreePath: provOutcome.meta.path,
                 worktreeBaseRef: provOutcome.meta.sourceBranch,
+                ...(provOutcome.meta.sparseProfile ? { worktreeSparseProfile: provOutcome.meta.sparseProfile } : {}),
                 ...(provOutcome.staleBaseReason ? { worktreeBaseStaleReason: provOutcome.staleBaseReason } : {}),
                 ...(await isInSystemTemporaryDirectory(provOutcome.meta.baseRepo) ? { worktreeTemporaryLocation: true as const } : {}),
                 ...(provOutcome.meta.multiboxWarnings?.length ? { worktreeMultiboxWarnings: provOutcome.meta.multiboxWarnings } : {}),
@@ -16968,6 +16989,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           worktreePath: handoffWorktree?.meta.path ?? null,
           ...(handoffWorktree ? {
             worktreeBaseRef: handoffWorktree.meta.sourceBranch,
+            ...(handoffWorktree.meta.sparseProfile ? { worktreeSparseProfile: handoffWorktree.meta.sparseProfile } : {}),
             ...(handoffWorktree.staleBaseReason ? { worktreeBaseStaleReason: handoffWorktree.staleBaseReason } : {}),
             ...(await isInSystemTemporaryDirectory(handoffWorktree.meta.baseRepo) ? { worktreeTemporaryLocation: true as const } : {}),
             ...(handoffWorktree.meta.multiboxWarnings?.length ? { worktreeMultiboxWarnings: handoffWorktree.meta.multiboxWarnings } : {}),
@@ -18074,23 +18096,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         readLocalPluginEngineSettings: pluginEngineSettingsOf,
         readRemotePluginEngines: (id) => readOfferedRemotePluginEngines(id),
       }),
-      prepareWorktree: async (id, directory, baseRef, signal) => {
+      prepareWorktree: async (id, directory, baseRef, signal, sparseProfile) => {
         const prepared = await prepareHandoffWorktree({
           getForSession: worktreeManager.getForSession, listAll: worktreeManager.listAll,
           detectCwd: worktreeManager.detectCwd, suggestName: worktreeManager.suggestName,
           listBranches: worktreeManager.listBranches, resolveCommit: worktreeManager.revParseCommit,
           createWorktree: worktreeManager.createWorktreeForHandoff, createId: () => id,
           ...handoffSourceResolvers,
-        }, undefined, directory, baseRef || signal
-          ? { ...(baseRef ? { sourceRef: baseRef } : {}), ...(signal ? { signal } : {}) }
+        }, undefined, directory, baseRef || signal || sparseProfile
+          ? { ...(baseRef ? { sourceRef: baseRef } : {}), ...(sparseProfile ? { sparseProfile } : {}), ...(signal ? { signal } : {}) }
           : undefined);
         return prepared.ok
-          ? { ok: true, path: prepared.meta.path, baseRef: prepared.meta.sourceBranch,
+          ? { ok: true, path: prepared.meta.path, baseRef: prepared.meta.sourceBranch, sparseProfile: prepared.meta.sparseProfile,
             ...(prepared.staleBaseReason ? { staleBaseReason: prepared.staleBaseReason } : {}) }
           : { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: prepared.message };
       },
       discardWorktree: id => worktreeManager.removeWorktreeForSession(id),
-      preflightWorktree: async (directory) => {
+      preflightWorktree: async (directory: string, sparseProfile?: string) => {
         const res = await resolveHandoffBaseRepo(
           {
             getForSession: worktreeManager.getForSession,
@@ -18099,12 +18121,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           },
           undefined,
           directory,
+          sparseProfile,
         );
         return res.baseRepo !== null
           ? { ok: true, baseRepo: res.baseRepo }
           : { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: res.message };
       },
-      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir, sourceRef, signal }) => {
+      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir, sourceRef, sparseProfile, signal }) => {
         if (!handoffProvisioningHolder) {
           return { state: 'failed', message: 'Worktree provisioning service is unavailable' };
         }
@@ -18113,9 +18136,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           baseRepo,
           workingDir,
           ...(sourceRef ? { sourceRef } : {}),
+          ...(sparseProfile ? { sparseProfile } : {}),
           ...(signal ? { callerSignal: signal } : {}),
         });
-        if (outcome.state === 'ready') return { state: 'ready', path: outcome.meta.path, baseRef: outcome.meta.sourceBranch, staleBaseReason: outcome.staleBaseReason };
+        if (outcome.state === 'ready') return { state: 'ready', path: outcome.meta.path, baseRef: outcome.meta.sourceBranch, sparseProfile: outcome.meta.sparseProfile, staleBaseReason: outcome.staleBaseReason };
         if (outcome.state === 'failed') return { state: 'failed', message: outcome.message, ...(outcome.cancelled ? { cancelled: true as const } : {}) };
         return { state: 'provisioning' };
       },
@@ -23645,7 +23669,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agent: read.agent,
           providerId,
           modelId: read.modelId,
-          catalog: getActiveCatalog(),
+          catalog: getDesktopProviderModelAccessCatalog(),
           settledElsewhere: read.settledElsewhere,
         }),
       };
@@ -25878,7 +25902,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : resolveDesktopHandoffWindow(sessionId, { ...route, agentKind: dbToMakerAgentKind(route.agentKind) }),
     resolveVerifiedWindow: (agentKind, modelId, providerId) => {
       if (agentKind === 'acp') return null;
-      const catalog = getActiveCatalog();
+      const catalog = getDesktopProviderModelAccessCatalog();
       const makerAgentKind = dbToMakerAgentKind(agentKind);
       return resolveConfiguredContextWindow(catalog, makerAgentKind, providerId, modelId, undefined, 'required');
     },
@@ -30157,12 +30181,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       .where(eq(sessions.id, sessionId))
       .limit(1);
     if (!requestedRoute && isPluginEngineKind(row?.agentKind)) return null;
+    const savedAgent = dbToMakerAgentKind(row?.agentKind);
     const agent = requestedRoute
       ? requestedRoute.agent!
-      : dbToMakerAgentKind(row?.agentKind);
-    const providerId = requestedRoute
-      ? (requestedRoute.providerId ?? null)
-      : (getSessionProvider(sessionId) ?? row?.providerId ?? null);
+      : savedAgent;
+    const providerId = resolveRequestedSessionContextWindowProviderId({
+      requestedRoute,
+      savedAgent,
+      savedModel: row?.model ?? null,
+      liveProviderId: getSessionProvider(sessionId) ?? null,
+      savedProviderId: row?.providerId ?? null,
+    });
     const modelId = requestedRoute?.model ?? row?.model ?? null;
     if (!modelId) return null;
     const budget = readSessionContextWindowBudget(sessionId);
@@ -30188,13 +30217,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: true };
     }
-    const bounds = resolveSessionContextWindowBounds({
-      catalog: getActiveCatalog(),
-      agent,
-      providerId,
-      modelId,
-      budget,
-      budgetCustomized,
+    const bounds = resolveSessionContextWindowBoundsAcrossCatalogs({
+      catalogs: [getDesktopProviderModelAccessCatalog, getDesktopProviderLastConfirmedCatalog],
+      resolve: (catalog) => resolveSessionContextWindowBounds({
+        catalog,
+        agent,
+        providerId,
+        modelId,
+        budget,
+        budgetCustomized,
+      }),
     });
     return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: false };
   }

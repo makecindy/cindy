@@ -407,6 +407,9 @@
       "moved": "已從 {{from}} 移到 {{to}}",
       "modelChanged": "這裡沒有 {{from}}，改用 {{to}} 繼續",
       "anotherComputer": "另一台電腦"
+    },
+    "headerChip": {
+      "waiting": "待移至 {{name}}"
     }
   },
   "taskMigration": {
@@ -12269,6 +12272,9 @@
         "keepCurrent": "沿用目前範圍",
         "requireOne": "請至少選擇一個部門或成員",
         "tooMany": "{{kind}}最多 {{max}} 項，目前 {{count}} 項，請先刪減。",
+        "payloadTooLarge": "可見範圍超過 512 KiB，請減少選取的項目後再試。",
+        "previousPage": "上一頁",
+        "nextPage": "下一頁",
         "notFound": "找不到",
         "ambiguous": "有多個同名，請在選擇器裡選",
         "unresolvedLabel": "未對上的名稱",
@@ -13151,6 +13157,9 @@
           "line": "連線反覆中斷",
           "title": "連線反覆中斷又重新連上",
           "body": "先檢查網路。一直這樣的話，重新啟動 Cindy。"
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 註冊未通過驗證"
         },
         "relay-down": {
           "state": "這台電腦，只剩直連",
@@ -23946,6 +23955,17 @@
     "max": "最高",
     "ultra": "極致",
     "persistent": "持久"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "快速回應，輕度推理",
+      "medium": "速度與思考品質均衡",
+      "high": "更深推理，適合較複雜任務",
+      "xhigh": "大幅加深推理，適合高難度問題",
+      "max": "單 Agent 最深思考，不主動拆分 Subagent",
+      "ultra": "自動拆分 Subagent 平行分工，適合複雜多步任務",
+      "persistent": "超長自主推進複雜任務，不主動拆分 Subagent"
+    }
   },
   "scheduler": {
     "piModelSelection": {
