@@ -253,6 +253,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
           member.memberKey,
           now + (decision.cause === 'usage-limit' && model ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS),
           scopedModel,
+          decision.cause,
         );
       }
       return config.autoSwitch;
@@ -282,7 +283,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
           : now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
         const scopedModel = decision.cause === 'usage-limit' || decision.cause === 'overload' ? model : undefined;
         deps.scope().router.markCooling(providerId, member.memberKey,
-          scopedModel ? until : Math.min(until, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS), scopedModel);
+          scopedModel ? until : Math.min(until, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS), scopedModel, decision.cause);
       }
       return config.autoSwitch;
     },

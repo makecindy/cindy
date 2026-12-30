@@ -733,7 +733,8 @@
           "amount": "Geschätzte Kosten"
         },
         "estimateNote": "Die Beträge werden anhand lokaler Einheitspreise geschätzt und spiegeln nicht die tatsächliche Rechnung des Anbieters wider.",
-        "moreAria": "Weitere Aktionen für {{name}}"
+        "moreAria": "Weitere Aktionen für {{name}}",
+        "statusPendingAcceptance": "Ausstehend"
       },
       "removeConfirm": {
         "title": "Freigabe für {{name}} entfernen?",
@@ -961,7 +962,10 @@
       "rejectedTitle": "Freigabeanfrage abgelehnt",
       "rejectedBody": "{{name}} hat die Freigabe von {{provider}} abgelehnt",
       "reshareTitle": "Neue Nutzungsanfrage",
-      "reshareBody": "{{name}} möchte deinen freigegebenen Anbieter {{provider}} über die Computergruppe von {{owner}} nutzen"
+      "reshareBody": "{{name}} möchte deinen freigegebenen Anbieter {{provider}} über die Computergruppe von {{owner}} nutzen",
+      "invitationTitle": "{{name}} hat dich eingeladen, {{provider}} zu nutzen",
+      "invitationMultipleTitle": "{{count}} Remote-Anbieter warten auf Aktivierung",
+      "invitationBody": "Klicken, um Einstellungen → Modellanbieter zum Aktivieren zu öffnen"
     },
     "runLimits": {
       "title": "Limits für Remote-Aufgaben",
@@ -1020,6 +1024,56 @@
       "updated": "Aktualisiert {{time}}",
       "usageTitle": "Nutzungsdetails",
       "allowUsageDescription": "Wenn diese Option aktiviert ist, können alle, die diesen freigegebenen Anbieter nutzen, die Anzeigenamen der freigebenden Person und aller anderen Benutzer sowie deren detaillierten Nutzungsverlauf sehen."
+    },
+    "custody": {
+      "title": "Verwaltung über die Unternehmenskonsole",
+      "rowTitle": "In der Unternehmenskonsole verwalten",
+      "disabledHint": "Standardmäßig kannst nach dem Aktivieren nur du diese Freigabe in der Konsole verwalten. Du kannst Organisationsmitglieder direkt hinzufügen oder Kolleginnen und Kollegen als Mitverwaltende einladen.",
+      "activeSummaryEmpty": "Keine Mitverwaltenden hinzugefügt · Synchronisiert nur das lokal verbleibende Kontingent",
+      "activeSummaryOne": "Mitverwaltend: {{name}} · Synchronisiert nur das lokal verbleibende Kontingent",
+      "activeSummaryMany": "Mitverwaltende: {{name}} ({{count}} insgesamt) · Synchronisiert nur das lokal verbleibende Kontingent",
+      "remoteOnlyHint": "Aktiviere oder deaktiviere die Konsolenverwaltung auf „{{deviceName}}“.",
+      "openConsole": "Unternehmenskonsole öffnen",
+      "enableFailed": "Konsolenverwaltung konnte nicht aktiviert werden. Erneut versuchen.",
+      "disableFailed": "Konsolenverwaltung konnte nicht beendet werden. Erneut versuchen.",
+      "openConsoleFailed": "Unternehmenskonsole konnte nicht geöffnet werden. Erneut versuchen.",
+      "stopConfirm": {
+        "title": "Konsolenverwaltung für „{{provider}}“ beenden?",
+        "description": "Mitverwaltende verlieren den Zugriff und der Kontingent-Schnappschuss in der Konsole wird gelöscht. Bestehende Mitglieder bleiben erhalten. Entferne Mitglieder zuerst, falls dieser Computer nicht mehr verwendet wird.",
+        "confirm": "Verwaltung beenden"
+      },
+      "legacyDisabledHint": "Die Verwaltung über die Unternehmenskonsole ist im aktuellen Verbindungsmodus nicht verfügbar. Erlaube kompatible Verbindungen.",
+      "legacyDisabledActiveHint": "Kompatible Verbindungen sind im aktuellen Verbindungsmodus deaktiviert, daher sind neue Mitglieder und Freigabelinks nicht verfügbar. Beende die Verwaltung oder erlaube kompatible Verbindungen.",
+      "legacyDisabledError": "Dieser Verbindungsmodus blockiert die Verwaltung über die Unternehmenskonsole und kompatible Links für gehostete Anbieter. Erlaube zuerst kompatible Verbindungen.",
+      "desktopDeviceRequired": "Aktiviere die Konsolenverwaltung auf einem registrierten Desktop-Computer.",
+      "featureDisabled": "Die Verwaltung über die Unternehmenskonsole ist für diese Organisation nicht aktiviert.",
+      "alreadyStopped": "Die Verwaltung über die Unternehmenskonsole ist bereits beendet.",
+      "rateLimited": "Zu viele Anfragen. Später erneut versuchen.",
+      "permissionDenied": "Keine Berechtigung zum Ändern dieser Einstellung.",
+      "unavailable": "Der Verwaltungsdienst ist derzeit nicht verfügbar. Erneut versuchen.",
+      "loadFailed": "Status der Konsolenverwaltung konnte nicht geladen werden.",
+      "retry": "Erneut versuchen",
+      "existingMembersHint": "{{count}} bestehende Nutzende bleiben unberührt und erscheinen zusammen in deiner Verwaltungsliste."
+    },
+    "invitation": {
+      "title": "{{name}} hat dich eingeladen, {{provider}} zu nutzen. Aktivieren?",
+      "factAutoRoute": "Nach dem Aktivieren erscheint der Anbieter in der Modellliste und kann automatisch gewählt werden; du kannst jederzeit austreten",
+      "factAutoRouteDetail": "Wenn du jetzt überspringst, bleibt er deaktiviert, bis du ihn unter Einstellungen → Modellanbieter aktivierst.",
+      "ownerPausedHint": "Die Freigabe wurde pausiert. Nach dem Aktivieren steht sie bereit, sobald sie fortgesetzt wird.",
+      "decline": "Ablehnen",
+      "later": "Nicht jetzt",
+      "enable": "Aktivieren",
+      "pendingBadge": "Ausstehend",
+      "detailHeading": "Noch nicht aktiviert",
+      "detailDescription": "Standardmäßig deaktiviert, bis du aktivierst — erscheint nicht in der Modellliste und wird nicht automatisch gewählt. Nach dem Aktivieren laufen Aufgaben auf dem Computer von {{name}}, und Unterhaltungen sowie von der KI gelesene Dateien werden dort verarbeitet und gespeichert.",
+      "donePausedTitle": "{{provider}} von {{name}} aktiviert",
+      "donePausedDescription": "Die Freigabe ist derzeit pausiert. Sobald sie fortgesetzt wird, erscheint sie in der Modellliste.",
+      "enabledToast": "{{provider}} von {{name}} aktiviert",
+      "enabledPausedToast": "{{provider}} von {{name}} aktiviert — verfügbar nach Fortsetzung",
+      "declinedToast": "{{provider}} von {{name}} abgelehnt",
+      "toastMultiple": "{{count}} Remote-Anbieter warten auf Aktivierung",
+      "toastAction": "Ansehen",
+      "revokedToast": "Diese Einladung ist nicht mehr verfügbar."
     }
   },
   "providerGroup": {
@@ -1749,6 +1803,8 @@
     "PRECONDITION_FAILED": "Diese Aktion ist im aktuellen Zustand nicht verfügbar. Versuch es erneut.",
     "PROVIDER_GROUP_CHANGED": "Die Computergruppe wurde an anderer Stelle geändert, daher wurde diese Aktion nicht angewendet. Überprüfe die aktuellen Einstellungen und versuch es erneut.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Modell nicht gewechselt. Cindy kann die bisherige Kontextnutzung nicht ermitteln und daher nicht prüfen, ob der Kontext in das Zielmodell passt. Behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
+    "MODEL_CONTEXT_LIMIT_SMALLER_WINDOW": "Nicht gespeichert. Das kleinere Kontextfenster reicht für eine Aufgabe mit diesem Modell kaum aus. Komprimiere den Kontext in dieser Aufgabe und versuche es erneut.",
+    "MODEL_CONTEXT_LIMIT_HIGH_USAGE": "Nicht gespeichert. Eine Aufgabe mit diesem Modell hat ihr Kontextfenster fast ausgeschöpft. Komprimiere den Kontext in dieser Aufgabe und versuche es erneut.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modell nicht gewechselt: Cindy kann das Kontextfenster des aktuellen Modells nicht überprüfen. Prüfe bei einem benutzerdefinierten Modell die Einstellung für das Kontextfenster. Falls sie sich nicht ändern lässt, behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modell nicht gewechselt: Cindy kann das Kontextfenster des Zielmodells nicht überprüfen. Öffne bei einem benutzerdefinierten Modell auf dem Computer, auf dem die Verbindung eingerichtet ist, „Einstellungen → Anbieter“, wähle die Verbindung aus und trage beim Modell unter „Erweiterte Einstellungen“ als „Kontextlimit“ das tatsächliche Kontextfenster ein. Wähle das Modell dann erneut. Falls sich der Wert nicht ändern lässt, wähle ein anderes Modell oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modell nicht gewechselt: Diese Remote-Aufgabe kann ihren Kontext nicht sicher für das kleinere Fenster vorbereiten. Behalte das aktuelle Modell bei oder wähle das Zielmodell in einer neuen Aufgabe.",
@@ -5057,6 +5113,7 @@
         "errors": {
           "nameRequired": "Anzeigename ist erforderlich",
           "runtimeRequired": "Mindestens eine Laufzeit konfigurieren (Basis-URL und Modelle)",
+          "noAuthLoopbackOnly": "Ohne Authentifizierung sind nur Loopback-Adressen zulässig. Für einen LAN-Dienst richte eine lokale Portweiterleitung ein und gib die lokale Adresse ein (z. B. http://127.0.0.1:11434).",
           "baseUrlInvalid": "Die Basis-URL muss eine gültige http(s)-Adresse sein",
           "contextWindowInvalid": "Das Kontextfenster muss eine gültige positive Ganzzahl sein (Trennzeichen zwischen Zifferngruppen sind zulässig).",
           "requestPathInvalid": "Den exakten Anfragepfad mit einem einzelnen / beginnen. Keine Fragmente oder Pfadsegmente mit . und .. verwenden; Leerzeichen und unsichere Zeichen prozentkodieren.",
@@ -5120,7 +5177,7 @@
           "apiKey": "API-Schlüssel",
           "oauth": "Abonnementkonto",
           "none": "Keine Authentifizierung",
-          "noneHelp": "Für lokale oder vertrauenswürdige selbst gehostete Proxys. Cindy entfernt die Abonnement-Zugangsdaten und Konto-Header der CLI, bevor Anfragen weitergeleitet werden.",
+          "noneHelp": "Ohne Authentifizierung sind nur Loopback-Adressen zulässig. Cindy entfernt die Abonnement-Zugangsdaten und Konto-Header der CLI, bevor Anfragen weitergeleitet werden.",
           "oauthHelp": "Für Anbieter, die eine OAuth-Anmeldung unterstützen. Wähle einen Browser- oder Gerätecode-Ablauf und melde dich nach dem Speichern über die Anbieterliste an. Die Zugangsdaten bleiben auf diesem Gerät.",
           "flowLabel": "OAuth-Ablauf",
           "flow": {
@@ -10681,7 +10738,7 @@
         },
         "emptyFiltered": "Keine passenden Plugins",
         "useAria": "{{name}} verwenden",
-        "usePanelAction": "Verwenden",
+        "usePanelAction": "Panel öffnen",
         "chatAction": "Chat",
         "chatAria": "Mit {{name}} chatten",
         "manageAction": "Verwalten",
@@ -11502,6 +11559,8 @@
         "readmeTitle": "Über",
         "useAction": "Plugin verwenden",
         "chatAction": "Chat",
+        "openPanelAction": "Panel öffnen",
+        "closePanelAction": "Panel schließen",
         "enabledLabel": "Aktiviert",
         "disabledLabel": "Deaktiviert",
         "useDisabled": "Aktiviere dieses Plugin, bevor du es verwendest",
@@ -12139,6 +12198,9 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Eine andere Version wird gerade geprüft. Sieh dir diese Prüfung zuerst an oder brich sie ab.",
           "PLUGIN_PENDING_DELIST_EXISTS": "Für dieses Plugin wird derzeit ein Antrag auf Entfernung geprüft. Warte, bis er abgeschlossen ist, bevor du eine neue Version einreichst.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Das installierte Plugin hat sich seit der Anzeige der Zusammenfassung geändert. Aktualisiere die Ansicht und prüfe es erneut.",
+          "CONTRIBUTION_UPLOAD_UNCONFIRMED": "Der Upload des Plugin-Pakets konnte nicht bestätigt werden. Reiche das Plugin erneut ein, um es noch einmal hochzuladen.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "Das Ergebnis dieser Einreichung wurde noch nicht bestätigt. Prüfe in deinen Einreichungen, ob sie bereits geprüft wird, oder versuche es später erneut.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Für eine andere Version dieses Plugins steht das Ergebnis einer früheren Einreichung noch aus. Warte ab, bis diese Einreichung abgeschlossen ist, oder prüfe ihren Status, bevor du eine neue Version einreichst.",
           "PLUGIN_DISABLED_BY_ADMIN": "Von einem Admin zurückgezogen. Nur ein Admin kann es wieder veröffentlichen.",
           "PLUGIN_REVIEW_REQUIRED": "Es gibt noch keine geprüfte Version, daher kann es nicht veröffentlicht werden.",
           "PLUGIN_REVIEW_FINAL": "Diese Version wurde bereits geprüft, die Prüfung kann nicht abgebrochen werden.",
@@ -20894,6 +20956,8 @@
       "inputItemLimit": "Die Anfrage enthält zu viele Eingabeelemente. Starte eine neue Aufgabe mit den Angaben, die du zum Fortfahren brauchst.",
       "contextOverflow": "Diese Anfrage überschreitet das Kontextlimit des Modells. Starte eine neue Aufgabe mit deinem Ziel und den Angaben, die du zum Fortfahren brauchst. Große Eingaben oder Anhänge kannst du aufteilen.",
       "piContextWindowEstimate": "Laut lokaler Schätzung könnte die Anfrage mit den Werkzeugergebnissen das Kontextlimit des Modells überschreiten. Sie wurde daher nicht an das Modell gesendet. Komprimiere den Kontext und versuche es erneut oder starte eine neue Aufgabe mit weniger Eingaben.",
+      "piContextWindowBudget": "Nach dem Kürzen der Werkzeugergebnisse schätzt die lokale Prüfung diese Anfrage auf {{estimatedInput, number}} Token. Für die Eingabe stehen {{availableInput, number}} Token zur Verfügung (insgesamt {{contextWindow, number}}, davon {{outputReserve, number}} für die Ausgabe reserviert). Die Anfrage wurde nicht an das Modell gesendet. Komprimiere den Kontext und versuche es erneut oder starte eine neue Aufgabe mit weniger Eingaben.",
+      "piOllamaContextNearLimit": "Der Kontext könnte sich dem laufenden Limit des Modells nähern, und das lokale Modell hat einen Vorlagenfehler zurückgegeben. Komprimiere den Kontext und versuche es erneut, verkleinere die Ausgabe eines einzelnen Werkzeugaufrufs oder starte eine neue Aufgabe mit den Angaben, die du zum Fortfahren brauchst.",
       "attachmentAccessDeniedTitle": "Cindy kann den ursprünglichen Anhang nicht lesen. Die Nachricht wurde nicht gesendet.",
       "attachmentSourceUnavailableNamed": "Der Anhang „{{name}}“ ist nicht mehr verfügbar",
       "attachmentSourceUnavailable": "Ein Anhang ist nicht mehr verfügbar",
@@ -21535,6 +21599,10 @@
           "freeSpace": "Freier Platz"
         },
         "estimate": {
+          "acpNote": "Schätzung des von Cindy übermittelten und sichtbaren Textes. Engine-Anweisungen und -Werkzeuge, intern komprimierter Verlauf und tatsächliche Tokenisierung sind ausgenommen. Gemeldete Eingabe- und Kontextwerte werden getrennt angezeigt.",
+          "engineUsageUnavailable": "Kontextnutzung der Engine nicht verfügbar",
+          "mcpTrimmed": "≈ {{tokens}} Tokens (auf 12 KB gekürzt)",
+          "mcpUntrimmed": "≈ {{tokens}} Tokens (vollständige Deklarationen)",
           "title": "Textschätzungen",
           "delivery": "Antwortdarstellung",
           "host": "Cindy-Anweisungen",
@@ -21930,6 +21998,7 @@
       "REMOTE_AGENT_EXPIRED": "Diese Aufgabe wurde auf dem Computer, auf dem der Agent läuft, bereits beendet. Sende deine Nachricht erneut.",
       "REMOTE_AGENT_NOT_FOUND": "Diese Aufgabe wurde auf dem Computer, auf dem der Agent läuft, bereits beendet. Sende deine Nachricht erneut.",
       "REMOTE_AGENT_BUSY": "Auf dem anderen Computer laufen zu viele Aufgaben. Beende einige davon und versuch es erneut.",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "In kurzer Zeit wurden zu viele geteilte Aufgaben gestartet. Versuche es später erneut. Bestehende Aufgaben kannst du weiter nutzen.",
       "REMOTE_AGENT_UNSUPPORTED": "Dieser Agent ist auf dem anderen Computer nicht verfügbar. Installiere ihn dort oder melde dich dort an, oder wähle einen anderen Agent.",
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "Dieser Computer kann den bisherigen Zustand der Aufgabe nicht wiederherstellen. Wähle ein Modell von einem anderen Computer oder Anbieter, um den Kontext zu übergeben und fortzufahren. Bestehende Nachrichten bleiben erhalten.",
       "REMOTE_AGENT_INVALID": "Bei der Kommunikation mit dem Computer, auf dem der Agent läuft, ist etwas schiefgelaufen. Versuch es erneut. Falls das Problem weiterhin besteht, aktualisiere Cindy auf beiden Computern.",
@@ -22205,6 +22274,10 @@
           "plan": "Plan aktualisiert"
         }
       }
+    },
+    "silentTurns": {
+      "title_one": "{{count}} Hintergrundaustausch erledigt",
+      "title_other": "{{count}} Hintergrundaustausche erledigt"
     },
     "botStartedTasks": {
       "started": "Gestartete Aufgaben",
@@ -24053,6 +24126,11 @@
     "persistent": "Dauerhaft"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Die Pi-Modellauswahl muss wegen ihres kleineren Kontextfensters bestätigt werden",
+      "highContextUsage": "Die Pi-Modellauswahl wurde blockiert, weil diese Aufgabe bereits den Großteil ihres Kontextfensters belegt. Verdichte den Kontext und versuche es dann erneut.",
+      "windowUnconfirmed": "Die Pi-Modellauswahl muss bestätigt werden, weil das Kontextfenster nicht verifiziert werden konnte. Bestätige den Wechsel in der Aufgabe und versuche es dann erneut."
+    },
     "feishuConfirm": "Künftige Ergebnisse an {{name}} senden",
     "feishuUnavailable": "Ergebnisse bleiben auf diesem Computer. Prüfe die Feishu-Verbindung und den zugeordneten Chat.",
     "feishuConfirmChanged": "Plan oder Zuordnung geändert. Öffne die Details erneut.",
@@ -26546,7 +26624,7 @@
       "ccBinaryMissingTitle": "Claude Code-Komponente nicht bereit",
       "ccBinaryMissingDescription": "Die Claude Code-Komponente ist noch nicht installiert, daher ist diese Funktion nicht verfügbar. Verbinde dich mit dem Netzwerk und öffne dann Einstellungen → Info, um sie zu installieren.",
       "codexBinaryMissingTitle": "Codex-Komponente nicht bereit",
-      "codexBinaryMissingDescription": "Die Codex-Komponente ist noch nicht bereit, daher ist diese Funktion nicht verfügbar. Versuche es später erneut oder prüfe die Codex-Verbindung unter Einstellungen → Anbieter.",
+      "codexBinaryMissingDescription": "Die Codex-Komponente ist noch nicht installiert, daher ist diese Funktion nicht verfügbar. Verbinde dich mit dem Netzwerk und öffne dann Einstellungen → Info, um sie zu installieren.",
       "piBinaryMissingTitle": "Pi-Komponente nicht bereit",
       "piBinaryMissingDescription": "Die Pi-Komponente ist noch nicht bereit, daher ist diese Funktion nicht verfügbar. Versuche es später erneut oder öffne Einstellungen → Info, um Pi zu verwalten oder wiederherzustellen.",
       "goToSettings": "Einstellungen öffnen",

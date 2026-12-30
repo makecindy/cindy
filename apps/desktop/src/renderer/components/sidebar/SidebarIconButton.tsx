@@ -27,6 +27,7 @@ export interface SidebarIconButtonProps
   dotTone?: DotTone;
   badge?: ReactNode;
   panelOpen?: boolean;
+  running?: boolean;
 }
 
 export function SidebarIconButton({
@@ -40,6 +41,7 @@ export function SidebarIconButton({
   disabled,
   title,
   panelOpen = false,
+  running = false,
   ...rest
 }: SidebarIconButtonProps) {
   const button = (
@@ -57,7 +59,7 @@ export function SidebarIconButton({
       {...rest}
       aria-hidden={disabled ? true : undefined}
     >
-      <Icon size={18} />
+      <Icon size={18} className={running ? 'text-[var(--status-bar-accent)] session-status-breathing' : undefined} />
       {badge && <span className="absolute -right-1 -top-1">{badge}</span>}
       {showDot && <AttentionDot size={6} tone={dotTone} className="absolute right-1.5 top-1.5" />}
     </button>

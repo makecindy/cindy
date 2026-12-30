@@ -59,7 +59,7 @@ import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../execu
 import { GitCredentialHistory } from '../executor/gitCredentials';
 import { resolveExecutorShell, type LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
-import { ExecutorWorkspace, projectPathText, type ExecutorPathAlias } from '../executor/workspace';
+import { ExecutorWorkspace, projectPathText, realPathOrAncestor, type ExecutorPathAlias } from '../executor/workspace';
 import {
   createMcpHandshakeTracker,
   mcpHandshakeOutcome,
@@ -276,6 +276,21 @@ export function managedAliasSources(
   return new Set(personalRoots.filter((root) => root.managed).map((root) => `${shadow}/${root.relative}`));
 }
 
+function normalizedAliasKey(target: string, realPath: typeof path.posix | typeof path.win32): string {
+  const resolved = realPath.resolve(target);
+  const trimmed = resolved.replace(/[\\/]+$/, '');
+  const normalized = trimmed || resolved;
+  return realPath === path.win32 ? normalized.toLowerCase() : normalized;
+}
+
+function localAliasKeys(target: string, realPath: typeof path.posix | typeof path.win32): Set<string> {
+  const keys = new Set<string>([normalizedAliasKey(target, realPath)]);
+  if ((realPath === path.win32) === (process.platform === 'win32')) {
+    keys.add(normalizedAliasKey(realPathOrAncestor(target), realPath));
+  }
+  return keys;
+}
+
 export function shadowAliases(
   started: { shadowDir: string; mirrorRoot?: string; previousMirrorRoots?: string[]; extraDirs?: string[]; writableDirs?: string[]; virtualWorkspace?: boolean },
   workingDir: string,
@@ -298,19 +313,64 @@ export function shadowAliases(
       }
     }
   }
+  const realPath = /^[A-Za-z]:|^\\\\/.test(workingDir) ? path.win32 : path.posix;
+  const sameLocalPlatform = (realPath === path.win32) === (process.platform === 'win32');
+  const dedicatedAncestorKeys = new Set<string>();
+  let dedicatedRootIsWorkspaceRoot = false;
   if (started.virtualWorkspace && started.mirrorRoot) {
     const native = /^[A-Za-z]:|^\\\\/.test(started.mirrorRoot) ? path.win32 : path.posix;
-    aliases.push({ from: native.join(started.mirrorRoot, 'home'), to: os.homedir() });
-    aliases.push({ from: native.join(started.mirrorRoot, 'tmp'), to: os.tmpdir() });
+    for (const [name, target] of [['home', os.homedir()], ['tmp', os.tmpdir()]] as const) {
+      const shortRoot = native.join(started.mirrorRoot, name);
+      const targetKeys = sameLocalPlatform ? localAliasKeys(target, realPath) : new Set<string>();
+      let workspaceAncestor: string | undefined;
+      if (targetKeys.size > 0) {
+        for (let ancestor = realPath.resolve(workingDir); ; ancestor = realPath.dirname(ancestor)) {
+          if ([...localAliasKeys(ancestor, realPath)].some((key) => targetKeys.has(key))) {
+            workspaceAncestor = ancestor;
+            break;
+          }
+          const parent = realPath.dirname(ancestor);
+          if (parent === ancestor) break;
+        }
+      }
+      const isWorkspaceRoot = workspaceAncestor !== undefined && realPath.resolve(workspaceAncestor) === realPath.resolve(workingDir);
+      if (isWorkspaceRoot) dedicatedRootIsWorkspaceRoot = true;
+      const canonicalTarget = realPathOrAncestor(target);
+      const canonicalKey = normalizedAliasKey(canonicalTarget, realPath);
+      const targetKey = normalizedAliasKey(target, realPath);
+      const workspaceAncestorKey = workspaceAncestor ? normalizedAliasKey(workspaceAncestor, realPath) : undefined;
+      const linkedTarget = targetKey !== canonicalKey;
+      const linkedAncestor = workspaceAncestorKey !== undefined && workspaceAncestorKey !== canonicalKey;
+      const additional = native.join(started.mirrorRoot, 'additional');
+      const addDirectoryEntry = (suffix: string, to: string) => {
+        aliases.push({ from: native.join(additional, `${name}-${suffix}`), to, exact: true, inboundPrefix: true });
+      };
+      if (linkedTarget || linkedAncestor) aliases.push({ from: shortRoot, to: target, exact: true, inbound: true });
+      if (workspaceAncestor && linkedAncestor) aliases.push({ from: shortRoot, to: workspaceAncestor });
+      aliases.push({ from: shortRoot, to: canonicalTarget });
+      if (linkedTarget) {
+        if (targetKey !== workspaceAncestorKey) aliases.push({ from: shortRoot, to: target });
+        addDirectoryEntry('real', canonicalTarget);
+        addDirectoryEntry('entry', target);
+      }
+      if (workspaceAncestor && linkedAncestor && workspaceAncestorKey !== targetKey) {
+        addDirectoryEntry(linkedTarget ? 'workspace-entry' : 'entry', workspaceAncestor);
+      }
+      for (const key of targetKeys) dedicatedAncestorKeys.add(key);
+    }
   }
   const mirrorRoot = started.mirrorRoot?.replace(/\\/g, '/').replace(/\/+$/, '');
-  const realPath = /^[A-Za-z]:|^\\\\/.test(workingDir) ? path.win32 : path.posix;
   if (!mirrorRoot) return [...aliases, { from: started.shadowDir, to: workingDir }];
   const workspaceContainer = started.virtualWorkspace ? `${mirrorRoot}/workspace` : null;
   for (const { dir, ...direction } of workspaces) {
     let shadow = dir;
     let real = workingDir;
-    aliases.push({ from: shadow, to: real, ...direction });
+    aliases.push({
+      from: shadow,
+      to: real,
+      ...direction,
+      ...(dedicatedRootIsWorkspaceRoot && realPath.resolve(real) === realPath.resolve(workingDir) ? { inbound: true as const } : {}),
+    });
     for (;;) {
       const nextShadow = parentOf(shadow);
       const nextReal = realPath.dirname(real);
@@ -318,7 +378,9 @@ export function shadowAliases(
         || !nextShadow.startsWith(`${mirrorRoot}/`) || nextShadow === workspaceContainer) break;
       shadow = nextShadow;
       real = nextReal;
-      aliases.push({ from: shadow, to: real, ...direction });
+      const shadowedByDedicatedRoot = dedicatedAncestorKeys.size > 0
+        && [...localAliasKeys(real, realPath)].some((key) => dedicatedAncestorKeys.has(key));
+      aliases.push({ from: shadow, to: real, ...direction, ...(shadowedByDedicatedRoot ? { inbound: true as const } : {}) });
     }
   }
   if (started.virtualWorkspace && Array.isArray(started.previousMirrorRoots)) {
@@ -329,7 +391,7 @@ export function shadowAliases(
       if (!root || root === mirrorRoot) continue;
       for (const alias of current) {
         const from = alias.from.replace(/\\/g, '/');
-        if (from.startsWith(`${mirrorRoot}/`)) aliases.push({ ...alias, from: root + from.slice(mirrorRoot.length) });
+        if (from.startsWith(`${mirrorRoot}/`)) aliases.push({ ...alias, from: root + from.slice(mirrorRoot.length), inbound: true });
       }
     }
   }
@@ -1508,6 +1570,9 @@ async function prepareAndStartRemoteAgentSession(
     requireOpen();
     const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
     requireOpen();
+    const homeDir = os.homedir();
+    const homePath = process.platform === 'win32' ? path.win32 : path.posix;
+    const homeDirRealPath = realPathOrAncestor(homeDir);
     return {
       sessionId: opts.sessionId!,
       acceptsImageDeliveryReceipts: true,
@@ -1525,7 +1590,9 @@ async function prepareAndStartRemoteAgentSession(
         platform: process.platform,
         shell: shellName(),
         osVersion: `${os.type()} ${os.release()}`,
-        homeDir: os.homedir(),
+        homeDir,
+        ...(normalizedAliasKey(homeDir, homePath) !== normalizedAliasKey(homeDirRealPath, homePath)
+          ? { homeDirRealPath } : {}),
         isGitRepo: gitRepo,
       },
       projectFiles,
