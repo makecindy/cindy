@@ -510,7 +510,7 @@ describe('sidebar-embedded session navigation boundary', () => {
       await waitFor(() => expect(statuses()).toEqual(['running', 'idle']));
       expect(mocks.getSessionTurnActive).toHaveBeenCalledExactlyOnceWith(running.id);
 
-      mocks.listSessions.mockResolvedValueOnce([{ ...running, activeTurnStartedAt: null }, idle]);
+      mocks.listSessions.mockResolvedValueOnce([{ ...running, lastTurnEndedAt: running.activeTurnStartedAt + 1 }, idle]);
       await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
       expect(statuses()).toEqual(['idle', 'idle']);
     } finally {

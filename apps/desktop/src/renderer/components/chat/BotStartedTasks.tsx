@@ -317,10 +317,11 @@ export function useLinkedTaskStatus(sessionId: string, hostSessionId: string | u
     (onChange) => sessionsStore.subscribe(onChange),
     () => (deviceId ? null : sessionsStore.findById(id)),
   );
+  const hasUnfinishedTurn = (record?.activeTurnStartedAt ?? 0) > (record?.lastTurnEndedAt ?? 0);
   const initialTurnActive = useSessionTurnActiveTruth({
     session: record,
     deviceId: null,
-    online: isSidebarWindow() && record?.status === 'active' && !run && !localLive,
+    online: isSidebarWindow() && record?.status === 'active' && hasUnfinishedTurn && !run && !localLive,
   });
   if (record?.status === 'archived' || record?.status === 'deleted') return null;
   return resolveLinkedTaskStatus({
