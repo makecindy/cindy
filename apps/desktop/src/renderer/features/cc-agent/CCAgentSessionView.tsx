@@ -577,6 +577,7 @@ import { findActiveReconnect } from '@/lib/autoResumePresentation';
 import { createSessionRefreshSequence } from './lib/sessionRefreshSequence';
 import { hasInlineOverloadRetry } from './lib/inlineRetryError';
 import { createSessionSnapshotPatchBuffer } from './lib/sessionSnapshotPatchBuffer';
+import { ensureRsbWindowStateLoaded } from '@/lib/rightSidebarWindowState';
 import { readPanelCollapsedRecord } from '@/layout/collapsePrefs';
 import {
   normalizeOrcaDisplayAgentKind,
@@ -584,6 +585,7 @@ import {
   orcaVendorForAgentKind,
 } from './lib/orcaAgentDisplay';
 import {
+  shouldRequestPassiveWorkersOpen,
   shouldRevealOrcaWorkersAfterPaint,
   shouldRevealOrcaWorkersBeforeFirstPaint,
 } from './lib/orcaPassiveReveal';
@@ -3837,9 +3839,6 @@ function CCAgentSessionContent({
       });
     const shouldPassiveRevealWorkersTab =
       shouldFirstFrameRevealOrcaWorkers || shouldRevealForMissingCollapsedRecord;
-    if (shouldPassiveRevealWorkersTab) {
-      passiveOrcaWorkersRevealSessionRef.current = sessionId;
-    }
     const shouldRevealWorkersTab = hasExplicitOrcaWorkersReveal || shouldPassiveRevealWorkersTab;
     if (suppressPassiveOrcaWorkersReveal && !shouldRevealWorkersTab) return;
     const focusWorkerSessionId = hasExplicitOrcaWorkersReveal
@@ -3866,9 +3865,17 @@ function CCAgentSessionContent({
     };
     const runAction = async (attempt = 0): Promise<void> => {
       if (!hasExplicitOrcaWorkersReveal) {
-        if (shouldRevealForMissingCollapsedRecord && !shouldFirstFrameRevealOrcaWorkers &&
-          readPanelCollapsedRecord('right-tabs', { sessionId, partnerScope: isPartnerSidebar }) === null) {
-          requestRightSidebarVisibility('open', { sessionId, partnerScope: isPartnerSidebar });
+        if (shouldRevealForMissingCollapsedRecord) {
+          const windowState = await ensureRsbWindowStateLoaded();
+          if (cancelled) return;
+          passiveOrcaWorkersRevealSessionRef.current = sessionId;
+          if (shouldRequestPassiveWorkersOpen({
+            detached: windowState.detached,
+            firstFrame: shouldFirstFrameRevealOrcaWorkers,
+            collapsedRecord: readPanelCollapsedRecord('right-tabs', { sessionId, partnerScope: isPartnerSidebar }),
+          })) {
+            requestRightSidebarVisibility('open', { sessionId, partnerScope: isPartnerSidebar, userInitiated: false });
+          }
         }
         await ensureOrcaWorkersTab(sessionId);
         return;

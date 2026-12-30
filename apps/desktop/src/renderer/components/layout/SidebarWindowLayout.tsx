@@ -42,6 +42,13 @@ interface SidebarWindowContext {
   available: boolean;
 }
 
+function waitsForSelection(command: RsbWindowCommand): boolean {
+  if (command.type === 'close-orca-workers-tab') return false;
+  if (command.type === 'ensure-orca-workers-tab') return command.focusTab === true;
+  if (command.type === 'open-subagents-tab') return command.focusTab !== false;
+  return true;
+}
+
 export function SidebarWindowLayout() {
   const { t } = useTranslation();
   const { setDisplayLocale } = useLocale();
@@ -65,7 +72,7 @@ export function SidebarWindowLayout() {
   const [visibleRevision, setVisibleRevision] = useState<number | null>(null);
   const windowVisible = visibleRevision !== null;
   const restoredRevision = useRef<number | null>(null);
-  const pendingViews = useRef<Array<() => void>>([]);
+  const pendingViews = useRef<Array<{ command: RsbWindowCommand; run: () => void }>>([]);
   useDeviceLinkRemoteProjects(windowVisible, 'sidebar');
   const visibilityRevisionRef = useRef(0);
   const contextRevisionRef = useRef(0);
@@ -192,7 +199,7 @@ export function SidebarWindowLayout() {
     setActiveSidebarSessionId(interactiveSessionId, { restoreSelection: true });
     restoredRevision.current = visibleRevision;
     if (visibleRevision === null) return;
-    for (const run of pendingViews.current.splice(0)) run();
+    for (const { run } of pendingViews.current.splice(0)) run();
   }, [interactiveSessionId, visibleRevision]);
   useEffect(() => () => setActiveSidebarSessionId(undefined), []);
 
@@ -220,8 +227,21 @@ export function SidebarWindowLayout() {
     };
     const off = window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
       if (!mounted) return;
-      if (cmd.type === 'open-plugin-view' && restoredRevision.current !== visibilityRevisionRef.current) {
-        pendingViews.current.push(() => runCommand(cmd));
+      if (cmd.type === 'close-orca-workers-tab') {
+        pendingViews.current = pendingViews.current.filter(({ command }) =>
+          command.type !== 'ensure-orca-workers-tab' || command.sessionId !== cmd.sessionId);
+      }
+      const revision = visibilityRevisionRef.current;
+      if (waitsForSelection(cmd) && restoredRevision.current !== revision) {
+        const run = () => {
+          if (revision !== visibilityRevisionRef.current) return;
+          if (cmd.type !== 'open-plugin-view') {
+            const host = cmd.type === 'open-turn-review' ? cmd.hostSessionId ?? cmd.sessionId : cmd.sessionId;
+            if (!contextRef.current?.available || contextRef.current.sessionId !== host) return;
+          }
+          runCommand(cmd);
+        };
+        pendingViews.current.push({ command: cmd, run });
         return;
       }
       runCommand(cmd);

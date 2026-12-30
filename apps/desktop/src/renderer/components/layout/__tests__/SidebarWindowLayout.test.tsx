@@ -54,7 +54,7 @@ import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared
 
 afterEach(cleanup);
 
-it.each(['show', 'hide', 'unmount'])('restores before opening a named view and discards stale commands on %s', async action => {
+async function showWithPendingContext() {
   const subscribe = () => () => {};
   const context = { sessionId: 'host', available: true, workdir: null, remoteHostId: null };
   const pending = Promise.withResolvers<typeof context>();
@@ -75,6 +75,11 @@ it.each(['show', 'hide', 'unmount'])('restores before opening a named view and d
   getContext.mockReturnValueOnce(pending.promise);
   execute.mockClear();
   restore.mockClear();
+  return { command, context, pending, restore, execute };
+}
+
+it.each(['show', 'hide', 'unmount'])('restores before opening a named view and discards stale commands on %s', async action => {
+  const { command, context, pending, restore, execute } = await showWithPendingContext();
   const view = { type: 'open-plugin-view', instanceId: 'planner', resourceViewId: 'board' } as const;
   await act(async () => { h.visibility?.({ visible: true }); command(view); });
   expect(execute).not.toHaveBeenCalled();
@@ -97,6 +102,41 @@ it.each(['show', 'hide', 'unmount'])('restores before opening a named view and d
   await act(async () => { command(view); });
   expect(execute).toHaveBeenCalledTimes(hide ? 1 : 2);
 });
+it.each(['show', 'hide', 'unmount', 'changed host', 'new revision', 'team ended'])('orders explicit team commands after selection restoration on %s', async action => {
+  const { command, context, pending, restore, execute } = await showWithPendingContext();
+  const team = { type: 'ensure-orca-workers-tab', sessionId: 'host', focusTab: true } as const;
+  const passive = { ...team, focusTab: false };
+  const terminal = { type: 'open-terminal', sessionId: 'host' } as const;
+  await act(async () => {
+    h.visibility?.({ visible: true });
+    command(passive);
+    command(team);
+    command(terminal);
+  });
+  expect(execute.mock.calls.map(([cmd]) => cmd)).toEqual([passive]);
+  execute.mockClear();
+  if (action === 'team ended') {
+    const close = { type: 'close-orca-workers-tab', sessionId: 'host' } as const;
+    await act(async () => { command(close); pending.resolve(context); });
+    expect(execute.mock.calls.map(([cmd]) => cmd)).toEqual([close, terminal]);
+    return;
+  }
+  if (action === 'unmount') cleanup();
+  if (action === 'hide') await act(async () => { h.visibility?.({ visible: false }); });
+  if (action === 'new revision') await act(async () => { h.visibility?.({ visible: true }); });
+  await act(async () => { pending.resolve(action === 'changed host' ? { ...context, sessionId: 'other' } : context); });
+  if (action === 'hide') await act(async () => { h.visibility?.({ visible: true }); });
+  if (action !== 'show') {
+    expect(execute).not.toHaveBeenCalled();
+    return;
+  }
+  expect(restore).toHaveBeenCalledWith('host', { restoreSelection: true });
+  expect(execute.mock.calls.map(([cmd]) => cmd)).toEqual([team, terminal]);
+  expect(restore.mock.invocationCallOrder.at(-1)!).toBeLessThan(execute.mock.invocationCallOrder[0]);
+  await act(async () => { command(team); });
+  expect(execute).toHaveBeenCalledTimes(3);
+});
+
 it('shows a global page without a task and retains the hidden-window placeholder', async () => {
   const subscribe = () => () => {};
   window.electronAPI = { platform: 'darwin', rightSidebarWindow: {

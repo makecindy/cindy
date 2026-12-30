@@ -35,3 +35,11 @@ export function shouldRevealOrcaWorkersAfterPaint(
 ): boolean {
   return canPassivelyRevealOrcaWorkers(input);
 }
+
+export function shouldRequestPassiveWorkersOpen(input: {
+  detached: boolean;
+  firstFrame: boolean;
+  collapsedRecord: boolean | null;
+}): boolean {
+  return input.collapsedRecord === null && (input.detached || !input.firstFrame);
+}
