@@ -8392,9 +8392,14 @@ export class PiAgent extends BaseAgent {
                       });
                     });
                     rejectIfCancelled(sendOpts, 'send');
+                    if (result.noop) {
+                      throw new TurnDispatchRejectedError('Pi had no history it could compact before retrying', {
+                        diagnostic: 'pi-retry-context-compaction-noop',
+                      });
+                    }
                     const after = await readUsage();
                     const remaining = after?.tokens ?? result.estimatedTokensAfter;
-                    if (result.noop || typeof remaining !== 'number' || !Number.isFinite(remaining)
+                    if (typeof remaining !== 'number' || !Number.isFinite(remaining)
                         || remaining < 0 || remaining >= tokens || remaining >= threshold) {
                       throw new TurnDispatchRejectedError('Pi could not free enough context to retry. Compact the task or start a new task.', {
                         diagnostic: 'pi-retry-context-unavailable',
@@ -9078,6 +9083,17 @@ export class PiAgent extends BaseAgent {
         }
         void scheduleRuntimeCapabilityRefresh('fork');
         return { sdkSessionId: replacement };
+      },
+
+      async getActiveBranchUserEntryIds(): Promise<string[]> {
+        const forkMessages = await proc.request({ type: 'get_fork_messages' });
+        if (!forkMessages.success) {
+          throw new Error(`pi get_fork_messages failed: ${forkMessages.error ?? 'unknown'}`);
+        }
+        const messages = (forkMessages.data as { messages?: Array<{ entryId?: string }> } | undefined)?.messages ?? [];
+        return messages.flatMap((item) =>
+          typeof item?.entryId === 'string' && item.entryId.length > 0 ? [item.entryId] : [],
+        );
       },
 
       async getSessionTree(): Promise<SessionTreeSnapshot> {

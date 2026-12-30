@@ -2001,13 +2001,19 @@ export class Scheduler extends EventEmitter {
       const retryAt = finishedAt + (deferral?.retryMs ?? (deferRetryMs ?? 60_000));
       let updated: Schedule | null | undefined;
       try {
-        updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-          ...(!keepTiming && (!timed || deferReason !== TASK_MOVING_DEFER_REASON || (dispatch.plannedFireAt !== undefined &&
-            current.status === 'active' && current.nextFireAt === undefined && current.manual === schedule.manual))
-            ? { nextFireAt: beforeDeadline(current, retryAt) } : {}),
-          ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
-          ...(!timed && current.lastFiredAt === firedAt ? { lastFiredAt: schedule.lastFiredAt } : {}),
-        }));
+        updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
+          const userRescheduled = current.status === 'active'
+            && !hasExpired(current, finishedAt)
+            && !sameFireTiming(current, schedule)
+            && current.nextFireAt !== undefined;
+          return {
+            ...(!keepTiming && !userRescheduled && (!timed || deferReason !== TASK_MOVING_DEFER_REASON || (dispatch.plannedFireAt !== undefined &&
+              current.status === 'active' && current.nextFireAt === undefined && current.manual === schedule.manual))
+              ? { nextFireAt: beforeDeadline(current, retryAt) } : {}),
+            ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
+            ...(!timed && current.lastFiredAt === firedAt ? { lastFiredAt: schedule.lastFiredAt } : {}),
+          };
+        });
       } catch (error) {
         if (!options?.webhook) throw error;
         this.logWebhookDeferredFailure(
