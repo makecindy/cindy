@@ -1713,7 +1713,7 @@ export function createInputQueue(deps) {
               getLiveSession: sessionId => deps.getMaker()?.getSession(sessionId),
               checkLiveProvider: deps.checkTurnProvider,
               drainHistory: () => executor.autoResumeHistory(id).drain(),
-              rebuildSession: onCommitted => rollover?.prepareUnhealthySession(id, undefined, true, onCommitted) ?? Promise.resolve(false),
+              rebuildSession: onCommitted => rollover?.prepareUnhealthySession(id, undefined, true, onCommitted, undefined, assertCommitSync) ?? Promise.resolve(false),
               clearError: sessionId => { if (!closing && !stateFor(sessionId).closed && isCurrent()) coordinator.clearError(sessionId); },
               publishEvent: event => deps.hub?.publish(event),
               readOwnerStamp: deps.readOwnerStamp,

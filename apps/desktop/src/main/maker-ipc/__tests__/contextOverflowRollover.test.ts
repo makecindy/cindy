@@ -481,6 +481,19 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).toHaveBeenCalledTimes(expected ? 1 : 0);
   });
 
+  it('stops an unhealthy-session rebuild before closing or committing when the caller authority is lost', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    const assertCanCommit = vi.fn(() => { throw new Error('authority lost'); });
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true, undefined, undefined, assertCanCommit))
+      .rejects.toThrow('authority lost');
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
   it('does not publish a media handoff if the recovery commit fails', async () => {
     const deps = makeDeps([
       { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },

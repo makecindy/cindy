@@ -307,6 +307,24 @@ test('Host compactControl uses native compact when effective and falls back to r
   assert.equal(JSON.parse(noop.readMessages('error')[0].content).diagnosticOnly, true);
 });
 
+test('Host compactControl still fences native compact delivery on the session owner when the caller passes no delivery guard', async (t) => {
+  let ownerLost = false;
+  const fixture = await createCompanionCompactFixture(t, {
+    compactImpl: async (_instructions, beforeDelivery) => {
+      ownerLost = true;
+      await beforeDelivery?.();
+      return { tokensBefore: 120_000, estimatedTokensAfter: 25_000 };
+    },
+  });
+  await assert.rejects(
+    fixture.queue.compactControl(fixture.sessionId, undefined, async () => {
+      if (ownerLost) throw new Error('OWNER_CHANGED');
+    }, undefined, () => {}),
+    /OWNER_CHANGED/,
+  );
+  assert.equal(fixture.readMessages('context_rebuild').length, 0);
+});
+
 test('Host compactControl blocks repeated 413 recovery immediately after a prior rebuild without progress', async (t) => {
   const f = await createCompanionCompactFixture(t, { seedPriorRebuildWithoutProgress: true });
   await assert.rejects(

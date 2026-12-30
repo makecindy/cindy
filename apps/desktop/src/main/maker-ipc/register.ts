@@ -30637,7 +30637,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         getLiveSession: (id) => maker.getSession(id),
         rebuildSession: async (onCommitted) => {
           if (!contextOverflowRolloverHolder) return false;
-          return contextOverflowRolloverHolder.prepareUnhealthySession(sessionId, undefined, true, onCommitted);
+          return contextOverflowRolloverHolder.prepareUnhealthySession(sessionId, undefined, true, onCommitted, undefined, assertRecoveryOwner);
         },
         markErrorDiagnosticOnly: async (errorClientId, diagnosticContent) => {
           const updated = await updateMessageContent(sessionId, errorClientId, diagnosticContent, undefined, {

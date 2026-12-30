@@ -377,13 +377,11 @@ export async function tryCompactOversizedCompanionWithPorts(
       await ports.beforeMutation?.();
       await ports.assertCurrent();
     },
-    beforeDelivery: ports.beforeDelivery
-      ? async () => {
-          await ports.assertCurrent();
-          await ports.beforeDelivery!(liveForDelivery);
-          await ports.assertCurrent();
-        }
-      : undefined,
+    beforeDelivery: async () => {
+      await ports.assertCurrent();
+      await ports.beforeDelivery?.(liveForDelivery);
+      await ports.assertCurrent();
+    },
     log: ports.log,
   });
   return { handled: true, result };
