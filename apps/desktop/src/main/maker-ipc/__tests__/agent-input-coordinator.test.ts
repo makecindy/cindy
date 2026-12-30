@@ -25237,6 +25237,40 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(h.onUiRetry).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('releases only the failed scheduler startup after network recovery ends (scheduled=%s)', async scheduled => {
+    const onWait = vi.fn<NonNullable<AgentInputCoordinatorDeps['onNetworkRecoverableError']>>();
+    const h = createHarness({ onNetworkRecoverableError: onWait });
+    const { schedulerBridge } = createInputEnqueueHarness(h.coordinator);
+    const sid = 'scheduler-resume-timeout';
+    const origin = { kind: 'scheduler', scheduleId: 'sch', scheduleName: 'Check', runId: 'run-1' } as const;
+    await h.coordinator.ensureQueueRestored(sid);
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED',
+      '[PLUGIN_ENGINE_RESUME_TIMEOUT] ACP session/resume did not answer within 60000 ms. Check your network or proxy settings and retry in this session.'));
+    h.coordinator.enqueue(sid, makeItem('original', 'first input', scheduled ? { origin } : {}));
+    await flush();
+    expect(onWait).toHaveBeenCalledOnce();
+    const token = onWait.mock.calls[0][3];
+    expect(schedulerBridge.hasQueuedPrompt(sid, origin.scheduleId)).toBe(scheduled);
+    h.coordinator.releaseScheduledNetworkRecovery(sid, origin.runId);
+    expect(h.coordinator.hasNetworkRecoveryCandidate(sid, token)).toBe(true);
+    h.coordinator.cancelNetworkRecoveryWait(sid, token);
+    h.coordinator.releaseScheduledNetworkRecovery(sid, 'other-run');
+    expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'original' });
+
+    h.coordinator.releaseScheduledNetworkRecovery(sid, origin.runId);
+    if (!scheduled) {
+      expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: 'original' }]);
+      expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('queue-head');
+      return;
+    }
+    expect(schedulerBridge.hasQueuedPrompt(sid, origin.scheduleId)).toBe(false);
+    expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+    h.coordinator.enqueue(sid, makeItem('next', 'next check', { origin: { ...origin, runId: 'run-2' } }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1][1]).toEqual({ type: 'user', content: 'next check' });
+  });
+
   it('scheduler 自动恢复失败且没有排队项时，下一次触发不再被判忙', async () => {
     vi.useFakeTimers();
     const h = createHarness();
@@ -33140,5 +33174,24 @@ describe('session-running retry ownership', () => {
     t.h.setObservedCurrentTurnTerminal({ kind: 'done', generation: outcome === 'refused' ? 3 : 2 });
     await t.wait(10_000);
     expect(t.sent()).toEqual(outcome === 'refused' ? ['a', 'b', 'b', 'c'] : ['a', 'b', 'c']);
+  });
+
+  it('reports dispatchDelivery steer for accepted same-turn steers and turn for fallback turns in queueSnapshot', async () => {
+    const sid = 'dispatch-delivery-projection';
+    const t = track(sid);
+    await t.h.coordinator.ensureQueueRestored(sid);
+    await t.enqueue('a');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('a');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchDelivery).toBe('turn');
+
+    expect(await t.h.coordinator.steer(sid, makeItem('s1', 's1'))).toBe(true);
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('s1');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchDelivery).toBe('steer');
+
+    await t.finish();
+    expect(await t.h.coordinator.steer(sid, makeItem('fb1', 'fb1'))).toBe(true);
+    await flush();
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('fb1');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchDelivery).toBe('turn');
   });
 });

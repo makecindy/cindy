@@ -64,6 +64,7 @@ export interface SshAccessTargetPorts {
   platform: NodeJS.Platform | string;
   homeDir(): string;
   profileKey: string;
+  retiredProfileKeys?(): readonly string[];
   ownerScope(): string | null;
   recordPath(): string | null;
   managedCloudInstance(): boolean;
@@ -265,7 +266,7 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
       const enabled = enabledFor(settings);
       let snapshot;
       try {
-        snapshot = await readAuthorizedKeys(target, ports.profileKey);
+        snapshot = await readAuthorizedKeys(target, ports.profileKey, ports.retiredProfileKeys?.());
         current();
         let takeOver = false;
         if (snapshot.unmanaged) {
@@ -693,7 +694,7 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
         if (!supported() || !writable() || scope === null) return;
         const target = authorizedKeysTarget(ports.homeDir(), cloudGuest ? 'cloud-guest' : 'user');
         try {
-          const snapshot = await readAuthorizedKeys(target, ports.profileKey);
+          const snapshot = await readAuthorizedKeys(target, ports.profileKey, ports.retiredProfileKeys?.());
           const next = renderAuthorizedKeys(snapshot, []);
           if (next !== null) await writeAuthorizedKeys(snapshot, next);
           const remaining = keysIn(next ?? snapshot.content);
