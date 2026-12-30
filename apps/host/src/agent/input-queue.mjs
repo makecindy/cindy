@@ -25,6 +25,7 @@ import { isAcpToolFreeTurnUnsupportedError } from '../../../desktop/src/shared/i
 import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampSharedTaskInput } from '../../../desktop/src/main/maker-ipc/sharedTaskInput.ts';
+import { assertSharedTaskInputCurrent, bindSharedTaskInput } from './sharedTaskInputCore.ts';
 import { stampTelegramQuestionAnswer } from '../../../desktop/src/main/maker-ipc/telegramQuestionReply.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { DEVICE_INPUT_ORIGIN, stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
@@ -317,7 +318,7 @@ export function createInputQueue(deps) {
         attachmentLog.warn('attachment settlement deferred', { sessionId: id, error: errorText(error) });
       }); });
     }
-    async function prepareAttachments(id, item, admission, sshEdit, assertWrite = undefined) {
+    async function prepareAttachments(id, item, admission, sshEdit, assertWrite = undefined, keepRemoteRefs = undefined) {
       const check = () => {
         assertWrite?.();
         assertCurrent();
@@ -330,7 +331,7 @@ export function createInputQueue(deps) {
       check();
       assertSshQueuedInput(sshEdit ? updateQueuedMessageContent(sshEdit.old, item) : item, sshEdit?.remoteHostId);
       const signal = attachmentSignal(id);
-      const materialized = attachments ? await attachments.materialize(id, item, check, signal) : { item };
+      const materialized = attachments ? await attachments.materialize(id, item, check, signal, keepRemoteRefs) : { item };
       try { check(); }
       catch (error) { await materialized.cleanupBeforeAcceptance?.(); throw error; }
       let remoteCleanupAllowed = false;
@@ -1972,6 +1973,7 @@ export function createInputQueue(deps) {
         forgetGroupInput(id, clientId);
       },
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
+        if (!handoff) item = bindSharedTaskInput(id, item, getDeviceLinkInvokeContext());
         const checkNew = deps.maintenance?.closed && coordinator.hasKnownClientId(id, item?.clientId)
           ? () => throwIpcError('PRECONDITION_FAILED', maintenanceRetryMessage)
           : deps.maintenance?.captureAdmission();
@@ -2014,7 +2016,7 @@ export function createInputQueue(deps) {
           ssh?.assertBeforeAcceptance();
           ssh?.authority.assertCurrent();
         };
-        const ordinaryInput = !handoff && userInputOptions !== undefined && !caller?.sharedTask;
+        const ordinaryInput = !handoff && userInputOptions !== undefined && !item?.sharedTask;
         const authorizedQuietHandoff = handoff?.[AUTHORIZED_QUIET_SESSION_HANDOFF] === true && handoff.silent === true
           && handoff.targetSessionId === id && handoff.clientId === item?.clientId && handoff.companion === false;
         const claimsRemoteAssignment = !handoff && item?.origin?.kind === 'orca';
@@ -2034,6 +2036,7 @@ export function createInputQueue(deps) {
           assertLearnRevisionAvailable(id);
           assertTaskAcceptsInput(id);
           assertDeliveryAccess?.();
+          assertSharedTaskInputCurrent(id, item);
           if (closing || state.closed || admission !== state.admission
               || (generation !== undefined && !coordinator.isGenerationCurrent(id, generation))) {
             throwIpcError('PRECONDITION_FAILED', 'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded');
@@ -2455,6 +2458,7 @@ export function createInputQueue(deps) {
         return projection;
       },
       steer(id, item, control, options) {
+        if (!control?.handoff) item = bindSharedTaskInput(id, item, getDeviceLinkInvokeContext());
         const checkNew = deps.maintenance?.captureAdmission();
         assertLearnRevisionAvailable(id);
         const expectedClearBoundary = readExpectedClearBoundary(options);
@@ -2691,6 +2695,7 @@ export function createInputQueue(deps) {
             admission,
             remoteHostId ? { old, remoteHostId } : undefined,
             request ? assertEditAdmitted : checkWriter,
+            attachments?.collectRefs(old),
           );
           let accepted = false;
           let pausedBeforeWrite;

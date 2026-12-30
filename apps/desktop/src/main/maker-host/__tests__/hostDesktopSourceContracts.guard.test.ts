@@ -326,7 +326,9 @@ describe('Host main.ts wiring', () => {
     for (const teardown of ['beginHostOwnerHandoff()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
       assert.ok(invalidate.indexOf(teardown) > invalidateBoundary, `${teardown} runs inside the invalidation boundary`);
     }
-    const stop = main.slice(main.indexOf('const runStop = (owner: HostStopOwner) => {'), main.indexOf('const hostStop = assembleHostStop('));
+    const stop = main.slice(main.indexOf('const runDrain = (owner: HostStopOwner): Promise<void> => {'), main.indexOf('const hostStop = wireHostWindowsShutdown('));
+    const stopWiring = call(main, 'wireHostWindowsShutdown(');
+    assert.ok(stopWiring.includes(',runDrain,') || stopWiring.includes('{runDrain,') || stopWiring.includes(',runDrain}'));
     const stopBoundary = call(stop, 'finishHostShutdown(');
     assert.ok(stopBoundary.startsWith('finishHostShutdown(ownerBoundary,server,{'));
     assert.ok(stopBoundary.includes('handoff:()=>beginHostOwnerHandoff()'));
@@ -335,8 +337,11 @@ describe('Host main.ts wiring', () => {
     assert.ok(reap > 0 && dispose.indexOf('awaitdisposeOwnerRuntime();') > reap);
     const shutdownBoundary = call(shutdown, 'runOwnerBoundary(');
     assert.ok(shutdownBoundary.startsWith('runOwnerBoundary(boundary,{beforeDispose:async()=>{'));
-    assert.ok(call(shutdownBoundary, 'beforeDispose:async()=>{').includes('server.stopAccepting(ports.handoff())'));
+    assert.ok(call(shutdownBoundary, 'beforeDispose:async()=>{').includes('server.stopAccepting(ports.handoff(),stopOptions)'));
     assert.ok(shutdownBoundary.endsWith('dispose:ports.dispose})'));
+    const windowsShutdown = read(path.join(hostSrc, 'assembly/windows-shutdown.ts'));
+    assert.ok(windowsShutdown.includes('shutdown: () => options.runDrain(owner),'));
+    assert.ok(windowsShutdown.includes('return options.runDrain(WINDOWS_SHUTDOWN_OWNER);'));
     const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
     assert.match(handoff, /beginAppSessionBoundary\(\);[\s\S]*await withNativeSkillHandoff\(/);
     const server = read(path.join(hostSrc, 'server.mjs'));
@@ -427,7 +432,9 @@ describe('Host main.ts wiring', () => {
     const callers = sources.filter(file => read(file).includes('reapCodexToolTreesSync('));
     assert.deepEqual(callers, [path.join(hostSrc, 'main.ts')]);
     assert.equal(main.split('reapCodexToolTreesSync(').length - 1, 1);
-    const stop = main.slice(main.indexOf('const runStop = (owner: HostStopOwner) => {'), main.indexOf('const hostStop = assembleHostStop('));
+    const stop = main.slice(main.indexOf('const runDrain = (owner: HostStopOwner): Promise<void> => {'), main.indexOf('const hostStop = wireHostWindowsShutdown('));
+    const stopWiring = call(main, 'wireHostWindowsShutdown(');
+    assert.ok(stopWiring.includes(',runDrain,') || stopWiring.includes('{runDrain,') || stopWiring.includes(',runDrain}'));
     assert.ok(stop.includes('reapCodexToolTreesSync();'));
     assert.ok(stop.indexOf('reapCodexToolTreesSync();') < stop.indexOf('await disposeOwnerRuntime();'));
     const dispose = main.slice(main.indexOf('async function disposeOwnerRuntime('));

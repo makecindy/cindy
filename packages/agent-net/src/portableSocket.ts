@@ -24,6 +24,7 @@ const RELAY_STABLE_MS = 10_000;
 const RESTART_JITTER_MS = 250;
 const LATE_DIAL_MS = 1_000;
 const EARLY_DATAGRAMS = 32;
+const EXECUTOR_TRANSIT_MS = 1_500;
 const REMEMBERED_CANDIDATE_DIAL_MS = 350;
 const INITIAL_ONLINE_DIAL_RETRY_FAILURES = 2;
 const SLOW_DIAL_MS = 5_000;
@@ -162,6 +163,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private openingRelay: Promise<void> | null = null;
   private connectingRelay: Promise<void> | null = null;
   private directoryRevision = 0;
+  private executorExpiry?: ReturnType<typeof setTimeout>;
   private directoryRefresh: ReturnType<typeof setInterval> | undefined;
   private refreshingDirectory = false;
   private notificationAbort = new AbortController();
@@ -217,9 +219,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     try {
       socket.transport = await options.bindings.createTransport({
         relay: { deviceId: options.client.identity.deviceId, isAvailable: id => socket.uplink !== null && socket.listedOnline(id), uplink: {
-          kind: 'agent-net', send: (id, data) => { if (socket.authorized(id)) socket.uplink?.send(id, data); },
+          kind: 'agent-net', send: (id, data) => { if (socket.canSendDatagram(id)) socket.uplink?.send(id, data); },
           onDatagram: (receive) => { socket.receiveDatagram = receive; }, close: () => undefined,
-        }, udpCredentials: () => socket.uplink?.udp ?? null },
+        }, udpCredentials: () => socket.uplink?.udp ?? null,
+          guest: options.client.delegation?.kind === 'provider-share'
+            ? { hostDeviceId: options.client.delegation.hostDeviceId, canSend: id => socket.canSendDatagram(id) } : undefined },
         admit: (key) => socket.deviceForKey(key) !== undefined,
         admissionVersion: () => socket.directoryRevision,
         relayIdOf: (key) => socket.deviceForKey(key),
@@ -700,6 +704,30 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     return peers;
   }
+  private canSendDatagram(deviceId: string): boolean {
+    if (!this.authorized(deviceId)) return false;
+    const grant = this.ownDelegation;
+    if (!grant || deviceId === grant.hostDeviceId) return true;
+    const now = Math.max(Date.now(), this.options.client.proofNow?.() ?? 0);
+    return !!delegationEndpointCertificate(grant, deviceId, now + EXECUTOR_TRANSIT_MS);
+  }
+  private scheduleExecutorExpiry(): void {
+    clearTimeout(this.executorExpiry);
+    const now = Date.now();
+    let next = Infinity;
+    for (const executor of this.ownDelegation?.executors ?? []) {
+      if (executor.expiresAt > now) next = Math.min(next, executor.expiresAt);
+    }
+    if (!Number.isFinite(next)) return;
+    this.executorExpiry = setTimeout(() => {
+      if (this.closed) return;
+      this.directoryRevision++;
+      this.transport?.admissionChanged?.();
+      this.dropUnauthorizedPeers();
+      this.scheduleExecutorExpiry();
+    }, next - now);
+    unrefTimer(this.executorExpiry);
+  }
   private authorized(deviceId: string): boolean {
     const delegate = this.delegations.get(deviceId);
     if (delegate) return !this.closed && Date.now() < this.rosterValidUntil
@@ -792,6 +820,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       for (const id of this.peerIds()) { const k = this.transportKey(id)!; keys.set(k, [...(keys.get(k) ?? []), id]); }
       for (const ids of keys.values()) if (ids.length > 1) for (const id of ids) this.delegations.delete(id);
       this.keyIndex = null;
+      this.scheduleExecutorExpiry();
       this.options.onDelegations?.(this.options.client.delegation ? this.ownDelegation ? [this.ownDelegation] : [] : [...this.delegations.values()]);
     }
     for (const [id, peer] of this.peers) if (peer.info && next.has(id)) {
@@ -1083,6 +1112,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (this.closed || generation !== this.generation) { uplink.close(); return; }
       this.openingRelay = null;
       this.uplink = uplink;
+      if (delegation) uplink.setDatagramGuard?.(id => this.uplink === uplink && this.canSendDatagram(id));
       this.clearRecoveryCheck();
       this.lastRelayConnectMs = Math.max(0, Math.round(performance.now() - connectStartedAt));
       this.abandonLongDials();
@@ -1712,6 +1742,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.closed = true; this.generation++;
     this.clearRecoveryCheck();
     clearTimeout(this.openTimer);
+    clearTimeout(this.executorExpiry);
     for (const timer of this.drainingChannels.values()) clearTimeout(timer);
     this.notificationAbort.abort(); this.notifyQueue = [];
     for (const timer of this.redials.values()) clearTimeout(timer);

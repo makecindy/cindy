@@ -12347,6 +12347,7 @@
         "server": "サーバーエラーです。後でもう一度お試しください。",
         "network": "接続できません。ネットワークと URL を確認してください。"
       },
+      "headersUnreadable": "保存されたヘッダーをこのデバイスで読み取れません。編集してヘッダーを再入力するか、このサーバーを削除してください。",
       "editAria": "編集",
       "deleteAria": "削除",
       "addCustom": {
@@ -12372,6 +12373,7 @@
         "tokenSaved": "保存済み",
         "tokenHelp": "認証に使用:Claude は Authorization: Bearer ヘッダーとして送信します。Codex は Bearer 認証のみ対応します。",
         "headers": "リクエストヘッダー(任意)",
+        "headersUnreadableHelp": "保存されたヘッダーをこのデバイスで読み取れません。新しいヘッダーを入力して保存すると上書き復元され、空のまま保存すると元の暗号化データが保持されます。",
         "headerNamePlaceholder": "ヘッダー名",
         "headerValuePlaceholder": "値",
         "addHeader": "ヘッダーを追加",
@@ -21189,6 +21191,7 @@
       "openModelFailed": "モデルを開けませんでした",
       "modelLoading": "3D モデルを読み込み中…",
       "modelLoadFailed": "3D モデルを読み込めませんでした",
+      "modelRemoteOnly": "3D モデルを回転して見られるのは、現在タスクがあるコンピューターだけです。",
       "videoCopied": "動画をコピーしました",
       "copyVideo": "動画をコピー",
       "revealVideo": "動画のフォルダを開く",
@@ -21198,6 +21201,11 @@
       "audioDescriptionCopied": "説明をコピーしました",
       "revealAudio": "音声のフォルダを開く",
       "audioUnavailable": "音声が利用できません",
+      "audioLoading": "音声を読み込み中。クリックでキャンセル",
+      "audioSlow": "通信が遅くなっています。読み込みを続けています…",
+      "audioUnreachable": "タスクがあるコンピューターに接続できません。オンラインになってから再試行してください。",
+      "audioMissing": "この音声ファイルは、タスクがあるコンピューターにもうありません。",
+      "audioLoadFailed": "音声を読み込めませんでした。",
       "audioUntitled": "無題",
       "soundEffectUntitled": "無題の効果音",
       "revealSoundEffect": "効果音のフォルダを開く"

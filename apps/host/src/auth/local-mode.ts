@@ -164,6 +164,55 @@ export function readsLocalStartup(profile: string, lease: Lease) {
   try { return readHostStartupMode(profile, lease) === 'local'; } catch { return false; }
 }
 
+export function persistHostSessionMode(
+  profile: string,
+  lease: Lease | null,
+  mode: Mode,
+  assertCurrent: Guard,
+): void {
+  if (lease) {
+    const disk = openProfile(profile, lease, true);
+    try {
+      const existing = disk.read(sessionFile);
+      if (!existing || existing.activeMode === mode) return;
+      disk.write(sessionFile, { ...existing, activeMode: mode }, assertCurrent);
+    } finally {
+      disk.close();
+    }
+    return;
+  }
+  assertCurrent();
+  const file = path.join(profile, sessionFile);
+  const before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!before) return;
+  if (!before.isFile() || before.nlink !== 1n || !before.ino) unavailable();
+  const result = readBoundedFileNoFollowSyncWithStat(file, 64 * 1024);
+  if (!result || result.stat.dev !== before.dev || result.stat.ino !== before.ino) unavailable();
+  const parsed: unknown = JSON.parse(result.bytes.toString('utf8'));
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') unavailable();
+  const existing = parsed as Record<string, unknown>;
+  if (existing.activeMode === mode) return;
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  const identity = fs.fstatSync(fd, { bigint: true });
+  try {
+    fs.writeFileSync(fd, JSON.stringify({ ...existing, activeMode: mode }));
+    fs.fsyncSync(fd);
+    const entry = fs.lstatSync(temporary, { bigint: true });
+    if (!entry.isFile() || entry.nlink !== 1n || !entry.ino || entry.dev !== identity.dev || entry.ino !== identity.ino) unavailable();
+    assertCurrent();
+    fs.renameSync(temporary, file);
+    if (process.platform !== 'win32') {
+      const dirFd = fs.openSync(profile, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+      try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+    }
+  } finally {
+    fs.closeSync(fd);
+    const entry = fs.lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+    if (entry && entry.dev === identity.dev && entry.ino === identity.ino) fs.unlinkSync(temporary);
+  }
+}
+
 export function isHostOwnerReady(state: {
   runtimeState: string;
   runtimeOwner: string | null;

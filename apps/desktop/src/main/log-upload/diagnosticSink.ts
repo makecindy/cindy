@@ -94,6 +94,26 @@ function notConnectedCause(message?: string): string {
   }
 }
 
+const PEER_REF = /^(.{1,48}) for peer \S{1,64}$/;
+
+function backpressureCause(message?: string): string {
+  const text = message?.replace(/^\[DEVICE_LINK_BUSY\] /, '') ?? '';
+  if (/^request expired before socket write within \d{1,9}ms$/.test(text)) return 'EXPIRED_BEFORE_WRITE';
+  switch (PEER_REF.exec(text)?.[1] ?? text) {
+    case 'local remote invoke queue is full': return 'LOCAL_QUEUE_FULL';
+    case 'remote invoke expired before dispatch': return 'LOCAL_QUEUE_EXPIRED';
+    case 'remote invoke expired across system suspend': return 'SYSTEM_SUSPEND';
+    case 'background refresh paused while checking relay connectivity': return 'RELAY_PROBE_PAUSE';
+    case 'reliable transport buffer is full': return 'PEER_SEND_BUFFER_FULL';
+    case 'websocket send buffer is full':
+    case 'relay frame burst budget is full': return 'SOCKET_SEND_BUFFER_FULL';
+    case 'Agent-Net session send backlog is full': return 'SESSION_SEND_BUFFER_FULL';
+    case 'invoke expired before session dispatch': return 'SESSION_QUEUE_EXPIRED';
+    case 'remote invoke execution queue is full': return 'REMOTE_EXECUTION_QUEUE_FULL';
+    default: return 'OTHER';
+  }
+}
+
 const DIAL_FAILURE_REASONS = new Set([
   'NATIVE_CONNECT_TIMEOUT', 'NATIVE_CONNECTION_CLOSED', 'NATIVE_TRANSPORT_CLOSED',
   'NATIVE_PEER_ADDRESS_LIMIT', 'INVALID_NATIVE_PEER', 'PEER_ADDRESS_MISMATCH', 'UNAUTHORIZED_PEER', 'RELAY_REPLACED',
@@ -127,6 +147,7 @@ function dialMeta(dial: AgentNetDialEvidence | null | undefined): Record<string,
 function syncFailureCause(code: string, channel: string, rawError?: string): string | undefined {
   if (code === 'NOT_CONNECTED' || code === 'MAPPED_NOT_CONNECTED') return notConnectedCause(rawError);
   if (code === 'CHANNEL_NOT_ALLOWED') return channelDenialCause(channel, rawError);
+  if (code === 'BACKPRESSURE') return backpressureCause(rawError);
   if (code !== 'IPC_ERROR') return undefined;
   const text = rawError ?? '';
   const head = text.slice(0, IPC_CAUSE_SCAN_CHARS);

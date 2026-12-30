@@ -12347,6 +12347,7 @@
         "server": "伺服器有誤，稍後再試。",
         "network": "連線未成，請核網路與網址。"
       },
+      "headersUnreadable": "所存標頭於此機不可讀。請修而重填，或刪此伺服器。",
       "editAria": "修",
       "deleteAria": "刪",
       "addCustom": {
@@ -12372,6 +12373,7 @@
         "tokenSaved": "已存",
         "tokenHelp": "用於鑑權：Claude 以 Authorization: Bearer 頭遣之；Codex 僅支援 Bearer 型鑑權。",
         "headers": "請求頭(可略)",
+        "headersUnreadableHelp": "所存標頭於此機不可讀。填新標頭存之可覆而復；留空存之則保原密文。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "增請求頭",
@@ -21180,6 +21182,7 @@
       "openModelFailed": "模型未能開",
       "modelLoading": "方載 3D 模型…",
       "modelLoadFailed": "3D 模型載入未成",
+      "modelRemoteOnly": "3D 模型今唯可於差事所在之機旋觀。",
       "videoCopied": "影已錄",
       "copyVideo": "錄此影",
       "revealVideo": "開影所在目錄",
@@ -21189,6 +21192,11 @@
       "audioDescriptionCopied": "述已錄",
       "revealAudio": "開聲所在目錄",
       "audioUnavailable": "聲不可用",
+      "audioLoading": "方載其聲，點之可止",
+      "audioSlow": "網路遲緩，猶在載入…",
+      "audioUnreachable": "差事所在之機未通，待其上線再試。",
+      "audioMissing": "差事所在之機已無此聲卷。",
+      "audioLoadFailed": "聲載入未成。",
       "audioUntitled": "無題",
       "soundEffectUntitled": "無題音效",
       "revealSoundEffect": "開音效所在目錄"

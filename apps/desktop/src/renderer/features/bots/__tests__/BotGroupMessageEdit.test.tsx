@@ -215,6 +215,19 @@ afterEach(() => {
 });
 
 describe('BotGroupMessageEdit', () => {
+  it('edits only the caption and allows clearing it while retaining the plugin', async () => {
+    const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+      data: { pluginId: 'c' + 'g'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' } as const;
+    render(<Harness messages={[makeMessage({ content: 'Check this\n' + pluginCard.fallback, pluginCard })]} />);
+    mocks.editMessage.mockResolvedValueOnce({ ok: true, revision: 2 });
+    fireEvent.click(screen.getByTestId('trigger-edit-' + MSG_ID));
+    const input = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    expect(input.value).toBe('Check this');
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' }));
+    await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledWith(expect.objectContaining({ text: '' })));
+  });
+
   it('keeps a quoted fragment quoted and its names silent when the reply under it is edited', async () => {
     const quotes = [{ authorName: 'Ann', text: '@Mia please, or @' }];
     render(<Harness messages={[makeMessage({ content: formatBotGroupSelectionQuotes(quotes, 'first answer') })]} />);
