@@ -68,10 +68,6 @@ after(async () => {
   if (sessionDir) await rm(sessionDir, { recursive: true, force: true });
 });
 
-// The isolated worker publishes its observation through the filesystem, so this is a real wait. Process start-up time
-// is not under the test's control (a cold Windows runner can take several seconds), so the wait is bounded by an explicit
-// signal rather than a short fixed time: `ended` is the job that must still be running when the worker starts. If that job
-// settles first, the wait stops at once and reports why. The cap only guards a job that never settles.
 async function observation(mode: string, ended?: Promise<unknown>, capMs = 20_000) {
   const deadline = performance.now() + capMs;
   const gone = ended?.then(
@@ -79,13 +75,14 @@ async function observation(mode: string, ended?: Promise<unknown>, capMs = 20_00
     error => { throw new Error('PDF job failed before its worker was observed: ' + mode + ': ' + (error as Error).message); },
   );
   void gone?.catch(() => {});
+  const stop = gone ?? new Promise<never>(() => {});
   while (performance.now() < deadline) {
     try {
       return JSON.parse(await readFile(path.join(jobs, mode + '.json'), 'utf8')) as
         { cwd: string; pid: number; supervisor: number };
     } catch {
       // real-wait: poll the filesystem, but stop early when the job has already ended.
-      await Promise.race([delay(20), gone]);
+      await Promise.race([delay(20), stop]);
     }
   }
   throw new Error('PDF worker did not start: ' + mode);
