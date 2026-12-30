@@ -63,9 +63,12 @@ function fencedLineIndexes(lines: readonly string[]): ReadonlySet<number> {
   return fenced;
 }
 
-function scanQuoteBlocks(lines: readonly string[], allowLegacyLeading: boolean): ScannedQuoteBlock[] {
+function scanQuoteBlocks(
+  lines: readonly string[],
+  allowLegacyLeading: boolean,
+  fenced = fencedLineIndexes(lines),
+): ScannedQuoteBlock[] {
   const blocks: ScannedQuoteBlock[] = [];
-  const fenced = fencedLineIndexes(lines);
   let legacyAllowed = allowLegacyLeading;
   let index = 0;
 
@@ -108,6 +111,7 @@ function scanQuoteBlocks(lines: readonly string[], allowLegacyLeading: boolean):
 export function restoreEncodedChatQuotes(
   originalWireText: string,
   editedVisibleText: string,
+  fencedLines?: { original: ReadonlySet<number>; edited: ReadonlySet<number> },
 ): { text: string; quotesEncoded: boolean } {
   const editedLines = splitQuoteLines(editedVisibleText);
   if (editedLines.some((line) => line.trimStart() === QUOTE_BLOCK_MARKER_LINE)) {
@@ -117,6 +121,7 @@ export function restoreEncodedChatQuotes(
   const originalBlocks = scanQuoteBlocks(
     splitQuoteLines(originalWireText),
     !originalWireText.includes(QUOTE_BLOCK_MARKER_LINE),
+    fencedLines?.original,
   );
   const plainKeys = new Set<string>();
   const encodedCount = new Map<string, number>();
@@ -133,7 +138,7 @@ export function restoreEncodedChatQuotes(
     return { text: editedVisibleText, quotesEncoded: false };
   }
 
-  const editedBlocks = scanQuoteBlocks(editedLines, false);
+  const editedBlocks = scanQuoteBlocks(editedLines, false, fencedLines?.edited);
   const editedCount = new Map<string, number>();
   for (const block of editedBlocks) {
     editedCount.set(block.key, (editedCount.get(block.key) ?? 0) + 1);

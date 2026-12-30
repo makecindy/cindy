@@ -2,6 +2,9 @@ import { Button } from '@/components/ui/button';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import remarkParse from 'remark-parse';
+import { unified, type Processor } from 'unified';
+import { SKIP, visit } from 'unist-util-visit';
 
 import { restoreEncodedChatQuotes } from '@cindy/maker-shared/chat-quotes';
 import {
@@ -31,6 +34,46 @@ import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 
 const STOP_WAIT_TIMEOUT_MS = 15_000;
+
+const fencedCodeNodes = new WeakSet<object>();
+
+function trackFencedCode(this: Processor) {
+  const data = this.data();
+  (data.fromMarkdownExtensions ??= []).push({
+    enter: {
+      codeFencedFence() {
+        const node = this.stack.findLast(entry => entry.type === 'code');
+        if (node) fencedCodeNodes.add(node);
+      },
+    },
+  });
+}
+
+const quoteEditParser = unified().use(remarkParse).use(trackFencedCode);
+
+function quoteEditFencedLines(source: string): ReadonlySet<number> {
+  const lines = new Set<number>();
+  if (!source.includes('```') && !source.includes('~~~')) return lines;
+  visit(quoteEditParser.parse(source), node => {
+    if (node.type === 'blockquote') return SKIP;
+    if (node.type !== 'code' || !node.position || !fencedCodeNodes.has(node)) return;
+    const { start, end } = node.position;
+    const endLine = end.column === 1 ? end.line - 1 : end.line;
+    for (let index = start.line; index < endLine; index++) lines.add(index);
+  });
+  return lines;
+}
+
+function restoreEditedChatQuotes(original: string, edited: string) {
+  if (/\r(?!\n)/.test(original) || /\r(?!\n)/.test(edited)) return restoreEncodedChatQuotes(original, edited);
+  let fencedLines;
+  try {
+    fencedLines = { original: quoteEditFencedLines(original), edited: quoteEditFencedLines(edited) };
+  } catch {
+    return restoreEncodedChatQuotes(original, edited);
+  }
+  return restoreEncodedChatQuotes(original, edited, fencedLines);
+}
 
 interface UserMessageEditBoxProps {
   sessionId: string;
@@ -207,7 +250,7 @@ export function UserMessageEditBox({
         : restoreSlashCommandRuntimeAlias(originalWireText, commitText, slashCommandRanges);
       const restoredQuotes =
         quotesEncoded && !visibleTextUnchanged
-          ? restoreEncodedChatQuotes(originalWireText, restoredSlashText)
+          ? restoreEditedChatQuotes(originalWireText, restoredSlashText)
           : null;
       const submitText = restoredQuotes ? restoredQuotes.text : restoredSlashText;
       const preserveQuoteMetadata = Boolean(
