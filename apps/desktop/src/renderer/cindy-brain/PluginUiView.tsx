@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, type Ref } from 'react';
 import { isScopedPeer } from '@cindy/device-link';
 import { McpAppCard, type ComposerPetSurface } from '@/components/chat/McpAppCard';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../shared/ghost';
@@ -16,9 +16,17 @@ function sameContext(left: unknown, right: unknown, depth = 1): boolean {
     sameContext((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], depth - 1));
 }
 
-export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, composerAction, messageActionId, sessionId: requestedSessionId, deviceId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
+export function PluginUiView({
+  ghost, viewId, petSurface, composerPlacement, composerAction, messageActionId,
+  sessionId: requestedSessionId, deviceId, input, context, onUnavailable,
+  chrome = 'card', sizing = 'content', sidebarHeight, sidebarHeightPreview, sidebarHeightCommitVersion, sidebarViewportRef,
+}: {
   ghost: InstalledGhost; viewId: string; sessionId: string | null; deviceId?: string; context?: Record<string, unknown> | (() => Record<string, unknown>);
   petSurface?: ComposerPetSurface;
+  sidebarHeight?: number;
+  sidebarHeightPreview?: boolean;
+  sidebarHeightCommitVersion?: number;
+  sidebarViewportRef?: Ref<HTMLDivElement>;
   input?: Record<string, unknown>;
   composerPlacement?: string;
   composerAction?: McpAppResourceSource['composerAction'];
@@ -78,5 +86,6 @@ export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, com
     petSurface={petSurface} contextSource={contextSource} onUnavailable={onUnavailable}
     sessionId={remoteDeviceId ? requestedSessionId : view.scope === 'task' ? sessionId : null} clientId={`${instanceId}:${viewId}`}
     deviceId={remoteDeviceId} targetDeviceId={remoteDeviceId}
-    chrome={chrome} sizing={sizing} title={view.title} plugin={{ name: ghost.manifest.name, source: ghost.installationSource ?? { kind: 'unknown' } }} />;
+    chrome={chrome} sizing={sizing} sidebarHeight={sidebarHeight} sidebarHeightPreview={sidebarHeightPreview} sidebarHeightCommitVersion={sidebarHeightCommitVersion} sidebarViewportRef={sidebarViewportRef} title={view.title}
+    plugin={{ name: ghost.manifest.name, source: ghost.installationSource ?? { kind: 'unknown' } }} />;
 }

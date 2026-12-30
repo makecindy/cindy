@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useEffect } from 'react';
+import { createRef, useEffect, type Ref } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { type InstalledGhost } from '../../../shared/ghost';
@@ -7,16 +7,21 @@ import { type InstalledGhost } from '../../../shared/ghost';
 const presenter = vi.hoisted(() => ({ active: true, updates: [] as Array<Record<string, unknown>>,
   card: undefined as undefined | { deviceId?: string; targetDeviceId?: string; sessionId?: string | null },
   source: undefined as undefined | { read(): Record<string, unknown>; subscribe(changed: () => void): () => void } }));
-vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: ({ contextSource, deviceId, targetDeviceId, sessionId }: {
+vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: ({ contextSource, deviceId, targetDeviceId, sessionId, sidebarHeight, sidebarHeightPreview, sidebarHeightCommitVersion, sidebarViewportRef, source }: {
   contextSource: { read(): Record<string, unknown>; subscribe(changed: () => void): () => void };
   deviceId?: string; targetDeviceId?: string; sessionId?: string | null;
+  sidebarHeight?: number;
+  sidebarHeightPreview?: boolean;
+  sidebarHeightCommitVersion?: number;
+  sidebarViewportRef?: Ref<HTMLDivElement>;
+  source: { messageActionId?: string };
 }) => {
   presenter.card = { deviceId, targetDeviceId, sessionId };
   presenter.source = contextSource;
   useEffect(() => {
     if (presenter.active) return contextSource.subscribe(() => presenter.updates.push(contextSource.read()));
   }, [contextSource, presenter.active]);
-  return null;
+  return sidebarViewportRef ? <div ref={sidebarViewportRef} style={{ height: sidebarHeight }} data-preview={String(sidebarHeightPreview)} data-commit={String(sidebarHeightCommitVersion)} data-action-id={source.messageActionId} /> : null;
 } }));
 import { PluginUiView } from '../PluginUiView';
 
@@ -28,6 +33,23 @@ const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
       host: { views: [{ id: 'view', title: 'View', resourceUri: 'ui://view', scope: 'task' }], capabilities: ['context'] },
     } } };
 
+
+it('forwards the sidebar viewport and height alongside the message action source', () => {
+  const viewport = createRef<HTMLDivElement>();
+  const view = (height: number, preview = false, commitVersion = 0) => <PluginUiView ghost={ghost} viewId="view" sessionId="task" sizing="sidebar-section"
+    sidebarHeight={height} sidebarHeightPreview={preview} sidebarHeightCommitVersion={commitVersion} sidebarViewportRef={viewport} messageActionId="reply-action" />;
+  const { rerender } = render(view(280, true, 1));
+  const mountedViewport = viewport.current;
+  expect(mountedViewport?.style.height).toBe('280px');
+  expect(mountedViewport?.dataset.preview).toBe('true');
+  expect(mountedViewport?.dataset.commit).toBe('1');
+  expect(mountedViewport?.dataset.actionId).toBe('reply-action');
+  rerender(view(360, false, 2));
+  expect(viewport.current).toBe(mountedViewport);
+  expect(viewport.current?.style.height).toBe('360px');
+  expect(viewport.current?.dataset.preview).toBe('false');
+  expect(viewport.current?.dataset.commit).toBe('2');
+});
 
 it('coalesces streaming content, flushes completion, and skips unchanged message values', () => {
   vi.useFakeTimers();
