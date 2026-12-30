@@ -231,6 +231,9 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         size.observe(area);
         size.observe(anchor);
         size.observe(boundsArea);
+        for (const region of boundsArea.querySelectorAll(':scope > [data-pet-layout]')) {
+          size.observe(region);
+        }
       };
       observeLayout();
       area.addEventListener('pointermove', track, { passive: true, signal });

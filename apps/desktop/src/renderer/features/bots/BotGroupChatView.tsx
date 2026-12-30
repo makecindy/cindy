@@ -2375,6 +2375,7 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
         ref={scrollRef}
         data-testid="bot-group-timeline"
         data-group-mention-viewport=""
+        data-pet-layout=""
         onPointerDownCapture={event => {
           if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionListOpen(false);
         }}
@@ -2612,7 +2613,7 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
 
         </div>
       </div>
-      <div className="relative shrink-0">
+      <div data-pet-layout="" className="relative shrink-0">
         <div data-group-bottom-bubbles inert={messageNavigationVisible || accessRefused}
           className={cn('shrink-0', (messageNavigationVisible || accessRefused) && 'invisible')}>
           {(group.threads?.length || mentionHistory) && !sharing && !group.archived ? (

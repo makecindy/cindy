@@ -105,6 +105,38 @@ it('uses the current group pane for drag bounds when the pet lives outside the k
   disconnect();
 });
 
+it('follows a fixed-size group field when a migration notice appears and disappears below it', () => {
+  const { pet, surface, observers, send, disconnect } = fixture();
+  const pane = document.createElement('main');
+  pane.dataset.petBounds = '';
+  pet.parentElement!.getBoundingClientRect = () => new DOMRect(100, 20, 600, 480);
+  pane.getBoundingClientRect = pet.parentElement!.getBoundingClientRect;
+  const timeline = document.createElement('div');
+  const dock = document.createElement('div');
+  timeline.dataset.petLayout = dock.dataset.petLayout = '';
+  const field = document.createElement('div');
+  let top = 420;
+  field.getBoundingClientRect = () => new DOMRect(180, top, 400, 60);
+  pet.closest('[data-pet-bounds]')!.append(pane);
+  pane.append(timeline, dock);
+  dock.append(field);
+  surface.anchor(field);
+  expect(pet.style.bottom).toBe('calc(100% - 400px)');
+  for (const nextTop of [360, 420]) {
+    top = nextTop;
+    observers.get(timeline)?.();
+    expect(pet.style.bottom).toBe('calc(100% - ' + (top - 20) + 'px)');
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'layout', maxLift: top - 60 }));
+  }
+  top = 380;
+  observers.get(dock)?.();
+  expect(pet.style.bottom).toBe('calc(100% - 360px)');
+  surface.anchor(null);
+  expect(observers.has(timeline)).toBe(false);
+  expect(observers.has(dock)).toBe(false);
+  disconnect();
+});
+
 it('keeps the same surface and perch when the composer is replaced by a confirmation card', () => {
   const onMenu = vi.fn();
   const { pet, send, surface, disconnect } = fixture({ overhang: 12, onMenu });
