@@ -1208,6 +1208,17 @@ describe('peer listed online but not reachable', () => {
   const announce = () => act(() => listeners.onPresenceChanged({
     deviceId: 'old', deviceName: 'old', online: true, remoteControlEnabled: true,
   }));
+  const advanceUntil = async (reached: () => boolean, limitMs = 180_000) => {
+    for (let waited = 0; !reached(); waited += 1_000) {
+      if (waited >= limitMs) throw new Error(`not reached within ${limitMs} ms of simulated time`);
+      await advance(1_000);
+    }
+  };
+  const advanceToNextProbe = async () => {
+    const probes = traffic('old')[SUBSCRIBE];
+    await advanceUntil(() => traffic('old')[SUBSCRIBE] > probes);
+    return probes;
+  };
   let failure: string | null;
 
   beforeEach(() => {
@@ -1241,7 +1252,7 @@ describe('peer listed online but not reachable', () => {
       expect(total('old')).toBe(traffic('old')[SUBSCRIBE]);
       expect(total('old')).toBeGreaterThanOrEqual(4);
       expect(total('old')).toBeLessThanOrEqual(11);
-      while (!remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')) await advance(1_000);
+      await advanceUntil(() => remoteProjectsStore.getBootstrapFailedDeviceIds().has('old'));
       expect(connected()).toEqual(['healthy']);
       expect(traffic('healthy')[SESSIONS_LIST]).toBeGreaterThan(1);
     },
@@ -1264,8 +1275,7 @@ describe('peer listed online but not reachable', () => {
     renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
     await settle();
     await advance(5 * 60_000);
-    const probes = traffic('old')[SUBSCRIBE];
-    while (traffic('old')[SUBSCRIBE] === probes) await advance(1_000);
+    const probes = await advanceToNextProbe();
     expect(connected()).toEqual(['healthy']);
 
     failure = null;
@@ -1284,8 +1294,7 @@ describe('peer listed online but not reachable', () => {
     failure = NOT_REACHED;
     await advance(10 * 60_000);
     const lists = traffic('old')[SESSIONS_LIST];
-    const probes = traffic('old')[SUBSCRIBE];
-    while (traffic('old')[SUBSCRIBE] === probes) await advance(1_000);
+    await advanceToNextProbe();
     await advance(DIAL_MS + 1_000);
     expect(traffic('old')[SESSIONS_LIST]).toBe(lists);
 
@@ -1301,13 +1310,40 @@ describe('peer listed online but not reachable', () => {
     await settle();
     failure = NOT_REACHED;
     await advance(10 * 60_000);
-    const probes = traffic('old')[SUBSCRIBE];
-    while (traffic('old')[SUBSCRIBE] === probes) await advance(1_000);
+    const probes = await advanceToNextProbe();
 
     announce();
     announce();
     await advance(2 * DIAL_MS + 5_000);
     expect(traffic('old')[SUBSCRIBE]).toBe(probes + 2);
+  });
+
+  it.each([
+    { state: 'not loaded yet', loaded: false },
+    { state: 'already loaded', loaded: true },
+  ])('waits until it is shown again when hidden before the announcement lands mid-probe ($state)', async ({ loaded }) => {
+    if (loaded) failure = null;
+    const { rerender } = renderHook(
+      (active: boolean) => useDeviceLinkRemoteProjects(active, 'sidebar'),
+      { initialProps: true },
+    );
+    await settle();
+    expect(connected().includes('old')).toBe(loaded);
+    failure = NOT_REACHED;
+    await advance(10 * 60_000);
+    const probes = await advanceToNextProbe();
+    const lists = traffic('old')[SESSIONS_LIST];
+
+    rerender(false);
+    announce();
+    failure = null;
+    await advance(FIVE_MINUTES);
+    expect(traffic('old')[SUBSCRIBE]).toBe(probes + 1);
+    expect(traffic('old')[SESSIONS_LIST]).toBe(lists);
+
+    rerender(true);
+    await advanceUntil(() => traffic('old')[SESSIONS_LIST] > lists, 15_000);
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
   });
 
   it('recovers by itself when no announcement arrives', async () => {

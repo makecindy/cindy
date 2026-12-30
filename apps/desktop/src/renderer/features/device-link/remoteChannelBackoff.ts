@@ -1,4 +1,4 @@
-import { isScopedPeer } from '@cindy/device-link';
+import { PEER_NOT_REACHED_MESSAGE, isScopedPeer } from '@cindy/device-link';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -22,8 +22,6 @@ const STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS = [
   'CINDY_UPSTREAM_DISCONNECTED',
   'REMOTE_DAEMON_STOPPED',
 ] as const;
-
-const PEER_LISTED_ONLINE_NOT_REACHED_MARKER = 'peer is listed online but could not be reached yet';
 
 const PEER_UPGRADING_MARKERS = [
   'CINDY_APP_UPGRADING',
@@ -75,8 +73,10 @@ export function isPeerUpstreamDisconnectedError(error: unknown): boolean {
 }
 
 export function isPeerSteadilyUnavailableError(deviceId: string, error: unknown): boolean {
-  return isPeerUpstreamDisconnectedError(error)
-    || (!isScopedPeer(deviceId) && errorCodeAndMessage(error).includes(PEER_LISTED_ONLINE_NOT_REACHED_MARKER));
+  if (isPeerUpstreamDisconnectedError(error)) return true;
+  const ipc = extractIpcError(error);
+  return !isScopedPeer(deviceId) && ipc?.code === 'DEVICE_LINK_NOT_CONNECTED'
+    && ipc.message.includes(PEER_NOT_REACHED_MESSAGE);
 }
 
 export function isPeerUpgradingError(error: unknown): boolean {

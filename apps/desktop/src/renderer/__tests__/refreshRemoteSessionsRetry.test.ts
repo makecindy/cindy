@@ -1835,6 +1835,47 @@ describe('peer listed online but not reachable', () => {
     expect(sleep).not.toHaveBeenCalled();
   });
 
+  it('keeps the retries of a read the user is waiting for', async () => {
+    vi.useFakeTimers();
+    try {
+      const device = did();
+      invoke.mockRejectedValueOnce(new Error(NOT_REACHED)).mockResolvedValueOnce({ runs: [] });
+      const outcome = readAndSyncRemoteScheduleIndex(device).then((value) => value.status, String);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await outcome).toBe('ok');
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps those retries when the read joins a background refresh already in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      const device = did();
+      invoke
+        .mockRejectedValueOnce(new Error(NOT_REACHED))
+        .mockRejectedValueOnce(new Error(NOT_REACHED))
+        .mockResolvedValue({ runs: [] });
+      const background = refreshRemoteDeviceSessions(device, 'Mac B', { scope: 'schedule', background: true });
+      const outcome = readAndSyncRemoteScheduleIndex(device).then((value) => value.status, String);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await outcome).toBe('ok');
+      expect(await background).toBe('ok');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not mistake another error that quotes the same text', async () => {
+    const device = did();
+    const sleep = vi.fn(noSleep);
+    invoke.mockRejectedValue(new Error(NOT_REACHED.replace('DEVICE_LINK_NOT_CONNECTED', 'DEVICE_LINK_BUSY')));
+
+    await expect(refreshRemoteDeviceSessions(device, 'Mac B', { scope: 'sessions', sleep })).resolves.toBe('gave-up');
+    expect(invoke.mock.calls.length).toBeGreaterThan(1);
+  });
+
   it('keeps retrying a shared task peer, which has no recovery loop of its own', async () => {
     const peer = sharedTaskHostPeer('11111111-1111-4111-8111-111111111111', 'shared-host');
     const sleep = vi.fn(noSleep);

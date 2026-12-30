@@ -717,7 +717,7 @@ export function useDeviceLinkRemoteProjects(
       })();
       return read.promise;
     };
-    const onlineAnnouncements = new Map<string, number>();
+    const announcedDuringProbe = new Set<string>();
     const runSubscribeAndBootstrap = async (
       deviceId: string,
       name: string,
@@ -757,7 +757,7 @@ export function useDeviceLinkRemoteProjects(
         : mode === 'full' && !isPeerUpstreamDisconnected(deviceId) ? 2 : 1;
       for (let subscribeAttempt = 0; subscribeAttempt < maxSubscribeAttempts; subscribeAttempt++) {
         const upstreamFence = capturePeerUpstreamAttempt(deviceId);
-        const announcement = onlineAnnouncements.get(deviceId);
+        announcedDuringProbe.delete(deviceId);
         try {
           await window.electronAPI.deviceLink.subscribe(deviceId, ['sessions']);
           if (canBootstrap(deviceId, lifecycleEpoch)) {
@@ -787,7 +787,7 @@ export function useDeviceLinkRemoteProjects(
             return;
           }
           if (isPeerSteadilyUnavailableError(deviceId, err)) {
-            if (!retriedAfterAnnouncement && onlineAnnouncements.get(deviceId) !== announcement) {
+            if (!retriedAfterAnnouncement && watching() && announcedDuringProbe.has(deviceId)) {
               retriedAfterAnnouncement = true;
               subscribeAttempt -= 1;
               continue;
@@ -1519,7 +1519,7 @@ export function useDeviceLinkRemoteProjects(
     });
 
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged((snap) => {
-      if (snap.online) onlineAnnouncements.set(snap.deviceId, (onlineAnnouncements.get(snap.deviceId) ?? 0) + 1);
+      if (snap.online) announcedDuringProbe.add(snap.deviceId);
       applyDevice({
         deviceId: snap.deviceId,
         name: snap.deviceName,

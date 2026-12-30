@@ -23,6 +23,7 @@ import {
   capturePeerUpstreamAttempt,
   clearPeerUpstreamDisconnected,
   isPeerSteadilyUnavailableError,
+  isPeerUpstreamDisconnectedError,
   isPeerUpgradingError,
   isRemoteChannelBackedOff,
   markRemoteChannelUnsupported,
@@ -703,11 +704,17 @@ async function runRefreshRemoteDeviceSessions(
   return 'gave-up';
 }
 
-function scheduleDeviceFailure(deviceId: string, error: unknown): 'revoked' | 'gave-up' | undefined {
+function scheduleDeviceFailure(
+  deviceId: string,
+  error: unknown,
+  background: boolean | undefined,
+): 'revoked' | 'gave-up' | undefined {
   const code = extractIpcError(error)?.code;
   if (code === ACCESS_REVOKED_MARKER || String(error).includes(ACCESS_REVOKED_MARKER)) return 'revoked';
   if (code === 'DEVICE_LINK_DEVICE_UNRESPONSIVE') return 'gave-up';
-  if (isPeerSteadilyUnavailableError(deviceId, error)) return 'gave-up';
+  if (background === false
+    ? isPeerUpstreamDisconnectedError(error)
+    : isPeerSteadilyUnavailableError(deviceId, error)) return 'gave-up';
   return undefined;
 }
 
@@ -750,7 +757,7 @@ async function runRefreshRemoteDeviceSchedule(
             lastScheduleIndexRead.set(deviceId, indexRead);
           }
         } catch (error) {
-          if (scheduleDeviceFailure(deviceId, error)) throw error;
+          if (scheduleDeviceFailure(deviceId, error, opts.background)) throw error;
           if (extractRemoteOptionalReadMiss(error, 'maker:schedule:list-sidebar-index-runs') !== null) {
             markRemoteChannelUnsupported(
               deviceId,
@@ -781,7 +788,7 @@ async function runRefreshRemoteDeviceSchedule(
           clearPeerUpstreamDisconnected(deviceId);
           remoteProjectsStore.setDeviceScheduleBindings(deviceId, parseScheduleBindings(raw));
         } catch (error) {
-          if (scheduleDeviceFailure(deviceId, error)) throw error;
+          if (scheduleDeviceFailure(deviceId, error, opts.background)) throw error;
           if (extractRemoteOptionalReadMiss(error, 'maker:schedule:list') !== null) {
             markRemoteChannelUnsupported(deviceId, 'maker:schedule:list', lifecycleEpoch);
           }
@@ -800,7 +807,7 @@ async function runRefreshRemoteDeviceSchedule(
       if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch)) {
         return { result: 'superseded' };
       }
-      const deviceFailure = scheduleDeviceFailure(deviceId, err);
+      const deviceFailure = scheduleDeviceFailure(deviceId, err, opts.background);
       if (deviceFailure) {
         if (isPeerSteadilyUnavailableError(deviceId, err)) {
           recordPeerUpstreamDisconnected(deviceId, err, upstreamFence);
