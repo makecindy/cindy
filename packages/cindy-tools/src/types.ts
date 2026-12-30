@@ -519,6 +519,13 @@ export interface CindyGhostsMcpDeps {
   forgePublish(request: { token: string; audienceHint?: CindyForgePublishAudienceHint }): Promise<CindyForgePublishResult>;
   forgePublishStatus(request: { transferId: string }): Promise<CindyForgePublishStatusResult>;
   communityContribution?(request:
+    | { action: 'read-reviews'; query:
+        | { action: 'inbox'; watch?: string }
+        | { action: 'list'; pluginId: string; cursor?: string; textOnly?: boolean; unreplied?: boolean; sort?: 'latest' | 'activity'; limit?: number; includeThreads?: boolean }
+        | { action: 'mine'; pluginId: string }
+        | { action: 'thread'; pluginId: string; reviewId: string; before?: string; after?: string; recent?: boolean } }
+    | { action: 'mark-review-read'; pluginId: string; kind: 'review' | 'reply' }
+    | { action: 'reply-to-review'; reviewRef: string; text: string; anonymous?: boolean }
     | { action: 'prepare'; ghostId: string; namespace?: string | null }
     | { action: 'submit' | 'status' | 'cancel'; id: string }
     | { action: 'list'; query?: string; filter?: 'all' | 'pending' | 'needs_action' | 'published'; cursor?: string }

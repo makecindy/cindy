@@ -774,6 +774,143 @@ describe('MacAgentIslandNativeHost', () => {
     expect(soundMessage).toEqual({ type: 'play-sound', soundPath: '/tmp/sound-\ufffd.wav', volume: 0.58 });
     host.stop();
   });
+
+  it('backs off and caps restarts when the helper emits pre-ready error payloads', async () => {
+    const children: FakeNativeProcess[] = [];
+    h.spawn.mockImplementation(() => {
+      const child = createFakeChild();
+      children.push(child);
+      return child;
+    });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    expect(host.publish(createDisplayState(), createFrame())).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+
+    (children[0]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-1' })}\n`);
+    expect(children[0]!.kill).toHaveBeenCalledTimes(1);
+    expect(host.publish({ ...createDisplayState(), updatedAt: 1 }, createFrame())).toBe(true);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    children[0]!.emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(host.failed).toBe(false);
+
+    (children[1]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-2' })}\n`);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+
+    (children[2]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-3' })}\n`);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(4);
+
+    (children[3]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-4' })}\n`);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(host.failed).toBe(true);
+    expect(host.publish(createDisplayState(), createFrame())).toBe(false);
+    expect(h.spawn).toHaveBeenCalledTimes(4);
+  });
+
+  it('cancels pre-ready error backoff on suspend/stop and ignores stale child error/exit events', async () => {
+    const children: FakeNativeProcess[] = [];
+    const writesByChild: string[][] = [];
+    h.spawn.mockImplementation(() => {
+      const child = createFakeChild();
+      const writes: string[] = [];
+      child.stdin.on('data', (chunk) => writes.push(String(chunk)));
+      children.push(child);
+      writesByChild.push(writes);
+      return child;
+    });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.publish({ ...createDisplayState(), totalCount: 1 }, createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    (children[0]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-fail' })}\n`);
+
+    host.suspend();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+
+    host.publish({ ...createDisplayState(), totalCount: 2 }, createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+
+    (children[0]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'late-stale' })}\n`);
+    children[0]!.emit('error', new Error('late-error'));
+    children[0]!.emit('exit', 1, null);
+    expect(children[1]!.kill).not.toHaveBeenCalled();
+
+    (children[1]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.available).toBe(true);
+    expect(writesByChild[1]!.map((line) => JSON.parse(line).state.totalCount)).toEqual([2]);
+
+    (children[1]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'after-ready' })}\n`);
+    host.stop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps ready helper alive on post-ready error payloads and resets attempts only after 30s healthy', async () => {
+    const children: FakeNativeProcess[] = [];
+    h.spawn.mockImplementation(() => {
+      const child = createFakeChild();
+      children.push(child);
+      return child;
+    });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.publish(createDisplayState(), createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    (children[0]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-1' })}\n`);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    (children[1]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-2' })}\n`);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+
+    (children[2]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.available).toBe(true);
+
+    (children[2]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'runtime-warn' })}\n`);
+    expect(host.available).toBe(true);
+    expect(host.failed).toBe(false);
+    expect(children[2]!.kill).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    children[2]!.emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(4);
+
+    (children[3]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(30_000);
+    children[3]!.emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.spawn).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(5);
+    expect(host.failed).toBe(false);
+    host.stop();
+  });
 });
 
 function expectAllIslandStringsWellFormed(value: unknown): void {
