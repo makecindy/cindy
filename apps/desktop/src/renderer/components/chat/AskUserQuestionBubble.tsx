@@ -24,6 +24,7 @@ import { makerChatStore, type AskUserQuestionItem, type ChatMessage } from '@/li
 import { ChatImageView } from './ChatImageView';
 import { AskOptionRecommendationBadge } from './AskOptionRecommendation';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
+import { useUnsentWork } from '@/lib/unsentWork';
 
 export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): AskQuestionContextMessage[] {
   const result: AskQuestionContextMessage[] = [];
@@ -203,6 +204,7 @@ export function AskUserQuestionBubble({
   };
 
   const hasAnyFollowUpDraft = Object.keys(buildFollowUpAnswers()).length > 0;
+  useUnsentWork('question', followUpOpen && hasAnyFollowUpDraft);
 
   const handleSubmitFollowUp = async () => {
     if (submitting) return;

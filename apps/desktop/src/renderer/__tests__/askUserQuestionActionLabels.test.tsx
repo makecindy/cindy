@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import type { PendingAskUser } from '@/lib/makerChatStore';
 import { _clearSmartResolveCache } from '@/lib/localPathResolver';
+import { collectUnsentWork } from '@/lib/unsentWork';
 import { AskUserQuestionPrompt } from '../components/new-chat/AskUserQuestionPrompt';
 import { AskUserQuestionBubble, toAskQuestionContextMessages } from '../components/chat/AskUserQuestionBubble';
 import { BotGroupPendingInteraction } from '../features/bots/BotGroupPendingInteraction';
@@ -496,9 +497,12 @@ describe('AskUserQuestionPrompt action labels', () => {
 
     view.rerender(createElement(AskUserQuestionBubble, { sessionId: 's', message, onFollowUp, autoOpenFollowUp: true }));
     expect(view.getByTestId('ask-user-followup-editor-0')).toBeTruthy();
+    expect(await collectUnsentWork()).toEqual([]);
     fireEvent.click(view.getByRole('button', { name: 'b.txt' }));
+    expect(await collectUnsentWork()).toEqual(['question']);
     fireEvent.click(view.getByTestId('ask-user-followup-submit'));
     await waitFor(() => expect(onFollowUp).toHaveBeenCalledWith(message.askUserQuestions, { file: 'b.txt' }));
+    await waitFor(async () => expect(await collectUnsentWork()).toEqual([]));
 
     view.rerender(createElement(AskUserQuestionBubble, {
       sessionId: 's', message: { ...message, clientId: 'msg-ro' }, readOnly: true, autoOpenFollowUp: true, key: 'ro',
