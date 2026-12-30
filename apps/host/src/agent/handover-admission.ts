@@ -28,7 +28,7 @@ export type LockedWalIndex = (database: string) => { before?: BigIntStats; after
 export interface ProfileCutover {
   target: string;
   importSource?: string;
-  verifyRetirement(profile: string, lockedWalIndex?: LockedWalIndex): Promise<RetirementEvidence>;
+  verifyRetirement(profile: string, lockedWalIndex?: LockedWalIndex, hostOwned?: boolean): Promise<RetirementEvidence>;
   assertCurrent(): void;
   prepareProfile?(profile: string): Promise<ImportedProfile>;
   sealRetirement?(): void;
@@ -54,7 +54,7 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
   };
   const occupancy = await acquireHostAdmission(profile, {
     assertWritable: () => cutover?.assertCurrent(),
-    async verifyRetirement(root) {
+    async verifyRetirement(root, hostOwned) {
       if (!cutover) throw new AdmissionError('HANDOVER_UNVERIFIED');
       cutover.assertCurrent();
       if (await realpath(cutover.target) !== root) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -69,7 +69,7 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
         }
         if ((await createDesktopScanner(source, undefined, undefined, { includeClients: true, readOnly: true })()).length) throw new AdmissionError('WRITER_STILL_RUNNING');
       }
-      const evidence = await cutover.verifyRetirement(root, lockedWalIndex);
+      const evidence = await cutover.verifyRetirement(root, lockedWalIndex, hostOwned);
       if (evidence.profile !== root || evidence.inventory !== 'complete') throw new AdmissionError('HANDOVER_UNVERIFIED');
       for (const pid of evidence.writerPids) {
         if (!Number.isSafeInteger(pid) || pid <= 0) throw new AdmissionError('HANDOVER_UNVERIFIED');
