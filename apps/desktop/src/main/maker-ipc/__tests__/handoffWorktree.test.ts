@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+import { UNTRUSTED_REPOSITORY_HINT } from '../../worktree/errorClassifier.js';
 import type { WorktreeMeta } from '../../worktree/types.js';
 import {
   prepareHandoffWorktree,
@@ -104,6 +105,18 @@ describe('resolveHandoffBaseRepo', () => {
     const res = await resolveHandoffBaseRepo(deps, undefined, WT);
     expect(res.baseRepo).toBeNull();
     if (res.baseRepo === null) expect(res.message).toContain('未登记');
+  });
+
+  it('仓库属于其他系统账号且未确认信任 → 说明要在那台电脑上确认', async () => {
+    const deps = makeDeps({
+      detectCwd: vi.fn(async () => ({
+        isGitRepo: false, isInsideWorktree: false, gitInstalled: true, dubiousOwnership: true as const,
+      })),
+    });
+    await expect(resolveHandoffBaseRepo(deps, undefined, BASE)).resolves.toEqual({
+      baseRepo: null, reason: 'untrusted-repository', message: UNTRUSTED_REPOSITORY_HINT,
+    });
+    expect(deps.createWorktree).not.toHaveBeenCalled();
   });
 
   it('git 未装 / 非 git 仓库 → baseRepo=null', async () => {
@@ -333,6 +346,16 @@ describe('prepareTaskWorktree', () => {
     const res = await prepareTaskWorktree(makeDeps({ resolveFreshSource }), { sessionId: 'task-1', caller });
     expect(res).toMatchObject({ ok: true, created: true });
     expect((res as { staleBaseReason?: string }).staleBaseReason).toBe(expected);
+  });
+
+  it('rejects a different profile on an existing worktree and passes the requested ID on creation', async () => {
+    const input = { sessionId: 'task-1', caller, sparseProfile: 'docs', baseRef: 'release' };
+    const existing = makeDeps({ getForSession: () => meta() });
+    expect(await prepareTaskWorktree(existing, input)).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(existing.createWorktree).not.toHaveBeenCalled();
+    const deps = makeDeps();
+    await prepareTaskWorktree(deps, input);
+    expect(deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: 'release', sparseProfile: 'docs' }));
   });
 
   it('returns the existing binding instead of creating a second worktree', async () => {

@@ -56,6 +56,14 @@ export function createHostPlatformTools(options: {
       return { kind: 'rsb-webview',
         call: async request => options.client!.call({ method: 'browser.call', request }, { sessionId: executorKey, signal: lifetime.signal }) as Promise<any>,
         probeControl: async probe => { await options.client!.call({ method: 'browser.probe', probe }, { sessionId: executorKey, signal: lifetime.signal }); },
+        clearSessionMarks: async sessionId => {
+          const state = options.client!.status?.();
+          if (state && (!state.attached || state.paused)) return;
+          await options.client!.call(
+            { method: 'browser.clearSessionMarks', sessionId },
+            { sessionId: executorKey, signal: lifetime.signal },
+          );
+        },
         dispose: async () => {
           lifetime.abort(new Error('HOST_BROWSER_BACKEND_DISPOSED'));
           await options.client!.cleanupSession(executorKey, { method: 'browser.dispose' });

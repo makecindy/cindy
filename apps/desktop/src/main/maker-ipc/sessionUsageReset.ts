@@ -15,6 +15,8 @@ export interface SessionUsageRoute {
   sdkSessionId: string | null;
 }
 
+export type SessionUsageReset = number | null | { resetAt: number | null; recheckAccountSwitch: true };
+
 export interface SessionUsageResetDeps {
   now(): number;
   scopeKey(): string;
@@ -23,7 +25,7 @@ export interface SessionUsageResetDeps {
   readLocalPlanLimit?(route: SessionUsageRoute & { providerId: string }): Promise<AccountUsageLimit | undefined>;
   readLocalLimit(route: SessionUsageRoute, family: NativeSubscriptionAuth): Promise<AccountUsageLimit | null | undefined>;
   readRemoteLimit(route: SessionUsageRoute & { providerId: string; agentDeviceId: string }, family: NativeSubscriptionAuth): Promise<AccountUsageLimit | null>;
-  readPoolReset?(route: SessionUsageRoute & { providerId: string | null }, family: NativeSubscriptionAuth): Promise<number | null>;
+  readPoolReset?(route: SessionUsageRoute, family: NativeSubscriptionAuth, onAvailable?: () => void): Promise<number | null>;
   unavailable(error: unknown): void;
 }
 
@@ -47,7 +49,7 @@ export async function resolveSessionUsageReset(
   route: SessionUsageRoute,
   signals: InterruptedTurnErrorSignals,
   deps: SessionUsageResetDeps,
-): Promise<number | null> {
+): Promise<SessionUsageReset> {
   if (signals.providerGroupUsageLimit) return signals.providerGroupUsageLimit.resetAtMs;
   const scope = deps.scopeKey();
   const binding = route.providerId === null && route.agentKind === 'claude-code' && !route.agentDeviceId && !route.remoteHostId
@@ -113,7 +115,12 @@ export async function resolveSessionUsageReset(
   }
   if (deps.readPoolReset && !route.remoteHostId) {
     try {
-      const poolReset = await deps.readPoolReset({ ...route, providerId }, family);
+      let poolAvailable = false;
+      const poolRoute = { ...route, providerId };
+      const poolReset = local && family === 'codex' && route.agentKind === 'codex'
+        ? await deps.readPoolReset(poolRoute, family, () => { poolAvailable = true; })
+        : await deps.readPoolReset(poolRoute, family);
+      if (poolAvailable && isCurrent()) return { resetAt: boundReset, recheckAccountSwitch: true };
       if (typeof poolReset === 'number' && Number.isFinite(poolReset) && poolReset > deps.now()) {
         boundReset = boundReset === null ? poolReset : Math.min(boundReset, poolReset);
       }

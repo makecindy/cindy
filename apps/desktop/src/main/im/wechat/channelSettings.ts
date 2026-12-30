@@ -154,7 +154,8 @@ function updateSettings(rootPath: string | undefined, assertCurrent: (() => void
     check();
     const current = readWechatChannelSettings(snapshot.approved ? pin.path : snapshot.target, 'write');
     if (current.companionBotId !== snapshot.state.companionBotId || current.workingDir !== snapshot.state.workingDir
-      || current.syncDesktopReplies !== snapshot.state.syncDesktopReplies) changed();
+      || current.syncDesktopReplies !== snapshot.state.syncDesktopReplies
+      || current.longTaskProcessingNotice !== snapshot.state.longTaskProcessingNotice) changed();
     const settings = update(current);
     check();
     if (!settings) {
@@ -189,12 +190,14 @@ export function writeWechatWorkingDir(selectedPath: string, rootPath?: string, a
 }
 
 export function resetWechatWorkingDir(rootPath?: string, assertCurrent?: () => void, expected?: Snapshot) {
-  return updateSettings(rootPath, assertCurrent, expected, current => current.companionBotId || current.syncDesktopReplies
-    ? {
-      version: SETTINGS_VERSION, workingDir: null,
-      syncDesktopReplies: current.syncDesktopReplies === true,
-      ...(current.companionBotId ? { companionBotId: current.companionBotId } : {}),
-    } : null);
+  return updateSettings(rootPath, assertCurrent, expected, current =>
+    current.companionBotId || current.syncDesktopReplies || current.longTaskProcessingNotice === false
+      ? {
+        version: SETTINGS_VERSION, workingDir: null,
+        syncDesktopReplies: current.syncDesktopReplies === true,
+        longTaskProcessingNotice: current.longTaskProcessingNotice !== false,
+        ...(current.companionBotId ? { companionBotId: current.companionBotId } : {}),
+      } : null);
 }
 
 export function writeWechatCompanionBinding(botId: string | null, rootPath?: string, assertCurrent?: () => void, expected?: Snapshot) {
@@ -204,6 +207,7 @@ export function writeWechatCompanionBinding(botId: string | null, rootPath?: str
   return updateSettings(rootPath, assertCurrent, expected, current => ({
     version: SETTINGS_VERSION, workingDir: current.workingDir,
     syncDesktopReplies: current.syncDesktopReplies === true,
+    longTaskProcessingNotice: current.longTaskProcessingNotice !== false,
     ...(botId ? { companionBotId: botId } : {}),
   }));
 }
@@ -212,6 +216,13 @@ export function writeWechatSyncDesktopReplies(enabled: boolean, rootPath?: strin
   if (typeof enabled !== 'boolean') throw new Error('WECHAT_SYNC_DESKTOP_REPLIES_INVALID');
   return updateSettings(rootPath, assertCurrent, expected, current => ({
     ...normalizeSettings(current), syncDesktopReplies: enabled,
+  }));
+}
+
+export function writeWechatLongTaskProcessingNotice(enabled: boolean, rootPath?: string, assertCurrent?: () => void, expected?: Snapshot) {
+  if (typeof enabled !== 'boolean') throw new Error('WECHAT_LONG_TASK_PROCESSING_NOTICE_INVALID');
+  return updateSettings(rootPath, assertCurrent, expected, current => ({
+    ...normalizeSettings(current), longTaskProcessingNotice: enabled,
   }));
 }
 

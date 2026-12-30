@@ -151,6 +151,7 @@ export interface WechatSettingsApi {
   getChannelSettings(): unknown;
   setCompanion(botId: string | null): Promise<unknown>;
   setSyncDesktopReplies(enabled: boolean): Promise<unknown>;
+  setLongTaskProcessingNotice(enabled: boolean): Promise<unknown>;
   unbind(): Promise<unknown>;
   cancelAuthorization(): Promise<unknown>;
 }
@@ -395,6 +396,7 @@ export function startImOrchestrators(): void {
     getChannelSettings: () => regionalClientGate.run('wechat', () => readWechatChannelSettings()),
     setCompanion: setWechatCompanion,
     setSyncDesktopReplies: enabled => runWechat('wechatBot:set-sync-desktop-replies', enabled),
+    setLongTaskProcessingNotice: enabled => runWechat('wechatBot:set-long-task-processing-notice', enabled),
     unbind: () => runWechat('wechatBot:unbind'),
     cancelAuthorization: () => regionalClientGate.run('wechat', () => runWechatLocal('wechatBot:cancel-authorization')),
   };
@@ -431,6 +433,11 @@ export function startImOrchestrators(): void {
     assertTrustedAppRendererEvent(event);
     if (typeof enabled !== 'boolean') throwIpcError('INVALID_ARGUMENT', 'WECHAT_SYNC_DESKTOP_REPLIES_INVALID');
     return runWechat('wechatBot:set-sync-desktop-replies', enabled);
+  });
+  ipcMain.handle('wechatBot:set-long-task-processing-notice', (event, enabled: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (typeof enabled !== 'boolean') throwIpcError('INVALID_ARGUMENT', 'WECHAT_LONG_TASK_PROCESSING_NOTICE_INVALID');
+    return runWechat('wechatBot:set-long-task-processing-notice', enabled);
   });
   ipcMain.handle('wechatBot:choose-working-directory', async (event) => {
     assertTrustedAppRendererEvent(event);

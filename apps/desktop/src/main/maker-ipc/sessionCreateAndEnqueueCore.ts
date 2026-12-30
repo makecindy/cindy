@@ -5,10 +5,11 @@ import type {
   CreateSessionAndEnqueueResult,
   CreateSessionAndEnqueueWorktree,
 } from '@cindy/maker-shared/device-link-contract';
-import { connectedProvidersForAgent, type ProviderView } from '@cindy/model-providers/registry';
+import { connectedProvidersForAgent, fallbackSourceIdForCreditsCheck, type ProviderView } from '@cindy/model-providers/registry';
 import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import {
   isBelowReserveUnavailable,
+  isCreditsExcludedFallback,
   MODEL_GROUPS_IPC,
   modelGroupResolveResultFromRemote,
   type ModelGroupResolveResult,
@@ -23,6 +24,8 @@ import { workingDirEquals } from '../../shared/workingDir.js';
 import { createLogger } from '../logger.js';
 import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
+import { detectCwd } from '../worktree/detectCwd.js';
+import { UNTRUSTED_REPOSITORY_HINT } from '../worktree/errorClassifier.js';
 
 const log = createLogger('maker-ipc:session-create-and-enqueue');
 
@@ -127,7 +130,7 @@ export interface SessionCreateAndEnqueuePorts {
   checkProviderAuth?(
     agentKind: CreateSessionAndEnqueueRequest['agentKind'],
     draft: CreateSessionAndEnqueueRequest,
-  ): Promise<{ authenticated: boolean; message?: string }>;
+  ): Promise<{ authenticated: boolean; message?: string; providers?: ProviderView[] }>;
   detectWorktreeCwd?(workingDir: string): Promise<WorktreeDetectResult | null>;
   getWorktreeBranchPref?(baseRepo: string): Promise<WorktreeBranchPrefResult | null>;
   beginWorktreeProvisioning?(input: {
@@ -472,6 +475,9 @@ async function resolveWorktreePlan(
   ports.assertOwnerCurrent();
   if (!detected || typeof detected.isGitRepo !== 'boolean') {
     throwIpcError('PRECONDITION_FAILED', '[WORKTREE_UNAVAILABLE] Worktree directory probe failed');
+  }
+  if (detected.reason === 'dubious-ownership') {
+    throwIpcError('PRECONDITION_FAILED', `[WORKTREE_UNAVAILABLE] ${UNTRUSTED_REPOSITORY_HINT}`);
   }
   if ((worktree.baseRepo || worktree.onDemand) && (
     !detected.isGitRepo || detected.isInsideWorktree === true || detected.gitInstalled === false
@@ -855,11 +861,20 @@ export async function runSessionCreateAndEnqueue(
         ? asNonEmptyString(request.modelRoute?.routeId)
         : undefined;
 
-    if (!request.agentDeviceId && request.agentKind !== 'acp' && ports.checkProviderAuth) {
-      const verdict = await ports.checkProviderAuth(request.agentKind, request);
+    if (!request.agentDeviceId && request.agentKind !== 'acp') {
+      const verdict = await ports.checkProviderAuth?.(request.agentKind, request);
       ports.assertOwnerCurrent();
-      if (!verdict.authenticated) {
+      if (verdict && !verdict.authenticated) {
         throwIpcError('PRECONDITION_FAILED', `[AUTH_REQUIRED] ${verdict.message || 'Authentication required'}`);
+      }
+      if (!request.remoteHostId && resolvedModelRoute?.outcome === 'unavailable'
+        && isCreditsExcludedFallback(resolvedModelRoute, {
+          providerId: fallbackSourceIdForCreditsCheck(verdict?.providers, { ...request, agentKind: request.agentKind }),
+        })) {
+        throwIpcError(
+          'MODEL_SELECTION_UNAVAILABLE',
+          formatUnavailableModelGroup(asNonEmptyString(resolvedModelRoute.groupName) ?? '', ['limited']),
+        );
       }
     }
 
@@ -1371,12 +1386,16 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
       const connected = connectedProvidersForAgent(providers, agentKind);
       return {
         authenticated: connected.length > 0,
+        providers,
         ...(connected.length === 0 ? { message: `No authenticated provider for ${agentKind}` } : {}),
       };
     },
     async detectWorktreeCwd(workingDir) {
       const raw = await deps.dispatchLocal('worktree:detect-cwd', [{ cwd: workingDir }]);
-      return asRecord(raw) as WorktreeDetectResult | null;
+      const detected = asRecord(raw) as WorktreeDetectResult | null;
+      if (detected?.isGitRepo !== false) return detected;
+      const local = await detectCwd(workingDir, { repairSafeDirectory: false }).catch(() => null);
+      return local?.dubiousOwnership ? { ...detected, reason: 'dubious-ownership' } : detected;
     },
     async createSession(opts) {
       const raw = await deps.dispatchLocal('maker:create-session', [opts]);

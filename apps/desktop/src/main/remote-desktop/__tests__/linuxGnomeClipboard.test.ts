@@ -188,3 +188,59 @@ it('sends the expected version with the clear and passes on a refusal', async ()
   proc.stdout.emit('data', '{"id":2,"error":"DESKTOP_CLIPBOARD_CHANGED"}\n');
   await refused;
 });
+
+it('tracks write transfer counts and waits for a consumer transfer', async () => {
+  const f = fixture();
+  const writing = f.client.write({ text: '你好' }, () => true);
+  await vi.advanceTimersByTimeAsync(0);
+  const proc = f.children[0];
+  proc.stdout.emit('data', 'ready\n');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(proc.stdin.read().toString())).toEqual({
+    id: 1,
+    op: 'write',
+    content: { text: '你好' },
+  });
+  proc.stdout.emit('data', '{"id":1,"ok":true,"version":"1","transfers":2}\n');
+  await writing;
+
+  const firstWait = f.client.waitTransfer(300, () => true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(proc.stdin.read().toString())).toEqual({
+    id: 2,
+    op: 'waitTransfer',
+    after: 2,
+    timeoutMs: 300,
+  });
+  proc.stdout.emit('data', '{"id":2,"transferred":false,"transfers":2}\n');
+  await expect(firstWait).resolves.toBe(false);
+
+  const refreshed = f.client.readTransfers(() => true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(proc.stdin.read().toString())).toEqual({
+    id: 3,
+    op: 'transfers',
+  });
+  proc.stdout.emit('data', '{"id":3,"transfers":5}\n');
+  await expect(refreshed).resolves.toBe(5);
+
+  const secondWait = f.client.waitTransfer(1500, () => true, 5);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(proc.stdin.read().toString())).toEqual({
+    id: 4,
+    op: 'waitTransfer',
+    after: 5,
+    timeoutMs: 1500,
+  });
+  proc.stdout.emit('data', '{"id":4,"transferred":true,"transfers":6}\n');
+  await expect(secondWait).resolves.toBe(true);
+
+  let current = true;
+  const revoked = f.client.waitTransfer(300, () => current);
+  await vi.advanceTimersByTimeAsync(0);
+  proc.stdin.read();
+  current = false;
+  proc.stdout.emit('data', '{"id":5,"transferred":true,"transfers":7}\n');
+  await expect(revoked).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  f.client.stop();
+});

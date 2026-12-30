@@ -5,6 +5,7 @@ import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
   ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   formatAcpActionRequiredMessage,
   readAcpActionRequiredDetails,
   CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
@@ -58,7 +59,7 @@ function isRequestContextOverflow(message: string, reason: unknown): boolean {
 }
 
 export function isTransientRetryableAgentError(message: string, reason?: unknown): boolean {
-  if (reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return false;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isProviderSafetyRefusalError(message, reasonStr)) return false;
   if (parseGeminiInputRateLimit(message) !== null) return false;
@@ -80,7 +81,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
-  if (reason === ACP_ACTION_REQUIRED_REASON) return null;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return null;
   const companionGuidance = companionModelRequiredGuidance(text);
   if (companionGuidance) return companionGuidance;
   if (text.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
@@ -154,6 +155,9 @@ export function localizeAgentError(
     networkRecoveryWait?: { reason?: 'network' | 'remote-device' } | null;
   },
 ): string | null {
+  if (reason === ACP_POLICY_REFUSAL_REASON) {
+    return message.trim() || i18n.t('session.tail.acpPolicyRefusal');
+  }
   if (reason === ACP_ACTION_REQUIRED_REASON) {
     return formatAcpActionRequiredMessage(
       message,
@@ -305,7 +309,7 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const attachmentKey = attachmentTransferErrorI18nKey(message);
   if (attachmentKey) return attachmentKey;
-  const limitReason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT)\]/.exec(message)?.[1];
+  const limitReason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT|MEMBER_RELAY_RATE)\]/.exec(message)?.[1];
   if (limitReason) return `session.remoteError.REMOTE_AGENT_${limitReason}`;
   const parsed = parseAgentErrorCode(message);
   const code = parsed?.code === 'AUTO_REVIEW_UNAVAILABLE'
@@ -326,6 +330,7 @@ export function remoteActionErrorI18nKey(message: string): string | null {
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const attachmentKey = attachmentTransferErrorI18nKey(message);
   if (attachmentKey) return attachmentKey;
+  if (message.includes('[REMOTE_AGENT_BUSY] [MEMBER_RELAY_RATE]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_RELAY_RATE';
   const code = parseAgentErrorCode(message)?.code;
   const key = code ? `session.remoteError.${code}` : null;
   return key && i18n.exists(key) ? key : null;
