@@ -261,7 +261,9 @@ test('内嵌打包完成后单独生成合格证，不重签 Host，内嵌了别
   const { config, deps, desktop, root, signed, calls } = await hostOnly(t);
   await mac(config, deps);
   const before = (await inventory(root)).digest, signatures = signed.length;
-  cpSync(root, path.join(desktop.app, 'Contents/Resources/cindy-host'), { recursive: true });
+  const embedded = path.join(desktop.app, 'Contents/Resources/cindy-host');
+  cpSync(root, embedded, { recursive: true });
+  await put(desktop.app, 'Contents/Resources/cindy-source.json', JSON.stringify({ sourceCommit: base.commit }));
   const run: Runner = (file, args) => {
     const name = args.at(-1)!;
     if (args.includes('-d') && name.startsWith(desktop.app) && !name.endsWith(desktop.main)) return deps.run(file, args).replace(desktop.identifier, 'org.test');
@@ -298,9 +300,21 @@ test('内嵌打包完成后单独生成合格证，不重签 Host，内嵌了别
   await chmod(path.join(root, 'bin/node'), 0o755);
   await assert.rejects(macPolicy({ ...retry, receiptSha256: 'a'.repeat(64) }, run), /Artifact SHA-256 mismatch/);
   await macPolicy({ ...input, out: path.join(dir, 'restored') }, run);
-  await put(desktop.app, 'Contents/Resources/cindy-host/SHA256SUMS.json', '{}');
-  retry.desktop = { ...desktop, sha256: (await inventory(desktop.app)).digest };
-  await assert.rejects(macPolicy(retry, run), /Artifact SHA-256 mismatch/);
+  const damaged: [RegExp, () => Promise<unknown>][] = [
+    [/Invalid managed Host release/, () => put(embedded, 'SHA256SUMS.json', '{}')],
+    [/Invalid managed Host release/, () => put(embedded, 'bin/host.mjs', 'changed')],
+    [/Invalid managed Host release/, () => put(embedded, 'bin/extra.mjs', 'extra')],
+    [/Invalid managed Host release/, () => rm(path.join(embedded, 'bin/host.mjs'))],
+    [/Embedded Host permissions differ/, () => chmod(path.join(embedded, 'cindy-host'), 0o755)],
+    [/Invalid managed Host release/, () => put(desktop.app, 'Contents/Resources/cindy-source.json', JSON.stringify({ sourceCommit: 'a'.repeat(40) }))],
+  ];
+  for (const [reason, damage] of damaged) {
+    await damage();
+    retry.desktop = { ...desktop, sha256: (await inventory(desktop.app)).digest };
+    await assert.rejects(macPolicy(retry, run), reason, String(damage));
+    await rm(embedded, { recursive: true });
+    cpSync(root, embedded, { recursive: true });
+  }
   await assert.rejects(readdir(retry.out), { code: 'ENOENT' });
 });
 

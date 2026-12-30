@@ -7,7 +7,7 @@ import {
 } from '../../apps/desktop/scripts/ci/lib.mjs';
 import { inventory, verifyHost, verifyRelease, type Policy } from '../macos-qualification/verify-candidate.mts';
 import { digest } from '../windows-qualification/package-checks.ts';
-import { checkManagedHost, endorseManagedHost, receipt, type Receipt } from './acceptance.mts';
+import { checkEmbeddedHost, checkManagedHost, endorseManagedHost, receipt, type Receipt } from './acceptance.mts';
 import { execute, output, pin, prepare, publish, stage, verified, type Build, type Input, type Runner } from './common.mts';
 
 type Desktop = { app: string; main: string; sha256: string; identifier: string };
@@ -114,11 +114,11 @@ export async function macPolicy(config: MacPolicy, run: Runner) {
   await pin(issued.file, issued.sha256);
   const { inventorySha256, payloadSha256 }: Receipt = JSON.parse(await readFile(issued.file, 'utf8'));
   await pin(path.join(root, 'SHA256SUMS.json'), inventorySha256);
-  await verified(root, release, 'darwin');
+  const { sums } = await verified(root, release, 'darwin');
   const host = await inventory(root);
   assert.equal(host.digest, payloadSha256, 'Host changed after signing');
   const desktop = await trustDesktop(config.desktop, team, run);
-  await pin(path.join(desktop.app, 'Contents/Resources/cindy-host/SHA256SUMS.json'), inventorySha256);
+  await checkEmbeddedHost(desktop.app, root, release, inventorySha256, Object.keys(sums));
   const submission = path.join(config.signed, 'host.zip'), log = path.join(config.signed, 'notary-log.json');
   const accepted = JSON.parse(await readFile(path.join(config.signed, 'notary-submission.json'), 'utf8'));
   const policy: Policy = {
