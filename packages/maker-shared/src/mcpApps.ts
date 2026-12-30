@@ -351,6 +351,7 @@ frame.setAttribute('allow',"camera 'none'; microphone 'none'; geolocation 'none'
 frame.style.cssText='border:0;width:100%;height:100%;display:block';
 let loaded=false;
 let resourceOrigin='null';
+let interactionLockedUntil=0;
 const post=message=>window.ReactNativeWebView?window.ReactNativeWebView.postMessage(JSON.stringify({key:bridgeKey,message})):window.parent.postMessage(message,'*');
 window.addEventListener('keydown',event=>{
  if(event.key==='Escape'&&!event.isComposing&&!event.repeat&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.shiftKey)
@@ -361,11 +362,17 @@ window.addEventListener('message',event=>{
  if(event.source===frame.contentWindow){
   // WindowProxy identity survives navigation; a replacement document gets no bridge.
   if(!loaded||event.origin!==resourceOrigin)return;
+  const userActive=typeof navigator==='object'&&Boolean(navigator.userActivation?.isActive);
+  if(!userActive)interactionLockedUntil=0;
   if(message?.type==='cindy:resource-presented'){
    post({jsonrpc:'2.0',method:'ui/notifications/sandbox-resource-loaded'});return;
   }
   if(message?.type==='cindy:resource-interaction'){
-   if(navigator.userActivation?.isActive)post({jsonrpc:'2.0',method:'ui/notifications/sandbox-interaction'});
+   const now=typeof performance==='object'?performance.now():Date.now();
+   if(userActive&&now>=interactionLockedUntil){
+    interactionLockedUntil=now+5000;
+    post({jsonrpc:'2.0',method:'ui/notifications/sandbox-interaction'});
+   }
    return;
   }
   if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;

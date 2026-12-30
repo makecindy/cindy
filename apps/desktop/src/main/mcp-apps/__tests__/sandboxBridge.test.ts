@@ -864,3 +864,34 @@ it('renews an expired fallback grant on the next user activation without an expl
   page({ jsonrpc: '2.0', id: 3, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: 'fresh' }] } });
   expect(forwarded()).toEqual([1, 3]);
 });
+
+it('captures pointerdown and renews expired grants after an earlier explicit interaction', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const page = (data: unknown) => receive({ source: f.frame.contentWindow, origin: resourceOrigin, data });
+  const forwarded = () => f.fetch.mock.calls
+    .map(([, input]) => JSON.parse(input.body))
+    .filter((input: { op?: string }) => input.op === 'message')
+    .map((input: { message?: { id?: number } }) => input.message?.id);
+
+  const script = parseFragment(MCP_APP_RETENTION_INTERACTION_SCRIPT).childNodes
+    .find((node): node is DefaultTreeAdapterTypes.Element => 'tagName' in node && node.tagName === 'script');
+  if (!script) throw new Error('Missing retention interaction script');
+  const callbacks = new Map<string, (event: { isTrusted: boolean }) => void>();
+  new Script(script.childNodes.filter(defaultTreeAdapter.isTextNode).map(defaultTreeAdapter.getTextNodeContent).join(''))
+    .runInNewContext({
+      addEventListener: (name: string, callback: (event: { isTrusted: boolean }) => void) => callbacks.set(name, callback),
+      parent: { postMessage: (payload: unknown) => page(payload) },
+    });
+
+  f.userActivation.isActive = true;
+  callbacks.get('pointerdown')!({ isTrusted: true });
+  page({ jsonrpc: '2.0', id: 1, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: 'down' }] } });
+  expect(forwarded()).toEqual([1]);
+
+  f.userActivation.isActive = false;
+  vi.advanceTimersByTime(10_001);
+  f.userActivation.isActive = true;
+  page({ jsonrpc: '2.0', id: 2, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: 'after-expiry' }] } });
+  expect(forwarded()).toEqual([1, 2]);
+});

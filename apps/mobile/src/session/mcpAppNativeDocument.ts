@@ -177,7 +177,9 @@ export const MCP_APP_MOBILE_INTERACTION_SCRIPT = `<script data-cindy-mobile-inte
  const report=event=>{
   if(event.isTrusted&&!event.repeat)parent.postMessage({type:'cindy:resource-interaction'},'*');
  };
+ addEventListener('pointerdown',report,true);
  addEventListener('pointerup',report,true);
+ addEventListener('touchstart',report,true);
  addEventListener('touchend',report,true);
  addEventListener('keydown',report,true);
 })();

@@ -512,13 +512,14 @@ it('preserves a bounded declared card height through repeated public history pro
   }
 });
 
-it('forwards sandbox interaction from the mounted frame only when browser userActivation is active', () => {
+it('forwards sandbox interaction at most once per active browser activation window', () => {
   const html = mcpAppSandboxDocument('bridge-key', 'http://127.0.0.1:5001/resource.html');
   const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
   const handlers = new Map<string, (event: unknown) => void>();
   const frame = { setAttribute: vi.fn(), style: {}, src: '', srcdoc: '', contentWindow: { postMessage: vi.fn() } };
   const posted: unknown[] = [];
   const userActivation = { isActive: false };
+  let now = 1_000;
   const window = {
     location: { href: 'http://127.0.0.1:5000/sandbox.html' },
     ReactNativeWebView: { postMessage: (raw: string) => posted.push(JSON.parse(raw)) },
@@ -529,9 +530,11 @@ it('forwards sandbox interaction from the mounted frame only when browser userAc
     window,
     document: { createElement: () => frame, body: { appendChild: vi.fn() } },
     navigator: { userActivation },
+    performance: { now: () => now },
     URL,
   });
   const receive = handlers.get('message')!;
+  const interaction = { jsonrpc: '2.0', method: 'ui/notifications/sandbox-interaction' };
   receive({ source: window, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params: {} } });
   posted.length = 0;
 
@@ -544,5 +547,20 @@ it('forwards sandbox interaction from the mounted frame only when browser userAc
   expect(posted).toEqual([]);
 
   receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
-  expect(posted).toEqual([{ key: 'bridge-key', message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-interaction' } }]);
+  expect(posted).toEqual([{ key: 'bridge-key', message: interaction }]);
+
+  now += 1_000;
+  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
+  expect(posted).toHaveLength(1);
+
+  now += 4_000;
+  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
+  expect(posted).toHaveLength(2);
+
+  userActivation.isActive = false;
+  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
+  userActivation.isActive = true;
+  now += 100;
+  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
+  expect(posted).toHaveLength(3);
 });

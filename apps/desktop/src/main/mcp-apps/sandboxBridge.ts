@@ -5,6 +5,7 @@ export const MCP_APP_RETENTION_INTERACTION_SCRIPT = `<script data-cindy-retentio
  const report=event=>{
   if(event.isTrusted&&!event.repeat)parent.postMessage({type:'cindy:resource-interaction'},'*');
  };
+ addEventListener('pointerdown',report,true);
  addEventListener('pointerup',report,true);
  addEventListener('keydown',report,true);
 })();
@@ -34,7 +35,7 @@ const noteActivation=(explicit=false)=>{
  if(!active)return false;
  const now=performance.now();
  if(explicit){explicitInteraction=true;messageGrantQuota=1;messageGrantUntil=now+10000;return true;}
- if(!explicitInteraction&&(messageGrantQuota<=0||now>messageGrantUntil)){messageGrantQuota=1;messageGrantUntil=now+10000;}
+ if((!explicitInteraction&&messageGrantQuota<=0)||now>messageGrantUntil){messageGrantQuota=1;messageGrantUntil=now+10000;}
  return true;
 };
 const toolActivity=active=>{
