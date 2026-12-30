@@ -3034,6 +3034,9 @@
       "sessionDoneLabel": "系統之告",
       "sessionDoneHint": "差事畢、生謬或待回覆時提醒。尋常差事唯視窗退居背景時告之；啟任務膠囊或於動態島顯任務，則改由其提醒；唯啟動態島者，生謬仍發系統之告。",
       "sessionDoneAria": "切換差事系統之告",
+      "strongReminderLabel": "強提醒",
+      "strongReminderHint": "差事畢、生謬或待回覆時，列中其行與對談之框閃爍數次，而後長明，候君覽之乃止。多欄多窗並開時宜用。",
+      "strongReminderAria": "切換強提醒",
       "feishuLabel": "差事畢或待回覆時遣飛書 / Lark 訊",
       "feishuHint": "經已繫之飛書或 Lark 機器人，私遣一訊於君；唯視窗失焦時遣之。",
       "feishuDisabledHint": "須先於「飛書 / Lark 機器人」中配 bot，並遣一訊予之以成繫結。",
@@ -22855,6 +22858,8 @@
         "needsAttention": "候君處置",
         "done": "已畢 — 點而覽之",
         "error": "差事有謬 — 點而覽之",
+        "needsAttentionShort": "候君回覆",
+        "errorShort": "有謬",
         "autoContinuePending": "候自續"
       },
       "scheduleBinding": {

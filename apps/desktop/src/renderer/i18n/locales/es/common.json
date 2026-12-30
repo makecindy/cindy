@@ -3120,6 +3120,9 @@
       "sessionDoneLabel": "Notificaciones del sistema",
       "sessionDoneHint": "Avisa cuando una tarea finaliza, encuentra un error o necesita una respuesta. Las tareas normales solo avisan mientras la ventana está en segundo plano. Cuando Agent Notch o la Dynamic Island están activados, se encargan de estas alertas; con solo la Dynamic Island activada, los errores siguen llegando como notificación del sistema.",
       "sessionDoneAria": "Alternar notificaciones del sistema para tareas",
+      "strongReminderLabel": "Avisos destacados",
+      "strongReminderHint": "Cuando una tarea finaliza, encuentra un error o necesita una respuesta, su fila en la lista y el borde de su conversación parpadean unos instantes y quedan resaltados hasta que la veas. Útil con varios paneles o ventanas abiertos.",
+      "strongReminderAria": "Alternar avisos destacados",
       "feishuLabel": "Enviar un mensaje directo de Feishu / Lark cuando una tarea finalice o necesite una respuesta",
       "feishuHint": "Envía un mensaje privado a través del bot de Feishu o Lark vinculado; solo cuando la ventana no tiene el foco.",
       "feishuDisabledHint": "Primero configura el bot en “Feishu / Lark Bot” y envíale un mensaje directo una vez para completar la vinculación.",
@@ -23275,6 +23278,8 @@
         "needsAttention": "Esperando tu respuesta",
         "done": "Completada: haz clic para ver",
         "error": "Fallida: haz clic para ver",
+        "needsAttentionShort": "Responder",
+        "errorShort": "Fallida",
         "autoContinuePending": "Esperando para continuar automáticamente"
       },
       "scheduleBinding": {

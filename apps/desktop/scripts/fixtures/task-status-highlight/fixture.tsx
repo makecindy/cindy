@@ -1,0 +1,126 @@
+import { useEffect, useState } from 'react';
+
+import { NotificationSection } from '../../../src/renderer/components/settings/NotificationSection';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
+import { SplitGroup } from '../../../src/renderer/features/cc-agent/SplitGroup';
+import { splitGroupStore } from '../../../src/renderer/features/cc-agent/splitGroupStore';
+import { SessionCard } from '../../../src/renderer/features/cc-agent/sidebar/SessionCard';
+import { SessionItem } from '../../../src/renderer/features/cc-agent/sidebar/SessionItem';
+import type { Session } from '../../../src/renderer/lib/ccAgent.types';
+import {
+  addSessionAttention,
+  useSessionAttentionSnapshot,
+} from '../../../src/renderer/lib/sessionAttentionStore';
+import { setStrongReminderEnabled } from '../../../src/renderer/lib/strongReminder';
+import { ctx, mountPage, subscription } from '../../ui-page/harness';
+
+setDataOwnerGeneration('fixture', 1);
+
+const fixtureWindow = window as unknown as {
+  __fixtureSessions: Session[];
+  __fixtureMessages: Record<string, string[]>;
+  __setFixturePhase: (id: string, phase: string | null) => void;
+  __finishFixtureTasks: () => void;
+};
+
+const titles: [string, string][] = [
+  ['running-a', '整理季度复盘文档'],
+  ['selected', '修复登录页闪退'],
+  ['review', '竞品调研：定价页'],
+  ['export', '导出用户反馈表'],
+  ['report', '生成周报初稿'],
+  ['running-b', '迁移旧版配置'],
+  ['idle-a', '翻译帮助中心文章'],
+  ['idle-b', '清理测试数据'],
+];
+const now = Date.now();
+const sessions = titles.map(([id, title], index) => {
+  const at = new Date(now - (index + 1) * 1_800_000).toISOString();
+  return {
+    id, title, userId: 'fixture', source: 'desktop', status: 'active',
+    workspaceKind: 'dialogue', workingDir: '/fixture/tasks', agentKind: 'cc',
+    model: 'fixture-model', effort: 'medium', permissionMode: 'default', sdkSessionId: null,
+    totalTokenUsage: 0, totalCostUsd: 0, contextTokens: 0, contextWindow: 0, fastMode: false,
+    clearedAt: null, pinnedAt: null, userSendAt: at, createdAt: at, updatedAt: at,
+    extraDirs: [], _count: { messages: 2 },
+  } as unknown as Session;
+});
+fixtureWindow.__fixtureSessions = sessions;
+fixtureWindow.__fixtureMessages = {
+  selected: ['登录页在恢复会话时会闪退，帮我查一下原因。', '正在检查启动流程和最近的改动…'],
+  review: ['对比三家产品的定价页。', '已整理好初稿，需要你确认要不要加入企业版价格。'],
+  report: ['根据本周记录写一份周报。', '周报初稿已完成，共四个部分。'],
+};
+
+const running = ['running-a', 'selected', 'review', 'export', 'report', 'running-b'];
+fixtureWindow.__finishFixtureTasks = () => {
+  for (const id of ['review', 'export', 'report']) fixtureWindow.__setFixturePhase(id, null);
+  addSessionAttention('review', 'awaiting');
+  addSessionAttention('export', 'error');
+  addSessionAttention('report', 'done');
+};
+
+if (ctx.case === 'strong' || ctx.case === 'list') setStrongReminderEnabled(true);
+const showPanes = ctx.case !== 'list';
+if (showPanes && ctx.case !== 'settings') {
+  splitGroupStore.addSession('review', 'selected', 'right');
+  splitGroupStore.addSession('report', 'review', 'bottom');
+}
+
+const noop = () => {};
+
+function Surface() {
+  const notifications = useSessionAttentionSnapshot();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    for (const id of running) fixtureWindow.__setFixturePhase(id, 'running');
+    setReady(true);
+  }, []);
+  const Row = ctx.case === 'list' ? SessionCard : SessionItem;
+  return (
+    <div data-fixture-ready={ready ? '' : undefined} className="flex h-screen bg-sidebar">
+      <aside className="flex w-[280px] shrink-0 flex-col gap-0.5 p-2">
+        {sessions.map((session) => (
+          <Row
+            key={session.id}
+            {...(ctx.case === 'list' ? { variant: 'list' as const } : {})}
+            session={session}
+            isActive={session.id === 'selected'}
+            isRunning={false}
+            hasAttentionNotification={notifications.has(session.id)}
+            onClick={noop}
+            onAction={noop}
+            onRename={noop}
+            onTogglePin={noop}
+          />
+        ))}
+      </aside>
+      {showPanes && (
+        <main className="flex min-w-0 flex-1 flex-col bg-content-area">
+          <SplitGroup activeSessionId="selected">{null}</SplitGroup>
+        </main>
+      )}
+    </div>
+  );
+}
+
+void mountPage({
+  route: '/cc-agent/selected',
+  host: {
+    localDb: {
+      messages: { list: async () => [], onCreated: subscription('message-created') },
+      sessions: { get: async (id: string) => sessions.find((session) => session.id === id) },
+    },
+  },
+  render: () =>
+    ctx.case === 'settings' ? (
+      <div data-fixture-ready data-fixture-settings className="bg-surface p-6">
+        <NotificationSection />
+      </div>
+    ) : (
+      <WorktreeProvider>
+        <Surface />
+      </WorktreeProvider>
+    ),
+});

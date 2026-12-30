@@ -12,6 +12,7 @@ import {
   releaseManualUnreadHold,
   useSessionAttentionSnapshot,
 } from '@/lib/sessionAttentionStore';
+import { noteSessionCompletedAway } from '@/lib/strongReminder';
 import {
   clearCompletedSchedulerOwnedRunForNewActivity,
   clearCompletedSilencedRunForNewActivity,
@@ -244,6 +245,7 @@ export function useSessionRunningStatus(
             else addSessionAttention(sessionId, 'done');
           }
           if (!wasViewedInForeground && !ownedNow && !hasTerminalError && !isRunning) {
+            if (wasActiveAtCompletion && !stillPending) noteSessionCompletedAway(sessionId);
             onSessionDoneRef.current?.(sessionId);
           }
         }, QUEUE_DEBOUNCE_MS);

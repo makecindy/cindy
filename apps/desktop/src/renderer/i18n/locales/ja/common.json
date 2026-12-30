@@ -3034,6 +3034,9 @@
       "sessionDoneLabel": "システム通知",
       "sessionDoneHint": "タスクの完了、エラー、返信が必要なときに通知します。通常のタスクでは、ウィンドウが背面にあるときのみ通知します。Agent Notch または Dynamic Island がオンの場合は、そちらでお知らせします。Dynamic Island のみオンのときは、エラーはシステム通知でお知らせします。",
       "sessionDoneAria": "タスクのシステム通知を切り替え",
+      "strongReminderLabel": "強いリマインダー",
+      "strongReminderHint": "タスクの完了、エラー、返信が必要なときに、タスク一覧の該当タスクと会話エリアの枠が数回点滅し、確認するまで強調表示されます。複数の分割表示やウィンドウを開いているときに便利です。",
+      "strongReminderAria": "強いリマインダーを切り替え",
       "feishuLabel": "タスク完了または返信が必要な時に Feishu / Lark メッセージを送信",
       "feishuHint": "連携済みの Feishu または Lark ボットからプライベートメッセージを送信します。ウィンドウが非アクティブの場合のみ送信。",
       "feishuDisabledHint": "先に「Feishu / Lark ボット」で設定し、ボットに 1 度メッセージを送ってバインドを完了してください。",
@@ -22855,6 +22858,8 @@
         "needsAttention": "操作待ち",
         "done": "完了 — クリックして確認",
         "error": "エラー — クリックして確認",
+        "needsAttentionShort": "返信待ち",
+        "errorShort": "失敗",
         "autoContinuePending": "自動で続行するのを待っています"
       },
       "scheduleBinding": {

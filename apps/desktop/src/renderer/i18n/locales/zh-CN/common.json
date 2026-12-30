@@ -3034,6 +3034,9 @@
       "sessionDoneLabel": "系统通知",
       "sessionDoneHint": "任务完成、出错或需要回复时提醒。普通任务仅在窗口处于后台时通知；开启任务胶囊或在灵动岛显示任务时，改由它们提醒；只开灵动岛时，出错仍发系统通知。",
       "sessionDoneAria": "切换任务系统通知",
+      "strongReminderLabel": "强提醒",
+      "strongReminderHint": "任务完成、出错或需要回复时，任务列表中的对应任务和对话区边框会闪烁几下，并保持高亮，直到你查看。适合同时打开多个分栏或窗口时使用。",
+      "strongReminderAria": "切换强提醒",
       "feishuLabel": "任务完成或需要回复时发送飞书 / Lark 消息",
       "feishuHint": "通过已绑定的飞书或 Lark 机器人，向你私聊发送一条消息；仅在窗口失焦时发送。",
       "feishuDisabledHint": "需要先在「飞书 / Lark 机器人」中配置机器人，并向它发送一条消息以完成绑定。",
@@ -22855,6 +22858,8 @@
         "needsAttention": "等待你处理",
         "done": "已完成，点击查看",
         "error": "任务出错，点击查看",
+        "needsAttentionShort": "等你回复",
+        "errorShort": "失败",
         "autoContinuePending": "等待自动继续"
       },
       "scheduleBinding": {

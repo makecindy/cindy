@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+
+const statuses = `
+import { useSyncExternalStore } from 'react';
+const phases = new Map();
+const listeners = new Set();
+window.__setFixturePhase = (id, phase) => {
+  if (phase) phases.set(id, { sessionId: id, phase, attention: false });
+  else phases.delete(id);
+  for (const listener of listeners) listener();
+};
+const subscribe = (listener) => { listeners.add(listener); return () => listeners.delete(listener); };
+export const useAgentIslandActivity = (id) => useSyncExternalStore(subscribe, () => phases.get(id) ?? null);
+`;
+
+export default {
+  name: 'task-status-highlight',
+  entry: './fixture.tsx',
+  viewport: { width: 1180, height: 560 },
+  real: 'SessionItem, SessionCard, SplitGroup pane headers and reminder frames, NotificationSection, attention store, theme tokens',
+  notCovered: 'Agent runtime events, the full desktop shell, background windows and remote devices',
+  stubs: {
+    'src/renderer/contexts/AuthContext': {
+      partial: 'export const useAuth = () => ({ dataOwnerId: "fixture", isAuthenticated: false });',
+    },
+    'src/renderer/state/agentIslandActivity': { partial: statuses },
+    'src/renderer/hooks/useCCSessions': {
+      partial: 'export const useCCSessions = () => ({ sessions: window.__fixtureSessions, isLoading: false, error: null });',
+    },
+    'src/renderer/features/cc-agent/CCAgentSessionView': `
+      export function CCAgentSessionView({ sessionIdProp }) {
+        const lines = window.__fixtureMessages[sessionIdProp] ?? [];
+        return (
+          <div className="flex h-full flex-col gap-3 p-4 text-sm text-foreground">
+            {lines.map((line) => <p key={line}>{line}</p>)}
+          </div>
+        );
+      }
+    `,
+  },
+  cases: {
+    default: { about: 'Text rows and split panes in every state with strong reminders off' },
+    strong: { about: 'Strong reminders on: rows and unfocused panes flash after a state change, then stay outlined' },
+    list: { about: 'Two-line list rows in every state with strong reminders on' },
+    settings: { about: 'Strong reminders switch in notification settings', viewport: { width: 760, height: 300 } },
+  },
+  async ready(page) {
+    await page.locator('[data-fixture-ready]').waitFor();
+  },
+  async check(page, ui) {
+    if (await page.locator('[data-fixture-settings]').count()) {
+      const toggle = page.getByRole('switch').nth(1);
+      assert.equal(await toggle.getAttribute('aria-checked'), 'false', 'Strong reminders are off by default');
+      await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+      assert.equal(await page.evaluate(() => localStorage.getItem('notifications.strongReminderEnabled')), 'true');
+      await ui.capture('enabled');
+      return;
+    }
+    const row = (id) => page.locator(`aside [data-session-id="${id}"]`);
+    const tint = (id) => row(id).getAttribute('data-session-tint');
+    const reminder = (id) => row(id).getAttribute('data-session-reminder');
+    const strong = await page.evaluate(() => localStorage.getItem('notifications.strongReminderEnabled') === 'true');
+    assert.equal(await tint('running-a'), 'running');
+    assert.equal(await tint('selected'), null, 'The selected row keeps only its selected background');
+    assert.equal(await tint('review'), 'running');
+    await page.evaluate(() => window.__finishFixtureTasks());
+    await page.waitForFunction(() =>
+      document.querySelector('aside [data-session-id="review"]')?.getAttribute('data-session-tint') === 'awaiting');
+    assert.equal(await tint('export'), 'error');
+    assert.equal(await tint('report'), strong ? 'done' : null, 'Completed rows are tinted only by strong reminders');
+    assert.equal(await tint('idle-a'), null);
+    assert.equal(await reminder('review'), strong ? 'flash' : null);
+    assert.equal(await reminder('running-a'), null, 'Running rows never flash');
+    const frames = page.locator('.session-reminder-frame');
+    if (await page.locator('[data-split-pane-key]').count()) {
+      assert.equal(await frames.count(), strong ? 2 : 0, 'Only unfocused panes are outlined');
+    }
+    if (strong) {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const motion = await row('review').evaluate((element) => {
+        const style = getComputedStyle(element, '::before');
+        return { name: style.animationName, count: style.animationIterationCount };
+      });
+      assert.deepEqual(motion, { name: 'session-reminder-flash', count: '3' }, 'The flash is finite');
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const reduced = await row('review').evaluate((element) => getComputedStyle(element, '::before').animationName);
+      assert.equal(reduced, 'none', 'Reduced motion keeps a static outline');
+    }
+    await ui.capture('finished');
+  },
+};

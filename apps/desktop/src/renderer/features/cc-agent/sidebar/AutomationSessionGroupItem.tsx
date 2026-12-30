@@ -62,6 +62,7 @@ import {
   resolveSidebarRightStatus,
   type SidebarRightStatusKind,
 } from './sidebarRightStatus';
+import { useSessionRowHighlight } from './useSessionRowHighlight';
 import {
   resolveCollapsedAttention,
   resolveCollapsedGroupHeaderSessionId,
@@ -344,6 +345,11 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     });
     const showRightStatus = groupRightStatusKind !== 'time';
     const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(groupRightStatusKind);
+    const highlightProps = useSessionRowHighlight(
+      `automation:${group.id}`,
+      groupRightStatusKind,
+      !collapsed || hasActiveHidden,
+    );
     const actionButtonToneClassName = hasActiveHidden
       ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
       : 'text-sidebar-action-icon hover:bg-sidebar-item-hover hover:text-foreground';
@@ -527,7 +533,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
             setMenuOpen(true);
           }}
           className={cn(
-            'group relative flex h-8 w-full items-center gap-1.5 rounded-full',
+            'session-row-tint group relative flex h-8 w-full items-center gap-1.5 rounded-full',
             sessionVariant === 'list' ? 'px-2.5' : 'pl-3 pr-2',
             'text-left text-sm font-medium',
             hasActiveHidden
@@ -535,6 +541,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
               : 'text-foreground hover:bg-sidebar-item-hover',
             latestSession && 'cursor-pointer',
           )}
+          {...highlightProps}
         >
             <span className="flex min-w-0 items-center gap-1.5">
               {taskInfoFields.includes('harness') && (
@@ -698,12 +705,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                         role="img"
                         size={12}
                         strokeWidth={2}
-                        className={cn(
-                          'size-4',
-                          hasActiveHidden
-                            ? 'text-sidebar-item-active-foreground'
-                            : 'text-sidebar-action-icon',
-                        )}
+                        className="size-4 text-[var(--status-bar-accent)]"
                         aria-label={t('ccAgent.sidebar.status.running', 'Running')}
                         title={t('ccAgent.sidebar.status.running', 'Running')}
                       />
