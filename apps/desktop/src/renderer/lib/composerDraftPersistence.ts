@@ -434,6 +434,7 @@ export interface PersistedRemoteComposerDraftSnapshot {
   sessionKey: string;
   text: JSONContent | null;
   updatedAt: number;
+  textUpdatedAt?: number;
   gestureAt?: number;
   revision: number;
   textBaseRevision?: number;
@@ -447,7 +448,7 @@ export function captureRemoteSnapshotVersion(
 ): PersistedSupersededRemoteSnapshot {
   const clear = snapshot.pendingClear;
   const value = JSON.stringify([
-    snapshot.sessionKey, snapshot.updatedAt, snapshot.gestureAt, snapshot.textBaseRevision, snapshot.dirtyText === true,
+    snapshot.sessionKey, snapshot.updatedAt, snapshot.textUpdatedAt, snapshot.gestureAt, snapshot.textBaseRevision, snapshot.dirtyText === true,
     snapshot.text, clear?.reason, clear?.baseRevision, clear?.clearedAt, clear?.gestureAt,
     snapshot.pendingRemovedAttachmentIds ?? [],
   ]);
@@ -554,6 +555,9 @@ function parseStoredRemoteSnapshot(raw: string): PersistedRemoteComposerDraftSna
       sessionKey: parsed.sessionKey,
       text,
       updatedAt: parsed.updatedAt,
+      ...(typeof parsed.textUpdatedAt === 'number' && Number.isFinite(parsed.textUpdatedAt)
+        ? { textUpdatedAt: parsed.textUpdatedAt }
+        : {}),
       ...(typeof parsed.gestureAt === 'number' && Number.isFinite(parsed.gestureAt)
         ? { gestureAt: parsed.gestureAt }
         : {}),
@@ -599,7 +603,8 @@ export function writePersistedRemoteComposerDraft(
           const nextRemovedAttachmentIds = [...(snapshot.pendingRemovedAttachmentIds ?? [])].sort();
           const sameSnapshotIntent =
             JSON.stringify(current.text ?? null) === JSON.stringify(snapshot.text ?? null) &&
-            (current.gestureAt ?? current.updatedAt) === (snapshot.gestureAt ?? snapshot.updatedAt) &&
+            (current.gestureAt ?? current.textUpdatedAt ?? current.updatedAt) ===
+              (snapshot.gestureAt ?? snapshot.textUpdatedAt ?? snapshot.updatedAt) &&
             current.pendingClear?.reason === snapshot.pendingClear?.reason &&
             current.pendingClear?.baseRevision === snapshot.pendingClear?.baseRevision &&
             current.pendingClear?.clearedAt === snapshot.pendingClear?.clearedAt &&
@@ -667,9 +672,8 @@ export function removePersistedRemoteComposerDraft(
           current.revision > clear.revision) return;
       if (clear.exactSnapshot && JSON.stringify(current) !== JSON.stringify(clear.exactSnapshot)) return;
       if (clear.clearedAt !== undefined) {
-        const textUpdatedAt = current.gestureAt ?? current.updatedAt;
-        const newer = textUpdatedAt > clear.clearedAt;
-        if (current.dirtyText && newer) return;
+        const textUpdatedAt = current.gestureAt ?? current.textUpdatedAt ?? current.updatedAt;
+        if (current.dirtyText && textUpdatedAt > clear.clearedAt) return;
         const clearedIds =
           clear.clearedRemovedIds?.length &&
           clear.clearedRemovedAt !== undefined &&
@@ -677,7 +681,9 @@ export function removePersistedRemoteComposerDraft(
             ? new Set(clear.clearedRemovedIds)
             : undefined;
         const remainingRemovedIds = current.pendingRemovedAttachmentIds?.filter((id) => !clearedIds?.has(id));
-        const hasNewerRemoved = Boolean(remainingRemovedIds?.length && newer);
+        const hasNewerRemoved = Boolean(
+          remainingRemovedIds?.length && (current.gestureAt ?? current.updatedAt) > clear.clearedAt,
+        );
         const hasNewerClear = Boolean(
           current.pendingClear && (current.pendingClear.gestureAt ?? current.pendingClear.clearedAt) > clear.clearedAt,
         );
@@ -688,7 +694,10 @@ export function removePersistedRemoteComposerDraft(
               ...current,
               ...(!current.dirtyText && current.text ? { text: null } : {}),
             };
-            if (!next.dirtyText && next.text === null && !next.pendingClear) delete next.textBaseRevision;
+            if (!next.dirtyText && next.text === null) {
+              delete next.textUpdatedAt;
+              if (!next.pendingClear) delete next.textBaseRevision;
+            }
             if (remainingRemovedIds?.length) next.pendingRemovedAttachmentIds = remainingRemovedIds;
             else delete next.pendingRemovedAttachmentIds;
             store.setItem(key, JSON.stringify(next));

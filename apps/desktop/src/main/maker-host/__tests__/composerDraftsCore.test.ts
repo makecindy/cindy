@@ -1704,6 +1704,59 @@ describe('composerDraftsCore', () => {
   });
 
   it.each([
+    ['clear-newer-than-import', 175, true],
+    ['clear-older-than-import', 100, false],
+  ] as const)(
+    'invalidates cached any-write cursor after legacy import following sole-attachment removal: %s',
+    async (mode, clearOffset, expectedApplied) => {
+      const sessionKey = `import-invalidates-any-write-${mode}`;
+      const local = { caller: 'local' } as const;
+      const store = makeStore();
+      const baseTime = clock;
+      const recoveredAt = baseTime + 150;
+      const removalAt = baseTime + 200;
+      const clearAt = baseTime + clearOffset;
+
+      clock = baseTime + 100;
+      await store.mutate({
+        op: 'addAttachment',
+        sessionKey,
+        attachment: {
+          id: 'only-att',
+          name: 'a.png',
+          mimeType: 'image/png',
+          size: 128,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: BLOB_A,
+        },
+      }, local);
+
+      clock = removalAt;
+      await store.mutate({ op: 'removeAttachment', sessionKey, attachmentId: 'only-att', updatedAt: removalAt }, local);
+
+      const imported = await store.mutate(
+        { op: 'importLegacy', entries: [{ sessionKey, text: 'recovered body', updatedAt: recoveredAt }] },
+        local,
+      );
+      expect(imported.applied).toBe(true);
+
+      const cleared = await store.mutate(
+        { op: 'clear', sessionKey, reason: 'manual', baseRevision: 0, updatedAt: clearAt },
+        local,
+      );
+      expect(cleared.applied).toBe(expectedApplied);
+      if (expectedApplied) {
+        expect(cleared.draft).toBeNull();
+        expect((await store.get(sessionKey)).draft).toBeNull();
+      } else {
+        expect(cleared.draft?.text).toBe('recovered body');
+        expect((await store.get(sessionKey)).draft?.text).toBe('recovered body');
+      }
+    },
+  );
+
+  it.each([
     ['untouched', true],
     ['deleted', false],
     ['newer-than-deletion', true],

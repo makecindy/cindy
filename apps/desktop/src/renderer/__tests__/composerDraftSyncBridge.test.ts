@@ -26,6 +26,7 @@ import {
   captureRemoteSnapshotVersion,
   readMissingHostDrafts,
   removePersistedComposerDraft,
+  removePersistedRemoteComposerDraft,
   writePersistedLocalComposerDraftReplay,
   writePersistedComposerDraft,
   writePersistedRemoteComposerDraft,
@@ -16725,6 +16726,295 @@ describe('composerDraftSyncBridge', () => {
         ]);
         expect(hostDraft.text).toBe('newer peer body');
         expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('newer peer body');
+      }
+    },
+  );
+
+  it.each([
+    ['peer-saved-newer-than-queued-edit', 20_000, 'peer B'],
+    ['peer-saved-older-than-queued-edit', 7_000, 'A'],
+  ] as const)(
+    'preserves input timestamp when draining queued normal remote text after stale rejection: %s',
+    async (mode, peerOffset, expectedWinner) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const targetDeviceId = 'remote-host-1';
+      const sessionKey = `drain-normal-remote-queue-${mode}`;
+      const baseNow = Date.now() - 100_000;
+      const firstEditAt = baseNow + 5_000;
+      const middleEditAt = baseNow + 8_000;
+      const retypeAt = baseNow + 10_000;
+      const peerEditAt = baseNow + peerOffset;
+      const rejectionAt = baseNow + 30_000;
+      const docInitial = plainTextToComposerDocument('initial');
+      const docA = plainTextToComposerDocument('A');
+      const docMid = plainTextToComposerDocument('A-mid');
+      const docB = plainTextToComposerDocument('peer B');
+
+      let hostDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: 'initial',
+        richDoc: docInitial as Record<string, unknown>,
+        richDocText: 'initial',
+        attachments: [],
+        revision: 1,
+        updatedAt: baseNow,
+      };
+      let textCursor = { revision: 1, updatedAt: baseNow };
+
+      const firstSetTextStarted = Promise.withResolvers<void>();
+      const releaseFirstSetText = Promise.withResolvers<void>();
+      const setTextMutations: Array<Extract<ComposerDraftMutation, { op: 'setText' }>> = [];
+      let firstSetTextHandled = false;
+
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return { sessionKey, draft: hostDraft, revision: hostDraft.revision };
+        }
+        const mutation = args[0] as ComposerDraftMutation;
+        if (mutation.op === 'setText') {
+          setTextMutations.push(mutation);
+          if (!firstSetTextHandled) {
+            firstSetTextHandled = true;
+            firstSetTextStarted.resolve();
+            await releaseFirstSetText.promise;
+            return { applied: false, draft: null, revision: 1, clearedAt: baseNow + 6_000 };
+          }
+          const stale =
+            mutation.baseRevision !== undefined &&
+            mutation.baseRevision < textCursor.revision &&
+            (mutation.updatedAt ?? 0) < textCursor.updatedAt;
+          if (stale) {
+            return { applied: false, draft: hostDraft, revision: hostDraft.revision };
+          }
+          const nextRev = hostDraft.revision + 1;
+          hostDraft = {
+            ...hostDraft,
+            text: mutation.text,
+            richDoc: mutation.richDoc ?? undefined,
+            richDocText: mutation.text,
+            revision: nextRev,
+            updatedAt: Math.max(hostDraft.updatedAt, mutation.updatedAt ?? baseNow),
+          };
+          textCursor = { revision: nextRev, updatedAt: hostDraft.updatedAt };
+          return { applied: true, draft: hostDraft, revision: nextRev };
+        }
+        return { applied: true, draft: hostDraft, revision: hostDraft.revision };
+      });
+
+      const bridge = createBridge({
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? targetDeviceId : null),
+      });
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow);
+      try {
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+        await bridge.syncRemoteDraft(targetDeviceId, sessionKey);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('initial');
+
+        nowSpy.mockReturnValue(firstEditAt);
+        activeText.set(sessionKey, docA);
+        const firstPush = bridge.pushText(sessionKey, docA);
+        await firstSetTextStarted.promise;
+
+        nowSpy.mockReturnValue(middleEditAt);
+        activeText.set(sessionKey, docMid);
+        await bridge.pushText(sessionKey, docMid);
+
+        nowSpy.mockReturnValue(retypeAt);
+        activeText.set(sessionKey, docA);
+        await bridge.pushText(sessionKey, docA);
+
+        hostDraft = {
+          ...hostDraft,
+          text: 'peer B',
+          richDoc: docB as Record<string, unknown>,
+          richDocText: 'peer B',
+          revision: 2,
+          updatedAt: peerEditAt,
+        };
+        textCursor = { revision: 2, updatedAt: peerEditAt };
+
+        nowSpy.mockReturnValue(rejectionAt);
+        releaseFirstSetText.resolve();
+        await firstPush;
+        await vi.waitFor(() => {
+          expect(setTextMutations).toHaveLength(2);
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(setTextMutations[1]).toMatchObject({
+          op: 'setText',
+          sessionKey,
+          text: 'A',
+          updatedAt: retypeAt,
+        });
+        expect(hostDraft.text).toBe(expectedWinner);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(expectedWinner);
+      } finally {
+        nowSpy.mockRestore();
+        bridge.resetForTest();
+      }
+    },
+  );
+
+  it.each([
+    ['recovery-newer-than-host-text', -80_000, false],
+    ['host-text-newer-than-recovery-control', -40_000, false],
+    ['offline-removal-preserved-across-older-remote-clear', -80_000, true],
+  ] as const)(
+    'preserves confirmed text time separately from attachment ordering time on clean snapshots: %s',
+    async (mode, hostTextOffset, failRemoveOffline) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const targetDeviceId = 'remote-host-1';
+      const sessionKey = `clean-attachment-confirmed-text-time-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const removeAt = Date.now();
+      const hostTextAt = removeAt + hostTextOffset;
+      const recoveryGestureAt = removeAt - 50_000;
+      const recoveryOrderAt = removeAt + 100_000;
+      const hostDoc = plainTextToComposerDocument('host synced text');
+      const recoveryDoc = plainTextToComposerDocument('clock-rollback recovery');
+      const att1: ComposerDraftAttachment = {
+        id: 'att-1',
+        name: 'note.txt',
+        category: 'text',
+        mimeType: 'text/plain',
+        ext: '.txt',
+        size: 10,
+        addedAt: hostTextAt,
+      };
+
+      let hostDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: 'host synced text',
+        richDoc: hostDoc as Record<string, unknown>,
+        richDocText: 'host synced text',
+        attachments: [att1],
+        revision: 1,
+        updatedAt: hostTextAt,
+      };
+      let textCursor = { revision: 1, updatedAt: hostTextAt };
+      const mutations: ComposerDraftMutation[] = [];
+
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return { sessionKey, draft: hostDraft, revision: hostDraft.revision };
+        }
+        const mutation = args[0] as ComposerDraftMutation;
+        mutations.push(mutation);
+        if (mutation.op === 'removeAttachment') {
+          if (failRemoveOffline) throw new Error('peer offline');
+          hostDraft = {
+            ...hostDraft,
+            attachments: hostDraft.attachments.filter((item) => item.id !== mutation.attachmentId),
+            revision: hostDraft.revision + 1,
+            updatedAt: removeAt,
+          };
+          return { applied: true, draft: hostDraft, revision: hostDraft.revision };
+        }
+        if (mutation.op === 'setText') {
+          const stale =
+            mutation.baseRevision !== undefined &&
+            mutation.baseRevision < textCursor.revision &&
+            (mutation.updatedAt ?? 0) < textCursor.updatedAt;
+          if (stale) {
+            return { applied: false, draft: hostDraft, revision: hostDraft.revision };
+          }
+          const nextRev = hostDraft.revision + 1;
+          hostDraft = {
+            ...hostDraft,
+            text: mutation.text,
+            richDoc: mutation.richDoc ?? undefined,
+            richDocText: mutation.text,
+            revision: nextRev,
+            updatedAt: Math.max(hostDraft.updatedAt, mutation.updatedAt ?? removeAt),
+          };
+          textCursor = { revision: nextRev, updatedAt: hostDraft.updatedAt };
+          return { applied: true, draft: hostDraft, revision: nextRev };
+        }
+        return { applied: true, draft: hostDraft, revision: hostDraft.revision };
+      });
+
+      const firstBridge = createBridge({
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? targetDeviceId : null),
+      });
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(removeAt);
+      try {
+        await firstBridge.hydrateOwner(ownerId, ownerPrefix);
+        await firstBridge.syncRemoteDraft(targetDeviceId, sessionKey);
+        expect(activeAttachments.get(sessionKey)?.map((item) => item.id)).toEqual(['att-1']);
+        activeAttachments.set(sessionKey, []);
+        await firstBridge.syncAttachmentDiff(sessionKey, []);
+        await vi.waitFor(() => {
+          expect(mutations.some((m) => m.op === 'removeAttachment')).toBe(true);
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      } finally {
+        nowSpy.mockRestore();
+        firstBridge.resetForTest();
+      }
+
+      const persisted = readPersistedRemoteComposerDrafts(ownerPrefix).find(
+        (entry) => entry.localKey === sessionKey,
+      );
+      expect(persisted?.snapshot.updatedAt).toBe(removeAt);
+      expect(persisted?.snapshot.textUpdatedAt).toBe(hostTextAt);
+      expect(persisted?.snapshot.textBaseRevision ?? persisted?.snapshot.revision).toBe(1);
+
+      if (failRemoveOffline) {
+        expect(persisted?.snapshot.pendingRemovedAttachmentIds).toEqual(['att-1']);
+        removePersistedRemoteComposerDraft(key, {
+          deviceId: targetDeviceId,
+          sessionKey,
+          revision: 2,
+          clearedAt: recoveryGestureAt,
+        });
+        const afterClear = readPersistedRemoteComposerDrafts(ownerPrefix).find(
+          (entry) => entry.localKey === sessionKey,
+        );
+        expect(afterClear?.snapshot.text).toBeNull();
+        expect(afterClear?.snapshot.textUpdatedAt).toBeUndefined();
+        expect(afterClear?.snapshot.textBaseRevision).toBeUndefined();
+        expect(afterClear?.snapshot.pendingRemovedAttachmentIds).toEqual(['att-1']);
+        return;
+      }
+
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: recoveryDoc,
+        updatedAt: recoveryOrderAt,
+        gestureAt: recoveryGestureAt,
+        missingHostHandler: true,
+      })).toBe(true);
+
+      activeText.clear();
+      activeAttachments.clear();
+      mutations.length = 0;
+
+      const restartedBridge = createBridge({
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? targetDeviceId : null),
+      });
+      try {
+        await restartedBridge.hydrateOwner(ownerId, ownerPrefix);
+        await restartedBridge.syncRemoteDraft(targetDeviceId, sessionKey);
+      } finally {
+        restartedBridge.resetForTest();
+      }
+
+      const recoveryShouldWin = recoveryGestureAt > hostTextAt;
+      if (recoveryShouldWin) {
+        expect(hostDraft.text).toBe('clock-rollback recovery');
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('clock-rollback recovery');
+      } else {
+        expect(hostDraft.text).toBe('host synced text');
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('host synced text');
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
       }
     },
   );

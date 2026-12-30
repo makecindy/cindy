@@ -1068,7 +1068,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             delete state.clearedAt[entry.sessionKey];
             delete state.clearedTextCursor[entry.sessionKey];
           }
-          lastTextWriteByScopeSession.delete(clearEpochKey(target.scope, entry.sessionKey));
+          const scopeSessionKey = clearEpochKey(target.scope, entry.sessionKey);
+          lastTextWriteByScopeSession.delete(scopeSessionKey);
+          lastAnyWriteByScopeSession.delete(scopeSessionKey);
           changed = true;
         }
         if (changed) {
