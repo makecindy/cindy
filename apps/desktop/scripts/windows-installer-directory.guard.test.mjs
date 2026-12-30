@@ -29,13 +29,17 @@ describe('Windows NSIS installer directory normalization and removal guard', () 
     expect(sidFn).not.toContain('*$5(&w');
     expect(sidFn).toContain('kernel32::lstrcpynW(w .r6, p r5, i ${NSIS_MAX_STRLEN})');
 
+    expect(directoryNsh).toContain('Var cindyDirectoryInput');
+
     const normalizeFn = sliceBetween(directoryNsh, 'Function CindyNormalizeDirectory', 'FunctionEnd');
     expect(normalizeFn).not.toContain('System::Call');
-    expect(normalizeFn).toContain('StrLen $1 $INSTDIR');
+    expect(normalizeFn).toContain('StrLen $1 $cindyDirectoryInput');
+    expect(normalizeFn).toContain('StrCpy $3 $cindyDirectoryInput 1 $2');
     expect(normalizeFn).toContain('${If} $2 < $1');
     expect(normalizeFn).toContain('${If} $3 == "/"');
     expect(normalizeFn).toContain('StrCpy $3 "\\"');
     expect(normalizeFn).toContain('${If} $1 == "\\"');
+    expect(normalizeFn).toContain('${If} $0 == ""\n        StrCpy $INSTDIR ""');
     expect(normalizeFn).toContain('${GetRoot} "$0" $1');
     expect(normalizeFn).toContain('${If} $0 != $1');
     expect(normalizeFn).toContain('${GetFileName} "$0" $1');
@@ -52,6 +56,10 @@ describe('Windows NSIS installer directory normalization and removal guard', () 
     expect(normalizeFn.match(/^\s*Pop \$[0-3]$/gm)).toHaveLength(4);
     expect(normalizeFn).not.toMatch(/StrCmp[^\n]+\+[0-9]+/);
     expect(normalizeFn).not.toMatch(/IfFileExists[^\n]+\+[0-9]+/);
+
+    const leaveFn = sliceBetween(directoryNsh, 'Function CindyDirectoryLeave', 'FunctionEnd');
+    expect(leaveFn).toContain('${NSD_GetText} $mui.DirectoryPage.Directory $cindyDirectoryInput');
+    expect(leaveFn).not.toContain('${NSD_GetText} $mui.DirectoryPage.Directory $INSTDIR');
 
     const definedLabels = [...normalizeFn.matchAll(/^\s*(\w+):$/gm)].map((m) => m[1]);
     expect(definedLabels.length).toBeGreaterThan(0);
@@ -70,6 +78,7 @@ describe('Windows NSIS installer directory normalization and removal guard', () 
       'FunctionEnd',
     );
     const updatedGuard = sliceBetween(beforeInstallFn, '${IfNot} ${isUpdated}', '${EndIf}');
+    expect(updatedGuard).toContain('StrCpy $cindyDirectoryInput $INSTDIR');
     expect(updatedGuard).toContain('Call CindyNormalizeDirectory');
     expect(beforeInstallFn.indexOf('${EndIf}')).toBeLessThan(
       beforeInstallFn.indexOf('Call CindyEnsureDirectoryWritable'),
@@ -95,6 +104,7 @@ describe('Windows NSIS installer directory normalization and removal guard', () 
   it('exercises directory normalization and --updated preservation in the native Windows NSIS harness', () => {
     expect(directoryFixtureNsi).toContain('!define APP_EXECUTABLE_FILENAME');
     expect(directoryFixtureNsi).toContain('!define UNINSTALL_FILENAME');
+    expect(directoryFixtureNsi).toContain('ReadINIStr $cindyDirectoryInput "${TEST_ROOT}\\case.ini" input directory');
     expect(directoryFixtureNsi).toContain('Call CindyNormalizeDirectory');
     expect(directoryFixtureNsi).toContain('Call CindyDirectoryBeforeInstall');
     expect(directoryFixtureNsi).toContain('Var testUpdated');

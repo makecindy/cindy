@@ -75,6 +75,7 @@ Section
   ${EndIf}
 
   ${If} $testCase == "normalize"
+    ReadINIStr $cindyDirectoryInput "${TEST_ROOT}\case.ini" input directory
     Call CindyNormalizeDirectory
   ${ElseIf} $testCase == "before-install-updated"
     StrCpy $testUpdated 1

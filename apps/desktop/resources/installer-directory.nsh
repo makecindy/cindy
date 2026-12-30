@@ -12,6 +12,7 @@ Var cindyRequestedUserSid
 Var cindyUserSid
 Var cindyDirectoryError
 Var cindyDirectoryMessage
+Var cindyDirectoryInput
 
 !define CINDY_ELEVATION_DIFFERENT_USER 49617
 
@@ -117,11 +118,11 @@ Var cindyDirectoryMessage
       Push $3
 
       StrCpy $0 ""
-      StrLen $1 $INSTDIR
+      StrLen $1 $cindyDirectoryInput
       StrCpy $2 0
       cindy_norm_slash:
         ${If} $2 < $1
-          StrCpy $3 $INSTDIR 1 $2
+          StrCpy $3 $cindyDirectoryInput 1 $2
           ${If} $3 == "/"
             StrCpy $3 "\"
           ${EndIf}
@@ -138,6 +139,7 @@ Var cindyDirectoryMessage
         ${EndIf}
 
       ${If} $0 == ""
+        StrCpy $INSTDIR ""
         Goto cindy_norm_done
       ${EndIf}
 
@@ -188,9 +190,9 @@ Var cindyDirectoryMessage
     FunctionEnd
 
     Function CindyDirectoryLeave
-      ; NSIS commits the edit control to INSTDIR AFTER this callback. Read the
-      ; current text so the probe checks the new choice, not the old directory.
-      ${NSD_GetText} $mui.DirectoryPage.Directory $INSTDIR
+      ; Read into a normal variable first: writing raw edit text directly to
+      ; $INSTDIR triggers NSIS filename validation, which strips forward slashes.
+      ${NSD_GetText} $mui.DirectoryPage.Directory $cindyDirectoryInput
       Call CindyNormalizeDirectory
       ${NSD_SetText} $mui.DirectoryPage.Directory $INSTDIR
       Call CindyEnsureDirectoryWritable
@@ -201,6 +203,7 @@ Var cindyDirectoryMessage
 
     Function CindyDirectoryBeforeInstall
       ${IfNot} ${isUpdated}
+        StrCpy $cindyDirectoryInput $INSTDIR
         Call CindyNormalizeDirectory
       ${EndIf}
       Call CindyEnsureDirectoryWritable
