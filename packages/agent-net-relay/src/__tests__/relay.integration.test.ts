@@ -2012,13 +2012,16 @@ describe('independent V2 relay', () => {
       expect(await Promise.race([delivered, once(g, 'close')])).toEqual([source, Buffer.of(n)]);
     };
     await check(() => { sendUdp('previous', 2); sendUdp('healthy', 3); }, 3);
-    await check(() => { g.send('previous', Buffer.of(4)); g.send('healthy', Buffer.of(5)); }, 5);
+    await check(() => {
+      for (let i = 0; i < 128; i++) g.send('previous', Buffer.of(4));
+      g.send('healthy', Buffer.of(5));
+    }, 5);
     owner.send('previous', Buffer.of(6));
     expect(await received).toEqual(['owner', Buffer.of(6)]);
     const closed = once(g, 'close');
-    if (mode === 'expiry') at = previousUntil + 3_000;
-    else for (let i = 0; i < 64; i++) g.send('previous', Buffer.of(7));
+    at += 1_900;
     if (mode === 'expiry') sendUdp('previous', 8);
+    else g.send('previous', Buffer.of(7));
     expect(await closed).toEqual([1008, 'scope violation', undefined]);
     const replacement = await api.connect();
     f.uplinks.push(replacement);

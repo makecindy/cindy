@@ -492,9 +492,10 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     return !!grant && grant.revokedAt === null && usableDelegation(n, grant.delegation)
       && endpointUsable(n, grant.delegation, sender.deviceId);
   }
-  function permitDatagrams(session: Session, targetId: string, count: number): boolean {
+  function permitDatagrams(session: Session, targetId: string): boolean {
+    if (session.guestDatagrams?.recentlyExpired(targetId, now())) return false;
     if (permitted(session.principal, targetId)) return true;
-    if (session.principal.delegation && !session.guestDatagrams?.consumeLate(targetId, count, now())) {
+    if (session.principal.delegation && !session.guestDatagrams?.removed(targetId, now())) {
       session.ws.close(1008, 'scope violation');
     }
     return false;
@@ -569,7 +570,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     if (!up || !session.udp.uplinks.accept(up.counter)) return;
     const targetId = peerHashes.get(principal.networkId)?.get(up.dstHash.toString('hex'));
     if (!targetId || targetId === principal.deviceId) return;
-    if (!permitDatagrams(session, targetId, 1)) return;
+    if (!permitDatagrams(session, targetId)) return;
     const target = sessions.get(key(principal.networkId, targetId));
     if (!target || !active(target.principal)) return;
     forwardDatagrams(session, target, [up.datagram], true);
@@ -1349,7 +1350,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           const frame = decodeDatagrams(bytes);
           if (!frame) { ws.close(1008, 'invalid datagram frame'); return; }
           if (frame.deviceId === principal.deviceId) return;
-          if (!permitDatagrams(session, frame.deviceId, frame.datagrams.length)) return;
+          if (!permitDatagrams(session, frame.deviceId)) return;
           const target = sessions.get(key(principal.networkId, frame.deviceId));
           if (!target || !active(target.principal)) return;
           forwardDatagrams(session, target, frame.datagrams);

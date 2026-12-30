@@ -18,21 +18,31 @@ function fixture() {
 it('never grants late-packet tolerance to an executor absent from the authorized roster', () => {
   const { history, grant, start } = fixture();
   history.update(grant, [], start);
-  expect(history.consumeLate('executor', 1, start)).toBe(false);
+  expect(history.removed('executor', start)).toBe(false);
 });
 
 it('anchors the late window to the signed expiry even if there is no directory announcement', () => {
   const { history, grant, devices, start } = fixture();
   history.update(grant, devices, start);
-  expect(history.consumeLate('executor', 1, start + 13_001)).toBe(false);
+  expect(history.removed('executor', start + 13_001)).toBe(false);
 });
 
-it('does not replenish the packet budget or extend the deadline on repeated removals', () => {
+it('handles a denial before the directory update and clears it on renewed authorization', () => {
+  const { history, grant, devices, start } = fixture();
+  history.update(grant, devices, start);
+  expect(history.removed('executor', start + 100)).toBe(true);
+  expect(history.recentlyExpired('executor', start + 200)).toBe(true);
+  history.update(grant, devices, start + 300);
+  expect(history.recentlyExpired('executor', start + 400)).toBe(false);
+});
+
+it('does not extend the deadline on repeated removals or bursts', () => {
   const { history, grant, devices, start } = fixture();
   history.update(grant, devices, start);
   history.update(grant, [], start + 100);
-  expect(history.consumeLate('executor', 63, start + 500)).toBe(true);
+  expect(history.recentlyExpired('executor', start + 500)).toBe(true);
   history.update(grant, [], start + 2_000);
-  expect(history.consumeLate('executor', 2, start + 2_100)).toBe(false);
-  expect(history.consumeLate('executor', 1, start + 3_100)).toBe(false);
+  for (let i = 0; i < 128; i++) expect(history.recentlyExpired('executor', start + 2_100 + i)).toBe(true);
+  expect(history.recentlyExpired('executor', start + 3_100)).toBe(false);
+  expect(history.removed('executor', start + 3_100)).toBe(false);
 });
