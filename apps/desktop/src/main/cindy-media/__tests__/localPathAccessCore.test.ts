@@ -199,6 +199,8 @@ describe('authorizeLocalMediaPath', () => {
       const lookupOnlyImage = 'xdt-image://feishu-media-images/probed.jpg';
       const failedResultImage = 'xdt-image://feishu-media-images/failed.jpg';
       const metaFailedPlainImage = 'xdt-image://feishu-media-images/meta-failed.jpg';
+      const compactedImage = 'xdt-image://feishu-media-images/archived-ok.jpg';
+      const compactedMetaFailedImage = 'xdt-image://feishu-media-images/archived-meta-failed.jpg';
       const prefixCollisionImage = 'xdt-image://feishu-media-images/prefix.jpg';
       const videoUrl = 'xdt-video://lizi-art-media-videos/clip.mp4';
       const deletedVideo = 'xdt-video://lizi-art-media-videos/deleted.mp4';
@@ -209,6 +211,9 @@ describe('authorizeLocalMediaPath', () => {
       sqlite
         .prepare('INSERT INTO sessions (id, status, source) VALUES (?, ?, ?)')
         .run('sess-2', 'active', 'desktop');
+      sqlite
+        .prepare('INSERT INTO sessions (id, status, source) VALUES (?, ?, ?)')
+        .run('sess-archived', 'archived', 'desktop');
       sqlite
         .prepare('INSERT INTO sessions (id, status, source) VALUES (?, ?, ?)')
         .run('sess-del', 'deleted', 'desktop');
@@ -251,18 +256,51 @@ describe('authorizeLocalMediaPath', () => {
       sqlite
         .prepare('INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)')
         .run(
+          'm-compacted-ok',
+          'sess-archived',
+          'tool_result',
+          JSON.stringify({
+            type: 'tool_result_compacted',
+            version: 1,
+            originalBytes: 512,
+            compactedAt: 10,
+            diagnostics: { ok: true, reservedMediaUrls: [compactedImage] },
+          }),
+          6,
+        );
+      sqlite
+        .prepare(
+          'INSERT INTO messages (id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .run(
+          'm-compacted-meta-err',
+          'sess-archived',
+          'tool_result',
+          JSON.stringify({
+            type: 'tool_result_compacted',
+            version: 1,
+            originalBytes: 512,
+            compactedAt: 10,
+            diagnostics: { reservedMediaUrls: [compactedMetaFailedImage] },
+          }),
+          JSON.stringify({ toolResultIsError: true }),
+          7,
+        );
+      sqlite
+        .prepare('INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(
           'm-prefix-only',
           'sess-1',
           'assistant',
           `![other](${prefixCollisionImage}.bak)`,
-          6,
+          8,
         );
       sqlite
         .prepare('INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run('m-asst', 'sess-1', 'assistant', `![clip](${videoUrl})`, 7);
+        .run('m-asst', 'sess-1', 'assistant', `![clip](${videoUrl})`, 9);
       sqlite
         .prepare('INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run('m-del', 'sess-del', 'assistant', `![clip](${deletedVideo})`, 8);
+        .run('m-del', 'sess-del', 'assistant', `![clip](${deletedVideo})`, 10);
 
       expect(
         await authorizeLocalMediaPath(
@@ -303,6 +341,30 @@ describe('authorizeLocalMediaPath', () => {
       expect(
         await authorizeLocalMediaPath(
           { kind: 'reserved-image', url: metaFailedPlainImage, currentSessionId: 'sess-1' },
+          db,
+        ),
+      ).toBe(false);
+      expect(
+        await authorizeLocalMediaPath(
+          { kind: 'reserved-image', url: compactedImage, currentSessionId: 'sess-archived' },
+          db,
+        ),
+      ).toBe(true);
+      expect(
+        await authorizeLocalMediaPath(
+          { kind: 'reserved-image', url: compactedImage, restrictedToSessionId: 'sess-archived' },
+          db,
+        ),
+      ).toBe(true);
+      expect(
+        await authorizeLocalMediaPath(
+          { kind: 'reserved-image', url: compactedImage, restrictedToSessionId: 'sess-1' },
+          db,
+        ),
+      ).toBe(false);
+      expect(
+        await authorizeLocalMediaPath(
+          { kind: 'reserved-image', url: compactedMetaFailedImage, currentSessionId: 'sess-archived' },
           db,
         ),
       ).toBe(false);

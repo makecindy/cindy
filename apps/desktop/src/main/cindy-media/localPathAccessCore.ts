@@ -127,8 +127,38 @@ async function hasReservedMediaReferenceInScope(
     );
     const fullContent = fullRows[0]?.content;
     if (!fullContent) continue;
-    if (row.role === 'tool_result' && isPersistedToolResultFailure(row.agentMeta, fullContent)) {
-      continue;
+    if (row.role === 'tool_result') {
+      let compactedMarker: Record<string, unknown> | null = null;
+      if (fullContent.includes('"tool_result_compacted"')) {
+        try {
+          const parsed = JSON.parse(fullContent) as unknown;
+          if (
+            parsed &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed) &&
+            (parsed as Record<string, unknown>).type === 'tool_result_compacted'
+          ) {
+            compactedMarker = parsed as Record<string, unknown>;
+          }
+        } catch {
+        }
+      }
+      if (compactedMarker) {
+        const diag =
+          compactedMarker.diagnostics &&
+          typeof compactedMarker.diagnostics === 'object' &&
+          !Array.isArray(compactedMarker.diagnostics)
+            ? (compactedMarker.diagnostics as Record<string, unknown>)
+            : null;
+        if (!diag || diag.isError === true || diag.ok === false) continue;
+        if (Array.isArray(diag.reservedMediaUrls) && diag.reservedMediaUrls.includes(url)) {
+          return true;
+        }
+        continue;
+      }
+      if (isPersistedToolResultFailure(row.agentMeta, fullContent)) {
+        continue;
+      }
     }
     if (exactFromSnippet || fullContent.match(MEDIA_URL_TOKEN_RE)?.includes(url) === true) {
       return true;
