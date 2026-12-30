@@ -11,6 +11,7 @@ import { createHostAssistantReplies } from './assistantReplyCore.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import path from 'node:path';
 import { holdError, holdRefusal, releaseFailure, type ProfileHold } from '../agent/profile-hold.js';
 import { createRequire } from 'node:module';
 import { setMaxListeners } from 'node:events';
@@ -2433,6 +2434,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
     },
     mailAttachmentOwnerKey: dataOwnerStorageKey(options.ownerId),
+    mailAttachmentProfileKey: dataOwnerStorageKey(path.resolve(options.profileDir)),
     callTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
       assertCurrent();
       return track(dispatcher.callGhostTool(request));

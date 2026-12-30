@@ -1665,6 +1665,22 @@ var cindyMail = (function () {
           }).catch(() => { cleanupFailed = true; });
           return !cleanupFailed;
         };
+        const persistUnconfirmedPending = async () => {
+          await navigator.locks.request("mail-compose:" + key, async () => {
+            await mailRecords(records => {
+              const current = records[key];
+              if (!current || current.callId !== record.callId || current.state !== 'draft' ||
+                  !Array.isArray(current.pendingAttachments) ||
+                  !current.pendingAttachments.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment))) return;
+              current.state = 'pending';
+            }, key);
+          }).catch(() => {});
+        };
+        const failPendingCleanup = async () => {
+          await persistUnconfirmedPending();
+          edit.error = recordFailure('pending');
+          return edit.error;
+        };
         const waitingShown = await showMailDraft(
           { callId: record.callId },
           selected,
@@ -1778,10 +1794,7 @@ var cindyMail = (function () {
             return { ok: true, accepted: true };
           if (!liveForAttachment()) {
             discardUnsavedAttachment();
-            if (!await cleanupPendingReference()) {
-              edit.error = recordFailure('pending');
-              return edit.error;
-            }
+            if (!await cleanupPendingReference()) return failPendingCleanup();
             return { ok: false, execution: 'not_executed', message: copy.failed };
           }
           let failedRecord = null;
@@ -1797,26 +1810,13 @@ var cindyMail = (function () {
           }).catch(() => { recoveryReadFailed = true; });
           if (!liveForAttachment()) {
             discardUnsavedAttachment();
-            if (!await cleanupPendingReference()) {
-              edit.error = recordFailure('pending');
-              return edit.error;
-            }
+            if (!await cleanupPendingReference()) return failPendingCleanup();
             return { ok: false, execution: 'not_executed', message: copy.failed };
           }
           if (edit.savedAttachments?.has(message.mailAttachment))
             return { ok: true, accepted: true };
           if (recoveryReadFailed) {
-            if (!await cleanupPendingReference()) {
-              await navigator.locks.request("mail-compose:" + key, async () => {
-                await mailRecords(records => {
-                  const current = records[key];
-                  if (!current || current.callId !== record.callId || current.state !== 'draft' ||
-                      !Array.isArray(current.pendingAttachments) ||
-                      !current.pendingAttachments.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment))) return;
-                  current.state = 'pending';
-                }, key);
-              }).catch(() => {});
-            }
+            if (!await cleanupPendingReference()) await persistUnconfirmedPending();
             discardUnsavedAttachment();
             edit.error = recordFailure('pending');
             await showMailDraft({ callId: record.callId }, selected, edit.readBack, edit.error.message, key, edit.fields, true, false, undefined, () => liveForAttachment(), copy);
@@ -1838,10 +1838,7 @@ var cindyMail = (function () {
           return { ok: true, accepted: true };
         if (!liveForAttachment()) {
           discardUnsavedAttachment();
-          if (handoff === 'pending' && !await cleanupPendingReference()) {
-            edit.error = recordFailure('pending');
-            return edit.error;
-          }
+          if (handoff === 'pending' && !await cleanupPendingReference()) return failPendingCleanup();
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
         if (handoff === 'saved')

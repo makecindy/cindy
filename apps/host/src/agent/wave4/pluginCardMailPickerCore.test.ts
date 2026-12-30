@@ -86,3 +86,24 @@ test('global disposal keeps pending snapshots and removes unreferenced ones', as
   assert.equal(orphanExists, false);
   assert.equal(await readFile(kept, 'utf8'), 'kept');
 });
+
+test('staging namespaces separate identical owners in different profiles', async (t) => {
+  const base = await mkdtemp(path.join(tmpdir(), 'cindy-mail-picker-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const picker = createPluginCardMailPickerCore({
+    admission: {} as never,
+    lease: () => null,
+    plugins: () => null,
+    pluginBaseUrl: () => 'http://localhost',
+    tempDir: () => base,
+  });
+  const runtimeA = { current: () => true, mailAttachmentOwnerKey: 'owner-a', mailAttachmentProfileKey: 'profile-a' } as never;
+  const runtimeB = { current: () => true, mailAttachmentOwnerKey: 'owner-a', mailAttachmentProfileKey: 'profile-b' } as never;
+  const fileA = await picker.stage('session-1', Buffer.from('a'), '.txt', runtimeA);
+  const fileB = await picker.stage('session-1', Buffer.from('b'), '.txt', runtimeB);
+  const relA = path.relative(base, fileA).split(path.sep);
+  const relB = path.relative(base, fileB).split(path.sep);
+  assert.deepEqual(relA.slice(1, 3), ['owner-a', 'profile-a']);
+  assert.deepEqual(relB.slice(1, 3), ['owner-a', 'profile-b']);
+  picker.dispose();
+});

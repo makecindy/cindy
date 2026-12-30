@@ -4221,6 +4221,21 @@ test('a failed pending cleanup keeps the edit unconfirmed and blocks retry', asy
   assert.equal(retry?.status, 'rejected');
   assert.match(retry?.note ?? '', /尚未确认/);
   assert.equal(f.writes.filter((write) => !write.send).length, 0);
+  assert.equal(f.records()[key]?.state, 'pending');
+  f.restart();
+  assert.equal((await f.tool('get'))?.ok, true);
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-cleanup-retry-restored',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'pending-fail.txt', bytes: 5, contentId: 'cid-pf-retry-restored' },
+  });
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-cleanup-retry-restored')?.status, 'rejected');
+  await f.advance(2000);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'pending-fail.txt').length, 0);
 });
 
 test('a lost handoff response during deletion reconciles the pending reference for retry', async () => {

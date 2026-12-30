@@ -161,6 +161,10 @@ export function activeDataOwnerStorageKey(): string {
   return ownerId ? dataOwnerStorageKey(ownerId) : 'none';
 }
 
+export function activeProfileStorageKey(): string {
+  return dataOwnerStorageKey(path.resolve(getUserDataDir()));
+}
+
 export function beginAppSessionBoundary(): () => void {
   boundaryDepth += 1;
   invalidateSessionRequests();

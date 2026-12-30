@@ -13,7 +13,7 @@ import {
 import { GhostCardService, type GhostCardRow } from '../cardService';
 import { readMailCard, type MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import { sanitizeGhostCardHtml } from '../cardSanitizer';
-import { activeDataOwnerStorageKey } from '../../appSessionState';
+import { activeDataOwnerStorageKey, activeProfileStorageKey } from '../../appSessionState';
 
 const snapshot = (extra: Partial<MailCardData> = {}): MailCardData => ({
   accountId: 'account', draftId: 'draft', key: '12345678-1234-1234-1234-123456789abc',
@@ -479,7 +479,7 @@ it('gives Send and Send now the sending text the card shows while the click is h
 const stagedBucketName = () => typeof process.getuid === 'function'
   ? `cindy-card-mail-attachments-${process.getuid()}`
   : 'cindy-card-mail-attachments';
-const stagedOwnerDir = (tempRoot: string) => path.join(tempRoot, stagedBucketName(), activeDataOwnerStorageKey());
+const stagedOwnerDir = (tempRoot: string) => path.join(tempRoot, stagedBucketName(), activeDataOwnerStorageKey(), activeProfileStorageKey());
 
 it('removes staged attachment snapshots once a pending handoff is settled', async () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
@@ -586,6 +586,9 @@ it('only deletes staged files anchored to the configured private bucket and keep
   const otherOwnerFile = path.join(tempRoot, stagedBucketName(), 'another-owner', rootName, 'session-1', fileName);
   fs.mkdirSync(path.dirname(otherOwnerFile), { recursive: true });
   fs.writeFileSync(otherOwnerFile, 'other-owner');
+  const otherProfileFile = path.join(tempRoot, stagedBucketName(), activeDataOwnerStorageKey(), 'another-profile', rootName, 'session-1', fileName);
+  fs.mkdirSync(path.dirname(otherProfileFile), { recursive: true });
+  fs.writeFileSync(otherProfileFile, 'other-profile');
   const dir = path.join(stagedOwnerDir(tempRoot), rootName, 'session-1');
   fs.mkdirSync(dir, { recursive: true });
   const victim = path.join(tempRoot, 'victim.txt');
@@ -594,7 +597,7 @@ it('only deletes staged files anchored to the configured private bucket and keep
   fs.symlinkSync(victim, linked);
   const record = {
     account: 'account', draftId: 'draft', callId: 'call-1', state: 'draft' as const,
-    pendingAttachments: [{ path: otherFile }, { path: otherOwnerFile }, { path: linked }],
+    pendingAttachments: [{ path: otherFile }, { path: otherOwnerFile }, { path: otherProfileFile }, { path: linked }],
   };
   expect(await f.service.handleRecords('gmail', { op: 'mutate', upsert: { key: record } }, () => true)).toEqual({ ok: true });
   expect(await f.service.handleRecords('gmail', {
@@ -602,6 +605,7 @@ it('only deletes staged files anchored to the configured private bucket and keep
   }, () => true)).toEqual({ ok: true });
   expect(fs.readFileSync(otherFile, 'utf8')).toBe('outside');
   expect(fs.readFileSync(otherOwnerFile, 'utf8')).toBe('other-owner');
+  expect(fs.readFileSync(otherProfileFile, 'utf8')).toBe('other-profile');
   expect(fs.readFileSync(victim, 'utf8')).toBe('keep');
 });
 

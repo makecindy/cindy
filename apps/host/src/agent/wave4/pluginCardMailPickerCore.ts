@@ -169,13 +169,13 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
   const createdTempDirs = new Set<string>();
   const stagedFiles = new Map<string, HostPluginRuntime | undefined>();
 
-  function tempLayout(runtime?: HostPluginRuntime & { mailAttachmentOwnerKey?: string }) {
+  function tempLayout(runtime?: HostPluginRuntime & { mailAttachmentOwnerKey?: string; mailAttachmentProfileKey?: string }) {
     const base = ports.tempDir?.() ?? os.tmpdir();
     const uid = typeof process.getuid === 'function' ? process.getuid() : null;
     const uidBucket = path.join(base, uid === null ? 'cindy-card-mail-attachments' : `cindy-card-mail-attachments-${uid}`);
-    const ownerKey = runtime?.mailAttachmentOwnerKey ?? 'none';
-    const bucket = path.join(uidBucket, ownerKey);
-    return { base, uidBucket, bucket, root: path.join(bucket, `v1-${process.pid}-${tempNonce}`), uid };
+    const ownerBucket = path.join(uidBucket, runtime?.mailAttachmentOwnerKey ?? 'none');
+    const bucket = path.join(ownerBucket, runtime?.mailAttachmentProfileKey ?? 'none');
+    return { base, uidBucket, ownerBucket, bucket, root: path.join(bucket, `v1-${process.pid}-${tempNonce}`), uid };
   }
 
   async function ensurePrivateDir(dir: string, uid: number | null): Promise<void> {
@@ -195,9 +195,10 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
   }
 
   async function ensureSessionDir(sessionId: string, runtime?: HostPluginRuntime): Promise<{ root: string; sessionDir: string }> {
-    const { base, uidBucket, bucket, root, uid } = tempLayout(runtime as HostPluginRuntime & { mailAttachmentOwnerKey?: string });
+    const { base, uidBucket, ownerBucket, bucket, root, uid } = tempLayout(runtime as HostPluginRuntime & { mailAttachmentOwnerKey?: string; mailAttachmentProfileKey?: string });
     const realBase = await fs.realpath(base);
     await ensurePrivateDir(uidBucket, uid);
+    await ensurePrivateDir(ownerBucket, uid);
     await ensurePrivateDir(bucket, uid);
     await ensurePrivateDir(root, uid);
     const sessionDir = path.join(root, sessionId);
