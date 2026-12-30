@@ -232,6 +232,21 @@ describe('Host owner-scoped desktop events', () => {
   });
 });
 
+describe('remote text production wiring', () => {
+  it('passes the explicit local model entry to Desktop remote hosting', () => {
+    const install = call(read(desktopIndex), 'installRemoteAgentHost(');
+    expect(install).toMatch(/getTextGenerator:\(\)=>requestExplicitUtilityText[,}]/);
+  });
+
+  it('resolves the current Host one-shot port when remote hosting requests it', () => {
+    const hosting = call(read(path.join(hostSrc, 'main.ts')), 'createHostBuiltinRemoteHosting(');
+    expect(hosting).toMatch(/getOneShot:\(\)=>agentGraph\?\.autoReview\.oneShot[,}]/);
+    expect(hosting).toContain('holdGeneration:inputQueue.profileHoldGeneration');
+    expect(hosting).toContain('assertAccepting:()=>maintenance.assertAccepting()');
+    expect(hosting).toContain('assertWritable:assertHostIpcWritable');
+  });
+});
+
 describe('Host main.ts wiring', () => {
   it('resumes interrupted invitations only after credentials and chat connections are attached', () => {
     const main = read(path.join(hostSrc, 'main.ts'));

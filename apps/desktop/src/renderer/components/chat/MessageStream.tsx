@@ -2590,7 +2590,8 @@ export function buildMessageStreamRenderProjection({
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
         isLocalMessage: row => row === pendingTool || isEphemeralHistoryRow(row),
-        placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable',
+        placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable' || row.systemCardType === 'compact',
+        preserveWorkDetailAnchor: row => row.systemCardType === 'compact',
         isLocalUser: (row) =>
           row.role === 'user' &&
           (row.isPendingPersist === true ||
@@ -3152,15 +3153,18 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   onJumpToMessage?: (clientId: string) => void;
 }) {
   const summary = !item.teammateJournal && item.key.startsWith('work-summary-');
-  const foldedChildCount = item.children.length - (item.openTail ?? 0);
-  const expandRequestKey = summary && focusRequestKey && item.children.some((child, index) => (
-    index < foldedChildCount && child.type === 'message' && child.message.role === 'assistant'
-      && child.message.clientId === focusClientId
+  const foldedChildCount = summary ? item.children.length - (item.openTail ?? 0) : item.children.length;
+  const expandRequestKey = focusRequestKey && focusClientId && item.children.some((child, index) => (
+    index < foldedChildCount && renderItemContainsClientId(child, focusClientId)
   ))
     ? focusRequestKey
     : undefined;
   const toWorkGroupChild = (child: WorkGroupChildItem): WorkGroupChild => {
     if (child.type === 'work_group') {
+      const childExpandRequestKey =
+        focusRequestKey && focusClientId && renderItemContainsClientId(child, focusClientId)
+          ? focusRequestKey
+          : undefined;
       return {
         kind: 'group',
         key: child.key,
@@ -3170,6 +3174,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
         hasRunningTools: child.hasRunningTools,
         startedAtMs: child.startedAtMs,
         deferred: child.deferred,
+        ...(childExpandRequestKey ? { expandRequestKey: childExpandRequestKey } : {}),
         childItems: child.children.map(toWorkGroupChild),
       };
     }
@@ -4007,7 +4012,8 @@ export function MessageStream({
         (item.message.role !== 'user' &&
           item.message.role !== 'assistant' &&
           item.message.role !== 'thinking') ||
-        item.message.clientId === focusMessageClientId,
+        item.message.clientId === focusMessageClientId ||
+        Boolean(focusMessageClientId && item.collapsedClientIds?.includes(focusMessageClientId)),
     }));
     const prev = prevViewportEntriesRef.current;
     if (
@@ -7745,7 +7751,14 @@ export function MessageStream({
               ref={scrollRef}
               data-scroll-container=""
               data-wallpaper-scroll={wallpaperViewport ? '' : undefined}
-              style={wallpaperViewport ? { '--wallpaper-composer-height': `${resolvedBottomPadding}px` } as CSSProperties : undefined}
+              style={
+                wallpaperViewport || (bottomPadding !== undefined && bottomPadding > 0)
+                  ? {
+                      ...(wallpaperViewport ? { '--wallpaper-composer-height': `${resolvedBottomPadding}px` } as CSSProperties : {}),
+                      ...(bottomPadding !== undefined && bottomPadding > 0 ? { scrollPaddingBottom: `${bottomPadding}px` } : {}),
+                    }
+                  : undefined
+              }
               onCopy={copyChatSelection}
               className="h-full w-full overflow-y-auto overflow-x-hidden [contain:size_layout_style] [scrollbar-gutter:stable_both-edges]"
               onScroll={handleScroll}
