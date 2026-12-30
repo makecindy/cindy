@@ -295,6 +295,8 @@ export default {
       const working = page.locator('section').filter({ has: page.locator('button', { hasText: await ui.t('ccAgent.sidebar.inbox.working') }) });
       await working.locator('> button').click();
       await page.locator('[data-session-id="ready"]').click();
+      const furthest = await scroller.evaluate((node) => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
+      assert.ok(furthest > 0, 'The sidebar must be able to scroll before the reply');
       await scroller.evaluate((node) => { node.scrollTop = 0; });
       await page.locator('[data-session-id="ready"]').hover({ position: { x: 30, y: 10 } });
       await page.evaluate(() => window.__replyToReady());

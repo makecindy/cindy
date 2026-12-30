@@ -1,6 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -28,6 +27,7 @@ import {
 import { configuredHttpRequest, HTTP_REQUEST_METHOD, withForwardedHeaders, withLocalArguments } from './execServerHttpRequest';
 import { httpServersRequest } from './execServerHttpServers';
 import { resolveExecutorShell } from '../executor/shell';
+import { resolveInstalledPowerShell } from '../windowsPowerShell.js';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
 import type { CatastrophicDeleteShell } from '@cindy/maker-core';
 import { applyMacOsPkillGuardEnv } from '@cindy/maker-core/macos-pkill-guard';
@@ -43,7 +43,7 @@ const SLOW_PUSH_MS = 2_000;
 const SLOW_FIRST_REPLY_MS = 2_000;
 
 export interface ExecServerRelayDeps {
-  codexPath: string;
+  codexPath: string | (() => string | undefined);
   onLocalProcess?(child: ChildProcessWithoutNullStreams): void;
   cwd: string;
   workspace: ExecutorWorkspace;
@@ -425,19 +425,8 @@ export async function mapExecServerResult(value: unknown, workspace: ExecutorWor
     && info?.platformOs === 'windows' && shell?.name === 'powershell'
     && typeof shell.path === 'string' && /[\\/]WindowsApps[\\/]/i.test(shell.path)
     && /[\\/]pwsh\.exe$/i.test(shell.path)) {
-    const candidates = [
-      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'PowerShell', '7', 'pwsh.exe'),
-      process.env.SystemRoot && path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    ];
-    for (const candidate of candidates) {
-      if (!candidate) continue;
-      try {
-        const executable = await fsp.realpath(candidate);
-        if (/[\\/]WindowsApps[\\/]/i.test(executable) || !(await fsp.stat(executable)).isFile()) continue;
-        value = { ...root, result: { ...result, environmentInfo: { ...info, shell: { ...shell, path: executable } } } };
-        break;
-      } catch { }
-    }
+    const executable = await resolveInstalledPowerShell();
+    if (executable) value = { ...root, result: { ...result, environmentInfo: { ...info, shell: { ...shell, path: executable } } } };
   }
   const directories: string[] = [];
   const collect = (item: unknown): void => {
@@ -558,11 +547,24 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
+    let codexPath: string | undefined;
+    try {
+      codexPath = typeof this.deps.codexPath === 'function' ? this.deps.codexPath() : this.deps.codexPath;
+    } catch (error) {
+      this.deps.log?.warn('remote agent: exec-server binary unavailable', { error: String(error) });
+      this.send({ connId, kind: 'close' });
+      return;
+    }
+    if (!codexPath) {
+      this.deps.log?.warn('remote agent: exec-server binary unavailable');
+      this.send({ connId, kind: 'close' });
+      return;
+    }
     const env = { ...(this.deps.env ?? process.env) };
     applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(this.deps.codexPath, ['exec-server', '--listen', 'stdio://'], {
+      child = spawn(codexPath, ['exec-server', '--listen', 'stdio://'], {
         cwd: this.deps.cwd,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],

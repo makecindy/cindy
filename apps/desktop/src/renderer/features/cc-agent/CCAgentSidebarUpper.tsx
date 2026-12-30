@@ -130,6 +130,7 @@ import {
   useOrcaLeadWorkerAttention,
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
+import { collectSidebarNotificationIds } from './lib/sidebarNotificationIds';
 import { useSidebarProjectFocus } from './hooks/useSidebarProjectFocus';
 import {
   requestConversationSearch,
@@ -285,6 +286,7 @@ import {
 } from './sidebar/RailPanelShell';
 import { aggregateSessionLamps, remoteLampOf } from './lib/sessionLampAggregation';
 import { RailDeviceMenu } from './sidebar/RailDeviceMenu';
+import { RailSharedTasksButton } from './sidebar/RailSharedTasksButton';
 import {
   panelHasBlockingOverlay,
   panelHasInteractivePopper,
@@ -992,6 +994,7 @@ export function CCAgentSidebarUpper() {
               pluginSources={filter.pluginSources}
               hiddenProjectKeys={hiddenProjectKeys}
               sessions={visibleSessionsWithRemote}
+              localSessions={sessionsHook.sessions}
               activeSessionId={activeSessionId}
               viewedSessionSource={viewedSessionSource}
               viewedSessionDeviceId={activeViewedDeviceId}
@@ -1340,13 +1343,6 @@ function ExpandedView({
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const urgentSet = useSessionAttentionUrgencySet();
-  const unreadScheduleSessionIds = useMemo(() => {
-    const next = new Set<string>();
-    for (const [sessionId, info] of [...scheduleSessionIndex, ...remoteScheduleIndex]) {
-      if (info.hasUnreadRun) next.add(sessionId);
-    }
-    return next;
-  }, [scheduleSessionIndex, remoteScheduleIndex]);
   const automationGroupingIndex = useMemo(
     () =>
       remoteScheduleIndex.size === 0
@@ -1354,11 +1350,16 @@ function ExpandedView({
         : new Map([...remoteScheduleIndex, ...scheduleSessionIndex]),
     [scheduleSessionIndex, remoteScheduleIndex],
   );
-  const sidebarNotifications = useMemo(() => {
-    const withOrcaLeads = mergeOrcaLeadNotifications(notifications, orcaLeadWorkerAttention);
-    if (unreadScheduleSessionIds.size === 0 && !unreadPluginPageIds.length) return withOrcaLeads;
-    return new Set([...withOrcaLeads, ...unreadScheduleSessionIds, ...unreadPluginPageIds]);
-  }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds, unreadPluginPageIds]);
+  const sidebarNotifications = useMemo(
+    () =>
+      collectSidebarNotificationIds({
+        notifications,
+        orcaLeadWorkerAttention,
+        scheduleIndexes: [scheduleSessionIndex, remoteScheduleIndex],
+        unreadPluginPageIds,
+      }),
+    [notifications, orcaLeadWorkerAttention, scheduleSessionIndex, remoteScheduleIndex, unreadPluginPageIds],
+  );
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
 
   const markAutomationSessionRunsRead = useStableCallback(
@@ -3140,7 +3141,6 @@ function ExpandedView({
           localTask: session,
           choice,
           name,
-          t,
           move,
           onFailed: reportFailure,
         });
@@ -4260,6 +4260,7 @@ interface CollapsedProps {
   pluginSources?: UseSidebarFilterReturn['pluginSources'];
   hiddenProjectKeys: ReadonlySet<string>;
   sessions: Session[];
+  localSessions: readonly Session[];
   activeSessionId: string | undefined;
   viewedSessionSource: string | null | undefined;
   viewedSessionDeviceId: string | undefined;
@@ -4279,6 +4280,7 @@ function CollapsedView({
   pluginSources,
   hiddenProjectKeys,
   sessions,
+  localSessions,
   activeSessionId,
   viewedSessionSource,
   viewedSessionDeviceId,
@@ -4412,6 +4414,13 @@ function CollapsedView({
         onClick={() => navigateToView('bots')}
       />
       <RailDeviceMenu isCollapsed={isCollapsed} />
+      <RailSharedTasksButton
+        localSessions={localSessions}
+        runningSessionIds={runningSessionIds}
+        notifications={notifications}
+        attentionKinds={attentionKinds}
+        urgentSessionIds={urgentSet}
+      />
 
       <div className="my-1.5 h-px w-[22px] shrink-0 bg-sidebar-border" aria-hidden />
 
@@ -4767,7 +4776,7 @@ function RailPanels({
     );
   };
 
-  if (!panelState.openSection || panelState.openSection === 'teammates' || !panelState.anchor) return null;
+  if ((panelState.openSection !== 'projects' && panelState.openSection !== 'dialogues') || !panelState.anchor) return null;
 
   const openProject =
     panelState.openSection === 'projects' && panelState.openProjectKey

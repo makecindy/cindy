@@ -139,8 +139,10 @@ export type ApplySessionRuntimeSelection = (
   persistedRoute?: true;
   effectiveProviderId?: string | null;
   effectiveModelId?: string;
+  effectiveEffort?: string;
   contextWindowConfirmationRequired?: number;
   contextTokensForConfirmation?: number;
+  currentContextWindowForConfirmation?: number;
   deferForAccountHandoff?: true;
   commitSubscriptionHandoff?: () => boolean;
 }>;
@@ -213,6 +215,28 @@ type BuiltinSessionsMaker = {
   getSession(sessionId: string): (Session & { agentKind: AgentKind }) | undefined;
   getSessionMeta(sessionId: string): Promise<(SessionMeta & { agentKind: AgentKind }) | null>;
 } & Maker;
+
+export async function refreshPiModelSettingsUnderLock(
+  handleSetModel: ReturnType<typeof createHandleSetModel>,
+  sessionId: string,
+  model: string,
+  providerId: string | null,
+): Promise<void> {
+  const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
+    source: 'agent', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+    expectedGeneration: getSessionRuntimeControlSnapshot(sessionId).generation, refreshPiConfiguration: true,
+  });
+  const target = result.contextWindowConfirmationRequired;
+  if (!target) return;
+  const current = result.currentContextWindowForConfirmation;
+  if (current && target < current) {
+    throwIpcError('MODEL_CONTEXT_LIMIT_SMALLER_WINDOW', 'A task needs confirmation for a smaller context window');
+  }
+  if (result.contextTokensForConfirmation && result.contextTokensForConfirmation > 0) {
+    throwIpcError('MODEL_CONTEXT_LIMIT_HIGH_USAGE', 'A task needs confirmation due to high context usage');
+  }
+  throwIpcError('PRECONDITION_FAILED', 'Model settings refresh requires context window confirmation');
+}
 
 export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPorts) {
   const handleSetModel = async (
@@ -731,6 +755,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           persistedRoute: true as const,
           effectiveModelId: target.model,
           effectiveProviderId: runtimeStatus.providerId,
+          effectiveEffort: effort ?? '',
         };
         if (internalOptions.modelChoiceCommit || internalOptions.source === 'agent') await broadcastSessionRuntimeProjection(sessionId);
         if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
@@ -1731,6 +1756,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               superseded: false,
               contextWindowConfirmationRequired: targetContextWindow,
               contextTokensForConfirmation: confirmationContextTokens,
+              currentContextWindowForConfirmation: verifiedCurrentWindow,
             };
           }
           if (preparation === 'not-needed' && recoveredPiUsageRequiresRebuild) {
@@ -2164,6 +2190,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 ...response,
                 contextWindowConfirmationRequired: finalPiWindow,
                 contextTokensForConfirmation: finalPressureContextTokens,
+                currentContextWindowForConfirmation: verifiedCurrentWindow,
               };
             }
             if (finalPreparation === 'rebuilt') {

@@ -4,6 +4,7 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { resolveAgentLocationPick } from '@/session/sessionAgentSwitch';
 import { shouldBlockLegacyRemoteModelWindowSwitch } from '@cindy/maker-shared/agent-capabilities';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
 
@@ -20,7 +21,9 @@ function visit(node: ts.Node) {
     if (name === 'orcaModelSelectionUsesIntent') intentGate = node.initializer.getText(source);
     if (name === 'orcaRemoteAgentDeviceId') remoteCatalogGate = node.initializer.getText(source);
     if (name === 'orcaAgentLocationLocked') locationLockGate = node.initializer.getText(source);
-    if (ts.isCallExpression(node.initializer) && ['useCallback', 'useMemo'].includes(node.initializer.expression.getText(source))) {
+    const callback = callbackExpression(node.initializer);
+    if (callback) callbacks.set(name, callback.getText(source));
+    else if (ts.isCallExpression(node.initializer) && node.initializer.expression.getText(source) === 'useMemo') {
       callbacks.set(name, node.initializer.arguments[0].getText(source));
     }
   }

@@ -15,6 +15,7 @@ import { createSubscriptionFastPolicies } from '../../../desktop/src/main/maker-
 import { createSubscriptionFastRequestPolicy } from '../../../desktop/src/main/maker-host/subscriptionFastRequestCore.js';
 import type { createHostGroupStorage } from '../assembly/provider-group-storage.js';
 import { buildCodexGatewayBaseUrl, CODEX_OAUTH_UPSTREAM } from '../../../desktop/src/main/maker-host/codex-gateway-config.js';
+import { setCodexImageAuthBinding } from '../../../desktop/src/main/cindy-brain/codexImageAuthBinding.js';
 import * as routes from '../../../desktop/src/main/maker-host/codex-custom-provider-route.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { bearerKeyFromHeaders } from '../../../desktop/src/main/model-access/gatewayKeyRejectionCore.js';
@@ -175,7 +176,7 @@ export function createHostEngineLoginPorts(options: {
 }
 
 export function createHostCodexRuntime(options: {
-  profileDir: string; binaryPath: string;
+  profileDir: string; binaryPath: () => string;
   sshCodex?: ReturnType<typeof createHostSshCodex>;
   config: ReturnType<typeof createHostProviderConfig>;
   modelAccess: ReturnType<typeof createHostModelAccess>;
@@ -246,6 +247,11 @@ export function createHostCodexRuntime(options: {
     isOpenAiSubscriptionProviderId: (...args) => accounts.isOpenAiSubscriptionProviderId(...args),
     recordXaiRateLimitSnapshot: (...args) => usage.recordXaiRateLimitSnapshot(...args),
   });
+  setCodexImageAuthBinding({
+    hasAuth: providerId => providerId === 'openai' && current() && native.hasLogin(),
+    getAuth: () => bridge.getChatgptBridgeAuth(),
+    onAuthFailure: failure => bridge.invalidateChatgptBridgeAuth(failure),
+  });
   const piWebSocket = createPiSubscriptionWebSocket({
     subscriptionRequestAllowsFast: (...args) => requestPolicy.subscriptionRequestAllowsFast(...args),
     getChatgptBridgeAuthForDispatch: (...args) => bridge.getChatgptBridgeAuthForDispatch(...args),
@@ -280,7 +286,8 @@ export function createHostCodexRuntime(options: {
     return { authInjection: proxy.getCodexProxyAuthInjectionState() ?? (native.hasLogin() ? 'oauth-bearer' : 'env-key') };
   };
   const modelContext = createHostModelContext({ readGatewayKey: credential, hasCodexOAuthLogin: native.hasLogin,
-    codexAccountState: id => options.config.codexAccounts.codexAccountState(id), check });
+    codexAccountState: id => options.config.codexAccounts.codexAccountState(id),
+    projectCatalog: options.config.piGoogleAiUltra?.projectCatalog, check });
   const spawnProxy: typeof proxy = {
     ...proxy,
     getCodexProxyEndpoint: () => inbound.track(proxy.getCodexProxyEndpoint(), proxy.isCodexProxyHandleReady()),
@@ -290,7 +297,7 @@ export function createHostCodexRuntime(options: {
       inbound.track(proxy.getCodexCustomContextProxyEndpoint(key), proxy.isCodexCustomContextProxyHandleReady(key)),
   };
   const prepare = createCodexSpawnConfig({
-    binaryPath: options.binaryPath, proxy: spawnProxy,
+    get binaryPath() { return options.binaryPath(); }, proxy: spawnProxy,
     getCodexHome: () => { check(); return path.join(options.profileDir, 'codex-home'); },
     getCodexExtraSpawnConfig: options.mcp.prepareCodexMcp,
     broadcastCodexRuntimeRoute: async () => publish(MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED, readRoute()),
@@ -308,7 +315,13 @@ export function createHostCodexRuntime(options: {
   const threadStorage = createHostCodexThreadStorage({ profileDir: options.profileDir, accounts, check });
   const deps = {
     ...threadStorage.deps,
-    prepareCodexExtraSpawnConfig: async (...args) => { check(); const value = inbound.withToken(await prepare(...args)); check(); return value; },
+    prepareCodexExtraSpawnConfig: async (...args) => {
+      check();
+      if (!args[1]?.remoteHostId) options.binaryPath();
+      const value = inbound.withToken(await prepare(...args));
+      check();
+      return value;
+    },
     disableCodexPluginRuntime: true,
     onCodexLocalModelsListed: createCodexLocalModelSink(options.config.list),
     resolveCodexSubagentRoutingSignature: createCodexRoutingSignature(() => options.config.publicViews(Boolean(credential()))),

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isMcpAppOpenRejectedBeforeAllocation, McpAppController, McpAppViewSlots, McpAppWindowLimitError, type AppRpc } from '../mcpAppController.js';
+import { isMcpAppOpenRejectedBeforeAllocation, McpAppController, McpAppHeightGuard, McpAppViewSlots, McpAppWindowLimitError, type AppRpc } from '../mcpAppController.js';
 const document = {
   viewId: 'view',
   html: '<html></html>',
@@ -875,4 +875,28 @@ it('keeps readiness notifications in order and drops the old wrapper’s events 
   expect(f.invoke.mock.calls.map(([, input]) => input.op)).toEqual(['open', 'teardown']);
   finishTeardown();
   await closed;
+});
+
+it('locks oscillating heights at six alternating samples within four seconds to the taller bound and unlocks on width change', () => {
+  const onLock = vi.fn();
+  const guard = new McpAppHeightGuard(onLock);
+  expect(guard.accept(400, 0)).toBe(400);
+  expect(guard.accept(430, 500)).toBe(430);
+  expect(guard.accept(400, 1_000)).toBe(400);
+  expect(guard.accept(430, 1_500)).toBe(430);
+  expect(guard.accept(400, 2_000)).toBe(400);
+  expect(onLock).not.toHaveBeenCalled();
+  expect(guard.accept(430, 2_500)).toBe(430);
+  expect(onLock).toHaveBeenCalledOnce();
+  expect(guard.accept(300, 3_000)).toBe(430);
+  expect(guard.accept(600, 3_500)).toBe(430);
+  expect(onLock).toHaveBeenCalledOnce();
+  guard.resize(520);
+  expect(guard.accept(320, 4_000)).toBe(320);
+
+  const slow = new McpAppHeightGuard();
+  for (let i = 0; i < 8; i++) {
+    const height = i % 2 === 0 ? 400 : 430;
+    expect(slow.accept(height, i * 1_000)).toBe(height);
+  }
 });
