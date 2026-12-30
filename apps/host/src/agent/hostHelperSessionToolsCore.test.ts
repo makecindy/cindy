@@ -63,7 +63,16 @@ async function setupSessionToolsFixture(context: test.TestContext, options?: { w
   loadSqliteVec(sqlite);
   await runMigrations(sqlite, dbPath);
   const db = drizzle(sqlite, { schema });
-  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  let onAutoTitlePreSend: (() => void) | null = null;
+  const baseClient = createDbClientForHandle({ db: sqlite, drizzle: db });
+  const client = {
+    ...baseClient,
+    drizzleWithPreSend: (preSend: () => void) => {
+      onAutoTitlePreSend?.();
+      preSend();
+      return baseClient.drizzle;
+    },
+  };
   setCurrentDbClient(client, OWNER);
   t.after(() => {
     clearCurrentDbClient(client);
@@ -209,11 +218,46 @@ async function setupSessionToolsFixture(context: test.TestContext, options?: { w
       createdAt: nowMs - 6_000,
       updatedAt: nowMs - 2_000,
     },
+    {
+      id: 'viewed-task',
+      title: 'Viewed Task',
+      agentKind: 'cc',
+      workingDir: projectA,
+      projectDir: projectA,
+      workspaceKind: 'project',
+      status: 'active',
+      source: 'desktop',
+      userSendAt: nowMs - 8_000,
+      lastActivityAt: nowMs - 5_000,
+      createdAt: nowMs - 9_000,
+      updatedAt: nowMs - 5_000,
+    },
+    {
+      id: 'draft-task',
+      title: 'Draft Task',
+      agentKind: 'cc',
+      workingDir: projectA,
+      projectDir: projectA,
+      workspaceKind: 'project',
+      status: 'active',
+      source: 'desktop',
+      userSendAt: nowMs - 8_000,
+      lastActivityAt: nowMs - 5_000,
+      createdAt: nowMs - 9_000,
+      updatedAt: nowMs - 5_000,
+    },
   ]);
 
   const state = {
     current: true,
     held: false,
+    protection: {
+      ready: true,
+      viewed: new Set(['viewed-task']),
+      drafts: new Set(['draft-task']),
+      remoteUnknown: false,
+    } as { ready: boolean; viewed: Set<string>; drafts: Set<string>; remoteUnknown: boolean } | null,
+    setAutoTitlePreSendHook(fn: (() => void) | null) { onAutoTitlePreSend = fn; },
     busyIds: new Set(['busy-task']),
     waitingIds: new Set(['waiting-task']),
     runningIds: new Set(['busy-task']),
@@ -288,6 +332,7 @@ async function setupSessionToolsFixture(context: test.TestContext, options?: { w
               callerSessionId,
             }),
             isBusyForArchive: id => state.busyIds.has(id),
+            readArchiveProtection: () => state.protection,
             isWaitingOrPending: id => state.waitingIds.has(id),
             isSessionRunning: id => state.runningIds.has(id),
             onManualTitleWrite: id => state.manualRenames.push(id),
@@ -373,18 +418,51 @@ test('cindy_helper session lifecycle tools rename, archive, complete, pin, snooz
   assert.equal((f.sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get('idle-task') as { status: string }).status, 'active');
 
   const archived = await call('archive_sessions', {
-    session_ids: ['busy-task', 'waiting-task', 'pinned-task', 'bot-task', 'idle-task'],
+    session_ids: ['busy-task', 'waiting-task', 'pinned-task', 'bot-task', 'viewed-task', 'draft-task', 'idle-task'],
     only_if_safe: true,
   });
   assert.equal(archived.ok, true, JSON.stringify(archived));
   assert.deepEqual(archived.changed.map((item: { session_id: string }) => item.session_id), ['idle-task']);
   assert.deepEqual(
     archived.skipped.map((item: { session_id: string; reason: string }) => [item.session_id, item.reason]),
-    [['busy-task', 'running'], ['waiting-task', 'pending'], ['pinned-task', 'pinned'], ['bot-task', 'managed']],
+    [
+      ['busy-task', 'running'],
+      ['waiting-task', 'pending'],
+      ['pinned-task', 'pinned'],
+      ['bot-task', 'managed'],
+      ['viewed-task', 'viewed'],
+      ['draft-task', 'draft'],
+    ],
   );
 
   const unarchived = await call('unarchive_sessions', { session_ids: ['idle-task'] });
   assert.equal(unarchived.ok, true, JSON.stringify(unarchived));
+
+  const savedProtection = f.state.protection;
+  f.state.protection = null;
+  const unavailableSafeArchive = await call('archive_sessions', {
+    session_ids: ['idle-task'],
+    only_if_safe: true,
+  });
+  assert.equal(unavailableSafeArchive.ok, true, JSON.stringify(unavailableSafeArchive));
+  assert.deepEqual(unavailableSafeArchive.changed, []);
+  assert.deepEqual(
+    unavailableSafeArchive.skipped.map((item: { session_id: string; reason: string }) => [item.session_id, item.reason]),
+    [['idle-task', 'unknown']],
+  );
+  f.state.protection = savedProtection;
+
+  const atomicArchiveFail = await call('archive_sessions', {
+    session_ids: ['idle-task', 'deleted-task'],
+  });
+  assert.equal(atomicArchiveFail.ok, false, JSON.stringify(atomicArchiveFail));
+  assert.equal((f.sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get('idle-task') as { status: string }).status, 'active');
+
+  const atomicArchiveMidTxFail = await call('archive_sessions', {
+    session_ids: ['idle-task', 'missing-task-id'],
+  });
+  assert.equal(atomicArchiveMidTxFail.ok, false, JSON.stringify(atomicArchiveMidTxFail));
+  assert.equal((f.sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get('idle-task') as { status: string }).status, 'active');
 
   const completeBatchDenied = await call('complete_sessions', { session_ids: ['idle-task', 'caller-task'] });
   assert.equal(completeBatchDenied.ok, false, JSON.stringify(completeBatchDenied));
@@ -400,7 +478,7 @@ test('cindy_helper session lifecycle tools rename, archive, complete, pin, snooz
 
   const moved = await call('move_session', { session_id: 'idle-task', working_dir: f.projectB });
   assert.equal(moved.ok, true, JSON.stringify(moved));
-  assert.equal(moved.working_dir, f.projectB);
+  assert.equal(moved.working_dir, createdProjectB.working_dir);
 
   const moveBotDenied = await call('move_session', { session_id: 'bot-task', working_dir: f.projectB });
   assert.equal(moveBotDenied.ok, false);
@@ -478,6 +556,13 @@ test('enforces guest, profileHold, account-switch, and unwired rejections for se
   assert.equal((await call('delete_session', { session_id: 'idle-task' })).ok, false);
   assert.equal((await call('create_task_tag', { name: 'HeldTag', color: 'blue' })).ok, false);
   f.state.held = false;
+
+  f.state.setAutoTitlePreSendHook(() => { f.state.held = true; });
+  const autoTitleHeld = await call('set_current_session_title', { title: 'Held During Auto Write', mode: 'auto' });
+  f.state.setAutoTitlePreSendHook(null);
+  f.state.held = false;
+  assert.equal(autoTitleHeld.ok, false);
+  assert.equal((f.sqlite.prepare('SELECT title FROM sessions WHERE id = ?').get('caller-task') as { title: string }).title, 'Initial Title');
 
   f.state.current = false;
   assert.equal((await call('archive_sessions', { session_ids: ['idle-task'] })).ok, false);

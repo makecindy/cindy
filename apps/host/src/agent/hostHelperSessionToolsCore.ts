@@ -11,6 +11,7 @@ import {
   activeRemoteWorkerArchiveError,
 } from '../../../desktop/src/main/localDb/orcaRemoteWorkerArchiveGuard.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { cleanupSessionRuntimeForTerminalStatus } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { bindingStore } from '../../../desktop/src/main/im/binding.js';
 import { assertTaskActionCurrent, captureTaskActionSyncGuard, taskActionRevocationCode } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
@@ -56,7 +57,7 @@ export interface HostHelperSessionToolsPorts {
     assertAccess: () => void,
     callerSessionId?: string,
   ): ReturnType<NonNullable<XdtHelperMcpDeps['completeSessions']>>;
-  readArchiveProtection?(): ArchiveProtection;
+  readArchiveProtection?(): ArchiveProtection | null;
   isBusyForArchive(sessionId: string): boolean;
   isWaitingOrPending?(sessionId: string): Promise<boolean> | boolean;
   isSessionRunning(sessionId: string): boolean;
@@ -70,7 +71,7 @@ export interface HostHelperSessionToolsPorts {
   worktree: { lifecycle(): HostWorktreeLifecycle; onChanged(sessionId: string): void };
 }
 
-const DEFAULT_PROTECTION: ArchiveProtection = { ready: true, viewed: new Set(), drafts: new Set(), remoteUnknown: false };
+const UNAVAILABLE_PROTECTION: ArchiveProtection = { ready: false, viewed: new Set(), drafts: new Set(), remoteUnknown: false };
 const STATUS_ERRS = ['HOST_NOT_READY', 'NOT_FOUND', 'PRECONDITION_FAILED'] as const;
 const SNOOZE_ERRS = ['HOST_NOT_READY', 'INVALID_ARGS', 'NOT_FOUND', 'PRECONDITION_FAILED'] as const;
 
@@ -147,7 +148,7 @@ export function createHostHelperSessionTools(
     const busy = ports.isBusyForArchive(sessionId);
     const waiting = (await ports.isWaitingOrPending?.(sessionId)) === true;
     const quick = safeArchiveSkipReason(row, {
-      protection: ports.readArchiveProtection?.() ?? DEFAULT_PROTECTION, busy, waiting, pending: waiting,
+      protection: ports.readArchiveProtection?.() ?? UNAVAILABLE_PROTECTION, busy, waiting, pending: waiting,
     });
     if (quick) return quick;
     const [tail, userMessages] = await Promise.all([
@@ -161,7 +162,7 @@ export function createHostHelperSessionTools(
       ),
     ]);
     return safeArchiveSkipReason(row, {
-      protection: ports.readArchiveProtection?.() ?? DEFAULT_PROTECTION,
+      protection: ports.readArchiveProtection?.() ?? UNAVAILABLE_PROTECTION,
       busy: ports.isBusyForArchive(sessionId),
       waiting,
       pending: (await ports.isWaitingOrPending?.(sessionId)) === true,
@@ -180,7 +181,13 @@ export function createHostHelperSessionTools(
         await assertTaskActionCurrent();
         scope.check();
         if (mode === 'auto') {
-          const res = await autoRenameSessionTitleInDrizzle(scope.dbSnapshot.client.drizzle, sessionId, title);
+          const preSend = getPluginHostToolCaller()?.assertCurrent;
+          const beforeAutoWrite = () => { preSend?.(); scope.check(); };
+          const guardedDb = scope.dbSnapshot.client.drizzleWithPreSend
+            ? scope.dbSnapshot.client.drizzleWithPreSend(beforeAutoWrite)
+            : scope.dbSnapshot.client.drizzle;
+          beforeAutoWrite();
+          const res = await autoRenameSessionTitleInDrizzle(guardedDb, sessionId, title);
           if (res.ok && !res.skipped && ports.current() && getCurrentDbClientSnapshot() === scope.dbSnapshot) {
             ports.publish({ type: 'session_changed', action: 'update', sessionId: res.sessionId, patch: { title: res.title } });
           }
@@ -287,11 +294,55 @@ export function createHostHelperSessionTools(
             }
           }
         }
-        for (const sessionId of sessionIds) {
-          await assertTaskActionCurrent();
-          scope.check();
-          const updated = asView(await ports.updateSession(sessionId, { status }, undefined, scope.check), sessionId);
-          changed.push({ sessionId: updated.id, title: updated.title ?? null, workingDir: updated.workingDir ?? null, status });
+        if (sessionIds.length === 0) return { ok: true, changed };
+        const preSend = getPluginHostToolCaller()?.assertCurrent;
+        const applied = await scope.dbSnapshot.client.tx(
+          'sessions.setStatus',
+          status === 'archived' ? { sessionIds, status, closeSharedTasks: true } : { sessionIds, status },
+          undefined,
+          () => {
+            preSend?.();
+            scope.check();
+            if (status === 'archived') {
+              const busyId = sessionIds.find(ports.isBusyForArchive);
+              if (busyId !== undefined) {
+                throwIpcError('PRECONDITION_FAILED', `Task ${busyId} is still running or preparing to run. No tasks were archived.`);
+              }
+            }
+          },
+        ).catch((err) => {
+          const code = (err as { code?: string }).code;
+          const message = err instanceof Error ? err.message : String(err);
+          if (code === 'NOT_FOUND' || code === 'INVALID_PARAMS' || code === 'PRECONDITION_FAILED') {
+            throwIpcError(code, message);
+          }
+          throw err;
+        });
+        for (const item of applied) {
+          cleanupSessionRuntimeForTerminalStatus(item.sessionId, item.status);
+          changed.push({
+            sessionId: item.sessionId,
+            title: item.title ?? null,
+            workingDir: item.workingDir ?? null,
+            status: item.status,
+          });
+        }
+        if (ports.current() && getCurrentDbClientSnapshot() === scope.dbSnapshot) {
+          for (const item of applied) {
+            ports.publish({
+              type: 'session_changed',
+              action: 'update',
+              sessionId: item.sessionId,
+              patch: {
+                status: item.status,
+                snoozedUntil: null,
+                snoozedAt: null,
+                archivedAt: item.archivedAt == null ? null : new Date(item.archivedAt).toISOString(),
+                ...(item.status === 'active' ? { lastTurnInboxPolicy: null } : {}),
+              },
+              status: item.status,
+            });
+          }
         }
         return { ok: true, changed };
       } catch (error) {
