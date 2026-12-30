@@ -1899,6 +1899,9 @@ export class ExecutorWorkspace {
         `Path is inside the virtual workspace root but does not map to a directory on this computer. Use paths under ${this.toAgentPath(this.workingDir)}.`,
       );
     }
+    if (process.platform === 'win32' && /^\/[A-Za-z](?:[\\/]|$)/.test(expanded)) {
+      throw new ExecutorPathError('Unmapped Git Bash drive path. Use a Windows path with a drive letter (for example D:/project/file) or a workspace-relative path.');
+    }
     if (process.platform !== 'win32' && UNMAPPED_WINDOWS_PATH.test(normalized)) {
       throw new ExecutorPathError('Windows absolute paths must be mapped before use');
     }
