@@ -2688,7 +2688,7 @@ function responsesCompatibilityRoute(
   frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
 ) {
   const requestModel = typeof body.model === 'string' ? body.model : '';
-  const providerContext = providerContextForRequest(ctx.headers, requestModel);
+  const providerContext = providerContextForRequest(ctx.headers, requestModel, ctx.url);
   const customPath = parseCodexCustomProviderPath(ctx.url);
   if (customPath.kind === 'route' && customPath.pathKind === 'responses') {
     const route = customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes);
@@ -2943,7 +2943,7 @@ function resolveWireModelForCollabChannel(
 function collabEncryptionChannelKey(
   providerId: string | null | undefined,
   upstreamBase: string,
-  catalogModel: string,
+  wireModel: string,
 ): string | null {
   let origin: string;
   try {
@@ -2954,9 +2954,8 @@ function collabEncryptionChannelKey(
   if (isChatGptUpstreamBase(upstreamBase)) {
     return `${(providerId ?? 'openai').trim().toLowerCase()}|${origin}`;
   }
-  const wireModel = resolveWireModelForCollabChannel(providerId, catalogModel);
   if (!wireModel) return null;
-  return `${(providerId ?? '').trim().toLowerCase()}|${origin}|${wireModel}`;
+  return `${(providerId ?? '').trim().toLowerCase()}|${origin}|${wireModel.trim().toLowerCase()}`;
 }
 
 function recordObservedCollabChannel(
@@ -2964,7 +2963,7 @@ function recordObservedCollabChannel(
   body: unknown,
   providerId: string | null | undefined,
   upstreamBase: string,
-  catalogModel: string,
+  wireModel: string,
 ): { channels: CollabChannels; threadId: string; channelKey: string } | null {
   if (guardianParentThreadIdFromHeaders(headers)) return null;
   const sessionId = sessionIdFromHeaders(headers);
@@ -2972,7 +2971,7 @@ function recordObservedCollabChannel(
   if (!sessionId || threadId === 'unknown' || threadToSession.get(threadId) !== sessionId) {
     return null;
   }
-  const channelKey = collabEncryptionChannelKey(providerId, upstreamBase, catalogModel);
+  const channelKey = collabEncryptionChannelKey(providerId, upstreamBase, wireModel);
   if (!channelKey) return null;
   let channels = collabChannelsBySession.get(sessionId);
   if (!channels) {
@@ -3040,18 +3039,22 @@ function stripCrossChannelAgentMessageEncryptedParts(
     : null;
 }
 
-function createCrossProviderCompactionCompatTransform(): RequestTransform {
+function createCrossProviderCompactionCompatTransform(
+  frozenAuthInjection?: CodexProxyAuthInjection,
+  frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
+): RequestTransform {
   return (body, ctx) => {
     if (!ctx.upstreamBase) return null;
-    const requestModel = isPlainObject(body) && typeof body.model === 'string' ? body.model : '';
-    const providerContext = providerContextForRequest(ctx.headers, requestModel, ctx.url);
+    if (!isPlainObject(body)) return null;
+    const providerContext = responsesCompatibilityRoute(body, ctx, frozenAuthInjection, frozenCustomProviderRoutes);
     recordObservedThreadCatalogModel(ctx.headers, providerContext.catalogModel);
     const observedChannel = recordObservedCollabChannel(
       ctx.headers,
       body,
       providerContext.providerId,
       ctx.upstreamBase,
-      providerContext.catalogModel,
+      providerContext.routing?.modelInterface?.wireModelId
+        ?? resolveWireModelForCollabChannel(providerContext.providerId, providerContext.catalogModel),
     );
     if (isChatGptUpstreamBase(ctx.upstreamBase)
       || isGptEncryptedHistoryModel(providerContext.catalogModel)) {
@@ -4501,7 +4504,7 @@ function createTransformRequestChain(
     createCodexTransform(),
     createLockedSubagentExecGuardTransform(),
     createGatewayNativeWebSearchTransform(frozenAuthInjection),
-    createCrossProviderCompactionCompatTransform(),
+    createCrossProviderCompactionCompatTransform(frozenAuthInjection, frozenCustomProviderRoutes),
     createActiveStripTransform({
       controller: xaiModelInputStripController,
       enabled: () => true,
@@ -5116,7 +5119,8 @@ async function createCodexProxyHandle(
         const fastSessionId = context.sessionId ?? guestSessionId;
         const fastProviderId = context.providerId ?? guestProviderId ?? 'openai';
         const wsChannel = ctx.upstreamBase && isPlainObject(body) && !isWebSocketCancelFrame(body)
-          ? recordObservedCollabChannel(ctx.headers, body, fastProviderId, ctx.upstreamBase, context.catalogModel)
+          ? recordObservedCollabChannel(ctx.headers, body, fastProviderId, ctx.upstreamBase,
+              resolveWireModelForCollabChannel(fastProviderId, context.catalogModel))
           : null;
         const crossChannelStripped = wsChannel
           ? stripCrossChannelAgentMessageEncryptedParts(body, wsChannel.channels, wsChannel.channelKey)

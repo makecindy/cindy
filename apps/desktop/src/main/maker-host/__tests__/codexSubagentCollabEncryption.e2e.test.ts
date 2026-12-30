@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { BUNDLED_CATALOG } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 
@@ -102,6 +102,7 @@ import {
   unregister,
 } from '../codex-proxy-host.desktop.js';
 import { setCustomProviderKeyReader } from '../provider-route.js';
+import { removeSessionModelInterface } from '../session-model-interface.js';
 import { clearSessionProvider, setSessionProvider } from '../session-provider-store.js';
 
 interface CapturedRequest {
@@ -437,6 +438,74 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
     }
   });
 
+  it('preserves encrypted-only tasks across aliases of the pinned wire model and drops them on a different wire model', async () => {
+    const received: Record<string, unknown>[] = [];
+    const upstream = createServer(async (req, res) => {
+      received.push(JSON.parse(await readBody(req)));
+      res.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify({ id: 'resp_alias', output: [] }));
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    const route = { baseUrl: proxyUpstream.url, wireProtocol: 'openai-responses' as const };
+    const sessionId = 'session-pinned-wire';
+    const parent = 'byok-org/gpt-6-a';
+    const child = 'byok-org/gpt-6-b';
+    const other = 'byok-org/gpt-6-c';
+    const provider = buildUserProvider({
+      id: 'cprov-collab-aliases',
+      name: 'Aliases',
+      runtimes: { codex: { ...route, models: [parent, child, other].map(id => ({ id, name: id })) } },
+    });
+    const selectInterfaces = (parentWire: string) => {
+      const models = provider.models.codex!.map(model => ({
+        ...model,
+        selectedInterface: {
+          profileId: model.id, providerId: provider.id, revision: '1', api: 'openai-responses' as const,
+          wireModelId: model.id === parent ? parentWire : model.id === child ? 'gpt-6' : 'gpt-5.6',
+          route, defaults: {}, compatibility: [], preferred: true,
+        },
+      }));
+      setActiveCatalog({
+        ...BUNDLED_CATALOG,
+        providers: [...BUNDLED_CATALOG.providers, { ...provider, models: { codex: models } }],
+        modelRegistry: undefined,
+      });
+    };
+    const parentHeaders = { 'thread-id': 'alias-parent' };
+    const task = {
+      type: 'agent_message', id: 'amsg_alias', author: '/root', recipient: '/root/worker',
+      content: [{ type: 'encrypted_content', encrypted_content: 'gAAAA_ALIAS_TASK' }],
+    };
+    try {
+      selectInterfaces('gpt-6');
+      setCustomProviderKeyReader(id => id === provider.id ? 'synthetic-key' : null);
+      setCodexProxyAuthInjection('provider-oauth');
+      await ensureCodexProxyReady();
+      registerComposed(sessionId, 'alias-parent', 'PRODUCT_PROMPT');
+      setSessionProvider(sessionId, provider.id);
+      expect((await postResponses({ model: parent, input: [] }, parentHeaders)).status).toBe(200);
+      selectInterfaces('gpt-5.6');
+      expect((await postResponses({ model: parent, input: [] }, parentHeaders)).status).toBe(200);
+      for (const model of [child, other]) {
+        expect((await postResponses({ model, input: [task] }, {
+          'thread-id': 'alias-worker',
+          'x-openai-subagent': 'collab_spawn',
+          'x-codex-parent-thread-id': 'alias-parent',
+        })).status).toBe(200);
+      }
+      expect(received.map(body => body.model)).toEqual(['gpt-6', 'gpt-6', 'gpt-6', 'gpt-5.6']);
+      expect(received[2]?.input).toEqual([task]);
+      expect(received[3]?.input).toEqual([]);
+    } finally {
+      unregister(sessionId);
+      clearSessionProvider(sessionId);
+      removeSessionModelInterface(sessionId);
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
   it('proactively strips cross-channel GPT agent_message encrypted_content in both directions while preserving same-channel siblings, reasoning, and compaction', async () => {
     const captured: CapturedRequest[] = [];
     const upstream = createServer(async (req, res) => {
@@ -600,6 +669,12 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
         diffChildReply,
         { ...sameChildReply, content: sameChildReply.content.slice(0, 1) },
       ]);
+
+      expect((await postResponses(
+        { model: 'byok-openai-codex/gpt-6-luna', input: [parentNewTaskToSameChild] },
+        { 'thread-id': 'child-same-channel' },
+      )).status).toBe(200);
+      expect(captured.at(-1)?.body.input).toEqual([parentNewTaskToSameChild]);
 
       const newTask = {
         ...parentNewTaskToDiffChild,
