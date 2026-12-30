@@ -59,6 +59,7 @@ const EIGHT_HOURS_MS = 8 * 60 * 60 * 1000;
 type Listener<T> = (event: T, stamp: typeof OWNER) => void;
 const statusListeners = new Set<Listener<{ status: string; directDataDeviceIds?: string[] }>>();
 const presenceListeners = new Set<Listener<{ deviceId: string; online: boolean; remoteControlEnabled: boolean }>>();
+const remotePushListeners = new Set<Listener<{ deviceId: string; channel: string; payload: unknown }>>();
 
 function subscribe<T>(listeners: Set<T>) {
   return (fn: T) => {
@@ -323,7 +324,7 @@ describe('remote /clear retry timeout', () => {
         onPeerLinkReopened: off,
         onUntrustedTransportChanged: off,
         onResponsivenessChanged: off,
-        onRemotePush: off,
+        onRemotePush: subscribe(remotePushListeners),
       },
     });
     makerChatStore.initGlobalListeners();
@@ -338,6 +339,7 @@ describe('remote /clear retry timeout', () => {
     remoteProjectsStore.clear();
     statusListeners.clear();
     presenceListeners.clear();
+    remotePushListeners.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     dataOwnerTesting.reset();
@@ -626,5 +628,32 @@ describe('remote /clear retry timeout', () => {
     setOnline(true);
     await vi.advanceTimersByTimeAsync(3_000);
     expect(enqueueCalls).toEqual([]);
+  });
+
+  it('resets awaitingContinuationStart when remote /clear succeeds', async () => {
+    for (const listener of remotePushListeners) {
+      listener(
+        {
+          deviceId: DEVICE_ID,
+          channel: 'maker:event',
+          payload: {
+            sessionId,
+            event: {
+              type: 'done',
+              source: 'claude-code',
+              turnContinuationId: 1,
+              data: {},
+            },
+          },
+        },
+        OWNER,
+      );
+    }
+    expect(makerChatStore.getSnapshot(sessionId).awaitingContinuationStart).toBe(true);
+
+    await makerChatStore.clearSession(sessionId);
+
+    expect(clearBoundaryMs).not.toBeNull();
+    expect(makerChatStore.getSnapshot(sessionId).awaitingContinuationStart).toBe(false);
   });
 });
