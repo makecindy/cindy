@@ -11910,6 +11910,74 @@ test('settings task detail mute updates home and rejects saving after leaving th
   await assert.rejects(editor.saveProject(profile.name, profile.icon, profile.directories, false));
   assert.equal(writes.length, 1);
 });
+test('provider acceptance can retry before a write but stays uncertain after a lost reply', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('provider-retry');
+  const links = app.incomingLinks, sent = [];
+  app.show({ relay:'online', devices:[{ id:'desk', title:'Desk' }] });
+  const client = {
+    isLinkReady: () => true,
+    async invoke(host, { args:[command] }, timeout, options) {
+      options.beforeDispatch();
+      options.preSend();
+      options.onRequestWritten?.();
+      sent.push(command.operation);
+      if (command.operation === 'preview') return { ok:true, result:{ status:'preview', owner:'Owner', provider:'Test' } };
+      throw Error('lost reply');
+    },
+  };
+  app.client = client;
+  links.receive('https://device-link.cindy.com.cn/provider-share/join#' + 'A'.repeat(43) + '?app=cindycn');
+  for (const failure of ['client', 'relay']) {
+    assert.equal((await links.run('start')).phase, 'choose');
+    assert.equal((await links.run('preview', 'desk')).phase, 'share');
+    if (failure === 'client') app.client = undefined;
+    else app.show({ relay:'offline' });
+    await assert.rejects(links.run('confirm'), error => error.feedbackKey === 'action_unavailable');
+    app.client = client;
+    app.show({ relay:'online' });
+  }
+  assert.equal((await links.run('start')).phase, 'choose');
+  await links.run('preview', 'desk');
+  await assert.rejects(links.run('confirm'), /lost reply/);
+  assert.equal((await links.run('start')).phase, 'uncertain');
+  await assert.rejects(links.run('confirm'));
+  assert.deepEqual(sent, ['preview', 'preview', 'preview', 'accept']);
+});
+
+test('a lost group withdrawal reply reconciles pending state before another application', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('withdraw-retry');
+  const groupId = '00000000-1234-abcd-abcd-012345678910';
+  const links = app.incomingLinks, requests = [], withdrawals = [];
+  let pending = false;
+  app.companions.api = async (path, body, method) => {
+    if (path === '/invite-links/preview') return { groupId, name:'Test', joined:false, requiresApproval:true,
+      ...(pending ? { pendingRequest:{ id:'req' } } : {}) };
+    if (method === 'DELETE') {
+      withdrawals.push(body.operationId);
+      if (withdrawals.length === 2) pending = false;
+      throw Error('lost reply');
+    }
+    assert.equal(path, '/invite-links/request');
+    requests.push(body.operationId);
+    pending = true;
+    return { groupId, status:'pending' };
+  };
+  links.receive('cindycn://chat-invite/' + 'A'.repeat(43));
+  assert.equal((await links.run('start')).phase, 'request');
+  assert.equal((await links.run('confirm')).phase, 'waiting');
+  await assert.rejects(links.run('withdraw'), /lost reply/);
+  assert.equal((await links.run('start')).phase, 'waiting');
+  await assert.rejects(links.run('confirm'));
+  await assert.rejects(links.run('withdraw'), /lost reply/);
+  assert.equal(withdrawals[0], withdrawals[1]);
+  assert.equal((await links.run('start')).phase, 'request');
+  assert.equal((await links.run('confirm')).phase, 'waiting');
+  assert.equal(requests.length, 2);
+  assert.ok(requests[0] && requests[1] && requests[0] !== requests[1]);
+});
+
 test('explicit Share accepts a self-hosted AgentNet invitation only after validation and confirmation', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

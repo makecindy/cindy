@@ -94,6 +94,11 @@ export class IncomingLinks {
       if (!chatId(data?.groupId) || !data.name || typeof data.name !== 'string' || typeof data.joined !== 'boolean' ||
         (data.requiresApproval !== undefined && typeof data.requiresApproval !== 'boolean') ||
         (data.expiresAt != null && !(Date.parse(data.expiresAt)>Date.now()))) return { phase:'invalid' };
+      if (item.withdrawId && !data.pendingRequest) {
+        item.submitted=false;
+        item.operationId=undefined;
+        item.withdrawId=undefined;
+      }
       item.preview=data;
       return { phase:data.joined ? 'joined' : data.pendingRequest ? 'waiting' : data.requiresApproval ? 'request' : 'join',
         name:data.name, inviter:data.inviterName || '' };
@@ -104,9 +109,6 @@ export class IncomingLinks {
       await roster.api('/conversations/'+data.groupId+'/join-requests/mine',{operationId:item.withdrawId},'DELETE');
       guard();
       item.preview=undefined;
-      item.submitted=false;
-      item.operationId=undefined;
-      item.withdrawId=undefined;
       return this.group(item,'start','',current,guard);
     }
     if (action !== 'confirm' || !data || data.pendingRequest || item.submitted) throw feedbackError('action_unavailable');
@@ -170,7 +172,15 @@ export class IncomingLinks {
       if (!settings.onlineHosts().some(row=>row.id===host.id)) throw feedbackError('action_unavailable');
     };
     const cmd={action:'receive-share',operation,...(action==='status' ? {requestId:item.request} : {link:item.link})};
-    const result=await settings.invokePeerWithOptions(host.id,'provider-group:remote',[cmd],{preSend,noResultCache:true});
+    let written=false, result;
+    try {
+      result=await settings.invokePeerWithOptions(host.id,'provider-group:remote',[cmd],{
+        preSend, noResultCache:true, onRequestWritten:()=>{ written=true; },
+      });
+    } catch (error) {
+      if (operation==='accept' && !written && !error?.inFlight) item.submitted=false;
+      throw error;
+    }
     preSend();
     const device=host.name;
     if (operation==='preview' && result?.status==='preview' && typeof result.owner==='string' && result.owner.trim() &&
