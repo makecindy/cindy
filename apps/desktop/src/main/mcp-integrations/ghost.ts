@@ -167,7 +167,7 @@ import {
 } from '../cindy-brain/forgePackStaging.js';
 
 import { ForgeAudienceError, ForgeAudiencePreviews } from '../plugin-publisher/forgeAudienceCore.js';
-import { consumeForgePackForPublish } from '../cindy-brain/forgePackPublishConsume.js';
+import { consumeForgePackForPublish, sameActiveAppSessionOwner } from '../cindy-brain/forgePackPublishConsume.js';
 
 import { workdirWriteVerdict } from '../cindy-brain/fsSlot.js';
 
@@ -4031,12 +4031,29 @@ function getCindyGhostsMcpDeps(
       },
     } : {}),
     async forgePublish({ token, audienceHint, audienceToken }): Promise<CindyForgePublishResult> {
-      const boundaryPending = isAppSessionBoundaryPending();
-      const consumed = consumeForgePackForPublish(getForgePackStagingController(), {
-        token,
-        currentOwner: getActiveAppSession(),
-        boundaryPending,
-      });
+      const staging = getForgePackStagingController();
+      const session = () => ({ token, currentOwner: getActiveAppSession(), boundaryPending: isAppSessionBoundaryPending() });
+      const initial = session();
+      const staged = audienceToken && !initial.boundaryPending ? staging.peek(token) : null;
+      let preview: { consume: ReturnType<ForgeAudiencePreviews['prepareForPublish']>; assertCurrent(): void } | undefined;
+      if (audienceToken && staged && sameActiveAppSessionOwner(staged.owner, initial.currentOwner)) {
+        try {
+          if (audienceHint) throw new ForgeAudienceError('预览票据不能与手动选择提示同传。');
+          const scope = await audienceScope(new AbortController().signal);
+          scope.assertCurrent();
+          preview = {
+            consume: audiencePreviews.prepareForPublish(audienceToken, staged.manifestId, scope.key),
+            assertCurrent: scope.assertCurrent,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            errorCode: err instanceof ForgeAudienceError ? 'AUDIENCE_PREVIEW_INVALID' : 'INTERNAL',
+            message: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+      const consumed = consumeForgePackForPublish(staging, preview ? session() : initial);
       if (consumed.kind === 'rejected') {
         const errorCode =
           consumed.reason === 'session-boundary-pending'
@@ -4077,11 +4094,8 @@ function getCindyGhostsMcpDeps(
         const task = sessionId && instanceId && hostDeps.getLiveSessionGrantState && !context?.remoteHostId && !context?.hostCaller
           ? { sessionId, isCurrent: () => requireLiveSessionInstance(sessionId, instanceId, hostDeps.getLiveSessionGrantState).ok }
           : undefined;
-        if (audienceToken && audienceHint) throw new ForgeAudienceError('预览票据不能与手动选择提示同传。');
-        const scope = audienceToken ? await audienceScope(new AbortController().signal) : null;
-        const preparedAudience = scope && audienceToken ? audiencePreviews.forPublish(audienceToken, ticket.manifestId, scope.key) : null;
         const started = requireService('startPluginPublish')(ticket.stagingPath, null, {
-          ...(scope && preparedAudience ? { preparedAudience, assertCurrent: scope.assertCurrent } : {}),
+          ...(preview ? { preparedAudience: preview.consume(), assertCurrent: preview.assertCurrent } : {}),
           manifestId: ticket.manifestId,
           packageSha256: ticket.packageSha256,
           onTerminal: () => releaseForgePackStaging(ticket.stagingPath),

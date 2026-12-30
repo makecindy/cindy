@@ -55,12 +55,14 @@ const { completeForgePackStagingMock } = vi.hoisted(() => ({
   })),
 }));
 const {
+  publishTicketPeekMock,
   publishTicketConsumeMock,
   releaseForgePackStagingMock,
   startPluginPublishMock,
   currentPublisherIdentityMock,
   currentPublishTargetsMock,
 } = vi.hoisted(() => ({
+  publishTicketPeekMock: vi.fn(),
   publishTicketConsumeMock: vi.fn(),
   releaseForgePackStagingMock: vi.fn(),
   startPluginPublishMock: vi.fn<typeof startPluginPublish>(() => ({ transferId: 'transfer-1', uploadId: null })),
@@ -283,6 +285,7 @@ vi.mock('../../cindy-brain/forge.js', () => ({
 vi.mock('../../cindy-brain/forgePackStaging.js', () => ({
   completeForgePackStaging: completeForgePackStagingMock,
   getForgePackStagingController: () => ({
+    peek: publishTicketPeekMock,
     consume: publishTicketConsumeMock,
     releaseStaging: releaseForgePackStagingMock,
   }),
@@ -603,15 +606,18 @@ beforeEach(() => {
     },
   });
   completeForgePackStagingMock.mockClear();
+  publishTicketPeekMock.mockReset();
   publishTicketConsumeMock.mockReset();
-  publishTicketConsumeMock.mockReturnValue({
+  const publishTicket = {
     owner: { mode: 'cloud', dataOwnerId: 'member-1', generation: 7 },
     operationKind: 'install',
     stagingPath: '/host/staging/demo.cindy',
     packageSha256: 'a'.repeat(64),
     manifestId: 'demo',
     packExpiresAt: Date.now() + 600_000,
-  });
+  };
+  publishTicketPeekMock.mockReturnValue(publishTicket);
+  publishTicketConsumeMock.mockReturnValue(publishTicket);
   releaseForgePackStagingMock.mockClear();
   startPluginPublishMock.mockClear();
   currentPublishTargetsMock.mockReset();
@@ -1032,6 +1038,51 @@ describe('Forge session workdir gate', () => {
       expect(await makeDeps().forgeAudience!(request)).toMatchObject({ ok: false });
     }
     expect(startPluginPublishMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a staged package for a corrected preview and consumes both tickets only once', async () => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'auto', remoteHostId: null,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    const { createForgePackStagingController } = await vi.importActual<typeof import('../../cindy-brain/forgePackStaging.js')>(
+      '../../cindy-brain/forgePackStaging.js');
+    const staging = createForgePackStagingController({ getTempDir: () => tmpUserData });
+    const pack = (manifestId: string) => staging.stage({
+      buf: Buffer.from('packed bytes'), manifestId, operationKind: 'install',
+      owner: { mode: 'cloud', dataOwnerId: 'member-1', generation: 7 },
+    });
+    publishTicketPeekMock.mockImplementation(staging.peek);
+    publishTicketConsumeMock.mockImplementation(staging.consume);
+    const deps = makeDeps();
+    const staged = pack('demo');
+    try {
+      const preview = await deps.forgeAudience!({ ghost_id: 'demo', action: 'preview', mode: 'all' });
+      const other = await deps.forgeAudience!({ ghost_id: 'other', action: 'preview', mode: 'all' });
+      if (!preview.ok || !other.ok) throw new Error('preview failed');
+      const token = staged.ticket;
+      appSessionBoundaryPendingMock.mockReturnValueOnce(true);
+      expect(await deps.forgePublish({ token, audienceToken: preview.previewToken })).toMatchObject({ errorCode: 'SESSION_BOUNDARY_PENDING' });
+      expect(await makeDeps('claude-code', 's2').forgePublish({ token, audienceToken: preview.previewToken }))
+        .toMatchObject({ errorCode: 'AUDIENCE_PREVIEW_INVALID' });
+      for (const audienceToken of ['missing', other.previewToken]) {
+        expect(await deps.forgePublish({ token, audienceToken })).toMatchObject({ errorCode: 'AUDIENCE_PREVIEW_INVALID' });
+        expect(staging.peek(token)?.stagingPath).toBe(staged.stagingPath);
+      }
+      expect(publishTicketConsumeMock).not.toHaveBeenCalled();
+      expect(releaseForgePackStagingMock).not.toHaveBeenCalled();
+      expect(startPluginPublishMock).not.toHaveBeenCalled();
+      const audienceToken = preview.previewToken;
+      expect(await deps.forgePublish({ token: 'missing', audienceToken })).toMatchObject({ errorCode: 'PUBLISH_TOKEN_INVALID' });
+      expect(await deps.forgePublish({ token, audienceToken })).toMatchObject({ ok: true });
+      expect(staging.peek(token)).toBeNull();
+      expect(await deps.forgePublish({ token })).toMatchObject({ errorCode: 'PUBLISH_TOKEN_INVALID' });
+      const second = pack('demo');
+      expect(await deps.forgePublish({ token: second.ticket, audienceToken })).toMatchObject({ errorCode: 'AUDIENCE_PREVIEW_INVALID' });
+      expect(staging.peek(second.ticket)).not.toBeNull();
+      expect(startPluginPublishMock).toHaveBeenCalledTimes(1);
+    } finally {
+      staging.invalidateAll();
+      staging.releaseStaging(staged.stagingPath);
+    }
   });
 
   it('opens the publish confirmation with the exact preview from the same task', async () => {

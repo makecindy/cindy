@@ -49,7 +49,8 @@ describe('agent visibility management', () => {
     api.publishContext.mockResolvedValueOnce(context({ type: 'matchAny', roles: ['model_admin'], emails: ['old@example.test'] }));
     const emails = [mode === 'remove' ? 'old@example.test' : 'new@example.test'];
     const preview = await store.run({ ...append, mode, emails }, scope());
-    expect(store.forPublish(preview.previewToken!, 'demo', 'task-owner').context.initial).toMatchObject({ roles: ['model_admin'] });
+    const consume = store.prepareForPublish(preview.previewToken!, 'demo', 'task-owner');
+    expect(consume().context.initial).toMatchObject({ roles: ['model_admin'] });
   });
 
   it('allows an email change that fits a standalone save without upload metadata', async () => {
@@ -162,7 +163,8 @@ describe('agent visibility management', () => {
   it('reuses a legacy audience unchanged without re-submitting its roles', async () => {
     api.publishContext.mockResolvedValueOnce(context({ type: 'matchAny', roles: ['model_admin'] }));
     const preview = await store.run({ ...append, mode: 'current' }, scope());
-    expect(store.forPublish(preview.previewToken!, 'demo', 'task-owner')).toMatchObject({
+    const consume = store.prepareForPublish(preview.previewToken!, 'demo', 'task-owner');
+    expect(consume()).toMatchObject({
       explicit: false, context: { initial: { roles: ['model_admin'] } },
     });
   });
@@ -170,15 +172,18 @@ describe('agent visibility management', () => {
   it('binds publication to the plugin, task and deadline and never sends a stale unchanged audience', async () => {
     vi.useFakeTimers();
     const preview = await store.run({ ...append, mode: 'current' }, scope());
-    expect(() => store.forPublish(preview.previewToken!, 'other', 'task-owner')).toThrow(/预览/);
-    expect(store.forPublish(preview.previewToken!, 'demo', 'task-owner')).toMatchObject({ explicit: false, context: { current: original } });
+    expect(() => store.prepareForPublish(preview.previewToken!, 'other', 'task-owner')).toThrow(/预览/);
+    const consume = store.prepareForPublish(preview.previewToken!, 'demo', 'task-owner');
+    expect(consume()).toMatchObject({ explicit: false, context: { current: original } });
+    expect(consume).toThrow(/预览/);
     api.publishContext.mockResolvedValueOnce({ exists: false });
     const first = await store.run({ ...append, mode: 'all' }, scope());
-    expect(store.forPublish(first.previewToken!, 'demo', 'task-owner')).toMatchObject({
+    const consumeFirst = store.prepareForPublish(first.previewToken!, 'demo', 'task-owner');
+    expect(consumeFirst()).toMatchObject({
       context: { initial: { type: 'all' }, isNew: true }, expectedVisibilityRevision: 'new',
     });
     const next = await store.run({ ...append, mode: 'all' }, scope());
     vi.advanceTimersByTime(601_000);
-    expect(() => store.forPublish(next.previewToken!, 'demo', 'task-owner')).toThrow(/预览/);
+    expect(() => store.prepareForPublish(next.previewToken!, 'demo', 'task-owner')).toThrow(/预览/);
   });
 });

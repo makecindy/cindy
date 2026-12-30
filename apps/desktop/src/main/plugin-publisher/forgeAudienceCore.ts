@@ -143,18 +143,20 @@ async function selection(input: CindyForgeAudienceRequest, scope: Scope, context
 export class ForgeAudiencePreviews {
   private readonly previews = new Map<string, Preview>();
 
-  private take(token: string, ghostId: string, key: string) {
+  private lookup(token: string, ghostId: string, key: string) {
     const plan = this.previews.get(token);
     if (!plan || plan.ghostId !== ghostId || plan.key !== key || plan.expires <= Date.now()) {
       throw new ForgeAudienceError('预览已失效或不属于当前任务、账号和插件，请重新预览。');
     }
-    this.previews.delete(token);
     return plan;
   }
 
-  forPublish(token: string, ghostId: string, key: string) {
-    const plan = this.take(token, ghostId, key);
-    return { context: plan.context, ...plan.context.write };
+  prepareForPublish(token: string, ghostId: string, key: string) {
+    const plan = this.lookup(token, ghostId, key);
+    return () => {
+      if (!this.previews.delete(token)) throw new ForgeAudienceError('预览已使用，请重新预览。');
+      return { context: plan.context, ...plan.context.write };
+    };
   }
 
   async run(input: CindyForgeAudienceRequest, scope: Scope) {
@@ -170,7 +172,8 @@ export class ForgeAudiencePreviews {
       return { ok: true as const, ghostId, ...summary };
     }
     if (action === 'apply') {
-      const plan = this.take(token!, ghostId, scope.key);
+      const plan = this.lookup(token!, ghostId, scope.key);
+      this.previews.delete(token!);
       if (!plan.pluginId || !plan.authority) throw new ForgeAudienceError('首次发布请将预览票据交给 ghost_forge_publish。');
       const decision = await scope.confirm(ghostId, plan.context, scope.signal);
       scope.assertCurrent();
