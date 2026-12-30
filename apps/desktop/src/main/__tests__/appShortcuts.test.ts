@@ -111,12 +111,13 @@ function electronInput(code: string, mods: Partial<AppShortcutCombo> = {}) {
 }
 
 describe('matching', () => {
-  it('keeps show-window defaults behind existing user shortcuts on Windows and macOS, and unbound on Linux X11', () => {
+  it('defaults to a main-window shortcut only on Windows and respects explicit bindings on every supported platform', () => {
     for (const platform of ['darwin', 'win32', 'linux']) {
       const effective = (overrides = {}, voice: AppShortcutCombo[] = []) =>
         getEffectiveAppShortcuts(overrides, platform, voice, true).get('show-main-window');
       const binding = combo('KeyC', { alt: true, meta: platform === 'darwin', ctrl: platform === 'win32' });
-      expect(effective()).toEqual(platform === 'linux' ? [] : [binding]);
+      expect(effective()).toEqual(platform === 'win32' ? [binding] : []);
+      expect(effective({ 'show-main-window': binding })).toEqual([binding]);
       expect(effective({ 'region-screenshot': binding })).toEqual([]);
       expect(effective({}, [binding])).toEqual([]);
       expect(effective({ 'show-main-window': null })).toEqual([]);

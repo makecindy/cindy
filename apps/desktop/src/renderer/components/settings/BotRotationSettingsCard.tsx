@@ -10,7 +10,11 @@ import { useSettingDefinition } from './useSettingDefinition';
 
 const fields = ['softMessages', 'hardMessages', 'softBytes', 'hardBytes', 'idleMinutes', 'intervalMinutes', 'contextTokens'] as const;
 
-export function BotRotationSettingsCard({ value, save }: {
+export type RotationDraft = Partial<Record<keyof BotRotationSettings, { text: string }>>;
+
+export function BotRotationSettingsCard({ value, save, draft, setDraft }: {
+  draft: RotationDraft;
+  setDraft: React.Dispatch<React.SetStateAction<RotationDraft>>;
   value?: BotRotationSettings;
   save: (value: BotRotationSettings | null) => Promise<boolean>;
 }) {
@@ -19,9 +23,8 @@ export function BotRotationSettingsCard({ value, save }: {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState<Partial<Record<keyof BotRotationSettings, string>>>({});
   const settings = value ?? defaultBotRotation;
-  const text = (key: keyof BotRotationSettings) => draft[key] ?? String(settings[key] ?? '');
+  const text = (key: keyof BotRotationSettings) => draft[key]?.text ?? String(settings[key] ?? '');
   const next = Object.fromEntries(fields
     .filter(key => key !== 'contextTokens' || text(key) !== '')
     .map(key => [key, Number(text(key))]));
@@ -52,7 +55,7 @@ export function BotRotationSettingsCard({ value, save }: {
             title={<label htmlFor={id + key}>{t(`settings.collaboration.rotation.${key}`)}</label>}
             trailing={<SettingsTextInput {...rotation.controlProps} id={id + key} type="number" min={1} size="md"
               className="w-36 shrink-0" disabled={busy} value={text(key)}
-              onChange={raw => setDraft(prev => ({ ...prev, [key]: raw }))} />}
+              onChange={raw => setDraft(prev => ({ ...prev, [key]: { text: raw } }))} />}
           />
         ))}
         <SettingsRow title={!valid && <span role="alert">{t('settings.collaboration.rotation.invalid')}</span>}

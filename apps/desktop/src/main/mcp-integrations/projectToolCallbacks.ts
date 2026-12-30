@@ -1,3 +1,6 @@
+import { z } from 'zod';
+import { readAgentSparseProfiles } from '../worktree/agentSparseProfiles.js';
+import { WORKTREE_SPARSE_PROFILE_ID_RE } from '@cindy/maker-shared/worktree-paths';
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import type { InvokeResultPayload } from '@cindy/device-link';
 import {
@@ -30,7 +33,21 @@ import {
 } from '../maker-ipc/taskActionAuthorization.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 
+const profileId = z.string().regex(WORKTREE_SPARSE_PROFILE_ID_RE);
+const profileList = z.object({
+  profiles: z.array(z.object({
+    id: profileId,
+    label: z.string().max(80).optional(),
+    summary: z.string().max(300).optional(),
+    pathCount: z.number().int().min(1).max(512),
+    sparsePaths: z.array(z.string().max(512)).max(512).optional(),
+    skipLfsSmudge: z.boolean().optional(),
+  })).max(64),
+  defaultProfile: profileId.optional(),
+});
+
 const defaultLocal = {
+  listWorktreeSparseProfiles: readAgentSparseProfiles,
   createProject: (...args: Parameters<typeof createLocalProject>) => createLocalProject(...args),
   listProjects: (...args: Parameters<typeof listLocalProjects>) => listLocalProjects(...args),
   renameProject: (...args: Parameters<typeof renameLocalProject>) => renameLocalProject(...args),
@@ -65,9 +82,10 @@ const initiatorUnsupported = () => ({
 
 export function createProjectToolCallbacks(
   deps: ProjectToolPorts,
-): Pick<XdtHelperMcpDeps, 'createProject' | 'projectManagement'> {
+): Pick<XdtHelperMcpDeps, 'createProject' | 'projectManagement' | 'listWorktreeSparseProfiles'> {
   const {
     createProject,
+    listWorktreeSparseProfiles,
     listProjects,
     renameProject,
     removeProject,
@@ -96,6 +114,30 @@ export function createProjectToolCallbacks(
       });
     });
   return {
+    listWorktreeSparseProfiles: async ({ callerSessionId, workingDir, repoDir, device }) => {
+      if (isSessionSharedTaskActive(callerSessionId))
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available in a shared task' };
+      return deps.withAccountDataAccess(callerSessionId, async (assertCurrent, preSend) => {
+        if (!device || device === 'local' || device === getDeviceId())
+          return listWorktreeSparseProfiles(repoDir ?? workingDir);
+        if (!repoDir || device === 'all')
+          return { ok: false as const, errorCode: 'INVALID_ARGS', message: 'Specify one device and its absolute repo_dir.' };
+        if (!deps.invokeRemote) return initiatorUnsupported();
+        const response = await guardedRemote(assertCurrent, preSend)(
+          device, 'worktree:list-sparse-profiles', [{ baseRepo: repoDir, includeDetails: true }],
+        );
+        await assertCurrent();
+        if (!response.ok) {
+          const code = response.error.code;
+          return { ok: false as const, errorCode: code === 'CHANNEL_NOT_ALLOWED' ? 'REMOTE_UNSUPPORTED' : code, message: response.error.message };
+        }
+        const parsed = profileList.safeParse(response.result);
+        if (!parsed.success || parsed.data.profiles.some(p => p.sparsePaths && p.sparsePaths.length !== p.pathCount)
+          || (parsed.data.defaultProfile && !parsed.data.profiles.some(p => p.id === parsed.data.defaultProfile)))
+          return { ok: false as const, errorCode: 'REMOTE_UNAVAILABLE', message: 'Invalid worktree profile response.' };
+        return { ok: true as const, ...parsed.data };
+      });
+    },
     createProject: async ({ device, ...params }) => {
       await assertTaskActionCurrent();
       if (params.callerSessionId && isSessionSharedTaskActive(params.callerSessionId))

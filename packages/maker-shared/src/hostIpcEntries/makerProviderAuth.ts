@@ -47,7 +47,7 @@ export const MAKER_PROVIDER_AUTH_IPC: readonly HostIpcEntry[] = [
   { ...local, channel: 'maker:provider:oauth:cancel', params: [ticket], result: ok },
   {
     ...oauth, channel: 'maker:provider:oauth:login',
-    params: [either(object({ id, ownerId: { ...text, optional: true }, method: { ...choose('browser', 'device'), optional: true } }),
+    params: [either(object({ id, ownerId: { ...text, optional: true }, method: { ...choose('browser', 'device', 'local'), optional: true } }),
       object({ ticket: text, step: choose('run', 'observe', 'ack', 'commit') }))],
     result: either(ticket, object({ ok: { type: 'boolean' }, reason: { ...text, optional: true } }),
       object({ phase: choose('device-code'), userCode: text, verificationUrl: address, expiresAt: { type: 'number' } }),
