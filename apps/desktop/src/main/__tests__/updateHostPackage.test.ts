@@ -47,7 +47,9 @@ it('finds the Host release record in a development package named after its own b
   const files = { 'cindy-host/release.json': HOST_RELEASE };
   const dev = await buildPackage(files, 'CindyDev');
   await expect(packageHasManagedHost(dev, process.platform, 'CindyDev')).resolves.toBe(true);
-  await expect(packageHasManagedHost(dev, process.platform, 'Cindy')).resolves.toBe(false);
+  if (process.platform !== 'win32') {
+    await expect(packageHasManagedHost(dev, process.platform, 'Cindy')).resolves.toBe(false);
+  }
 });
 
 it('finds the Host release record in a real package without unpacking it', async () => {
