@@ -513,9 +513,15 @@ function rewriteCodexErrorResponse(
     if (localCustomResponse && error.type === 'usage_limit_reached'
       && error.resets_at == null) {
       const now = Date.now();
-      const resetAtMs = extractUsageLimitRecoveryHint(
-        { ...error, errorStatus: 429 }, now, { localTimeZoneTrusted: true },
-      )?.resetAtMs;
+      const hint = { ...error, errorStatus: 429 };
+      let resetAtMs = extractUsageLimitRecoveryHint(hint, now, { localTimeZoneTrusted: true })?.resetAtMs;
+      const minuteStart = Math.floor(now / 60_000) * 60_000;
+      const resetBeforeMinute = extractUsageLimitRecoveryHint(hint, minuteStart - 1, { localTimeZoneTrusted: true })?.resetAtMs;
+      if (resetBeforeMinute === minuteStart && resetAtMs !== minuteStart) {
+        const seconds = error.resets_in_seconds;
+        resetAtMs = typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds > 0
+          && now + seconds * 1000 < minuteStart + 60_000 ? now + seconds * 1000 : null;
+      }
       if (typeof resetAtMs === 'number' && Number.isFinite(resetAtMs) && resetAtMs > now) {
         const rewritten = { ...error, resets_at: Math.floor(resetAtMs / 1000) };
         return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : { error: rewritten }));
