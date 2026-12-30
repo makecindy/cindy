@@ -2074,6 +2074,42 @@ describe('logical field plans', () => {
       },
     );
 
+    it.each(['https://example.test/f', 'https://other.test/f'])(
+      'checks only the leading character for foreign nested CJK buttons (%s)',
+      (iframeUrl) => {
+        for (const site of ['腾讯', 'Acme']) {
+          const withIframePassword = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+            node('0.1', 'AXTextField', { title: 'Phone', frame: [100, 100, 300, 30] }),
+            node('0.2', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 100] }),
+            node('0.2.1', 'AXTextField', { title: 'Password', secure: true, depth: 3, frame: [100, 170, 300, 30] }),
+            node('0.2.2', 'AXButton', { title: `Sign in to ${site}`, depth: 3, frame: [100, 210, 180, 36] }),
+            node('0.3', 'AXButton', { title: 'Continue with another account', frame: [100, 300, 240, 36] }),
+          ]));
+          expect(withIframePassword.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([`Sign in to ${site}`]);
+
+          const buttonOnlyIframe = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+            node('0.1', 'AXTextField', { title: 'Phone', frame: [100, 100, 300, 30] }),
+            node('0.2', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 80] }),
+            node('0.2.1', 'AXButton', { title: `Sign in to ${site}`, depth: 3, frame: [100, 180, 180, 36] }),
+            node('0.3', 'AXButton', { title: 'Continue with another account', frame: [100, 300, 240, 36] }),
+          ]));
+          expect(buttonOnlyIframe.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([`Sign in to ${site}`]);
+        }
+
+        const cjkPrefixWithAsciiSuffix = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: 'Email', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: 'Password', secure: true, frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 200, 600, 80] }),
+          node('0.3.1', 'AXButton', { title: '登录 Example', depth: 3, frame: [100, 220, 180, 36] }),
+          node('0.4', 'AXButton', { title: 'Sign in to Example', frame: [100, 320, 220, 36] }),
+        ]));
+        expect(cjkPrefixWithAsciiSuffix.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in to Example']);
+      },
+    );
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);

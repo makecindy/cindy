@@ -576,7 +576,7 @@ function isForeignNestedCjkButton(
   controlAreas?: ReadonlyMap<string, string>,
 ): boolean {
   return control.kind === 'button' && !!areaOf(control, controlAreas) &&
-    /[\u4e00-\u9fff]/.test(control.label) &&
+    /^[\u4e00-\u9fff]/.test(control.label) &&
     fields.some((field) => !sameWebArea(field, control, controlAreas));
 }
 
