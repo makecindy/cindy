@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
+import fs, { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,10 +12,12 @@ import { isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import { cutoverScope, retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { admitHostProfile } from './handover-admission.js';
-import { captureCutoverStartup, openProductionCutover, startHostProfileCutover } from './production-cutover.js';
+import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
 import type { WindowsCutoverPorts } from './windows-production-cutover.js';
 
-type Computer = { profile: string; openCindy(): Promise<void>; restart(): void };
+type Meanwhile = (moment: 'before the databases are locked' | 'after the databases are locked') => void;
+type Computer = { profile: string; openCindy(meanwhile?: Meanwhile): Promise<void>; restart(): void };
+type Cutover = NonNullable<Awaited<ReturnType<typeof openProductionCutover>>>;
 
 const RESTART = { code: 'WRITER_RESTART_REQUIRED' };
 const REFUSED = { code: 'HANDOVER_UNVERIFIED' };
@@ -78,6 +80,33 @@ function newProfile(t: TestContext) {
   return { profile, drizzle };
 }
 
+function whenRead(t: TestContext, file: string, then: () => void) {
+  const lstat = fs.lstatSync;
+  const mock = t.mock.method(fs, 'lstatSync', ((...args: Parameters<typeof lstat>) => {
+    const stat = lstat(...args);
+    if (args[0] === file) then();
+    return stat;
+  }) as typeof lstat);
+  syncBuiltinESMExports();
+  return () => { mock.mock.restore(); syncBuiltinESMExports(); };
+}
+
+async function startAndQuit(profile: string, drizzle: string, live: Cutover, meanwhile: Meanwhile = () => {}) {
+  let checks = 0;
+  try {
+    const occupancy = await admitHostProfile(profile, drizzle, { ...live.cutover, async verifyRetirement(...args) {
+      if (++checks === 2) meanwhile('after the databases are locked');
+      const evidence = await live.cutover.verifyRetirement(...args);
+      if (checks === 1) meanwhile('before the databases are locked');
+      return evidence;
+    } });
+    try {
+      await live.checkpoint();
+      await live.finishClean(() => occupancy.release());
+    } finally { occupancy.release(); }
+  } finally { await live.release(); }
+}
+
 async function mac(t: TestContext): Promise<Computer> {
   const { profile, drizzle } = newProfile(t);
   await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
@@ -85,22 +114,15 @@ async function mac(t: TestContext): Promise<Computer> {
   return {
     profile,
     restart() { boot = 'darwin:' + randomUUID(); },
-    async openCindy() {
+    async openCindy(meanwhile) {
       const startup = await captureCutoverStartup(profile, true);
       assert.ok(startup && !('linux' in startup));
-      const live = (await openProductionCutover(profile, {
+      await startAndQuit(profile, drizzle, (await openProductionCutover(profile, {
         ...startup, boot: { ...startup.boot, boot: boot ?? startup.boot.boot }, quietSinceBoot: true,
       }, async () => {
         const lock = new AbortController();
         return { signal: lock.signal, assertCurrent: () => lock.signal.throwIfAborted(), async release() { lock.abort(); } };
-      }, async () => new Map()))!;
-      try {
-        const occupancy = await admitHostProfile(profile, drizzle, live.cutover);
-        try {
-          await live.checkpoint();
-          await live.finishClean(() => occupancy.release());
-        } finally { occupancy.release(); }
-      } finally { await live.release(); }
+      }, async () => new Map()))!, meanwhile);
     },
   };
 }
@@ -133,10 +155,9 @@ async function windows(t: TestContext): Promise<Computer> {
       boot.boot = 'win32:' + randomUUID();
       started = Date.now() - 1000;
     },
-    async openCindy() {
-      const host = await startHostProfileCutover(profile, await captureCutoverStartup(profile, true, { enabled: true, ports }),
-        drizzle, () => false, () => {});
-      try { await host.finishCleanShutdown(); } finally { await host.closeAfterShutdown(host.release); }
+    async openCindy(meanwhile) {
+      const startup = await captureCutoverStartup(profile, true, { enabled: true, ports });
+      await startAndQuit(profile, drizzle, (await openProductionCutover(profile, startup))!, meanwhile);
     },
   };
 }
@@ -191,6 +212,43 @@ for (const [name, start, skip] of [
     await computer.openCindy();
   });
 
+  test(`${name}: after takeover, a write during the start itself is noticed`, { skip }, async t => {
+    const computer = await takenOver(await start(t));
+    for (const name of ['settings.json', 'owners/a/settings.json']) {
+      const file = join(computer.profile, name);
+      for (const moment of ['right after it was read', 'before the databases are locked', 'after the databases are locked']) {
+        let written = false;
+        const write = () => {
+          assert.equal(written, false);
+          written = true;
+          writeFileSync(file, JSON.stringify({ moment }));
+        };
+        const stop = whenRead(t, file, () => { if (moment === 'right after it was read' && !written) write(); });
+        try { await assert.rejects(computer.openCindy(now => { if (now === moment) write(); }), RESTART, moment); }
+        finally { stop(); }
+        assert.equal(written, true, moment);
+        await assert.rejects(computer.openCindy(), RESTART, moment);
+        computer.restart();
+        await computer.openCindy();
+      }
+    }
+  });
+
+  test(`${name}: after takeover, a start reads the profile twice and a quit reads it once`, { skip }, async t => {
+    const computer = await takenOver(await start(t));
+    let reads = 0;
+    const stop = whenRead(t, join(computer.profile, 'owners/a/settings.json'), () => { reads++; });
+    try {
+      for (const restarted of [false, true]) {
+        if (restarted) computer.restart();
+        reads = 0;
+        const readsBefore: number[] = [];
+        await computer.openCindy(() => { readsBefore.push(reads); });
+        assert.deepEqual([...readsBefore, reads], [1, 1, 3]);
+      }
+    } finally { stop(); }
+  });
+
   test(`${name}: after takeover, an unknown entry elsewhere blocks the start until it is removed`, { skip }, async t => {
     const computer = await takenOver(await start(t));
     for (const name of ['my-notes', '.DS_Store']) {
@@ -210,6 +268,25 @@ for (const [name, start, skip] of [
     await assert.rejects(computer.openCindy(), RESTART);
     computer.restart();
     writeFileSync(join(computer.profile, USER_FOLDERS[0]!, 'notes.md'), 'edited before the first Host start');
+    await assert.rejects(computer.openCindy(), RESTART);
+    computer.restart();
+    await computer.openCindy();
+  });
+
+  test(`${name}: before takeover, a write during the first check stops the start before anything is handed over`, { skip }, async t => {
+    const computer = await start(t);
+    await assert.rejects(computer.openCindy(), RESTART);
+    computer.restart();
+    const file = join(computer.profile, 'settings.json');
+    let written = false;
+    const stop = whenRead(t, file, () => {
+      if (written) return;
+      written = true;
+      writeFileSync(file, '{"written":"while the profile was checked"}');
+    });
+    try { await assert.rejects(computer.openCindy(), RESTART); } finally { stop(); }
+    assert.equal(written, true);
+    assert.equal(isHostProfileAdopted(computer.profile), false);
     await assert.rejects(computer.openCindy(), RESTART);
     computer.restart();
     await computer.openCindy();

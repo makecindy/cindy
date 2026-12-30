@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { constants, type BigIntStats } from 'node:fs';
+import { constants, lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs';
 import { lstat, open, readdir, readlink, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { grantPath, removedScopePath, stopRequestPath } from '../../../remote-daemon/src/credentials/recovery.js';
 import { buildRemoteDaemonPaths, isSafeVersionString } from '../../../remote-daemon/src/paths.js';
@@ -106,6 +107,7 @@ const DESKTOP_SERVICE_DIR = 'remote-desktop-service';
 const RECOVERY_GRANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const RECOVERY_SCOPE = /^[0-9a-f]{64}$/;
 const RECOVERY_JSON_MAX_BYTES = 64n * 1024n;
+const MAX_BLOCKING_MS = 10;
 const DEVICE_LINK_SETTINGS_MAX_BYTES = 1024n * 1024n;
 
 async function pathExistsNoFollow(path: string): Promise<boolean> {
@@ -235,7 +237,9 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
   const logs = join(root, 'logs');
   const today = localLogDate(new Date());
   const sidebar = join(root, 'right-sidebar-window-settings.json');
-  const versionPending = join(root, 'cindy-versions', 'pending.json');
+  const customVersions = join(root, 'cindy-versions');
+  const customVersionLaunches = join(customVersions, 'launches');
+  const versionPending = join(customVersions, 'pending.json');
   const clients = join(root, CLIENT_REGISTRY_DIRECTORY);
   const clientLocks = ['', '-wal', '-shm', '-journal'].map(suffix => CLIENT_REGISTRY_MIGRATION_LOCK + suffix);
   const managedDaemonDirs = new Set([...MANAGED_REMOTE_DAEMON_DIRS].map(name => join(root, name)));
@@ -308,12 +312,17 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
       }
     }
   }
+  let turnStarted = performance.now();
   async function visit(directory: string) {
-    const names = new Set((await readdir(directory)).sort());
+    const names = new Set(readdirSync(directory).sort());
     const recoveryFileName = directory === desktopServiceStateDir
       ? await authorizedRecoveryFileName(root, desktopServiceDir)
       : null;
     for (const name of names) {
+      if (performance.now() - turnStarted >= MAX_BLOCKING_MS) {
+        await nextTurn();
+        turnStarted = performance.now();
+      }
       const path = join(directory, name);
       if (path === fencedRegistry && directory === root && name === '.dev-instances') continue;
       if (hostOwned && isUserFile(root, path)) continue;
@@ -322,7 +331,7 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
           name === 'handover-reboot.sqlite' || name === 'handover-reboot.sqlite-journal' ||
           /^Singleton(?:Lock|Cookie|Socket)$/.test(name) ||
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;
-      const stat = await lstat(path, { bigint: true });
+      const stat = lstatSync(path, { bigint: true });
       if (isFinderFile(name, stat)) continue;
       if (directory === clients && await skipClientRegistration(path, name, stat)) continue;
       if (directory === logs && name === 'current.log') {
@@ -337,18 +346,18 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
         if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
         continue;
       }
-      if (directory === join(root, 'cindy-versions') && name === 'versions') {
+      if (directory === customVersions && name === 'versions') {
         if (!stat.isDirectory() || await realpath(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
         hash.update(encodeFields(path, stat));
         await scanCustomVersionsDirectory(path);
         continue;
       }
-      if (directory === join(root, 'cindy-versions') && name === 'selected.json') {
+      if (directory === customVersions && name === 'selected.json') {
         if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
-      if (directory === join(root, 'cindy-versions') && stat.isFile() && stat.nlink !== 1n)
+      if (directory === customVersions && stat.isFile() && stat.nlink !== 1n)
         throw new AdmissionError('HANDOVER_UNVERIFIED');
-      if (directory === join(root, 'cindy-versions', 'launches') && /^[a-f0-9-]{36}\.json$/i.test(name)) {
+      if (directory === customVersionLaunches && /^[a-f0-9-]{36}\.json$/i.test(name)) {
         if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
       if (managedDaemonDirs.has(directory) && MANAGED_REMOTE_DAEMON_LINKS.has(name)) {
@@ -369,13 +378,13 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
         hash.update(JSON.stringify([path, 'recovery-file', ...[stat.dev, stat.mode, stat.size].map(String)]));
         continue;
       }
-      const managedTarget = path !== logs ? await managedLinks.verify(path, stat) : null;
+      const managedTarget = path !== logs && stat.isSymbolicLink() ? await managedLinks.verify(path, stat) : null;
       if (managedTarget !== null) {
         hash.update(encodeFields(path, stat));
         hash.update(JSON.stringify(['managed-skill-link', path, managedTarget]));
         continue;
       }
-      const managedCodexTarget = path !== logs ? await managedCodexLinks.verify(path, stat) : null;
+      const managedCodexTarget = path !== logs && stat.isSymbolicLink() ? await managedCodexLinks.verify(path, stat) : null;
       if (managedCodexTarget !== null) {
         hash.update(encodeFields(path, stat));
         hash.update(JSON.stringify(['managed-codex-link', path, managedCodexTarget]));
@@ -412,12 +421,13 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
       }
       hash.update(encoded);
       if (stat.isDirectory()) {
-        if (await realpath(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        if (realpathSync.native(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
         await visit(path);
       }
     }
   }
   await visit(root);
+  await nextTurn();
   return { fingerprint: hash.digest('hex'), shm };
 }
 
@@ -446,6 +456,7 @@ export async function prepareRetirementCutover(input: {
   const previous = witness.read();
   if (previous && (previous.scope !== scope || previous.machine !== boot.machine)) throw new AdmissionError('HANDOVER_UNVERIFIED');
   let sealed = false;
+  let finalScanDue = false;
   const assertUnsealed = () => {
     barrier.assertCurrent();
     if (sealed) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -463,7 +474,7 @@ export async function prepareRetirementCutover(input: {
       const newBoot = record?.scope === scope && record.machine === boot.machine && record.boot !== boot.boot;
       const original = lockedWalIndex && verified.get(lockedWalIndex);
       const scan = () => scanSharedProfile(root, hostOwned, undefined, original?.shm, lockedWalIndex);
-      const shared = source ? undefined : await scan();
+      const shared = source ? undefined : hostOwned && original ? original : await scan();
       const fingerprint = shared?.fingerprint ?? await fingerprintProfile(hostOwned);
       if (original && original.fingerprint !== fingerprint) throw new AdmissionError('WRITER_RESTART_REQUIRED');
       const cleanRestart = await input.cleanRestart?.(fingerprint) === true;
@@ -476,8 +487,11 @@ export async function prepareRetirementCutover(input: {
       }
       if (newBoot && !observed) await barrier.assertRebootWindowCovered(source || root, boot);
       const states = await barrier.transports(source || root);
-      if ((newBoot || cleanRestart) && (shared ? (await scan()).fingerprint : await fingerprintProfile(hostOwned)) !== fingerprint)
-        throw new AdmissionError('WRITER_RESTART_REQUIRED');
+      if (newBoot || cleanRestart) {
+        finalScanDue = !!shared && hostOwned && !!lockedWalIndex && !original;
+        if (!finalScanDue && (shared ? (await scan()).fingerprint : await fingerprintProfile(hostOwned)) !== fingerprint)
+          throw new AdmissionError('WRITER_RESTART_REQUIRED');
+      }
       barrier.assertCurrent();
       if (Object.values(states).some(state => state === 'active')) throw new AdmissionError('WRITER_STILL_RUNNING');
       if (![states.telegram, states.discord, states.feishu].every(state => state === 'closed' || state === 'unused'))
@@ -495,6 +509,7 @@ export async function prepareRetirementCutover(input: {
     },
     sealRetirement() {
       assertUnsealed();
+      if (finalScanDue) throw new AdmissionError('HANDOVER_UNVERIFIED');
       witness.consume();
       sealed = true;
     },
