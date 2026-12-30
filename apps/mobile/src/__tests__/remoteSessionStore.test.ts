@@ -7,6 +7,7 @@ import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { buildMobileToolInputDetail, MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
 import { countRemoteSessionStoreSubscribers, remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { goalStartId } from '@/session/sessionStarting';
 import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
@@ -5229,6 +5230,137 @@ describe('remoteSessionStore', () => {
       goal: null,
     });
     expect(remoteSessionStore.getGoalStatus('s1')).toBeNull();
+  });
+
+  it('scopes budgetLimited starting settlement by device, sessionId, and live push (including unindexed foreign-device protection)', () => {
+    const mkGoal = (sessionId: string, objective = 'Ship it') => ({
+      sessionId,
+      status: 'budgetLimited' as const,
+      objective,
+      turnsUsed: 5,
+      tokensUsed: 1000,
+      maxTurns: 5,
+      noProgressLimit: 3,
+      budgetTokens: 1000,
+      usageResetAt: null,
+      startedAt: 1,
+      lastReason: 'budget limit reached',
+    });
+
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac A', [session('goal-s1'), session('goal-s2')]);
+    remoteSessionStore.markSessionStarting('goal-s1', goalStartId('goal-s1'), {
+      deviceId: 'dev-1',
+      goal: { objective: 'Ship it' },
+    });
+    remoteSessionStore.markSessionStarting('goal-s2', goalStartId('goal-s2'), {
+      deviceId: 'dev-1',
+      goal: { objective: 'Ship it' },
+    });
+
+    remoteSessionStore.applyRemotePush('dev-2', 'maker:goal:status-changed', {
+      sessionId: 'goal-s1',
+      goal: mkGoal('goal-s1'),
+    });
+    expect(remoteSessionStore.isSessionStarting('goal-s1')).toBe(true);
+    expect(remoteSessionStore.getGoalStatus('goal-s1')).toBeUndefined();
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 'goal-s1',
+      goal: mkGoal('goal-s2'),
+    });
+    expect(remoteSessionStore.isSessionStarting('goal-s1')).toBe(true);
+    expect(remoteSessionStore.isSessionStarting('goal-s2')).toBe(true);
+    expect(remoteSessionStore.getGoalStatus('goal-s1')).toBeUndefined();
+
+    remoteSessionStore.setGoalStatus('goal-s1', mkGoal('goal-s1'));
+    expect(remoteSessionStore.getGoalStatus('goal-s1')).toEqual(mkGoal('goal-s1'));
+    expect(remoteSessionStore.isSessionStarting('goal-s1')).toBe(true);
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 'goal-s1',
+      goal: mkGoal('goal-s1'),
+    });
+    expect(remoteSessionStore.isSessionStarting('goal-s1')).toBe(false);
+    expect(remoteSessionStore.isSessionStarting('goal-s2')).toBe(true);
+
+    remoteSessionStore.markSessionStarting('unindexed-s1', goalStartId('unindexed-s1'), {
+      deviceId: 'dev-1',
+      goal: { objective: 'Unindexed task' },
+    });
+    remoteSessionStore.applyRemotePush('dev-2', 'maker:goal:status-changed', {
+      sessionId: 'unindexed-s1',
+      goal: mkGoal('unindexed-s1', 'Unindexed task'),
+    });
+    expect(remoteSessionStore.isSessionStarting('unindexed-s1')).toBe(true);
+    expect(remoteSessionStore.getGoalStatus('unindexed-s1')).toBeUndefined();
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 'unindexed-s1',
+      goal: mkGoal('unindexed-s1', 'Unindexed task'),
+    });
+    expect(remoteSessionStore.isSessionStarting('unindexed-s1')).toBe(false);
+    expect(remoteSessionStore.getGoalStatus('unindexed-s1')).toEqual(mkGoal('unindexed-s1', 'Unindexed task'));
+  });
+
+  it('keeps starting for ordinary messages, new objectives, raised limits, and active status while preserving turn settlement', () => {
+    const baseGoal = {
+      sessionId: 's1',
+      status: 'budgetLimited' as const,
+      objective: 'Old goal',
+      turnsUsed: 5,
+      tokensUsed: 1000,
+      maxTurns: 5,
+      noProgressLimit: 3,
+      budgetTokens: 1000,
+      usageResetAt: null,
+      startedAt: 1,
+      lastReason: 'budget limit reached',
+    };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac A', [
+      session('s1', { userSendAt: '2026-01-01T00:00:10.000Z' }),
+    ]);
+
+    remoteSessionStore.markSessionStarting('s1', 'msg-client-1');
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 's1',
+      goal: baseGoal,
+    });
+    expect(remoteSessionStore.isSessionStarting('s1')).toBe(true);
+
+    remoteSessionStore.markSessionStarting('s1', goalStartId('s1'), {
+      deviceId: 'dev-1',
+      goal: { objective: 'New goal' },
+    });
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 's1',
+      goal: baseGoal,
+    });
+    expect(remoteSessionStore.isSessionStarting('s1')).toBe(true);
+
+    remoteSessionStore.markSessionStarting('s1', goalStartId('s1'), {
+      deviceId: 'dev-1',
+      goal: { objective: 'Old goal', maxTurns: 10, budgetTokens: null, noProgressLimit: 3 },
+    });
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 's1',
+      goal: baseGoal,
+    });
+    expect(remoteSessionStore.isSessionStarting('s1')).toBe(true);
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 's1',
+      goal: { ...baseGoal, status: 'active', maxTurns: 10, budgetTokens: null, lastReason: null },
+    });
+    expect(remoteSessionStore.isSessionStarting('s1')).toBe(true);
+
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 's1',
+      patch: {
+        userSendAt: '2026-01-01T00:01:00.000Z',
+        lastTurnEndedAt: Date.parse('2026-01-01T00:01:05.000Z'),
+      },
+    });
+    expect(remoteSessionStore.isSessionStarting('s1')).toBe(false);
   });
 
   it('requests a reseed when a push cannot be applied from local mirror state', () => {
