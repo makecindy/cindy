@@ -6828,8 +6828,18 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
 
     it('does not restart typing if retry auto-review options cannot be read', async () => {
       vi.useFakeTimers();
-      const runtime = readImRuntimePorts();
-      const original = Object.getOwnPropertyDescriptor(runtime, 'readAutoReviewHistory');
+      let failOptions = false;
+      let optionFailures = 0;
+      const scope: ChannelToolScope = {
+        channel: 'discord', botId: BOT_ID, laneUserId: USER_ID, chatId: USER_ID, chatKind: 'direct', companion: false,
+        get requesterIsOwner() {
+          if (failOptions && new Error().stack?.includes('buildImAutoReviewSendOptionsImpl')) {
+            optionFailures++;
+            throw new Error('synthetic');
+          }
+          return true;
+        },
+      };
       const { adapter, setTyping } = makeTypingAdapter();
       const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
       mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
@@ -6838,19 +6848,18 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         prepareUnhealthySession: vi.fn(async () => undefined),
       });
       try {
-        await localRunner.runAgentTurn({ botContextId: BOT_ID, userId: USER_ID, text: 'retry', attachments: [], userMessageId: 'typing-option-failure' });
+        await localRunner.runAgentTurn({ botContextId: BOT_ID, userId: USER_ID, text: 'retry', attachments: [], userMessageId: 'typing-option-failure', channelToolScope: scope });
         await vi.advanceTimersByTimeAsync(0);
         harness.emit({ type: 'error', data: { message: 'Selected model is at capacity. Please try a different model.',
           reason: 'upstream-overload', isTerminal: true } });
         await vi.advanceTimersByTimeAsync(0);
         expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
-        Object.defineProperty(runtime, 'readAutoReviewHistory', { configurable: true, get: () => { throw new Error('synthetic'); } });
+        failOptions = true;
         await vi.advanceTimersByTimeAsync(1_600);
+        expect(optionFailures).toBe(1);
         expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
         expect(harness.send).toHaveBeenCalledTimes(1);
       } finally {
-        if (original) Object.defineProperty(runtime, 'readAutoReviewHistory', original);
-        else Reflect.deleteProperty(runtime, 'readAutoReviewHistory');
         await localRunner.disposeAllSessions();
         vi.useRealTimers();
       }
