@@ -4,6 +4,8 @@ import windowStateKeeper from 'electron-window-state';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { createLogger } from '../logger.js';
+import { getBuildClientEndpoint } from '../clientEndpointsService.js';
+import { RSB_SHARE_BASE_URL_ARGUMENT } from '../../shared/rightSidebarWindow.js';
 import { markAppContentWindow } from '../windowFocusClassifier.js';
 import { readWindowBehaviorSettings } from '../window-behavior-settings-store.js';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../../shared/windowSlashCommands.js';
@@ -77,6 +79,7 @@ export function createSidebarHostWindow(options: SidebarHostWindowOptions): Brow
         createVoiceGlobalShortcutSupportedArgument(
           supportsGlobalVoiceShortcut(process.platform, process.env),
         ),
+        RSB_SHARE_BASE_URL_ARGUMENT + getBuildClientEndpoint('shareBaseUrl'),
         ...(isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : []),
         ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
       ],

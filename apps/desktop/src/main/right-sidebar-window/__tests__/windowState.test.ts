@@ -18,6 +18,9 @@ vi.mock('electron', async () => {
   } };
 });
 vi.mock('electron-window-state', () => ({ default: mocks.windowStateKeeper }));
+vi.mock('../../clientEndpointsService.js', () => ({
+  getBuildClientEndpoint: (key: string) => key === 'shareBaseUrl' ? 'https://share.example.test/site' : '',
+}));
 vi.mock('../../mcp-apps/retentionV2Flag.js', () => ({
   get mcpAppRetentionV2Enabled() { return mocks.retentionV2Enabled; },
 }));
@@ -72,8 +75,11 @@ describe('createRightSidebarWindow window state', () => {
     const voiceShortcut = createVoiceGlobalShortcutSupportedArgument(
       supportsGlobalVoiceShortcut(process.platform, process.env),
     );
-    expect(mocks.options.mock.lastCall?.[0].webPreferences.additionalArguments)
-      .toEqual(client ? [voiceShortcut, HOST_CLIENT_MODE_ARGUMENT] : [voiceShortcut]);
+    expect(mocks.options.mock.lastCall?.[0].webPreferences.additionalArguments).toEqual([
+      voiceShortcut,
+      '--cindy-share-base-url=https://share.example.test/site',
+      ...(client ? [HOST_CLIENT_MODE_ARGUMENT] : []),
+    ]);
   });
 
   it.each([false, true])('passes retention v2 to the sidebar and detached tab preloads (%s)', enabled => {
@@ -88,6 +94,7 @@ describe('createRightSidebarWindow window state', () => {
         preload: expect.stringMatching(/(?:^|[/\\])sidebarWindowPreload\.js$/),
         additionalArguments: [
           createVoiceGlobalShortcutSupportedArgument(supportsGlobalVoiceShortcut(process.platform, process.env)),
+          '--cindy-share-base-url=https://share.example.test/site',
           ...(enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
         ],
       });

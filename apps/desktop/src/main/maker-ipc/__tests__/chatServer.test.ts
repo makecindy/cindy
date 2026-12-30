@@ -1801,6 +1801,17 @@ describe('Chat Server result delivery and refresh', () => {
     }
     const posts = () => fixture.handle.mock.calls.filter(([route, method]) => route.endsWith('/messages') && method === 'POST');
 
+    it('posts plugin cards directly in a group and a topic, including a card without text', async () => {
+      fixture.handle.mockImplementation(quoteResponse(quoted()));
+      const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+        data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' } as const;
+      const input = { groupId: roomId, text: '', clientId: 'card-group', pluginCard, mentions: { all: false, botIds: [] } };
+      expect(await service.sendMessage(input)).toMatchObject({ ok: true });
+      expect(await service.chatServer!.reply({ ...input, rootId: quotedId, text: 'Try this', clientId: 'card-topic' })).toMatchObject({ ok: true });
+      expect(posts().map(([, , body]) => body.content)).toEqual([[pluginCard], [{ type: 'text', text: 'Try this' }, pluginCard]]);
+      expect(posts()[1]![2].threadRootId).toBe(quotedId);
+    });
+
     it('addresses the quoted companion without creating a Thread or requiring an explicit mention', async () => {
       fixture.handle.mockImplementation(quoteResponse(quoted()));
       expect(await service.sendMessage({ groupId: roomId, text: 'Agreed', clientId: 'quote-send-1', mentions: { all: false, botIds: [] },

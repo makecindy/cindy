@@ -441,7 +441,6 @@ import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.
 import { createHostAuxiliaryModelChain } from './agent/auxiliary-model-chain.js';
 import { createHostPluginMarketFetcher, createHostPluginMarketReads } from './plugins/plugin-market-reads.js';
 import { PluginMarketApi } from '../../desktop/src/main/plugin-market/api.js';
-import { prepareMarketShare } from '../../desktop/src/main/plugin-market/stage5MarketShareCore.js';
 import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
@@ -2092,16 +2091,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         async lookup(id) {
           const { results } = await pluginMarketApi.resolve([{ key: '0', pluginId: id }]);
           const row = results[0];
-          return row?.status === 'available' && row.plugin.id === id ? row.plugin.scope : null;
+          return row?.status === 'available' && row.plugin.id === id ? { scope: row.plugin.scope, name: row.plugin.name } : null;
         },
-        share: async id => (await prepareMarketShare({
-          serverError: ServerApiError, request: serverApi, token: () => currentSessionToken, refresh: refreshAuthSession,
-          realm: pluginMarketRealm, region: pluginMarketRealm(),
-          baseUrl: () => readAuthEndpoints(pluginMarketRealm()).shareBaseUrl ?? '',
-          session: () => ({ mode: getActiveAppSession().mode, ownerGeneration: getActiveAppSession().generation,
-            isAuthenticated: account.authenticated }),
-          allowClipboard: () => {},
-        }, id, { includeAttribution: false })).url,
       },
       avatar: {
         getSession: id => agentGraph?.maker.getSession(id), t: i18n.t,
