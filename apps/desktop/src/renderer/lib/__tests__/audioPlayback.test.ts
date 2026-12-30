@@ -14,7 +14,7 @@ class FakeAudio extends EventTarget {
   readyState = 0;
   paused = true;
   ended = false;
-  currentTime = 0;
+  private time = 0;
   private url = '';
   private pending: ReturnType<typeof Promise.withResolvers<void>> | null = null;
 
@@ -31,8 +31,19 @@ class FakeAudio extends EventTarget {
     this.error = null;
     this.readyState = 0;
     this.networkState = 2;
-    this.currentTime = 0;
+    this.time = 0;
     this.paused = true;
+  }
+  get currentTime(): number {
+    return this.time;
+  }
+  set currentTime(value: number) {
+    if (this.readyState === 0) throw new DOMException('no metadata', 'InvalidStateError');
+    this.time = value;
+  }
+  loadMetadata(): void {
+    this.readyState = 1;
+    this.dispatchEvent(new Event('loadedmetadata'));
   }
   play(): Promise<void> {
     this.paused = false;
@@ -150,7 +161,25 @@ describe('audio playback feedback', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(phase()).toBe('failed');
     playback.retry();
+    expect(phase()).toBe('loading');
+    audio.loadMetadata();
     expect(audio.currentTime).toBe(42);
+    audio.begin();
+    expect(phase()).toBe('playing');
+  });
+
+  it('shows the failure even though the browser pauses after a rejected play', async () => {
+    invoke.mockRejectedValue(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
+    const { audio, playback } = setup(REMOTE);
+    playback.toggle();
+    audio.rejectPlay();
+    await Promise.resolve();
+    await Promise.resolve();
+    audio.paused = true;
+    audio.dispatchEvent(new Event('pause'));
+    expect(playback.getSnapshot().phase).toBe('loading');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(playback.getSnapshot()).toEqual({ phase: 'failed', slow: false, failure: 'unreachable' });
   });
 
   it('lets a second press cancel loading without a late failure message', async () => {

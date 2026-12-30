@@ -57,6 +57,7 @@ export function createAudioPlayback(
   let startedAt = 0;
   let failing = false;
   let disposed = false;
+  let resumeAt = 0;
   let slowTimer: ReturnType<typeof setTimeout> | undefined;
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -109,9 +110,8 @@ export function createAudioPlayback(
     const current = beginAttempt();
     startedAt = Date.now();
     if (reload || audio.error || audio.networkState === NETWORK_NO_SOURCE) {
-      const resumeAt = audio.currentTime;
+      resumeAt = audio.currentTime;
       audio.src = freshMediaUrl(src);
-      if (resumeAt > 0) audio.currentTime = resumeAt;
     }
     if (audio.ended || audio.readyState >= HAVE_FUTURE_DATA) settle(PLAYING);
     else showLoading();
@@ -143,8 +143,18 @@ export function createAudioPlayback(
     clearTimeout(stallTimer);
     stallTimer = setTimeout(showLoading, AUDIO_STALL_MS);
   };
+  const onLoadedMetadata = (): void => {
+    const target = resumeAt;
+    resumeAt = 0;
+    if (target <= 0) return;
+    try {
+      audio.currentTime = target;
+    } catch {
+      // The new source is not seekable; keep playing from the start.
+    }
+  };
   const onPause = (): void => {
-    if (!audio.paused || snapshot.phase === 'failed') return;
+    if (failing || !audio.paused || snapshot.phase === 'failed') return;
     beginAttempt();
     settle(IDLE_AUDIO_PLAYBACK);
   };
@@ -161,6 +171,7 @@ export function createAudioPlayback(
     ['play', onPlay],
     ['playing', onPlaying],
     ['waiting', onWaiting],
+    ['loadedmetadata', onLoadedMetadata],
     ['pause', onPause],
     ['ended', onEnded],
     ['error', onError],

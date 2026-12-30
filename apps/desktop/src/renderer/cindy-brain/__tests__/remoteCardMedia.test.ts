@@ -33,6 +33,19 @@ describe('remote card image retry', () => {
     expect(reload).toHaveBeenCalledTimes(3);
   });
 
+  it('asks for a new address each time, so the browser really requests the picture again', () => {
+    vi.useFakeTimers();
+    const first = rewriteToRemoteMedia(image, 'host');
+    const { img } = mount(first);
+    const seen = [first];
+    for (let failure = 0; failure < 3; failure += 1) {
+      img.dispatchEvent(new Event('error'));
+      vi.runAllTimers();
+      seen.push(img.getAttribute('src') ?? '');
+    }
+    expect(new Set(seen).size).toBe(4);
+  });
+
   it('leaves local pictures and pictures removed from the card alone', () => {
     vi.useFakeTimers();
     const local = mount(image);

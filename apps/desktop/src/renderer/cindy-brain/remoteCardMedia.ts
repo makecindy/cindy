@@ -1,5 +1,6 @@
 import { readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { REMOTE_MEDIA_RETRY_BASE_MS, REMOTE_MEDIA_RETRY_MAX } from '../hooks/useRemoteMediaErrorRetry';
+import { markMediaReload } from '../../shared/mediaReload';
 import { isRemoteMediaUrl, rewriteToRemoteMedia, toRemoteMediaPreviewUrl } from '../../shared/remoteMediaUrl';
 
 const MEDIA_URL = 'cindy-media:\\/\\/blobs\\/[0-9a-f]{64}\\.[a-z0-9]+';
@@ -33,10 +34,13 @@ export function retryRemoteCardImage(img: HTMLImageElement): void {
   const src = img.getAttribute('src');
   if (!src || !isRemoteMediaUrl(src)) return;
   let retries = 0;
+  let current = src;
   const retry = () => {
     if (retries >= REMOTE_MEDIA_RETRY_MAX) return;
     setTimeout(() => {
-      if (img.isConnected && img.getAttribute('src') === src) img.setAttribute('src', src);
+      if (!img.isConnected || img.getAttribute('src') !== current) return;
+      current = markMediaReload(src);
+      img.setAttribute('src', current);
     }, REMOTE_MEDIA_RETRY_BASE_MS * 2 ** retries);
     retries += 1;
   };
