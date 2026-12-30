@@ -526,6 +526,21 @@ fn webrtc_overlay_recaps_after_link_to_udp_to_link_roundtrip_and_supports_legacy
     assert_eq!(recv, payload);
     assert!(max_pkt > 0 && max_pkt <= 1100, "Link->UDP->Link(RTC) must recap <= 1100B, got {max_pkt}");
 
+    command(&mut a, json!({"op":"admit","peers":[{"key":ib["transportKey"],"link":1}]}));
+    command(&mut b, json!({"op":"admit","peers":[{"key":ia["transportKey"],"link":1}]}));
+    max_pkt = 0;
+    recv.clear();
+    assert_eq!(command(&mut a, json!({"op":"write","id":id,"stream":stream,"data":URL_SAFE_NO_PAD.encode(&payload)})), payload.len());
+    let restore_deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        pump(&mut a, &mut b, &mut max_pkt, &mut recv);
+        if recv.len() == payload.len() { break; }
+        assert!(Instant::now() < restore_deadline, "roundtrip restore transfer deadline");
+        sleep(Duration::from_millis(1));
+    }
+    assert_eq!(recv, payload);
+    assert!(max_pkt > 1100, "leaving RTC after Link->UDP->Link must restore packets above 1100B, got {max_pkt}");
+
     let mut la = make(85, "rtc-legacy-a", false);
     let mut lb = make(87, "rtc-legacy-b", false);
     let ila = command(&mut la, json!({"op":"identity"}));

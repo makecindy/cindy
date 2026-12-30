@@ -59,7 +59,6 @@ pub struct NativeEngine {
     rtc_links: BTreeSet<u32>,
     rtc_requested_links: BTreeSet<u32>,
     rtc_overlay_connections: BTreeSet<u32>,
-    rtc_capped_connections: BTreeSet<u32>,
     rtc_restore_packet_sizes: BTreeMap<u32, usize>,
     relay_udp: Option<RelayUdp>,
     stun: Option<Stun>,
@@ -112,7 +111,7 @@ impl NativeEngine {
             Some(Udp::with_sockets(socket, socket_v6, [0, 0]))
         } else { None };
         let wait_slot = Arc::new(RwLock::new(WaitSlot::from_udp(udp.as_ref())));
-        Ok(Self { crypto, device_id, enhanced_transport, endpoint, admitted, relay_tags: BTreeMap::new(), relay_links: BTreeMap::new(), rtc_links: BTreeSet::new(), rtc_requested_links: BTreeSet::new(), rtc_overlay_connections: BTreeSet::new(), rtc_capped_connections: BTreeSet::new(), rtc_restore_packet_sizes: BTreeMap::new(), relay_udp: None,
+        Ok(Self { crypto, device_id, enhanced_transport, endpoint, admitted, relay_tags: BTreeMap::new(), relay_links: BTreeMap::new(), rtc_links: BTreeSet::new(), rtc_requested_links: BTreeSet::new(), rtc_overlay_connections: BTreeSet::new(), rtc_restore_packet_sizes: BTreeMap::new(), relay_udp: None,
             stun: None, local_streams: BTreeMap::new(), udp, clock: Instant::now(), now: 0,
             streams: BTreeMap::new(), finishing: BTreeMap::new(), poisoned: false, outbox: Vec::new(), stash: None, blobs: Vec::new(),
             reported: String::new(), reported_hash: 0, media: Default::default(), media_http: None, wait_slot,
@@ -227,7 +226,6 @@ impl NativeEngine {
                 self.prefer_relay.remove(&id);
                 self.direct_peers.remove(&id);
                 self.rtc_overlay_connections.remove(&id);
-                self.rtc_capped_connections.remove(&id);
                 self.rtc_restore_packet_sizes.remove(&id);
                 Ok(json!(self.endpoint.close(id).is_some()))
             },
@@ -347,7 +345,6 @@ impl NativeEngine {
             self.prefer_relay.remove(&id);
             self.direct_peers.remove(&id);
             self.rtc_overlay_connections.remove(&id);
-            self.rtc_capped_connections.remove(&id);
             self.rtc_restore_packet_sizes.remove(&id);
         }
         self.sync_rtc_connections();
@@ -357,48 +354,31 @@ impl NativeEngine {
         let now = self.now;
         let ids: Vec<u32> = self.endpoint.ids().take(MAX_CONNECTIONS).collect();
         for id in ids {
-            match self.endpoint.peer_addr(id) {
-                Some(Address::Link(link)) => {
-                    let on_rtc = self.rtc_requested_links.contains(&link);
-                    let was_on_rtc = self.rtc_overlay_connections.contains(&id);
-                    let restoring_rtc_limit = self.rtc_restore_packet_sizes.contains_key(&id);
-                    let Some(conn) = self.endpoint.connection_mut(id) else { continue; };
-                    if on_rtc {
-                        if !was_on_rtc {
-                            self.rtc_restore_packet_sizes.insert(id, conn.active_send_packet_size());
-                            self.rtc_overlay_connections.insert(id);
-                            conn.on_overlay_path_change(now);
-                        }
-                        if (!self.rtc_capped_connections.contains(&id)
-                            || conn.active_send_packet_size() > WEBRTC_SEND_PACKET_SIZE)
-                            && conn.try_set_send_packet_size(WEBRTC_SEND_PACKET_SIZE)
-                        {
-                            self.rtc_capped_connections.insert(id);
-                        }
-                    } else if was_on_rtc || restoring_rtc_limit {
-                        if was_on_rtc {
-                            self.rtc_overlay_connections.remove(&id);
-                            conn.on_overlay_path_change(now);
-                        }
-                        if let Some(restore_size) = self.rtc_restore_packet_sizes.get(&id).copied() {
-                            if conn.try_set_send_packet_size(restore_size) {
-                                self.rtc_capped_connections.remove(&id);
-                                self.rtc_restore_packet_sizes.remove(&id);
-                            }
-                        }
-                    }
-                },
-                Some(Address::Udp(_)) | None => {
-                    self.rtc_overlay_connections.remove(&id);
-                    self.rtc_capped_connections.remove(&id);
+            let path = self.endpoint.peer_addr(id);
+            let on_rtc = matches!(path, Some(Address::Link(link)) if self.rtc_requested_links.contains(&link));
+            let Some(conn) = self.endpoint.connection_mut(id) else { continue; };
+            if on_rtc {
+                if self.rtc_overlay_connections.insert(id) {
+                    self.rtc_restore_packet_sizes.entry(id).or_insert_with(|| conn.active_send_packet_size());
+                    conn.on_overlay_path_change(now);
+                }
+                if conn.active_send_packet_size() > WEBRTC_SEND_PACKET_SIZE {
+                    conn.try_set_send_packet_size(WEBRTC_SEND_PACKET_SIZE);
+                }
+            } else if let Some(&restore_size) = self.rtc_restore_packet_sizes.get(&id) {
+                if self.rtc_overlay_connections.remove(&id) && matches!(path, Some(Address::Link(_))) {
+                    conn.on_overlay_path_change(now);
+                }
+                let udp_validated = matches!(path, Some(Address::Udp(_)))
+                    && conn.active_send_packet_size() > WEBRTC_SEND_PACKET_SIZE;
+                if udp_validated || conn.try_set_send_packet_size(restore_size) {
                     self.rtc_restore_packet_sizes.remove(&id);
-                },
+                }
             }
         }
         self.rtc_links = self.rtc_requested_links.iter().copied().filter(|link| {
             self.endpoint.ids().filter(|id| self.endpoint.peer_addr(*id) == Some(Address::Link(*link)))
-                .all(|id| self.rtc_capped_connections.contains(&id)
-                    && self.endpoint.connection(id).is_some_and(|conn| conn.active_send_packet_size() <= WEBRTC_SEND_PACKET_SIZE))
+                .all(|id| self.endpoint.connection(id).is_some_and(|conn| conn.active_send_packet_size() <= WEBRTC_SEND_PACKET_SIZE))
         }).collect();
     }
     fn udp_port(&self) -> Option<u16> {
@@ -778,7 +758,6 @@ impl NativeEngine {
         self.prefer_relay.retain(|id| live.contains(id));
         self.direct_peers.retain(|id,_| live.contains(id));
         self.rtc_overlay_connections.retain(|id| live.contains(id));
-        self.rtc_capped_connections.retain(|id| live.contains(id));
         self.rtc_restore_packet_sizes.retain(|id, _| live.contains(id));
         let mapped: Vec<Value> = self.stun.as_ref().map(Stun::mapped).unwrap_or_default().into_iter()
             .map(|address| json!({"address":address.ip().to_string(),"port":address.port()})).collect();
@@ -885,5 +864,30 @@ impl Waiter {
         }
         let refs: Vec<&UdpSocket> = sockets.iter().map(Arc::as_ref).collect();
         crate::wait::readable(&refs, timeout_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn udp_exit_restores_a_lingering_rtc_cap_and_respects_a_validated_udp_limit() {
+        let local = NativeCrypto::from_seed("rtc-exit", &[1; 32], false).unwrap();
+        let remote = NativeCrypto::from_seed("rtc-exit", &[2; 32], false).unwrap();
+        let mut engine = NativeEngine::new(local, "rtc-exit".into(), false, true).unwrap();
+        let udp = Address::Udp("127.0.0.1:9000".parse().unwrap());
+        let udp_limit = agent_net_core::SMALL_MTU_PROBE_LEN;
+        for (active, expected) in [(WEBRTC_SEND_PACKET_SIZE, SEND_PACKET_SIZE), (udp_limit, udp_limit)] {
+            let id = engine.endpoint.connect(0, engine.crypto.clone(), NativeEngine::config(true),
+                PROLOGUE, &remote.static_public(), &[], udp).unwrap();
+            engine.rtc_overlay_connections.insert(id);
+            engine.rtc_restore_packet_sizes.insert(id, SEND_PACKET_SIZE);
+            assert!(engine.endpoint.connection_mut(id).unwrap().try_set_send_packet_size(active));
+            engine.sync_rtc_connections();
+            assert_eq!(engine.endpoint.connection(id).unwrap().active_send_packet_size(), expected);
+            assert!(!engine.rtc_restore_packet_sizes.contains_key(&id));
+            assert!(!engine.rtc_overlay_connections.contains(&id));
+        }
     }
 }
