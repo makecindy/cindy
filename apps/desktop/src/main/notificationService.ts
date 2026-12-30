@@ -511,6 +511,9 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
       const wantFeishu = channels?.feishu === true;
       if (markAttention) markSessionNeedsAttention(sessionId);
       if (markAttention && isSessionNotificationsMutedSync(sessionId)) return;
+      const isViewingLocalTaskInDetachedWindow = () =>
+        !payload.remoteDeviceId && isFocusedSecondaryWindowViewing(sessionId);
+      if (isViewingLocalTaskInDetachedWindow()) return;
 
       const interactionDelivery = kind === 'needs-reply' && wantDesktop
         ? trackInteractionNotification(sessionId, payload.remoteDeviceId) : undefined;
@@ -644,7 +647,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
         const desktopKey = replyNotificationKey(ownerKey, sessionId, 'desktop');
         const mobileKey = replyNotificationKey(generation, sessionId, 'mobile');
         const feishuKey = replyNotificationKey(ownerKey, sessionId, 'feishu');
-        if (markAttention && isSessionNotificationsMutedSync(sessionId)) {
+        if ((markAttention && isSessionNotificationsMutedSync(sessionId)) || isViewingLocalTaskInDetachedWindow()) {
           releasePending();
           return;
         }
@@ -761,6 +764,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
             return true;
           })) return;
           if (!isDataOwnerBroadcastScopeCurrent(ownerScope) || getWindow()?.isFocused()
+            || isViewingLocalTaskInDetachedWindow()
             || isSessionNotificationsMutedSync(sessionId)) return;
         }
         await sendFeishuMessage(feishuIm, safeTitle, kind);

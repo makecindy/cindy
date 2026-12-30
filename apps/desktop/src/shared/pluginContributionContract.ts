@@ -4,6 +4,16 @@ const id = z.string().min(1).max(256);
 const date = z.string().datetime();
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
 export const contributionSubject = z.object({ authority: z.string().url(), membershipId: id });
+export const delistRequest = z.object({
+  pluginId: id.refine(value => value !== '.' && value !== '..'),
+  expectedListingRevision: sha,
+  reason: z.string().trim().min(1).max(500),
+  idempotencyKey: z.string().uuid(),
+}).strict();
+export type DelistRequest = z.infer<typeof delistRequest>;
+export const delistReceipt = z.object({
+  subject: contributionSubject, pluginId: id, version: id, status: z.enum(['pending', 'approved', 'rejected']), eventId: id, submittedAt: date,
+});
 export const releaseRevision = z.object({ releaseId: id, sha256: sha, displayUpdatedAt: date });
 export const contributionRequest = z
   .object({
@@ -142,6 +152,7 @@ export const myPluginSummary = z.object({
     currentRelease: z
       .object({
         releaseId: id,
+        name: z.string().optional(),
         version: z.string(),
         sha256: sha,
         reviewStatus: review,
@@ -155,7 +166,9 @@ export const myPluginSummary = z.object({
   }),
   latestSubmission: submissionView.nullable(),
   updatedAt: date,
-  actions: z.object({ canSubmit: z.boolean(), canViewMarket: z.boolean() }),
+  listingRevision: sha.optional(),
+  delistRequest: z.object({ status: z.enum(['pending', 'rejected']), decisionReason: z.string().optional() }).optional(),
+  actions: z.object({ canSubmit: z.boolean(), canViewMarket: z.boolean(), canDelist: z.boolean().optional() }),
 });
 export const authorHistoryEvent = z.object({
   pluginStatus: z.literal('archived').optional(),
@@ -244,7 +257,10 @@ export const CONTRIBUTION_ERROR_CODES = [
   'RELEASE_NOTES_REQUIRED',
   'VERSION_ALREADY_SUBMITTED',
   'PLUGIN_PENDING_RELEASE_EXISTS',
+  'PLUGIN_PENDING_DELIST_EXISTS',
   'CONTRIBUTION_PACKAGE_CHANGED',
+  'CONTRIBUTION_RESULT_UNCONFIRMED',
+  'CONTRIBUTION_PENDING_OTHER_PACKAGE',
 
   'PERSONAL_CONTEXT_REQUIRED',
   'CONTRIBUTION_NOT_AUTHORIZED',

@@ -563,7 +563,7 @@ describe('right-sidebar-window IPC', () => {
     expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true, userInitiated: false });
   });
 
-  it('forwards validated slot and reload flags in pluginPreview to detached sidebar window', async () => {
+  it('forwards validated slot, reload and pause flags in pluginPreview to detached sidebar window', async () => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);
     const ownerStamp = getActiveDataOwnerPushStamp();
@@ -571,10 +571,12 @@ describe('right-sidebar-window IPC', () => {
       type: 'open-web-browser',
       sessionId: 's1',
       url: 'http://localhost:8792/_studio/?view=single',
-      pluginPreview: { instanceId: '_root__taptap-play', ownerStamp, reuseExisting: true as const, slot: 'studio', reload: true as const },
+      pluginPreview: { instanceId: '_root__taptap-play', ownerStamp, reuseExisting: true as const, slot: 'studio', reload: true as const, pauseWhenHidden: true as const },
     };
     await expect(handler({ sender: mainWebContents }, { command, allowOpen: true })).resolves.toBe('routed');
     expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true, userInitiated: false });
+    const invalid = { ...command, pluginPreview: { ...command.pluginPreview, pauseWhenHidden: 'yes' } };
+    await expect(handler({ sender: mainWebContents }, { command: invalid, allowOpen: true })).rejects.toThrow('INVALID_PARAMS');
   });
 
   it('routes ACP child focus once and drops the same request while switching accounts', async () => {

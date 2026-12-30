@@ -1,6 +1,6 @@
 import { PI_REQUEST_BODY_LIMIT_400 } from './upstream-status.js';
 import { PI_SUBAGENT_TOOL_NAME } from '@cindy/maker-shared/agent-task';
-import { isInputItemLimitRejection, llamaContextSizeRejection } from '@cindy/maker-shared/context-overflow-error';
+import { isInputItemLimitRejection, llamaContextSizeRejection, proxyRequestBodyLimit, REQUEST_BODY_TOO_LARGE_PHRASE_RE } from '@cindy/maker-shared/context-overflow-error';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type {
   SessionTreeEntryKind,
@@ -188,6 +188,8 @@ export function piRetryBranch(data: unknown, entryId: string): {
     PI_NATIVE_SUBAGENT_CALL_ENTRY,
     isInputItemLimitRejection,
     PI_REQUEST_BODY_LIMIT_400,
+    proxyRequestBodyLimit,
+    REQUEST_BODY_TOO_LARGE_PHRASE_RE,
   );
 }
 
@@ -195,6 +197,8 @@ export function piRetryActiveBranch(
   branch: readonly UnknownRecord[], entryId: string, hiddenCustomType: string,
   inputItemLimit: (error: string, provider?: string) => boolean,
   bodyLimit400: RegExp,
+  proxyLimit: typeof proxyRequestBodyLimit,
+  bodyLimitPhrase: RegExp,
 ): { parentId: string | null; requestTooLarge: boolean } | null {
   const index = branch.findIndex(entry => entry.id === entryId);
   if (index < 0) return null;
@@ -215,7 +219,9 @@ export function piRetryActiveBranch(
     }
     hasFailedResponse = true;
     const errorMessage = typeof message.errorMessage === 'string' ? message.errorMessage : '';
+    const detail = errorMessage.trim();
     requestTooLarge ||= bodyLimit400.test(errorMessage)
+      || bodyLimitPhrase.test(detail) || proxyLimit(detail) !== undefined
       || /(?:\b413\b|Failed to buffer the request body:\s*length limit exceeded|BadRequest\.TooLarge|Exceeded limit on max bytes to request body)/i.test(
         errorMessage,
       )

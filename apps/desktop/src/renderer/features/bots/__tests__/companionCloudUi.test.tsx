@@ -880,6 +880,46 @@ describe('BotHomeComputerSetting', () => {
     expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', 'desk', undefined);
   });
 
+  it.each(['drawer closed', 'already active', 'sync disabled'])('handles model setup after online handover (%s)', async scenario => {
+    maker.getCompanionHomeChoices.mockResolvedValue({ homeDeviceId: 'laptop', mode: 'remote', targets: [thisComputer] });
+    const waiting = snapshot('desk');
+    waiting.enabled = scenario !== 'sync disabled';
+    waiting.demotedBotIds = scenario === 'already active' ? [] : ['mia'];
+    waiting.actors[0]!.needsModelSetup = true;
+    const drawer = show(snapshot('laptop'));
+    maker.switchCompanionHome.mockImplementation(async () => {
+      resetCompanionCloudStoreForTests(waiting);
+      if (scenario === 'drawer closed') drawer.unmount();
+      return { ok: true };
+    });
+    openMenu();
+    fireEvent.click(await screen.findByText('bots.cloud.switchHere'));
+    const confirm = await screen.findByRole('button', { name: 'bots.cloud.switchAction:{"device":"bots.cloud.thisComputer"}' });
+    vi.useFakeTimers();
+    try {
+      h.ensureLoaded.mockResolvedValue([{ id: 'mia', status: 'active' }]);
+      maker.getCompanionCloudState.mockResolvedValue(waiting);
+      fireEvent.click(confirm);
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      if (scenario === 'sync disabled') {
+        expect(h.toast).toHaveBeenCalledWith(expect.stringContaining('bots.cloud.arrivingLater'));
+        expect(h.navigate).not.toHaveBeenCalled();
+        return;
+      }
+      expect(h.toast).not.toHaveBeenCalledWith(expect.stringContaining('bots.cloud.arrivingLater'));
+      expect(h.ensureLoaded).toHaveBeenCalledTimes(1);
+      if (scenario === 'already active') {
+        expect(h.navigate).toHaveBeenCalledWith('/bots/mia');
+        return;
+      }
+      expect(h.toast).toHaveBeenCalledWith('bots.cloud.modelSetupHint', {
+        action: { label: 'bots.model.openSettings', onClick: expect.any(Function) },
+      });
+      h.toast.mock.calls.at(-1)?.[1].action.onClick();
+      expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('explains when the main computer runs an older Cindy', async () => {
     maker.getCompanionHomeChoices.mockResolvedValue({ homeDeviceId: 'laptop', mode: 'unavailable', reason: 'HOME_OUTDATED', targets: [] });
     show(snapshot('laptop'));

@@ -18,6 +18,9 @@ export const RSB_BROWSER_BRIDGE_FORCE_KILL_CHANNEL = 'rsb-browser-bridge:force-k
 
 export const RSB_BROWSER_BRIDGE_RESOURCE_EVENT_CHANNEL = 'rsb-browser-bridge:resource-event';
 
+export const RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL =
+  'rsb-browser-bridge:automation-feedback';
+
 export const RSB_BROWSER_BRIDGE_TAB_OP_REQUEST_CHANNEL = 'rsb-browser-bridge:tab-op-request';
 export const RSB_BROWSER_BRIDGE_TAB_OP_RESULT_CHANNEL = 'rsb-browser-bridge:tab-op-result';
 
@@ -25,6 +28,7 @@ export type RsbBrowserBridgeTabOp =
   | {
       op: 'probe';
     }
+  | { op: 'confirm-pin'; tabId: string; webContentsId: number }
   | {
       op: 'list';
       sessionId: string;
@@ -125,3 +129,37 @@ export type RsbBrowserBridgeResourceEvent =
   | { tabId: string; kind: 'evict-request' }
   | { tabId: string; kind: 'kill-notice'; cause: 'memory' }
   | { tabId: string; kind: 'cpu-alert'; cpuPercent: number };
+
+export type RsbBrowserAutomationActionKind =
+  | 'click'
+  | 'hover'
+  | 'drag'
+  | 'type'
+  | 'fill'
+  | 'select'
+  | 'scroll'
+  | 'navigate';
+
+export interface RsbBrowserAutomationCursorEvent {
+  x: number;
+  y: number;
+  action: RsbBrowserAutomationActionKind;
+  pressed?: boolean;
+  seq: number;
+}
+
+export type RsbBrowserAutomationFeedbackEvent =
+  | {
+      kind: 'control-state';
+      tabId: string;
+      active: boolean;
+    }
+  | {
+      kind: 'cursor';
+      tabId: string;
+      cursor: RsbBrowserAutomationCursorEvent;
+    }
+  | {
+      kind: 'cursor-clear';
+      tabId: string;
+    };

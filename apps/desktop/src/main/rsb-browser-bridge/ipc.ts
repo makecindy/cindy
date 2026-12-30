@@ -8,6 +8,7 @@ import {
 } from 'electron';
 
 import {
+  RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL,
   RSB_BROWSER_BRIDGE_CAPTURE_SCREENSHOT_CHANNEL,
   RSB_BROWSER_BRIDGE_CAPTURE_SCREENSHOT_DATA_CHANNEL,
   RSB_BROWSER_BRIDGE_FORCE_KILL_CHANNEL,
@@ -61,7 +62,12 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
   }
   registered = true;
 
-  const { registry, getHostWebContents, getNativePopupOwnerWebContents, logger } = opts;
+  const {
+    registry,
+    getHostWebContents,
+    getNativePopupOwnerWebContents,
+    logger,
+  } = opts;
 
   const resolveOwner = (target: WebContents): WebContents | null => {
     const webviewHost = (
@@ -132,7 +138,9 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
     return { ok: true };
   });
 
-  ipcMain.handle(RSB_BROWSER_BRIDGE_SNAPSHOT_CHANNEL, (_e, payload: unknown) => {
+  const lastFeedbackOwner = new Map<string, WebContents>();
+
+  ipcMain.handle(RSB_BROWSER_BRIDGE_SNAPSHOT_CHANNEL, (event, payload: unknown) => {
     const obj = requireObject(payload, 'snapshot payload');
     if (!Array.isArray(obj.liveTabIds)) {
       throwIpcError('INVALID_PARAMS', 'liveTabIds must be an array');
@@ -150,11 +158,24 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
         kept: result.kept,
       });
     }
+    const senderId = event.sender?.id;
+    const controlledTabIds =
+      typeof senderId === 'number'
+        ? result.controlledTabIds.filter((tabId) => {
+            const target =
+              registry.getWebContentsByTabId(tabId) ?? registry.getPreviewGuest?.(tabId);
+            const owner = target ? resolveOwner(target) : null;
+            if (!owner || owner.isDestroyed() || owner.id !== senderId) return false;
+            lastFeedbackOwner.set(tabId, owner);
+            return true;
+          })
+        : [];
     return {
       ok: true,
       dropped: result.dropped,
       kept: result.kept,
       pinnedTabIds: result.pinnedTabIds,
+      controlledTabIds,
     };
   });
 
@@ -306,10 +327,79 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
     });
   });
 
+  const unsubscribeFeedback =
+    typeof registry.onAutomationFeedback === 'function'
+      ? registry.onAutomationFeedback((event) => {
+          const target =
+            registry.getWebContentsByTabId(event.tabId) ?? registry.getPreviewGuest?.(event.tabId);
+          const resolvedOwner = target ? resolveOwner(target) : null;
+          const previousOwner = lastFeedbackOwner.get(event.tabId) ?? null;
+          const wc =
+            resolvedOwner && !resolvedOwner.isDestroyed()
+              ? resolvedOwner
+              : previousOwner;
+          if (
+            previousOwner
+            && resolvedOwner
+            && previousOwner.id !== resolvedOwner.id
+            && !previousOwner.isDestroyed()
+          ) {
+            previousOwner.send(RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL, {
+              kind: 'control-state',
+              tabId: event.tabId,
+              active: false,
+            });
+          }
+          if (resolvedOwner && !resolvedOwner.isDestroyed()) {
+            lastFeedbackOwner.set(event.tabId, resolvedOwner);
+          }
+          if (event.kind === 'control-state' && !event.active) {
+            lastFeedbackOwner.delete(event.tabId);
+          }
+          if (!wc || wc.isDestroyed()) {
+            lastFeedbackOwner.delete(event.tabId);
+            return;
+          }
+          wc.send(RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL, event);
+        })
+      : () => undefined;
+
+  const unsubscribeReport =
+    typeof registry.onReport === 'function'
+      ? registry.onReport((record) => {
+          const target = registry.getWebContentsByTabId(record.tabId);
+          const owner = target ? resolveOwner(target) : null;
+          const previousOwner = lastFeedbackOwner.get(record.tabId) ?? null;
+          if (
+            previousOwner
+            && (!owner || previousOwner.id !== owner.id)
+            && !previousOwner.isDestroyed()
+          ) {
+            previousOwner.send(RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL, {
+              kind: 'control-state',
+              tabId: record.tabId,
+              active: false,
+            });
+            lastFeedbackOwner.delete(record.tabId);
+          }
+          if (!registry.isAutomationControlled?.(record.tabId)) return;
+          if (!owner || owner.isDestroyed()) return;
+          lastFeedbackOwner.set(record.tabId, owner);
+          owner.send(RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL, {
+            kind: 'control-state',
+            tabId: record.tabId,
+            active: true,
+          });
+        })
+      : () => undefined;
+
   logger.info('RSB browser bridge IPC handlers registered');
 
   return () => {
     unsubscribe();
+    unsubscribeFeedback();
+    unsubscribeReport();
+    lastFeedbackOwner.clear();
     watchdog.stop();
   };
 }
