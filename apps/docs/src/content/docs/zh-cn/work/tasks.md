@@ -99,6 +99,8 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/acp/session.ts"
+  - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/codex/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
@@ -206,6 +208,12 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 桌面端本机任务中，Codex 远程压缩请求超过本机 Proxy 上限时，Cindy 会尝试用摘要压缩或根据已保存的记录重建上下文。若仍未恢复，提示会列出请求大小和上限。数字前的 `>` 表示实际大小超过该值。
 
 点**继续任务**，或在原任务里发一条消息，说明还要核对哪些结果。原对话仍可查看。重建的上下文可能省略媒体和较长的工具输出。
+
+## 查看插件引擎的上下文
+
+在 ACP 插件引擎任务里发送 `/context`，展开 **上下文用量**。**文本估算**列出 Cindy 下发和可见的文本，包括指令、已下发的工具声明和对话文本。支持上报窗口用量的引擎会在卡片中另外显示实测值。
+
+缓存用量显示「—」表示引擎的缓存回执不完整。引擎明确上报缓存为零时，命中率仍可显示为 0%。
 
 ## 压缩插件引擎的上下文
 

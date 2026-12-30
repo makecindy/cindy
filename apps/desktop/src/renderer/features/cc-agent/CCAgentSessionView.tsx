@@ -102,6 +102,7 @@ import {
 } from '@/components/new-chat/PluginEnginesSection';
 import { useTranslation } from 'react-i18next';
 import { buildSessionDeepLink } from '@/lib/deepLink';
+import { pluginContextUsage } from './lib/pluginContextUsage';
 import { makeEntryNewMakerRouteState } from './lib/newMakerRouteState';
 import { NEW_TASK_ROUTE } from './lib/newTaskEntry';
 import {
@@ -431,6 +432,7 @@ import {
   isBotOpeningPending,
   resolveBotChatIdentity,
   type BotChatBinding,
+  isCompanionMainChat,
 } from '@/features/bots/botChatPresentation';
 import { isCurrentSubagentRunsChange } from '@/features/right-sidebar/plugins/subagents/subagentChangeFence';
 import { startSubagentTabDiscovery } from './subagentTabDiscovery';
@@ -5077,26 +5079,14 @@ function CCAgentSessionContent({
         void makerApiFor(sessionId)
           .getContextUsage(sessionId, undefined)
           .then((usage) => {
-            updateSystemCardData(cardClientId, { usage });
+            updateSystemCardData(cardClientId, {
+              usage: pluginContextUsage(usage, snapshotTokens, snapshotWindow, session?.model ?? ''),
+            });
           })
           .catch(() => {
-            if (snapshotWindow > 0) {
-              updateSystemCardData(cardClientId, {
-                usage: {
-                  categories: [],
-                  totalTokens: snapshotTokens,
-                  maxTokens: snapshotWindow,
-                  rawMaxTokens: snapshotWindow,
-                  percentage: Math.min(100, (snapshotTokens / snapshotWindow) * 100),
-                  gridRows: [],
-                  model: session?.model ?? '',
-                  memoryFiles: [],
-                  mcpTools: [],
-                  agents: [],
-                  isAutoCompactEnabled: true,
-                  apiUsage: null,
-                },
-              });
+            const usage = pluginContextUsage(null, snapshotTokens, snapshotWindow, session?.model ?? '');
+            if (usage) {
+              updateSystemCardData(cardClientId, { usage });
               return;
             }
             updateSystemCardData(cardClientId, {
@@ -7467,6 +7457,7 @@ function CCAgentSessionContent({
     assistantAvatar: botAssistantAvatar,
     liveAssistantAvatar: botLiveAssistantAvatar,
     simplifiedBotConversation: Boolean(botChatIdentity),
+    foldsSilentTurns: isCompanionMainChat(botChatIdentity),
     botUnreadBoundaryAt: botChatIdentity ? botUnreadBoundaryAt : null,
     onBotReadThrough: viewVisible ? onBotReadThrough : undefined,
     messages: timelineMessages,
