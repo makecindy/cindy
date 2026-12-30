@@ -488,6 +488,38 @@ describe('shadowAliases', () => {
     }
   });
 
+  it.each(['home', 'tmp'] as const)('keeps distinct %s workspace entries separate from the physical root', async name => {
+    const physical = path.join(root, 'physical');
+    const ancestor = path.join(root, 'workspace-link');
+    const other = path.join(root, 'other-link');
+    const project = path.join(ancestor, 'project');
+    fs.mkdirSync(path.join(physical, 'project'), { recursive: true });
+    linkDir(physical, ancestor);
+    linkDir(physical, other);
+    const dedicated = vi.spyOn(os, name === 'home' ? 'homedir' : 'tmpdir');
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    try {
+      for (const target of [physical, ancestor, other]) {
+        dedicated.mockReturnValue(target);
+        const workspace = new ExecutorWorkspace({ workingDir: project });
+        workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, project, []));
+        workspace.setVirtualRoot(mirrorRoot);
+        const projection = await workspace.prepareAgentProjection();
+        for (const entry of new Set([ancestor, physical, target])) {
+          const projected = workspace.toAgentPath(entry);
+          expect(projection.mapTextForAgent(`Remove ${entry}`)).toBe(`Remove ${projected}`);
+          expect(mapExecServerParams({ path: posixAgentPathToFileURL(projected) }, workspace, 'fs/remove'))
+            .toEqual({ path: pathToFileURL(entry).href });
+        }
+        expect(workspace.toAgentPath(physical)).toBe(path.posix.join(mirrorRoot, name));
+        expect(workspace.toAgentPath(path.join(ancestor, 'shared'))).toBe(path.posix.join(mirrorRoot, name, 'shared'));
+      }
+    } finally {
+      dedicated.mockRestore();
+    }
+  });
+
   it('forwards native lookup shortcuts for the exact home and tmp entry roots', () => {
     const mirrorRoot = path.join(root, 'mirror');
     const mappedRoot = path.join(mirrorRoot, 'workspace', 'p', 'mapped');
@@ -1160,7 +1192,7 @@ describe('shadow on the other computer', () => {
     }
   });
 
-  it('projects startup instructions with distinct home symlink-entry and physical-root aliases', async () => {
+  it.each([true, false])('round-trips startup home entries with Host entry support %s', async supportsEntries => {
     const home = path.join(root, 'real-home');
     const homeLink = path.join(root, 'home-link');
     const project = path.join(root, 'outside-project');
@@ -1191,7 +1223,12 @@ describe('shadow on the other computer', () => {
       handle = await startRemoteAgentSession('codex', {
         sessionId: 'task-home-link', workingDir: project, model: 'gpt-5', permissionMode: 'default',
       }, {
-        invoke: async (args) => JSON.parse(JSON.stringify(await host.handle('controller-1', JSON.parse(JSON.stringify(args[0]))) ?? null)),
+        invoke: async (args) => {
+          const request = JSON.parse(JSON.stringify(args[0]));
+          const response = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null));
+          if (request.op === 'caps' && !supportsEntries) delete response.entryRootAliases;
+          return response;
+        },
         rgPath: RG,
         prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
         collectProjectFiles: async () => [],
@@ -1202,23 +1239,23 @@ describe('shadow on the other computer', () => {
 
       const input = inputs[0]!;
       expect(input.workspace.homeDir).toBe(homeLink);
-      expect(input.workspace.homeDirRealPath).toBe(home);
+      expect(input.workspace.homeDirRealPath).toBe(supportsEntries ? home : undefined);
+      const shortHome = path.join(input.mirrorRoot, 'home');
+      const homeEntry = supportsEntries ? path.join(input.mirrorRoot, 'additional', 'home-entry') : shortHome;
       expect(input.personalInstructions).toBe([
-        `Remove ${path.join(input.mirrorRoot, 'additional', 'home-entry')}.`,
+        `Remove ${homeEntry}.`,
         `Read ${path.join(input.mirrorRoot, 'home', 'project', 'AGENTS.md')}.`,
-        `Physical home ${path.join(input.mirrorRoot, 'home')}.`,
+        `Physical home ${supportsEntries ? shortHome : path.join(path.dirname(input.shadowDir), 'real-home')}.`,
         `Project instructions ${path.join(input.shadowDir, 'AGENTS.md')}.`,
       ].join('\n'));
 
       const workspace = new ExecutorWorkspace({ workingDir: project });
       workspace.setAliases(shadowAliases({
         shadowDir: input.shadowDir, mirrorRoot: input.mirrorRoot, virtualWorkspace: true,
-      }, project, []));
+      }, project, [], undefined, supportsEntries));
       workspace.setVirtualRoot(input.mirrorRoot);
-      const homeEntry = path.join(input.mirrorRoot, 'additional', 'home-entry');
-      const shortHome = path.join(input.mirrorRoot, 'home');
       expect(mapExecServerParams({ path: pathToFileURL(shortHome).href }, workspace, 'fs/remove'))
-        .toEqual({ path: pathToFileURL(home).href });
+        .toEqual({ path: pathToFileURL(supportsEntries ? home : homeLink).href });
       expect(mapExecServerParams({ path: pathToFileURL(homeEntry).href }, workspace, 'fs/remove'))
         .toEqual({ path: pathToFileURL(homeLink).href });
     } finally {
