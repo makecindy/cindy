@@ -5449,19 +5449,26 @@ assertRouteCurrent();
     let proposedPlanText: string | null = null;
     const unattributedPlanCleanupTurnIds = new Set<string>();
     const unconfirmedStoppedPlanTurnIds = new Set<string>();
-    const unconfirmedStoppedPlanStartSeqs = new Set<number>();
+    const unconfirmedStoppedPlanStartSeqs = new Map<number, string | null>();
     const confirmedInterruptedPlanTurnIds = new Set<string>();
+    let pendingLateStoppedPlanOrphanCount = 0;
     let transportDisconnectGeneration = 0;
     const hasActivePlanExecution = (): boolean =>
       planCycleActive || currentTurnPlanModeActive || pendingTurnStartPlanMode === true;
+    const isDefiniteTurnStartRejection = (error: unknown): boolean =>
+      error instanceof AppServerResponseError;
     const clearUnconfirmedStoppedPlanTurns = (): void => {
       unconfirmedStoppedPlanTurnIds.clear();
       unconfirmedStoppedPlanStartSeqs.clear();
       confirmedInterruptedPlanTurnIds.clear();
+      pendingLateStoppedPlanOrphanCount = 0;
     };
     const confirmStoppedPlanTurnEnded = (turnId: string): void => {
       unconfirmedStoppedPlanTurnIds.delete(turnId);
       confirmedInterruptedPlanTurnIds.add(turnId);
+      for (const [seq, knownTurnId] of unconfirmedStoppedPlanStartSeqs) {
+        if (knownTurnId === turnId) unconfirmedStoppedPlanStartSeqs.delete(seq);
+      }
       const origin = turnOriginByTurnId.get(turnId);
       if (origin && !origin.inferredFromOverlappingStarts && origin.startSeq !== null) {
         unconfirmedStoppedPlanStartSeqs.delete(origin.startSeq);
@@ -5469,10 +5476,17 @@ assertRouteCurrent();
     };
     const noteStoppedPlanTurnCompleted = (turnId: string): void => {
       unconfirmedStoppedPlanTurnIds.delete(turnId);
-      confirmedInterruptedPlanTurnIds.delete(turnId);
+      for (const [seq, knownTurnId] of unconfirmedStoppedPlanStartSeqs) {
+        if (knownTurnId === turnId) unconfirmedStoppedPlanStartSeqs.delete(seq);
+      }
       const origin = turnOriginByTurnId.get(turnId);
       if (origin && !origin.inferredFromOverlappingStarts && origin.startSeq !== null) {
         unconfirmedStoppedPlanStartSeqs.delete(origin.startSeq);
+      }
+      if (isTurnStartPending || unconfirmedStoppedPlanStartSeqs.size > 0) {
+        confirmedInterruptedPlanTurnIds.add(turnId);
+      } else {
+        confirmedInterruptedPlanTurnIds.delete(turnId);
       }
     };
     const trackStoppedPlanTurnUntilInterrupted = (
@@ -5495,6 +5509,86 @@ assertRouteCurrent();
         },
         () => {},
       );
+    };
+    const trackLateStoppedPlanOrphanUntilInterrupted = (
+      turnId: string,
+      interruptPromise: Promise<unknown>,
+    ): void => {
+      if (pendingLateStoppedPlanOrphanCount <= 0) return;
+      pendingLateStoppedPlanOrphanCount -= 1;
+      trackStoppedPlanTurnUntilInterrupted(turnId, interruptPromise);
+    };
+    const reconcileStoppedPlanStart = (params: {
+      startSeq: number;
+      transportGen: number;
+      resp?: TurnStartResponse;
+      error?: unknown;
+      interruptPromise?: Promise<unknown>;
+      forceGateTurnId?: boolean;
+      reason: string;
+    }): void => {
+      const wasUnconfirmedPlanStart = unconfirmedStoppedPlanStartSeqs.delete(params.startSeq);
+      const shouldGate =
+        (wasUnconfirmedPlanStart || params.forceGateTurnId === true)
+        && params.transportGen === transportDisconnectGeneration
+        && !closed
+        && !subscriptionInvalidatedByTransport;
+      const turnId = params.resp?.turn?.id;
+      if (turnId) {
+        if (
+          shouldGate
+          && threadId
+          && !skipIfStaleHost('turn/interrupt')
+          && !completedTurnIds.has(turnId)
+          && !turnsCompletedBeforeStartResp.has(turnId)
+          && !confirmedInterruptedPlanTurnIds.has(turnId)
+        ) {
+          if (params.interruptPromise) {
+            trackStoppedPlanTurnUntilInterrupted(turnId, params.interruptPromise);
+          } else if (!unconfirmedStoppedPlanTurnIds.has(turnId)) {
+            const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId });
+            trackStoppedPlanTurnUntilInterrupted(turnId, interruptPromise);
+            interruptPromise.catch((e: unknown) => {
+              log.warn('stopped plan turn/start interrupt failed (best-effort)', {
+                reason: params.reason,
+                turnId,
+                error: e instanceof Error ? e.message : String(e),
+              });
+            });
+          }
+        }
+      } else if (wasUnconfirmedPlanStart && shouldGate) {
+        if (params.error === undefined || !isDefiniteTurnStartRejection(params.error)) {
+          if (inFlightStarts.size === 0 && bufferedOrphanTurnIds.size > 0) {
+            for (const bufferedId of bufferedOrphanTurnIds) {
+              terminalErroredTurnIds.add(bufferedId);
+              settleBufferedTurnReconcile(bufferedId, false);
+              if (threadId && !skipIfStaleHost('turn/interrupt')) {
+                const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: bufferedId });
+                trackStoppedPlanTurnUntilInterrupted(bufferedId, interruptPromise);
+                interruptPromise.catch((e: unknown) => {
+                  log.warn('stopped plan buffered orphan turn interrupt failed (best-effort)', {
+                    reason: params.reason,
+                    turnId: bufferedId,
+                    error: e instanceof Error ? e.message : String(e),
+                  });
+                });
+              }
+            }
+            bufferedOrphanTurnIds.clear();
+            bufferedTurnEventQueues.clear();
+          } else {
+            pendingLateStoppedPlanOrphanCount += 1;
+          }
+        }
+      }
+      if (
+        inFlightStarts.size === 0
+        && unconfirmedStoppedPlanTurnIds.size === 0
+        && unconfirmedStoppedPlanStartSeqs.size === 0
+      ) {
+        confirmedInterruptedPlanTurnIds.clear();
+      }
     };
     function clearPlanCycleState(clearPendingTurnStart = false): void {
       proposedPlanText = null;
@@ -11359,19 +11453,15 @@ assertRouteCurrent();
       resp: TurnStartResponse | undefined,
       sendOpts: SendOptions | undefined,
       stage: string,
-      turnStartsInPlanMode = false,
-    ): void {
-      if (!closed && sendOpts?.signal?.aborted !== true) return;
+    ): Promise<unknown> | undefined {
+      if (!closed && sendOpts?.signal?.aborted !== true) return undefined;
       abandonBufferedTurns(`send cancelled ${stage}`);
       const staleTurnId = resp?.turn?.id;
-      if (!staleTurnId) return;
+      if (!staleTurnId) return undefined;
       unattributedPlanCleanupTurnIds.delete(staleTurnId);
       terminalErroredTurnIds.add(staleTurnId);
-      if (!threadId || skipIfStaleHost('turn/interrupt')) return;
+      if (!threadId || skipIfStaleHost('turn/interrupt')) return undefined;
       const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: staleTurnId });
-      if (turnStartsInPlanMode && !closed) {
-        trackStoppedPlanTurnUntilInterrupted(staleTurnId, interruptPromise);
-      }
       interruptPromise.catch((error: unknown) => {
         log.warn('cancelled turn/start interrupt failed (best-effort)', {
           turnId: staleTurnId,
@@ -11379,6 +11469,7 @@ assertRouteCurrent();
           error: error instanceof Error ? error.message : String(error),
         });
       });
+      return interruptPromise;
     }
 
     function isLocalAcceptBoundaryError(err: unknown): boolean {
@@ -11396,8 +11487,10 @@ assertRouteCurrent();
 
     const tombstoneIdleOrphanTurn = (turnId: string, reason: string): void => {
       terminalErroredTurnIds.add(turnId);
-      if (!threadId) return;
-      host.request(Method.TurnInterrupt, { threadId, turnId }).catch((e: unknown) => {
+      if (!threadId || skipIfStaleHost('turn/interrupt')) return;
+      const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId });
+      trackLateStoppedPlanOrphanUntilInterrupted(turnId, interruptPromise);
+      interruptPromise.catch((e: unknown) => {
         log.warn('idle orphan turn interrupt failed (best-effort)', {
           reason,
           turnId,
@@ -12476,11 +12569,14 @@ assertRouteCurrent();
       overloadRetry = null;
     };
 
-    const adoptUnidentifiedDeadTurn = (resp: TurnStartResponse, startSeq: number): void => {
+    const adoptUnidentifiedDeadTurn = (
+      resp: TurnStartResponse,
+      startSeq: number,
+    ): Promise<unknown> | undefined => {
       const entry = inFlightStarts.get(startSeq);
-      if (!entry?.quarantined) return;
+      if (!entry?.quarantined) return undefined;
       const turnId = resp.turn?.id;
-      if (!turnId) return;
+      if (!turnId) return undefined;
       entry.quarantined = false;
       terminalErroredTurnIds.add(turnId);
       if (bufferedModelWorkTurnIds.has(turnId)) {
@@ -12491,8 +12587,10 @@ assertRouteCurrent();
           threadId,
         });
       }
-      if (threadId) {
-        host.request(Method.TurnInterrupt, { threadId, turnId }).catch((e: unknown) => {
+      let interruptPromise: Promise<unknown> | undefined;
+      if (threadId && !skipIfStaleHost('turn/interrupt')) {
+        interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId });
+        interruptPromise.catch((e: unknown) => {
           log.warn('quarantined pending start turn interrupt failed (best-effort)', {
             turnId,
             error: e instanceof Error ? e.message : String(e),
@@ -12514,6 +12612,7 @@ assertRouteCurrent();
         turnId,
         threadId,
       });
+      return interruptPromise;
     };
 
     const overloadRetryPending = (
@@ -12593,10 +12692,23 @@ assertRouteCurrent();
           }
         }
       }
+      const deferredDeadTurnId =
+        inFlightPlanStartSeqs.length === 1 && inFlightStarts.size === 1
+          ? (state.deferredCapacityFailure?.deadTurnId ?? null)
+          : null;
+      const deferredDeadTurnAlreadyEnded =
+        deferredDeadTurnId !== null
+        && (
+          completedTurnIds.has(deferredDeadTurnId)
+          || turnsCompletedBeforeStartResp.has(deferredDeadTurnId)
+          || confirmedInterruptedPlanTurnIds.has(deferredDeadTurnId)
+        );
       discardOverloadRetry(`settle:${opts.reason}`);
       teardownActiveTurnForCancellation(opts.reason, keepPlanGate);
-      for (const seq of inFlightPlanStartSeqs) {
-        unconfirmedStoppedPlanStartSeqs.add(seq);
+      if (!deferredDeadTurnAlreadyEnded) {
+        for (const seq of inFlightPlanStartSeqs) {
+          unconfirmedStoppedPlanStartSeqs.set(seq, deferredDeadTurnId);
+        }
       }
       clearPlanCycleState(true);
       markInFlightStartsTerminallySettled();
@@ -12831,7 +12943,11 @@ assertRouteCurrent();
           settleBufferedTurnReconcile(bufferedId, false);
           if (threadId && !skipIfStaleHost('turn/interrupt')) {
             const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: bufferedId });
-            if (gatePlanTurns) trackStoppedPlanTurnUntilInterrupted(bufferedId, interruptPromise);
+            if (gatePlanTurns) {
+              trackStoppedPlanTurnUntilInterrupted(bufferedId, interruptPromise);
+            } else {
+              trackLateStoppedPlanOrphanUntilInterrupted(bufferedId, interruptPromise);
+            }
             interruptPromise.catch((e2: unknown) => {
               log.warn('buffered orphan turn interrupt failed (best-effort)', {
                 reason,
@@ -13076,14 +13192,15 @@ assertRouteCurrent();
             turnId: params.turn.id,
             threadId,
           });
-          if (threadId) {
-            host.request(Method.TurnInterrupt, { threadId, turnId: params.turn.id })
-              .catch((e: unknown) => {
-                log.warn('orphan turn interrupt failed (best-effort)', {
-                  turnId: params.turn.id,
-                  error: e instanceof Error ? e.message : String(e),
-                });
+          if (threadId && !skipIfStaleHost('turn/interrupt')) {
+            const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: params.turn.id });
+            trackLateStoppedPlanOrphanUntilInterrupted(params.turn.id, interruptPromise);
+            interruptPromise.catch((e: unknown) => {
+              log.warn('orphan turn interrupt failed (best-effort)', {
+                turnId: params.turn.id,
+                error: e instanceof Error ? e.message : String(e),
               });
+            });
           }
           return;
         }
@@ -14448,8 +14565,10 @@ assertRouteCurrent();
                   acceptedTurnId: resp.turn.id,
                   threadId,
                 });
-                if (threadId) {
-                  host.request(Method.TurnInterrupt, { threadId, turnId: bufferedId }).catch((e2: unknown) => {
+                if (threadId && !skipIfStaleHost('turn/interrupt')) {
+                  const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: bufferedId });
+                  trackLateStoppedPlanOrphanUntilInterrupted(bufferedId, interruptPromise);
+                  interruptPromise.catch((e2: unknown) => {
                     log.warn('buffered orphan turn interrupt failed (best-effort)', {
                       turnId: bufferedId,
                       error: e2 instanceof Error ? e2.message : String(e2),
@@ -14568,6 +14687,8 @@ assertRouteCurrent();
               state.serviceTier,
             );
             let rpcSettledOk = false;
+            let retryResp: TurnStartResponse | undefined;
+            let retryErr: unknown;
             try {
               admission?.beforeDispatch();
               const resp = await host.request<TurnStartResponse>(Method.TurnStart,
@@ -14575,10 +14696,10 @@ assertRouteCurrent();
                 ...criticalThreadRpcOptions(Method.TurnStart),
                 ...(admission && { beforeDispatch: admission.beforeDispatch }),
               });
+              retryResp = resp;
               const cancelledMidFlight =
                 closed || state.isCancelled() || overloadRetry !== state;
               if (cancelledMidFlight) {
-                const wasUnconfirmedPlanStart = unconfirmedStoppedPlanStartSeqs.delete(retryStartSeq);
                 const staleTurnId = resp.turn?.id;
                 log.warn('codex overload retry cancelled while turn/start was in flight', {
                   threadId,
@@ -14586,16 +14707,11 @@ assertRouteCurrent();
                   closed,
                   aborted: sendOpts?.signal?.aborted ?? false,
                 });
+                let interruptPromise: Promise<unknown> | undefined;
                 if (staleTurnId) {
                   terminalErroredTurnIds.add(staleTurnId);
                   if (threadId && !skipIfStaleHost('turn/interrupt')) {
-                    const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: staleTurnId });
-                    if (
-                      (wasUnconfirmedPlanStart || (turnStartsInPlanMode && !closed))
-                      && retryTransportGen === transportDisconnectGeneration
-                    ) {
-                      trackStoppedPlanTurnUntilInterrupted(staleTurnId, interruptPromise);
-                    }
+                    interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: staleTurnId });
                     interruptPromise.catch((e: unknown) => {
                       log.warn('cancelled overload retry interrupt failed (best-effort)', {
                         turnId: staleTurnId,
@@ -14604,20 +14720,44 @@ assertRouteCurrent();
                     });
                   }
                 }
+                reconcileStoppedPlanStart({
+                  startSeq: retryStartSeq,
+                  transportGen: retryTransportGen,
+                  resp,
+                  interruptPromise,
+                  forceGateTurnId: turnStartsInPlanMode,
+                  reason: 'cancelled overload retry',
+                });
                 settleCancelledOverloadRetry(state, 'cancelled while turn/start was in flight');
                 return;
               }
               markTurnConfigAccepted();
-              adoptUnidentifiedDeadTurn(resp, retryStartSeq);
+              const adoptedInterrupt = adoptUnidentifiedDeadTurn(resp, retryStartSeq);
+              reconcileStoppedPlanStart({
+                startSeq: retryStartSeq,
+                transportGen: retryTransportGen,
+                resp,
+                interruptPromise: adoptedInterrupt,
+                reason: 'overload retry turn/start',
+              });
               handleTurnStartResp(resp, retryStartSeq);
               rpcSettledOk = true;
+            } catch (e) {
+              retryErr = e;
+              throw e;
             } finally {
               state.inFlight = false;
               if (!rpcSettledOk && overloadRetry === state) {
                 state.pendingAutomaticRecovery = null;
               }
               endTurnStart(retryStartSeq);
-              unconfirmedStoppedPlanStartSeqs.delete(retryStartSeq);
+              reconcileStoppedPlanStart({
+                startSeq: retryStartSeq,
+                transportGen: retryTransportGen,
+                resp: retryResp,
+                error: retryErr,
+                reason: 'overload retry turn/start did not settle',
+              });
               flushDeferredTerminalTurnCompletionsIfIdle();
               rescheduleDeferredCapacityFailure(
                 overloadRetry ?? state,
@@ -14671,6 +14811,7 @@ assertRouteCurrent();
         let initialStartSettledOk = false;
         let initialStartSettledByCancel = false;
         let initialStartTransportGen = transportDisconnectGeneration;
+        let initialStartResp: TurnStartResponse | undefined;
         try {
           admission?.beforeDispatch();
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
@@ -14686,19 +14827,23 @@ assertRouteCurrent();
               written = true;
             } }),
           });
+          initialStartResp = resp;
           if (review && written && threadId === review.threadId) {
             receiptTurn = resp.turn?.id;
             if (typeof receiptTurn !== 'string' || !receiptTurn.trim()) throw new Error('Live review start returned no turn ID');
             if (receiptTurn && earlyReceipts.has(receiptTurn)) nativeReceipt?.resolve(earlyReceipts.get(receiptTurn)!);
           }
           markTurnConfigAccepted();
-          adoptUnidentifiedDeadTurn(resp, initialStartSeq);
-          isolateCancelledTurnStart(
+          const adoptedInterrupt = adoptUnidentifiedDeadTurn(resp, initialStartSeq);
+          const cancelledInterrupt = isolateCancelledTurnStart(resp, sendOpts, 'after turn/start');
+          reconcileStoppedPlanStart({
+            startSeq: initialStartSeq,
+            transportGen: initialStartTransportGen,
             resp,
-            sendOpts,
-            'after turn/start',
-            turnStartsInPlanMode && initialStartTransportGen === transportDisconnectGeneration,
-          );
+            interruptPromise: cancelledInterrupt ?? adoptedInterrupt,
+            forceGateTurnId: turnStartsInPlanMode && sendOpts?.signal?.aborted === true,
+            reason: 'after turn/start',
+          });
           if (rejectClosedOrCancelledSend(sendOpts, 'after turn/start')) {
             return;
           }
@@ -14785,14 +14930,18 @@ assertRouteCurrent();
                 ...criticalThreadRpcOptions(Method.TurnStart),
                 ...(admission && { beforeDispatch: admission.beforeDispatch }),
               });
+              initialStartResp = resp;
               markTurnConfigAccepted();
-              adoptUnidentifiedDeadTurn(resp, initialStartSeq);
-              isolateCancelledTurnStart(
+              const adoptedInterrupt = adoptUnidentifiedDeadTurn(resp, initialStartSeq);
+              const cancelledInterrupt = isolateCancelledTurnStart(resp, sendOpts, 'after turn/start retry');
+              reconcileStoppedPlanStart({
+                startSeq: initialStartSeq,
+                transportGen: initialStartTransportGen,
                 resp,
-                sendOpts,
-                'after turn/start retry',
-                turnStartsInPlanMode && initialStartTransportGen === transportDisconnectGeneration,
-              );
+                interruptPromise: cancelledInterrupt ?? adoptedInterrupt,
+                forceGateTurnId: turnStartsInPlanMode && sendOpts?.signal?.aborted === true,
+                reason: 'after turn/start retry',
+              });
               if (rejectClosedOrCancelledSend(sendOpts, 'after turn/start retry')) {
                 return;
               }
@@ -14821,6 +14970,13 @@ assertRouteCurrent();
           if (reviewGeneration === mySendGen) reviewGeneration = undefined;
           if ((!initialStartSettledOk || !receiptTurn) && reviewEvent === observeReview) reviewEvent = undefined;
           endTurnStart(initialStartSeq);
+          reconcileStoppedPlanStart({
+            startSeq: initialStartSeq,
+            transportGen: initialStartTransportGen,
+            resp: initialStartResp,
+            error: finalErr ?? undefined,
+            reason: 'initial turn/start did not settle',
+          });
           if (mySendGen === sendGeneration) {
             if (!initialStartSettledOk && turnStartsInPlanMode) {
               endPlanCycleAfterPreStartFailure('turn/start did not settle');
