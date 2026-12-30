@@ -105,7 +105,7 @@ import {
   setSessionProvider,
   hydrateSessionProvider,
 } from '../maker-host/session-provider-store.js';
-import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
+import { getSessionFastMode, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import {
   CredentialModeSwitchBusyError,
   crossesCodexSessionCustomProviderIdentity,
@@ -4727,6 +4727,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                   agentKind: live.agentKind,
                   agentDeviceId: live.agentDeviceId ?? null,
                   providerId: liveProviderId,
+                  fastMode: !schedule.fastMode ? getSessionFastMode(sessionId) : routingBaseline.fastMode,
                 };
                 if (live.agentKind === 'pi') {
                   preparedPiRoute = { model: live.model, providerId: liveProviderId };

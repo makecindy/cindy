@@ -69,6 +69,7 @@ const mocks = vi.hoisted(() => ({
   setSessionProvider: vi.fn(),
   hydrateSessionProvider: vi.fn(),
   setSessionFastMode: vi.fn(),
+  getSessionFastMode: vi.fn(() => false),
   setSessionEffort: vi.fn(),
   executePreRunHook: vi.fn(),
   movedTask: vi.fn(),
@@ -93,6 +94,7 @@ vi.mock('../../maker-host/session-provider-store.js', () => ({
 
 vi.mock('../../maker-host/session-effort-store.js', () => ({
   setSessionFastMode: mocks.setSessionFastMode,
+  getSessionFastMode: mocks.getSessionFastMode,
   setSessionEffort: mocks.setSessionEffort,
 }));
 
@@ -5949,6 +5951,53 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await queue.accept();
     harness.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  it('refreshes Pi Fast state from the runtime store when the final profile refresh fails', async () => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    let failRead = false;
+    let runtimeFast: boolean | 'ultrafast' = true;
+    Object.assign(harness.session, { agentKind: 'pi', model: 'fallback-model' });
+    mocks.getSessionFastMode.mockImplementation(() => runtimeFast);
+    mocks.getSessionProvider.mockReturnValue('byom-a');
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'pi',
+      model: 'saved-model',
+      providerId: 'byom-a',
+      agentDeviceId: null,
+      remoteHostId: null,
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const readSessionRuntimeProfile = vi.fn(async () => {
+      if (failRead) throw new Error('profile read failed');
+      return {
+        effective: {
+          agentKind: 'pi' as const,
+          agentDeviceId: null,
+          model: 'fallback-model',
+          providerId: 'byom-a',
+          effort: null,
+          fastMode: true as const,
+        },
+      };
+    });
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'saved-model',
+      readSessionRuntimeProfile,
+    });
+    mocks.setSessionFastMode.mockClear();
+    const fire = runner.fire(heartbeatSchedule({ agentKind: 'pi' }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await enqueueLast(queue).onPreparing?.();
+    failRead = true;
+    runtimeFast = false;
+    Object.assign(harness.session, { model: 'saved-model' });
+    await queue.accept();
+    harness.emit({ type: 'done', data: {}, source: 'pi' });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(mocks.setSessionFastMode).toHaveBeenLastCalledWith(SESSION_ID, false);
   });
 
   it('reconciles Pi preparation after a pending selection restores the saved runtime before acceptance', async () => {

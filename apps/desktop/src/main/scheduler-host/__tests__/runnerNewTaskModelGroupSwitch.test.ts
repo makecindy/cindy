@@ -38,6 +38,7 @@ vi.mock('../../maker-host/session-provider-store.js', () => ({
 }));
 vi.mock('../../maker-host/session-effort-store.js', () => ({
   setSessionFastMode: vi.fn(),
+  getSessionFastMode: vi.fn(() => false),
   setSessionEffort: vi.fn(),
 }));
 vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: vi.fn() }));
