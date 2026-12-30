@@ -516,3 +516,104 @@ it("does not hold background connection when the user cancels the authorization 
   expect(state.hold).not.toHaveBeenCalled();
   expect(state.work).not.toHaveBeenCalled();
 });
+
+it("does not let a delayed cleanup from an earlier authorization release a retry's hold", async () => {
+  vi.useFakeTimers();
+  state.platform.OS = "ios";
+  const { render } = mount();
+  const release1 = vi.fn();
+  const release2 = vi.fn();
+  const end1 = vi.fn();
+  const end2 = vi.fn();
+  state.hold.mockReturnValueOnce(release1).mockReturnValueOnce(release2);
+  state.work
+    .mockImplementationOnce(async (budgetMs) => ({ budgetMs, end: end1 }))
+    .mockImplementationOnce(async (budgetMs) => ({ budgetMs, end: end2 }));
+
+  const firstLoopback = Promise.withResolvers<PluginOauthCallback>();
+  const firstCancel = Promise.withResolvers<void>();
+  const secondLoopback = Promise.withResolvers<PluginOauthCallback>();
+  vi.mocked(receiveMobilePluginOauthLoopback)
+    .mockImplementationOnce(() => firstLoopback.promise)
+    .mockImplementationOnce(() => secondLoopback.promise);
+
+  state.authorize
+    .mockImplementationOnce(async (deps) => {
+      try {
+        await deps.receiveLoopback(
+          {
+            url: "https://accounts.example.com/authorize",
+            callbackUrl: "http://127.0.0.1:57123/callback",
+            state: "b".repeat(43),
+          },
+          Date.now() + 300_000,
+          new AbortController().signal,
+        );
+      } finally {
+        await firstCancel.promise;
+      }
+    })
+    .mockImplementationOnce(async (deps) => {
+      await deps.receiveLoopback(
+        {
+          url: "https://accounts.example.com/authorize",
+          callbackUrl: "http://127.0.0.1:57123/callback",
+          state: "b".repeat(43),
+        },
+        Date.now() + 300_000,
+        new AbortController().signal,
+      );
+    });
+
+  let firstAuth!: Promise<void>;
+  await act(async () => {
+    firstAuth = state.card.onAuthorize(oauthAction);
+  });
+  const firstButtons = vi.mocked(Alert.alert).mock.calls.at(-1)![2]!;
+  await act(async () => {
+    firstButtons[1].onPress!();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(state.hold).toHaveBeenCalledTimes(1);
+
+  render(false);
+  await act(async () => {
+    firstLoopback.reject(new Error("PLUGIN_SETTINGS_CLOSED"));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(release1).toHaveBeenCalledOnce();
+  expect(end1).toHaveBeenCalledOnce();
+
+  render(true);
+  let secondAuth!: Promise<void>;
+  await act(async () => {
+    secondAuth = state.card.onAuthorize(oauthAction);
+  });
+  const secondButtons = vi.mocked(Alert.alert).mock.calls.at(-1)![2]!;
+  await act(async () => {
+    secondButtons[1].onPress!();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(state.hold).toHaveBeenCalledTimes(2);
+  expect(release2).not.toHaveBeenCalled();
+  expect(end2).not.toHaveBeenCalled();
+  expect(state.listeners.size).toBe(1);
+
+  await act(async () => {
+    firstCancel.resolve();
+    await expect(firstAuth).rejects.toThrow("PLUGIN_SETTINGS_CLOSED");
+  });
+  expect(release1).toHaveBeenCalledOnce();
+  expect(end1).toHaveBeenCalledOnce();
+  expect(release2).not.toHaveBeenCalled();
+  expect(end2).not.toHaveBeenCalled();
+  expect(state.listeners.size).toBe(1);
+
+  await act(async () => {
+    secondLoopback.resolve({ state: "b".repeat(43), code: "synthetic-code" });
+    await secondAuth;
+  });
+  expect(release2).toHaveBeenCalledOnce();
+  expect(end2).toHaveBeenCalledOnce();
+  expect(state.listeners.size).toBe(0);
+});

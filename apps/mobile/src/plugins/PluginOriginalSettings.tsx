@@ -47,7 +47,6 @@ export function PluginOriginalSettings({
   live.current = { identity, active, epoch: link.connectionEpoch };
   const alive = useRef(true);
   const pending = useRef(new Set<() => void>());
-  const releaseAuthorizationHold = useRef<(() => void) | undefined>(undefined);
   const authorizationFailure = useRef<string | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -166,9 +165,10 @@ export function PluginOriginalSettings({
     authorizationFailure.current = undefined;
     setLocalError(undefined);
     setFailed(false);
+    let releaseHold: (() => void) | undefined;
     const hold = (expiresAt: number) => {
       if (!link.holdBackgroundConnection) return;
-      const previous = releaseAuthorizationHold.current;
+      const previous = releaseHold;
       const end = beginBoundedConnectionWork(
         link.holdBackgroundConnection,
         beginBackgroundWork,
@@ -177,8 +177,7 @@ export function PluginOriginalSettings({
       let limit: ReturnType<typeof setTimeout> | undefined;
       let subscription: { remove(): void } | undefined;
       const release = () => {
-        if (releaseAuthorizationHold.current === release)
-          releaseAuthorizationHold.current = undefined;
+        if (releaseHold === release) releaseHold = undefined;
         pending.current.delete(release);
         clearTimeout(limit);
         limit = undefined;
@@ -197,7 +196,7 @@ export function PluginOriginalSettings({
             limit = setTimeout(release, OUTBOX_BACKGROUND_SEND_BUDGET_MS);
         });
       }
-      releaseAuthorizationHold.current = release;
+      releaseHold = release;
       pending.current.add(release);
       previous?.();
     };
@@ -266,7 +265,7 @@ export function PluginOriginalSettings({
           : "PLUGIN_SETTINGS_UNAVAILABLE";
       throw error;
     } finally {
-      releaseAuthorizationHold.current?.();
+      releaseHold?.();
       session.dispose();
     }
   };
