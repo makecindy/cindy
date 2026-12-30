@@ -1367,7 +1367,9 @@ export class AgentNetWebRtcOverlay {
       const key = nonceKey(frame.subarray(1));
       const pending = attempt.pendingPings.get(key);
       if (pending === undefined) return;
-      attempt.pendingPings.delete(key);
+      for (const [nonce, probe] of attempt.pendingPings) {
+        if (probe.seq <= pending.seq) attempt.pendingPings.delete(nonce);
+      }
       const nowMs = this.now();
       const previousPongAt = attempt.lastPongAt;
       attempt.lastPongAt = nowMs;

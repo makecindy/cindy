@@ -3839,8 +3839,8 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       }
     });
 
-    it.each(['in-flight retry', 'slow streak', 'soft recovery'] as const)(
-      'isolates keepalive samples across network changes with %s',
+    it.each(['in-flight retry', 'slow streak', 'soft recovery', 'retry wins', 'original wins'] as const)(
+      'keeps only current keepalive samples with %s',
       async (scenario) => {
         vi.useFakeTimers();
         const pongs: Array<() => void> = [];
@@ -3875,6 +3875,22 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           await vi.advanceTimersByTimeAsync(5);
           pongs.shift()!();
           expect(overlay.isActive('peer')).toBe(true);
+          if (scenario === 'retry wins' || scenario === 'original wins') {
+            await vi.advanceTimersByTimeAsync(6_760);
+            expect(pongs).toHaveLength(2);
+            if (scenario === 'original wins') {
+              pongs.shift()!();
+              expect(overlay.rttMs('peer')).toBe(1_760);
+            }
+            pongs.pop()!();
+            expect(overlay.rttMs('peer')).toBe(10);
+            await vi.advanceTimersByTimeAsync(5_000);
+            pongs.pop()!();
+            for (const delayed of pongs) delayed();
+            expect(overlay.isActive('peer')).toBe(true);
+            expect(overlay.rttMs('peer')).toBe(10);
+            return;
+          }
           await vi.advanceTimersByTimeAsync(5_100);
           if (scenario === 'in-flight retry') {
             await vi.advanceTimersByTimeAsync(1_650);
