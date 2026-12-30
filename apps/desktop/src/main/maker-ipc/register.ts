@@ -2049,6 +2049,7 @@ import {
 } from './channelModelGroupFallback.js';
 import {
   createHandleSetModel,
+  refreshPiModelSettingsUnderLock,
   piModelSelectionUnderLockOptions,
   type ApplySessionRuntimeSelection,
   type PiModelSelectionOptions,
@@ -29842,16 +29843,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   recoverRenamedSessionModelOnSend = createRecoverRenamedSessionModelOnSend({
     agentSwitchPending, getDesktopProviderService, readSessionRuntimeProfiles, handleSetModel,
   });
-  applyPiModelSettingsRefresh = async (sessionId, model, providerId) => {
-    const generation = getSessionRuntimeControlSnapshot(sessionId).generation;
-    const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
-      source: 'agent', sessionLockHeld: true, applyingUserSelectionOnSend: true,
-      expectedGeneration: generation, refreshPiConfiguration: true,
-    });
-    if (result.contextWindowConfirmationRequired) {
-      throw new Error('Pi model settings need a smaller context window; confirm the switch before continuing');
-    }
-  };
+  applyPiModelSettingsRefresh = async (sessionId, model, providerId) =>
+    refreshPiModelSettingsUnderLock(handleSetModel, sessionId, model, providerId);
   healStaleExplicitProviderRouteHolder = async (sessionId, model, providerId) => {
     const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
       source: 'agent', sessionLockHeld: true, applyingUserSelectionOnSend: true,
