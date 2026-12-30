@@ -440,7 +440,6 @@ import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.
 import { createHostAuxiliaryModelChain } from './agent/auxiliary-model-chain.js';
 import { createHostPluginMarketFetcher, createHostPluginMarketReads } from './plugins/plugin-market-reads.js';
 import { PluginMarketApi } from '../../desktop/src/main/plugin-market/api.js';
-import { prepareMarketShare } from '../../desktop/src/main/plugin-market/stage5MarketShareCore.js';
 import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
@@ -512,7 +511,7 @@ import type { ContextRecoveryKind } from './agent/context-recovery.ts';
 import { createHostContextRecoveryWiring } from './agent/context-recovery-wiring.ts';
 import { lockSessionRoute } from './agent/session-route-lock.mjs';
 import { listPiRuntimePaletteCommands, mergePiPackageCommands, shouldListPiPackageCommands } from '../../desktop/src/shared/piPackages.js';
-import { createHostSessionUpdate } from './agent/session-update.ts';
+import { createHostSessionUpdate, type SessionUpdateOptions } from './agent/session-update.ts';
 import { createHostSessionMovePorts, createRecentWorkdirsChangedPush } from './agent/session-move.ts';
 import { createHostTouchUserSend } from './agent/touch-user-send.ts';
 import { setLiveCcSessionBridge } from '../../desktop/src/main/maker-host/claude-transcript-relocation.ts';
@@ -2142,16 +2141,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         async lookup(id) {
           const { results } = await pluginMarketApi.resolve([{ key: '0', pluginId: id }]);
           const row = results[0];
-          return row?.status === 'available' && row.plugin.id === id ? row.plugin.scope : null;
+          return row?.status === 'available' && row.plugin.id === id ? { scope: row.plugin.scope, name: row.plugin.name } : null;
         },
-        share: async id => (await prepareMarketShare({
-          serverError: ServerApiError, request: serverApi, token: () => currentSessionToken, refresh: refreshAuthSession,
-          realm: pluginMarketRealm, region: pluginMarketRealm(),
-          baseUrl: () => readAuthEndpoints(pluginMarketRealm()).shareBaseUrl ?? '',
-          session: () => ({ mode: getActiveAppSession().mode, ownerGeneration: getActiveAppSession().generation,
-            isAuthenticated: account.authenticated }),
-          allowClipboard: () => {},
-        }, id, { includeAttribution: false })).url,
       },
       avatar: {
         getSession: id => agentGraph?.maker.getSession(id), t: i18n.t,
@@ -5354,7 +5345,7 @@ const serverDeps = {
         forgetProvisionalSession(sessionId);
       },
     });
-    return (sessionId: string, patch: Record<string, unknown>, options?: { deleteTarget?: 'side-chat' | 'task'; markHandledSilent?: boolean },
+    return (sessionId: string, patch: Record<string, unknown>, options?: SessionUpdateOptions,
       assertRemote?: () => void, onWriteDispatched?: () => void) => {
       const owner = activeOwnerScopeKey();
       return run(sessionId, patch, options, () => {

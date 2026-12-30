@@ -186,6 +186,7 @@ import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
 import { readAgentSparseProfiles } from '../../desktop/src/main/worktree/agentSparseProfiles.js';
 import { readMobileWorktreeBranches } from '../../desktop/src/main/device-link/mobileWorktreeBranches.js';
 import { createSharedTaskContextUsageGuard } from '../../desktop/src/main/maker-ipc/sharedTaskContextUsage.js';
+import { readRemoteTitle } from '../../desktop/src/main/localDb/remoteTitleCore.ts';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import { explicitPorts } from './agent/explicit-ports.js';
 import { listDir, mkdirP, statPath } from '../../desktop/src/main/fsBrowse/core.js';
@@ -1969,7 +1970,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     return result;
   });
-  registry.register('local-db:sessions:patch-meta', async ([id, rawPatch]) => {
+  registry.register('local-db:sessions:patch-meta', async ([id, rawPatch, titleOptions]) => {
     assertCurrent();
     const sessionId = requireString(id, 'id');
     const raw = requireObject(rawPatch, 'patch');
@@ -2030,7 +2031,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (patch.title !== undefined && typeof patch.title !== 'string') {
       throwIpcError('INVALID_PARAMS', 'title must be a string');
     }
-    const update = () => call('/api/sessions/update', { sessionId, patch, ...(deleteTarget ? { deleteTarget } : {}) });
+    const remoteTitle = readRemoteTitle(patch, titleOptions);
+    const update = () => call('/api/sessions/update', { sessionId, patch, ...(deleteTarget ? { deleteTarget } : {}), ...(remoteTitle ? { remoteTitle } : {}) });
     if (patch.status !== 'deleted') return update();
     const caller = getDeviceLinkInvokeContext();
     if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId))
