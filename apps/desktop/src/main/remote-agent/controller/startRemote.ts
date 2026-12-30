@@ -339,26 +339,22 @@ export function shadowAliases(
       const canonicalKey = normalizedAliasKey(canonicalTarget, realPath);
       const targetKey = normalizedAliasKey(target, realPath);
       const workspaceAncestorKey = workspaceAncestor ? normalizedAliasKey(workspaceAncestor, realPath) : undefined;
-      const entries = new Map([[targetKey, target]]);
-      if (workspaceAncestor && workspaceAncestorKey) entries.set(workspaceAncestorKey, workspaceAncestor);
-      if (targetKey !== canonicalKey || (workspaceAncestor && workspaceAncestorKey !== canonicalKey)) {
-        aliases.push({ from: shortRoot, to: target, exact: true, inbound: true });
-      }
-      if (workspaceAncestor && workspaceAncestorKey !== canonicalKey) aliases.push({ from: shortRoot, to: workspaceAncestor });
+      const linkedTarget = targetKey !== canonicalKey;
+      const linkedAncestor = workspaceAncestorKey !== undefined && workspaceAncestorKey !== canonicalKey;
+      const additional = native.join(started.mirrorRoot, 'additional');
+      const addDirectoryEntry = (suffix: string, to: string) => {
+        aliases.push({ from: native.join(additional, `${name}-${suffix}`), to, exact: true, inboundPrefix: true });
+      };
+      if (linkedTarget || linkedAncestor) aliases.push({ from: shortRoot, to: target, exact: true, inbound: true });
+      if (workspaceAncestor && linkedAncestor) aliases.push({ from: shortRoot, to: workspaceAncestor });
       aliases.push({ from: shortRoot, to: canonicalTarget });
-      if (targetKey !== canonicalKey) {
-        aliases.push({ from: native.join(started.mirrorRoot, 'additional', `${name}-real`), to: canonicalTarget, exact: true });
+      if (linkedTarget) {
+        if (targetKey !== workspaceAncestorKey) aliases.push({ from: shortRoot, to: target });
+        addDirectoryEntry('real', canonicalTarget);
+        addDirectoryEntry('entry', target);
       }
-      entries.delete(canonicalKey);
-      for (const [key, entry] of entries) {
-        if (key !== workspaceAncestorKey) aliases.push({ from: shortRoot, to: entry });
-        const entryName = key === targetKey || targetKey === canonicalKey ? `${name}-entry` : `${name}-workspace-entry`;
-        aliases.push({
-          from: native.join(started.mirrorRoot, 'additional', entryName),
-          to: entry,
-          exact: true,
-          inboundPrefix: true,
-        });
+      if (workspaceAncestor && linkedAncestor && workspaceAncestorKey !== targetKey) {
+        addDirectoryEntry(linkedTarget ? 'workspace-entry' : 'entry', workspaceAncestor);
       }
       for (const key of targetKeys) dedicatedAncestorKeys.add(key);
     }

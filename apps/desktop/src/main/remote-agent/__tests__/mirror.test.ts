@@ -20,7 +20,7 @@ import {
   collectProjectInstructionFiles,
 } from '../controller/projectFiles';
 import { managedAliasSources, shadowAliases, startRemoteAgentSession } from '../controller/startRemote';
-import { mapExecServerParams } from '../controller/execServerRelay';
+import { mapExecServerParams, mapExecServerResult } from '../controller/execServerRelay';
 import { RemoteAgentPoller, RemoteAgentRunClient } from '../controller/runClient';
 import { createExecServerShortcut, EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
 import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '../host/runHost';
@@ -514,13 +514,43 @@ describe('shadowAliases', () => {
       expect(saved).toBe(path.posix.join(mirrorRoot, name));
 
       const resumed = new ExecutorWorkspace({ workingDir: project });
-      resumed.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true, previousMirrorRoots: [previous] }, project, []));
+      const aliases = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true, previousMirrorRoots: [previous] }, project, []);
+      resumed.setAliases(aliases);
       resumed.setVirtualRoot(mirrorRoot, [previous]);
-      for (const historical of [saved, path.posix.join(previous, name)]) {
-        expect(mapExecServerParams({ path: posixAgentPathToFileURL(historical) }, resumed, 'fs/remove'))
-          .toEqual({ path: pathToFileURL(entry).href });
+      for (const reconnect of [false, true]) {
+        if (reconnect) resumed.addAliases(aliases, new Set());
+        for (const historical of [saved, path.posix.join(previous, name)]) {
+          expect(mapExecServerParams({ path: posixAgentPathToFileURL(historical) }, resumed, 'fs/remove'))
+            .toEqual({ path: pathToFileURL(entry).href });
+        }
       }
       expect(resumed.resolve(resumed.toAgentPath(physical))).toBe(physical);
+    } finally {
+      dedicated.mockRestore();
+    }
+  });
+
+  it.each(['home', 'tmp'] as const)('reads children of canonicalized %s roots after reconnect', async name => {
+    const physical = path.join(root, 'physical');
+    const entry = path.join(root, 'link');
+    const project = path.join(root, 'project');
+    write(path.join(physical, 'probe.txt'), 'sample');
+    linkDir(physical, entry);
+    const dedicated = vi.spyOn(os, name === 'home' ? 'homedir' : 'tmpdir').mockReturnValue(entry);
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    try {
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      const aliases = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, project, []);
+      workspace.setAliases(aliases);
+      workspace.setVirtualRoot(mirrorRoot);
+      const canonical = await mapExecServerResult({ path: pathToFileURL(physical).href }, workspace, 'fs/canonicalize');
+      const projected = posixAgentPathToFileURL(path.posix.join(mirrorRoot, 'additional', `${name}-real`));
+      expect(canonical).toEqual({ path: projected });
+      workspace.addAliases(aliases, new Set());
+      expect(mapExecServerParams({ path: projected + '/probe.txt' }, workspace, 'fs/readFile'))
+        .toEqual({ path: pathToFileURL(path.join(physical, 'probe.txt')).href });
+      expect(workspace.toAgentPath(path.join(physical, 'probe.txt'))).toBe(path.posix.join(mirrorRoot, name, 'probe.txt'));
     } finally {
       dedicated.mockRestore();
     }

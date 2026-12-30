@@ -166,6 +166,10 @@ function samePathAliases(left: AgentAliasSnapshot, right: AgentAliasSnapshot): b
   });
 }
 
+function compareAliasSources(a: ExecutorPathAlias, b: ExecutorPathAlias): number {
+  return b.from.length - a.from.length || Number(b.exact === true) - Number(a.exact === true);
+}
+
 function aliasRemainder(input: string, alias: ExecutorPathAlias): string | null {
   const rest = stripAliasPrefix(input, alias.from);
   const normalizedInput = input.replace(/\\/g, '/');
@@ -757,7 +761,7 @@ function projectionPlan(aliases: readonly ExecutorPathAlias[], escapedSeparators
   const cached = byEscape.get(escapedSeparators);
   if (cached?.size === aliases.length) return cached;
   const entries = aliases.filter((alias) => alias.from.replace(/[\\/]+$/, '').length > 2)
-    .sort((a, b) => b.from.length - a.from.length || Number(b.exact === true) - Number(a.exact === true));
+    .sort(compareAliasSources);
   const plan: ProjectionPlan = { size: aliases.length, entries, prefixes: entries.length ? aliasPrefixes(entries, { escapedSeparators }) : undefined };
   byEscape.set(escapedSeparators, plan);
   return plan;
@@ -1023,7 +1027,7 @@ export class ExecutorWorkspace {
         seen.add(key);
         return true;
       })
-      .sort((a, b) => b.from.length - a.from.length);
+      .sort(compareAliasSources);
   }
 
   addAliases(aliases: readonly ExecutorPathAlias[], replaceFrom?: ReadonlySet<string>): void {
