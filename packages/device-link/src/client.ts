@@ -647,6 +647,7 @@ interface PendingReliableMessage {
   attempts: number;
   lastSentAt: number;
   lastWriteMonotonicAt?: number;
+  overtakenByReopen?: boolean;
   sent: boolean;
   enqueuedAt: number;
   relaySigningSession?: object;
@@ -4308,7 +4309,7 @@ export class DeviceLinkClient {
               this.commitReliableReceiveReady(env.src, peer);
               this.commitReliableSendResume(env.src, peer, resume);
               if (resume.duplicateOpen) {
-                this.repairHeadLostBeforeReopen(env.src, peer, p.linkOpenRetry?.firstWriteMonotonicAt());
+                this.markPendingOvertakenByReopen(peer, p.linkOpenRetry?.firstWriteMonotonicAt());
               }
               if (
                 Array.isArray(accepted?.capabilities)
@@ -7562,14 +7563,14 @@ export class DeviceLinkClient {
     this.sendConfirmedGapHead(dst, peer, repair.throughSeq);
   }
 
-  private repairHeadLostBeforeReopen(dst: string, peer: PeerTransportState, openWrittenAt: number | undefined): void {
-    const head = peer.pending.values().next().value;
-    if (openWrittenAt === undefined || peer.confirmedGapRepair
-      || !head?.sent || head.path !== 'relay' || head.bytes <= RELIABLE_RETRY_BYTES_PER_INTERVAL
-      || head.lastWriteMonotonicAt === undefined || head.lastWriteMonotonicAt > openWrittenAt
-      || this.monotonicNow() - peer.lastDuplicateOpenRepairAt
-        < normalizeTransportRetryInterval(this.timing.transportRetryIntervalMs)) return;
-    this.sendConfirmedGapHead(dst, peer, head.seq);
+  private markPendingOvertakenByReopen(peer: PeerTransportState, openWrittenAt: number | undefined): void {
+    if (openWrittenAt === undefined || this.timing.transportMaxRetryAttempts <= 1) return;
+    for (const pending of peer.pending.values()) {
+      if (pending.sent && pending.path === 'relay' && pending.attempts === 1
+        && pending.lastWriteMonotonicAt !== undefined && pending.lastWriteMonotonicAt <= openWrittenAt) {
+        pending.overtakenByReopen = true;
+      }
+    }
   }
 
   private sendConfirmedGapHead(dst: string, peer: PeerTransportState, throughSeq: number): void {
@@ -7958,9 +7959,10 @@ export class DeviceLinkClient {
   }
 
   private reliableMessageRetryDelayMs(peer: PeerTransportState, pending: PendingReliableMessage): number {
+    const scaledBytes = pending.overtakenByReopen && pending.attempts === 1 ? 1 : pending.bytes;
     const sizeIntervals = Math.min(
       RELIABLE_RETRY_MAX_SIZE_INTERVALS,
-      Math.ceil(pending.bytes / RELIABLE_RETRY_BYTES_PER_INTERVAL),
+      Math.ceil(scaledBytes / RELIABLE_RETRY_BYTES_PER_INTERVAL),
     );
     return pending.path === 'direct'
       ? retransmitBaseMs(peer.rtt, this.timing.transportRetryIntervalMs)
@@ -7969,7 +7971,7 @@ export class DeviceLinkClient {
         this.timing.transportRetryIntervalMs,
         sizeIntervals,
         pending.attempts,
-        pending.bytes,
+        scaledBytes,
       );
   }
 
@@ -8831,6 +8833,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function resetReliableSendRound(pending: PendingReliableMessage): void {
   pending.attempts = 0;
   pending.lastSentAt = 0;
+  pending.overtakenByReopen = undefined;
   pending.firstSentAt = undefined;
   pending.directAckWatch = undefined;
   pending.ackTimingUnusable = undefined;

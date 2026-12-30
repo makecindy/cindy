@@ -15250,10 +15250,10 @@ describe('host-triggered recovery of previously reliable links', () => {
   });
 
   describe('reopening a link the host lost without an offline notice', () => {
-    async function reopenFixture() {
+    async function reopenFixture(limits: { transportMaxRetryAttempts?: number } = {}) {
       const relay = new MemoryRelay();
       const sockets = vi.spyOn(relay, 'makeWebSocket');
-      const timing = { transportRetryIntervalMs: 2000 };
+      const timing = { transportRetryIntervalMs: 2000, ...limits };
       const host = makeRelayClient(relay, 'host', timing);
       const mac = makeRelayClient(relay, 'mac', timing);
       const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
@@ -15294,13 +15294,17 @@ describe('host-triggered recovery of previously reliable links', () => {
       };
     }
 
-    it('delivers the lost large push at once so queued reads do not expire behind it', async () => {
+    it.each([
+      ['a lost large push', [190 * 1024]],
+      ['a lost large push behind a small one', [200, 190 * 1024]],
+      ['two lost large pushes', [190 * 1024, 190 * 1024]],
+    ] as const)('delivers %s before queued reads expire behind it', async (_name, sizes) => {
       vi.useFakeTimers();
       const f = await reopenFixture();
       try {
         await f.dropHostUnseen();
         const socketsBefore = f.sockets.mock.calls.length;
-        f.push(190 * 1024);
+        for (const bytes of sizes) f.push(bytes);
         await f.open();
         const channels = ['maker:provider:list', 'maker:get-capabilities', 'maker:model-catalog:read', 'maker:remote-resources:manifest',
           'local-db:sessions:list'];
@@ -15312,6 +15316,43 @@ describe('host-triggered recovery of previously reliable links', () => {
         }
         await expect(outcomes).resolves.toEqual(channels.map(() => 'ok'));
         expect(f.sockets.mock.calls).toHaveLength(socketsBefore);
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
+
+    it('does not give up on the link early when no resend is left', async () => {
+      vi.useFakeTimers();
+      const f = await reopenFixture({ transportMaxRetryAttempts: 1 });
+      try {
+        await f.dropHostUnseen();
+        const socketsBefore = f.sockets.mock.calls.length;
+        f.push(190 * 1024);
+        await f.pump();
+        await f.open();
+        const route = vi.spyOn(f.relay, 'route');
+        await vi.advanceTimersByTimeAsync(5000);
+        await f.pump();
+        expect(route.mock.calls.filter(([src, , env]) => src === 'mac' && env.kind === 'link-close')).toEqual([]);
+        expect(f.sockets.mock.calls).toHaveLength(socketsBefore);
+        route.mockRestore();
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
+
+    it('confirms the reopened link before resending the lost push', async () => {
+      vi.useFakeTimers();
+      const f = await reopenFixture();
+      try {
+        await f.dropHostUnseen();
+        f.push(190 * 1024);
+        await f.pump();
+        const route = vi.spyOn(f.relay, 'route');
+        await f.open();
+        await vi.advanceTimersByTimeAsync(2100);
+        await f.pump();
+        const channels = route.mock.calls.filter(([src, , env]) => src === 'mac' && env.kind === 'push')
+          .map(([, , env]) => (env.payload as { channel?: string }).channel === DEVICE_LINK_TRANSPORT_ACK_CHANNEL ? 'confirm' : 'push');
+        expect(channels[0]).toBe('confirm');
+        expect(channels).toContain('push');
+        route.mockRestore();
       } finally { f.stop(); vi.useRealTimers(); }
     });
 
@@ -15358,7 +15399,7 @@ describe('host-triggered recovery of previously reliable links', () => {
         const before = f.pushFrames();
         await f.pump();
         await opening;
-        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(mode === 'small' ? 500 : 5000);
         await f.pump();
         expect(before).toBeGreaterThan(0);
         expect(f.pushFrames()).toBe(before);
