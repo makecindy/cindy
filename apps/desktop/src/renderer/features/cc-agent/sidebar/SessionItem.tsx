@@ -114,6 +114,7 @@ import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
 import { useSidebarIssueConfirm } from './useSidebarIssueConfirm';
 import { AutomationSessionButton } from './AutomationSessionButton';
 import { SidebarRightStatusIndicator } from './SidebarRightStatusIndicator';
+import { useReminderViewed } from '@/lib/sessionReminderSeen';
 import { useSessionRowHighlight } from './useSessionRowHighlight';
 import {
   finishSessionDrag,
@@ -544,10 +545,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   );
   const showRightStatus = rightStatusKind !== 'time';
   const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
+  useReminderViewed(session, rightStatusKind, isActive);
   const highlightProps = useSessionRowHighlight(
     sessionRowKey(session),
     rightStatusKind,
     isActive || isSelected,
+    [session],
   );
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
   const renderTagMenu = (shortcut: string | undefined) => (

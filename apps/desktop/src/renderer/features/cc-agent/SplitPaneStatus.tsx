@@ -14,9 +14,9 @@ import {
   useRestoredAwaitingQuestions,
 } from '@/lib/restoredAwaitingQuestions';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
+import { useSessionReminderTone } from '@/lib/sessionReminderSeen';
 import {
   useReminderFlash,
-  useSessionReminderTone,
   useStrongReminderEnabled,
 } from '@/lib/strongReminder';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
@@ -33,6 +33,7 @@ import {
   resolveSessionRowRightStatus,
   type SidebarRightStatusKind,
 } from './sidebar/sidebarRightStatus';
+import { useSidebarIssueConfirm } from './sidebar/useSidebarIssueConfirm';
 import { sessionReminderProps } from './sidebar/useSessionRowHighlight';
 
 function useSessionPaneStatus(session: Session): SidebarRightStatusKind {
@@ -52,9 +53,13 @@ function useSessionPaneStatus(session: Session): SidebarRightStatusKind {
     () => makerChatStore.getRunningSnapshot().get(session.id)?.isRunning === true,
   );
   const hasQueuedInput = useSessionQueuedInput(session.id);
+  const pendingIssueConfirm = useSidebarIssueConfirm(
+    deviceId || session.remoteHostId ? undefined : session.id,
+  );
   useRestoredAwaitingQuestions();
   const activity = projectSidebarSessionActivity({
     interruption: session,
+    pendingIssueConfirm,
     restoredAwaitingQuestion: !deviceId && isRestoredAwaitingQuestion(session.id),
     sessionId: session.id,
     title: session.title,
@@ -90,7 +95,7 @@ export function SessionReminderFrame({
   focusedPane: boolean;
 }) {
   const kind = useSessionPaneStatus(session);
-  const tone = useSessionReminderTone(session.id, kind, focusedPane);
+  const tone = useSessionReminderTone(session, kind, focusedPane);
   const flashElapsedMs = useReminderFlash(`pane:${session.id}`, tone);
   if (!tone) return null;
   return (

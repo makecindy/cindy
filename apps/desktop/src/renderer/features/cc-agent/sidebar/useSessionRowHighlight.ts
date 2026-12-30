@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 
+import { useRemindersSeen, type ReminderSession } from '@/lib/sessionReminderSeen';
 import {
   isSessionReminderKind,
   useReminderFlash,
@@ -25,14 +26,17 @@ export function useSessionRowHighlight(
   rowKey: string,
   kind: SidebarRightStatusKind,
   suppressed: boolean,
+  sessions: readonly ReminderSession[],
 ): SessionHighlightProps {
   const strong = useStrongReminderEnabled();
   const flashElapsedMs = useReminderFlash(`row:${rowKey}`, kind, suppressed);
+  const seen = useRemindersSeen(sessions, kind);
+  const reminding = strong && !seen;
   if (suppressed) return {};
   if (kind === 'running') return { 'data-session-tint': kind };
-  if (!isSessionReminderKind(kind) || (kind === 'done' && !strong)) return {};
+  if (!isSessionReminderKind(kind) || (kind === 'done' && !reminding)) return {};
   return {
     'data-session-tint': kind,
-    ...(strong ? sessionReminderProps(flashElapsedMs) : {}),
+    ...(reminding ? sessionReminderProps(flashElapsedMs) : {}),
   };
 }

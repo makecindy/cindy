@@ -41,6 +41,7 @@ export default {
   cases: {
     default: { about: 'Text rows and split panes in every state with strong reminders off' },
     strong: { about: 'Strong reminders on: rows and unfocused panes flash after a state change, then stay outlined' },
+    viewed: { about: 'Strong reminders stay dismissed after a waiting and a failed task were opened and left' },
     list: { about: 'Two-line list rows in every state with strong reminders on' },
     settings: { about: 'Strong reminders switch in notification settings', viewport: { width: 760, height: 300 } },
   },
@@ -88,5 +89,21 @@ export default {
       assert.equal(reduced, 'none', 'Reduced motion keeps a static outline');
     }
     await ui.capture('finished');
+    if (ui.case === 'viewed') {
+      await page.bringToFront();
+      for (const id of ['review', 'export', 'selected', null, 'selected']) {
+        await page.evaluate((next) => window.__openFixtureTask(next), id);
+        await page.waitForFunction((next) => {
+          const active = document.querySelector('aside [aria-current="page"]');
+          return (active?.getAttribute('data-session-id') ?? null) === next;
+        }, id);
+      }
+      for (const [id, kind] of [['review', 'awaiting'], ['export', 'error']]) {
+        assert.equal(await tint(id), kind, 'A viewed task keeps its status tint');
+        assert.equal(await reminder(id), null, 'A viewed reminder stays dismissed');
+      }
+      assert.notEqual(await reminder('report'), null, 'Other reminders are untouched');
+      assert.equal(await frames.count(), 1, 'Only the pane that was not viewed is outlined');
+    }
   },
 };

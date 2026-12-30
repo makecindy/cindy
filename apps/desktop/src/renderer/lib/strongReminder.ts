@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 
 export type SessionReminderKind = 'done' | 'awaiting' | 'error';
 
@@ -44,7 +44,7 @@ function subscribeCompletedAway(listener: () => void): () => void {
   return () => completedAwayListeners.delete(listener);
 }
 
-function subscribeWindowFocus(listener: () => void): () => void {
+export function subscribeWindowFocus(listener: () => void): () => void {
   window.addEventListener('focus', listener);
   window.addEventListener('blur', listener);
   return () => {
@@ -113,26 +113,9 @@ export function useReminderFlash(
   return elapsed;
 }
 
-export function useSessionReminderTone(
-  sessionId: string,
-  kind: string,
-  focusedPane: boolean,
-): SessionReminderKind | null {
-  const enabled = useStrongReminderEnabled();
-  const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => document.hasFocus());
-  const completedAway = useSyncExternalStore(
+export function useSessionCompletedAway(sessionId: string): boolean {
+  return useSyncExternalStore(
     subscribeCompletedAway,
     useCallback(() => completedAwaySessionIds.has(sessionId), [sessionId]),
   );
-  const [seenKind, setSeenKind] = useState<string | null>(null);
-  const viewed = focusedPane && windowFocused;
-
-  useEffect(() => {
-    setSeenKind((current) => (viewed || current === kind ? kind : null));
-    if (viewed || kind === 'running') clearSessionCompletedAway(sessionId);
-  }, [completedAway, kind, sessionId, viewed]);
-
-  if (!enabled || viewed) return null;
-  if (isSessionReminderKind(kind) && seenKind !== kind) return kind;
-  return completedAway ? 'done' : null;
 }

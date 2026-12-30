@@ -22,6 +22,7 @@ const fixtureWindow = window as unknown as {
   __fixtureMessages: Record<string, string[]>;
   __setFixturePhase: (id: string, phase: string | null) => void;
   __finishFixtureTasks: () => void;
+  __openFixtureTask: (id: string | null) => void;
 };
 
 const titles: [string, string][] = [
@@ -61,7 +62,7 @@ fixtureWindow.__finishFixtureTasks = () => {
   addSessionAttention('report', 'done');
 };
 
-if (ctx.case === 'strong' || ctx.case === 'list') setStrongReminderEnabled(true);
+if (ctx.case === 'strong' || ctx.case === 'list' || ctx.case === 'viewed') setStrongReminderEnabled(true);
 const showPanes = ctx.case !== 'list';
 if (showPanes && ctx.case !== 'settings') {
   splitGroupStore.addSession('review', 'selected', 'right');
@@ -73,6 +74,8 @@ const noop = () => {};
 function Surface() {
   const notifications = useSessionAttentionSnapshot();
   const [ready, setReady] = useState(false);
+  const [openId, setOpenId] = useState<string | null>('selected');
+  fixtureWindow.__openFixtureTask = setOpenId;
   useEffect(() => {
     for (const id of running) fixtureWindow.__setFixturePhase(id, 'running');
     setReady(true);
@@ -86,7 +89,7 @@ function Surface() {
             key={session.id}
             {...(ctx.case === 'list' ? { variant: 'list' as const } : {})}
             session={session}
-            isActive={session.id === 'selected'}
+            isActive={session.id === openId}
             isRunning={false}
             hasAttentionNotification={notifications.has(session.id)}
             onClick={noop}
@@ -96,9 +99,9 @@ function Surface() {
           />
         ))}
       </aside>
-      {showPanes && (
+      {showPanes && openId && (
         <main className="flex min-w-0 flex-1 flex-col bg-content-area">
-          <SplitGroup activeSessionId="selected">{null}</SplitGroup>
+          <SplitGroup activeSessionId={openId}>{null}</SplitGroup>
         </main>
       )}
     </div>

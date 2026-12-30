@@ -345,10 +345,18 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     });
     const showRightStatus = groupRightStatusKind !== 'time';
     const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(groupRightStatusKind);
+    const remindingSessions = useMemo(() => {
+      if (groupRightStatusKind === 'done') return [];
+      const errorIds = groupRightStatusKind === 'error' ? collapsedAttention.errorSessionIds : [];
+      return errorIds.length > 0
+        ? group.sessions.filter((session) => errorIds.includes(session.id))
+        : latestSession ? [latestSession] : [];
+    }, [collapsedAttention.errorSessionIds, group.sessions, groupRightStatusKind, latestSession]);
     const highlightProps = useSessionRowHighlight(
       `automation:${group.id}`,
       groupRightStatusKind,
       !collapsed || hasActiveHidden,
+      remindingSessions,
     );
     const actionButtonToneClassName = hasActiveHidden
       ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'

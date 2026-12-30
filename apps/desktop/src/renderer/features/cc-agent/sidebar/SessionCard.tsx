@@ -107,6 +107,7 @@ import { useSidebarIssueConfirm } from './useSidebarIssueConfirm';
 import { Tip } from '@/components/ui/tooltip';
 import { BotFollowMark, useSessionFollowers } from '@/features/bots/BotFollowMark';
 import { SidebarRightStatusIndicator } from './SidebarRightStatusIndicator';
+import { useReminderViewed } from '@/lib/sessionReminderSeen';
 import { useSessionRowHighlight } from './useSessionRowHighlight';
 import { shouldPrefetchSessionOnPointerDown } from './sessionSwitchPrefetch';
 import { useCindyMakeActivity } from './useCindyMakeActivity';
@@ -293,10 +294,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     isSessionAutoContinueWaiting(session),
   );
   const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
+  useReminderViewed(session, rightStatusKind, isActive);
   const highlightProps = useSessionRowHighlight(
     sessionRowKey(session),
     rightStatusKind,
     isActive || isSelected,
+    [session],
   );
   const isPinned = session.pinnedAt != null;
   const inPinnedSection = isPinned || pinnedRow;
