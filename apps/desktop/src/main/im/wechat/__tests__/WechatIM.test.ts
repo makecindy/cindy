@@ -1266,6 +1266,35 @@ describe('WechatIM host boundary', () => {
     });
   });
 
+  it('keeps digit-prefixed WeChat question replies verbatim and maps only exact option numbers', () => {
+    const request = {
+      kind: 'ask_user_question' as const,
+      requestId: 'r-exact-option',
+      questions: [
+        {
+          question: '什么时候上线？',
+          options: [{ label: '今天' }, { label: '明天' }, { label: '取消上线' }],
+        },
+      ],
+    };
+
+    expect(__testing.parseWechatInteractionReply(request, '1')).toEqual({
+      kind: 'ask_user_question',
+      answers: { '什么时候上线？': '今天' },
+    });
+    expect(__testing.parseWechatInteractionReply(request, ' 2 ')).toEqual({
+      kind: 'ask_user_question',
+      answers: { '什么时候上线？': '明天' },
+    });
+
+    for (const verbatim of ['3 天后再上线', '1个都不要', '2点前必须完成', '1.5 小时后', '0', '99', '下周']) {
+      expect(__testing.parseWechatInteractionReply(request, verbatim)).toEqual({
+        kind: 'ask_user_question',
+        answers: { '什么时候上线？': verbatim },
+      });
+    }
+  });
+
   it('确认提示显示要执行的具体操作和审核原因', () => {
     const prompt = __testing.formatWechatInteractionPrompt({
       kind: 'permission',
