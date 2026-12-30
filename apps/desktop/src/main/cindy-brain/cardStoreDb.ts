@@ -70,6 +70,7 @@ export interface GhostCardRecord {
   html: string;
   height: number;
   v: number;
+  updatedAt?: number;
 }
 
 export async function getGhostCard(
@@ -84,6 +85,7 @@ export async function getGhostCard(
       html: ghostCards.html,
       height: ghostCards.height,
       v: ghostCards.v,
+      updatedAt: ghostCards.updatedAt,
     })
     .from(ghostCards)
     .where(eq(ghostCards.callId, callId))
@@ -103,6 +105,7 @@ export async function listGhostCardsBySession(
       html: ghostCards.html,
       height: ghostCards.height,
       v: ghostCards.v,
+      updatedAt: ghostCards.updatedAt,
     })
     .from(ghostCards)
     .where(eq(ghostCards.sessionId, sessionId));
@@ -110,7 +113,7 @@ export async function listGhostCardsBySession(
 
 export async function listTaskShortcutCards(sessionId: string, db: GhostCardDb = defaultDb()) {
   const recent = db.select({ callId: ghostCards.callId }).from(ghostCards)
-    .where(eq(ghostCards.sessionId, sessionId)).orderBy(desc(ghostCards.updatedAt)).limit(256);
+    .where(eq(ghostCards.sessionId, sessionId)).orderBy(desc(ghostCards.updatedAt), desc(sql`rowid`)).limit(256);
   return db.select({
     callId: ghostCards.callId, ghostId: ghostCards.ghostId, sessionId: ghostCards.sessionId, html: ghostCards.html,
   }).from(ghostCards).where(and(

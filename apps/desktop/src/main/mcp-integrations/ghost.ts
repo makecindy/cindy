@@ -1,6 +1,7 @@
 import { pendingUpdateForGhost } from '../plugin-market/pendingUpdateCore.js';
 import { EvaluationError } from '../cindy-evaluate/errors.js';
-import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { feedbackId, getPluginToolUi, parseFeedbackWrite, threadCursor } from '@cindy/plugin-protocol';
+import type { AuthorReply, AuthorReplyApproval, ReviewMarkReadInput, ReviewReadQuery } from '../plugin-contributions/apiCore.js';
 
 import { pluginToolVisible, compareCindyVersions, PLUGIN_UI_MIN_CINDY_VERSION } from '@cindy/plugin-protocol';
 
@@ -235,6 +236,9 @@ export interface ContributionSessionSource {
     listMyPlugins(input: { query: string; filter: MyPluginFilter; cursor?: string }): Promise<unknown>;
     myPluginDetail(pluginId: string, cursor?: string): Promise<unknown>;
     myPluginSubmission(pluginId: string, submissionId: string): Promise<unknown>;
+    readReviews(query: ReviewReadQuery): Promise<Record<string, unknown>>;
+    markReviewRead(input: ReviewMarkReadInput): Promise<boolean>;
+    replyToReview(input: AuthorReply, approve: AuthorReplyApproval): Promise<boolean>;
     myPluginReviewTarget(pluginId: string, releaseId: string): Promise<{ name: string; release: ContributionReleaseView }>;
     delistPlugin(input: DelistRequest): Promise<unknown>;
     cancelPluginReview(pluginId: string, release: { releaseId: string; sha256: string; revision: string }, confirmed: ContributionConfirmation): Promise<unknown>;
@@ -2346,13 +2350,133 @@ function getCindyGhostsMcpDeps(
     },
     async communityContribution(input) {
       try {
-        const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review', 'delist'].includes(input.action));
+        const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review', 'delist', 'reply-to-review', 'mark-review-read'].includes(input.action));
         const sourced = ports.contributionSource?.open({
           sessionId: authority.context.sessionId!, sessionInstanceId: authority.context.sessionInstanceId!,
           current: authority.current, assert: authority.assert, assertAccepted: authority.assertAccepted,
         });
         let result: unknown;
-        if (input.action === 'prepare') {
+        if (input.action === 'read-reviews') {
+          let query: ReviewReadQuery;
+          try {
+            const raw = input.query;
+            if (raw.action === 'inbox') {
+              if (raw.watch !== undefined && (typeof raw.watch !== 'string' || !raw.watch || raw.watch.length > 64)) {
+                return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+              }
+              query = raw.watch ? { action: 'inbox', watch: raw.watch } : { action: 'inbox' };
+            } else if (raw.action === 'mine') {
+              query = { action: 'mine', pluginId: feedbackId(raw.pluginId) };
+            } else if (raw.action === 'thread') {
+              if (raw.before && raw.after) return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+              query = {
+                action: 'thread',
+                pluginId: feedbackId(raw.pluginId),
+                reviewId: feedbackId(raw.reviewId),
+                ...(raw.before ? { before: threadCursor(raw.before) } : {}),
+                ...(raw.after ? { after: threadCursor(raw.after) } : {}),
+                ...(raw.recent !== undefined ? { recent: raw.recent } : {}),
+              };
+            } else {
+              if (raw.limit !== undefined && (!Number.isInteger(raw.limit) || raw.limit < 1 || raw.limit > 50)) {
+                return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+              }
+              query = {
+                action: 'list',
+                pluginId: feedbackId(raw.pluginId),
+                ...(raw.cursor ? { cursor: raw.cursor } : {}),
+                ...(raw.textOnly !== undefined ? { textOnly: raw.textOnly } : {}),
+                ...(raw.unreplied !== undefined ? { unreplied: raw.unreplied } : {}),
+                ...(raw.sort ? { sort: raw.sort } : {}),
+                ...(raw.limit !== undefined ? { limit: raw.limit } : {}),
+                ...(raw.includeThreads !== undefined ? { includeThreads: raw.includeThreads } : {}),
+              };
+            }
+          } catch { return { ok: false, errorCode: 'INVALID_ARGUMENT' }; }
+          result = sourced
+            ? await sourced.readReviews(query)
+            : await requireService('community').readReviews(query, authority.assert);
+        } else if (input.action === 'mark-review-read') {
+          let readInput: ReviewMarkReadInput;
+          try {
+            if (input.kind !== 'review' && input.kind !== 'reply') return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+            readInput = { pluginId: feedbackId(input.pluginId), kind: input.kind };
+          } catch { return { ok: false, errorCode: 'INVALID_ARGUMENT' }; }
+          const applied = sourced
+            ? await sourced.markReviewRead(readInput)
+            : await requireService('community').markReviewRead(readInput, authority.assert);
+          result = { read: applied };
+        } else if (input.action === 'reply-to-review') {
+          const [pluginId, id, revision, extra] = input.reviewRef.split('.');
+          let reply: AuthorReply;
+          try {
+            const parsed = parseFeedbackWrite({
+              action: 'message',
+              pluginId,
+              id,
+              revision,
+              messageId: randomUUID(),
+              text: input.text,
+              ...(input.anonymous !== undefined ? { anonymous: input.anonymous } : {}),
+            });
+            if (extra !== undefined || parsed.action !== 'message') return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+            reply = {
+              pluginId: parsed.pluginId,
+              id: parsed.id,
+              revision: parsed.revision,
+              text: parsed.text,
+              ...(parsed.anonymous !== undefined ? { anonymous: parsed.anonymous } : {}),
+            };
+          } catch { return { ok: false, errorCode: 'INVALID_ARGUMENT' }; }
+          const { sessionId, sessionInstanceId } = authority.context;
+          const toolName = 'ghost_reply_to_review';
+          const approve: AuthorReplyApproval = async (review, pluginName, role, anonymous) => {
+            await authority.assert();
+            const live = hostDeps.getLiveSessionGrantState?.(sessionId!, sessionInstanceId!);
+            if (!live?.isCurrent?.()) throwIpcError('PERMISSION_DENIED', 'Current task required');
+            if (live.permissionMode === 'bypassPermissions') return true;
+            const facts = {
+              plugin_id: pluginId,
+              ...(pluginName ? { plugin_name: pluginName } : {}),
+              review_id: id,
+              role,
+              ...(anonymous !== undefined ? { anonymous } : {}),
+              review,
+              text: reply.text,
+              public: true,
+            };
+            if (live.permissionMode === 'auto' && live.reviewAction) {
+              const decision = await live.reviewAction(toolAutoReviewAction(toolName, facts));
+              await authority.assert();
+              if (decision.verdict === 'block') throwIpcError('PERMISSION_DENIED', 'Review reply denied');
+              if (decision.verdict === 'allow') return true;
+            }
+            if (!hostDeps.requestHostPermission) throwIpcError('PRECONDITION_FAILED', 'Reply confirmation unavailable');
+            const titleKey = role === 'author'
+              ? 'settings.ghosts.reviews.authorReply'
+              : role === 'reviewer'
+                ? 'settings.ghosts.reviews.reviewerFollowUp'
+                : 'settings.ghosts.reviews.reply';
+            const identityNote = role === 'user'
+              ? (anonymous === false ? t('issueAgent.confirm.publicNameLabel') : t('settings.ghosts.reviews.anonymousAuthor'))
+              : undefined;
+            const decision = await hostDeps.requestHostPermission(sessionId!, sessionInstanceId!, {
+              kind: 'permission', requestId: randomUUID(), toolName, input: facts,
+              title: [t(titleKey), pluginName].filter(Boolean).join(' · '),
+              description: [
+                `${t('settings.ghosts.reviews.tab')} · ${review}`,
+                `${t('settings.ghosts.reviews.reply')} · ${reply.text}`,
+                [identityNote, t('settings.ghosts.reviews.replyReview')].filter(Boolean).join(' · '),
+              ].join('\n\n'),
+              metadata: { hostOwnedConfirmation: 'plugin_contribution' },
+            }, AbortSignal.timeout(HOST_CONFIRM_TIMEOUT_MS));
+            return decision?.kind === 'permission' && decision.behavior === 'allow';
+          };
+          const applied = sourced ? await sourced.replyToReview(reply, approve)
+            : await requireService('community').replyToReview(reply, approve, authority.assert);
+          if (!applied) return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+          result = { status: 'pending' };
+        } else if (input.action === 'prepare') {
           const resolved = resolveInstalledGhost(getGhostManager().list(), input.ghostId, input.namespace);
           if (resolved.status !== 'unique') return { ok: false, errorCode: resolved.status === 'ambiguous' ? 'GHOST_AMBIGUOUS' : 'GHOST_NOT_FOUND' };
           result = sourced
@@ -3859,7 +3983,7 @@ function getCindyGhostsMcpDeps(
           ok: true,
           transferId: started.transferId,
           uploadId: started.uploadId,
-          note: '已开始发布并弹出确认屏。用 ghost_forge_publish_status 查询进度;用户取消或确认后才会继续传输。',
+          note: '已开始处理发布请求。默认沿用当前可见范围，首次发布、无法读取范围或要求调整时会显示确认屏。用 ghost_forge_publish_status 查询进度和审核状态。',
         };
       } catch (err) {
         releaseForgePackStaging(ticket.stagingPath);
