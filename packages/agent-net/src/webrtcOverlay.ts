@@ -842,7 +842,7 @@ export class AgentNetWebRtcOverlay {
         if (attempt && attempt.open && this.options.role === 'initiator') {
           const replaceProbe = attempt.pingTimeout !== null || attempt.pendingPings.size > 0;
           this.resetPathProbes(attempt);
-          if (peer.active) attempt.baselineRelayRttMs = peer.port.relayRttMs();
+          attempt.baselineRelayRttMs = null;
           if (replaceProbe) this.sendPing(peer, attempt);
         }
       }

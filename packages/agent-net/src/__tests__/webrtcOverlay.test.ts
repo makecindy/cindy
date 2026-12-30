@@ -3909,10 +3909,13 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           }
           expect(overlay.rttMs('peer')).toBe(scenario === 'in-flight retry' ? 5 : 100);
           pongs.shift()!();
+          expect(overlay.rttMs('peer')).toBe(105);
           expect(overlay.isActive('peer')).toBe(true);
-          await vi.advanceTimersByTimeAsync(5_000);
-          pongs.shift()!();
-          expect(overlay.isActive('peer')).toBe(false);
+          await vi.advanceTimersByTimeAsync(5_045);
+          pongs.pop()!();
+          for (const late of pongs) late();
+          expect(overlay.rttMs('peer')).toBe(150);
+          expect(overlay.isActive('peer')).toBe(true);
         } finally {
           overlay.close();
           vi.useRealTimers();
@@ -3920,13 +3923,12 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       },
     );
 
-    it('downgrades active webrtc(direct) after repeated slow pongs but refreshes its relay baseline on network reset', async () => {
+    it('downgrades active webrtc(direct) after repeated slow pongs but discards the relay baseline on a full network reset', async () => {
       vi.useFakeTimers();
       try {
         let clock = 1_000;
         let pingDelayMs = 5;
         let directPreferred = false;
-        let relayRttMs = 10;
         const logs: Array<{ level: 'info' | 'warn'; message: string }> = [];
         const responderActiveEvents: Array<boolean> = [];
         let pendingRespond: Array<() => void> = [];
@@ -3983,11 +3985,11 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           },
         };
 
-        const runCase = async (preferDirect: boolean, resetNetwork = false) => {
+        const runCase = async (preferDirect: boolean, reset: 'none' | 'soft' | 'full' = 'none') => {
           logs.length = 0;
           responderActiveEvents.length = 0;
           directPreferred = preferDirect;
-          relayRttMs = 10;
+          const relayRttMs = vi.fn(() => 10);
           pingDelayMs = 5;
           const initiator = new AgentNetWebRtcOverlay({
             runtime: initiatorRuntime,
@@ -4009,7 +4011,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
             initiator.attachPeer('peer-degrade', {
               sendControl: (m) => responder.onControl('peer-degrade', m),
               deliverDatagram: () => {},
-              relayRttMs: () => relayRttMs,
+              relayRttMs,
               isDirectPreferred: () => directPreferred,
             });
             responder.attachPeer('peer-degrade', {
@@ -4022,9 +4024,10 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
             expect(initiator.isActive('peer-degrade')).toBe(true);
             expect(logs.some((l) => l.message.includes('agent-net webrtc(direct) active') && l.message.includes('pair=srflx-srflx'))).toBe(true);
             expect(logs.some((l) => l.message.includes('agent-net webrtc(direct) responder active') && l.message.includes('pair=srflx-srflx'))).toBe(true);
-            if (resetNetwork) {
-              relayRttMs = 500;
-              initiator.networkChanged({ resetBackoff: true });
+            relayRttMs.mockReturnValue(5);
+            relayRttMs.mockClear();
+            if (reset !== 'none') {
+              initiator.networkChanged({ resetBackoff: reset === 'full' });
             }
 
             pingDelayMs = 120;
@@ -4045,7 +4048,8 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
             pingDelayMs = 125;
             clock += 1_000;
             await vi.advanceTimersByTimeAsync(1_200);
-            if (preferDirect || resetNetwork) {
+            expect(relayRttMs).not.toHaveBeenCalled();
+            if (preferDirect || reset === 'full') {
               expect(initiator.isActive('peer-degrade')).toBe(true);
             } else {
               expect(initiator.isActive('peer-degrade')).toBe(false);
@@ -4060,7 +4064,8 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
 
         await runCase(false);
         await runCase(true);
-        await runCase(false, true);
+        await runCase(false, 'soft');
+        await runCase(false, 'full');
       } finally {
         vi.useRealTimers();
       }
