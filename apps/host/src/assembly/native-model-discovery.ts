@@ -247,7 +247,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
 
   async function hydrateAnthropicCache(generation: number): Promise<void> {
     if (!ownerCurrent() || generation !== ports.holdGeneration()) return;
-    if (readPool('anthropic')) hadClaudePool = true;
+    hadClaudePool = Boolean(readPool('anthropic'));
     if (!hasClaudeAccountConnected(true)) {
       if (!hasAnySigningIn('anthropic') && anthropicDiscovery.hasDiscoveredModels()) await anthropicDiscovery.clear(false);
       return;
@@ -296,6 +296,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
         if (writable()) {
           await saveCodexModelSnapshot('default', currentKey, { models: resolved, confirmedAt: Date.now() }, () =>
             writable() && ports.holdGeneration() === generation && codexAuthEpoch === epoch).catch(() => undefined);
+          if (!stillCurrent()) return;
         }
       }
       applyCodexMainModels(resolved, 'cache', allowShrink);
@@ -326,7 +327,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
         if (restoredModels.length === 0 || (cacheMtime > 0 && cacheMtime > (restored?.confirmedAt ?? 0))) {
           const fallback = await readCodexDiscoveredModelsFromHome(ports.codexHome(), isBound('openai')).catch(() => null);
           if (!stillCurrent()) return;
-          if (fallback?.length) restoredModels = fallback;
+          if (fallback?.length && (restoredModels.length === 0 || fallback.length >= restoredModels.length)) restoredModels = fallback;
         }
       }
       if (restoredModels.length > 0) {
@@ -642,6 +643,8 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       if (readPool('openai')) {
         cancel('openai');
         codexAuthEpoch += 1;
+        if (lastCodexAccountKey) retiredCodexKey = lastCodexAccountKey;
+        lastCodexAccountKey = undefined;
         codexPoolSnapshots.delete('default');
         codexPoolAuth.delete('default');
         const mergedMain = readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true });
@@ -746,12 +749,14 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
     const epoch = codexAuthEpoch;
     const applyPooledDefault = (accountKey: string) => {
       if (!writable() || ports.holdGeneration() !== gen || codexAuthEpoch !== epoch) return;
+      const prev = codexPoolSnapshots.get('default');
+      const nextModels = prev?.accountKey === accountKey && prev.models.length > mapped.length ? prev.models : mapped;
       codexPoolAuth.set('default', { authenticated: true, accountKey });
-      codexPoolSnapshots.set('default', { accountKey, models: mapped, probedInSession: true });
+      codexPoolSnapshots.set('default', { accountKey, models: nextModels, probedInSession: true });
       pendingDefaultCodexSnapshotSave = saveCodexModelSnapshot(
         'default',
         accountKey,
-        { models: mapped, confirmedAt: Date.now() },
+        { models: nextModels, confirmedAt: Date.now() },
         () => writable() && ports.holdGeneration() === gen && codexAuthEpoch === epoch,
       ).then(() => undefined, () => undefined);
       const mergedMain = readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true });
@@ -762,8 +767,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       }
     };
     const knownKey = codexPoolAuth.get('default')?.accountKey
-      ?? ports.subscriptionAccounts?.()?.facts.known('openai', 'default')?.accountKey
-      ?? lastCodexAccountKey;
+      ?? ports.subscriptionAccounts?.()?.facts.known('openai', 'default')?.accountKey;
     if (knownKey) {
       applyPooledDefault(knownKey);
       return true;
@@ -828,6 +832,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       const prevEmail = lastClaudeEmail;
       resumedGeneration = undefined;
       clearPoolState();
+      hadClaudePool = Boolean(readPool('anthropic'));
       await ports.readClaudeCliStatus?.(true).catch(() => undefined);
       if (!writable() || ports.holdGeneration() !== gen) return;
       const nextEmail = peekClaudeCliLoginStatus()?.email;
