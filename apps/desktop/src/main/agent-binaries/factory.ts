@@ -19,8 +19,9 @@ import {
   prefetchBinaryDownload,
 } from './download-cache.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
-import { download, DownloadError, type ProgressEvent } from '../downloader/index.js';
+import { download, DownloadError, type DownloadErrorCode, type ProgressEvent } from '../downloader/index.js';
 import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
+import { decideResumeOffset, deleteMeta, deletePart } from '../downloader/resume.js';
 import {
   fetchManifest,
   getCachedManifest,
@@ -106,6 +107,24 @@ function cleanupOldVersions(installSubdir: string, keepVersion: string): void {
       }
     }
   } catch { }
+}
+
+const RESUMABLE_DOWNLOAD_ERRORS: ReadonlySet<DownloadErrorCode> = new Set([
+  'NETWORK',
+  'TIMEOUT',
+  'HTTP_4XX',
+  'HTTP_5XX',
+  'ABORTED',
+]);
+
+function removePartialDownloads(installSubdir: string, archiveName: string, keepVersion?: string): void {
+  const root = getInstallRoot(installSubdir);
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === keepVersion) continue;
+    const archive = path.join(root, entry.name, archiveName);
+    deletePart(archive);
+    deleteMeta(archive);
+  }
 }
 
 async function decompressGz(srcGz: string, destBin: string): Promise<void> {
@@ -258,6 +277,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
     prepare: (opts) => exclusivelyPrepare(opts, async () => {
       const onProgress = opts?.onProgress;
       let failedInstallDirectory: string | undefined;
+      let canResumeDownload: (() => boolean) | undefined;
       let preparedUpdateFallback: { version: string; binaryPath: string } | undefined;
       try {
         const binaryName = deriveBinaryName();
@@ -360,9 +380,11 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
 
         const url = resolveVendorAssetUrl(getBaseUrl(), asset);
         const useGzMid = config.artifact.kind === 'gz' && asset.file.endsWith('.gz');
-        const downloadDest = config.artifact.kind === 'tar-gz-dir'
-          ? path.join(versionDir, `${binaryName}.dist.tar.gz`)
-          : path.join(versionDir, useGzMid ? `${binaryName}.gz` : binaryName);
+        const archiveName = config.artifact.kind === 'tar-gz-dir'
+          ? `${binaryName}.dist.tar.gz`
+          : useGzMid ? `${binaryName}.gz` : binaryName;
+        const downloadDest = path.join(versionDir, archiveName);
+        const sha256 = asset.sha256.toLowerCase();
 
         const prepared = await copyPreparedBinaryDownload(config.vendorKey, asset, downloadDest, opts?.signal);
         if (!prepared && usableLocal) {
@@ -371,6 +393,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           return { ready: true, binaryPath: usableLocal.binaryPath };
         }
         if (!prepared && opts?.allowDownload === false) throw new Error('prepared_download_unavailable');
+        removePartialDownloads(config.installSubdir, archiveName, prepared ? undefined : asset.version);
         const reporter = createDownloadProgressReporter({
           initialPhase: 'downloading',
           total: asset.size,
@@ -380,10 +403,11 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
               emit({ status: 'verifying', download: progress }, onProgress);
           },
         });
+        if (!prepared) canResumeDownload = () => decideResumeOffset(downloadDest, url, asset.size, sha256) !== null;
         if (!prepared) await download({
           url,
           targetPath: downloadDest,
-          sha256: asset.sha256.toLowerCase(),
+          sha256,
           expectedSize: asset.size,
           signal: opts?.signal,
           retry: config.optionalAsset ? { maxAttempts: 1 } : undefined,
@@ -402,6 +426,8 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           onRetry: reporter.callbacks.onRetry,
           onVerifying: reporter.callbacks.onVerifying,
         });
+
+        canResumeDownload = undefined;
 
         emit({ status: 'extracting' }, onProgress);
         switch (config.artifact.kind) {
@@ -448,7 +474,10 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         return { ready: true, binaryPath: finalBinPath };
 
       } catch (err) {
-        if (failedInstallDirectory) {
+        const keepPartialDownload = err instanceof DownloadError
+          && RESUMABLE_DOWNLOAD_ERRORS.has(err.code)
+          && canResumeDownload?.() === true;
+        if (failedInstallDirectory && !keepPartialDownload) {
           try { fs.rmSync(failedInstallDirectory, { recursive: true, force: true }); } catch { }
         }
         const message = err instanceof Error ? err.message : String(err);

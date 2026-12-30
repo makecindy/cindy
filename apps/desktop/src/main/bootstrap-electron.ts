@@ -1458,6 +1458,7 @@ import {
   configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
 import { isManagedCliKind } from './agent-binaries/disabledEnginesCore.js';
+import { createManagedCliOperations } from './agent-binaries/managedCliOperationsCore.js';
 import { createInitialEngineChoiceRunner } from './agent-binaries/initialEngineChoiceCore.js';
 import {
   openInitialEngineRootDialog,
@@ -9154,12 +9155,20 @@ const registerIpcHandlers = () => {
         }
       });
     }
-    const managedCliInFlight = new Map<'claude-code' | 'codex', Promise<{
-      disabled: boolean;
-      lockedByEnv: boolean;
-      cleanupIncomplete?: boolean;
-      hasResidualFiles?: boolean;
-    }>>();
+    const managedCliOperations = createManagedCliOperations({
+      isEnvDisabled: isManagedCliEnvDisabled,
+      setDisabled: setManagedCliDisabled,
+      hasResidualFiles: hasResidualManagedCliFiles,
+      install: installManagedCli,
+      uninstall: uninstallManagedCli,
+      abortBackgroundUpdate: abortBinaryBackgroundUpdate,
+      stopRuntime: stopLocalManagedCliRuntime,
+      clearVersionCache: clearBinaryVersionCache,
+      notifyChanged: async (kind) => {
+        await (kind === 'claude-code' ? broadcastClaudeAuthStateChanged() : broadcastCodexAuthStateChanged());
+        noteModelAccessAgentBinariesReady();
+      },
+    });
     ipcMain.handle('engine-root:managed-cli', async (event, kind: unknown, action: unknown) => {
       assertTrustedAppRendererEvent(event);
       if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'uninstall' && action !== 'install')) {
@@ -9173,58 +9182,7 @@ const registerIpcHandlers = () => {
           hasResidualFiles: disabled ? hasResidualManagedCliFiles(kind) : false,
         };
       }
-      const existing = managedCliInFlight.get(kind);
-      if (existing) {
-        throwIpcError('PRECONDITION_FAILED', 'managed cli operation already in progress');
-      }
-      const task = (async () => {
-        if (action === 'uninstall') {
-          setManagedCliDisabled(kind, true);
-          await abortBinaryBackgroundUpdate(kind);
-          await stopLocalManagedCliRuntime(kind);
-          clearBinaryVersionCache();
-          const result = await uninstallManagedCli(kind);
-          const cleanupIncomplete = result.failures.length > 0;
-          if (cleanupIncomplete) {
-            console.warn('Managed CLI uninstall incomplete', {
-              kind,
-              failedCount: result.failures.length,
-              reasons: result.failures.map(({ targetKind, stage, code }) => ({ targetKind, stage, code })),
-            });
-          }
-          await (kind === 'claude-code' ? broadcastClaudeAuthStateChanged() : broadcastCodexAuthStateChanged());
-          noteModelAccessAgentBinariesReady();
-          return {
-            disabled: true,
-            lockedByEnv: isManagedCliEnvDisabled(kind),
-            cleanupIncomplete,
-            hasResidualFiles: cleanupIncomplete || hasResidualManagedCliFiles(kind),
-          };
-        }
-        if (isManagedCliEnvDisabled(kind)) {
-          throwIpcError('PRECONDITION_FAILED', 'engine disabled by environment');
-        }
-        const prepared = await installManagedCli(kind, AbortSignal.timeout(180_000));
-        if (!prepared.ready) {
-          console.warn('Managed CLI install failed', { kind, error: prepared.error ?? 'unknown' });
-          throwIpcError('INTERNAL', 'managed cli install failed');
-        }
-        clearBinaryVersionCache();
-        await (kind === 'claude-code' ? broadcastClaudeAuthStateChanged() : broadcastCodexAuthStateChanged());
-        noteModelAccessAgentBinariesReady();
-        return {
-          disabled: false,
-          lockedByEnv: false,
-          cleanupIncomplete: false,
-          hasResidualFiles: false,
-        };
-      })().finally(() => {
-        if (managedCliInFlight.get(kind) === task) {
-          managedCliInFlight.delete(kind);
-        }
-      });
-      managedCliInFlight.set(kind, task);
-      return task;
+      return managedCliOperations.run(kind, action);
     });
   }
 
