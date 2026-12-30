@@ -6,7 +6,7 @@ import {
   PLUGIN_PAGE_MAX_MESSAGE_BYTES,
   isPluginPageSurface,
   parsePluginMobileDeclaration,
-  type PluginComputerPreview,
+  type PluginComputerPreviewIntent,
   type PluginPageDocument,
   type PluginPagePoll,
   type PluginPageSurface,
@@ -545,7 +545,7 @@ export class MobilePluginPages {
     pluginId: string,
     intent:
       | { kind: 'task'; taskId: string }
-      | { kind: 'preview'; url: string; computer?: PluginComputerPreview }
+      | { kind: 'preview'; url: string; computer?: PluginComputerPreviewIntent }
       | { kind: 'schedule'; name: string; prompt: string; intervalMs?: number }
       | { kind: 'media'; path: string; mediaKind: 'image' | 'video' },
   ): boolean {
@@ -565,7 +565,7 @@ export class MobilePluginPages {
       return false;
     }
   }
-  presentPreview(pageId: string, pluginId: string, { url, computer }: { url?: string; computer?: PluginComputerPreview }): 'computer' | 'page' | null {
+  presentPreview(pageId: string, pluginId: string, { url, computer }: { url?: string; computer?: PluginComputerPreviewIntent }): 'computer' | 'page' | null {
     const page = this.source(pageId);
     const forComputer = computer && page && this.deps.opensComputerPreview?.(page.controller) ? computer : undefined;
     const address = url ?? forComputer?.url;

@@ -520,7 +520,7 @@ describe('mobile plugin pages', () => {
     expect(h.service.notify(page.pageId, 'practice', 'Foreground toast')).toBe(true);
   });
   it('offers the computer page only to a controller that can open it', async () => {
-    const computer = { url: 'http://localhost:8792/_studio/', slot: 'studio' };
+    const computer = { url: 'http://localhost:8792/_studio/', slot: 'studio', sessionId: 'preview-task' };
     const url = 'http://127.0.0.1:8792/_m/index.html';
     const intents = async (capable: boolean, preview: { url?: string; computer?: typeof computer }) => {
       const h = setup({ opensComputerPreview: () => capable }), page = await h.open();

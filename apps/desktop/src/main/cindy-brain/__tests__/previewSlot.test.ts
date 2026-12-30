@@ -192,11 +192,12 @@ describe('previewSlot · 在用户正在用的电脑上打开', () => {
     const { slot, deps } = makeSlot({ getGhost: loopbackGhost, openMobile, remember });
     const computer = { url: studio, sessionId: 'task-1', slot: 'studio', reload: true, pauseWhenHidden: true, linkedOrigins };
     const url = 'http://127.0.0.1:8792/_m/index.html';
-    expect(slot.handleRequest('preview-ghost', { url, mobilePageId: 'page-1', computer })).toEqual({ ok: true, openedOn: 'computer' });
-    expect(openMobile).toHaveBeenLastCalledWith('page-1', 'preview-ghost', { url, computer: { url: studio, slot: 'studio', reload: true, pauseWhenHidden: true } });
+    expect(slot.handleRequest('preview-ghost', { url, sessionId: 'card-task', mobilePageId: 'page-1', computer })).toEqual({ ok: true, openedOn: 'computer' });
+    expect(remember).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'task-1', url: studio }));
+    expect(openMobile).toHaveBeenLastCalledWith('page-1', 'preview-ghost', { url, computer: { url: studio, sessionId: 'task-1', slot: 'studio', reload: true, pauseWhenHidden: true } });
     openMobile.mockReturnValue('page');
     expect(slot.handleRequest('preview-ghost', { mobilePageId: 'page-1', computer })).toEqual({ ok: true });
-    expect(openMobile).toHaveBeenLastCalledWith('page-1', 'preview-ghost', { computer: { url: studio, slot: 'studio', reload: true, pauseWhenHidden: true } });
+    expect(openMobile).toHaveBeenLastCalledWith('page-1', 'preview-ghost', { computer: { url: studio, sessionId: 'task-1', slot: 'studio', reload: true, pauseWhenHidden: true } });
     expect(remember).toHaveBeenCalledTimes(2);
     openMobile.mockReturnValue(null);
     expect(slot.handleRequest('preview-ghost', { mobilePageId: 'page-1', computer })).toMatchObject({ errorCode: 'HOST_NOT_READY' });

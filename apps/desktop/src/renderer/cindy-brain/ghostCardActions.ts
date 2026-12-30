@@ -7,7 +7,7 @@ import {
   type PluginNativeIntent,
   type PluginPageConfirm,
   type PluginPagePoll,
-  parsePluginComputerPreview,
+  parsePluginComputerPreviewIntent,
 } from '@cindy/device-link';
 import { readGhostCardFormChange } from '@cindy/maker-shared/ghost-card-form';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -410,12 +410,12 @@ async function openRemoteCardPreview(lease: Lease, intent: PreviewIntent): Promi
     void invokePlugin(lease.deviceId, lease.pluginId, 'intent:ack', { pageId: lease.pageId, intentId: intent.id }).catch(() => undefined);
   };
   if (!isCardInteractionCurrent(lease)) return;
-  const computer = parsePluginComputerPreview(intent.computer);
+  const computer = parsePluginComputerPreviewIntent(intent.computer);
   if (computer) {
     lease.previewIntents.set(intent.id, 'handled');
     const result = await openRemoteComputerPreview({
       deviceId: lease.deviceId, sessionId, pluginId: lease.pluginId, name: intent.ghostName, preview: computer,
-      fromCard: { isCurrent: () => isCardInteractionCurrent(lease) },
+      fromCard: { isCurrent: () => isCardInteractionCurrent(lease), tunnelSessionId: computer.sessionId },
     });
     if (result.status !== 'failed' || intent.url === computer.url) {
       ack();

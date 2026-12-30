@@ -353,7 +353,9 @@ describe('remote plugin cards', () => {
     else await expect(fetchPreview()).rejects.toThrow('Expired interaction page');
   });
 
-  it.each(['tunnel', 'phone page', 'nothing'] as const)('opens the computer page of a preview through the %s', async (route) => {
+  it.each(['tunnel', 'other task', 'phone page', 'nothing'] as const)('opens the computer page of a preview through the %s', async (route) => {
+    const previewSessionId = route === 'other task' ? 'preview-task' : undefined;
+    const usesTunnel = route === 'tunnel' || route === 'other task';
     vi.useFakeTimers();
     sidebar.open.mockClear();
     setDataOwnerGeneration('preview-owner', 3);
@@ -362,11 +364,11 @@ describe('remote plugin cards', () => {
     const intent = {
       id: 'intent-1', kind: 'preview', pluginId: 'taptap-play', ghostName: 'TapTap Play',
       url: route === 'phone page' ? 'http://127.0.0.1:8792/_m/index.html' : studio,
-      computer: { url: studio, slot: 'studio', reuseExisting: true, reload: true },
+      computer: { url: studio, ...(previewSessionId ? { sessionId: previewSessionId } : {}), slot: 'studio', reuseExisting: true, reload: true },
     };
     const page = { url: 'http://cindy-1.localhost:5/__cindy/open/t', pageUrl: 'http://cindy-1.localhost:5/_studio/?game=1' };
     const openWebPage = vi.fn(async () => {
-      if (route !== 'tunnel') throw new Error('[WEB_TUNNEL_UNREACHABLE] nothing answers');
+      if (!usesTunnel) throw new Error('[WEB_TUNNEL_UNREACHABLE] nothing answers');
       return page;
     });
     const openRemotePreview = vi.fn(async () => ({ ok: true as const, url: 'http://127.0.0.1:5555/token/' }));
@@ -385,9 +387,9 @@ describe('remote plugin cards', () => {
     await dispatchGhostCardAction('preview-card', 'open_phone');
     await vi.advanceTimersByTimeAsync(3_000);
 
-    expect(openWebPage).toHaveBeenCalledExactlyOnceWith({ deviceId: 'host', sessionId: 'session', url: studio, pluginPreview: true });
+    expect(openWebPage).toHaveBeenCalledExactlyOnceWith({ deviceId: 'host', sessionId: previewSessionId ?? 'session', url: studio, pluginPreview: true });
     expect(openRemotePreview).toHaveBeenCalledTimes(route === 'phone page' ? 1 : 0);
-    if (route === 'tunnel') {
+    if (usesTunnel) {
       expect(sidebar.open).toHaveBeenCalledExactlyOnceWith('session', page.url, {
         instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 },
         slot: 'studio', reuseExisting: true, reload: true, pageUrl: page.pageUrl, remoteCard: 'external',

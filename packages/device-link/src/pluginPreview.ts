@@ -14,6 +14,10 @@ export interface PluginComputerPreview {
   pauseWhenHidden?: true;
 }
 
+export interface PluginComputerPreviewIntent extends PluginComputerPreview {
+  sessionId?: string;
+}
+
 export interface PluginPreviewOpenPush {
   sessionId: string;
   pluginId: string;
@@ -45,6 +49,14 @@ export function parsePluginComputerPreview(value: unknown): PluginComputerPrevie
     ...(root.reload === true ? { reload: true } : {}),
     ...(root.pauseWhenHidden === true ? { pauseWhenHidden: true } : {}),
   };
+}
+
+export function parsePluginComputerPreviewIntent(value: unknown): PluginComputerPreviewIntent | null {
+  const preview = parsePluginComputerPreview(value);
+  if (!preview) return null;
+  const sessionId = record(value)?.sessionId;
+  if (sessionId === undefined) return preview;
+  return typeof sessionId === 'string' && SESSION_ID.test(sessionId) ? { ...preview, sessionId } : null;
 }
 
 export function parsePluginPreviewOpenPush(value: unknown): PluginPreviewOpenPush | null {

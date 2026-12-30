@@ -21,7 +21,7 @@ export interface RemoteComputerPreview {
   pluginId: string;
   name: string;
   preview: PluginComputerPreview;
-  fromCard?: { isCurrent(): boolean };
+  fromCard?: { isCurrent(): boolean; tunnelSessionId?: string };
 }
 
 export type RemoteComputerPreviewResult = { status: 'opened' | 'skipped' } | { status: 'failed'; message: string };
@@ -39,7 +39,7 @@ export async function openRemoteComputerPreview(target: RemoteComputerPreview): 
   let page: { url: string; pageUrl?: string } = { url: preview.url };
   if (webTunnelAddress(preview.url)) {
     try {
-      page = await window.electronAPI.deviceLink.openWebPage({ deviceId, sessionId, url: preview.url, pluginPreview: true });
+      page = await window.electronAPI.deviceLink.openWebPage({ deviceId, sessionId: fromCard?.tunnelSessionId ?? sessionId, url: preview.url, pluginPreview: true });
     } catch (error) {
       return { status: 'failed', message: remoteWebPageFailure(error, deviceId, i18n.t) };
     }

@@ -2,6 +2,7 @@ import {
   parseWebTunnelLinkedOrigins,
   webTunnelAddress,
   type PluginComputerPreview,
+  type PluginComputerPreviewIntent,
   type PluginPreviewOpenPush,
 } from '@cindy/device-link';
 import {
@@ -36,7 +37,7 @@ export interface GhostPreviewRecord {
 export interface PreviewSlotDeps {
   getGhost(id: string): InstalledGhost | null;
   broadcast(payload: GhostPreviewOpenPush): boolean;
-  openMobile?(pageId: string, ghostId: string, preview: { url?: string; computer?: PluginComputerPreview }): 'computer' | 'page' | null;
+  openMobile?(pageId: string, ghostId: string, preview: { url?: string; computer?: PluginComputerPreviewIntent }): 'computer' | 'page' | null;
   openOnSourceComputer?(push: PluginPreviewOpenPush): boolean;
   remember?(record: GhostPreviewRecord): void;
   focusedSessionId(): string | null;
@@ -129,7 +130,8 @@ export class GhostPreviewSlot {
     const page = computer && request.url === undefined ? null : readPage(ghost.manifest, request);
     if (page && 'ok' in page) return page;
     const computerSessionId = computer?.sessionId ?? page?.sessionId;
-    if (computer && !computerSessionId) return fail('INVALID_REQUEST', 'computer 需要 sessionId');
+    const computerIntent = computer && computerSessionId ? { ...computer.preview, sessionId: computerSessionId } : null;
+    if (computer && !computerIntent) return fail('INVALID_REQUEST', 'computer 需要 sessionId');
 
     const now = this.deps.now?.() ?? Date.now();
     const last = this.lastAttemptAt.get(ghostId);
@@ -139,10 +141,10 @@ export class GhostPreviewSlot {
     }
 
     if (pageId !== undefined) {
-      if (computer) this.remember(ghost, { ...computer, sessionId: computerSessionId });
+      if (computer && computerIntent) this.remember(ghost, { ...computer, sessionId: computerIntent.sessionId });
       const opened = this.deps.openMobile?.(pageId, ghostId, {
         ...(page ? { url: page.preview.url } : {}),
-        ...(computer ? { computer: computer.preview } : {}),
+        ...(computerIntent ? { computer: computerIntent } : {}),
       });
       if (!opened) return fail('HOST_NOT_READY', 'The originating mobile page is unavailable');
       return { ok: true, ...(opened === 'computer' ? { openedOn: opened } : {}) };
