@@ -2862,9 +2862,16 @@ function CCAgentSessionContent({
     if (activeQueueComposerEdit) locked.add(activeQueueComposerEdit.clientId);
     return manualQueueMergeRunLengths(pendingQueue, locked);
   }, [readOnly, remoteDeviceId, queueAbortPending, queueInteractionLocks, queueEditLocks, steeringQueueClientIds, activeQueueComposerEdit, pendingQueue]);
+  const compactedRemoteTurn = !agentStatus.isRunning && isPluginEngineKind(session?.agentKind)
+    && remoteConn === 'connected' && remoteSessionActivity?.phase === 'running'
+    && !pendingPermission && !pendingAskUser
+    && messages.findLast((message) =>
+      (message.role === 'user' && message.delivery !== 'steer') ||
+      (message.systemCardType === 'compact' && message.systemCardData?.trigger === 'auto'),
+    )?.systemCardType === 'compact';
   const { queuedWaiting, visible: composerRuntimeVisible } = resolveComposerRuntimeStatus({
     pendingPlanReview: Boolean(pendingPlanReview),
-    isRunning: agentStatus.isRunning,
+    isRunning: agentStatus.isRunning || compactedRemoteTurn,
     reconnecting: activeReconnect !== null,
     waitingRemoteStart,
     backgroundTasksActive,
@@ -2882,6 +2889,9 @@ function CCAgentSessionContent({
       : t('ccAgent.agentStatus.waitingWorkflow')
     : waitingRemoteStart ? 'Waiting for remote response'
     : queuedWaiting ? t('newChat.pendingQueue.queued')
+    : compactedRemoteTurn && !backgroundTasksActive
+      ? remoteSessionActivity.workingPhase === 'thinking' ? 'Thinking...'
+        : remoteSessionActivity.workingPhase === 'replying' ? 'Generating...' : 'Working...'
     : remoteResponsePendingStatus(
         agentStatus.status, statusAgentDeviceId, agentStatus.isRunning,
         messages,
