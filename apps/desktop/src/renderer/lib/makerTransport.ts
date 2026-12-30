@@ -28,6 +28,7 @@ import {
 } from '../../shared/messageNavIndex';
 import type { TurnChangeSetUpdatedPayload } from '../../shared/turnChangeSet';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest, LocalPluginConnectionRequest } from '../../shared/pluginOauth';
+import { toRemoteInputInvokeArgs } from '../../shared/remoteInputWire';
 import {
   INPUT_HANDOFF_ACTION_ID,
   INPUT_HANDOFF_GHOST_ID,
@@ -215,7 +216,7 @@ export interface RoutableMaker {
 }
 
 function invokeRemote(deviceId: string, channel: string, args: unknown[]): Promise<unknown> {
-  return window.electronAPI.deviceLink.invoke(deviceId, channel, args);
+  return window.electronAPI.deviceLink.invoke(deviceId, channel, toRemoteInputInvokeArgs(channel, args));
 }
 
 type SetModelArgs = Parameters<FullMaker['setModel']>;
@@ -360,10 +361,14 @@ export function makerApiFor(sessionId: string): RoutableMaker {
   return deviceId ? makerApiForDevice(deviceId) : window.electronAPI.maker;
 }
 
+export function prewarmSessionOnDevice(deviceId: string, sessionId: string, createOpts: unknown): Promise<unknown> {
+  return invokeRemote(deviceId, 'maker:session:prewarm', [sessionId, createOpts]);
+}
+
 export function prewarmSessionFor(sessionId: string, createOpts: unknown): Promise<unknown> {
   const deviceId = getSessionDeviceId(sessionId);
   if (isSharedTaskPeer(deviceId)) return Promise.resolve(undefined);
-  if (deviceId) return invokeRemote(deviceId, 'maker:session:prewarm', [sessionId, createOpts]);
+  if (deviceId) return prewarmSessionOnDevice(deviceId, sessionId, createOpts);
   return window.electronAPI.maker.prewarmSession?.(sessionId, createOpts) ?? Promise.resolve(undefined);
 }
 
@@ -446,9 +451,13 @@ export async function getSessionTurnActiveOn(
   return (await invokeRemote(deviceId, 'maker:session-in-turn', [sessionId])) === true;
 }
 
+let nextLatestPageWriteSeq = 0;
+const latestPageWriteSeq = new Map<string, number>();
+
 export function listMessagesFor(
   sessionId: string,
   opts?: { limit?: number; before?: string; beforeTs?: number },
+  shouldPersistCache?: () => boolean,
 ): Promise<Message[]> {
   const deviceId = getSessionDeviceId(sessionId);
   if (!deviceId) return messageService.list(sessionId, opts);
@@ -456,25 +465,39 @@ export function listMessagesFor(
     Message[]
   >;
   if (!opts?.before && opts?.beforeTs == null) {
+    const writeSeq = ++nextLatestPageWriteSeq;
+    latestPageWriteSeq.set(sessionId, writeSeq);
     const invalidationAtStart = sessionCacheInvalidationToken(sessionId);
     const mainInvalidationAtStart = invalidationAtRequestStart(deviceId, sessionId);
     const ownerTokenAtStart = ownerTokenAtRequestStart(sessionId);
     const accountCounterAtStart = accountCounterAtRequestStart(sessionId);
+    const canPersist = () =>
+      latestPageWriteSeq.get(sessionId) === writeSeq
+      && sessionCacheInvalidationToken(sessionId) === invalidationAtStart
+      && getSessionDeviceId(sessionId) === deviceId
+      && shouldPersistCache?.() !== false;
     void promise
       .then((rows) => {
         if (!Array.isArray(rows)) return;
-        if (sessionCacheInvalidationToken(sessionId) !== invalidationAtStart) return;
-        if (getSessionDeviceId(sessionId) !== deviceId) return;
-        persistCachedMessages(
+        if (!canPersist()) return;
+        return persistCachedMessages(
           deviceId,
           sessionId,
           rows,
           mainInvalidationAtStart,
           ownerTokenAtStart,
           accountCounterAtStart,
+          undefined,
+          undefined,
+          canPersist,
         );
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (latestPageWriteSeq.get(sessionId) === writeSeq) {
+          latestPageWriteSeq.delete(sessionId);
+        }
+      });
   }
   return promise;
 }

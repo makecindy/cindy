@@ -954,6 +954,41 @@ describe('orcaTeamStore', () => {
     ]);
   });
 
+  it('requires failed-team cleanup even when the active roster hides surviving workers', async () => {
+    const store = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await seedOrcaWorkers(client);
+    const lead = 'lead-session-1';
+    await store.markTeamEnded('team-1', 'failed');
+    await store.setSessionOrcaRole(lead, null);
+    await expect(store.listWorkersByLead(lead)).resolves.toEqual([]);
+    const confirmed = async () => (await store.getLocalTeamByLeadSession(lead))?.localWorkerCleanupConfirmed;
+    expect(await confirmed()).toBeUndefined();
+    await store.removeWorker('worker-1');
+    await store.archiveSingleWorkerSession('worker-session-2');
+    expect(await confirmed()).toBeUndefined();
+    await store.removeWorker('worker-2');
+    expect(await confirmed()).toBe(true);
+    await expect(store.getTeamByLeadSession(lead)).resolves.not.toHaveProperty('localWorkerCleanupConfirmed');
+
+    const now = Date.now();
+    await client.exec(
+      'INSERT INTO orca_worker_creation_reservations (id, team_id, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+      ['pending', 'team-1', 'tester', now, now + 60_000],
+    );
+    expect(await confirmed()).toBeUndefined();
+    await client.exec('UPDATE orca_worker_creation_reservations SET expires_at = ?', [now - 1]);
+    expect(await confirmed()).toBe(true);
+    await client.exec(
+      "INSERT INTO sessions (id, orca_role, created_at, updated_at) SELECT 'unlinked', 'worker', created_at, updated_at FROM orca_teams WHERE id = ?",
+      ['team-1'],
+    );
+    expect(await confirmed()).toBeUndefined();
+    await store.archiveSingleWorkerSession('unlinked');
+    expect(await confirmed()).toBe(true);
+  });
+
   it('isOrphanedTeamInit:零 worker 且无存活 reservation 判孤儿;活租约或任意 worker 行则不判 (#3555)', async () => {
     const { isOrphanedTeamInit } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -1109,6 +1144,70 @@ describe('orcaTeamStore', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('settles an owned remote Worker when its archived proxy session was deleted before release', async () => {
+    const {
+      addRemoteWorker,
+      archiveWorkersByTeam,
+      markTeamEnded,
+      markWorkersStatusByTeam,
+      readOwnedRemoteWorkerRegistration,
+      reserveWorkerCreation,
+      settleOwnedRemoteWorkerRegistration,
+    } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner-a');
+    await seedOrcaWorkers(client);
+    const entry: LeadOwnedWorker = {
+      sessionId: 'remote-owned-del', workerId: 'owned-worker-del', teamId: 'team-1', leadSessionId: 'lead-session-1',
+      proxySessionId: 'owned-proxy-del', deviceId: 'desktop-target', label: 'dev-del', phase: 'archiving', signature: 'request',
+      ready: { sessionId: 'remote-owned-del', workerId: 'owned-worker-del', teamId: 'team-1', leadSessionId: 'lead-session-1',
+        state: 'ready', branch: 'cindy/del', generation: 'generation',
+        worker: { sessionId: 'remote-owned-del', workingDir: '/repo/checkout', agentKind: 'codex', model: 'model' } },
+    };
+    await reserveWorkerCreation({ reservationId: entry.workerId, teamId: entry.teamId, label: entry.label, hardLimit: 10, leaseMs: 60_000 });
+    await addRemoteWorker({
+      workerId: entry.workerId, teamId: entry.teamId, proxySessionId: entry.proxySessionId, deviceId: entry.deviceId,
+      remoteSessionId: entry.sessionId, label: entry.label, role: 'developer',
+      proxySession: { title: 'Worker', agentKind: 'codex', permissionMode: 'auto', model: 'model', effort: null, fastMode: false },
+      ownedWorktree: { branch: 'cindy/del', leadSessionId: entry.leadSessionId, assertCurrent: () => {} },
+    });
+    await markTeamEnded(entry.teamId, 'completed');
+    await markWorkersStatusByTeam(entry.teamId, 'done');
+    await archiveWorkersByTeam(entry.teamId);
+
+    rawDb!.exec(`
+      CREATE TABLE IF NOT EXISTS shared_task_events (
+        shared_task_id TEXT, session_id TEXT, revision INTEGER, kind TEXT, terminal INTEGER, snapshot TEXT, recorded_at INTEGER,
+        PRIMARY KEY (shared_task_id, kind, revision)
+      );
+      CREATE TABLE IF NOT EXISTS mcp_app_view_states (session_id TEXT);
+    `);
+    await client.tx('sessions.setTerminalStatus', { sessionId: entry.proxySessionId, status: 'deleted' });
+    h.tapWindowBroadcast.mockClear();
+
+    await expect(readOwnedRemoteWorkerRegistration(entry)).resolves.toBe('archived');
+    await expect(settleOwnedRemoteWorkerRegistration(entry, () => {})).resolves.toBeUndefined();
+
+    expect(await client.queryOne('SELECT status FROM sessions WHERE id = ?', [entry.proxySessionId]))
+      .toEqual({ status: 'deleted' });
+    const worker = await client.queryOne<{
+      status: string;
+      remote_stop_confirmed_at: number | null;
+      remote_released_at: number | null;
+    }>('SELECT status, remote_stop_confirmed_at, remote_released_at FROM orca_workers WHERE id = ?', [entry.workerId]);
+    expect(worker?.status).toBe('done');
+    expect(worker?.remote_stop_confirmed_at).not.toBeNull();
+    expect(worker?.remote_released_at).not.toBeNull();
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ sessionId: entry.proxySessionId }),
+    );
+
+    await client.exec('DELETE FROM sessions WHERE id = ?', [entry.proxySessionId]);
+    await expect(settleOwnedRemoteWorkerRegistration(entry, () => {}))
+      .rejects.toThrow('[PRECONDITION_FAILED] Worker proxy is unavailable');
   });
 
   function createTestDbClient(): DbClient {

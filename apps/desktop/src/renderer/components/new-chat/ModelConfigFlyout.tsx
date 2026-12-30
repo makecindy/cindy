@@ -19,7 +19,11 @@ import type { AgentKind } from '@/hooks/useAgentCapabilities';
 
 import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import { ModelHarnessPicker, type HostRoutedPluginHarnessOption } from './ModelHarnessPicker';
-import { EffortQuickMenu } from './EffortQuickMenu';
+import {
+  EffortQuickMenu,
+  codexEffortDescription,
+  hasCodexSubagentEffortDistinction,
+} from './EffortQuickMenu';
 import { Switch } from '@/components/ui/switch';
 import type { BoundPluginDisplayEntry, UnifiedEngine, UnifiedRowConfig } from './unifiedModelSelection';
 
@@ -225,6 +229,9 @@ export function ModelConfigFlyout({
           <p className="text-11 leading-[1.45] text-[var(--text-secondary)]">
             {t('newChat.modelSelector.effortStatus.unknown')}
           </p>
+          <p className="text-11 leading-[1.45] text-[var(--text-secondary)]">
+            {t('newChat.modelSelector.effortStatus.unknownManual')}
+          </p>
         </div>
       )}
       {effortStatusKind === 'none' && (
@@ -245,6 +252,11 @@ export function ModelConfigFlyout({
           effort={config.effort}
           recommended={config.capability?.defaultEffort ?? null}
           labelOf={(effort) => effortLabelOf(config.agent, effort)}
+          descriptionOf={
+            hasCodexSubagentEffortDistinction(config.agent, config.efforts)
+              ? (effort) => codexEffortDescription(t, config.agent, config.efforts, effort)
+              : undefined
+          }
           onEffortChange={onEffortChange}
           speed={config.fastCapable
             ? {

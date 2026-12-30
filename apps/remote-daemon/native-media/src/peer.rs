@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use anyhow::{anyhow, Context, Result};
@@ -34,6 +34,8 @@ use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
 use webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use webrtc::rtcp::receiver_report::ReceiverReport;
+use webrtc::rtcp::reception_report::ReceptionReport;
 use webrtc::rtcp::transport_feedbacks::transport_layer_cc::TransportLayerCc;
 use webrtc::rtp::extension::{playout_delay_extension::PlayoutDelayExtension, HeaderExtension};
 use webrtc::rtp::header::Header as RtpHeader;
@@ -501,7 +503,7 @@ fn register_video_playout(engine: &mut MediaEngine) -> Result<()> {
     engine
         .register_header_extension(
             RTCRtpHeaderExtensionCapability {
-                uri: zero_playout_delay().uri().into_owned(),
+                uri: video_playout_delay(0).uri().into_owned(),
             },
             RTPCodecType::Video,
             None,
@@ -509,11 +511,85 @@ fn register_video_playout(engine: &mut MediaEngine) -> Result<()> {
         .context("register video playout delay")
 }
 
-fn zero_playout_delay() -> HeaderExtension {
+fn video_playout_delay(max_delay: u16) -> HeaderExtension {
     HeaderExtension::PlayoutDelay(PlayoutDelayExtension {
         min_delay: 0,
-        max_delay: 0,
+        max_delay,
     })
+}
+
+fn reception_rtt_ms(report: &ReceptionReport, now: SystemTime) -> Option<u32> {
+    if report.last_sender_report == 0 {
+        return None;
+    }
+    let unix = now.duration_since(UNIX_EPOCH).ok()?;
+    let seconds = unix.as_secs() + 2_208_988_800;
+    let compact_ntp =
+        ((seconds as u32) << 16) | ((u64::from(unix.subsec_nanos()) << 16) / 1_000_000_000) as u32;
+    let elapsed = compact_ntp
+        .wrapping_sub(report.last_sender_report)
+        .wrapping_sub(report.delay);
+    (elapsed < 10 * 65_536).then(|| elapsed * 1000 / 65_536)
+}
+
+struct PlayoutDelayPolicy {
+    ssrc: u32,
+    max_delay: Arc<AtomicU16>,
+    last_report: Option<(u32, i32)>,
+    clean_streak: u8,
+}
+
+impl PlayoutDelayPolicy {
+    fn new(ssrc: u32) -> Self {
+        Self {
+            ssrc,
+            max_delay: Arc::new(AtomicU16::new(0)),
+            last_report: None,
+            clean_streak: 0,
+        }
+    }
+
+    fn max_delay(&self) -> Arc<AtomicU16> {
+        Arc::clone(&self.max_delay)
+    }
+
+    fn observe(&mut self, report: &ReceptionReport, rtt_ms: Option<u32>, suspended: bool) {
+        if suspended {
+            self.last_report = None;
+            self.clean_streak = 0;
+            return;
+        }
+        let seq = report.last_sequence_number;
+        let lost = ((report.total_lost << 8) as i32) >> 8;
+        let lost_delta = match self.last_report {
+            Some((prev_seq, prev_lost)) => {
+                let advance = seq.wrapping_sub(prev_seq);
+                if advance == 0 || advance > i32::MAX as u32 {
+                    return;
+                }
+                (lost - prev_lost).max(0) as u32
+            }
+            None => 0,
+        };
+        self.last_report = Some((seq, lost));
+        let jitter_ms = report.jitter / 90;
+        if rtt_ms.is_some_and(|rtt| rtt >= 60) || lost_delta > 0 || jitter_ms >= 20 {
+            self.clean_streak = 0;
+            let budget_ms = rtt_ms
+                .map_or(100, |rtt| rtt.saturating_mul(2))
+                .max(jitter_ms.saturating_mul(4))
+                .clamp(80, 500);
+            self.max_delay
+                .store(budget_ms.div_ceil(10) as u16, Ordering::Relaxed);
+        } else if rtt_ms.is_some_and(|rtt| rtt <= 40) && lost_delta == 0 && jitter_ms < 15 {
+            self.clean_streak = self.clean_streak.saturating_add(1);
+            if self.clean_streak >= 2 {
+                self.max_delay.store(0, Ordering::Relaxed);
+            }
+        } else {
+            self.clean_streak = 0;
+        }
+    }
 }
 
 async fn write_captured_frame(
@@ -521,6 +597,7 @@ async fn write_captured_frame(
     clock: &mut CaptureClock,
     encoded: Option<Vec<u8>>,
     duration: Duration,
+    playout_max_delay: u16,
 ) -> FrameOutcome {
     let Some(nal) = encoded else {
         return FrameOutcome::EncodeFailed;
@@ -543,7 +620,7 @@ async fn write_captured_frame(
         ..Default::default()
     };
     match track
-        .write_sample_with_extensions(&sample, &[zero_playout_delay()])
+        .write_sample_with_extensions(&sample, &[video_playout_delay(playout_max_delay)])
         .await
     {
         Ok(()) => FrameOutcome::Sent,
@@ -923,6 +1000,28 @@ impl ActiveSession {
     }
 }
 
+fn turn_tls_client_config() -> Result<rustls::ClientConfig> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::CertificateDer;
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(path) = std::env::var_os("CINDY_REMOTE_MEDIA_TURN_TLS_CA_PEM") {
+        let certs = CertificateDer::pem_file_iter(path).context("open TURN TLS CA file")?;
+        for cert in certs {
+            roots
+                .add(cert.context("parse TURN TLS CA certificate")?)
+                .context("trust TURN TLS CA certificate")?;
+        }
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .context("configure TURN TLS versions")?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IceMode {
     Normal,
@@ -945,8 +1044,14 @@ impl IceMode {
             engine.set_network_types(vec![NetworkType::Udp4]);
             engine.set_include_loopback_candidate(true);
             engine.set_ip_filter(Box::new(|ip| ip == std::net::Ipv4Addr::LOCALHOST));
-        } else if std::env::var("CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE").as_deref() == Ok("1") {
-            engine.set_include_loopback_candidate(true);
+        } else {
+            if std::env::var("CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE").as_deref() == Ok("1") {
+                engine.set_include_loopback_candidate(true);
+            }
+            match turn_tls_client_config() {
+                Ok(config) => engine.set_turn_tls_config(Some(Arc::new(config))),
+                Err(err) => eprintln!("TURN TLS configuration unavailable: {err:#}"),
+            }
         }
         engine
     }
@@ -1312,13 +1417,23 @@ impl MediaHost {
             settings.target_bitrate_bps(background),
             settings.effective_fps(background),
         )));
+        let sender_ssrc = rtp_sender
+            .get_parameters()
+            .await
+            .encodings
+            .first()
+            .map(|encoding| encoding.ssrc);
+        let mut playout_policy = sender_ssrc.map(PlayoutDelayPolicy::new);
+        let playout_max_delay = playout_policy
+            .as_ref()
+            .map(|policy| policy.max_delay())
+            .unwrap_or_else(|| Arc::new(AtomicU16::new(0)));
         let mut feedback = if let Some(source) = video_source.as_ref().filter(|_| native_capture) {
-            let parameters = rtp_sender.get_parameters().await;
-            parameters.encodings.first().and_then(|encoding| {
+            sender_ssrc.and_then(|ssrc| {
                 crate::video_bitrate::VideoBitrate::for_source(
                     source,
                     &settings,
-                    encoding.ssrc,
+                    ssrc,
                     flight.clone(),
                     std::time::Instant::now(),
                 )
@@ -1380,6 +1495,20 @@ impl MediaHost {
                                         }
                                         if let Some(control) = &mut feedback {
                                             control.observe(pkt.as_ref(), now, suspended);
+                                        }
+                                        if let (Some(policy), Some(rr)) = (
+                                            &mut playout_policy,
+                                            pkt.as_any().downcast_ref::<ReceiverReport>(),
+                                        ) {
+                                            if let Some(report) =
+                                                rr.reports.iter().find(|r| r.ssrc == policy.ssrc)
+                                            {
+                                                policy.observe(
+                                                    report,
+                                                    reception_rtt_ms(report, SystemTime::now()),
+                                                    suspended,
+                                                );
+                                            }
                                         }
                                         if pkt
                                             .as_any()
@@ -2015,6 +2144,7 @@ impl MediaHost {
                     let stopped_ref = Arc::clone(&stopped);
                     let hidden_ref = Arc::clone(&viewer_hidden);
                     let bg_ref = Arc::clone(&bg_flag);
+                    let playout_delay_ref = Arc::clone(&playout_max_delay);
                     let effective_fps = fps.clamp(5, 60);
                     tasks.lock().await.push(tokio::spawn(async move {
                         let mut gen = SyntheticFrameGenerator::new(width, height);
@@ -2045,7 +2175,14 @@ impl MediaHost {
                             .await
                             .ok()
                             .and_then(|r| r.ok());
-                            let _ = write_captured_frame(&track_ref, &mut clock, encoded, frame_dur).await;
+                            let _ = write_captured_frame(
+                                &track_ref,
+                                &mut clock,
+                                encoded,
+                                frame_dur,
+                                playout_delay_ref.load(Ordering::Relaxed),
+                            )
+                            .await;
                         }
                     }));
                 }
@@ -2124,6 +2261,7 @@ impl MediaHost {
                         let stopped_ref = Arc::clone(&stopped);
                         let stdin_slot = Arc::clone(&h264_stdin);
                         let written_ref = Arc::clone(&written);
+                        let playout_delay_ref = Arc::clone(&playout_max_delay);
                         tasks.lock().await.push(tokio::spawn(async move {
                             let mut clock = CaptureClock::default();
                             while !stopped_ref.load(Ordering::SeqCst) {
@@ -2136,6 +2274,7 @@ impl MediaHost {
                                     &mut clock,
                                     Some(payload),
                                     duration,
+                                    playout_delay_ref.load(Ordering::Relaxed),
                                 )
                                 .await;
                                 written_ref.record(&outcome, hardware_uhd);
@@ -2381,6 +2520,7 @@ impl MediaHost {
                         let capture_settings = settings.clone();
                         let stop_capture = Arc::clone(&stop_capture);
                         let allow_high_profile = high_h264_fmtp.is_some();
+                        let playout_delay_ref = Arc::clone(&playout_max_delay);
                         tasks
                             .lock()
                             .await
@@ -2516,10 +2656,17 @@ impl MediaHost {
                                                 }
                                                 let track = Arc::clone(&track_ref);
                                                 let writes = Arc::clone(&written);
+                                                let max_delay =
+                                                    playout_delay_ref.load(Ordering::Relaxed);
                                                 delivery.start(id, force_kf, move |mut clock| async move {
                                                     let outcome = write_captured_frame(
-                                                        &track, &mut clock, encoded, frame_dur,
-                                                    ).await;
+                                                        &track,
+                                                        &mut clock,
+                                                        encoded,
+                                                        frame_dur,
+                                                        max_delay,
+                                                    )
+                                                    .await;
                                                     writes.record(&outcome, direct_uhd);
                                                     (clock, outcome)
                                                 });
@@ -2813,9 +2960,19 @@ impl MediaHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::IceUrls;
+    use std::net::SocketAddr;
+    use tokio::net::UdpSocket;
     use webrtc::rtp_transceiver::rtp_codec::{RTCRtpCodecParameters, RTPCodecType};
     use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
     use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
+    use webrtc::turn::auth::{generate_auth_key, AuthHandler as TurnAuthHandler};
+    use webrtc::turn::relay::relay_static::RelayAddressGeneratorStatic;
+    use webrtc::turn::server::config::{ConnConfig, ServerConfig};
+    use webrtc::turn::server::Server as TurnServer;
+    use webrtc::turn::Error as TurnError;
+    use webrtc::util::vnet::net::Net;
+    use webrtc::util::Conn;
 
     const HOST: &str = "1 1 udp 2130706431 127.0.0.1 51000 typ host";
 
@@ -3245,7 +3402,7 @@ mod tests {
         for _ in 0..60 {
             assert_ne!(delivery.skip_id(false), Some(2));
             let outcome =
-                write_captured_frame(&track, &mut clock, Some(Vec::new()), Duration::ZERO).await;
+                write_captured_frame(&track, &mut clock, Some(Vec::new()), Duration::ZERO, 0).await;
             assert_eq!(delivery.record(2, outcome, false, &keyframe), None);
             assert!(!keyframe.load(Ordering::SeqCst));
             assert_eq!(delivery.skip_id(false), Some(1));
@@ -3419,7 +3576,7 @@ mod tests {
             .lines()
             .find_map(|line| {
                 let (id, uri) = line.strip_prefix("a=extmap:")?.split_once(' ')?;
-                (uri == zero_playout_delay().uri()).then(|| id.parse::<u8>().unwrap())
+                (uri == video_playout_delay(0).uri()).then(|| id.parse::<u8>().unwrap())
             })
             .expect("viewer and host agree on the playout extension");
         let transport_id = answer_sdp
@@ -4979,5 +5136,310 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
             elapsed < Duration::from_millis(80),
             "10x 2ms sleep took {elapsed:?} instead of ~20-30ms"
         );
+    }
+
+    struct RelayTurnAuth(String);
+
+    impl TurnAuthHandler for RelayTurnAuth {
+        fn auth_handle(
+            &self,
+            user: &str,
+            realm: &str,
+            src: SocketAddr,
+        ) -> std::result::Result<Vec<u8>, TurnError> {
+            if !src.ip().is_loopback() || user != "viewer" || realm != "local" {
+                return Err(TurnError::ErrFakeErr);
+            }
+            Ok(generate_auth_key(user, realm, &self.0))
+        }
+    }
+
+    struct DelayedTurnConn {
+        inner: Arc<dyn Conn + Send + Sync>,
+        delay: Duration,
+    }
+
+    #[async_trait]
+    impl Conn for DelayedTurnConn {
+        async fn connect(&self, addr: SocketAddr) -> webrtc::util::Result<()> {
+            self.inner.connect(addr).await
+        }
+
+        async fn recv(&self, buf: &mut [u8]) -> webrtc::util::Result<usize> {
+            self.inner.recv(buf).await
+        }
+
+        async fn recv_from(
+            &self,
+            buf: &mut [u8],
+        ) -> webrtc::util::Result<(usize, SocketAddr)> {
+            self.inner.recv_from(buf).await
+        }
+
+        async fn send(&self, buf: &[u8]) -> webrtc::util::Result<usize> {
+            if !self.delay.is_zero() {
+                tokio::time::sleep(self.delay).await;
+            }
+            self.inner.send(buf).await
+        }
+
+        async fn send_to(
+            &self,
+            buf: &[u8],
+            target: SocketAddr,
+        ) -> webrtc::util::Result<usize> {
+            if self.delay.is_zero() {
+                return self.inner.send_to(buf, target).await;
+            }
+            let inner = Arc::clone(&self.inner);
+            let data = buf.to_vec();
+            let len = data.len();
+            let delay = self.delay;
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                let _ = inner.send_to(&data, target).await;
+            });
+            Ok(len)
+        }
+
+        fn local_addr(&self) -> webrtc::util::Result<SocketAddr> {
+            self.inner.local_addr()
+        }
+
+        fn remote_addr(&self) -> Option<SocketAddr> {
+            self.inner.remote_addr()
+        }
+
+        async fn close(&self) -> webrtc::util::Result<()> {
+            self.inner.close().await
+        }
+
+        fn as_any(&self) -> &(dyn std::any::Any + Send + Sync) {
+            self.inner.as_any()
+        }
+    }
+
+    async fn start_delayed_turn(delay: Duration) -> (TurnServer, String, String, String) {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let password = Uuid::new_v4().to_string();
+        let conn: Arc<dyn Conn + Send + Sync> = Arc::new(DelayedTurnConn {
+            inner: Arc::new(socket),
+            delay,
+        });
+        let server = TurnServer::new(ServerConfig {
+            conn_configs: vec![ConnConfig {
+                conn,
+                relay_addr_generator: Box::new(RelayAddressGeneratorStatic {
+                    relay_address: addr.ip(),
+                    address: addr.ip().to_string(),
+                    net: Arc::new(Net::new(None)),
+                }),
+            }],
+            realm: "local".to_string(),
+            auth_handler: Arc::new(RelayTurnAuth(password.clone())),
+            channel_bind_timeout: Default::default(),
+            alloc_close_notify: None,
+        })
+        .await
+        .unwrap();
+        (
+            server,
+            format!("turn:{addr}?transport=udp"),
+            "viewer".to_string(),
+            password,
+        )
+    }
+
+    #[tokio::test]
+    async fn relay_only_ice_connects_through_delayed_turn() {
+        let (viewer_turn, viewer_turn_url, viewer_turn_user, viewer_turn_pass) =
+            start_delayed_turn(Duration::ZERO).await;
+        let (host_turn, host_turn_url, host_turn_user, host_turn_pass) =
+            start_delayed_turn(Duration::from_millis(150)).await;
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let (failure_tx, _failures) = mpsc::unbounded_channel();
+        let mut host = MediaHost {
+            ice_mode: IceMode::Normal,
+            events_tx,
+            failure_tx,
+            sessions: HashMap::new(),
+        };
+
+        let mut viewer_me = MediaEngine::default();
+        viewer_me.register_default_codecs().unwrap();
+        let viewer_api = APIBuilder::new().with_media_engine(viewer_me).build();
+        let viewer_pc = Arc::new(
+            viewer_api
+                .new_peer_connection(RTCConfiguration {
+                    ice_servers: vec![RTCIceServer {
+                        urls: vec![viewer_turn_url.clone()],
+                        username: viewer_turn_user.clone(),
+                        credential: viewer_turn_pass.clone(),
+                        ..Default::default()
+                    }],
+                    ice_transport_policy: RTCIceTransportPolicy::Relay,
+                    bundle_policy: RTCBundlePolicy::MaxBundle,
+                    ..Default::default()
+                })
+                .await
+                .unwrap(),
+        );
+        let viewer_dc = viewer_pc.create_data_channel("input-v1", None).await.unwrap();
+        let (open_tx, open_rx) = tokio::sync::oneshot::channel::<()>();
+        let open_tx = Arc::new(Mutex::new(Some(open_tx)));
+        viewer_dc.on_open(Box::new(move || {
+            let open_tx = Arc::clone(&open_tx);
+            Box::pin(async move {
+                if let Some(tx) = open_tx.lock().await.take() {
+                    let _ = tx.send(());
+                }
+            })
+        }));
+        viewer_pc
+            .add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+        let (packet_tx, mut packet_rx) = mpsc::unbounded_channel::<usize>();
+        viewer_pc.on_track(Box::new(move |track, _, _| {
+            let packet_tx = packet_tx.clone();
+            Box::pin(async move {
+                let mut buf = vec![0u8; 4096];
+                while let Ok((packet, _)) = track.read(&mut buf).await {
+                    if packet_tx.send(packet.payload.len()).is_err() {
+                        break;
+                    }
+                }
+            })
+        }));
+
+        let offer = viewer_pc.create_offer(None).await.unwrap();
+        let mut viewer_gather = viewer_pc.gathering_complete_promise().await;
+        viewer_pc.set_local_description(offer).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), viewer_gather.recv())
+            .await
+            .expect("viewer relay gathering completes");
+        let offer_sdp = viewer_pc.local_description().await.unwrap().sdp;
+        assert!(offer_sdp.contains("typ relay"), "offer must carry a relay candidate");
+
+        let answer_sdp = host
+            .handle_offer(
+                "lease-relay".to_string(),
+                None,
+                offer_sdp,
+                vec![IceServerConfig {
+                    urls: IceUrls::Single(host_turn_url),
+                    username: Some(host_turn_user),
+                    credential: Some(host_turn_pass),
+                }],
+                true,
+                VideoSettings {
+                    fps: 15,
+                    quality: "saver".to_string(),
+                    audio: false,
+                },
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: false,
+                }),
+            )
+            .await
+            .expect("host creates relay-only answer");
+        assert!(answer_sdp.contains("typ relay"), "answer must carry a relay candidate");
+
+        viewer_pc
+            .set_remote_description(RTCSessionDescription::answer(answer_sdp).unwrap())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), open_rx)
+            .await
+            .expect("relay-only DataChannel opens")
+            .expect("open signal");
+        let packet = tokio::time::timeout(Duration::from_secs(5), packet_rx.recv())
+            .await
+            .expect("relay-only video packet arrives")
+            .expect("track packet");
+        assert!(packet > 0);
+
+        let session = host.sessions.get("lease-relay").unwrap();
+        assert_eq!(
+            session.pc.connection_state(),
+            RTCPeerConnectionState::Connected
+        );
+        let stats = session.pc.get_stats().await;
+        let mut local_types = HashMap::new();
+        let mut remote_types = HashMap::new();
+        for report in stats.reports.values() {
+            if let webrtc::stats::StatsReportType::LocalCandidate(candidate) = report {
+                local_types.insert(candidate.id.clone(), candidate.candidate_type);
+            } else if let webrtc::stats::StatsReportType::RemoteCandidate(candidate) = report {
+                remote_types.insert(candidate.id.clone(), candidate.candidate_type);
+            }
+        }
+        let selected = stats.reports.values().find_map(|report| {
+            if let webrtc::stats::StatsReportType::CandidatePair(pair) = report {
+                (pair.nominated && pair.state.to_string() == "succeeded").then_some(pair)
+            } else {
+                None
+            }
+        }).expect("nominated candidate pair");
+        assert_eq!(
+            local_types
+                .get(&selected.local_candidate_id)
+                .map(|kind| kind.to_string())
+                .as_deref(),
+            Some("relay")
+        );
+        assert_eq!(
+            remote_types
+                .get(&selected.remote_candidate_id)
+                .map(|kind| kind.to_string())
+                .as_deref(),
+            Some("relay")
+        );
+
+        host.stop(Some("lease-relay"), "test-done").await;
+        let _ = viewer_pc.close().await;
+        let _ = viewer_turn.close().await;
+        let _ = host_turn.close().await;
+    }
+
+    #[test]
+    fn playout_delay_policy_relaxes_on_high_rtt_or_loss_and_recovers_on_clean_low_rtt() {
+        let mut policy = PlayoutDelayPolicy::new(7);
+        let max_delay = policy.max_delay();
+        let report = |seq: u32, total_lost: u32, jitter_ms: u32| ReceptionReport {
+            ssrc: 7,
+            last_sequence_number: seq,
+            total_lost,
+            jitter: jitter_ms * 90,
+            ..Default::default()
+        };
+        assert_eq!(max_delay.load(Ordering::Relaxed), 0);
+        policy.observe(&report(100, 0, 2), Some(20), false);
+        assert_eq!(max_delay.load(Ordering::Relaxed), 0);
+        policy.observe(&report(200, 0, 5), Some(180), false);
+        assert_eq!(max_delay.load(Ordering::Relaxed), 36);
+        policy.observe(&report(300, 0, 4), Some(25), false);
+        assert_eq!(max_delay.load(Ordering::Relaxed), 36);
+        policy.observe(&report(400, 0, 4), Some(25), false);
+        assert_eq!(max_delay.load(Ordering::Relaxed), 0);
+        policy.observe(&report(500, 2, 4), Some(18), false);
+        assert_eq!(max_delay.load(Ordering::Relaxed), 8);
+        policy.observe(&report(600, 2, 4), Some(18), true);
+        assert_eq!(max_delay.load(Ordering::Relaxed), 8);
+        policy.observe(&report(700, 2, 4), Some(18), false);
+        policy.observe(&report(800, 2, 4), Some(18), false);
+        assert_eq!(max_delay.load(Ordering::Relaxed), 0);
     }
 }

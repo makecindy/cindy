@@ -153,4 +153,17 @@ describe('optimistic group main read settlement', () => {
     settle(false);
     expect(cached()).toBeUndefined();
   });
+
+  it('keeps warm detail on generic message or updated pushes and drops on deletion or revision mismatch', () => {
+    load('5');
+    push({ groupId: 'g1', change: 'messages' });
+    expect(cached()?.id).toBe('g1');
+    push({ groupId: 'g1', change: 'updated' });
+    expect(cached()?.id).toBe('g1');
+    push({ groupId: 'g1', change: 'messages', historyRevision: 'rev-next' });
+    expect(cached()).toBeUndefined();
+    load('5');
+    push({ groupId: 'g1', change: 'deleted' });
+    expect(cached()).toBeUndefined();
+  });
 });

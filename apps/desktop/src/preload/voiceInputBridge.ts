@@ -85,7 +85,12 @@ type VoiceInputReadinessWire = {
   settingsTab: 'api-keys' | 'connections' | 'providers';
   error?: string;
   authErrorReason?: string;
-  failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+  failureReason?:
+    | 'custom-asr-config-missing'
+    | 'custom-asr-key-missing'
+    | 'custom-asr-provider-unavailable'
+    | 'codex-realtime-unsupported'
+    | 'local-asr-model-unavailable';
 };
 type VoiceInputModelSelectionWire = {
   serviceMode: 'cindy' | 'byok';
@@ -96,13 +101,23 @@ type VoiceInputModelSelectionWire = {
   asrProviderChain: VoiceInputProviderKind[];
   asrProviderChainSource: 'default' | 'configured';
   customAsr?: {
-    protocol: 'openai-realtime' | 'qwen-realtime';
+    protocol: 'openai-realtime' | 'qwen-realtime' | 'openai-http-batch';
     websocketUrl: string;
     model: string;
+    providerId?: string;
   };
   refinerProviderChain: VoiceInputRefinerProviderKind[];
   refinerProviderChainSource: 'default' | 'configured';
   configPath: string;
+};
+type VoiceInputCustomAsrReusableProviderWire = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  authMethod: 'apiKey' | 'none';
+  credentialConfigured: boolean;
+  supported: boolean;
+  unsupportedReason?: 'missing-credential' | 'invalid-url' | 'disabled';
 };
 type VoiceInputModelSelectionResultWire = {
   selection: VoiceInputModelSelectionWire;
@@ -124,6 +139,7 @@ type VoiceInputModelSelectionResultWire = {
   }>;
   readiness: VoiceInputReadinessWire;
   customAsrApiKeyConfigured: boolean;
+  customAsrReusableProviders?: VoiceInputCustomAsrReusableProviderWire[];
 };
 type VoiceInputModelSelectionPatchWire = {
   serviceMode?: 'cindy' | 'byok' | null;
@@ -131,15 +147,43 @@ type VoiceInputModelSelectionPatchWire = {
   refinerProvider?: string | null;
   refinerModel?: string | null;
   customAsr?: {
-    protocol: 'openai-realtime' | 'qwen-realtime';
+    protocol: 'openai-realtime' | 'qwen-realtime' | 'openai-http-batch';
     websocketUrl: string;
     model: string;
+    providerId?: string;
   } | null;
   customAsrApiKey?: string | null;
   refinerProviderChain?: string[] | null;
 };
 
+const VOICE_INPUT_QUIT_FLUSH_CHANNEL = 'voice-input:flush-pending-settings';
+const pendingSettingsFlushListeners = new Set<() => Promise<unknown> | void>();
+let pendingSettingsFlushRegistered = false;
+
+function ensurePendingSettingsFlushListener(): void {
+  if (pendingSettingsFlushRegistered) return;
+  pendingSettingsFlushRegistered = true;
+  ipcRenderer.on(VOICE_INPUT_QUIT_FLUSH_CHANNEL, (event) => {
+    const port = event.ports[0];
+    const tasks = [...pendingSettingsFlushListeners].map((listener) => {
+      try {
+        return Promise.resolve(listener());
+      } catch {
+        return Promise.resolve();
+      }
+    });
+    void Promise.allSettled(tasks).finally(() => {
+      try {
+        port?.postMessage('done');
+      } finally {
+        port?.close();
+      }
+    });
+  });
+}
+
 export function createVoiceInputBridge() {
+  ensurePendingSettingsFlushListener();
   const readMicrophonePermissionSnapshot = createMicrophonePermissionSnapshot();
   const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
   const fanOutVoiceInputEvent = createIpcFanOut('voice-input:event');
@@ -302,6 +346,13 @@ export function createVoiceInputBridge() {
       throwVoiceInputSyncError(result);
     },
     onDataChanged: fanOutVoiceInputDataChanged,
+    onFlushPendingSettings: (listener: () => Promise<unknown> | void): (() => void) => {
+      ensurePendingSettingsFlushListener();
+      pendingSettingsFlushListeners.add(listener);
+      return () => {
+        pendingSettingsFlushListeners.delete(listener);
+      };
+    },
     speakerFilter: {
       getStatus: (): Promise<VoiceSpeakerFilterStatus> =>
         ipcRenderer.invoke(VOICE_SPEAKER_FILTER_CHANNELS.getStatus),
@@ -353,7 +404,9 @@ export function createVoiceInputBridge() {
       ipcRenderer.invoke('voice-input:global-paste', { text, rawTranscriptText }),
     restoreGlobalPasteTargetFocus: (): Promise<VoiceInputGlobalResult> =>
       ipcRenderer.invoke('voice-input:global-restore-target-focus'),
-    closeGlobalOverlay: (options?: { preservePasteTarget?: boolean }): Promise<{ ok: true }> =>
+    closeGlobalOverlay: (
+      options?: { preservePasteTarget?: boolean; restorePasteTarget?: boolean },
+    ): Promise<{ ok: true }> =>
       ipcRenderer.invoke('voice-input:global-overlay-close', options),
     showGlobalOverlay: (): Promise<VoiceInputGlobalResult> =>
       ipcRenderer.invoke('voice-input:global-overlay-show-passive'),

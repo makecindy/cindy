@@ -26,7 +26,7 @@ interface FakeHistoryMessage {
   clientId?: string;
   role: 'user' | 'assistant';
   content: unknown;
-  agentMeta?: { parentUuid?: string; autoResume?: boolean };
+  agentMeta?: { parentUuid?: string; autoResume?: boolean; delivery?: 'turn' | 'steer' };
 }
 
 interface FakeDevice {
@@ -478,6 +478,34 @@ describe('orca remote worker runtime', () => {
     expect(runtime.hasPendingReport('proxy-1')).toBe(true);
   });
 
+  it('lists the Lead of a remote Worker only while its turn runs on a reachable computer', async () => {
+    const { runtime, state } = setup();
+    await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });
+    expect(runtime.runningLeadSessionIds()).toEqual([]);
+    state.running = true;
+    await runtime.pollNow();
+    expect(runtime.runningLeadSessionIds()).toEqual(['lead-1']);
+    state.offline = true;
+    await runtime.pollNow();
+    expect(runtime.runningLeadSessionIds()).toEqual([]);
+    state.offline = false;
+    state.running = false;
+    await runtime.pollNow();
+    expect(runtime.runningLeadSessionIds()).toEqual([]);
+  });
+
+  it('refreshes the Lead when a remote Worker is removed while its turn runs', async () => {
+    const { runtime, deps, state } = setup();
+    await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });
+    state.running = true;
+    await runtime.pollNow();
+    const seen: string[][] = [];
+    vi.mocked(deps.onWorkerStateChanged).mockReset().mockImplementation(() => { seen.push(runtime.runningLeadSessionIds()); });
+    runtime.untrack('proxy-1');
+    expect(deps.onWorkerStateChanged).toHaveBeenCalledExactlyOnceWith('lead-1');
+    expect(seen).toEqual([[]]);
+  });
+
   it('reports the turn start once and the final reply once after the message was consumed', async () => {
     const { runtime, deps, state } = setup();
     await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });
@@ -783,6 +811,33 @@ describe('orca remote worker runtime', () => {
     expect(deps.saveReport).toHaveBeenCalledWith('worker-1', null, 'reply-2');
   });
 
+  it.each([
+    { progress: true, leadDelivery: 'turn', status: 'done' },
+    { progress: false, leadDelivery: 'steer', status: 'done' },
+    { progress: false, leadDelivery: 'turn', status: 'error' },
+  ] as const)('keeps the reply after a local steer ($leadDelivery, $status)', async ({ progress, leadDelivery, status }) => {
+    const { runtime, deps, state } = setup({ history: [] });
+    await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: 'Lead task', clientId: 'lead' });
+    state.receipts.lead = 'accepted';
+    state.history = [
+      { id: 'request', clientId: 'lead', role: 'user', content: 'Lead task', agentMeta: { delivery: leadDelivery } },
+    ];
+    if (progress) state.history.push({ id: 'draft', role: 'assistant', content: 'Still working' });
+    state.history.push(
+      { id: 'steer', clientId: 'local', role: 'user', content: 'Include totals', agentMeta: { delivery: 'steer' } },
+      { id: 'final', role: 'assistant', content: 'Total: 42' },
+    );
+    if (status === 'done') state.history.push(
+      { id: 'next', clientId: 'phone', role: 'user', content: 'Another task', agentMeta: { delivery: 'turn' } },
+      { id: 'other', role: 'assistant', content: 'Unrelated reply' },
+    );
+    state.terminalError = true;
+    for (let i = 0; i < 16; i += 1) await runtime.pollNow();
+    expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith(ref.proxySessionId, { status, finalText: 'Total: 42' });
+    expect(deps.saveReport).toHaveBeenCalledWith(ref.workerId, null, 'final');
+    expect(state.enqueued).toHaveLength(1);
+  });
+
   it('reports the reply after an automatic continue (usage reset or provider group switch) as the Lead result', async () => {
     const { runtime, deps, state } = setup({ history: [] });
     await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'Lead task', clientId: 'c-1' });
@@ -1025,6 +1080,14 @@ describe('orca remote worker runtime', () => {
     expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
     expect(state.enqueued).toHaveLength(0);
     expect(runtime.hasPendingReport('proxy-1')).toBe(true);
+  });
+
+  it('keeps the plugin engine kind when the Lead hands work to a plugin engine Worker on another computer', async () => {
+    const { runtime, state, invoke } = setup({ agentKind: 'acp' });
+    await expect(runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'x', clientId: 'c-1' }))
+      .resolves.toMatchObject({ ok: true, agentKind: 'acp' });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+    expect(state.enqueued[0]).toMatchObject({ createOpts: { agentKind: 'acp' } });
   });
 
   const kinds = ['cc', 'codex', 'pi'] as const;

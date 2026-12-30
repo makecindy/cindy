@@ -4,6 +4,7 @@ import type { SlackHookView } from '../../../shared/hookControlIpc.js';
 import {
   addOfficialBinding,
   addOfficialProject,
+  removeOfficialProject,
   changeCompanionBinding,
   parseProviderCompanionChange,
   rebindOfficialTeam,
@@ -100,6 +101,17 @@ describe('official IM settings core', () => {
       view,
     }, { directory: '/missing' })).rejects.toThrow('[INVALID_PARAMS] not a folder');
     expect(sync).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed project removal and refuses one finished under another IM owner', async () => {
+    const view = vi.fn(() => ({}) as SlackHookView);
+    await expect(removeOfficialProject({
+      removeFromIm: async () => { throw new Error('IM project list is not ready'); }, isOwnerCurrent: () => true, view,
+    }, { directory: '/work/app' })).rejects.toThrow('not ready');
+    await expect(removeOfficialProject({
+      removeFromIm: async () => {}, isOwnerCurrent: () => false, view,
+    }, { directory: '/work/app' })).rejects.toThrow('[PERMISSION_DENIED]');
+    expect(view).not.toHaveBeenCalled();
   });
 
   describe('companion assignment', () => {

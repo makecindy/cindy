@@ -195,6 +195,7 @@ export function MarkdownFileReader({
           contentInset={obscuredContentInsets}
           injectedJavaScript={onPageSwipe ? MARKDOWN_FILE_PAGER_SCRIPT : undefined}
           onRenderProcessGone={handleFailure}
+          onContentProcessDidTerminate={handleFailure}
           onLoadEnd={interactiveImages || largeHtml.bootstrapUrl ? handleLoadEnd : undefined}
           onError={largeHtml.bootstrapUrl ? largeHtml.handleError : undefined}
           onHttpError={largeHtml.bootstrapUrl ? largeHtml.handleHttpError : undefined}

@@ -1,3 +1,5 @@
+import { pluginPreviewAddresses } from '../../../desktop/src/main/loopback-tunnel/pluginPreviewAddresses.js';
+import { createHostPluginWindowOpens, type HostPluginWindowOpenCall } from '../agent/wave4/pluginWindowOpensCore.js';
 import assert from 'node:assert/strict';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -254,7 +256,7 @@ async function createRuntimeFixture(
       } }
       : {}),
     ...(opts.changeChecks ? { agent: { checks: true } } : {}),
-    ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
+    ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test', 'localhost', '127.0.0.1'] } } : {}),
     ...(opts.pickPlatform ? { pick: true } : {}),
     ...(opts.workspace ? { workspace: true } : {}),
     ...(opts.routineEvents ? { routineEvents: { events: [{ type: 'ticket.created', name: 'New ticket', fields: ['queue'] }] } } : {}),
@@ -1678,6 +1680,50 @@ test('plugin schedule, task view and preview requests open once in the original 
   assert.ok(Number(draft!.intervalMs) >= 60_000, 'the Host keeps the Desktop minimum interval suggestion');
 });
 
+test('a controlling computer can reach the local addresses a plugin previews until the plugin is turned off', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { windowOpens: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const bridge = createGhostPageBridge({ ping: () => page.send('ping') as never, send: payload => page.send('send', payload) });
+  f.openWindow('doc-main', 'main');
+  f.runtime.noteDocumentFocus('doc-main', 'sess-active');
+  const linkedOrigins = ['http://127.0.0.1:8793'];
+  const reachable = (host: 'localhost' | '127.0.0.1', port: number, sessionId = 'sess-active') => pluginPreviewAddresses.find(sessionId, { host, port });
+  t.after(() => pluginPreviewAddresses.forget('sess-active'));
+
+  assert.equal(reachable('localhost', 8792), null);
+  assert.deepEqual(await bridge.api.preview({ url: 'http://localhost:8792/studio', linkedOrigins }), { ok: true });
+  assert.deepEqual(reachable('localhost', 8792), { linkedOrigins });
+  assert.deepEqual(reachable('127.0.0.1', 8793), { linkedOrigins: [] });
+  assert.equal(reachable('localhost', 8792, 'sess-worker'), null);
+  assert.deepEqual(await f.runtime.setEnabled(f.id, false), { ok: true });
+  assert.equal(reachable('localhost', 8792), null);
+  assert.equal(reachable('127.0.0.1', 8793), null);
+});
+
+test('a previewed address stops being reachable when the plugin no longer allows one of its linked origins', () => {
+  const hosts = ['localhost', '127.0.0.1'];
+  const owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  const remembered: Array<{ isCurrent(): boolean }> = [];
+  const opens = createHostPluginWindowOpens({
+    selectMainDocument: () => null,
+    readOwnerStamp: () => owner,
+    rememberPreview: record => { remembered.push(record); },
+  });
+  const call = {
+    getGhost: () => ({ enabled: true, manifest: { id: 'studio', name: 'Studio', preview: { hosts } } }),
+    isLive: () => true,
+    canWrite: () => true,
+    focusedSessionOf: () => null,
+  } as unknown as HostPluginWindowOpenCall;
+  opens.handlePreviewRequest('studio', { sessionId: 'sess-1', url: 'http://localhost:8792/', linkedOrigins: ['http://127.0.0.1:8793'] }, call);
+  assert.deepEqual(remembered.map(record => record.isCurrent()), [true]);
+  hosts.pop();
+  assert.deepEqual(remembered.map(record => record.isCurrent()), [false]);
+});
+
 test('plugin window opens fail closed without the original main window, under a hold, across accounts or after retirement', async t => {
   const browser = installSandboxSubstitute(t);
   const f = await createRuntimeFixture(t, { windowOpens: true });
@@ -2368,6 +2414,50 @@ test('disabling a plugin does not wait for an in-flight media preference catalog
   assert.equal(configReads, 0);
 });
 
+test('disabling a plugin does not wait for an in-flight image generation whose media catalog is still loading', async t => {
+  const browser = installSandboxSubstitute(t);
+  const catalogStarted = Promise.withResolvers<void>();
+  const catalog = Promise.withResolvers<void>();
+  let configReads = 0;
+  const f = await createRuntimeFixture(t, {
+    requiresCindyAccount: true,
+    imageCatalog: {
+      async prepare() {
+        catalogStarted.resolve();
+        return catalog.promise;
+      },
+      config() {
+        configReads += 1;
+        return { models: [], defaults: null };
+      },
+    },
+  });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const request = page.send('send', { type: 'cindy-request', kind: 'gen_image', prompt: 'fixture', callId: 'call-1' });
+  const reply = request.then(() => 'resolved', () => 'rejected');
+  let disabling: ReturnType<typeof f.runtime.setEnabled> | undefined;
+  try {
+    await catalogStarted.promise;
+    const deadline = Promise.withResolvers<string>();
+    // real-wait: bound the test without resolving the catalog required by the old path
+    const timeout = setTimeout(() => deadline.resolve('still waiting for catalog'), 10_000);
+    try {
+      disabling = f.runtime.setEnabled(f.id, false);
+      assert.deepEqual(await Promise.race([disabling, deadline.promise]), { ok: true });
+    } finally {
+      clearTimeout(timeout);
+    }
+    await reply;
+    assert.equal(f.runtime.isPluginBusy(f.id), false);
+    assert.equal(configReads, 0);
+  } finally {
+    catalog.resolve();
+    await Promise.allSettled([reply, disabling]);
+  }
+});
+
 test('retiring a plugin leaves a legacy plugin waiting for the shared media catalog and lets the first plugin restart', async t => {
   const browser = installSandboxSubstitute(t);
   const firstCatalog = Promise.withResolvers<void>();
@@ -2508,7 +2598,7 @@ for (const reason of ['close', 'crash'] as const) {
   });
 }
 
-function pickPlatformFake(target: string) {
+function pickPlatformFake(target: string | (() => string)) {
   const requests: Array<Parameters<HostPluginPickPlatform['requestPluginPickDialog']>[0]> = [];
   const signals: AbortSignal[] = [];
   const desktop = { supports: true, hang: false, gate: null as null | { entered(): void; release: Promise<void> } };
@@ -2523,7 +2613,8 @@ function pickPlatformFake(target: string) {
         await desktop.gate.release;
       }
       signal.throwIfAborted();
-      return { cancelled: false, directory: target, assertCurrent() { signal.throwIfAborted(); } };
+      const directory = typeof target === 'function' ? target() : target;
+      return { cancelled: false, directory, assertCurrent() { signal.throwIfAborted(); } };
     },
   };
   return { platform, requests, signals, desktop };
@@ -2534,7 +2625,8 @@ async function pickRuntime(t: TestContext) {
   const target = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pick-target-')));
   t.after(() => fs.rm(target, { recursive: true, force: true }));
   await fs.writeFile(path.join(target, 'README.md'), 'project\n');
-  const fake = pickPlatformFake(target);
+  let selectedTarget = target;
+  const fake = pickPlatformFake(() => selectedTarget);
   const f = await createRuntimeFixture(t, { windowOpens: true, pickPlatform: fake.platform });
   const loaded = browser.waitForPage(1);
   await f.runtime.reconcile();
@@ -2547,7 +2639,8 @@ async function pickRuntime(t: TestContext) {
       .then(value => value as { ok?: boolean; errorCode?: string; name?: string; path?: string; dir_deposit?: { token: string } },
         error => ({ ok: false, error: String(error) }) as { ok?: boolean; errorCode?: string; name?: string; path?: string; dir_deposit?: { token: string } });
   };
-  return { f, target, ...fake, pickSurface, pick };
+  const setSelectedTarget = (dir: string) => { selectedTarget = dir; };
+  return { f, target, ...fake, pickSurface, pick, setSelectedTarget };
 }
 
 test('a plugin pick-request on the Host opens one folder dialog in the original main window and hands over a deposit ticket', async t => {
@@ -2710,4 +2803,80 @@ test('plugin routine events go through the page pipe to the shared event intake 
   f.setHeld(false);
   assert.deepEqual(await publish('evt-2'), { ok: true, accepted: 1, duplicate: false });
   assert.equal(seen.length, 2);
+});
+
+test('a Host pick-request blocks protected profile directories, ancestors, subdirectories and symlinks even with deposit: true', async t => {
+  const { f, target, pick, setSelectedTarget } = await pickRuntime(t);
+  f.openWindow('doc-main', 'main');
+  const nested = path.join(f.profile, 'owners', 'secret-dir');
+  await fs.mkdir(nested, { recursive: true });
+  await fs.writeFile(path.join(nested, 'token.txt'), 'secret\n');
+  const symlinkRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pick-symlink-')));
+  t.after(() => fs.rm(symlinkRoot, { recursive: true, force: true }));
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const linkToProfile = path.join(symlinkRoot, 'profile-link');
+  await fs.symlink(f.profile, linkToProfile, linkType);
+
+  for (const blocked of [f.profile, path.dirname(f.profile), nested, linkToProfile]) {
+    setSelectedTarget(blocked);
+    const result = await pick({ deposit: true });
+    assert.equal(result.ok, false);
+    assert.equal(result.errorCode, 'PERMISSION_DENIED');
+    assert.equal(result.dir_deposit, undefined);
+    assert.equal(isGhostPickedDir(f.id, blocked), false);
+  }
+  assert.equal(isGhostPickedDir(f.id, f.profile), false);
+
+  setSelectedTarget(target);
+  const allowed = await pick({ deposit: true });
+  assert.equal(allowed.ok, true);
+  assert.ok(allowed.dir_deposit && getDirDepositVault().take(f.id, allowed.dir_deposit.token));
+  assert.equal(isGhostPickedDir(f.id, target), true);
+});
+
+test('disabling a plugin ends its pending change check without waiting for the provider', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { provider, checks, nextPush } = await changeCheckPages(t, f, browser);
+  const now = Date.now();
+  const inbox = { providerId: f.providerId!, source: 'inbox', from: new Date(now - 120_000).toISOString(), to: new Date(now - 60_000).toISOString() };
+  const probing = checks.probe([inbox]).then(value => value, error => error);
+  const push = await nextPush(0) as { requestId: string };
+  let disabling: ReturnType<typeof f.runtime.setEnabled> | undefined;
+  try {
+    const deadline = Promise.withResolvers<string>();
+    // real-wait: bound the test without a provider answer that the fixed path must not need
+    const timeout = setTimeout(() => deadline.resolve('still waiting for the provider'), 10_000);
+    try {
+      disabling = f.runtime.setEnabled(f.id, false);
+      assert.deepEqual(await Promise.race([disabling, deadline.promise]), { ok: true });
+    } finally {
+      clearTimeout(timeout);
+    }
+    const settled = await Promise.race([probing, new Promise<string>(resolve => setImmediate(() => resolve('pending')))]);
+    assert.notEqual(settled, 'pending');
+  } finally {
+    await provider.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'unchanged' }).catch(() => undefined);
+    await disabling?.catch(() => undefined);
+    await probing;
+  }
+});
+
+test('disabling a change check provider ends pending probes as unknown', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { checks, nextPush } = await changeCheckPages(t, f, browser);
+  const now = Date.now();
+  const inbox = { providerId: f.providerId!, source: 'inbox', from: new Date(now - 120_000).toISOString(), to: new Date(now - 60_000).toISOString() };
+  const probing = checks.probe([inbox]).then(value => value, error => error);
+  await nextPush(0);
+  let disabling: ReturnType<typeof f.runtime.setEnabled> | undefined;
+  try {
+    disabling = f.runtime.setEnabled(f.providerId!, false);
+    assert.deepEqual(await disabling, { ok: true });
+    const settled = await Promise.race([probing, new Promise<string>(resolve => setImmediate(() => resolve('pending')))]);
+    assert.deepEqual(settled, { ok: true, results: [{ ...inbox, state: 'unknown' }] });
+  } finally {
+    await disabling?.catch(() => undefined);
+  }
 });

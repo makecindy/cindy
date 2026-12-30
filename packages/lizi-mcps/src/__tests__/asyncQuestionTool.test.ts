@@ -123,3 +123,42 @@ it.each(['codex', 'claude-code', 'pi'] as const)('%s discovers and calls scoped 
     expect(await client.listTools()).toEqual(prefix);
   } finally { await close(); }
 });
+
+it.each(['claude-code', 'pi'] as const)('blocks stale %s question calls until the same instance is released', async agentKind => {
+  let context: LiziMcpSessionContext = {
+    agentKind, workingDir: '/repo', sessionId: 'task', sessionInstanceId: 'instance',
+    mcpCallerKind: 'root', mcpCallerAttested: true, vendorOptions: { orcaRole: null, orcaRemoteWorker: true },
+  };
+  const ask = vi.fn(() => ({ request_id: 'question', questions: [], pending_count: 1 }));
+  const manage = vi.fn(() => ({ questions: [] }));
+  const { client, close } = await connect({ askUserQuestionAsync: ask, manageUserQuestions: manage }, agentKind, () => context);
+  const calls = [
+    { name: 'ask_user_question_async', arguments: { questions } },
+    { name: 'manage_user_questions', arguments: { action: 'list' } },
+  ];
+  try {
+    const workerTools = (await client.listTools()).tools.map(tool => tool.name);
+    for (const call of calls) {
+      expect(workerTools.includes(call.name)).toBe(agentKind === 'pi');
+      const response = await client.callTool(call);
+      expect(response.isError).toBe(true);
+      expect(parse(response)).toMatchObject({ errorCode: 'ORCA_WORKER_USER_QUESTION_NOT_ALLOWED',
+        data: { hint: expect.stringContaining('send_to_lead') } });
+      const gateway = await client.callTool({ name: 'call_tool', arguments: { name: call.name, args: call.arguments } });
+      expect(gateway.isError).toBe(true);
+      expect(parse(gateway).errorCode).toBe('ORCA_WORKER_USER_QUESTION_NOT_ALLOWED');
+    }
+    expect(ask).not.toHaveBeenCalled();
+    expect(manage).not.toHaveBeenCalled();
+    context = { ...context, vendorOptions: { orcaRemoteWorker: false } };
+    const releasedTools = (await client.listTools()).tools.map(tool => tool.name);
+    for (const call of calls) {
+      expect(releasedTools).toContain(call.name);
+      expect(parse(await client.callTool(call))).toMatchObject({ ok: true });
+    }
+    expect(ask).toHaveBeenCalledOnce();
+    expect(manage).toHaveBeenCalledOnce();
+  } finally {
+    await close();
+  }
+});

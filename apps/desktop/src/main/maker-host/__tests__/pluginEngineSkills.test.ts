@@ -31,6 +31,28 @@ describe('plugin-engine Skill list', () => {
     expect(scanCustomizations).toHaveBeenLastCalledWith('pi', { workingDirs: [], kinds: ['skill'] });
   });
 
+  it('marks bundled Cindy authoring Skills as builtin for startup footprint breakdowns', async () => {
+    const list = createPluginEngineSkillLister({
+      listManagedSkills: async () => [
+        { name: 'cindy-plugin-creator', description: 'Create plugins', path: '/managed/cindy-plugin-creator/SKILL.md' },
+        { name: 'pr', description: 'Carry a PR', path: '/managed/pr/SKILL.md' },
+      ],
+      scanCustomizations: async () => ({ errors: [], items: [] }),
+      readDisabledSkillPaths: () => [],
+    });
+    expect(await list({ workingDir: '/repo' })).toEqual([
+      {
+        name: 'cindy-plugin-creator',
+        description: 'Create plugins',
+        path: '/managed/cindy-plugin-creator/SKILL.md',
+        scope: 'user',
+        managed: true,
+        builtin: true,
+      },
+      { name: 'pr', description: 'Carry a PR', path: '/managed/pr/SKILL.md', scope: 'user', managed: true },
+    ]);
+  });
+
   it('filters both the linked home Skill and an independent project copy of cua-driver', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-acp-cua-skill-'));
     try {
@@ -112,8 +134,8 @@ describe('plugin-engine Skill list', () => {
 
       const skills = await list({ workingDir: repoDir });
       expect(skills).toEqual([
-        { name: 'pr', description: 'Carry a PR', path: path.join(managedDir, 'SKILL.md'), scope: 'user', managed: true },
-        { name: 'project-flow', description: 'Current project flow', path: path.join(repoSkillDir, 'SKILL.md'), scope: 'repo' },
+        { name: 'pr', aliases: ['cindy-pr-link', 'pr-repo-alias'], description: 'Carry a PR', path: path.join(managedDir, 'SKILL.md'), scope: 'user', managed: true },
+        { name: 'project-flow', aliases: ['project-flow-alias'], description: 'Current project flow', path: path.join(repoSkillDir, 'SKILL.md'), scope: 'repo' },
       ]);
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });

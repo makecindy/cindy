@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { StrictMode, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parsePluginAuthorUsage } from '@cindy/plugin-protocol';
 import type {
@@ -13,6 +13,7 @@ import type {
 } from '../../../../shared/pluginContributions';
 import type { PluginMarketDetail } from '../../../../shared/pluginMarket';
 import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
+import { LEGACY_SCAFFOLD_ICON_DATA_URL } from './fixtures/legacyScaffoldIcon';
 import { MyPluginsPage, type MyPluginsPageCache, type PluginSubmitOptions } from '../MyPluginsPage';
 import type { TeamPublishingOption } from '../PluginPublishDialog';
 
@@ -43,7 +44,7 @@ vi.mock('@/components/sidebar/AccountSwitcherDialog', () => ({
 vi.mock('@/hooks/useSignInToCindy', () => ({ useSignInToCindy: () => vi.fn() }));
 vi.mock('@/hooks/useMacFullscreen', () => ({ useMacFullscreen: () => ({ isMac: false }) }));
 
-const reviews = vi.hoisted(() => ({ updates: [] as PluginReviewUpdate[], teamChangeToken: null as string | null, refresh: vi.fn(), markRead: vi.fn() }));
+const reviews = vi.hoisted(() => ({ updates: [] as PluginReviewUpdate[], feedback: [] as { pluginId: string; kind: string }[], teamChangeToken: null as string | null, refresh: vi.fn(), markRead: vi.fn(), readFeedback: vi.fn() }));
 vi.mock('@/contexts/PluginReviewUpdatesContext', () => ({ usePluginReviewUpdates: () => reviews }));
 const publishing = vi.hoisted(() => ({ entries: [], publishedSignal: 0, track: vi.fn(), dismiss: vi.fn() }));
 vi.mock('@/contexts/TeamPublishProgressContext', () => ({ useTeamPublishProgress: () => publishing }));
@@ -119,6 +120,11 @@ function reader(): PluginContributionsApi {
     list: vi.fn().mockResolvedValue({ plugins: [detail.plugin], nextCursor: null, queriedAt: at }),
   };
 }
+function QuestionLocation() {
+  const { state } = useLocation();
+  return state?.pluginQuestionKey ? <output>{state.pluginQuestionKey}</output> : null;
+}
+
 function view(
   api: PluginContributionsApi,
   selected = true,
@@ -141,7 +147,9 @@ function view(
           cache={cache}
           onSubmitUpdate={onSubmitUpdate}
           onViewLocal={vi.fn()}
+          onViewPlugin={vi.fn()}
         />
+        <QuestionLocation />
       </MemoryRouter>
     </StrictMode>,
   );
@@ -179,7 +187,7 @@ beforeEach(() => {
     reviews: vi.fn().mockResolvedValue({ items: [], summary: { count: 0, average: null }, nextCursor: null }),
   } });
   confirmation.confirm.mockClear();
-  reviews.updates = []; reviews.refresh.mockReset(); reviews.markRead.mockReset();
+  reviews.updates = []; reviews.feedback = []; reviews.refresh.mockReset(); reviews.markRead.mockReset(); reviews.readFeedback.mockReset();
   auth.owner = 'A';
   auth.generation = 1;
   auth.membershipKind = 'personal';
@@ -490,12 +498,12 @@ describe('My Plugins facts', () => {
     expect(within(picker).getByRole('radio', { name: new RegExp(`${prefix}.target.team`) }).getAttribute('aria-checked')).toBe('true');
     expect(within(picker).getByText(`${prefix}.target.publicHint`)).toBeTruthy();
     expect(within(picker).queryByRole('button', { name: 'Local Plugin · 1.2.0 · exact-instance' })).toBeNull();
-    const next = within(picker).getByRole('button', { name: `${prefix}.next` });
-    expect(next).toHaveProperty('disabled', true);
+    const publish = within(picker).getByRole('button', { name: 'settings.ghosts.publish.confirm' });
+    expect(publish).toHaveProperty('disabled', true);
     fireEvent.click(within(picker).getByRole('button', { name: 'Team Plugin · 0.3.0 · team-instance' }));
     expect(within(picker).getByRole('region', { name: `${prefix}.publishingVersion 0.3.0` }).textContent).toContain('Team Plugin · 0.3.0');
     expect(within(picker).getByText('Routes tickets.')).toBeTruthy();
-    fireEvent.click(next);
+    fireEvent.click(publish);
     await waitFor(() => expect(onStart).toHaveBeenCalledWith('team-instance'));
     expect(api.prepare).not.toHaveBeenCalled();
     expect(api.submit).not.toHaveBeenCalled();
@@ -554,9 +562,9 @@ describe('My Plugins facts', () => {
       expect(crm).toHaveProperty('disabled', true);
       expect(within(crm).getByText(`${prefix}.errors.VERSION_ALREADY_SUBMITTED 0.2.1`)).toBeTruthy();
       fireEvent.click(expense);
-      expect(within(picker).getByRole('button', { name: `${prefix}.next` })).toHaveProperty('disabled', true);
+      expect(within(picker).getByRole('button', { name: 'settings.ghosts.publish.confirm' })).toHaveProperty('disabled', true);
       fireEvent.click(weekly);
-      fireEvent.click(within(picker).getByRole('button', { name: `${prefix}.next` }));
+      fireEvent.click(within(picker).getByRole('button', { name: 'settings.ghosts.publish.confirm' }));
       await waitFor(() => expect(onStart).toHaveBeenCalledWith('weekly-instance'));
       expect(listPlugins.mock.calls.length).toBe(reads);
 
@@ -641,6 +649,94 @@ describe('My Plugins facts', () => {
     } finally {
       Object.assign(window, { electronAPI: undefined });
     }
+  });
+
+  it('clears the retained team list row icon when a refreshed release has no icon', async () => {
+    const iconUrl = 'https://cdn.example.test/team-removed-icon.png?sig=1';
+    const withIcon = { id: 'team-icon-removal', ghostId: 'icon-removal-notes', namespace: 'acme', name: 'Icon Removal Notes', description: '',
+      myRole: 'creator', status: 'active', disabledByAdmin: false, latestReviewEvent: null, visibilityAudience: { type: 'all' },
+      currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved', icon: { url: iconUrl } },
+      latestRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' }, pendingRelease: null };
+    const withoutIcon = { ...withIcon,
+      currentRelease: { id: 'r2', version: '1.1.0', reviewStatus: 'approved' },
+      latestRelease: { id: 'r2', version: '1.1.0', reviewStatus: 'approved' } };
+    const listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [withIcon] as unknown[] }));
+    Object.assign(window, { electronAPI: { pluginAuthor: { listPlugins, plugin: vi.fn(), maintainers: vi.fn(async () => []), releases: vi.fn(async () => ({ nextCursor: null, releases: [] })) } } });
+    const page = (api: ReturnType<typeof reader>) => <StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1']}>
+      <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
+    </MemoryRouter></StrictMode>;
+    try {
+      auth.membershipKind = 'org';
+      reviews.teamChangeToken = '["t",1]';
+      const api = reader();
+      const { rerender } = render(page(api));
+      const teamGroup = await screen.findByRole('region', { name: 'settings.ghosts.page.origin.organization' });
+      const rowImg = teamGroup.querySelector(`img[src="${iconUrl}"]`);
+      expect(rowImg).not.toBeNull();
+      fireEvent.load(rowImg!);
+      const reads = listPlugins.mock.calls.length;
+      listPlugins.mockResolvedValue({ nextCursor: null, plugins: [withoutIcon] });
+      reviews.teamChangeToken = '["t",2]';
+      rerender(page(api));
+      await waitFor(() => expect(listPlugins.mock.calls.length).toBeGreaterThan(reads));
+      await waitFor(() => expect(within(teamGroup).queryByText('Icon Removal Notes')).toBeTruthy());
+      await waitFor(() => expect(teamGroup.querySelector('img')).toBeNull());
+      expect(teamGroup.querySelector('svg')).not.toBeNull();
+    } finally {
+      reviews.teamChangeToken = null;
+      Object.assign(window, { electronAPI: undefined });
+    }
+  });
+
+  it('clears the retained icon in the publish detail hero when the refreshed plugin has no icon', async () => {
+    const api = reader();
+    const iconUrl = 'https://oss.example.test/my-plugin-removed.png?sig=1';
+    const withIcon: MyPluginDetailView = {
+      ...detail,
+      plugin: { ...detail.plugin, iconUrl, localInstanceId: null, localVersion: null, localInstallation: { state: 'missing' } },
+    };
+    const withoutIcon: MyPluginDetailView = { ...withIcon, plugin: { ...withIcon.plugin, iconUrl: null } };
+    vi.mocked(api.detail).mockResolvedValueOnce(withIcon).mockResolvedValue(withoutIcon);
+    const page = () => <StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1&contribution=plugin-1']}>
+      <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
+    </MemoryRouter></StrictMode>;
+    const view = render(page());
+    await waitForManagement();
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(heroImg!);
+    const reads = vi.mocked(api.detail).mock.calls.length;
+    reviews.updates = [{ pluginId: 'plugin-1', key: 'review-key', status: 'approved', unread: false } as PluginReviewUpdate];
+    view.rerender(page());
+    await waitFor(() => expect(vi.mocked(api.detail).mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+    expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+  });
+
+  it('ignores a legacy scaffold local icon when the refreshed publish detail has no remote icon', async () => {
+    const api = reader();
+    const iconUrl = 'https://oss.example.test/my-plugin-legacy-placeholder.png?sig=1';
+    const withIcon: MyPluginDetailView = {
+      ...detail,
+      plugin: { ...detail.plugin, iconUrl },
+    };
+    const withoutIcon: MyPluginDetailView = { ...withIcon, plugin: { ...withIcon.plugin, iconUrl: null } };
+    vi.mocked(api.detail).mockResolvedValueOnce(withIcon).mockResolvedValue(withoutIcon);
+    const localPlugins = [{ id: 'exact-instance', name: 'Local Plugin', iconDataUrl: LEGACY_SCAFFOLD_ICON_DATA_URL } as GhostPluginListItem];
+    const page = () => <StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1&contribution=plugin-1']}>
+      <MyPluginsPage localPlugins={localPlugins} installedPluginCount={1} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
+    </MemoryRouter></StrictMode>;
+    const view = render(page());
+    await waitForManagement();
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(heroImg!);
+    const reads = vi.mocked(api.detail).mock.calls.length;
+    reviews.updates = [{ pluginId: 'plugin-1', key: 'review-key', status: 'approved', unread: false } as PluginReviewUpdate];
+    view.rerender(page());
+    await waitFor(() => expect(vi.mocked(api.detail).mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+    expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
   });
 
   it('reads the team list again when the change signal moves or a team publish succeeds, not the public list', async () => {
@@ -1768,6 +1864,50 @@ describe('review result indicators in My Plugins', () => {
     expect(await screen.findByRole('img', { name: `${prefix}.unreadReview` })).toBeTruthy();
     expect(reviews.markRead).not.toHaveBeenCalled();
   });
+  it('avoids duplicate dots on the list row and keeps the green feedback dot on the overview view-more button', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    reviews.updates = [result()];
+    reviews.feedback = [{ pluginId: 'plugin-1', kind: 'review' }];
+    view(reader(), false);
+    const release = await screen.findByRole('img', { name: `${prefix}.unreadReview` });
+    expect(release.closest('.plugin-publish-list-revision')).toBeTruthy();
+    const row = release.closest('button')!;
+    expect(row.querySelector('.plugin-publish-list-info [class*="--card-status-done"]')).toBeNull();
+    expect(screen.queryByText(/reviews\.newFeedback/)).toBeNull();
+    expect(reviews.readFeedback).not.toHaveBeenCalled();
+    fireEvent.click(row);
+    await findVersionRail();
+    await waitFor(() => expect(reviews.markRead).toHaveBeenCalledWith('plugin-1', 'exact-review'));
+    expect(reviews.readFeedback).not.toHaveBeenCalled();
+    const viewMore = screen.getByRole('button', { name: /settings\.ghosts\.reviews\.viewMore/ });
+    expect(viewMore.querySelector('[class*="--card-status-done"]')).toBeTruthy();
+  });
+  it('offers a retry when public reviews cannot be opened', async () => {
+    const target = vi.mocked(window.electronAPI.pluginMarket.reviewTarget).mockRejectedValue(new Error('offline'));
+    Object.assign(window.electronAPI.pluginMarket, {
+      reviews: vi.fn().mockResolvedValue({
+        items: [{ id: 'comment', version: '1.0.0', stars: 4, text: 'Loaded after retry', updatedAt: at }],
+        summary: { count: 1, average: 4 }, nextCursor: null,
+      }),
+    });
+    view(reader());
+    const retry = await screen.findByText('settings.ghosts.remote.retry');
+    target.mockResolvedValue({ pluginId: 'plugin-1', serverRoot: 'https://example.test', ownerKey: 'test', installedVersion: null });
+    fireEvent.click(retry);
+    expect(await screen.findByText('Loaded after retry')).toBeTruthy();
+  });
+  it('preserves the feedback dot when entering overview and returning to the publish list without opening reviews', async () => {
+    reviews.feedback = [{ pluginId: 'plugin-1', kind: 'review' }];
+    view(reader(), false);
+    const row = (await screen.findByText('My Plugin')).closest('button')!;
+    expect(row.querySelector('.plugin-publish-list-info [class*="--card-status-done"]')).toBeTruthy();
+    fireEvent.click(row);
+    await findVersionRail();
+    expect(reviews.readFeedback).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.backToPublish` }));
+    const returned = (await screen.findByText('My Plugin')).closest('button')!;
+    expect(returned.querySelector('.plugin-publish-list-info [class*="--card-status-done"]')).toBeTruthy();
+  });
   it('acknowledges only the exact decision displayed in the version result', async () => {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     reviews.updates = [result()];
@@ -1900,7 +2040,7 @@ describe('installation state and published content', () => {
     const stats = await screen.findByRole('button', { name: /contribution\.installs/ });
     expect(stats.textContent).toContain('7');
     await screen.findByText('Great update');
-    fireEvent.click(screen.getByText(`${prefix}.currentRatings`));
+    fireEvent.click(screen.getByRole('button', { name: /contribution\.updates/ }));
     await act(async () => { fail(new Error('Unavailable')); });
     expect(screen.getAllByText(`${prefix}.publishedContentUnavailable`).length).toBeGreaterThan(0);
     expect(screen.queryByText(`${prefix}.updatedOn`)).toBeNull();
@@ -2030,75 +2170,81 @@ describe('installation state and published content', () => {
     expect(screen.getByLabelText('2026-10-14 · 1')).toBeTruthy();
   });
 
-  it('fits reviews in public order to the trend, remeasures on resize and keeps the full list independent', async () => {
+  it('dynamically fits reviews to the trend height, clamps overflowing text to whole lines and remeasures on resize', async () => {
     const days = Array.from({ length: 7 }, (_, i) => ({
       date: `2026-10-1${i}`, counts: { installs: 1, updates: 0, uninstalls: 0 },
     }));
     vi.mocked(window.electronAPI.pluginMarket.authorUsage).mockResolvedValue({ schemaVersion: 2, timeZone: 'UTC', asOf: at, days });
-    let trendHeight = 240;
+    let trendHeight = 260;
     let resize = () => {};
     vi.stubGlobal('ResizeObserver', class {
       constructor(private callback: () => void) {}
       observe(element: Element) {
-        if (element.matches('.plugin-author-overview > section:first-child')) resize = this.callback;
+        if (element.matches('.plugin-author-overview > section:last-child')) resize = this.callback;
       }
       disconnect() {}
     });
     const getRect = HTMLElement.prototype.getBoundingClientRect;
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       if (this.matches('.plugin-author-overview > section:first-child')) return new DOMRect(0, 0, 400, trendHeight);
-      if (this.matches('.plugin-author-reviews')) return new DOMRect(420, 40, 300, 400);
-      if (this.matches('.plugin-author-reviews p')) return new DOMRect(420, 0, 300, 40);
+      if (this.matches('.plugin-author-overview > section:last-child')) return new DOMRect(420, 0, 300, trendHeight);
+      if (this.matches('.plugin-author-reviews')) return new DOMRect(420, 32, 300, Math.max(0, trendHeight - 72));
+      if (this.matches('.plugin-author-reviews p')) return new DOMRect(420, 0, 300, 60);
       if (this.matches('.plugin-author-reviews > div')) {
         const index = Array.from(this.parentElement!.children).indexOf(this);
-        return new DOMRect(420, 40 + index * 100, 300, 100);
+        return new DOMRect(420, 32 + index * 90, 300, 90);
       }
+      if (this.querySelector('button')?.textContent?.includes('viewMore')) return new DOMRect(420, trendHeight - 32, 300, 32);
       return getRect.call(this);
     });
-    const items = ['Works offline', '', 'Please add shortcuts', 'Easy to set up'].map((text, i) => ({
+    const items = ['Works offline', '', 'Please add shortcuts', 'Easy to set up', 'Fifth review'].map((text, i) => ({
       id: String(i), version: '1.0.0', stars: 4, text, updatedAt: at, isMine: i === 1,
     }));
     Object.assign(window.electronAPI.pluginMarket, { reviews: vi.fn().mockResolvedValue({
       items, summary: { count: items.length, average: 4 }, nextCursor: null,
     }) });
+    const onViewPlugin = vi.fn();
+    render(<MemoryRouter initialEntries={['/plugins?myPlugins=1&contribution=plugin-1']}>
+      <MyPluginsPage reader={reader()} localPlugins={[]} installedPluginCount={0} cache={{}} onSubmitUpdate={vi.fn()}
+        onViewPlugin={onViewPlugin} onViewLocal={vi.fn()} onReadPublished={vi.fn().mockResolvedValue(publicDetail())} />
+    </MemoryRouter>);
+    const viewMore = await screen.findByRole('button', { name: 'settings.ghosts.reviews.viewMore' });
+    const ratings = () => screen.getAllByRole('img', { name: 'settings.ghosts.reviews.stars' });
+    expect(ratings()).toHaveLength(2);
+    expect(screen.getByText('Works offline')).toBeTruthy();
+    expect(screen.getByText('Please add shortcuts')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.reviews.mine')).toBeNull();
+    trendHeight = 310;
+    act(() => resize());
+    expect(ratings()).toHaveLength(3);
+    expect(screen.getByText('Easy to set up').style.webkitLineClamp).toBe('1');
+    expect(screen.queryByText('Fifth review')).toBeNull();
+    trendHeight = 440;
+    act(() => resize());
+    expect(ratings()).toHaveLength(4);
+    expect(screen.getByText('Fifth review')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.reviews.mine')).toBeNull();
+    expect(screen.queryByText(`${prefix}.lowRatings`)).toBeNull();
+    expect(screen.queryByText(`${prefix}.currentRatings`)).toBeNull();
+    expect(screen.queryByText(/reviews\.newFeedback/)).toBeNull();
+    fireEvent.click(viewMore);
+    expect(onViewPlugin).toHaveBeenCalledWith('plugin-1', expect.anything(), 'reviews');
+  });
+
+  it('falls back to star-only ratings when there are no written reviews', async () => {
+    const ratingOnly = { id: 'star-1', version: '1.0.0', stars: 5, text: '', updatedAt: at };
+    const reviews = vi.fn(async (_target, _cursor, textOnly: boolean) => ({
+      items: textOnly ? [] : [ratingOnly],
+      summary: { count: 1, average: 5 },
+      nextCursor: null,
+    }));
+    Object.assign(window.electronAPI.pluginMarket, { reviews });
     render(<MemoryRouter initialEntries={['/plugins?myPlugins=1&contribution=plugin-1']}>
       <MyPluginsPage reader={reader()} localPlugins={[]} installedPluginCount={0} cache={{}} onSubmitUpdate={vi.fn()}
         onViewLocal={vi.fn()} onReadPublished={vi.fn().mockResolvedValue(publicDetail())} />
     </MemoryRouter>);
-    const toggle = await screen.findByRole('button', { name: /settings\.ghosts\.reviews\.all.*4/ });
-    const ratings = () => screen.getAllByRole('img', { name: 'settings.ghosts.reviews.stars' });
-    expect(ratings()).toHaveLength(2);
-    expect(screen.getByText('Works offline')).toBeTruthy();
-    expect(document.querySelector('.plugin-author-reviews > div:nth-child(2)')?.contains(screen.getByText('settings.ghosts.reviews.mine'))).toBe(true);
-    expect(screen.queryByText('Please add shortcuts')).toBeNull();
-    expect(screen.queryByText('Easy to set up')).toBeNull();
-    trendHeight = 340;
-    act(() => resize());
-    expect(ratings()).toHaveLength(3);
-    expect(screen.getByText('Please add shortcuts')).toBeTruthy();
-    expect(screen.queryByText('Easy to set up')).toBeNull();
-    fireEvent.click(toggle);
-    expect(ratings()).toHaveLength(4);
-    expect(screen.getByText('Easy to set up')).toBeTruthy();
-    const reviewList = () => screen.getByText('Works offline').closest('.plugin-author-reviews')!;
-    reviewList().scrollTop = 120;
-    trendHeight = 140;
-    fireEvent.click(toggle);
-    expect(reviewList().scrollTop).toBe(0);
-    expect(ratings()).toHaveLength(1);
-    const first = screen.getByText('Works offline');
-    first.style.lineHeight = '20px';
-    trendHeight = 120;
-    act(() => resize());
-    const excerpt = screen.getByRole('button', { name: 'Works offline' });
-    expect(within(excerpt).getByText('Works offline').style.webkitLineClamp).toBe('1');
-    fireEvent.click(excerpt);
-    expect(ratings()).toHaveLength(4);
-    expect(screen.queryByRole('button', { name: 'Works offline' })).toBeNull();
-    trendHeight = 40;
-    fireEvent.click(toggle);
-    expect(ratings()).toHaveLength(4);
-    expect(screen.queryByRole('button', { name: /settings\.ghosts\.reviews\.all/ })).toBeNull();
+    expect(await screen.findByRole('img', { name: 'settings.ghosts.reviews.stars' })).toBeTruthy();
+    expect(reviews.mock.calls.map(([, , textOnly]) => textOnly)).toEqual([true, false]);
   });
 
   it('only shows the last seven days and uses the previous week for comparison without refetching', async () => {
@@ -2135,7 +2281,7 @@ describe('installation state and published content', () => {
     expect(window.electronAPI.pluginMarket.authorUsage).toHaveBeenCalledTimes(reads);
   });
 
-  it('marks my public review in place only after its page loads without requesting a private review', async () => {
+  it('marks my public review in place without requesting a private review', async () => {
     const mine = { id: 'mine', version: '0.9.0', stars: 5, text: 'My public review', updatedAt: at, isMine: true };
     const other = { id: 'other', version: '1.0.0', stars: 1, text: 'Missing shortcuts', updatedAt: at };
     const summary = { count: 2, average: 3 };
@@ -2144,29 +2290,18 @@ describe('installation state and published content', () => {
       ownerKey: 'test', installedVersion: null, canReadOwnReview: true });
     Object.assign(market, {
       myReview: vi.fn().mockResolvedValue({ review: mine }),
-      reviews: vi.fn().mockResolvedValueOnce({ items: [other], summary, nextCursor: 'more' })
-        .mockResolvedValue({ items: [mine], summary, nextCursor: null }),
+      reviews: vi.fn().mockResolvedValue({ items: [other, mine], summary, nextCursor: null }),
     });
     view(reader());
     expect(await screen.findByText('Missing shortcuts')).toBeTruthy();
-    expect(screen.queryByText('settings.ghosts.reviews.mine')).toBeNull();
-    expect(market.reviews).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: /settings\.ghosts\.reviews\.all.*2/ }));
-    fireEvent.click(screen.getByText(`${prefix}.loadMore`));
-    const label = await screen.findByText('settings.ghosts.reviews.mine');
+    const label = screen.getByText('settings.ghosts.reviews.mine');
     const list = document.querySelector('.plugin-author-reviews')!;
     expect(list.children).toHaveLength(2);
     expect(list.firstElementChild?.contains(screen.getByText('Missing shortcuts'))).toBe(true);
     expect(list.lastElementChild?.contains(label)).toBe(true);
     expect(list.lastElementChild?.contains(screen.getByText('My public review'))).toBe(true);
-    for (const filter of ['currentRatings', 'lowRatings']) {
-      fireEvent.click(screen.getByText(`${prefix}.${filter}`));
-      expect(screen.queryByText('settings.ghosts.reviews.mine')).toBeNull();
-      expect(screen.getByText('Missing shortcuts')).toBeTruthy();
-    }
-    expect(market.reviews).toHaveBeenCalledTimes(2);
+    expect(market.reviews).toHaveBeenCalledTimes(1);
     expect(market.myReview).not.toHaveBeenCalled();
-    expect(market.reviews).toHaveBeenLastCalledWith(expect.objectContaining({ pluginId: 'plugin-1' }), 'more', false);
   });
 
   it.each(['pending', 'rejected'] as const)('does not read or insert my %s review when the plugin is installed', async status => {
@@ -2177,59 +2312,18 @@ describe('installation state and published content', () => {
     const summary = { count: 2, average: 3, distribution: { 1: 1, 2: 0, 3: 0, 4: 0, 5: 1 } };
     Object.assign(market, {
       myReview: vi.fn().mockResolvedValue({ review: mine }),
-      reviews: vi.fn().mockResolvedValueOnce({ items: [{ id: 'high', version: '1.0.0', stars: 5, text: 'Great', updatedAt: at }], summary, nextCursor: 'older' })
-        .mockResolvedValue({ items: [{ id: 'low', version: '1.0.0', stars: 1, text: 'Public feedback', updatedAt: at }], summary, nextCursor: null }),
+      reviews: vi.fn().mockResolvedValue({ items: [{ id: 'high', version: '1.0.0', stars: 5, text: 'Great', updatedAt: at }], summary, nextCursor: 'older' }),
     });
     view(reader());
     expect(await screen.findByText('Great')).toBeTruthy();
     expect(market.myReview).not.toHaveBeenCalled();
     expect(screen.queryByText('My private note')).toBeNull();
     expect(screen.getByText('3.0')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /settings\.ghosts\.reviews\.all.*2/ })).toBeTruthy();
-    fireEvent.click(screen.getByText(`${prefix}.lowRatings`));
-    expect(await screen.findByText('Public feedback')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.reviews.count')).toBeTruthy();
     expect(screen.queryByText('settings.ghosts.reviews.mine')).toBeNull();
-    expect(market.myReview).not.toHaveBeenCalled();
   });
 
-  it('restores a filtered preview found by manually paging before leaving publishing', async () => {
-    const cache: MyPluginsPageCache = {};
-    const api = reader();
-    const reviews = vi.fn(async (_, cursor) => ({
-      items: [{ id: cursor || 'first', text: cursor || 'First', version: '1.0.0', stars: cursor === 'Third rating' ? 1 : 4, updatedAt: at }],
-      summary: { count: 3, average: 3, distribution: { 1: 1, 2: 0, 3: 0, 4: 2, 5: 0 } },
-      nextCursor: !cursor ? 'Second rating' : cursor === 'Second rating' ? 'Third rating' : null,
-    }));
-    Object.assign(window.electronAPI.pluginMarket, { reviews });
-    const first = view(api, true, cache);
-    fireEvent.click(await screen.findByText(`${prefix}.lowRatings`));
-    fireEvent.click(await screen.findByText(`${prefix}.loadMore`));
-    await screen.findByText('Third rating');
-    first.unmount();
-    view(api, true, cache);
-    expect(await screen.findByText('Third rating')).toBeTruthy();
-  });
-
-  it('restores expanded low ratings through the previously loaded page on return', async () => {
-    const cache: MyPluginsPageCache = {};
-    const api = reader();
-    const reviews = vi.fn(async (_, cursor) => ({
-      items: [{ id: cursor || 'first', text: cursor ? 'Second rating' : 'First rating', version: '1.0.0', stars: 1, updatedAt: at }],
-      summary: { count: 2, average: 1, distribution: { 1: 2, 2: 0, 3: 0, 4: 0, 5: 0 } }, nextCursor: cursor ? null : 'more',
-    }));
-    Object.assign(window.electronAPI.pluginMarket, { reviews });
-    const first = view(api, true, cache);
-    fireEvent.click(await screen.findByText(`${prefix}.lowRatings`));
-    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.descriptionExpand' }));
-    fireEvent.click(screen.getByText(`${prefix}.loadMore`));
-    await screen.findByText('Second rating');
-    first.unmount();
-    view(api, true, cache);
-    await screen.findByText('First rating');
-    await screen.findByText('Second rating');
-  });
-
-  it('avoids paging when there are no low ratings and refreshes the filtered reviews', async () => {
+  it('refreshes public review previews without paging beyond the first page', async () => {
     const api = reader();
     const reviews = vi.fn().mockResolvedValue({
       items: [{ id: 'high', version: '1.0.0', stars: 4, text: 'First', updatedAt: at }],
@@ -2241,11 +2335,7 @@ describe('installation state and published content', () => {
         onViewLocal={vi.fn()} onReadPublished={vi.fn().mockResolvedValue(publicDetail())} />
     </MemoryRouter>);
     await screen.findByText('First');
-    const calls = reviews.mock.calls.length;
-    fireEvent.click(screen.getByText(`${prefix}.lowRatings`));
-    expect(await screen.findByText(`${prefix}.noMatchingReviews`)).toBeTruthy();
-    expect(reviews).toHaveBeenCalledTimes(calls);
-    expect(screen.queryByText(`${prefix}.invite`)).toBeNull();
+    expect(reviews).toHaveBeenCalledTimes(1);
     reviews.mockResolvedValue({
       items: [{ id: 'low', version: '1.0.0', stars: 1, text: 'New review', updatedAt: at }],
       summary: { count: 3, average: 3, distribution: { 1: 1, 2: 0, 3: 0, 4: 2, 5: 0 } }, nextCursor: 'older',
@@ -2253,28 +2343,7 @@ describe('installation state and published content', () => {
     vi.mocked(api.detail).mockResolvedValue({ ...detail, queriedAt: '2026-10-16T00:00:00Z' });
     fireEvent.click(screen.getByRole('button', { name: `${prefix}.refreshDetail` }));
     expect(await screen.findByText('New review')).toBeTruthy();
-    expect(screen.getByText(`${prefix}.lowRatings`).getAttribute('aria-pressed')).toBe('true');
-  });
-
-  it('finds low ratings beyond the first page and filters by the listed version', async () => {
-    const review = (id: string, stars: number, version: string) => ({ id, version, stars, text: id, updatedAt: at });
-    const summary = { count: 2, average: 3 };
-    const reviews = vi.fn().mockResolvedValueOnce({ items: [review('previous', 4, '0.9.0')], summary, nextCursor: 'older' })
-      .mockResolvedValue({ items: [review('current', 2, '1.0.0')], summary, nextCursor: null });
-    Object.assign(window.electronAPI.pluginMarket, { reviews });
-    render(<MemoryRouter initialEntries={['/plugins?myPlugins=1&contribution=plugin-1']}>
-      <MyPluginsPage reader={reader()} localPlugins={[]} installedPluginCount={0} cache={{}} onSubmitUpdate={vi.fn()}
-        onViewLocal={vi.fn()} onReadPublished={vi.fn().mockResolvedValue(publicDetail())} />
-    </MemoryRouter>);
-    await screen.findByText('previous');
-    fireEvent.click(screen.getByText(`${prefix}.lowRatings`));
-    expect(await screen.findByText('current')).toBeTruthy();
-    expect(screen.queryByText('previous')).toBeNull();
-    fireEvent.click(screen.getByText(`${prefix}.currentRatings`));
-    expect(screen.getByText('current')).toBeTruthy();
-    expect(screen.queryByText('previous')).toBeNull();
-    fireEvent.click(screen.getByText(`${prefix}.allRatings`));
-    expect(screen.getByText('previous')).toBeTruthy();
+    expect(reviews).toHaveBeenCalledTimes(2);
   });
 
   it('switches operations, keeps gaps distinct from zero and opens the reviewed release', async () => {

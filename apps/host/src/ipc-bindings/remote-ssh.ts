@@ -90,8 +90,8 @@ export function remoteSshIpcBindings(deps: RemoteSshDeps): Record<string, HostIp
       return project(await runtime().pool.disconnect((arg as { id: string }).id));
     },
     'maker:remote-ssh:list-codex-models': ([arg], ctx) =>
-      runtime().codex.listProviders((arg as { id: string }).id, ctx.signal),
-    [INSTALL_CHANNEL]: ([arg], ctx) => runtime().installCodex((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply),
-    [PREPARE_CHANNEL]: ([arg], ctx) => runtime().codex.prepareDaemon((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply),
+      runtime().codex.listProviders((arg as { id: string }).id, ctx.signal, ctx.uiLocale),
+    [INSTALL_CHANNEL]: ([arg], ctx) => runtime().installCodex((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply, ctx.uiLocale),
+    [PREPARE_CHANNEL]: ([arg], ctx) => runtime().codex.prepareDaemon((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply, ctx.uiLocale),
   };
 }

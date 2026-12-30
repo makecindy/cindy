@@ -13,19 +13,18 @@ import {
 import { Tip } from '@/components/ui/tooltip';
 import { QUOTA_PIE_SIZE, QuotaLeftPie, QuotaRecoveryBlock } from '@/components/status/MixedBalanceCard';
 import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
-import { useModelPickerAccount } from './ModelPickerAccount';
-import { useModelSourceNow, useModelSourceUsage } from './ModelSourceDetails';
+import { useModelSourceAccount, useModelSourceGroup, useModelSourceNow, useModelSourceUsage } from './ModelSourceDetails';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
-import { pickerAccountWeeklyQuota, type ProviderUsageSnapshots } from './useProviderWeeklyQuota';
+import { pickerAccountWeeklyQuota, providerGroupUsageNote, type ProviderUsageSnapshots } from './useProviderWeeklyQuota';
 import { QUOTA_SPARE_TEXT_CLASS } from '../status/QuotaBar';
 import { formatQuotaResetCountdown, formatQuotaResetDuration } from '../status/usageCardModel';
 
 export function useModelPoolQuota(providerId: string, deviceId?: string | null, fallback?: ProviderUsageSnapshots) {
   const { t } = useTranslation();
-  const account = useModelPickerAccount(providerId, deviceId);
+  const { account, group, member } = useModelSourceAccount(providerId, deviceId);
   const now = useModelSourceNow() || Date.now();
   const directoryUsage = useModelSourceUsage(providerId);
-  const legacy = !account ? (deviceId === undefined ? directoryUsage : fallback) : null;
+  const legacy = !account && (!group || member) ? (deviceId === undefined ? directoryUsage : fallback) : null;
   const legacyUsage: SubscriptionAccountUsage | null = legacy?.source === 'claude' && legacy.claude
     ? { claude: legacy.claude }
     : legacy?.source === 'codex' && legacy.codex?.buckets ? { codex: { credits: null,
@@ -35,8 +34,9 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
             primary: window(bucket.primary), secondary: window(bucket.secondary) }];
         })),
       } } : null;
-  const accounts = account?.members ?? (account?.usage ? [account] : legacyUsage ? [{ usage: legacyUsage, identity: providerId }] : []);
-  const quotaProviderId = account?.kind ?? (legacy?.source === 'codex' ? 'openai' : legacy?.source === 'claude' ? 'anthropic' : providerId);
+  const usageProviderId = member?.provider.id ?? providerId;
+  const accounts = account?.members ?? (account?.usage ? [account] : legacyUsage ? [{ usage: legacyUsage, identity: usageProviderId }] : []);
+  const quotaProviderId = account?.kind ?? (legacy?.source === 'codex' ? 'openai' : legacy?.source === 'claude' ? 'anthropic' : usageProviderId);
   const weightedPool: WeightedQuotaPoolResult | null = accounts.length > 0
     ? computeWeightedQuotaPool(
         accounts.map((member, index) => {
@@ -226,10 +226,12 @@ export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: 
 export function ModelPoolQuotaSummary({ providerId, sourceName }: { providerId: string; sourceName?: string }) {
   const { t } = useTranslation();
   const pool = useModelPoolQuota(providerId);
+  const group = useModelSourceGroup(providerId);
   const [open, setOpen] = useState(false);
   const mixed = useMixedBalanceLookup()(providerId);
   if (mixed) return <MixedBalanceSummary balance={mixed} {...(sourceName ? { sourceName: mixed.name || sourceName } : {})} />;
-  if (!pool) return null;
+  const name = group ? [sourceName, providerGroupUsageNote(group, t)].filter(Boolean).join(' · ') : sourceName;
+  if (!pool) return group ? <span className="ml-auto text-12 font-normal text-[var(--text-secondary)]">{name}</span> : null;
   const warning = pool.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null;
   return (
     <Tip
@@ -243,11 +245,11 @@ export function ModelPoolQuotaSummary({ providerId, sourceName }: { providerId: 
         type="button"
         data-pool-quota-summary
         aria-expanded={open}
-        aria-label={[sourceName, pool.label, pool.warningLabel, warning, pool.resetDescription].filter(Boolean).join(' · ')}
+        aria-label={[name, pool.label, pool.warningLabel, warning, pool.resetDescription].filter(Boolean).join(' · ')}
         onClick={() => setOpen((value) => !value)}
         className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-1 rounded-full text-12 font-normal text-[var(--text-secondary)]"
       >
-        {sourceName && <span className="truncate" data-quota-source-name>{sourceName}</span>}
+        {name && <span className="truncate" data-quota-source-name>{name}</span>}
         <span className="tabular-nums">{pool.average === null ? pool.label : `${pool.average}%`}</span>
         {pool.poolExpiringPercent !== null && (
           <span data-pool-reset-soon className="inline-flex">

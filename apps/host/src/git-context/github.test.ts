@@ -40,6 +40,8 @@ import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
 import { createHostServerApi } from '../server-api.js';
 import { createHostServer } from '../server.mjs';
+import { hostOutbound } from '../outbound.mjs';
+import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { createHostGithubService, type GithubHostDeps } from './github.js';
 import { createHostPullRequestReader } from './github-pr-read.js';
 
@@ -580,6 +582,7 @@ test('an accepted refresh settles its locked record across hold and is recoverab
 
   const heldRead = await original.invoke(appAccess);
   assert.equal(heldRead.result.status, 'unavailable');
+  assert.deepEqual((await original.invoke(channel('setup:connection'))).result, { status: 'network', source: 'github-app' });
   assert.equal(writes.length, 2, 'held reads create no new writes after settlement');
   original.releaseHold();
 
@@ -602,16 +605,115 @@ for (const [status, body] of [[503, '{}'], [401, '{"error":{"code":"UNAUTHORIZED
     const deps = {
       webhookBaseUrl: () => upstream,
       credentials: async () => ({
-        read: () => raw, write: (_key: string, value: string) => { raw = value; },
+        read: (key: string) => key.includes('github-app') ? raw : null, write: (_key: string, value: string) => { raw = value; },
         remove: () => assert.fail('ambiguous outcomes must preserve the authorization'),
       }),
+      outbound: emptyInstallations,
     };
     const host = await fixture(t, { github: deps });
     assert.equal((await host.invoke(appAccess)).result.status, 'unavailable');
     const restarted = await fixture(t, { github: deps });
     assert.equal((await restarted.invoke(appAccess)).result.status, 'unavailable');
+    assert.deepEqual((await restarted.invoke(channel('setup:connection'))).result, { status: 'auth', source: 'github-app' });
     assert.equal(requests, 1);
     assert.equal(JSON.parse(raw).refreshPending, true);
+  });
+}
+
+test('connection refused during refresh clears refreshPending and retries once after recovery', deadline, async t => {
+  const closed = createServer();
+  await new Promise<void>((resolve, reject) => {
+    closed.once('error', reject);
+    closed.listen(0, '127.0.0.1', resolve);
+  });
+  const closedAddress = closed.address();
+  assert.ok(closedAddress && typeof closedAddress !== 'string');
+  await new Promise<void>(resolve => closed.close(() => resolve()));
+
+  let base = 'http://127.0.0.1:' + closedAddress.port;
+  let raw = JSON.stringify(fixtureGrant(1));
+  let requests = 0;
+  const deps = {
+    webhookBaseUrl: () => base,
+    credentials: async () => ({
+      read: (key: string) => key.includes('github-app') ? raw : null,
+      write: (_key: string, value: string) => { raw = value; },
+      remove: () => assert.fail('unconnected refresh failure must preserve the authorization'),
+    }),
+    outbound: emptyInstallations,
+  };
+  const offlineHost = await fixture(t, { github: deps });
+  assert.equal((await offlineHost.invoke(appAccess)).result.status, 'unavailable');
+  assert.equal(JSON.parse(raw).refreshPending, undefined);
+
+  base = await serve(t, createServer((_req, res) => {
+    requests++;
+    res.end(JSON.stringify({ ...fixtureGrant(), refreshToken: 'fixture-renewed' }));
+  }));
+  const recoveredHost = await fixture(t, { github: deps });
+  assert.deepEqual((await recoveredHost.invoke(appAccess)).result, { status: 'ready', installations: [] });
+  assert.equal(requests, 1);
+  assert.equal(JSON.parse(raw).refreshPending, undefined);
+  assert.equal(JSON.parse(raw).refreshToken, 'fixture-renewed');
+});
+
+function transportErrorWithCode(code: string) {
+  return Object.assign(new Error(code), { code });
+}
+
+for (const [label, makeError, expectCleared] of [
+  ['ENOTFOUND', () => new TypeError('fetch failed', { cause: transportErrorWithCode('ENOTFOUND') }), true],
+  ['EAI_AGAIN', () => new TypeError('fetch failed', { cause: transportErrorWithCode('EAI_AGAIN') }), true],
+  ['ENETUNREACH', () => new TypeError('fetch failed', { cause: transportErrorWithCode('ENETUNREACH') }), true],
+  ['EHOSTUNREACH', () => new TypeError('fetch failed', { cause: transportErrorWithCode('EHOSTUNREACH') }), true],
+  ['UND_ERR_CONNECT_TIMEOUT', () => new TypeError('fetch failed', { cause: transportErrorWithCode('UND_ERR_CONNECT_TIMEOUT') }), true],
+  ['AggregateError all pre-connect', () => new TypeError('fetch failed', {
+    cause: new AggregateError([transportErrorWithCode('ECONNREFUSED'), transportErrorWithCode('ENETUNREACH')], 'all failed'),
+  }), true],
+  ['ECONNRESET', () => new TypeError('fetch failed', { cause: transportErrorWithCode('ECONNRESET') }), false],
+  ['ETIMEDOUT', () => new TypeError('fetch failed', { cause: transportErrorWithCode('ETIMEDOUT') }), false],
+  ['UND_ERR_HEADERS_TIMEOUT', () => new TypeError('fetch failed', { cause: transportErrorWithCode('UND_ERR_HEADERS_TIMEOUT') }), false],
+  ['AggregateError mixed', () => new TypeError('fetch failed', {
+    cause: new AggregateError([transportErrorWithCode('ENETUNREACH'), transportErrorWithCode('ECONNRESET')], 'mixed'),
+  }), false],
+  ['AbortError', () => new DOMException('This operation was aborted', 'AbortError'), false],
+] as const) {
+  test(`refresh transport failure (${label}) ${expectCleared ? 'clears' : 'keeps'} refreshPending`, deadline, async t => {
+    let raw = JSON.stringify(fixtureGrant(1));
+    let attempts = 0;
+    let shouldFail = true;
+    t.mock.method(hostOutbound, 'outboundFetch', async (_url: unknown, _init: unknown, beforeDispatch?: () => void) => {
+      beforeDispatch?.();
+      attempts++;
+      if (shouldFail) throw makeError();
+      return Response.json({ ...fixtureGrant(), refreshToken: 'fixture-renewed' });
+    });
+    const deps = {
+      webhookBaseUrl: () => 'https://fixture.invalid',
+      credentials: async () => ({
+        read: (key: string) => key.includes('github-app') ? raw : null,
+        write: (_key: string, value: string) => { raw = value; },
+        remove: () => assert.fail('transport error must preserve the authorization'),
+      }),
+      outbound: emptyInstallations,
+    };
+    const host = await fixture(t, { github: deps });
+    assert.equal((await host.invoke(appAccess)).result.status, 'unavailable');
+    assert.equal(JSON.parse(raw).refreshPending, expectCleared ? undefined : true);
+
+    shouldFail = false;
+    const restarted = await fixture(t, { github: deps });
+    const nextAccess = await restarted.invoke(appAccess);
+    if (expectCleared) {
+      assert.deepEqual(nextAccess.result, { status: 'ready', installations: [] });
+      assert.equal(attempts, 2);
+      assert.equal(JSON.parse(raw).refreshToken, 'fixture-renewed');
+    } else {
+      assert.equal(nextAccess.result.status, 'unavailable');
+      assert.equal(attempts, 1);
+      assert.equal(JSON.parse(raw).refreshPending, true);
+      assert.deepEqual((await restarted.invoke(channel('setup:connection'))).result, { status: 'auth', source: 'github-app' });
+    }
   });
 }
 
@@ -860,6 +962,42 @@ test('PR reads and item identification stay available under hold', deadline, asy
   const item = await host.invoke('git-context:github-item:resolve', ['fixture/demo', 1]);
   assert.deepEqual(item.result, { ok: true, kind: 'pr', title: 'Fixture item', state: 'open' });
   assert.deepEqual(paths, ['/graphql', '/repos/fixture/demo/issues/1']);
+});
+
+test('a followed pull request keeps its dates, reports each status it reads, and stops reporting under hold', deadline, async t => {
+  let fetched = 0, invalidated = 0;
+  const observed: Array<[number, string | undefined]> = [];
+  const host = await fixture(t, { github: {
+    pullRequestObserved: (query, result) => { observed.push([query.prNumber, result.ok ? String(result.metadata?.merged_at) : undefined]); },
+    pullRequestsInvalidated: () => { invalidated++; },
+    readGhToken: async () => ({ ok: true, token: 'fixture-gh-token' }),
+    outbound: {
+      ...emptyInstallations,
+      async outboundFetch() {
+        fetched++;
+        return Response.json({ data: { repository: { pullRequest: {
+          state: 'MERGED', title: 'Fixture PR', headRefName: 'feature', headRefOid: 'fixture-head', mergedAt: '2026-12-01T00:00:00Z',
+        } } } });
+      },
+    },
+  } });
+  const { pulls } = host.github, query = { owner: 'fixture', repo: 'demo', prNumber: 1 };
+  const ctx = (owner = ownerA) => ({ owner, signal: AbortSignal.timeout(5_000) });
+  assert.deepEqual(await pulls.followed(ctx(), [query], { cached: true }), [undefined]);
+  const [status] = await pulls.followed(ctx(), [query], { refresh: true });
+  assert.ok(status!.ok);
+  assert.equal(status.metadata?.merged_at, '2026-12-01T00:00:00Z');
+  assert.deepEqual(observed, [[1, '2026-12-01T00:00:00Z']]);
+  const [cached] = await pulls.followed(ctx(), [query], { cached: true });
+  assert.ok(cached?.ok);
+  assert.equal(fetched, 1);
+  await assert.rejects(pulls.followed(ctx(ownerB), [query], { refresh: true }));
+  host.enterHold();
+  pulls.invalidateStatuses();
+  assert.equal(invalidated, 1);
+  await pulls.followed(ctx(), [query], { refresh: true });
+  assert.equal(fetched, 2);
+  assert.equal(observed.length, 1);
 });
 
 test('MR status reads the configured GitLab host without forwarding GitHub credentials', deadline, async t => {
@@ -1628,4 +1766,95 @@ test('PR status changes emit deduplicated statusChanged pushes and stay silent w
   assert.equal(afterHold.result[0].status, 'merged');
   assert.equal(pushed.length, 2);
   assert.equal((pushed[1].status as { status: string }).status, 'merged');
+});
+
+test('readLocalToken allows anonymous and gh-only reads without account sign-in, enforces owner/abort/hold fences, never reads App or plugin credentials, and keeps other GitHub endpoints signed-in only', async t => {
+  let activeOwner: { dataOwnerId: string | null; ownerGeneration: number } = { dataOwnerId: null, ownerGeneration: 1 };
+  let held = false;
+  let holdGen = 0;
+  let credentialCalls = 0;
+  let readGhImpl: () => Promise<{ ok: true; token: string } | { ok: false; reason: 'gh-missing' }> =
+    async () => ({ ok: false, reason: 'gh-missing' });
+
+  const host = await fixture(t, {
+    github: {
+      owner: () => activeOwner,
+      held: () => held,
+      profileHoldGeneration: () => holdGen,
+      assertWritable: () => {
+        if (held) throw new Error('Profile held');
+      },
+      credentials: async () => {
+        credentialCalls++;
+        throw new Error('App and plugin credentials must not be read without cloud sign-in');
+      },
+      readGhToken: () => readGhImpl(),
+    },
+  });
+
+  for (const stamp of [
+    { dataOwnerId: null, ownerGeneration: 1 },
+    { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 2 },
+  ]) {
+    activeOwner = stamp;
+    readGhImpl = async () => ({ ok: false, reason: 'gh-missing' });
+    assert.equal(await host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal }), null);
+
+    readGhImpl = async () => ({ ok: true, token: 'gho_local_cli_fake_token' });
+    assert.equal(
+      await host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal }),
+      'gho_local_cli_fake_token',
+    );
+    assert.equal(credentialCalls, 0);
+
+    const ghStarted = Promise.withResolvers<void>();
+    const ghGate = Promise.withResolvers<void>();
+    readGhImpl = async () => {
+      ghStarted.resolve();
+      await ghGate.promise;
+      return { ok: true, token: 'gho_stale_owner_token' };
+    };
+    const pendingSwitch = host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal });
+    await ghStarted.promise;
+    activeOwner = { dataOwnerId: 'other-account', ownerGeneration: stamp.ownerGeneration + 1 };
+    ghGate.resolve();
+    await assert.rejects(pendingSwitch, HostIpcOwnerScopeChangedError);
+
+    activeOwner = stamp;
+    const abortCtrl = new AbortController();
+    const abortStarted = Promise.withResolvers<void>();
+    const abortGate = Promise.withResolvers<void>();
+    readGhImpl = async () => {
+      abortStarted.resolve();
+      await abortGate.promise;
+      return { ok: true, token: 'gho_aborted_token' };
+    };
+    const pendingAbort = host.github.readLocalToken({ owner: stamp, signal: abortCtrl.signal });
+    await abortStarted.promise;
+    abortCtrl.abort(new Error('cancelled'));
+    abortGate.resolve();
+    await assert.rejects(pendingAbort, /cancelled/);
+
+    const holdStarted = Promise.withResolvers<void>();
+    const holdGate = Promise.withResolvers<void>();
+    readGhImpl = async () => {
+      holdStarted.resolve();
+      await holdGate.promise;
+      return { ok: true, token: 'gho_held_token' };
+    };
+    const pendingHold = host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal });
+    await holdStarted.promise;
+    held = true;
+    holdGen++;
+    holdGate.resolve();
+    await assert.rejects(pendingHold, /Profile held/);
+    held = false;
+  }
+
+  activeOwner = { dataOwnerId: null, ownerGeneration: 9 };
+  const anonCtx = { owner: activeOwner, signal: new AbortController().signal };
+  await assert.rejects(async () => host.github.connection(anonCtx), /Sign in to Cindy to use GitHub/);
+  await assert.rejects(async () => host.github.appStatus(anonCtx), /Sign in to Cindy to use GitHub/);
+  await assert.rejects(async () => host.github.starCheck(anonCtx), /Sign in to Cindy to use GitHub/);
+  assert.equal(credentialCalls, 0);
 });

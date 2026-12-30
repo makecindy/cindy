@@ -21,7 +21,11 @@ export const ActivePreviewCollection = createContext<{
   restoreFocus?(event: Event): void;
 } | null>(null);
 
-export function useOpeningCollection(source: string) {
+export function useOpeningCollection(source: string, id?: string) {
   const items = useContext(AttachmentCollectionContext);
-  return items && items.length > 1 && items.some((item) => item.source === source) ? items : null;
+  return items &&
+    items.length > 1 &&
+    items.some((item) => (id === undefined ? item.source === source : item.id === id))
+    ? items
+    : null;
 }

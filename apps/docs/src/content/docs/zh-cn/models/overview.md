@@ -4,8 +4,15 @@ description: "用 Cindy AI、订阅账号、API Key 或本机服务发出第一�
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
+  - "apps/desktop/src/main/maker-host/pi-host.ts"
+  - "apps/desktop/src/main/maker-host/pi-native-catalog.ts"
+  - "apps/desktop/src/main/maker-host/model-plane/localCatalogOverrides.ts"
+  - "packages/maker-core/src/agents/pi/index.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
@@ -35,8 +42,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-20
-verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
+verified: 2026-12-25
+verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -49,6 +56,33 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
 
 要查看同账号另一台电脑上的最新模型，在 **设置 → 模型供应商** 中选择那台电脑的供应商，再到 **可用的模型** 区域点 **刷新模型列表**。如果刷新失败，点提示里的 **重试**。
+
+## 限制自建 vLLM 模型的思考长度
+
+如果模型用完输出额度却没有返回正文，先确认服务支持 `thinking_token_budget`。不支持时，服务可能拒绝请求。此设置适用于 Pi 通过 Chat Completions 使用的自定义模型。即使模型没有声明推理档位，或你把推理强度设为「不指定」，Pi 也会发送你设置的预算。明确不支持推理的模型除外。
+
+退出 Cindy，在当前账号数据目录的 `model-catalog-overrides.json` 中找到 `patches` 下的 `供应商 ID:模型 ID`。在该条目的 `perAgent.pi` 中加入 `"thinkingTokenBudget": 8192`，保留其他设置。供应商 ID 使用连接的内部 ID，需要 URL 编码。模型 ID 保留原文。新文件示例如下。
+
+```json
+{
+  "version": 1,
+  "patches": {
+    "local-reasoner:qwen/test": {
+      "perAgent": { "pi": { "thinkingTokenBudget": 8192 } }
+    }
+  }
+}
+```
+
+保存后重启 Cindy。各推理档位共用这个正整数上限。输出空间不足时，Pi 会缩小预算，为正文预留 1024 个 token。输出上限不超过 1024 时省略预算。删除 `thinkingTokenBudget` 后重启即可恢复默认行为，通用自定义连接默认不发送预算，vLLM 预设按档位自动计算。
+
+## 在电脑上查看企业模型组额度
+
+登录企业账号，在新任务里打开模型选择器，点击模型旁的剩余额度或用尽提示。详情会列出你的已用金额、上限、剩余额度和可用的重置时间。
+
+企业里的 Cindy AI 模型和企业自带密钥（BYOK）模型都支持查看额度，包括只能通过插件使用的模型。如果模型还需申请、可通过不限额组使用，或使用的是你的个人 API Key，模型旁不会显示企业组额度。
+
+同一模型同时受日限额和月限额约束时，列表显示较小的余额，并标明是今日还是本月。点击可查看两个周期的明细。两项额度都用尽时，列表优先提示较晚重置的一项。两项都有余额后才能继续使用该模型。
 
 ## 为什么没看到年度回顾卡片？
 
@@ -113,5 +147,7 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 ## 在 Pi 中使用 Google AI Ultra
 
 在 **设置 → 模型供应商** 中点 **添加供应商**，选择 **Google AI Ultra (Pi)**。如果 Cindy 检测到本机 Pi 已有 Ultra 登录，点 **使用本机 Pi 登录**。否则点 **登录**，在浏览器完成 Google 授权。新建 Pi 任务后即可选择 Ultra 订阅模型。
+
+Google AI Ultra 依赖 Pi 的本机登录。如果跨电脑调用或通过 SSH 启动任务时提示无法使用此供应商，请换用其他供应商，或在已登录的电脑上新建本机 Pi 任务。
 
 Cindy 从 `PI_CODING_AGENT_DIR` 指定的 Pi 目录读取 Ultra 登录，默认目录为 `~/.pi/agent`。导入后，Cindy 会为当前用户保存一份独立副本，供 Cindy 的 Pi 运行时自行刷新。授权失效或在命令行切换账号后，可以重新打开连接页并导入目标账号。

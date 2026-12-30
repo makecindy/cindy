@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createTransferProgressMeter,
   formatTransferProgress,
+  formatTransferSize,
   transferPercent,
 } from "@/session/transferProgress";
 
@@ -42,6 +43,12 @@ describe("transfer progress", () => {
     expect(measure(1024, 4096)).toEqual({ loaded: 1024, total: 4096, bytesPerSecond: null });
     now = 61_500;
     expect(measure(1536, 4096).bytesPerSecond).toBe(1024);
+  });
+
+  it("shows the amount alone until the total is known", () => {
+    expect(formatTransferSize({ loaded: 1024, total: 4096 })).toBe("1.0 KB / 4.0 KB");
+    expect(formatTransferSize({ loaded: 1024, total: 0 })).toBe("1.0 KB");
+    expect(formatTransferSize({ loaded: 0, total: 4096 })).toBe("");
   });
 
   it("formats percent and speed, clamping the percent", () => {

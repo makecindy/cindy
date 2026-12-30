@@ -69,6 +69,21 @@ describe('normalizeRemoteMessages', () => {
     expect(rows[1].settledAt).toBe(last.createdAt);
   });
 
+  it('keeps explicit result status with the receipt for each repeated tool ID', () => {
+    const use = (id: string) => message({ id, role: 'tool_use', toolUseId: 'x', content: { toolName: 'Read' } });
+    const receipt = (id: string, content: string, toolResultIsError: boolean) => message({
+      id, role: 'tool_result', toolUseId: 'x', content, agentMeta: { toolResultIsError },
+    });
+    const rows = normalizeRemoteMessages([
+      use('a'), receipt('ra', '<tool_use_error>', false),
+      use('b'), receipt('rb', 'second result', true),
+      use('c'),
+    ], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.secondaryBody, row.toolResultIsError])).toEqual([
+      ['<tool_use_error>', false], ['second result', true], [undefined, undefined],
+    ]);
+  });
+
   it('preserves adjacent merged results when the secondary ID recurs in different batches', () => {
     const call = (id: string, toolUseId: string) => message({ id, role: 'tool_use', toolUseId, content: { toolName: 'Read' } });
     const result = (id: string, toolUseId: string) => message({ id, role: 'tool_result', toolUseId, content: id });
@@ -1549,6 +1564,15 @@ describe('normalizeRemoteMessages', () => {
     expect(items[0].body).toContain('设置 → 模型供应商');
     expect(items[1].body).toBe(i18n.t('session.tail.replyFailed'));
     expect(items[1].rawError).toBe('something exploded');
+  });
+
+  it('keeps the original error behind a persisted provider rate limit', () => {
+    const rawError = 'HTTP 429: {"error":{"code":"rate_limit_exceeded","message":"budget_exceeded"}}';
+    const items = normalizeRemoteMessages([message({
+      id: 'rate-limit', role: 'error',
+      content: JSON.stringify({ message: rawError, reason: 'turn-failed' }),
+    })]);
+    expect(items[0]).toMatchObject({ body: i18n.t('session.tail.providerRateLimited'), rawError });
   });
 
   it('localizes a persisted output limit in message history', () => {

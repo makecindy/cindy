@@ -1,4 +1,5 @@
 import { BRAND_NAME } from './branding.js';
+import { captureRemoteAccess } from './remoteAccessScope.js';
 
 export type SessionDeleteTarget = 'side-chat' | 'task';
 
@@ -45,6 +46,8 @@ export interface MobileUsageWidgetSource {
   level: 'normal' | 'warn' | 'error';
   fill: number;
   cycleFill?: number | null;
+  shortFill?: number | null;
+  weekFill?: number | null;
   reserve: boolean;
   emphasized: boolean;
   when: string;
@@ -89,7 +92,16 @@ export interface MobileUsageWidgetDay {
   modelTokens?: number[];
 }
 
+export interface MobileUsageWidgetProviderBalance {
+  providerId: string;
+  name: string;
+  fetchedAtMs: number;
+  currency: string;
+  totalBalance: string;
+}
+
 export interface MobileUsageWidgetSnapshot {
+  providerBalances?: MobileUsageWidgetProviderBalance[];
   version: 1;
   generatedAtMs: number;
   updatedAtMs: number | null;
@@ -792,6 +804,7 @@ export async function withTransientRemoteRetry<T>(
 ): Promise<T> {
   const maxAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const sleep = opts.sleep ?? realSleep;
+  const accessContinues = captureRemoteAccess();
   let lastError: unknown;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -801,9 +814,11 @@ export async function withTransientRemoteRetry<T>(
       lastError = err;
       const canRetry = attempt < maxAttempts - 1
         && isTransientRemoteError(err)
+        && accessContinues(err)
         && (opts.shouldRetry ? opts.shouldRetry(err) : true);
       if (!canRetry) throw err;
       await sleep(backoffMs(attempt));
+      if (!accessContinues(err)) throw err;
     }
   }
 

@@ -12,6 +12,7 @@ import {
   classifyScheduleFailureReason,
   isOneTimeModelRebuildFailure,
   isScheduleActionExpired,
+  isScheduleModelAccessDenied,
   isScheduleModelOverloaded,
   localizeScheduleSubscriptionError,
   readPrecheckContext,
@@ -204,6 +205,7 @@ export function RunHistoryCard({
     ? 'chat.unreadFailedScheduleBanner.modelRebuildRetry'
     : isScheduleActionExpired(run.errorMsg)
     ? `chat.unreadFailedScheduleBanner.${run.failureRecovered ? 'actionRecovered' : 'actionExpired'}`
+    : isScheduleModelAccessDenied(failureSnapshot) ? 'chat.errorBanner.modelAccessDenied'
     : errorCode ? `chat.remoteError.${errorCode}`
     : run.status === 'failed' && isScheduleModelOverloaded(run.errorMsg)
     ? 'chat.unreadFailedScheduleBanner.modelOverloaded'

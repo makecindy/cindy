@@ -4,6 +4,7 @@ import {
   acquireSendToSessionLock,
   handOffSendToSessionLock,
   hasSendToSessionLock,
+  setSendToSessionLockStage,
   trackSendToSessionLockRun,
   withSendToSessionLock,
   withSendToSessionLockAndWake,
@@ -426,5 +427,79 @@ describe('sendToSessionLock', () => {
     releaseRestart();
     await restartDone;
     expect(nestedRan).toBe(false);
+  });
+
+  it('reports stages updated via setSendToSessionLockStage at warn and bail, ignoring updates after release or for other sessions', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const run = withSendToSessionLock('s-dynamic-stage', async () => {
+      setSendToSessionLockStage('s-dynamic-stage', 'read-session-bot-config');
+      setSendToSessionLockStage('other-session', 'should-be-ignored');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(warnMock).toHaveBeenLastCalledWith(
+        'sendToSession lock still held after expected budget',
+        { sessionId: 's-dynamic-stage', heldMs: 30_000, stage: 'read-session-bot-config' },
+      );
+      setSendToSessionLockStage('s-dynamic-stage', 'lazy-create-bootstrap-session');
+      await vi.advanceTimersByTimeAsync(270_000);
+      expect(warnMock).toHaveBeenLastCalledWith(
+        'sendToSession lock bailed out; later senders proceed while the stuck holder finishes',
+        { sessionId: 's-dynamic-stage', heldMs: 300_000, stage: 'lazy-create-bootstrap-session' },
+      );
+      await gate;
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    setSendToSessionLockStage('s-dynamic-stage', 'outside-lock-ignored');
+    release();
+    await run;
+
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const secondRun = withSendToSessionLock('s-dynamic-stage', () => secondGate);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(warnMock).toHaveBeenLastCalledWith(
+      'sendToSession lock still held after expected budget',
+      { sessionId: 's-dynamic-stage', heldMs: 30_000, stage: 'unknown' },
+    );
+    releaseSecond();
+    await secondRun;
+  });
+
+  it('prefers the owning lock stage updated by a re-entrant call and ignores detached updates after release', async () => {
+    let fireDetached!: () => void;
+    let detachedDone!: Promise<void>;
+    const triggerDetached = new Promise<void>((resolve) => { fireDetached = resolve; });
+    await withSendToSessionLock('s-reentry-stage', async () => {
+      setSendToSessionLockStage('s-reentry-stage', 'reconcile-model-route');
+      detachedDone = triggerDetached.then(() => {
+        setSendToSessionLockStage('s-reentry-stage', 'late-update');
+      });
+      await withSendToSessionLock('s-reentry-stage', async () => {
+        setSendToSessionLockStage('s-reentry-stage', 'bootstrap-create-session');
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(warnMock).toHaveBeenLastCalledWith(
+        'sendToSession lock still held after expected budget',
+        { sessionId: 's-reentry-stage', heldMs: 30_000, stage: 'bootstrap-create-session' },
+      );
+    }, () => 'fallback-stage');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hasSendToSessionLock('s-reentry-stage')).toBe(false);
+
+    let releaseNext!: () => void;
+    const nextGate = new Promise<void>((resolve) => { releaseNext = resolve; });
+    const nextRun = withSendToSessionLock('s-reentry-stage', async () => {
+      fireDetached();
+      await detachedDone;
+      await nextGate;
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(warnMock).toHaveBeenLastCalledWith(
+      'sendToSession lock still held after expected budget',
+      { sessionId: 's-reentry-stage', heldMs: 30_000, stage: 'unknown' },
+    );
+    releaseNext();
+    await nextRun;
   });
 });

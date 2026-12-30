@@ -432,6 +432,52 @@ describe("buildUserProvider (per-runtime)", () => {
   );
 
   it.each(["claude-code", "codex", "pi"] as const)(
+    "%s uses exact catalog efforts for a discovery list with only the none effort",
+    (agent) => {
+      const id = "gpt-6.3-astra";
+      const build = (
+        levels: string[],
+        modelId = id,
+        override: Partial<ProviderRuntimeModelConfig> = {},
+      ) => {
+        const [model] = parseModelsListResponse({ data: [{
+          id: modelId,
+          supported_reasoning_levels: levels.map(effort => ({ effort })),
+          default_reasoning_level: "none",
+        }] })!;
+        const models = mergeDiscoveredRuntimeModels([
+          { id: modelId, name: modelId, discoveredMetadata: { efforts: [], defaultEffort: null }, ...override },
+        ], [model]);
+        return buildUserProvider({
+          id: "custom-relay",
+          name: "Relay",
+          runtimes: {
+            [agent]: { baseUrl: "https://custom.example/v1", models },
+          },
+        }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models[agent]?.[0];
+      };
+      const empty = { efforts: [], defaultEffort: null };
+      for (const modelId of [id, "openai/gpt-6.3-astra"]) {
+        for (const levels of [["none"], ["none", "unrecognized"]]) {
+          expect(build(levels, modelId)).toMatchObject({
+            efforts: ["low", "medium", "high", "xhigh", "max"],
+            defaultEffort: "high",
+            discoveredMetadata: empty,
+          });
+        }
+      }
+      expect(build(["none"], id, { reasoning: false })).toMatchObject(empty);
+      expect(build(["none"], id, { reasoningEfforts: [] })).toMatchObject(empty);
+      expect(build(["none"], "unknown-custom-model")).toMatchObject(empty);
+      expect(build([])).toMatchObject(empty);
+      expect(build(["none", "low", "high"])).toMatchObject({
+        efforts: ["low", "high"],
+        defaultEffort: "high",
+      });
+    },
+  );
+
+  it.each(["claude-code", "codex", "pi"] as const)(
     "%s leaves unknown reasoning unspecified and preserves declared capabilities",
     (agent) => {
       for (const modelRegistry of [

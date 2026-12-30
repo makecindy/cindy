@@ -164,6 +164,75 @@ describe('isSessionCompletionHeldByAgentIsland', () => {
     expect([...result.current.keys()]).toEqual(['lane']);
   });
 
+  it('bounds rerenders while many running tasks stream progress and still delivers the latest progress', async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const { renderHook, act } = await import('@testing-library/react');
+      const store = await import('../agentIslandActivity');
+      let renders = 0;
+      const { result } = renderHook(() => {
+        renders++;
+        return store.useAgentIslandActivityMap();
+      });
+      const workers = Array.from({ length: 12 }, (_, index) => `worker-${index}`);
+      const push = (step: number) => pushActivity?.(workers.map((id, index) => ({
+        ...activity(id, 'running'),
+        workingPhase: (step + index) % 2 === 0 ? 'thinking' as const : 'replying' as const,
+        currentActionSummary: `step ${index === step % workers.length ? step : 0}`,
+        lastActivityAtMs: 1_000_000 + step,
+      })));
+      act(() => push(0));
+      const baseline = renders;
+
+      for (let step = 1; step <= 100; step += 1) {
+        act(() => {
+          push(step);
+          vi.advanceTimersByTime(20);
+        });
+      }
+      act(() => vi.advanceTimersByTime(store.ACTIVITY_PROGRESS_NOTIFY_INTERVAL_MS));
+
+      expect(renders - baseline).toBeLessThanOrEqual(2_000 / store.ACTIVITY_PROGRESS_NOTIFY_INTERVAL_MS + 1);
+      expect(renders - baseline).toBeGreaterThan(0);
+      expect(result.current.get('worker-0')?.lastActivityAtMs).toBe(1_000_100);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('delivers a state change immediately even while progress is waiting to be delivered', async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const { renderHook, act } = await import('@testing-library/react');
+      const store = await import('../agentIslandActivity');
+      let renders = 0;
+      const { result } = renderHook(() => {
+        renders++;
+        return store.useAgentIslandActivityMap();
+      });
+      act(() => pushActivity?.([activity('worker', 'running'), activity('other', 'running')]));
+      act(() => pushActivity?.([{ ...activity('worker', 'running'), compactDetail: 'first' }, activity('other', 'running')]));
+      act(() => pushActivity?.([{ ...activity('worker', 'running'), compactDetail: 'progress' }, activity('other', 'running')]));
+      const beforeQuestion = renders;
+
+      act(() => pushActivity?.([{ ...activity('worker', 'running'), compactDetail: 'progress' }, activity('other', 'needs-interaction')]));
+      expect(renders).toBe(beforeQuestion + 1);
+      expect(result.current.get('other')?.phase).toBe('needs-interaction');
+      expect(result.current.get('worker')?.compactDetail).toBe('progress');
+
+      act(() => vi.advanceTimersByTime(store.ACTIVITY_PROGRESS_NOTIFY_INTERVAL_MS * 2));
+      expect(renders).toBe(beforeQuestion + 1);
+
+      const finished = { ...activity('worker', 'completed'), attention: true, completionToken: 'first', lastActivityAtMs: 1 };
+      act(() => pushActivity?.([finished]));
+      act(() => pushActivity?.([{ ...finished, completionToken: 'second', lastActivityAtMs: 2 }]));
+      expect(result.current.get('worker')?.completionToken).toBe('second');
+      expect(renders).toBe(beforeQuestion + 3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps actionable waiting/error activity map stable across running updates and updates on waiting/error transitions', async () => {
     const { renderHook, act } = await import('@testing-library/react');
     const store = await import('../agentIslandActivity');

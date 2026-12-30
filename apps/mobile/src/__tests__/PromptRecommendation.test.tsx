@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PromptRecommendation } from '@/session/PromptRecommendation';
+import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
 
 const mocks = vi.hoisted(() => ({
   handlers: {} as Record<string, (...args: any[]) => void>,
@@ -12,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   x: null as { value: number } | null,
   deferAnimation: false,
   pendingAnimation: null as ((finished: boolean) => void) | null,
+  platform: 'android',
+  glass: true,
 }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -20,11 +23,12 @@ vi.mock('react-native', async () => {
     View: (props: any) => createElement('div', {}, props.children),
     StyleSheet: { create: (value: any) => value, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 390 }),
+    Platform: { get OS() { return mocks.platform; }, isPad: false },
   };
 });
 vi.mock('@/components/AppText', async () => {
   const { createElement } = await import('react');
-  return { Text: (props: any) => createElement('span', {}, props.children) };
+  return { Text: (props: any) => createElement('span', { 'data-style': JSON.stringify(props.style), 'data-lines': props.numberOfLines }, props.children) };
 });
 vi.mock('lucide-react-native', () => ({
   Sparkles: () => createElement('i', { 'data-icon': 'sparkles' }),
@@ -33,9 +37,9 @@ vi.mock('lucide-react-native', () => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('expo-glass-effect', async () => {
   const { createElement } = await import('react');
-  return { GlassView: (props: any) => createElement('div', {}, props.children) };
+  return { GlassView: (props: any) => createElement('div', { 'data-glass': 'true' }, props.children) };
 });
-vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: () => true }));
+vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: () => mocks.glass }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => mocks.reduceMotion }));
 vi.mock('@/theme', () => ({
   useTheme: () => ({ mode: 'light', colors: {} }),
@@ -88,6 +92,7 @@ async function render() {
 beforeEach(() => {
   vi.clearAllMocks(); mocks.x = null; mocks.timings = []; mocks.reduceMotion = false;
   mocks.deferAnimation = false; mocks.pendingAnimation = null;
+  mocks.platform = 'android'; mocks.glass = true;
   container = document.createElement('div'); root = createRoot(container);
 });
 afterEach(async () => { await act(async () => root.unmount()); });
@@ -110,6 +115,42 @@ it.each([
   expect(mocks.button.accessibilityLabel).toBe(prompt);
   await act(async () => container.querySelector('button')!.click());
   expect(onAccept).toHaveBeenCalledOnce();
+});
+
+it('uses the existing frameless arrow row on iPhone in both layouts regardless of glass availability', async () => {
+  mocks.platform = 'ios';
+  const textStyles = new Set<string>();
+  for (const inline of [true, false]) {
+    for (const glass of [true, false]) {
+      mocks.glass = glass;
+      await act(async () => root.render(createElement(PromptRecommendation, {
+        prompt: '继续跟进 PR #4670', inline, relatedNumber: '#4670', onAccept, onDismiss,
+      })));
+      expect(container.querySelector('button [data-icon="arrow-down-right"]')).not.toBeNull();
+      expect(container.querySelector('button [data-icon="sparkles"]')).toBeNull();
+      expect(container.querySelector('[data-glass]')).toBeNull();
+      expect(container.firstElementChild?.firstElementChild?.tagName).toBe('BUTTON');
+      const text = container.querySelector('button span');
+      expect(text?.textContent).toBe(inline ? '继续跟进' : '继续跟进 PR #4670');
+      expect(text?.getAttribute('data-lines')).toBe('1');
+      expect(mocks.button.accessibilityLabel).toBe('继续跟进 PR #4670');
+      const style = JSON.parse(text!.getAttribute('data-style')!);
+      expect(style[0]).toMatchObject({ flex: 1, minWidth: 0, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall });
+      expect(style[1]).toEqual({ fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium });
+      expect(mocks.button.style({ pressed: false })[1]).toEqual({ paddingStart: spacing.sm, paddingEnd: 0, paddingVertical: 0, gap: spacing.xs });
+      textStyles.add(text!.getAttribute('data-style')!);
+    }
+  }
+  expect(textStyles.size).toBe(1);
+});
+
+it.each([true, false])('keeps the standalone capsule on other platforms (glass=%s)', async (glass) => {
+  mocks.glass = glass;
+  await render();
+  expect(container.querySelector('button [data-icon="sparkles"]')).not.toBeNull();
+  expect(container.querySelector('[data-icon="arrow-down-right"]')).toBeNull();
+  expect(container.firstElementChild?.firstElementChild?.tagName).not.toBe('BUTTON');
+  expect(container.querySelector('[data-glass]') !== null).toBe(glass);
 });
 
 it('tap accepts without dismissing, with a separate accessible dismiss action', async () => {

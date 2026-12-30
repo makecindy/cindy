@@ -105,8 +105,20 @@ describe('pi session tree adapter', () => {
   });
 
   it.each([
+    { spelling: 'the proxy fallback', errorMessage: 'Upstream rejected this request as too large.', requestTooLarge: true },
+    { spelling: 'a JSON error detail', errorMessage: 'Request body too large', requestTooLarge: true },
+    { spelling: 'a gzip 413 detail', errorMessage: 'The upstream request is too large.', requestTooLarge: true },
+    { spelling: 'a request size error', errorMessage: 'request too large', requestTooLarge: true },
+    { spelling: 'a plain response', errorMessage: 'Payload Too Large', requestTooLarge: true },
+    { spelling: 'the post-recovery budget', errorMessage: 'Request text exceeds the local 32 MiB request budget after image recovery.', requestTooLarge: true },
+    { spelling: 'an unrelated upload', errorMessage: 'upload failed: Payload Too Large', requestTooLarge: false },
+    { spelling: 'a below-limit proxy message', errorMessage: 'request body too large: 10 bytes exceeds proxy limit of 100 bytes', requestTooLarge: false },
+    { spelling: 'an exact byte count at the proxy limit', errorMessage: 'request body too large: 100 bytes exceeds proxy limit of 100 bytes', requestTooLarge: false },
+    { spelling: 'a strict lower bound at the proxy limit', errorMessage: 'request body too large: >100 bytes exceeds proxy limit of 100 bytes', requestTooLarge: true },
     { spelling: 'the BadRequest.TooLarge error type', errorMessage: '400 {"error":{"message":"Bad Request","type":"BadRequest.TooLarge"}}', requestTooLarge: true },
     { spelling: 'the max-bytes request-body wording', errorMessage: '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216"}}', requestTooLarge: true },
+    { spelling: 'the decoded body exceeds bytes wording', errorMessage: '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}', requestTooLarge: true },
+    { spelling: 'a 502 mentioning decoded body bytes', errorMessage: '502 {"error":{"message":"decoded body exceeds 50331648 bytes"}}', requestTooLarge: false },
     { spelling: 'an unrelated transport failure', errorMessage: 'upstream returned 502 Bad Gateway', requestTooLarge: false },
   ])('scores $spelling as requestTooLarge=$requestTooLarge', ({ errorMessage, requestTooLarge }) => {
     expect(piRetryBranch(retryTree([{
@@ -119,7 +131,17 @@ describe('pi session tree adapter', () => {
 
   it.each([
     { spelling: 'the 400 InvalidParameter text form', errorMessage: '400 InvalidParameter: ' + itemLimitText, requestTooLarge: true },
+    { spelling: 'the API Error prefixed item limit', errorMessage: 'API Error: 400 Invalid input: Maximum of 256 items allowed in input.', requestTooLarge: true },
+    { spelling: 'the lowercase API Error prefixed item limit', errorMessage: 'API Error: 400 Invalid input: maximum of 32 items allowed in input.', requestTooLarge: true },
+    { spelling: 'a nested gateway JSON item limit', errorMessage: 'OpenAI API error (400): ' + JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }), requestTooLarge: true },
+    { spelling: 'a user_message alongside the error message', errorMessage: '400: ' + JSON.stringify({ user_message: 'Request failed', error: { message: 'Invalid input: Maximum of 1000 items allowed in input.' } }), requestTooLarge: true },
     { spelling: 'a nested input field', errorMessage: '400 Invalid input: Maximum of 1000 items allowed in input.images.', requestTooLarge: false },
+    { spelling: 'a lowercase OpenAI prefix', errorMessage: 'openai API error (400): ' + JSON.stringify({ message: 'Invalid input: Maximum of 1000 items allowed in input.' }), requestTooLarge: false },
+    { spelling: 'a nested 429 under a 400 prefix', errorMessage: '400: ' + JSON.stringify({ message: '429 Too Many Requests - ' + JSON.stringify({ error: { message: 'Invalid input: Maximum of 1000 items allowed in input.' } }) }), requestTooLarge: false },
+    { spelling: 'a bare nested 429', errorMessage: JSON.stringify({ message: '429 Too Many Requests - ' + JSON.stringify({ error: { message: 'Invalid input: Maximum of 1000 items allowed in input.' } }) }), requestTooLarge: false },
+    { spelling: 'an item limit quoted inside surrounding text', errorMessage: '400: ' + JSON.stringify({ message: 'tool failed: {"message":"Invalid input: Maximum of 1000 items allowed in input."} while parsing' }), requestTooLarge: false },
+    { spelling: 'an item limit embedded in another field error', errorMessage: '400: ' + JSON.stringify({ error: { message: 'The parameter `tools` is invalid: {"message":"Invalid input: Maximum of 1000 items allowed in input."}' } }), requestTooLarge: false },
+    { spelling: 'an item limit under another API error prefix inside the message', errorMessage: 'OpenAI API error (400): ' + JSON.stringify({ message: 'Other API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}' }), requestTooLarge: false },
     { spelling: 'a limit for input attachments', errorMessage: 'Invalid input: Maximum of 1000 items allowed in input attachments.', requestTooLarge: false },
     { spelling: 'the JSON input item limit', errorMessage: itemLimitJson, requestTooLarge: true },
     { spelling: 'the plain-text input item limit', errorMessage: itemLimitText, requestTooLarge: true },
@@ -162,6 +184,7 @@ describe('pi session tree adapter', () => {
     { spelling: 'a gateway failure without a provider', provider: undefined, errorMessage: cindyLimit, requestTooLarge: false },
     { spelling: 'an empty provider', provider: '', errorMessage: cindyLimit.replace('cindy', ''), requestTooLarge: false },
     { spelling: 'a different provider', provider: 'gw', errorMessage: cindyLimit, requestTooLarge: false },
+    { spelling: 'a lowercase OpenAI prefix for another provider', provider: 'gw', errorMessage: 'openai API error (400): ' + JSON.stringify({ message: bareLimit }), requestTooLarge: false },
     { spelling: 'a provider that is only a prefix', provider: 'cin', errorMessage: cindyLimit, requestTooLarge: false },
     { spelling: 'a provider used as a pattern', provider: 'c.ndy', errorMessage: cindyLimit, requestTooLarge: false },
     { spelling: 'a different provider case', provider: 'Cindy', errorMessage: cindyLimit, requestTooLarge: false },
@@ -176,6 +199,19 @@ describe('pi session tree adapter', () => {
       { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider, errorMessage } },
       ...(after ?? []),
     ]), '0')).toEqual({ parentId: null, requestTooLarge });
+  });
+
+  it('marks requestTooLarge when both an input item limit and a 400 body limit appear on the failed branch', () => {
+    const bodyLimit400 = '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}';
+    expect(piRetryBranch(retryTree([
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: cindyLimit } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: bodyLimit400 } },
+    ]), '0')).toEqual({ parentId: null, requestTooLarge: true });
+    expect(piRetryBranch(retryTree([
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: cindyLimit } },
+      switched('gw'),
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'gw', errorMessage: bodyLimit400 } },
+    ]), '0')).toEqual({ parentId: null, requestTooLarge: true });
   });
 
   it.each([
@@ -285,6 +321,34 @@ describe('pi session tree adapter', () => {
 
   it('restores context usage from the last active assistant call', () => {
     expect(piContextTokensFromTree(treeData)).toBe(69);
+  });
+
+  it('retains the last positive usage across failed empty responses on the active branch', () => {
+    const usage = { type: 'message', message: { role: 'assistant', usage: { input: 180_000 } } };
+    const failed = { ...emptyFailure, message: { ...emptyFailure.message, usage: { input: 0, cacheRead: 0, cacheWrite: 0 } } };
+    expect(piContextTokensFromTree(retryTree([usage, failed, failed]))).toBe(180_000);
+    expect(piContextTokensFromTree(retryTree([failed]))).toBe(0);
+    expect(piContextTokensFromTree(retryTree([usage, { type: 'compaction' }, failed]))).toBe(0);
+    expect(piContextTokensFromTree(retryTree([usage, { type: 'compaction' },
+      { type: 'message', message: { role: 'assistant', usage: { input: 12_000 } } }, failed]))).toBe(12_000);
+  });
+
+  it.each([
+    { format: 'text', errorMessage: 'request (47011 tokens) exceeds the available context size (40960 tokens)' },
+    { format: 'json', errorMessage: JSON.stringify({ error: {
+      type: 'exceed_context_size_error', n_prompt_tokens: 47_011, n_ctx: 40_960,
+    } }) },
+  ])('restores a newer $format rejection measurement within the active compaction boundary', ({ errorMessage }) => {
+    const usage = { type: 'message', message: { role: 'assistant', usage: { input: 33_375 } } };
+    const rejection = { type: 'message', message: { role: 'assistant', stopReason: 'error', errorMessage, usage: { input: 0 } } };
+    expect(piContextTokensFromTree(retryTree([usage, rejection, emptyFailure]))).toBe(47_011);
+    for (const type of ['compaction', 'branch_summary']) {
+      expect(piContextTokensFromTree(retryTree([usage, rejection, { type }, emptyFailure]))).toBe(0);
+    }
+    const smaller = { type: 'message', message: { role: 'assistant', usage: { input: 12_000 } } };
+    expect(piContextTokensFromTree(retryTree([usage, rejection, smaller, emptyFailure]))).toBe(12_000);
+    expect(piContextTokensFromTree(retryTree([usage, { ...rejection,
+      message: { ...rejection.message, stopReason: 'stop' } }]))).toBe(33_375);
   });
 
   it('drops malformed nodes rather than exposing arbitrary raw entry data', () => {

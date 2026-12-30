@@ -1,3 +1,5 @@
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+
 import { renderOAuthResultPage, type OAuthResultPageInput } from './oauthResultPage';
 
 export type AuthLoopbackResult = { code: string } | { error: string };
@@ -132,4 +134,47 @@ export function parseAuthLoopbackCallback(
 
   const code = callback.searchParams.get('code');
   return code ? { code } : { error: 'INVALID_AUTH_CODE' };
+}
+
+export function authLoopbackResultPageUrl(
+  authApiBaseUrl: string,
+  result: AuthLoopbackResult,
+): string {
+  const page = new URL(`${authApiBaseUrl.replace(/\/+$/, '')}/desktop/login-callback`);
+  if ('error' in result) {
+    page.searchParams.set('status', 'error');
+    if (/^[A-Za-z0-9_.-]{1,64}$/.test(result.error)) page.searchParams.set('detail', result.error);
+  } else {
+    page.searchParams.set('status', 'ok');
+  }
+  return page.href;
+}
+
+export function handleAuthLoopbackRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: { state: string; authApiBaseUrl: string },
+): AuthLoopbackResult | null {
+  const result = request.method === 'GET'
+    ? parseAuthLoopbackCallback(request.url, options.state)
+    : null;
+  if (!result) {
+    response.writeHead(404, { Connection: 'close' }).end();
+    return null;
+  }
+  response.writeHead(302, {
+    Location: authLoopbackResultPageUrl(options.authApiBaseUrl, result),
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+    Connection: 'close',
+  }).end();
+  return 'error' in result && result.error === 'STATE_MISMATCH' ? null : result;
+}
+
+const LOOPBACK_CLOSE_GRACE_MS = 1_000;
+
+export function closeAuthLoopbackServer(server: Server): void {
+  if (!server.listening) return;
+  server.close();
+  setTimeout(() => server.closeAllConnections(), LOOPBACK_CLOSE_GRACE_MS).unref();
 }

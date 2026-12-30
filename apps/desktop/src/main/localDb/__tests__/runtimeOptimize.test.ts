@@ -64,6 +64,7 @@ describe('main native connection startup and quarantine', () => {
     runtime.closeDb();
     vi.restoreAllMocks();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     fs.rmSync(fixture.root, { recursive: true, force: true });
   });
 
@@ -157,6 +158,47 @@ describe('main native connection startup and quarantine', () => {
     await expect(pending).resolves.toMatchObject({ ready: false, error: { code: 'DB_CORRUPT_NO_BACKUP' } });
     expect(tryRestoreWithFallback).toHaveBeenCalledOnce();
     expect(createBetterSqliteDatabase).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a different birth time before reopening a replacement with the same device and inode', async () => {
+    const dbPath = path.join(fixture.root, 'synthetic-owner.db');
+    new Database(dbPath).close();
+    const stat = fs.statSync;
+    const original = stat(dbPath, { bigint: true });
+    let replaced = false;
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }));
+    const open = fs.openSync;
+    vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => open(file, flags === 0x200000 ? 'r' : flags, mode));
+    vi.spyOn(fs, 'statSync').mockImplementation((file, options) => {
+      const result = stat(file, options);
+      if (file === dbPath && result && 'birthtimeNs' in result) {
+        result.ctimeNs = 300n;
+        result.dev = original.dev;
+        result.ino = original.ino;
+        if (replaced) result.birthtimeNs = original.birthtimeNs + 1n;
+      }
+      return result;
+    });
+    const started = failFirstOpen('SQLITE_IOERR_LOCK');
+    const pending = runtime.ensureReady('synthetic-owner');
+    await started;
+    fs.unlinkSync(dbPath);
+    const replacement = new Database(dbPath);
+    replacement.exec('CREATE TABLE replacement (id INTEGER)');
+    replacement.close();
+    replaced = true;
+    await vi.advanceTimersByTimeAsync(250);
+
+    await expect(pending).resolves.toMatchObject({ ready: false, error: { code: 'DB_INIT_FAILED' } });
+    expect(createBetterSqliteDatabase).toHaveBeenCalledOnce();
+    expect(runSchemaStartupPolicy).not.toHaveBeenCalled();
+    expect(fixture.log.error).toHaveBeenCalledWith(expect.stringContaining('localDb.open.targetChanged'));
+    const observer = new Database(dbPath, { readonly: true });
+    try {
+      expect(observer.pragma('journal_mode', { simple: true })).toBe('delete');
+    } finally {
+      observer.close();
+    }
   });
 
   it('does not reopen or restore a database quarantined during backoff', async () => {

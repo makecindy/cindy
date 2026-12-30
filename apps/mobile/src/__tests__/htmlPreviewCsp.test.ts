@@ -193,10 +193,11 @@ describe('渲染载体的安全接线(源码级守卫)', () => {
 
   it('CSP 挂在渲染载体上:任何进 WebView 的 HTML 都带策略', () => {
     expect(readerSource).toContain('withHtmlPreviewCsp(html)');
-    expect(readerSource).toContain('useAndroidLargeHtmlSource(guardedHtml, {');
+    expect(readerSource).toContain("useAndroidLargeHtmlSource(previewUrl ? '' : guardedHtml, {");
     expect(readerSource).toContain('csp: HTML_PREVIEW_CSP');
     expect(readerSource).toContain("baseUrl: 'about:blank'");
-    expect(readerSource).toContain('source={largeHtml.source}');
+    expect(readerSource).toContain('const source = previewUrl ? { uri: previewUrl } : largeHtml.source;');
+    expect(readerSource).toContain('source={source}');
     expect(readerSource).not.toMatch(/html:\s*html\s*\}/);
   });
 
@@ -212,7 +213,7 @@ describe('渲染载体的安全接线(源码级守卫)', () => {
     expect(readerSource.match(/setSupportMultipleWindows=\{false\}/g)).toHaveLength(2);
     expect(readerSource.match(/allowFileAccess=\{false\}/g)).toHaveLength(2);
     expect(readerSource).not.toContain('onMessage=');
-    expect(readerSource).toContain('javaScriptEnabled={javaScriptEnabled}');
+    expect(readerSource).toContain('javaScriptEnabled={!previewUrl && javaScriptEnabled}');
   });
 
   it('CSP 与导航策略是配套的两半:CSP 管得到的出口必须全关', () => {
@@ -239,7 +240,11 @@ describe('资源取件的安全接线(源码级守卫)', () => {
   it('downloads signed URLs into private files before publishing every guarded HTML', () => {
     expect(snapshotSource).toContain('fetchRemoteAbsFileOnce(');
     expect(snapshotSource).toContain('createDownloadResumable(media.url, destination.uri');
-    expect(snapshotSource).toContain('destination.writeSync(withSnapshotHtmlCsp(text))');
+    const guard = readFileSync(resolve(process.cwd(), 'src/session/htmlSnapshotFile.ts'), 'utf8');
+    expect(snapshotSource.match(/await prepareSnapshotFile\(destination, mime, signal/g)).toHaveLength(3);
+    expect(guard).toContain('file.writeSync(withSnapshotHtmlCsp(html))');
+    expect(guard).toContain("await output.writeBytes(new TextEncoder().encode(withSnapshotHtmlCsp('')))");
+    expect(guard).toContain('await guarded.move(file)');
     expect(snapshotSource).toContain('return { url, serverToken: token, documents: snapshotDocumentPaths(files), close }');
     expect(snapshotSource).not.toContain('return media.url');
   });

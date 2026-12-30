@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -5,6 +6,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Envelope, InvokeResultPayload, ProviderShareReceived } from '@cindy/device-link';
+import { installSleepAware, type SleepAwareDeps } from '../../sleepAware';
 
 const TOKEN = 'a'.repeat(43);
 const CREDENTIAL = 'c'.repeat(43);
@@ -1506,6 +1508,52 @@ describe('cross-region identity request owner boundary', () => {
       expect(state.clients[0].stopped).toBe(false);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('keeps the cross-region display budget on awake time after sleep', async () => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const crossRegionShare = { ...share, shareId: 'share-cross-wake', memberId: 'member-cross-wake',
+      owner: { ...share.owner, region: 'global' }, status: 'active' };
+    state.responses.set('/session', {
+      credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [crossRegionShare],
+    });
+    const events = new EventEmitter();
+    const tracker = installSleepAware({
+      platform: 'darwin',
+      subscribe: (event, listener) => {
+        events.on(event, listener);
+        return () => { events.off(event, listener); };
+      },
+      now: Date.now, getSystemIdleTime: () => Infinity, log: vi.fn(),
+      startSampling: (sample, interval) => {
+        const timer = setInterval(sample, interval);
+        return () => clearInterval(timer);
+      },
+    } satisfies SleepAwareDeps);
+    try {
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+      await refreshReceivedShares('initial');
+      await refreshProviderShareCrossRegion('global');
+      const initial = getConfirmedCrossRegionRegionBudgets().global!;
+      expect(initial.remainingMs).toBe(PROVIDER_METADATA_TRUST_MS);
+      expect(getReceivedSharesSnapshot().regionBudget?.global).toEqual(initial);
+      state.responses.set('/session', new Error('temporarily unavailable'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      events.emit('suspend');
+      await vi.advanceTimersByTimeAsync(33 * 60_000);
+      events.emit('resume');
+      const woke = getReceivedSharesSnapshot().regionBudget?.global!;
+      expect(woke.remainingMs).toBe(PROVIDER_METADATA_TRUST_MS - 60_000);
+      expect(woke.id).not.toBe(initial.id);
+      expect(woke.order).toBeGreaterThan(initial.order!);
+      expect(getReceivedSharesSnapshot().regionBudget?.global).toEqual(woke);
+    } finally {
+      tracker();
+      stopProviderShareGuest();
+      stopProviderShareCrossRegion();
+      vi.unstubAllGlobals();
     }
   });
 

@@ -24,6 +24,7 @@ function Search({ rows, query, scope }: { rows: readonly RemoteMessage[]; query:
     <>
       <span data-position>{activeSearchIndex + 1} / {hits.length}</span>
       <span data-source>{activeSearchHit?.sourceKey}</span>
+      <span data-item>{activeSearchHit?.itemKey}</span>
       <button data-next onClick={() => setActiveSearchIndex(i => nextMessageSearchIndex(hits.length, i, 'next'))} />
       <button data-prev onClick={() => setActiveSearchIndex(i => nextMessageSearchIndex(hits.length, i, 'previous'))} />
     </>
@@ -93,4 +94,18 @@ it('applies batched next taps and keeps previous and next wrapping', () => {
   expect(target()).toEqual(['a', '1 / 3']);
   act(() => press('prev'));
   expect(target()).toEqual(['c', '3 / 3']);
+});
+
+it('keeps the selected work card when a streaming tool result moves its hit to another child', () => {
+  const user = row('u', 'match first', 1);
+  const ls = { ...row('ls', '', 2, 'tool_use'), toolUseId: 'ls', content: { toolUseId: 'ls', toolName: 'Bash', input: { command: 'ls' } } };
+  const grep = { ...row('grep', '', 3, 'tool_use'), toolUseId: 'grep', content: { toolUseId: 'grep', toolName: 'Bash', input: { command: 'rg match' } } };
+  const result = { ...row('ls-result', 'found match here', 4, 'tool_result'), toolUseId: 'ls' };
+  view([user, ls, grep], 'match');
+  act(() => press('next'));
+  expect(container.querySelector('[data-item]')?.textContent).toBe('work-ls');
+  expect(target()).toEqual(['grep', '2 / 2']);
+  view([user, ls, grep, result], 'match');
+  expect(container.querySelector('[data-item]')?.textContent).toBe('work-ls');
+  expect(target()).toEqual(['ls', '2 / 2']);
 });

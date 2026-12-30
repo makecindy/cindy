@@ -175,7 +175,7 @@ function formWireFields(form: OrcaWorkerFormValue) {
     ...(model ? { model: model.id } : {}),
     ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
     ...(form.modelGroup?.effort ? { effort: form.modelGroup.effort } : model?.effort ? { effort: model.effort } : {}),
-    ...(model ? { fast: model.fast } : {}),
+    ...(model ? form.agent === 'acp' && model.fast ? { carriedFast: model.fast } : { fast: model.fast } : {}),
     ...(model?.providerId ? { providerId: model.providerId } : {}),
     ...(!form.followPermissionDefault ? { workerPermissionMode: form.permissionMode } : {}),
     ...(form.followPermissionDefault ? { followsWorkerPermissionDefault: true as const } : {}),

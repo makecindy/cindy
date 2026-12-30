@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
@@ -10,6 +10,7 @@ import {
   type PresenceSnapshot,
   type PushOwnerStamp,
 } from '@cindy/device-link';
+import { authenticateClient, BRIDGE_AUTH_MAX_BYTES, type DaemonApiResponse } from '../bridgeAuth.js';
 import {
   isSupportedBridgeProtocol,
   REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
@@ -29,6 +30,7 @@ import {
   type StageUpgradeRequest,
   type UpstreamToDaemonMessage,
 } from '../protocol.js';
+import { releaseVersionOf } from '../paths.js';
 import type { RemoteDaemonEdgeManager, RevokeReceipt } from './edgeManager.js';
 import type { RemoteCredentialProvider } from '../credentials/credentialProvider.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
@@ -109,26 +111,10 @@ class HttpBodyError extends Error {
   }
 }
 
-async function readOrCreateApiToken(tokenPath: string): Promise<string> {
-  try {
-    const st = await fs.lstat(tokenPath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      await fs.rm(tokenPath, { force: true });
-    } else {
-      if (process.platform !== 'win32') {
-        await fs.chmod(tokenPath, 0o600).catch(() => {});
-      }
-      const existing = (await fs.readFile(tokenPath, 'utf8')).trim();
-      if (existing.length >= 32) return existing;
-    }
-  } catch {
-  }
-  await fs.mkdir(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
-  const token = crypto.randomBytes(32).toString('hex');
-  const tmp = `${tokenPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  await fs.writeFile(tmp, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
-  await fs.rename(tmp, tokenPath);
-  return token;
+async function writePrivateFile(filePath: string, content: string): Promise<void> {
+  const tmp = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(tmp, content, { encoding: 'utf8', mode: 0o600 });
+  await fs.rename(tmp, filePath);
 }
 
 async function readJsonBody(
@@ -371,8 +357,13 @@ export class RemoteDaemonServer {
     channel: string,
     payload: unknown,
     ownerStamp?: PushOwnerStamp,
+    id?: string,
   ): void {
-    this.sendToUpstream({ type: 'remote-push', srcDeviceId, channel, payload, ...(ownerStamp ? { ownerStamp } : {}) });
+    this.sendToUpstream({
+      type: 'remote-push', srcDeviceId, channel, payload,
+      ...(ownerStamp ? { ownerStamp } : {}),
+      ...(typeof id === 'string' && id ? { id } : {}),
+    });
   }
 
   emitRemoteLinkClose(srcDeviceId: string, reason?: LinkClosePayload['reason']): void {
@@ -557,7 +548,7 @@ export class RemoteDaemonServer {
   async start({ requireMedia = false } = {}): Promise<DaemonEndpointRecord> {
     await this.store.ensureLayout();
     if (requireMedia) await this.remoteDesktop.warmMedia();
-    this.apiToken = await readOrCreateApiToken(this.store.paths.tokenFile);
+    this.apiToken = crypto.randomBytes(32).toString('hex');
     await this.upgradeController.init();
     this.remoteDesktop.start();
 
@@ -571,13 +562,24 @@ export class RemoteDaemonServer {
     server.on('upgrade', (req, socket, head) => {
       try {
         const url = new URL(req.url ?? '/', `http://${baseHost}`);
-        if (url.pathname !== '/ws/upstream' || !this.isAuthorizedRequest(req)) {
+        const tokenlessRequest = req.headers.authorization === undefined && this.isLoopbackRequestAllowed(req);
+        if (url.pathname !== '/ws/upstream' || (!tokenlessRequest && !this.isAuthorizedRequest(req))) {
           socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();
           return;
         }
         wss.handleUpgrade(req, socket, head, (ws) => {
-          this.handleUpstreamSocket(ws);
+          if (!tokenlessRequest) return this.handleUpstreamSocket(ws);
+          const tcp = socket as Socket;
+          const limit = tcp.bytesRead + BRIDGE_AUTH_MAX_BYTES;
+          const limitUnauthenticated = () => {
+            if (tcp.bytesRead > limit) ws.terminate();
+          };
+          socket.on('data', limitUnauthenticated);
+          authenticateClient(ws, { token: this.apiToken, instanceId: this.instanceId }).then(() => {
+            socket.off('data', limitUnauthenticated);
+            this.handleUpstreamSocket(ws);
+          }, () => {});
         });
       } catch {
         socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
@@ -612,15 +614,12 @@ export class RemoteDaemonServer {
         ? path.join(this.store.paths.versionsDir, activeVersion)
         : null,
       platform: process.platform,
+      mutualAuth: true,
     };
     this.endpoint = record;
 
-    const tmp = `${this.store.paths.endpointFile}.${process.pid}.${crypto.randomUUID()}.tmp`;
-    await fs.writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-    await fs.rename(tmp, this.store.paths.endpointFile);
+    await writePrivateFile(this.store.paths.tokenFile, `${this.apiToken}\n`);
+    await writePrivateFile(this.store.paths.endpointFile, `${JSON.stringify(record, null, 2)}\n`);
 
     await this.store.commitRunningVersion(this.version);
     return record;
@@ -703,36 +702,58 @@ export class RemoteDaemonServer {
         return;
       }
 
-      if (req.method === 'GET' && url.pathname === '/api/status') {
-        sendJson(200, this.getStatus());
+      const maxBytes = url.pathname === '/api/remote-desktop/stop-lease' ? 1024 : undefined;
+      const body = req.method === 'POST' ? await readJsonBody(req, maxBytes) : {};
+      const result = await this.handleApiRequest(req.method ?? 'GET', url.pathname, url.pathname === '/api/edge/config'
+        ? {
+            config: body,
+            scope: req.headers['x-cindy-revoke-scope'],
+            revision: Number(req.headers['x-cindy-edge-revision']),
+          }
+        : body);
+      sendJson(result.status, result.body);
+    } catch (err) {
+      if (err instanceof HttpBodyError) {
+        sendJson(err.status, { error: err.message });
         return;
       }
+      sendJson(500, {
+        error: err instanceof Error ? err.message : 'INTERNAL_ERROR',
+      });
+    }
+  }
 
-      if (req.method === 'GET' && url.pathname === '/api/settings') {
-        sendJson(200, this.getSettings());
-        return;
+  private async handleApiRequest(
+    method: string,
+    pathname: string,
+    input: Record<string, unknown>,
+  ): Promise<DaemonApiResponse> {
+    try {
+      if (method === 'GET' && pathname === '/api/status') {
+        return { status: 200, body: this.getStatus() };
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/settings') {
-        const body = (await readJsonBody(req)) as Partial<RemoteDaemonSettings>;
-        sendJson(200, this.updateSettings(body));
-        return;
+      if (method === 'GET' && pathname === '/api/settings') {
+        return { status: 200, body: this.getSettings() };
       }
 
-      if (req.method === 'GET' && url.pathname === '/api/upgrade/status') {
-        sendJson(200, this.upgradeController.getSnapshot());
-        return;
+      if (method === 'POST' && pathname === '/api/settings') {
+        const body = input as Partial<RemoteDaemonSettings>;
+        return { status: 200, body: this.updateSettings(body) };
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/upgrade/stage') {
-        const body = (await readJsonBody(req)) as Partial<StageUpgradeRequest>;
+      if (method === 'GET' && pathname === '/api/upgrade/status') {
+        return { status: 200, body: this.upgradeController.getSnapshot() };
+      }
+
+      if (method === 'POST' && pathname === '/api/upgrade/stage') {
+        const body = input as Partial<StageUpgradeRequest>;
         if (
           typeof body.version !== 'string' ||
           typeof body.sourceDir !== 'string' ||
           typeof body.sha256 !== 'string'
         ) {
-          sendJson(400, { error: 'INVALID_STAGE_REQUEST' });
-          return;
+          return { status: 400, body: { error: 'INVALID_STAGE_REQUEST' } };
         }
         const snapshot = await this.upgradeController.stageUpgrade({
           version: body.version,
@@ -740,116 +761,98 @@ export class RemoteDaemonServer {
           sha256: body.sha256,
           allowSameOrOlder: body.allowSameOrOlder === true,
         });
-        sendJson(200, snapshot);
-        return;
+        return { status: 200, body: snapshot };
       }
 
-      if (req.method === 'GET' && url.pathname === '/api/remote-desktop/permissions') {
+      if (method === 'GET' && pathname === '/api/remote-desktop/permissions') {
         const access = await this.remoteDesktop.permissions();
-        sendJson(200, process.platform === 'darwin' && process.env.CINDY_REMOTE_DAEMON_MAC_SUPERVISOR === '1'
-          ? { ...access, macSupervisor: true } : access);
-        return;
+        return { status: 200, body: process.platform === 'darwin' && process.env.CINDY_REMOTE_DAEMON_MAC_SUPERVISOR === '1'
+          ? { ...access, macSupervisor: true } : access };
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/remote-desktop/prepare-mac-standby') {
-        const { session, supervisorPid } = await readJsonBody(req);
+      if (method === 'POST' && pathname === '/api/remote-desktop/prepare-mac-standby') {
+        const { session, supervisorPid } = input;
         if (process.platform !== 'darwin' || this.upstream?.kind !== 'desktop' || !this.upstream.desktopSession ||
-            this.upstream.appVersion !== this.version || session !== this.upstream.desktopSession || supervisorPid !== process.ppid) {
-          sendJson(403, { error: 'DESKTOP_UNAVAILABLE' });
-          return;
+            this.upstream.appVersion !== releaseVersionOf(this.version) || session !== this.upstream.desktopSession || supervisorPid !== process.ppid) {
+          return { status: 403, body: { error: 'DESKTOP_UNAVAILABLE' } };
         }
         const settings = this.getSettings();
         this.expireUpstreamUpgradingIfElapsed();
         const ready = !this.upstreamUpgrading && settings.remoteDesktopEnabled && settings.remoteControlEnabled &&
           this.upgradeController.reserveIdleRestart();
-        sendJson(200, { ready });
-        return;
+        return { status: 200, body: { ready } };
       }
 
-      if (req.method === 'GET' && url.pathname === '/api/remote-desktop/video-stats') {
+      if (method === 'GET' && pathname === '/api/remote-desktop/video-stats') {
         const lease = this.remoteDesktop.getActiveSummary()?.lease;
         const sample = lease ? await this.remoteDesktop.media.videoStats(lease) : null;
-        sendJson(200, lease && this.remoteDesktop.getActiveSummary()?.lease === lease ? sample : null);
-        return;
+        return { status: 200, body: lease && this.remoteDesktop.getActiveSummary()?.lease === lease ? sample : null };
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/remote-desktop/request') {
-        const { session, peer, request } = await readJsonBody(req);
+      if (method === 'POST' && pathname === '/api/remote-desktop/request') {
+        const { session, peer, request } = input;
         const upstream = this.upstream;
         if (!upstream?.desktopSession || session !== upstream.desktopSession || typeof peer !== 'string' || !peer) {
-          sendJson(403, { error: 'DESKTOP_UNAVAILABLE' });
-          return;
+          return { status: 403, body: { error: 'DESKTOP_UNAVAILABLE' } };
         }
         const result = await this.routeInboundInvoke(peer, REMOTE_DESKTOP_CHANNEL, [request]);
-        if (upstream !== this.upstream) sendJson(409, { error: 'DESKTOP_UNAVAILABLE' });
-        else sendJson(200, { result });
-        return;
+        return upstream !== this.upstream
+          ? { status: 409, body: { error: 'DESKTOP_UNAVAILABLE' } }
+          : { status: 200, body: { result } };
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/remote-desktop/stop') {
+      if (method === 'POST' && pathname === '/api/remote-desktop/stop') {
         this.remoteDesktop.stop(undefined, undefined, 'user-stop');
-        sendJson(200, { ok: true, active: this.remoteDesktop.getActiveSummary() });
-        return;
+        return { status: 200, body: { ok: true, active: this.remoteDesktop.getActiveSummary() } };
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/remote-desktop/stop-lease') {
-        const { lease } = await readJsonBody(req, 1024);
+      if (method === 'POST' && pathname === '/api/remote-desktop/stop-lease') {
+        const { lease } = input;
         if (typeof lease !== 'string' || !lease) {
-          sendJson(400, { error: 'INVALID_DESKTOP_LEASE' });
-          return;
+          return { status: 400, body: { error: 'INVALID_DESKTOP_LEASE' } };
         }
-        sendJson(200, { stopped: this.remoteDesktop.stopLeaseByUser(lease) });
-        return;
+        return { status: 200, body: { stopped: this.remoteDesktop.stopLeaseByUser(lease) } };
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/edge/config') {
+      if (method === 'POST' && pathname === '/api/edge/config') {
         if (!this.edgeManager) {
-          sendJson(503, { error: 'EDGE_MANAGER_UNAVAILABLE' });
-          return;
+          return { status: 503, body: { error: 'EDGE_MANAGER_UNAVAILABLE' } };
         }
-        const body = (await readJsonBody(req)) as unknown as RemoteDaemonEdgeConfig;
+        const body = input.config as RemoteDaemonEdgeConfig;
         const upstream = this.upstream;
-        const revision = Number(req.headers['x-cindy-edge-revision']);
-        if (!upstream || req.headers['x-cindy-revoke-scope'] !== upstream.revokeScope ||
-            !this.advanceRevision(upstream, revision)) {
-          sendJson(409, { error: 'STALE_CONNECTION' });
-          return;
+        if (!upstream || input.scope !== upstream.revokeScope ||
+            typeof input.revision !== 'number' || !this.advanceRevision(upstream, input.revision)) {
+          return { status: 409, body: { error: 'STALE_CONNECTION' } };
         }
         try {
           await this.edgeManager.applyConfig(body);
-          sendJson(200, { ok: true, edge: this.getEdgeState() });
+          return { status: 200, body: { ok: true, edge: this.getEdgeState() } };
         } catch (err) {
-          sendJson(400, { error: err instanceof Error ? err.message : 'INVALID_EDGE_CONFIG' });
+          return { status: 400, body: { error: err instanceof Error ? err.message : 'INVALID_EDGE_CONFIG' } };
         }
-        return;
       }
 
-      if (req.method === 'POST' && (url.pathname === '/api/edge/revoke' || url.pathname === '/api/edge/reconcile')) {
+      if (method === 'POST' && (pathname === '/api/edge/revoke' || pathname === '/api/edge/reconcile')) {
         if (!this.edgeManager) {
-          sendJson(503, { error: 'EDGE_MANAGER_UNAVAILABLE' });
-          return;
+          return { status: 503, body: { error: 'EDGE_MANAGER_UNAVAILABLE' } };
         }
-        const body = (await readJsonBody(req)) as { reason?: unknown; scope?: string; revision?: number; requestId?: unknown };
+        const body = input as { reason?: unknown; scope?: string; revision?: number; requestId?: unknown };
         const upstream = this.upstream;
         const { scope, revision } = body;
         if (!upstream || upstream.revokeScope !== scope || upstream.ws.readyState !== upstream.ws.OPEN ||
             typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < upstream.revision) {
-          sendJson(409, { error: 'STALE_CONNECTION' });
-          return;
+          return { status: 409, body: { error: 'STALE_CONNECTION' } };
         }
-        if (url.pathname === '/api/edge/reconcile') {
+        if (pathname === '/api/edge/reconcile') {
           const id = body.requestId;
           if (revision !== upstream.revision || typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) {
-            sendJson(409, { error: 'STALE_CONNECTION' });
-            return;
+            return { status: 409, body: { error: 'STALE_CONNECTION' } };
           }
           const receipt = await this.edgeManager.reconcileRequest(id);
           if (this.upstream !== upstream || upstream.revision !== revision || upstream.ws.readyState !== upstream.ws.OPEN) {
-            sendJson(409, { error: 'STALE_CONNECTION' });
-            return;
+            return { status: 409, body: { error: 'STALE_CONNECTION' } };
           }
-          sendJson(200, { scope, revision, requestId: id, receipt });
-          return;
+          return { status: 200, body: { scope, revision, requestId: id, receipt } };
         }
         const reason =
           body.reason === 'logout' ||
@@ -863,23 +866,15 @@ export class RemoteDaemonServer {
         const flight = upstream.revoked ??= this.edgeManager.revoke(reason, scope, revision);
         const receipt = await flight;
         if (this.upstream !== upstream || upstream.revision !== revision || upstream.ws.readyState !== upstream.ws.OPEN) {
-          sendJson(409, { error: 'STALE_CONNECTION' });
-          return;
+          return { status: 409, body: { error: 'STALE_CONNECTION' } };
         }
         if (receipt.status !== 'confirmed' && upstream.revoked === flight) upstream.revoked = undefined;
-        sendJson(200, { ok: receipt.status === 'confirmed', edge: this.getEdgeState(), scope, revision, receipt });
-        return;
+        return { status: 200, body: { ok: receipt.status === 'confirmed', edge: this.getEdgeState(), scope, revision, receipt } };
       }
 
-      sendJson(404, { error: 'NOT_FOUND' });
+      return { status: 404, body: { error: 'NOT_FOUND' } };
     } catch (err) {
-      if (err instanceof HttpBodyError) {
-        sendJson(err.status, { error: err.message });
-        return;
-      }
-      sendJson(500, {
-        error: err instanceof Error ? err.message : 'INTERNAL_ERROR',
-      });
+      return { status: 500, body: { error: err instanceof Error ? err.message : 'INTERNAL_ERROR' } };
     }
   }
 
@@ -980,6 +975,16 @@ export class RemoteDaemonServer {
             : {}),
         });
         this.emitEdgeState();
+        return;
+      }
+
+      if (msg.type === 'api-request') {
+        const input = msg.body && typeof msg.body === 'object' && !Array.isArray(msg.body) ? msg.body : {};
+        void this.handleApiRequest(msg.method, msg.path, input).then((response) => {
+          if (ws.readyState !== ws.OPEN) return;
+          const reply: DaemonToUpstreamMessage = { type: 'api-response', id: msg.id, ...response };
+          ws.send(JSON.stringify(reply));
+        });
         return;
       }
 
@@ -1294,6 +1299,9 @@ export class RemoteDaemonServer {
     this.remoteDesktop.dispose();
     this.rejectPendingUpstreamInvokes('REMOTE_DAEMON_STOPPED');
     this.rejectPendingOutboundPreSendChecks('REMOTE_DAEMON_STOPPED');
+    for (const client of this.wss?.clients ?? []) {
+      if (client !== this.upstream?.ws) client.terminate();
+    }
     if (this.upstream) {
       this.upstream.ws.close(1001, 'daemon-shutdown');
       this.upstream = null;

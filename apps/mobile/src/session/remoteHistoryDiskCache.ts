@@ -1,4 +1,5 @@
-import type { HistoryViewItem, HistoryViewSnapshot, HistoryWorkSummary } from '@cindy/maker-shared/message-window';
+import { timedStallWork } from '@/debug/stallWork';
+import { settleHistoryMessages, settleHistoryViewItems, type HistoryEarlierWindow, type HistoryViewItem, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -116,10 +117,18 @@ type WrittenSnapshotStamp = {
   nextCursor: string | null;
   hasMore: boolean;
   readReceipt: HistoryViewSnapshot<RemoteMessage>['readReceipt'];
+  earlierWindows: readonly HistoryEarlierWindow<RemoteMessage>[] | undefined;
 };
 const writtenHistoryStamps = new WeakMap<readonly HistoryViewItem<RemoteMessage>[], WrittenSnapshotStamp>();
 const diskGeneration = (authority: Authority) =>
   `${authority.key}\u0000${epoch}\u0000${deviceEpochs.get(authority.deviceId) ?? 0}\u0000${sessionEpochs.get(authority.sessionId) ?? 0}\u0000${keyEpochs.get(authority.key) ?? 0}\u0000${chatRoomEpochForAuthorityKey(authority.key)}`;
+
+function sameEarlierWindows(
+  left: readonly HistoryEarlierWindow<RemoteMessage>[] = [],
+  right: readonly HistoryEarlierWindow<RemoteMessage>[] = [],
+): boolean {
+  return left.length === right.length && left.every((window, index) => window === right[index]);
+}
 
 export function isHistorySnapshotWritten(
   authority: Authority,
@@ -132,7 +141,8 @@ export function isHistorySnapshotWritten(
     && stamp.expanded === snapshot.expanded
     && stamp.nextCursor === snapshot.nextCursor
     && stamp.hasMore === snapshot.hasMore
-    && stamp.readReceipt === snapshot.readReceipt;
+    && stamp.readReceipt === snapshot.readReceipt
+    && sameEarlierWindows(stamp.earlierWindows, snapshot.earlier?.windows);
 }
 
 function recordWrittenSnapshot(
@@ -150,6 +160,7 @@ function recordWrittenSnapshot(
     nextCursor: snapshot.nextCursor,
     hasMore: snapshot.hasMore,
     readReceipt: snapshot.readReceipt,
+    earlierWindows: snapshot.earlier?.windows,
   });
 }
 
@@ -198,6 +209,9 @@ export function isConversationDiskResident(residency: ConversationDiskResidency 
   return loadedStore?.isResident(residency.authority.key, residency.file) === true;
 }
 
+const parseHistoryJson = timedStallWork('history_json', (text: string) => JSON.parse(text));
+const stringifyHistoryJson = timedStallWork('history_json', (value: unknown) => JSON.stringify(value));
+
 export async function readConversationDiskWithResidency<T>(
   authority: Authority,
   validate: (value: unknown) => value is T,
@@ -206,7 +220,7 @@ export async function readConversationDiskWithResidency<T>(
   const generation = diskGeneration(authority);
   try {
     const result = await (await disk()).readWithFile(authority.key, authority.current);
-    const value: unknown = result?.text ? JSON.parse(result.text) : null;
+    const value: unknown = result?.text ? parseHistoryJson(result.text) : null;
     if (!result || !authority.current() || !validate(value)) return null;
     return { value, residency: { authority, generation, file: result.file } };
   } catch { return null; }
@@ -220,7 +234,7 @@ export async function writeConversationDiskWithResidency(
   if (historyValueBytes(value, HISTORY_DISK_ITEM_BYTES) > HISTORY_DISK_ITEM_BYTES) return null;
   const generation = diskGeneration(authority);
   try {
-    const file = await (await disk()).writeWithFile(authority.key, JSON.stringify(value), authority.current);
+    const file = await (await disk()).writeWithFile(authority.key, stringifyHistoryJson(value), authority.current);
     if (!file || !authority.current()) return null;
     return { authority, generation, file };
   } catch { return null; }
@@ -267,6 +281,13 @@ function validItems(value: unknown, depth = 0): boolean {
         && (!item.children || validItems(item.children, depth + 1))
   ));
 }
+function readEarlierWindows(value: unknown): HistoryEarlierWindow<RemoteMessage>[] {
+  if (!Array.isArray(value)) return [];
+  const windows: HistoryEarlierWindow<RemoteMessage>[] = value;
+  return windows.every(window => window && validItems(window.items) && window.items.length > 0
+    && typeof window.hasMore === 'boolean' && (window.nextCursor === null || typeof window.nextCursor === 'string'))
+    ? windows : [];
+}
 export function prefetchHistoryDiskIndex(): void {
   void disk().then(cache => cache.warm()).catch(() => undefined);
 }
@@ -278,30 +299,13 @@ function pendingHistorySnapshot(authority: Authority): HistoryViewSnapshot<Remot
   return snapshot.ready && !snapshot.loading && !snapshot.error ? snapshot : undefined;
 }
 
-function cachedHistoryFields(snapshot: HistoryViewSnapshot<RemoteMessage>) {
-  const messages = (rows: readonly RemoteMessage[]) => rows.map(row =>
-    row.agentMeta?.isStreaming === true || row.agentMeta?.streaming === true
-      ? { ...row, agentMeta: { ...row.agentMeta,
-        ...(row.agentMeta.isStreaming === true ? { isStreaming: false } : {}),
-        ...(row.agentMeta.streaming === true ? { streaming: false } : {}),
-      } } : row);
-  const summary = (value: HistoryWorkSummary): HistoryWorkSummary => {
-    const { hasRunningTools: _dropRunning, ...rest } = value;
-    return {
-      ...rest,
-      isStreaming: false,
-      ...(value.preview ? { preview: summary(value.preview) } : {}),
-    };
-  };
-  const items = (values: readonly HistoryViewItem<RemoteMessage>[]): HistoryViewItem<RemoteMessage>[] => values.map(item =>
-    item.type === 'messages' ? { ...item, messages: messages(item.messages), ...(item.deferred ? { deferred: summary(item.deferred) } : {}) }
-      : { ...item, summary: summary(item.summary), ...(item.children ? { children: items(item.children) } : {}) });
+const cachedHistoryFields = timedStallWork('history_fit', function (snapshot: HistoryViewSnapshot<RemoteMessage>) {
   return {
-    items: items(snapshot.items),
+    items: settleHistoryViewItems(snapshot.items),
     details: [...snapshot.details].filter(([, detail]) => detail.complete && !detail.loading && !detail.error)
-      .map(([key, detail]) => [key, { ...detail, messages: messages(detail.messages) }] as const),
+      .map(([key, detail]) => [key, { ...detail, messages: settleHistoryMessages(detail.messages) }] as const),
   };
-}
+});
 
 export async function readHistoryViewCache(authority: Authority): Promise<HistoryViewSnapshot<RemoteMessage> | null> {
   if (!authority.current()) return null;
@@ -332,7 +336,7 @@ export async function readHistoryDisk(authority: Authority): Promise<HistoryView
   try {
     const text = await (await disk()).read(authority.key, authority.current);
     if (!text || !authority.current()) return null;
-    const value = JSON.parse(text);
+    const value = parseHistoryJson(text);
     if (value.version !== 1 || !validItems(value.items) || typeof value.hasMore !== 'boolean'
       || (value.nextCursor !== null && typeof value.nextCursor !== 'string')
       || !Array.isArray(value.expanded) || !value.expanded.every((key: unknown) => typeof key === 'string')
@@ -343,8 +347,11 @@ export async function readHistoryDisk(authority: Authority): Promise<HistoryView
         && typeof (entry[1] as { revision: unknown }).revision === 'string'
         && typeof (entry[1] as { lastMessageId: unknown }).lastMessageId === 'string'
         && validItems([{ type: 'messages', key: '', messages: (entry[1] as { messages: unknown }).messages }]))) return null;
-    return { ...value, details: new Map(value.details), expanded: new Set(value.expanded),
-      ready: true, loading: false, error: null };
+    const { earlierWindows, ...fields } = value;
+    const windows = readEarlierWindows(earlierWindows);
+    return { ...fields, details: new Map(value.details), expanded: new Set(value.expanded),
+      ready: true, loading: false, error: null,
+      ...(windows.length ? { earlier: { windows, loading: false } } : {}) };
   } catch { return null; }
 }
 export function fitsHistoryDisk(snapshot: HistoryViewSnapshot<RemoteMessage>): boolean {
@@ -359,11 +366,21 @@ function firstItemSourceId(item: HistoryViewItem<RemoteMessage> | undefined): st
 }
 
 type ShrinkResult =
-  | { snapshot: HistoryViewSnapshot<RemoteMessage>; stage: 'none' | 'drop-collapsed' | 'drop-details' | 'trim-items'; droppedDetails: number }
+  | { snapshot: HistoryViewSnapshot<RemoteMessage>; stage: 'none' | 'drop-earlier' | 'drop-collapsed' | 'drop-details' | 'trim-items'; droppedDetails: number }
   | null;
 
-function shrinkHistorySnapshotForDisk(snapshot: HistoryViewSnapshot<RemoteMessage>): ShrinkResult {
+const shrinkHistorySnapshotForDisk = timedStallWork('history_fit', function (snapshot: HistoryViewSnapshot<RemoteMessage>): ShrinkResult {
   const limit = HISTORY_DISK_SNAPSHOT_LIMIT;
+  if (snapshot.earlier) {
+    const loaded = [snapshot.items, snapshot.details, snapshot.expanded, snapshot.nextCursor, snapshot.earlier.windows];
+    if (historyValueBytes(loaded, limit) <= limit) return { snapshot, stage: 'none', droppedDetails: 0 };
+    const withoutDetails = { ...snapshot, details: new Map(), expanded: new Set<string>() };
+    if (historyValueBytes([snapshot.items, snapshot.nextCursor, snapshot.earlier.windows], limit) <= limit) {
+      return { snapshot: withoutDetails, stage: 'drop-details', droppedDetails: snapshot.details.size };
+    }
+    const latest = shrinkHistorySnapshotForDisk({ ...snapshot, earlier: undefined });
+    return latest && { ...latest, stage: latest.stage === 'none' ? 'drop-earlier' : latest.stage };
+  }
   const fields = [snapshot.items, snapshot.details, snapshot.expanded, snapshot.nextCursor];
   const full = { snapshot, stage: 'none' as const, droppedDetails: 0 };
   if (historyUpperBoundBytes(fields, limit) <= limit) return full;
@@ -418,7 +435,7 @@ function shrinkHistorySnapshotForDisk(snapshot: HistoryViewSnapshot<RemoteMessag
     return { snapshot: candidate, stage: 'trim-items', droppedDetails: snapshot.details.size };
   }
   return null;
-}
+});
 
 export function fitHistorySnapshotForDisk(
   snapshot: HistoryViewSnapshot<RemoteMessage>,
@@ -472,8 +489,9 @@ export async function writeHistoryDisk(
     });
   }
   try {
-    const text = JSON.stringify({ version: 1, readReceipt: toWrite.readReceipt, ...cachedHistoryFields(toWrite),
+    const text = stringifyHistoryJson({ version: 1, readReceipt: toWrite.readReceipt, ...cachedHistoryFields(toWrite),
       expanded: [...toWrite.expanded], nextCursor: toWrite.nextCursor, hasMore: toWrite.hasMore,
+      ...(toWrite.earlier ? { earlierWindows: toWrite.earlier.windows } : {}),
     });
     const cache = await disk();
     const file = await cache.writeWithFile(authority.key, text, authority.current);

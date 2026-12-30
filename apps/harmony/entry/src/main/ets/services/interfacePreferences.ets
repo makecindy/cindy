@@ -52,15 +52,20 @@ function colorMode(value: DisplayMode): ConfigurationConstant.ColorMode {
 let languageOverrideInProcess = false;
 let appliedLanguage = '';
 
-function updateLocale(context: common.UIAbilityContext, value: InterfaceLanguage): void {
-  const locale = value === 'system' ? i18n.System.getSystemLanguage() : value;
+function updateLocale(context: common.UIAbilityContext, value: InterfaceLanguage,
+  script: ClassicalStyle = AppStorage.get<ClassicalStyle>('classicalStyle') || 'traditional'): void {
+  // HarmonyOS can resolve lzh-Hans to the unqualified (traditional) bundle.
+  // Use the region qualifier for the simplified override and retain lzh as the fallback.
+  const locale = value === 'system' ? i18n.System.getSystemLanguage() :
+    value === 'lzh' && script === 'simplified' ? 'lzh-CN' : value;
   const pinLanguage = value !== 'system' && !languageOverrideInProcess;
   if (pinLanguage || (languageOverrideInProcess && appliedLanguage !== locale)) {
     context.getApplicationContext().setLanguage(locale);
     languageOverrideInProcess = true;
   }
   appliedLanguage = locale;
-  AppStorage.setOrCreate('interfaceLocale', locale === 'lzh' ? 'zh-Hant-x-lzh' : locale);
+  AppStorage.setOrCreate('interfaceLocale', value === 'lzh' ?
+    (script === 'simplified' ? 'zh-Hans-x-lzh' : 'zh-Hant-x-lzh') : locale);
 }
 
 export function followSystemLanguage(context: common.UIAbilityContext): void {
@@ -71,8 +76,6 @@ export type WallpaperChoice = 'none' | 'paper' | 'mist' | 'aurora' | 'dusk';
 export const wallpaperChoices: WallpaperChoice[] = ['none', 'paper', 'mist', 'aurora', 'dusk'];
 export type WallpaperMotion = 'subtle' | 'still';
 export type ClassicalStyle = 'traditional' | 'simplified';
-export type VoiceLanguage = 'auto' | 'zh' | 'en' | 'ja' | 'ko';
-export const voiceLanguages: VoiceLanguage[] = ['auto', 'zh', 'en', 'ja', 'ko'];
 
 export function restoreInterface(context: common.UIAbilityContext): void {
   let uiSize: TextSizeChoice = 'system';
@@ -85,8 +88,6 @@ export function restoreInterface(context: common.UIAbilityContext): void {
   let motion: preferences.ValueType = 'subtle';
   let classical: preferences.ValueType = 'traditional';
   let voiceAuto: preferences.ValueType = 'false';
-  let voiceLang: preferences.ValueType = 'auto';
-  let speakerFilter: preferences.ValueType = 'false';
   let diagnostics: preferences.ValueType = 'false';
   try {
     const prefs = store(context);
@@ -100,8 +101,6 @@ export function restoreInterface(context: common.UIAbilityContext): void {
     motion = prefs.getSync('wallpaperMotion', 'subtle');
     classical = prefs.getSync('classicalStyle', 'traditional');
     voiceAuto = prefs.getSync('voiceAutoSend', 'false');
-    voiceLang = prefs.getSync('voiceLanguage', 'auto');
-    speakerFilter = prefs.getSync('speakerFilterEnabled', 'false');
     diagnostics = prefs.getSync('diagnosticsEnabled', 'false');
   } catch {}
   applyTextSizes(uiSize, messageSize);
@@ -110,7 +109,6 @@ export function restoreInterface(context: common.UIAbilityContext): void {
   const selectedWallpaper: WallpaperChoice = wallpaperChoices.find((c: WallpaperChoice) => c === wallpaper) || 'none';
   const selectedMotion: WallpaperMotion = motion === 'still' ? 'still' : 'subtle';
   const selectedClassical: ClassicalStyle = classical === 'simplified' ? 'simplified' : 'traditional';
-  const selectedVoiceLang: VoiceLanguage = voiceLanguages.find((c: VoiceLanguage) => c === voiceLang) || 'auto';
   AppStorage.setOrCreate('displayMode', selectedMode);
   AppStorage.setOrCreate('interfaceLanguage', selectedLanguage);
   AppStorage.setOrCreate('colorBlindFriendly', colorBlind === 'true');
@@ -118,8 +116,6 @@ export function restoreInterface(context: common.UIAbilityContext): void {
   AppStorage.setOrCreate('wallpaperMotion', selectedMotion);
   AppStorage.setOrCreate('classicalStyle', selectedClassical);
   AppStorage.setOrCreate('voiceAutoSend', voiceAuto === 'true');
-  AppStorage.setOrCreate('voiceLanguage', selectedVoiceLang);
-  AppStorage.setOrCreate('speakerFilterEnabled', speakerFilter === 'true');
   AppStorage.setOrCreate('diagnosticsEnabled', diagnostics === 'true');
   context.getApplicationContext().setColorMode(colorMode(selectedMode));
   updateLocale(context, selectedLanguage);
@@ -154,6 +150,14 @@ export async function changeInterfaceLanguage(context: common.UIAbilityContext, 
   await save(context, 'language', previous, next, () => {
     updateLocale(context, next);
     AppStorage.setOrCreate('interfaceLanguage', next);
+  });
+}
+
+export async function changeClassicalScript(context: common.UIAbilityContext, next: ClassicalStyle): Promise<void> {
+  const previous = AppStorage.get<ClassicalStyle>('classicalStyle') || 'traditional';
+  await save(context, 'classicalStyle', previous, next, () => {
+    if (AppStorage.get<InterfaceLanguage>('interfaceLanguage') === 'lzh') updateLocale(context, 'lzh', next);
+    AppStorage.setOrCreate('classicalStyle', next);
   });
 }
 

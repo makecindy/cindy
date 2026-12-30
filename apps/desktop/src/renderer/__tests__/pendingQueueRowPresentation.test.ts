@@ -304,10 +304,11 @@ describe('PendingQueueBubble merge actions', () => {
   it.each([
     ['text paste', 0], ['paste text', 1], ['paste paste', 0], ['text paste text', 1],
     ['paste text text', 2], ['text paste text text text', 3], ['text text text', 3], ['text locked text', 1],
+    ['text reply', 0], ['text reply text', 1], ['reply text text', 2],
   ] as const)('limits the menu to the compatible suffix of %s', async (pattern, expected) => {
     const locked = new Set<string>();
     const queue = pattern.split(' ').map((kind, index) => {
-      const row = queuedMessage({ clientId: String(index) });
+      const row = queuedMessage({ clientId: kind === 'reply' ? 'question-reply:q:1' : String(index) });
       row.chatMessage.clientId = row.clientId;
       if (kind === 'locked') locked.add(row.clientId);
       if (kind === 'paste') row.chatMessage.pastedTextRanges = [{ start: 0, end: 6, display: 'paste' }];

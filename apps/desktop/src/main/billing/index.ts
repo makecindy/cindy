@@ -19,6 +19,7 @@ const EXTERNAL_BROWSER_LAUNCH_TIMEOUT_MS = 10_000;
 export type BillingIpcDependencies = {
   getMainWindow: () => BrowserWindow | null;
   requirePersonalAccount: () => void;
+  readOwner: () => HostIpcOwnerStamp | null;
   getBaseUrl?: () => string;
   now?: () => number;
   getShareBaseUrl?: () => string;
@@ -62,14 +63,14 @@ export async function openHostBillingPortal(input: {
   request: () => Promise<unknown>;
   readOwner: () => HostIpcOwnerStamp | null;
   admit: () => void;
-  signal: AbortSignal;
+  signal?: AbortSignal;
   openExternal: (url: string) => Promise<void>;
 }): Promise<BillingSubscriptionPortalResult> {
   const owner = input.readOwner();
   if (!owner?.dataOwnerId) throwIpcError('OWNER_CHANGED', 'Billing account changed');
-  input.signal.throwIfAborted();
+  input.signal?.throwIfAborted();
   const session = await input.request();
-  input.signal.throwIfAborted();
+  input.signal?.throwIfAborted();
   input.admit();
   const active = input.readOwner();
   if (!active || !matchesHostIpcOwnerStamp(owner, active)) throwIpcError('OWNER_CHANGED', 'Billing account changed');
@@ -89,21 +90,29 @@ export function createBillingHandlers(
     now: deps.now ?? (() => Date.now()),
     paymentHistoryFallbacks: new Map(),
   });
+  const admit = (event: BillingInvokeEvent) => {
+    assertBillingMainWindowSender(event, deps.getMainWindow);
+    deps.requirePersonalAccount();
+  };
   const protect =
     (handler: BillingOperation): BillingHandler =>
     async (event, payload) => {
-      assertBillingMainWindowSender(event, deps.getMainWindow);
-      deps.requirePersonalAccount();
+      admit(event);
       return handler(payload);
     };
   const handlers: Record<string, BillingHandler> = {};
   for (const [channel, request] of Object.entries(core.requests)) {
     handlers[channel] = protect(request);
   }
-  handlers[BILLING_INVOKE.OPEN_SUBSCRIPTION_PORTAL] = protect(async (raw) => {
-    const session = await core.requestSubscriptionPortalSession(raw);
-    return openExternalWithTimeout(openExternal, session.url);
-  });
+  handlers[BILLING_INVOKE.OPEN_SUBSCRIPTION_PORTAL] = async (event, raw) => {
+    admit(event);
+    return openHostBillingPortal({
+      request: () => core.requestSubscriptionPortalSession(raw),
+      readOwner: deps.readOwner,
+      admit: () => admit(event),
+      openExternal,
+    });
+  };
   handlers[BILLING_INVOKE.OPEN_PAYMENT_REDIRECT] = protect(async (raw) => {
     const url = parseBillingRedirectUrl(raw);
     try {

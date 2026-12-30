@@ -4,6 +4,7 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isMobileHistoryAnchorSettled, mobileHistoryAnchorCorrectionStatus } from '@/session/messageHistoryAnchor';
 import { MOBILE_ANCHOR_VERIFY_TOLERANCE, shouldAutoLoadEarlier } from '@/session/messageScroll';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 const source = ts.createSourceFile('renderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
@@ -13,13 +14,14 @@ let progressKeySource = '';
 let anchorRestoreSource = '';
 const pagingCallbacks = new Map<string, string>();
 function visit(node: ts.Node) {
-  if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)
-    && ['requestLoadEarlier', 'flushQueuedLoadEarlier', 'scheduleQueuedLoadEarlierFlush', 'releaseAndroidPrependViewportOwnership', 'handoffHistoryPrependToUser', 'scheduleHistoryPrependUserHandoffSettle', 'maybeFinishHistoryPrependTransaction', 'finishHistoryPrependTransaction'].includes(node.name.getText(source))) {
-    pagingCallbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
+  const callback = ts.isVariableDeclaration(node) ? callbackExpression(node.initializer) : undefined;
+  if (ts.isVariableDeclaration(node) && callback
+    && ['requestLoadNewer', 'loadNewerNearEnd', 'requestLoadEarlier', 'flushQueuedLoadEarlier', 'scheduleQueuedLoadEarlierFlush', 'releaseAndroidPrependViewportOwnership', 'handoffHistoryPrependToUser', 'scheduleHistoryPrependUserHandoffSettle', 'maybeFinishHistoryPrependTransaction', 'finishHistoryPrependTransaction'].includes(node.name.getText(source))) {
+    pagingCallbacks.set(node.name.getText(source), callback.getText(source));
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'attemptAutoLoadEarlier'
-    && node.initializer && ts.isCallExpression(node.initializer)) {
-    callbackSource = node.initializer.arguments[0].getText(source);
+    && callback) {
+    callbackSource = callback.getText(source);
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'scheduleHistoryAnchorRestore'
     && node.initializer && ts.isCallExpression(node.initializer)) {
@@ -42,6 +44,7 @@ function fixture() {
     readingOlderRef: { current: false },
     queuedLoadEarlierRef: { current: false },
     userScrollForOlderRef: { current: false },
+    openedRowHoldsHistoryRef: { current: false },
     listRevealed: true,
     detachedReading: false,
     initialHistoryAutofillRemainingRef: { current: 3 },
@@ -76,6 +79,16 @@ describe('history autofill production callback', () => {
     expect(requestLoadEarlier).not.toHaveBeenCalled();
     expect(bindings.initialHistoryAutofillRemainingRef.current).toBe(3);
     bindings.historyActiveRef.current = true;
+    attempt();
+    expect(requestLoadEarlier).toHaveBeenCalledTimes(1);
+  });
+  it('waits after a row is opened until the user scrolls', () => {
+    const { bindings, attempt, requestLoadEarlier } = fixture();
+    bindings.userScrollForOlderRef.current = true;
+    bindings.openedRowHoldsHistoryRef.current = true;
+    attempt();
+    expect(requestLoadEarlier).not.toHaveBeenCalled();
+    bindings.openedRowHoldsHistoryRef.current = false;
     attempt();
     expect(requestLoadEarlier).toHaveBeenCalledTimes(1);
   });
@@ -241,6 +254,7 @@ describe('history pagination across interrupted gestures', () => {
       nearBottomRef: { current: false }, userScrollForOlderRef: { current: true },
       tailFollowerRef: { current: { reset: vi.fn() } }, getTailFollower: () => ({ reconcile: vi.fn() }),
       captureCurrentHistoryAnchor: () => ({ key: 'reading', viewportOffset: 15 }), clearProgrammaticScroll: vi.fn(),
+      reopeningAnchorRef: { current: null }, reconcileReopeningAnchor: vi.fn(),
       regroupedHistoryContinuationRef: { current: false },
       androidPrependStageRef: {
         current: pageCommitted ? { generation: 1, phase: 'committing' as const } : null as { generation: number; phase: 'disabling-mvcp' | 'committing' } | null,
@@ -420,5 +434,76 @@ describe('history pagination across interrupted gestures', () => {
     vi.advanceTimersByTime(64);
     expect(h.bindings.scheduleHistoryAnchorRestore).not.toHaveBeenCalled();
     expect(h.bindings.readingOlderRef.current).toBe(false);
+  });
+});
+
+describe('loading messages after a jump', () => {
+  function setup() {
+    const load = vi.fn(async () => {});
+    const bindings = {
+      onLoadNewerRef: { current: load as typeof load | undefined },
+      loadingNewerRef: { current: null as { owner: string } | null },
+      focusOwnershipKeyRef: { current: 'jump:1' },
+      lastLoadNewerKeyRef: { current: null as string | null },
+      historyActiveRef: { current: true },
+      reopeningAnchorRef: { current: null as Record<string, string> | null },
+      scrollMetricsRef: { current: { contentHeight: 2000, offsetY: 0, viewportHeight: 600 } },
+      listRef: { current: { getState: () => ({ data: ['q1', 'q2', 'q3'] }) } },
+    };
+    const compiled = ts.transpileModule([...pagingCallbacks].filter(([name]) => ['requestLoadNewer', 'loadNewerNearEnd'].includes(name))
+      .map(([name, body]) => `const ${name} = ${body};`).join('\n'), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    const nearEnd = () => (new Function(...Object.keys(bindings), `${compiled}\nreturn loadNewerNearEnd;`)(
+      ...Object.values(bindings)) as () => void)();
+    return { bindings, load, nearEnd };
+  }
+
+  it('loads only within one screen of the end, once per content size', async () => {
+    const h = setup();
+    h.nearEnd();
+    expect(h.load).not.toHaveBeenCalled();
+    h.bindings.scrollMetricsRef.current.offsetY = 900;
+    h.nearEnd();
+    h.nearEnd();
+    expect(h.load).toHaveBeenCalledOnce();
+    await Promise.resolve();
+    await Promise.resolve();
+    h.nearEnd();
+    expect(h.load).toHaveBeenCalledOnce();
+    h.bindings.scrollMetricsRef.current.contentHeight = 2100;
+    h.nearEnd();
+    expect(h.load).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let a request from the previous jump block the next one', async () => {
+    const h = setup();
+    const stale = Promise.withResolvers<void>();
+    const next = Promise.withResolvers<void>();
+    h.load.mockReturnValueOnce(stale.promise).mockReturnValueOnce(next.promise);
+    h.bindings.scrollMetricsRef.current.offsetY = 900;
+    h.nearEnd();
+    h.bindings.focusOwnershipKeyRef.current = 'jump:2';
+    h.bindings.lastLoadNewerKeyRef.current = null;
+    h.nearEnd();
+    expect(h.load).toHaveBeenCalledTimes(2);
+    stale.resolve();
+    await stale.promise;
+    await Promise.resolve();
+    h.bindings.scrollMetricsRef.current.contentHeight = 2100;
+    h.nearEnd();
+    expect(h.load).toHaveBeenCalledTimes(2);
+    next.resolve();
+  });
+
+  it('waits for a jump to finish positioning and does nothing in the live tail', () => {
+    const h = setup();
+    h.bindings.scrollMetricsRef.current.offsetY = 1400;
+    h.bindings.reopeningAnchorRef.current = { source: 'focus' };
+    h.nearEnd();
+    h.bindings.reopeningAnchorRef.current = null;
+    h.bindings.onLoadNewerRef.current = undefined;
+    h.nearEnd();
+    expect(h.load).not.toHaveBeenCalled();
   });
 });

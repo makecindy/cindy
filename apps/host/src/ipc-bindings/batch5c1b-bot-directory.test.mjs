@@ -224,7 +224,7 @@ test('the Host roster paginates joined groups and serves the same read-only summ
 });
 
 test('desktop rows preserve advertised settings and an explicitly disabled assistant', async t => {
-  const room = makeRoom(1, { assistant: false });
+  const room = makeRoom(1, { assistant: false, avatar: 'https://cdn.example.org/new.jpg' });
   const h = await fixture(t, route => {
     if (route === '/conversation-list-state') return [];
     if (route === '/conversations') return [room];
@@ -233,7 +233,7 @@ test('desktop rows preserve advertised settings and an explicitly disabled assis
   }, { me: {
     groupAssistantActorId: id(9_003),
     capabilities: {
-      groupAssistant: 1, conversationListStateVersion: 1, groupMemberAvatar: 1,
+      groupAssistant: 1, conversationListStateVersion: 1, groupMemberAvatar: 1, groupAvatar: 1,
       messageReaders: 1, personalMentionHistory: 1,
     },
   } });
@@ -245,6 +245,8 @@ test('desktop rows preserve advertised settings and an explicitly disabled assis
   assert.equal(group.assistantEnabled, false);
   assert.equal(group.supportsListRemoval, true);
   assert.equal(group.supportsMemberAvatar, true);
+  assert.equal(group.avatarUrl, room.avatar);
+  assert.equal(group.supportsGroupAvatar, true);
   assert.equal(group.supportsMessageReaders, true);
   assert.equal(group.supportsPersonalMentionHistory, true);
   assert.ok(h.calls.every(call => call.method === 'GET'));

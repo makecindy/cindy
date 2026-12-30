@@ -37,6 +37,7 @@ export interface MobileNavIndexEntry {
   responderName?: string;
   preview: string;
   attachmentsOnly?: number;
+  attachmentKind?: 'image' | 'file';
   answerExcerpt?: string;
 }
 
@@ -62,6 +63,7 @@ function isNavIndexEntry(value: unknown): value is MobileNavIndexEntry {
     && (entry.responderName === undefined || typeof entry.responderName === 'string')
     && (entry.attachmentsOnly === undefined || (isFiniteNumber(entry.attachmentsOnly)
       && Number.isSafeInteger(entry.attachmentsOnly) && entry.attachmentsOnly >= 0))
+    && (entry.attachmentKind === undefined || entry.attachmentKind === 'image' || entry.attachmentKind === 'file')
     && (sender.createdAt === undefined || typeof sender.createdAt === 'string')
     && (sender.sharedAuthorName === undefined || typeof sender.sharedAuthorName === 'string')
     && (entry.orcaSource === undefined || entry.orcaSource === 'lead' || entry.orcaSource === 'worker');
@@ -119,7 +121,7 @@ export function mapNavIndexEntryToMyQuestion(entry: MobileNavIndexEntry): MyQues
     isAnswer,
     responderName: sanitizeSourceName(entry.responderName),
     attachmentsOnly,
-    attachmentKind: attachmentsOnly ? (isAnswer ? 'image' : 'file') : undefined,
+    attachmentKind: entry.attachmentKind ?? (attachmentsOnly ? (isAnswer ? 'image' : 'file') : undefined),
     answerRequestId: entry.answerRequestId ?? queuedAsyncQuestionReplyRequestId(entry.id) ?? undefined,
     createdAtMs: Number.isFinite(createdAtMs) ? createdAtMs : undefined,
   };

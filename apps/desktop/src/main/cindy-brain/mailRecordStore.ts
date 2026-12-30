@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { isValidPluginStoragePart } from '../../shared/pluginIdentity.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { pendingAttachmentPaths, removeStagedAttachment, stagedAttachmentIdentity } from './mailStagedAttachments.js';
 
 export const MAIL_RECORDS_SOFT_MAX_ENTRIES = 500;
 export const MAIL_RECORDS_SOFT_MAX_BYTES = 512 * 1024;
@@ -14,6 +15,7 @@ const MAX_CALL_ID_LENGTH = 128;
 const MAX_FINGERPRINT_BYTES = 4096;
 const MAX_LOCATOR_BYTES = 16 * 1024;
 const MAX_RECEIPT_BYTES = 32 * 1024;
+const MAX_PENDING_ATTACHMENTS_BYTES = 64 * 1024;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_STATES = new Set(['draft', 'pending', 'sent', 'deleted']);
 
@@ -27,6 +29,7 @@ export interface MailDraftRecord {
   callId: string;
   state: MailDraftRecordState;
   receipt?: Record<string, unknown>;
+  pendingAttachments?: unknown[];
   continuePending?: boolean;
   updatedAt?: number;
 }
@@ -48,6 +51,7 @@ export interface MailDraftRecordStore {
   readStrict(instanceKey: string): MailDraftRecordDocument | null;
   write(instanceKey: string, doc: MailDraftRecordDocument): void;
   remove(instanceKey: string): void;
+  listPendingAttachmentPaths?(): Set<string>;
 }
 
 interface MailDraftRecordLogger {
@@ -144,6 +148,12 @@ export function parseMailDraftRecord(value: unknown): MailDraftRecord | null {
     if (!parsed.ok || !isPlainObject(parsed.value)) return null;
     record.receipt = parsed.value;
   }
+  if (value.pendingAttachments !== undefined) {
+    if (!Array.isArray(value.pendingAttachments)) return null;
+    const parsed = parseBoundedJson(value.pendingAttachments, MAX_PENDING_ATTACHMENTS_BYTES);
+    if (!parsed.ok || !Array.isArray(parsed.value)) return null;
+    record.pendingAttachments = parsed.value;
+  }
   if (value.continuePending !== undefined) {
     if (typeof value.continuePending !== 'boolean') return null;
     record.continuePending = value.continuePending;
@@ -203,6 +213,7 @@ export function createMailDraftRecordStore(options: {
   getRootDir: () => string;
   hardMaxBytes?: number;
   log?: MailDraftRecordLogger;
+  stagedTempDir?: () => string;
 }): MailDraftRecordStore {
   const hardMaxBytes = options.hardMaxBytes ?? MAIL_RECORDS_HARD_MAX_BYTES;
   const fileFor = (instanceKey: string): string => {
@@ -212,7 +223,37 @@ export function createMailDraftRecordStore(options: {
     return path.join(options.getRootDir(), `${instanceKey}.json`);
   };
 
-  return {
+  function listPendingPaths(): Set<string> {
+    const paths = new Set<string>();
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(options.getRootDir());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return paths;
+      throw error;
+    }
+    const keys = new Set<string>();
+    for (const name of entries) {
+      const match = /^(.+)\.json(?:\.bak)?$/.exec(name);
+      if (match) keys.add(match[1]!);
+    }
+    for (const key of keys) {
+      const doc = store.readStrict(key);
+      if (!doc) continue;
+      for (const record of Object.values(doc.records)) {
+        if (!Array.isArray(record.pendingAttachments)) continue;
+        for (const attachment of record.pendingAttachments) {
+          if (attachment && typeof attachment === 'object' && !Array.isArray(attachment)) {
+            const file = (attachment as { path?: unknown }).path;
+            if (typeof file === 'string' && file) paths.add(file);
+          }
+        }
+      }
+    }
+    return paths;
+  }
+
+  const store: MailDraftRecordStore = {
     readStrict(instanceKey) {
       const file = fileFor(instanceKey);
       const text = readAtomicFileSync(file, { repair: false });
@@ -235,8 +276,35 @@ export function createMailDraftRecordStore(options: {
       } catch {
         return;
       }
+      const staged = new Set<string>();
+      for (const candidate of [file, `${file}.bak`]) {
+        try {
+          const text = readAtomicFileSync(candidate, { repair: false });
+          if (text === null) continue;
+          const doc = parseMailDraftRecordDocument(JSON.parse(text));
+          for (const pending of pendingAttachmentPaths(doc.records, options.stagedTempDir)) staged.add(pending);
+        } catch {
+          continue;
+        }
+      }
       fs.rmSync(file, { force: true });
       fs.rmSync(`${file}.bak`, { force: true });
+      if (!staged.size) return;
+      let remaining: Set<string>;
+      try {
+        remaining = listPendingPaths();
+      } catch {
+        return;
+      }
+      const remainingKeys = new Set([...remaining].map(stagedAttachmentIdentity));
+      for (const pending of staged) {
+        if (!remainingKeys.has(stagedAttachmentIdentity(pending))) removeStagedAttachment(pending, options.stagedTempDir);
+      }
+    },
+
+    listPendingAttachmentPaths() {
+      return listPendingPaths();
     },
   };
+  return store;
 }
