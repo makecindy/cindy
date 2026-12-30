@@ -1091,6 +1091,7 @@ import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
 import { SESSION_TRANSIENT_NOTICE_READ_MS, SessionTransientNotice, type SessionTransientNoticeValue } from '@/session/SessionTransientNotice';
 import { formatLocalizedSeconds } from '@/session/sessionDurationFormat';
 import {
+  chatFileChipInsertion,
   chatFileChipMenuRows,
   chatFileChipMenuTitle,
   type ChatFileChipMenuActionKey,
@@ -13303,11 +13304,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         });
         return;
       case 'sendToSession': {
-        const merged = mergePathIntoComposerDraft(
-          sessionId,
-          (target.scope ? null : target.relPath) ?? target.absPath,
-          target.kind === 'directory' ? 'dir' : 'file',
+        const insertion = chatFileChipInsertion(
+          target,
+          queueEditingRef.current || messageEditingRef.current ? composerDocumentRef.current : null,
         );
+        setChipMenuTarget(null);
+        if (!insertion) return;
+        if (insertion.kind === 'edit') {
+          applyComposerDocument(insertion.document, { persist: false });
+          composerInputRef.current?.applyDocumentAndSetSelectionToEnd(insertion.document);
+          return;
+        }
+        const merged = mergePathIntoComposerDraft(sessionId, insertion.relPath, insertion.type);
         const mergedDocument = readComposerDocumentDraftSync(sessionId);
         if (mergedDocument) {
           applyComposerDocument(mergedDocument, { persist: false });
@@ -13316,7 +13324,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           applyComposerDraft(merged, { persist: false });
           composerInputRef.current?.applyDocumentAndSetSelectionToEnd(composerDocumentRef.current);
         }
-        setChipMenuTarget(null);
         return;
       }
       case 'copyPath':
