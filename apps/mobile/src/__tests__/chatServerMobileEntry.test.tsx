@@ -4489,4 +4489,80 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       expect(renderedReply?.reactions).toEqual([{ emoji: '👍', count: 1, me: false }]);
     }
   });
+
+  it('skips executions and plans on 30s poll for unchanged idle groups while keeping non-idle groups refreshed', async () => {
+    vi.useFakeTimers();
+    try {
+      const activeId = '00000000-0000-4000-8000-000000000812';
+      const activeRoom = { ...room, id: activeId, name: 'Active Group', head: '2' };
+      const idleRoom = { ...room, head: '1' };
+      const original = h.auth.apiFetch.getMockImplementation()!;
+      const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; send: ReturnType<typeof vi.fn> }> = [];
+      vi.stubGlobal('WebSocket', class {
+        readyState = 1; onmessage = null; onopen = null; onclose = null; onerror = null;
+        send = vi.fn(); close() {}
+        constructor() { sockets.push(this); }
+      });
+      h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+        if (path.startsWith('/v1/conversations?')) return [idleRoom, activeRoom];
+        if (path === `/v1/conversations/${id}/snapshot`) return { room: idleRoom, members: [], messages: [], cursor: '1', reads: [] };
+        if (path === `/v1/conversations/${activeId}/snapshot`) return { room: activeRoom, members: [], messages: [], cursor: '2', reads: [] };
+        if (path === `/v1/conversations/${activeId}/executions`) {
+          return [{ id: '00000000-0000-4000-8000-000000000813', epoch: 1, source_message_id: self, bot_id: activeId, requester_id: self, status: 'needs_input' }];
+        }
+        return original(path, options);
+      });
+      await render();
+      await act(async () => { sockets.at(-1)!.onmessage!({ data: JSON.stringify({ type: 'ready', actorId: self }) }); });
+      h.auth.apiFetch.mockClear();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      const paths = h.auth.apiFetch.mock.calls.map(([path]) => String(path));
+      expect(paths.some(path => path.includes(`/${id}/executions`) || path.includes(`/${id}/plans`))).toBe(false);
+      expect(paths.some(path => path.includes(`/${activeId}/executions`))).toBe(true);
+      expect(paths.some(path => path.includes(`/${activeId}/plans`))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves fresher live snapshot metadata when slower disk cache resolves at the same cursor', async () => {
+    const memberA = { id: self, kind: 'human' as const, state: 'joined' as const, name: 'Me', ownerActorId: self, ownerName: '', role: 'owner' as const, avatar: null };
+    const memberB = { id: '00000000-0000-4000-8000-000000000822', kind: 'human' as const, state: 'joined' as const, name: 'Peer', ownerActorId: '00000000-0000-4000-8000-000000000822', ownerName: '', role: 'member' as const, avatar: null };
+    const msg = { id: '00000000-0000-4000-8000-000000000821', seq: '5', authorId: self, author: { kind: 'human' as const, name: 'Me' }, content: [{ type: 'text' as const, text: 'Hi' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+    const typedRoom = { ...room, kind: 'group' as const, state: 'joined' as const, response_mode: 'all' as const, speaking_mode: 'auto' as const, head: '5' };
+    const staleSnap = { room: typedRoom, members: [memberA], messages: [msg], cursor: '5', reads: [] };
+    const freshSnap = { room: typedRoom, members: [memberA, memberB], messages: [msg], cursor: '5', reads: [] };
+
+    await cacheChatMessages(id, { version: 1, self, actors: [], page: { snapshot: staleSnap, messages: [msg], before: null } }, true);
+    await flushChatMessageCache();
+    runMemoryPressureReleasers();
+    expect(peekChatMessages(id)).toBeNull();
+
+    let releaseLoad!: () => void;
+    const loadGate = new Promise<void>(resolve => { releaseLoad = resolve; });
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    let firstSnap = true;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      if (path.startsWith('/v1/conversations?')) return [{ ...room, head: '5' }];
+      if (path === `/v1/conversations/${id}/snapshot`) {
+        if (!firstSnap) await loadGate;
+        firstSnap = false;
+        return freshSnap;
+      }
+      if (path.startsWith(`/v1/conversations/${id}/messages?`)) {
+        await loadGate;
+        return [msg];
+      }
+      return original(path, options);
+    });
+
+    await render();
+    showChat = true;
+    await render();
+    expect(chat.state.kind).toBe('ready');
+    if (chat.state.kind === 'ready') expect(chat.state.group.members).toHaveLength(2);
+    releaseLoad();
+    await render();
+  });
 });
