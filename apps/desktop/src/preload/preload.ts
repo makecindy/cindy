@@ -1,6 +1,17 @@
 import { getWechatSettings } from './wechatSettings';
 import { createAttachmentSelection } from './attachmentSelectionCore';
 import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
+import type {
+  OrcaBoardChangeEvent,
+  OrcaBoardDeltaResponse,
+  OrcaBoardErrorResponse,
+  OrcaBoardLiveQueueResponse,
+  OrcaBoardMessageDetailResponse,
+  OrcaBoardPendingReviewsResponse,
+  OrcaBoardSetTeamLinksResponse,
+  OrcaBoardSnapshotResponse,
+  OrcaPeerCollabSettingsView,
+} from '@cindy/maker-shared/orca-peer-board-sync';
 import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
 import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
@@ -588,6 +599,7 @@ const fanOutWindowBackdropMaterialChanged = createIpcFanOut(
 );
 const fanOutHostOrcaMembers = createIpcFanOut('host-client:orca-members-changed');
 const fanOutOrcaSavedTeamsChanged = createIpcFanOut('maker:orca-saved-teams:changed');
+const fanOutOrcaPeerBoardChanged = createIpcFanOut('maker:orca-peer-collab:board-changed');
 const fanOutOrcaWorkerChanged = createIpcFanOut('maker:orca:worker-changed');
 const fanOutRsbWindowStateChanged = createIpcFanOut(RSB_WINDOW_STATE_CHANGED_CHANNEL);
 const fanOutRsbWindowContextChanged = createIpcFanOut(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL);
@@ -1097,6 +1109,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
     apply: (owner: OrcaSavedTeamsOwner, operation: OrcaSavedTeamsMutation): Promise<OrcaSavedTeamsApplyResult> =>
       ipcRenderer.invoke('maker:orca-saved-teams:apply', owner, operation),
     onChanged: fanOutOrcaSavedTeamsChanged,
+  },
+  orcaPeerCollab: {
+    getSettings: (): Promise<OrcaPeerCollabSettingsView> =>
+      ipcRenderer.invoke('maker:orca-peer-collab:get-settings'),
+    setSettings: (params: { enabled: boolean }): Promise<OrcaPeerCollabSettingsView> =>
+      ipcRenderer.invoke('maker:orca-peer-collab:set-settings', params),
+    getBoardSnapshot: (params: Record<string, unknown>): Promise<OrcaBoardSnapshotResponse | OrcaBoardErrorResponse> =>
+      ipcRenderer.invoke('maker:orca-peer-collab:get-board-snapshot', params),
+    syncBoardDelta: (params: Record<string, unknown>): Promise<OrcaBoardDeltaResponse | OrcaBoardErrorResponse> =>
+      ipcRenderer.invoke('maker:orca-peer-collab:sync-board-delta', params),
+    getBoardLiveQueue: (params: Record<string, unknown>): Promise<OrcaBoardLiveQueueResponse | OrcaBoardErrorResponse> =>
+      ipcRenderer.invoke('maker:orca-peer-collab:get-board-live-queue', params),
+    getMessageDetail: (params: Record<string, unknown>): Promise<OrcaBoardMessageDetailResponse | OrcaBoardErrorResponse> =>
+      ipcRenderer.invoke('maker:orca-peer-collab:get-message-detail', params),
+    listPendingReviews: (params: Record<string, unknown>): Promise<OrcaBoardPendingReviewsResponse | OrcaBoardErrorResponse> =>
+      ipcRenderer.invoke('maker:orca-peer-collab:list-pending-reviews', params),
+    setTeamLinks: (params: Record<string, unknown>): Promise<OrcaBoardSetTeamLinksResponse | OrcaBoardErrorResponse> =>
+      ipcRenderer.invoke('maker:orca-peer-collab:set-team-links', params),
+    onBoardChanged: (listener: (event: OrcaBoardChangeEvent, ownerStamp?: unknown) => void): (() => void) =>
+      fanOutOrcaPeerBoardChanged((data, ownerStamp) => listener(data as OrcaBoardChangeEvent, ownerStamp)),
   },
 
   setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
