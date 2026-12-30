@@ -18,11 +18,6 @@ export function pluginCardShowsUrl(blocks: readonly RemoteResourceBlock[], url: 
   return blocks.some((block) => cardBlockUrl(block) === url);
 }
 
-/**
- * URLs the message shows outside any card. Read from the tool results themselves, in order, so it does
- * not depend on what the media list still holds, and the first result that returns a URL decides
- * where it lives (the same rule `dedupeToolMediaByUrl` uses for the copy shown outside the card).
- */
 export function urlsShownOutsideCard(toolResults: readonly string[]): string[] {
   const seen = new Set<string>();
   const outside: string[] = [];
