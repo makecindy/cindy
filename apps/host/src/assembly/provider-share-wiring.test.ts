@@ -1638,6 +1638,10 @@ test('while the encrypted origin cannot be reached, the shares of a deleted prov
   const prepared = await live.command.local(registration, input.action)!.prepare(input, { registration, signal: registration.signal, assertCurrent() {} });
   assert.ok('commit' in prepared);
   await assert.rejects(prepared.commit(() => {}), /Fresh owner list unavailable/);
+  for (const status of ['pause', 'resume']) {
+    const port = live.command.withdrawal!(registration, 'set-member')!;
+    await assert.rejects(async () => port.prepare({ ...input, status }, { registration, signal: registration.signal, assertCurrent() {} }), { code: 'INVALID_PARAMS' }, status);
+  }
   assert.equal(f.post.sent, 0);
 
   t.mock.timers.tick(60_000);

@@ -351,7 +351,8 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
       const ownerWrites = (withdrawing: boolean) => gate.local((registration, action) => ({
         registration, assertCurrent,
         async prepare(raw, scope) {
-          if (raw.action !== action || scope.registration !== registration) throwIpcError('INVALID_PARAMS', 'Invalid share action');
+          if (raw.action !== action || scope.registration !== registration
+            || (withdrawing && action === 'set-member' && raw.status !== 'remove')) throwIpcError('INVALID_PARAMS', 'Invalid share action');
           scope.assertCurrent();
           const request = structuredClone(raw);
           let consumed = false;
