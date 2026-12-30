@@ -306,16 +306,24 @@ export class AnsiTerminalBuffer {
     return this.pasteEnabled;
   }
 
+  hasContent(): boolean {
+    return this.lines.length > 1 || (this.lines[0]?.cells.length ?? 0) > 0;
+  }
+
   resetInputMode(): void {
     this.pasteEnabled = false;
   }
 
-  resetAll(): void {
+  resetSessionState(): void {
     this.resetInputMode();
-    this.clear();
     this.pendingEscape = '';
     this.controlString = null;
     this.style = { ...DEFAULT_STYLE };
+  }
+
+  resetAll(): void {
+    this.resetSessionState();
+    this.clear();
     this.truncated = false;
     this.droppedLines = 0;
   }
