@@ -129,6 +129,23 @@ describe('openBotGlanceTab', () => {
     expect(getActiveGlobalTabId()).toBe(previous.id);
   });
 
+  it.each([true, false])('only a targeted partner open supersedes a homepage selection (explicit=%s)', async userInitiated => {
+    const { setActiveGlobalTabId } = await vi.importActual<typeof import('../../globalTabs')>('../../globalTabs');
+    const activate = (id: string | null) => setActiveSidebarSessionId(id, { restoreSelection: true });
+    const previous = addGlobalPluginTab('notes')!;
+    const home = addGlobalPluginTab('home')!;
+    activate('other');
+    setActiveGlobalTabId(previous.id);
+    activate(null);
+    setActiveGlobalTabId(home.id);
+    await openBotGlanceTab({ sessionId: 'target', bot, selectedTaskId: 'nested', userInitiated });
+    activate('target');
+    expect(getActiveGlobalTabId()).toBe(userInitiated ? null : home.id);
+    expect(getOrCreateBucket('target').tabs[0]?.state).toMatchObject({ selectedTaskId: 'nested' });
+    activate('other');
+    expect(getActiveGlobalTabId()).toBe(previous.id);
+  });
+
   it('keeps the latest partner visible when the previous overview finishes loading', async () => {
     getOrCreateBucket('partner-a').hydrated = false;
     const loading = Promise.withResolvers<void>();

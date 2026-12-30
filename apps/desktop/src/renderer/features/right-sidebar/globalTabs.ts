@@ -71,6 +71,7 @@ function stringList(raw: unknown): string[] {
 let cache: GlobalTabsSnapshot | null = null;
 let cacheOwnerKey: string | null = null;
 let activeGlobalTabId: string | null = null;
+let selectionRevision = 0;
 let unscopedSelectionOwner: ReturnType<typeof getDataOwnerGeneration> | null = null;
 let activeSidebarSessionId: string | null | undefined = undefined;
 const subscribers = new Set<() => void>();
@@ -510,7 +511,14 @@ function persistGlobalSelection(sessionId: string, tabId: string | null): void {
   }
 }
 
+export function captureSidebarSelection(): () => boolean {
+  const revision = selectionRevision;
+  const owner = getDataOwnerGeneration();
+  return () => revision === selectionRevision && owner === getDataOwnerGeneration();
+}
+
 function applyGlobalSelection(next: string | null, unscoped = false): void {
+  selectionRevision += 1;
   unscopedSelectionOwner = next && unscoped ? getDataOwnerGeneration() : null;
   if (next === activeGlobalTabId) return;
   activeGlobalTabId = next;
@@ -526,7 +534,9 @@ export function setActiveGlobalTabId(tabId: string | null): void {
 
 export function clearGlobalSelectionForSession(sessionId: string): void {
   persistGlobalSelection(sessionId, null);
-  if (activeSidebarSessionId === sessionId) applyGlobalSelection(null);
+  if (activeSidebarSessionId === sessionId || (!activeSidebarSessionId && unscopedSelectionOwner === getDataOwnerGeneration())) {
+    applyGlobalSelection(null);
+  }
 }
 
 export function getActiveSidebarSessionId(): string | null | undefined {
@@ -542,6 +552,7 @@ export function setActiveSidebarSessionId(
   options?: { restoreSelection: boolean },
 ): void {
   if (activeSidebarSessionId === sessionId) return;
+  selectionRevision += 1;
   const previous = activeSidebarSessionId;
   activeSidebarSessionId = sessionId;
   if (previous && sidebarSessionLeaveListeners.size > 0) queueMicrotask(() => {
