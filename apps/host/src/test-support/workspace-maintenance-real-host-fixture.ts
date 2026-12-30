@@ -198,7 +198,7 @@ function listSpawnedHosts(): Map<number, string> | null {
   }
   for (const line of output.split('\n')) {
     const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
-    if (!match || Number(match[2]) !== process.pid || match[3]!.startsWith('Z') || !match[4]!.includes('src/main.ts')) continue;
+    if (!match || Number(match[2]) !== process.pid || match[3]!.startsWith('Z') || !(match[4]!.includes('src/main.ts') || match[4]!.includes(controlledDrainChild))) continue;
     hosts.set(Number(match[1]), match[3]!);
   }
   return hosts;
@@ -208,7 +208,7 @@ export function watchRealHost(t: TestContext, profileDir: string, label: string)
   const timings: string[] = [];
   return async function step<T>(
     name: string,
-    work: () => Promise<T>,
+    work: (signal: AbortSignal) => Promise<T>,
     { pollMs = 500, watchRunning = false }: { pollMs?: number; watchRunning?: boolean } = {},
   ): Promise<T> {
     const before = new Set(listSpawnedHosts()?.keys());
@@ -226,7 +226,8 @@ export function watchRealHost(t: TestContext, profileDir: string, label: string)
       }, pollMs);
     });
     exited.catch(() => undefined);
-    const pending = work();
+    const abort = new AbortController();
+    const pending = work(abort.signal);
     pending.catch(() => undefined);
     try {
       const result = await Promise.race([pending, exited]);
@@ -246,6 +247,7 @@ export function watchRealHost(t: TestContext, profileDir: string, label: string)
       );
     } finally {
       if (timer) clearInterval(timer);
+      abort.abort();
     }
   };
 }
@@ -255,6 +257,7 @@ export async function waitForRuntimeState(
   instanceId: string,
   wanted: readonly string[],
   timeoutMs = REAL_HOST_STEP_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<{
   running: boolean | null;
   baseUrl?: string;
@@ -264,6 +267,7 @@ export async function waitForRuntimeState(
 }> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (signal?.aborted) throw new Error(`Stopped waiting for Host ${instanceId} state in [${wanted.join(',')}]`);
     const status = await readHostProcessStatus(profileDir);
     if (
       status.running === true &&

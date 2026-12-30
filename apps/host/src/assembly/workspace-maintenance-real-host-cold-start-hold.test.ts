@@ -80,7 +80,7 @@ test('a cold start holds a crashed registration while a surviving descendant may
   });
   t.after(() => registrarSupervisor.dispose());
   const host1 = await step('start the first Host', () => registrarSupervisor.startInitialHost());
-  await step('first Host ready', () => waitForRuntimeState(profileDir, host1.instanceId, ['ready']), { watchRunning: true });
+  await step('first Host ready', (signal) => waitForRuntimeState(profileDir, host1.instanceId, ['ready'], undefined, signal), { watchRunning: true });
   assert.equal(seedLocalBuddyWorkspace(profileDir, LOCAL_OWNER, botId), sourceWorkspace);
   assert.equal(await awaitFilePresent(observationPath, 10_000), true);
   const survivor = JSON.parse(fs.readFileSync(observationPath, 'utf8')) as { parent: number; pid: number };
@@ -142,7 +142,7 @@ test('a cold start holds a crashed registration while a surviving descendant may
     });
     t.after(() => supervisor.dispose());
     const host = await step('cold start of the Host', () => supervisor.startInitialHost());
-    const status = await step('cold-started Host reports a state', () => waitForRuntimeState(profileDir, host.instanceId, ['ready', 'error']));
+    const status = await step('cold-started Host reports a state', (signal) => waitForRuntimeState(profileDir, host.instanceId, ['ready', 'error'], undefined, signal));
     return { supervisor, status, retired, recovered, held };
   }
 
@@ -212,7 +212,7 @@ test('a supervised cold start beside an orphaned Host that still holds the profi
   });
   t.after(() => orphanSupervisor.dispose());
   const orphan = await step('start the orphaned Host', () => orphanSupervisor.startInitialHost());
-  await step('orphaned Host ready', () => waitForRuntimeState(profileDir, orphan.instanceId, ['ready']), { watchRunning: true });
+  await step('orphaned Host ready', (signal) => waitForRuntimeState(profileDir, orphan.instanceId, ['ready'], undefined, signal), { watchRunning: true });
   const botId = 'bot-orphan-lease';
   const sourceWorkspace = seedLocalBuddyWorkspace(profileDir, LOCAL_OWNER, botId);
   const client = await connectRealHostClient({
