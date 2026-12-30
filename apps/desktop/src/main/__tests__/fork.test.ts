@@ -1,5 +1,5 @@
 import syncFs, { promises as fs } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +26,8 @@ import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot
 import { findPendingAgentHandoff } from '../localDb/agentHandoffPendingQueries.js';
 import { readReplayHistoryPage } from '../localDb/agentHandoffHistory.js';
 import { commitContextRebuildWithPorts } from '../localDb/contextRebuildPersistence.js';
+import { planMessageDelete } from '../localDb/worker/opHandlers/messageDeletePlan.js';
+import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { writeMessageRow } from '../localDb/messageWrite.js';
 import { messageToCamel } from '../localDb/mapper.js';
 import { admitTaskAction } from '../maker-ipc/taskActionAuthorization.js';
@@ -526,6 +528,22 @@ describe('side chat IPC after rebuilding task history', () => {
       await deleteParentMessage(db, 'next', 'later reply');
       db.update(messages).set({ agentMeta: null }).where(eq(messages.role, 'message_tombstone')).run();
       await expect(forkSessionAtMessage(sessionId, 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it('rejects a side chat when a deleted question before the anchor lacks round evidence', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteParentMessage(db, 'next', 'later reply');
+      db.update(messages).set({ agentMeta: null }).where(eq(messages.id, 'next')).run();
+      const hashTool = (tool: string) => createHash('sha256').update(tool).digest('hex');
+      snapshotClient!.withMemberDatabase!(rawDb => {
+        expect(() => planMessageDelete(rawDb, sessionId, 'a', hashTool, UI_ACTION_TRIGGER_PREFIX))
+          .toThrow('Cannot establish deletion round');
+      });
+
+      await expect(openSideChat(sessionId, randomUUID())).rejects.toMatchObject({ code: 'FORK_UNSUPPORTED_HISTORY' });
+      await expect(forkSessionAtMessage(sessionId, 'a2')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
       expect(db.select().from(sessions).all()).toHaveLength(1);
     }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
   });

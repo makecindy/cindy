@@ -1377,24 +1377,20 @@ async function forkSessionAtMessage(
       ? { createdAt: nextBoundary.createdAt, rowid: nextBoundary.rowid }
       : { createdAt: Number.MAX_SAFE_INTEGER, rowid: null };
     if (historyBoundary && isBefore(historyBoundary, copyBoundary)) copyBoundary = historyBoundary;
-    if (forkSource.rebuildCutoff) {
-      const tombstoneRows = await db
-        .select({ id: messages.id, agentMeta: messages.agentMeta })
-        .from(messages)
-        .where(
-          and(
-            eq(messages.sessionId, sourceSessionId),
-            eq(messages.role, 'message_tombstone'),
-            or(
-              gt(messages.createdAt, target.createdAt),
-              and(eq(messages.createdAt, target.createdAt), gt(messageRowid, target.rowid)),
-            ),
-            beforePosition(copyBoundary),
-          ),
-        );
-      if (tombstoneRows.some(row => !isValidDeletedMessageTombstone(row.id, row.agentMeta))) {
-        throw forkError('UNSUPPORTED_HISTORY', '无法确认已删除消息对应的历史轮次');
-      }
+  }
+  const afterClear = source.clearedAt === null ? undefined : gt(messages.createdAt, source.clearedAt);
+  if (forkSource.rebuildCutoff) {
+    const tombstoneRows = await db
+      .select({ id: messages.id, agentMeta: messages.agentMeta })
+      .from(messages)
+      .where(and(
+        eq(messages.sessionId, sourceSessionId),
+        eq(messages.role, 'message_tombstone'),
+        afterClear,
+        beforePosition(copyBoundary),
+      ));
+    if (tombstoneRows.some(row => !isValidDeletedMessageTombstone(row.id, row.agentMeta))) {
+      throw forkError('UNSUPPORTED_HISTORY', '无法确认已删除消息对应的历史轮次');
     }
   }
 
@@ -1415,7 +1411,7 @@ async function forkSessionAtMessage(
     .where(
       and(
         eq(messages.sessionId, sourceSessionId),
-        source.clearedAt === null ? undefined : gt(messages.createdAt, source.clearedAt),
+        afterClear,
         beforePosition(copyBoundary),
         or(isNull(messages.rewindAt), and(
           eq(messages.role, 'message_tombstone'),
