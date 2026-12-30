@@ -799,7 +799,7 @@ export function buildUserProvider(
       return {
         ...(imported?.cost ? { cost: imported.cost } : {}),
         ...projected,
-        ...(storedModel.mode === undefined && projected.discoveredMetadata?.mode === 'image_generation'
+        ...(storedModel.mode === undefined
           && isOpenRouterChatImageModel(m.route?.baseUrl ?? resolvedBaseUrl, projected) ? { supportsChatOutput: true as const } : {}),
         ...(openAiSpecialized?.mode === 'web_search'
           ? { mode: openAiSpecialized.mode, interfaceUnavailable: true } : {}),
