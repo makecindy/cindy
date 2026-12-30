@@ -32,7 +32,7 @@ export function desktopMain(resources: string, extract: typeof import('@electron
 
 export function managedHostBuild(raw: string | undefined) {
   if (!raw) return;
-  const { root, publicKey, commit } = JSON.parse(raw);
+  const { root, publicKey, commit, sha256: expected } = JSON.parse(raw);
   if (!path.isAbsolute(root) || fs.realpathSync.native(root) !== root ||
       !path.isAbsolute(publicKey) || fs.realpathSync.native(publicKey).startsWith(root + path.sep))
     throw new Error('Managed Host requires an independent release verification key');
@@ -40,6 +40,7 @@ export function managedHostBuild(raw: string | undefined) {
   if (!pem.startsWith('-----BEGIN PUBLIC KEY-----')) throw new Error('Expected a public release key');
   const key = createPublicKey(pem);
   const sha256 = checksumPin(fs, root);
+  if (sha256 !== expected) throw new Error('Managed Host does not match the expected SHA-256');
   const signature = readReleaseFile(fs, root + '.sig', 64);
   if (key.asymmetricKeyType !== 'ed25519' ||
       !verify(null, Buffer.from('cindy-managed-host-v1\n' + sha256 + '\n'), key, signature))
