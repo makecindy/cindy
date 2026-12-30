@@ -14332,6 +14332,39 @@ describe('mobile control handshakes on one relay', () => {
     }
   });
 
+  it('checks beforeDispatch once per open, keeps sharing the handshake and ignores later changes', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const phone = makeRelayClient(relay, 'phone', undefined, { coalesceControllerOpens: true });
+    const host = makeRelayClient(relay, 'host');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const opens = () => relay.deliveredTo.get('host')?.filter(e => e.kind === 'link-open') ?? [];
+    let allowed = true;
+    const beforeDispatch = vi.fn(() => { if (!allowed) throw new DeviceLinkError('LINK_NOT_OPEN', 'refused locally'); });
+    try {
+      for (const target of [phone, host]) target.start();
+      await pump();
+      phone.closeLink('host', 'user');
+      allowed = false;
+      await expect(phone.openLink('host', offer, undefined, { beforeDispatch })).rejects.toThrow('refused locally');
+      await pump();
+      expect(opens()).toHaveLength(0);
+      allowed = true;
+      beforeDispatch.mockClear();
+      const pending = [phone.openLink('host', offer, undefined, { beforeDispatch }), phone.openLink('host', offer, undefined, { beforeDispatch })];
+      await pump();
+      expect(opens()).toHaveLength(1);
+      allowed = false;
+      host.sendLinkAccept('phone', opens()[0]!.id!, { appVersion: '1', allowlistHash: 'hash' });
+      await pump();
+      await expect(Promise.all(pending)).resolves.toMatchObject([{ appVersion: '1' }, { appVersion: '1' }]);
+      expect(beforeDispatch).toHaveBeenCalledTimes(2);
+    } finally {
+      for (const target of [phone, host]) target.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('bounds sharing by peer, offer, guards, deadline, settled state and local close', async () => {
     vi.useFakeTimers();
     const relay = new MemoryRelay();

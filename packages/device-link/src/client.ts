@@ -1940,13 +1940,14 @@ export class DeviceLinkClient {
     dst: string,
     payload: unknown,
     timeoutMs?: number,
-    options?: { preSend?: () => void; preSendAsync?: () => Promise<void>; watchRecovery?: WatchLinkRecovery },
+    options?: { preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; watchRecovery?: WatchLinkRecovery },
   ): Promise<LinkAcceptPayload> {
     options?.preSend?.();
     if (options?.preSendAsync) {
       await options.preSendAsync();
       options?.preSend?.();
     }
+    options?.beforeDispatch?.();
     const peer = this.getPeerTransport(dst);
     peer.outboundExplicitlyClosed = false;
     if (this.opts.backoffOfflineLinkOpen) this.admitPeerRequest(dst);
