@@ -20919,6 +20919,7 @@
       "piRetryHistoryTooLarge": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mencoba lagi setelah satu frame melewati batas lokal 16 MiB. Kamu bisa melanjutkan di tugas baru.",
       "piRetryHistoryUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mengirimnya. Kamu bisa mencoba lagi, atau melanjutkan di tugas baru.",
       "piRetryContextUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat memastikan ruang konteks yang cukup untuk mencoba lagi respons yang belum selesai. Padatkan tugas atau lanjutkan di tugas baru.",
+      "piRetryContextCompactionNoop": "Pesanmu tidak terkirim. Pi tidak menemukan riwayat yang bisa dipadatkan untuk menyediakan ruang. Lanjutkan di tugas baru.",
       "claudeSessionLoginMismatch": "Claude Code tidak dapat melanjutkan tugas ini dengan login saat ini. Gunakan akun atau kunci API semula, atau mulai tugas baru.",
       "requestBudgetExceeded": "Permintaan ini melebihi anggaran yang tersedia.",
       "upstreamServerError": "Layanan penyedia model mengembalikan galat (server_error). Balasan ini tidak selesai.",
