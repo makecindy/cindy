@@ -1797,6 +1797,7 @@ interface ElectronAPI {
         /** 意识声明的后台活动状态(card-action 干活):'working' 过程态 /
          *  'done' 终版 / null 未声明。不落库,历史回放恒无。 */
         state?: 'working' | 'done' | null;
+        updatedAt?: number;
       }) => void,
     ) => () => void;
     /** The host's record of a click on a card changed; pending null = nothing in flight. */
@@ -1813,7 +1814,7 @@ interface ElectronAPI {
     /** 意识聊天卡片取件(历史回放):无卡返回 { card: null },renderer 降级
      *  为通用媒体渲染(远程会话 / 被 GC 的历史卡都走这条)。 */
     getCard: (callId: string) => Promise<{
-      card: { callId: string; ghostId: string; html: string; height: number; v: number } | null;
+      card: { callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number } | null;
     }>;
     /** A card of a task on another computer, sanitized again on this one (mail cards are rebuilt
      *  here from their data). Null: no card, an older host or a legacy mail card; failed: the read
@@ -1881,7 +1882,7 @@ interface ElectronAPI {
     /** 会话批量取卡(历史回放):一次查出本会话全部卡片(含 turn 级自绘卡)。 */
     taskArchiveStatus: (id: string) => Promise<import('@cindy/maker-shared/ghost-card-task-archive').TaskArchiveSnapshot>;
     listCardsBySession: (sessionId: string) => Promise<{
-      cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number }>;
+      cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number }>;
     }>;
     /** 会话切换上报(did-session-switched 数据源;单向 send,main 去重+资格门)。 */
     noteSessionFocused: (sessionId: string | null) => void;
@@ -1978,6 +1979,7 @@ interface ElectronAPI {
         reuseExisting?: true;
         slot?: string;
         reload?: true;
+        pauseWhenHidden?: true;
       }) => void,
     ) => () => void;
     /**
@@ -4032,7 +4034,7 @@ interface ElectronAPI {
    * 图片 lightbox:另存为。本地源直接复制,http(s)/data: 先取字节;用户取消
    * 保存对话框返回 `{ canceled: true }`,不算错误。
    */
-  saveMediaAs: (params: { url: string }) => Promise<{ canceled: boolean; savedPath?: string }>;
+  saveMediaAs: (params: { url: string; exactPath?: boolean }) => Promise<{ canceled: boolean; savedPath?: string }>;
 
   /**
    * 图片 lightbox "发送到对话":把图片复制成目标会话的一份新 `xdt-image://`

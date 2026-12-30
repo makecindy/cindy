@@ -144,7 +144,10 @@ export interface McpToolResultQuery {
 
 export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
 
+export type ReadMcpCatalogFootprint = (serverNames: readonly string[]) => { bytes: number; trimmed: boolean } | undefined;
+
 export interface PiExtraSpawnConfig {
+  readMcpCatalogFootprint?: ReadMcpCatalogFootprint;
   mcpBridge?: {
     token: string;
     servers: PiMcpServerRef[];
@@ -779,6 +782,7 @@ export interface AgentDeps {
   resolveModelContextLimit?: (
     providerId: string | null | undefined,
     modelId: string,
+    options?: { hostedGuest: true },
   ) => number | null;
 
   resolveModelMaxOutputTokens?: (

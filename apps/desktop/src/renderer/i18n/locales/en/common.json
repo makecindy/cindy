@@ -11071,7 +11071,7 @@
         "cindyEmbedText": "Can send text to be turned into vectors (for semantic search)",
         "cindyModelsDecisions": "Can call decision models (uses your model quota)",
         "cindyModelsRerank": "Can call reranking models (uses your model quota)",
-        "cindyModelsMediaRequest": "Can call Cindy AI for image and video generation, speech synthesis and transcription (uses your model quota)",
+        "cindyModelsMediaRequest": "Can call Cindy AI for image generation and editing, video generation, speech synthesis and transcription (uses your model quota)",
         "cindyEmbedTextDetail": "Text is sent to the system embedding model and turned into numbers, up to {{max}} items per call. Model charges may apply. The vectors go only to the plugin — nothing is written to your own library.",
         "cindySearchWeb": "Can search the public web with Cindy AI",
         "cindySearchWebDetail": "Search requests access the public web and may consume Cindy AI quota.",
@@ -12138,6 +12138,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Another version is under review. View or cancel that review first.",
           "PLUGIN_PENDING_DELIST_EXISTS": "A delist request is under review for this plugin. Wait until it finishes before submitting a new version.",
           "CONTRIBUTION_PACKAGE_CHANGED": "The installed plugin changed after the summary was shown. Refresh and check it again.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "The submission result is not confirmed yet. Check your published plugins to see whether it entered review, or try again later.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Another version of this plugin still has an unconfirmed submission. Wait for that submission to finish or check its status before submitting a new version.",
           "PLUGIN_DISABLED_BY_ADMIN": "Unlisted by an admin. Only an admin can list it again.",
           "PLUGIN_REVIEW_REQUIRED": "No approved version yet, so it can't be listed.",
           "PLUGIN_REVIEW_FINAL": "This version has already been reviewed, so its review can't be cancelled.",
@@ -20929,6 +20931,7 @@
       "inputItemLimit": "This request has too many input items. Start a new session with just the details you need to continue.",
       "contextOverflow": "This request exceeds the model’s context limit. Start a new session with your goal and the details you need to continue. If your input or attachments are large, split them into smaller parts.",
       "piContextWindowEstimate": "A local check estimated that including the tool results might exceed the model’s context limit, so this request wasn’t sent to the model. Compact the context and try again, or start a new session with less input.",
+      "piContextWindowBudget": "The local check estimated this request at {{estimatedInput, number}} tokens after shortening tool results. Only {{availableInput, number}} input tokens are available ({{contextWindow, number}} total, with {{outputReserve, number}} reserved for output). This request wasn’t sent to the model. Compact the context and try again, or start a new session with less input.",
       "attachmentAccessDeniedTitle": "Cindy cannot read the source attachment; the message was not sent.",
       "attachmentSourceUnavailableNamed": "“{{name}}” is no longer available",
       "attachmentSourceUnavailable": "An attachment is no longer available",
@@ -21570,6 +21573,10 @@
           "freeSpace": "Free space"
         },
         "estimate": {
+          "acpNote": "Estimate of Cindy-supplied and visible text. Excludes engine instructions and tools, internal compressed history, and actual tokenization. Displayed separately from reported input and context totals.",
+          "engineUsageUnavailable": "Engine context usage unavailable",
+          "mcpTrimmed": "≈ {{tokens}} tokens (12 KB projection applied)",
+          "mcpUntrimmed": "≈ {{tokens}} tokens (full declarations)",
           "title": "Text estimates",
           "delivery": "Answer delivery",
           "host": "Cindy instructions",
@@ -24051,6 +24058,11 @@
     "persistent": "Persistent"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi model selection needs confirmation for its smaller context window",
+      "highContextUsage": "Pi model selection was blocked because this session is already using most of its context window. Compact the session, then retry.",
+      "windowUnconfirmed": "Pi model selection needs confirmation because the context window could not be verified. Confirm the switch in the session, then retry."
+    },
     "feishuConfirm": "Confirm sending future results to {{name}}",
     "feishuUnavailable": "Results stay on this computer. Check the original Feishu connection and chat binding.",
     "feishuConfirmChanged": "The plan or its Feishu binding changed. Reopen the details to confirm.",
@@ -26544,7 +26556,7 @@
       "ccBinaryMissingTitle": "Claude Code component not ready",
       "ccBinaryMissingDescription": "The Claude Code component is not installed yet, so this feature cannot be used. Connect to the network, then open Settings → About to install it.",
       "codexBinaryMissingTitle": "Codex component not ready",
-      "codexBinaryMissingDescription": "The Codex component is not ready yet, so this feature cannot be used. Try again later or check the Codex connection in Settings → Providers.",
+      "codexBinaryMissingDescription": "The Codex component is not installed yet, so this feature cannot be used. Connect to the network, then open Settings → About to install it.",
       "piBinaryMissingTitle": "Pi component not ready",
       "piBinaryMissingDescription": "The Pi component is not ready yet, so this feature cannot be used. Try again later, or open Settings → About to manage or restore Pi.",
       "goToSettings": "Open Settings",

@@ -2538,9 +2538,10 @@ function getOwnerSubscriptionPoolViews(owner: DataOwnerGeneration, scopeKey: str
   return map;
 }
 
-export function ProvidersSection({ routing = false, onRoutingChange }: {
+export function ProvidersSection({ routing = false, onRoutingChange, routingFallback }: {
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
+  routingFallback?: ReactNode;
 } = {}) {
   const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
@@ -2971,7 +2972,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   }, [searchParams, replaceSearchParams, routing]);
   const selectionKey = `${selectedId ?? ''}\n${selectedShareId ?? ''}\n${selectedRemoteKey ?? ''}\n${selectedEngineKey ?? ''}`;
   const smartRouting = can('smartRouting');
-  const [openOnRouting, setOpenOnRouting] = useState(() => smartRouting && !routing && Boolean(onRoutingChange)
+  const [openOnRouting, setOpenOnRouting] = useState(() => target.kind === 'local' && smartRouting && !routing && Boolean(onRoutingChange)
     && searchEntry?.tab !== 'providers'
     && !PROVIDER_PAGE_TARGET_PARAMS.some((key) => searchParams.has(key)));
   const {
@@ -4022,10 +4023,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           {routingVisited && (
             <Activity mode={effectiveRouting ? 'visible' : 'hidden'}>
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
-                <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
-                  <ModelGroupsSection hideAccounts={hideAccounts} scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
-                    focusBuddyDevice={routingBuddyFocus} providerOpener={providerOpener} taskRouteIndex={taskRouteIndex} />
-                </Suspense>
+                {routingFallback ?? (
+                  <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
+                    <ModelGroupsSection hideAccounts={hideAccounts} scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
+                      focusBuddyDevice={routingBuddyFocus} providerOpener={providerOpener} taskRouteIndex={taskRouteIndex} />
+                  </Suspense>
+                )}
               </div>
             </Activity>
           )}
