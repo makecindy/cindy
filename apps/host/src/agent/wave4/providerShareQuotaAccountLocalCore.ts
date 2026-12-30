@@ -6,7 +6,7 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import type { ProviderShareLocal } from './providerShareOwnerLocalCore.js';
 
 export interface ProviderShareQuotaAccountLocalSources {
-  quota?: Pick<ProviderShareQuotaAccounts, 'result'>;
+  quota?: Pick<ProviderShareQuotaAccounts, 'result' | 'accounts'>;
   assertCurrent(): void;
 }
 

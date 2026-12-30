@@ -517,6 +517,10 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.isLinkReady(dst) ?? super.isLinkReady(dst);
   }
 
+  override hasOfflineDirectPath(dst: string): boolean {
+    return this.routed(dst)?.hasOfflineDirectPath(dst) ?? super.hasOfflineDirectPath(dst);
+  }
+
   override needsLinkRecovery(dst: string): boolean {
     return this.routed(dst)?.needsLinkRecovery(dst) ?? super.needsLinkRecovery(dst);
   }

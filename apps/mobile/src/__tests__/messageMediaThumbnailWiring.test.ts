@@ -165,9 +165,9 @@ describe('mobile message media thumbnail wiring', () => {
     expect(rendererSource).toContain('lightboxImages[galleryImageIndexForPayload(lightboxImages, payload)]');
     expect(rendererSource).toContain('initialImageKey={initialLightboxImage?.key ?? payload.galleryImageKey}');
     expect(rendererSource).toContain('initialUrl={initialLightboxImage?.url ?? payload.media.url}');
-    expect(rendererSource).toContain('useMessageGallerySource(listData, itemKeys, imageLightboxOpen ? payloadSourceGroupKey : null)');
+    expect(rendererSource).toContain('useMessageGallerySource(flatData, itemKeys, imageLightboxOpen ? payloadSourceGroupKey : null)');
     expect(rendererSource).toContain('const sourceGroupPresent = gallerySource.length > 0;');
-    expect(rendererSource).not.toContain('listData.some((item) => item.key === payloadSourceGroupKey)');
+    expect(rendererSource).not.toMatch(/(?:listData|flatData)\.some\(\(item\) => item\.key === payloadSourceGroupKey\)/);
     expect(rendererSource).toContain('pendingSendGroupKeys?.has(payloadSourceGroupKey) === true');
     expect(rendererSource).toContain('lightboxImagesForPayload(galleryImages, payload, payloadSourceGroupKey, prev, sourceGroupPresent, retainPendingSnapshot)');
     expect(rendererSource).toContain("const imageLightboxOpen = historyActive && payload?.kind === 'media' && isLightboxMediaKind(payload.media.kind);");
