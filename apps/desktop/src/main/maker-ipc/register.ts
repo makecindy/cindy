@@ -28774,9 +28774,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_STEER,
     async (event, sessionId: unknown, item: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
+      const entryStopAbortSignal = inputCoordinator.getInputAbortSignal?.(sid);
+      await assertReviewExternalInputAllowed(sid);
+      const deviceLinkInvoke = isDeviceLinkInvoke();
+      if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
       const inputOwner = getCurrentDbClientSnapshot();
       const inputGeneration = inputCoordinator.getGeneration(sid);
       const inputStopAbortSignal = inputCoordinator.getInputAbortSignal(sid, inputGeneration);
+      const isSteerStopped = () => Boolean(entryStopAbortSignal?.aborted || inputStopAbortSignal.aborted);
       const isCurrentInputGeneration = () =>
         inputCoordinator.isGenerationCurrent(sid, inputGeneration);
       const isInputOwnerCurrent = () => inputOwner === getCurrentDbClientSnapshot();
@@ -28812,12 +28817,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         steersStoredQueueRequest && initialRawClientId && queueRestoredAtEntry
           ? findPendingQueueRow(initialRawClientId)
           : undefined;
-      await assertReviewExternalInputAllowed(sid);
-      const deviceLinkInvoke = isDeviceLinkInvoke();
-      if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
       await assertBotDmThreadInputAllowed(sid, inputOwner);
       const parsed = await prepareSharedTaskInput(sid, requireQueuedMessage(item, {
-        allowMissingTrustedContexts: deviceLinkInvoke && steersStoredQueueRequest,
+        allowMissingTrustedContexts: deviceLinkInvoke && steerOpts?.removeFromQueue === true,
       }));
       assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
       const clearBoundaryPrecondition = readRemoteInputClearBoundaryPrecondition(opts);
@@ -28847,7 +28849,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       assertCurrentInputGeneration();
       assertCurrentInputOwner();
-      if (inputStopAbortSignal.aborted) {
+      if (isSteerStopped()) {
         return false;
       }
       const isKnownSteerDuplicate = (): boolean => {
@@ -28874,7 +28876,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       assertCurrentInputGeneration();
       assertCurrentInputOwner();
-      if (inputStopAbortSignal.aborted) {
+      if (isSteerStopped()) {
         return false;
       }
       if (isKnownSteerDuplicate()) return true;
@@ -28884,11 +28886,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const expectedStoredText = expectedStoredRow?.text;
       const isStoredRowStillValid = (): boolean => {
         if (!steersStoredQueueRequest) return true;
-        if (inputStopAbortSignal.aborted || !expectedStoredRow) return false;
+        if (isSteerStopped() || !expectedStoredRow) return false;
         const current = findPendingQueueRow(parsed.clientId);
         if (!current || current !== expectedStoredRow || current.text !== expectedStoredText) return false;
         if (inputCoordinator.getProjection(sid).queueEditLocks.includes(parsed.clientId)) return false;
         return true;
+      };
+      const isAlreadyConsumedSteerClientId = (): boolean => {
+        if (findPendingQueueRow(parsed.clientId)) return false;
+        const projection = inputCoordinator.getProjection(sid);
+        return (
+          projection.steeringQueueClientIds.includes(parsed.clientId) ||
+          inputCoordinator.hasKnownClientId(sid, parsed.clientId)
+        );
       };
       if (steersStoredQueueRequest && !isStoredRowStillValid()) {
         return false;
@@ -28904,7 +28914,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await assertLocalCodexImageInput(sid, parsed.createOpts);
           assertCurrentInputGeneration();
           assertCurrentInputOwner();
-          if (inputStopAbortSignal.aborted) return false;
+          if (isSteerStopped()) return false;
         }
         if (userInput) claimRestoredQuestionFollowUp(sid, parsed.clientId, opts);
         if (userInput) noteStartupUserInput(sid, parsed.text, parsed.clientId);
@@ -28955,12 +28965,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const queuedWithAttachments = materialized.item as AgentInputQueuedMessage;
         assertCurrentInputGeneration();
         assertCurrentInputOwner();
-        if (inputStopAbortSignal.aborted || (steersStoredQueueRequest && !isStoredRowStillValid())) {
+        if (isSteerStopped() || (steersStoredQueueRequest && !isStoredRowStillValid())) {
           await materialized.cleanupBeforeAcceptance?.();
           if (attachmentOwnerId) {
             await discardSpecificQueuedAttachmentOwnership(sid, parsed.clientId, attachmentOwnerId);
           }
-          return !inputStopAbortSignal.aborted && isKnownSteerDuplicate();
+          return !isSteerStopped() && isAlreadyConsumedSteerClientId();
         }
         const queued = stampTurnUiLanguage(
           stampTrustedDeviceLinkQueuedOrigin(
@@ -29000,7 +29010,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertCurrentInputGeneration();
         assertCurrentInputOwner();
         assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
-        if (inputStopAbortSignal.aborted) {
+        if (isSteerStopped()) {
           await materialized.cleanupBeforeAcceptance?.();
           if (attachmentOwnerId) {
             await discardSpecificQueuedAttachmentOwnership(sid, parsed.clientId, attachmentOwnerId);
@@ -29018,12 +29028,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertCurrentInputGeneration();
         assertCurrentInputOwner();
         assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
-        if (inputStopAbortSignal.aborted || (steersStoredQueueRequest && !isStoredRowStillValid())) {
+        if (isSteerStopped() || (steersStoredQueueRequest && !isStoredRowStillValid())) {
           await materialized.cleanupBeforeAcceptance?.();
           if (attachmentOwnerId) {
             await discardSpecificQueuedAttachmentOwnership(sid, parsed.clientId, attachmentOwnerId);
           }
-          return !inputStopAbortSignal.aborted && isKnownSteerDuplicate();
+          return !isSteerStopped() && isAlreadyConsumedSteerClientId();
         }
         if (attachmentOwnerId) {
           previousAttachmentOwnerId = queuedAttachmentOwnership.activateCurrentOwner(
