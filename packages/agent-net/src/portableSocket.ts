@@ -3,7 +3,7 @@ import { concatBytes, decodeUtf8, keyHex, utf8 } from './portableBytes.js';
 import type { PeerDialReport, PeerRule, PortableSocketOptions, SocketClient, SocketDiscovery, SocketUplink } from './socketPorts.js';
 import {
   CONTROL_KINDS, MAX_FRAME_BYTES, PROTOCOL_VERSION, ROUTED_KINDS, SERVER_CAPABILITY_NOTIFY,
-  SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY,
+  SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_RELAY_CAPABILITY,
   type Envelope, type HelloPayload, type PresenceSnapshot,
 } from '@cindy/device-link-protocol';
 import { byteLength, computeDuplicateIdentityCooldownMs, LINK_OPEN_LOST, PEER_UNREACHABLE, type WsLike, type WsWireGuard } from '@cindy/device-link';
@@ -138,7 +138,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private lastRelayConnectMs: number | null = null;
   private pending = new Map<string, { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard; handoffOnClose?: boolean }[]>();
   private pendingBytes = 0;
-  private sentRequests = new Map<string, { peer: string; at: number; dst?: string; sharedTask?: Envelope['sharedTask']; providerShare?: Envelope['providerShare'] }>();
+  private sentRequests = new Map<string, { peer: string; at: number; dst?: string; sharedTask?: Envelope['sharedTask']; providerShare?: Envelope['providerShare']; deviceShare?: Envelope['deviceShare'] }>();
   private lastLinkOpens = new Map<string, { id: string; via?: number }>();
   private connections = 0;
   private closed = false;
@@ -1135,7 +1135,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private acknowledgeHello(force = true): void {
     const capabilities = [
       ...(this.uplink?.notifications && this.options.bindings.notify ? [SERVER_CAPABILITY_NOTIFY] : []),
-      ...(this.options.scoped || this.options.client.delegation?.scope ? [SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY] : []),
+      ...(this.options.scoped || this.options.client.delegation?.scope ? [SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_RELAY_CAPABILITY] : []),
     ];
     const key = capabilities.join(',');
     if (!force && this.lastAckCapabilitiesKey === key) return;
@@ -1278,14 +1278,14 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       wireGuard = undefined;
       handoffOnClose = true;
     }
-    const unscoped = !this.options.client.delegation && frame.sharedTask === undefined && frame.providerShare === undefined;
+    const unscoped = !this.options.client.delegation && frame.sharedTask === undefined && frame.providerShare === undefined && frame.deviceShare === undefined;
     let id = frame.dst;
     const own = this.ownDelegation;
     if (this.options.client.delegation) {
       const projected = own && scopedFrame(own, frame, 'guest', frame.dst);
       if (!projected) { this.reject(frame, 'FORBIDDEN'); return; }
       frame = projected; id = projected.dst;
-    } else if (frame.sharedTask !== undefined || frame.providerShare !== undefined) {
+    } else if (frame.sharedTask !== undefined || frame.providerShare !== undefined || frame.deviceShare !== undefined) {
       const match = [...this.delegations].find(([, d]) => this.authorized('guest:' + d.id) && frameMatchesDelegation(d, frame));
       const projected = match && scopedFrame(match[1], frame, 'host', this.deviceId);
       if (!match || !projected) { this.reject(frame, 'FORBIDDEN'); return; }
@@ -1309,6 +1309,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           ...(frame.dst !== undefined ? { dst: frame.dst } : {}),
           ...(frame.sharedTask !== undefined ? { sharedTask: frame.sharedTask } : {}),
           ...(frame.providerShare !== undefined ? { providerShare: frame.providerShare } : {}),
+          ...(frame.deviceShare !== undefined ? { deviceShare: frame.deviceShare } : {}),
         });
       }
       if (frame.kind === 'link-open' && unscoped) this.lastLinkOpens.set(id, { id: frame.id });
@@ -1326,6 +1327,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (frame.id && ['invoke', 'link-open'].includes(frame.kind)) this.sentRequests.delete(frame.id);
     this.deliver({ v: PROTOCOL_VERSION, kind: 'relay-error', ...(frame.id ? { id: frame.id } : {}),
       ...(frame.sharedTask ? { sharedTask: frame.sharedTask } : {}), ...(frame.providerShare ? { providerShare: frame.providerShare } : {}),
+      ...(frame.deviceShare ? { deviceShare: frame.deviceShare } : {}),
       payload: { code, message: code, ...(frame.dst ? { dst: frame.dst } : {}) } } as Envelope);
   }
   private trackDrainingChannel(channel: PeerChannel): void {
@@ -1660,7 +1662,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       const request = frame.id ? this.sentRequests.get(frame.id) : undefined;
       if (!frame.id || !request || request.peer !== peer.deviceId) return;
       this.sentRequests.delete(frame.id);
-      this.deliver({ ...frame, sharedTask: request.sharedTask, providerShare: request.providerShare,
+      this.deliver({ ...frame, sharedTask: request.sharedTask, providerShare: request.providerShare, deviceShare: request.deviceShare,
         src: peer.deviceId, payload: { ...(frame.payload as object), dst: request.dst } }); return;
     }
     if (d) {
@@ -1669,7 +1671,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (frame.id && ['invoke-result', 'link-accept'].includes(frame.kind)) this.sentRequests.delete(frame.id);
       this.deliver(projected); return;
     }
-    if (frame.sharedTask !== undefined || frame.providerShare !== undefined) return;
+    if (frame.sharedTask !== undefined || frame.providerShare !== undefined || frame.deviceShare !== undefined) return;
     if (!ROUTED_KINDS.has(frame.kind) || frame.dst !== this.deviceId) return;
     if (CONTROL_KINDS.has(frame.kind) && !this.localHello?.remoteControlEnabled) {
       this.route({ v: PROTOCOL_VERSION, kind: 'relay-error', id: frame.id, dst: peer.deviceId, payload: {

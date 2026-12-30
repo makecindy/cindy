@@ -1534,6 +1534,8 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant, req);
     if (area === 'taskSharing' && !remote) {
       switch (name) {
+        case 'device-share:manage':
+          return value => taskSharing().deviceShareCommand(req, grant, args(value)[0]);
         case 'shared-task:account':
         case 'maker:shared-task':
           return value => taskSharing().sharedTaskCommand(req, grant, name, args(value)[0]);

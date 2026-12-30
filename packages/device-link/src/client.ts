@@ -33,7 +33,8 @@ import {
 import { decodeScopedEnvelope, encodeScopedEnvelope, type ScopeSupport } from './providerShareEnvelope.js';
 import { isProviderSharePeer, parseProviderSharePeer } from './providerSharePeer.js';
 import { isSharedTaskPeer, parseSharedTaskPeer } from './sharedTaskPeer.js';
-import { PROVIDER_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY, ROUTED_KINDS, SHARED_TASK_RELAY_CAPABILITY } from '@cindy/device-link-protocol';
+import { isDeviceSharePeer, parseDeviceSharePeer } from './deviceSharePeer.js';
+import { DEVICE_SHARE_CHANNEL, DEVICE_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY, ROUTED_KINDS, SHARED_TASK_RELAY_CAPABILITY } from '@cindy/device-link-protocol';
 import { PeerOfflineGate } from './peerOfflineGate.js';
 import {
   requestSessionTagCatalog,
@@ -135,7 +136,7 @@ import {
   type DeviceLinkPeerPathChanged,
 } from './directPath.js';
 
-const ALL_SCOPES: ScopeSupport = { sharedTask: true, providerShare: true };
+const ALL_SCOPES: ScopeSupport = { sharedTask: true, providerShare: true, deviceShare: true };
 const DUPLICATE_CONNECTION_CLOSE_CODE = 4409;
 const RELAY_RESTART_CLOSE_CODE = 1012;
 const RELAY_RESTART_CLOSE_REASON = 'service restart';
@@ -1888,6 +1889,7 @@ export class DeviceLinkClient {
     return {
       sharedTask: this.hasServerCapability(SHARED_TASK_RELAY_CAPABILITY),
       providerShare: this.hasServerCapability(PROVIDER_SHARE_RELAY_CAPABILITY),
+      deviceShare: this.hasServerCapability(DEVICE_SHARE_RELAY_CAPABILITY),
     };
   }
 
@@ -2148,6 +2150,11 @@ export class DeviceLinkClient {
       skipScheduledModelRetry?: true;
       allowClosedTargetTransport?: boolean },
   ): Promise<InvokeResultPayload> {
+    if (payload.channel === DEVICE_SHARE_CHANNEL
+      ? parseDeviceSharePeer(dst)?.role !== 'host' || !Array.isArray(payload.args) || payload.args.length !== 1 || payload.transfer !== undefined
+      : isDeviceSharePeer(dst)) {
+      throw new DeviceLinkError('BAD_REQUEST', 'Invalid device share channel');
+    }
     options?.cancelWait?.throwIfAborted();
     assertViewPackageActive(options?.cancelBeforeWrite);
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
@@ -4358,6 +4365,7 @@ export class DeviceLinkClient {
         const pending = env.id ? this.pending.get(env.id) : undefined;
         if (pending && ((payload.dst !== undefined && payload.dst !== pending.dst)
           || (isSharedTaskPeer(pending.dst) && env.sharedTask === undefined)
+          || (isDeviceSharePeer(pending.dst) && env.deviceShare === undefined)
           || (isProviderSharePeer(pending.dst) && env.providerShare === undefined))) return true;
         const routeDeviceId = payload.dst ?? pending?.dst;
         const rememberedGeneration = env.id
@@ -5012,6 +5020,13 @@ export class DeviceLinkClient {
   }
 
   private emitFrame(env: Envelope): boolean | Promise<boolean> {
+    if (env.kind === 'invoke') {
+      const payload = env.payload as InvokePayload | undefined;
+      if (payload?.channel === DEVICE_SHARE_CHANNEL) {
+        if (parseDeviceSharePeer(env.src)?.role !== 'guest' || !Array.isArray(payload.args) || payload.args.length !== 1
+          || payload.transfer !== undefined) return false;
+      } else if (isDeviceSharePeer(env.src)) return false;
+    }
     if (env.kind === 'push' && env.src && !isScopedPeer(env.src) && isEncodedPushPayload(env.payload)) {
       const decoded = decodePushTransfer(env.payload, this.opts.transferCodec);
       if (!decoded.ok) {
@@ -5894,6 +5909,7 @@ export class DeviceLinkClient {
       || !isReliableKind(parsed.kind as Envelope['kind'])
       || parsed.sharedTask !== undefined
       || parsed.providerShare !== undefined
+      || parsed.deviceShare !== undefined
       || !self
       || parsed.dst !== (localAddress ?? self)
       || (parsed.id !== undefined && typeof parsed.id !== 'string')
@@ -6660,7 +6676,8 @@ export class DeviceLinkClient {
       && (
         (wire === env && preSerialized.sameAsRaw)
         || (preSerialized.scope.sharedTask === support.sharedTask
-          && preSerialized.scope.providerShare === support.providerShare)
+          && preSerialized.scope.providerShare === support.providerShare
+          && preSerialized.scope.deviceShare === support.deviceShare)
       ),
     );
     let frameAuthForReplacement: DeviceLinkFrameAuth | null | undefined;
@@ -8404,9 +8421,9 @@ export class DeviceLinkClient {
         relayBytes: [...p.pending.values()].reduce((sum, frame) => sum + (frame.path === 'direct' ? 0 : frame.bytes), 0) }))
       .sort((a, b) => b.relayBytes - a.relayBytes || b.bytes - a.bytes);
     const ageMs = (at: number | undefined) => at === undefined || !Number.isFinite(at) ? null : Math.round(Math.max(0, now - at));
-    const peerDevice = parseProviderSharePeer(dst)?.deviceId ?? parseSharedTaskPeer(dst)?.deviceId ?? dst;
+    const peerDevice = parseProviderSharePeer(dst)?.deviceId ?? parseSharedTaskPeer(dst)?.deviceId ?? parseDeviceSharePeer(dst)?.deviceId ?? dst;
     return { stream: diagnosticRef(peer?.streamId), relay: this.status, relayRttMs: this.getRelayRttMs(), socketBytes: this.ws?.bufferedAmount ?? 0, directBytes: this.directPaths.get(dst)?.bufferedAmount ?? null,
-      peerKind: isProviderSharePeer(dst) ? 'provider-share' : isSharedTaskPeer(dst) ? 'shared-task' : 'device',
+      peerKind: isDeviceSharePeer(dst) ? 'device-share' : isProviderSharePeer(dst) ? 'provider-share' : isSharedTaskPeer(dst) ? 'shared-task' : 'device',
       sendPhase: peer?.sendPhase ?? 'absent', phaseMs: ageMs(peer?.sendPhaseSince),
       ...(peer?.linkDown ? { downReason: peer.linkDown.reason } : {}),
       relayInboundMs: ageMs(peer?.lastFrameReceivedAt), presenceAgeMs: ageMs(this.presenceOnlineAt.get(peerDevice)),

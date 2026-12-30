@@ -1,0 +1,204 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+import { DeviceShareHost, type DeviceShareWorkspace, type DeviceShareAction } from '../deviceShareCore.js';
+import { deviceShareWorkspace, isolatedArguments } from '../deviceShareWorkspaceCore.js';
+import type { DeviceSharePolicy } from '../../../shared/deviceShare.js';
+
+const roots: string[] = [];
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+const guest = { shareId: 'share', memberId: 'member', memberVersion: 1, guestSubject: 'user', isCurrent: () => true };
+const policy: DeviceSharePolicy = { directories: ['project'], worktree: 'optional', maxPermissionMode: 'ask' };
+const prepare = { op: 'prepare', shareId: 'share', clientId: randomUUID(), workingDir: 'project', useWorktree: false, permissionMode: 'ask' };
+const read = { kind: 'read', path: 'file' } as const;
+const mutations: DeviceShareAction[] = [
+  { kind: 'shell', command: 'echo hello' }, { kind: 'mkdir', path: 'folder' },
+  { kind: 'write', path: 'file', content: 'sample' },
+  { kind: 'edit', path: 'file', oldText: 'old', newText: 'new', replaceAll: true },
+];
+
+function setup() {
+  const root = mkdtempSync(join(tmpdir(), 'device-share-'));
+  roots.push(root);
+  const workspace: DeviceShareWorkspace = { open: vi.fn(async value => value), run: vi.fn(async () => ({ text: 'output' })) };
+  const host = new DeviceShareHost(root, workspace, () => true);
+  host.update('share', policy);
+  const call = (raw: unknown) => host.handle(guest, raw);
+  const allocate = async (overrides = {}) => {
+    const row = await call({ ...prepare, ...overrides });
+    if (!('workspaceId' in row) || !row.workspaceId) throw new Error('missing workspace');
+    return row.workspaceId;
+  };
+  return { root, workspace, host, call, allocate };
+}
+
+function execute(workspaceId: string, action: DeviceShareAction = read) {
+  return { op: 'execute', workspaceId, action, requestId: randomUUID() };
+}
+
+describe('device sharing host', () => {
+  it('persists a reusable workspace without conversation contents, and isolates every membership', async () => {
+    const { call, root, workspace, allocate } = setup();
+    const workspaceId = await allocate();
+    expect(await allocate()).toBe(workspaceId);
+    expect(workspace.open).toHaveBeenCalledTimes(1);
+    const host = new DeviceShareHost(root, workspace, () => true);
+    expect(await host.handle(guest, execute(workspaceId))).toEqual({ text: 'output' });
+    for (const change of [{ guestSubject: 'other' }, { memberId: 'other' }, { memberVersion: 2 }, { isCurrent: () => false }]) {
+      await expect(host.handle({ ...guest, ...change }, execute(workspaceId))).rejects.toThrow();
+    }
+    await expect(call({ ...prepare, shareId: 'other' })).rejects.toThrow();
+    await expect(call({ ...prepare, message: 'secret' })).rejects.toThrow();
+    await expect(call({ ...prepare, permissionMode: 'plan' })).rejects.toThrow();
+    for (const op of ['task', 'tasks', 'send', 'revoke', 'list']) await expect(call({ op })).rejects.toThrow();
+    const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter(item => item.endsWith('.json'));
+    expect(files).toHaveLength(2);
+    for (const item of files) expect(readFileSync(join(root, item), 'utf8')).not.toMatch(/output|secret|messages|command/);
+  });
+
+  it('checks policy on preparation, execution and after a downgrade', async () => {
+    const { allocate, call, host, workspace } = setup();
+    await expect(allocate({ permissionMode: 'bypassPermissions' })).rejects.toThrow();
+    await expect(allocate({ permissionMode: 'plan', useWorktree: true })).rejects.toThrow();
+    const workspaceId = await allocate({ permissionMode: 'plan' });
+    for (const action of mutations) await expect(call({ ...execute(workspaceId, action), approved: true })).rejects.toThrow();
+    expect(workspace.run).not.toHaveBeenCalled();
+    expect(await call(execute(workspaceId))).toEqual({ text: 'output' });
+    host.update('share', { ...policy, worktree: 'required' });
+    await expect(allocate()).rejects.toThrow();
+    const tree = await allocate({ useWorktree: true, clientId: randomUUID() });
+    host.update('share', { ...policy, maxPermissionMode: 'plan' });
+    await expect(call(execute(tree))).rejects.toThrow();
+  });
+
+  it('requires approval for each mutation and rejects duplicate deliveries', async () => {
+    const { call, workspace, allocate } = setup();
+    expect(await call({ op: 'describe' })).toMatchObject({ shellTimeout: true });
+    const workspaceId = await allocate();
+    await expect(call({ ...execute(workspaceId, { kind: 'shell', command: 'pwd', timeout: -1 }), approved: true })).rejects.toThrow();
+    for (const action of mutations) {
+      const request = execute(workspaceId, action);
+      await expect(call(request)).rejects.toThrow();
+      expect(await call({ ...request, approved: true })).toEqual({ text: 'output' });
+      await expect(call({ ...request, approved: true })).rejects.toThrow();
+    }
+    expect(workspace.run).toHaveBeenCalledTimes(mutations.length);
+  });
+
+  it('keeps an authorized command running while a directory is added', async () => {
+    const { call, workspace, host, allocate } = setup();
+    const workspaceId = await allocate();
+    workspace.run = async (_dir, _action, _root, signal) => {
+      host.update('share', { ...policy, directories: [...policy.directories, 'another'] });
+      signal.throwIfAborted();
+      return { text: 'finished' };
+    };
+    await expect(call(execute(workspaceId))).resolves.toMatchObject({ text: 'finished' });
+  });
+
+  it.each(['revoke', 'cancel', 'downgrade'])('retains the %s decision even on late completion', async change => {
+    const { call, workspace, host, allocate } = setup();
+    let finish!: (value: { text: string }) => void;
+    let signal!: AbortSignal;
+    workspace.run = (_dir, _action, _root, current) => {
+      signal = current;
+      return new Promise(resolve => { finish = resolve; });
+    };
+    const workspaceId = await allocate();
+    const request = execute(workspaceId);
+    const pending = call(request);
+    expect(host.running('share')).toBe(1);
+    if (change === 'cancel') await call({ op: 'cancel', workspaceId, requestId: request.requestId });
+    else host.update('share', change === 'revoke' ? null : { ...policy, maxPermissionMode: 'plan' });
+    expect(signal.aborted).toBe(true);
+    finish({ text: 'late' });
+    await expect(pending).rejects.toThrow();
+    expect(host.running('share')).toBe(0);
+    if (change === 'revoke') {
+      await expect(call(prepare)).rejects.toThrow();
+      expect(host.policy('share')).toBeUndefined();
+    }
+  });
+
+  it.each([false, true])('uses only the prepared child root for overlapping grants, worktree=%s', async useWorktree => {
+    const { host, workspace, allocate, call } = setup();
+    const parent = '/project';
+    const child = '/project/nested';
+    const cwd = useWorktree ? child + '/.worktrees/task' : child;
+    host.update('share', { ...policy, directories: [parent, child] });
+    workspace.open = async () => cwd;
+    const workspaceId = await allocate({ workingDir: child, useWorktree });
+    const shell = { kind: 'shell', cwd: cwd + '/sub', command: 'pwd', timeout: 0.5 } as const;
+    await call({ ...execute(workspaceId, shell), approved: true });
+    await call(execute(workspaceId));
+    expect(workspace.run).toHaveBeenCalledWith(cwd, shell, child, expect.any(AbortSignal));
+    expect(workspace.run).toHaveBeenCalledWith(cwd, read, child, expect.any(AbortSignal));
+    const args = isolatedArguments(child, shell.cwd, false, 'sh', []);
+    expect(args.slice(args.indexOf('--bind'), args.indexOf('--bind') + 5)).toEqual(['--bind', child, child, '--chdir', shell.cwd]);
+    expect(args).not.toContain(parent);
+    expect(() => isolatedArguments(child, parent, false, 'sh', [])).toThrow();
+  });
+  it('confines Linux commands to one explicit namespace mount and refuses paths outside it', () => {
+    const args = isolatedArguments('/project', '/project/sub', true, 'head', ['--', 'file']);
+    expect(args).toContain('--unshare-all');
+    expect(args).not.toContain('--bind');
+    expect(args.slice(-4)).toEqual(['--', 'head', '--', 'file']);
+    expect(() => isolatedArguments('/project', '/project-other', false, 'sh', [])).toThrow();
+  });
+  it('opens an independent branch from the actual Git worktree without changing the original checkout', async () => {
+    const root = mkdtempSync(join(setup().root, 'repo-'));
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
+    git(root, 'init', '--quiet', '--initial-branch=main');
+    git(root, '-c', 'user.name=Cindy', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+      'commit', '--quiet', '--allow-empty', '-m', 'fixture');
+    const id = 'a'.repeat(64);
+    const cwd = await deviceShareWorkspace.open(root, id, { ...policy, directories: [root] }, new AbortController().signal);
+    expect(git(cwd, 'branch', '--show-current')).toBe('cindy/shared-' + id);
+    expect(git(root, 'branch', '--show-current')).toBe('main');
+    expect(git(root, 'status', '--porcelain')).toBe('');
+  });
+  it('terminates the foreground command tree on timeout and keeps the partial output', async () => {
+    const { root } = setup();
+    const command = process.platform === 'win32'
+      ? '& "' + process.execPath + '" -e "console.log(process.pid); setTimeout(() => {}, 30000)"'
+      : 'sleep 30 & echo $!; wait';
+    const result = await deviceShareWorkspace.run(root, { kind: 'shell', command, timeout: 1.5 }, root, new AbortController().signal);
+    expect(result).toEqual({ text: expect.stringMatching(/^\d+\s*$/), timedOut: true });
+    if (process.platform === 'win32') expect(() => process.kill(Number(result.text), 0)).toThrow();
+  });
+  it('runs native filesystem operations, handles literal replacements and rejects oversized edits', async () => {
+    const { root } = setup();
+    const p = { ...policy, directories: [root] };
+    const signal = new AbortController().signal;
+    const cwd = await deviceShareWorkspace.open(root, null, p, signal);
+    const run = (action: DeviceShareAction) => deviceShareWorkspace.run(cwd, action, root, signal);
+    await run({ kind: 'mkdir', path: 'folder' });
+    writeFileSync(join(cwd, 'large.txt'), 'first\n' + 'x'.repeat(600000) + '\nlast\n');
+    expect((await run({ kind: 'read', path: 'large.txt', limit: 1 })).text).toBe('first');
+    expect((await run({ kind: 'read', path: 'large.txt', offset: 3, limit: 1 })).text).toBe('last');
+    await expect(run({ kind: 'read', path: 'large.txt', offset: 2, limit: 1 })).rejects.toThrow();
+    await expect(run({ kind: 'read', path: 'large.txt' })).rejects.toThrow();
+    await expect(run({ kind: 'edit', path: 'large.txt', oldText: 'first', newText: 'changed', replaceAll: false })).rejects.toThrow();
+    expect(readFileSync(join(cwd, 'large.txt'), 'utf8')).toBe('first\n' + 'x'.repeat(600000) + '\nlast\n');
+    const shell = await run({ kind: 'shell', cwd: join(cwd, 'folder'), command: 'pwd' });
+    expect(shell.text).toContain('folder');
+    const path = 'folder/sample.txt';
+    await run({ kind: 'write', path, content: 'alpha alpha' });
+    expect(await run({ kind: 'read', path })).toEqual({ text: 'alpha alpha' });
+    const edit = { kind: 'edit', path, oldText: 'alpha', newText: '$& 文件', replaceAll: false } as const;
+    await expect(run(edit)).rejects.toThrow();
+    await run({ ...edit, replaceAll: true });
+    expect((await run({ kind: 'read', path })).text).toBe('$& 文件 $& 文件');
+    expect(JSON.parse((await run({ kind: 'list', path: 'folder' })).text)).toEqual([{ name: 'sample.txt', type: 'file' }]);
+    expect(JSON.parse((await run({ kind: 'stat', path })).text)).toMatchObject({ type: 'file', size: Buffer.byteLength('$& 文件 $& 文件') });
+    await expect(run({ ...edit, oldText: '$&', newText: 'x'.repeat(300000), replaceAll: true })).rejects.toThrow();
+    writeFileSync(join(root, 'large'), Buffer.alloc(524289));
+    await expect(run({ kind: 'read', path: 'large' })).rejects.toThrow();
+    const output = await run({ kind: 'shell', command: 'echo shared-workspace' });
+    expect(output.exitCode).toBe(0);
+    expect(output.text).toContain('shared-workspace');
+  });
+});

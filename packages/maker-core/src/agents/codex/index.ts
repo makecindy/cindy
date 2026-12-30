@@ -5534,6 +5534,7 @@ assertRouteCurrent();
       ? await this.deps.prepareCodexHostToolCatalog?.(opts.model ?? '', initialCustomContextWindow) : undefined;
     if (opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && !localToolCatalog) throw new Error('Host-owned conversations require an isolated native tool catalog.');
     const localClient = opts[LOCAL_AGENT_CLIENT];
+    const sharedWorkspace = localClient?.hostToolsOnly && localClient.mcpName === 'cindy_exec' ? localClient.sharedWorkspace : undefined;
     const localApplicationHome = localClient?.storageDirectory
       ? path.join(localClient.storageDirectory, 'native-history')
       : localToolCatalog ? path.join(path.dirname(localToolCatalog), 'native-history') : undefined;
@@ -7505,10 +7506,12 @@ assertRouteCurrent();
       answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
       makerMemoryRules,
       ghostRosterPrompt,
-      runtimeSystemPrompt: hosted
+      runtimeSystemPrompt: hosted || sharedWorkspace
         ? [
             isolatedBotProfile(opts.botRuntimeProfile) ? undefined : this.deps.runtimeConfig.systemPrompt,
-            deviceHostedEnvironmentNote(hosted, opts.workingDir),
+            hosted ? deviceHostedEnvironmentNote(hosted, opts.workingDir)
+              : 'Use cindy_exec for all file and shell operations. Relative paths resolve in this remote workspace (JSON data): ' +
+                JSON.stringify(sharedWorkspace),
           ].filter((part): part is string => !!part && part.trim().length > 0).join('\n\n')
         : isolatedBotProfile(opts.botRuntimeProfile)
           ? undefined

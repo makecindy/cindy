@@ -1273,6 +1273,7 @@ export class TurnDispatchRejectedError extends Error {
 
 export interface DeviceHostedSession {
   acpSkillsAllowed?: true;
+  piReadRanges?: true;
   workingDir: string;
   extraDirs: string[];
   writableDirs: string[];
@@ -1324,6 +1325,7 @@ export interface LocalAgentClient {
   url: string;
   token: string;
   hostToolsOnly: boolean;
+  sharedWorkspace?: Pick<DeviceHostedSession, 'workingDir' | 'platform' | 'shell'>;
   mcpName?: string;
   storageDirectory?: string;
 }

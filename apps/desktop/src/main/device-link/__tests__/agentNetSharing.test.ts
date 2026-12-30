@@ -9,12 +9,12 @@ import { createDelegation, generateIdentity, createPrivateNetwork, issueCertific
 import { agentNetSharingSubject, delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net';
-import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { RoutedDeviceLinkClient, deviceShareGuestPeer, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { PROVIDER_METADATA_TRUST_MS, PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareOwned } from '@cindy/device-link';
 const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as any,
   relay: null as any, config: null as any, allowLegacy: false, privateSharing: false,
   files: new Map<string, string>(), writes: [] as string[], http: vi.fn(), card: vi.fn(), agentNetEnabled: true, onlyEncrypted: false,
-  relayConnected: true,
+  relayConnected: true, remoteControlEnabled: true, remoteControlRevocationVersion: 0,
   sessionRoute: null as null | ((peer: string) => unknown),
   diagnostic: vi.fn(),
   scopedTarget: vi.fn(), selection: 'selected-private', listEndpoint: 'https://auth.example.test', officialBase: '', agentNetActive: true,
@@ -65,7 +65,8 @@ vi.mock('../selfHostedRelayConfig.js', () => ({ secureStorageAvailable: () => tr
     ? path.join(state.relayBase, area, file)
     : '/unit-only-vault/' + state.key + '/' + (area === 'agent-net' ? (file === 'sharing-v3.enc' ? file : 'sharing.enc') : area + '/' + file) }));
 vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => state.relay }));
-vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: state.agentNetEnabled, remoteControlEnabled: true }) }));
+vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: state.agentNetEnabled,
+  remoteControlEnabled: state.remoteControlEnabled, remoteControlRevocationVersion: state.remoteControlRevocationVersion }) }));
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: async () => null }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true,
   isProviderShareInvocationAllowed: () => true }));
@@ -78,6 +79,8 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
   agentNetAllowsLegacy: () => state.allowLegacy, agentNetOnlyEncryptedByUser: () => state.onlyEncrypted, agentNetSelectionKey: () => state.selection, agentNetClientForRelay: () => null,
   openScopedAgentNetAppSocket: vi.fn(), setAgentNetScopedSessionRoute: (route: (peer: string) => unknown) => { state.sessionRoute = route; } }));
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
+  authorizeAgentNetDeviceShare, captureAgentNetDeviceShareGuest, listAgentNetDeviceShares,
+  rememberAgentNetSharingGuest, revokeAgentNetDeviceShare,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
   forgetAgentNetProviderShareMember,
@@ -126,6 +129,8 @@ beforeEach(() => {
   state.key = 'owner-a'; state.pending = false; state.files.clear(); state.writes = [];
   state.relay = null; state.config = null; state.agentNetEnabled = true; state.onlyEncrypted = false; state.allowLegacy = false;
   state.relayConnected = true;
+  state.remoteControlEnabled = true;
+  state.remoteControlRevocationVersion = 0;
   state.privateSharing = false;
   state.selection = 'selected-private'; state.listEndpoint = 'https://auth.example.test'; state.officialBase = ''; state.agentNetActive = true;
   vi.mocked(dialog.showSaveDialog).mockReset().mockResolvedValue({ canceled: true, filePath: '' });
@@ -259,6 +264,86 @@ it('reports an expired sharing grant even though the socket already hides expire
     expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_GRANT_EXPIRED'));
     expect(scopedPeerTarget).toHaveLastReturnedWith(null);
   } finally { h.connection.stop(); h.stop(); }
+});
+
+it('blocks device share signing and invalidates a captured guest even after remote control is re-enabled', async () => {
+  const route = selectedAgentNetSharingRoute('device-share')!;
+  const resourceId = 'device-test', guest = generateIdentity('guest-device');
+  rememberAgentNetSharingHost('device-share', resourceId, route);
+  const options = { getWsUrl: () => 'wss://unused.example.test', getToken: async () => null,
+    getHello: () => ({ deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+  const stop = bindAgentNetSharing(new RoutedDeviceLinkClient(options), options);
+  const scope = { memberId: 'member', guestSubject: 'other-account', memberVersion: 1 };
+  const delegation = createDelegation(state.api.identity, state.api.certificate, { kind: 'device-share', resourceId, guest, scope });
+  state.scopedTarget.mockReturnValue({ delegation });
+  const peer = deviceShareGuestPeer(resourceId, scope.memberId, guest.deviceId);
+  const request = { ...delegation, scope, requestedAt: Date.now() };
+  state.http.mockImplementation(async () => Response.json({ shares: [
+    { ...scope, shareId: resourceId, hostDeviceId: route.hostDeviceId, deviceName: 'Host' },
+  ] }));
+  try {
+    expect(await authorizeAgentNetDeviceShare(request)).toBe(true);
+    const captured = captureAgentNetDeviceShareGuest(peer);
+    expect(captured?.isCurrent()).toBe(true);
+    state.remoteControlEnabled = false;
+    state.remoteControlRevocationVersion++;
+    expect(await authorizeAgentNetDeviceShare(request)).toBe(false);
+    expect(captureAgentNetDeviceShareGuest(peer)).toBeNull();
+    expect(captured?.isCurrent()).toBe(false);
+    state.remoteControlEnabled = true;
+    expect(captured?.isCurrent()).toBe(false);
+    expect(captureAgentNetDeviceShareGuest(peer)?.isCurrent()).toBe(true);
+  } finally { stop(); }
+});
+
+it('retains an owned share for retry after a failed revoke and retires it only after confirmation', async () => {
+  const route = selectedAgentNetSharingRoute('device-share')!;
+  const row = { shareId: 'retry', hostDeviceId: route.hostDeviceId, deviceName: 'Host', expiresAt: Date.now() + 60000 };
+  rememberAgentNetSharingHost('device-share', row.shareId, route);
+  state.remoteControlEnabled = false;
+  state.http.mockRejectedValueOnce(new Error('offline'));
+  await expect(revokeAgentNetDeviceShare(row.shareId)).rejects.toThrow();
+  stopAgentNetSharing();
+  state.http.mockResolvedValueOnce(Response.json({ shares: [row] }));
+  expect(await listAgentNetDeviceShares(false)).toEqual([row]);
+  state.http.mockResolvedValueOnce(Response.json({ removed: false }));
+  await expect(revokeAgentNetDeviceShare(row.shareId)).rejects.toThrow('DEVICE_SHARE_REVOKE_FAILED');
+  expect(agentNetSharingRoute('device-share', row.shareId)?.retired).toBeFalsy();
+  state.http.mockResolvedValueOnce(Response.json({ removed: true }));
+  await revokeAgentNetDeviceShare(row.shareId);
+  expect(agentNetSharingRoute('device-share', row.shareId)?.retired).toBe(true);
+  expect(await listAgentNetDeviceShares(false)).toEqual([]);
+});
+
+it('isolates failed device directories without retiring their guest routes', async () => {
+  const origin = selectedAgentNetSharingRoute('device-share')!;
+  const scope = { memberId: 'member', memberVersion: 1, guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global') };
+  const row = { ...scope, shareId: 'working', hostDeviceId: 'host', deviceName: 'Host' };
+  for (const resourceId of ['working', 'unavailable']) {
+    rememberAgentNetSharingGuest({ ...origin, resourceId, hostDeviceId: 'host',
+      server: 'https://' + resourceId + '.example.test' }, scope.memberId);
+  }
+  state.http.mockImplementation(async (url: string) => {
+    if (String(url).includes('unavailable.example.test')) throw new Error('offline');
+    return Response.json({ shares: [row] });
+  });
+  expect(await listAgentNetDeviceShares(true)).toEqual([row]);
+  expect(agentNetSharingRoute('device-share', 'unavailable')?.retired).toBeFalsy();
+  expect(state.http).toHaveBeenCalledTimes(2);
+});
+
+it('confirms a lost revoke receipt against the owner directory before retiring a route', async () => {
+  const origin = selectedAgentNetSharingRoute('device-share')!;
+  const row = { shareId: 'ack', hostDeviceId: origin.hostDeviceId, deviceName: 'Host', expiresAt: Date.now() + 60000 };
+  rememberAgentNetSharingHost('device-share', row.shareId, origin);
+  const missing = () => Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+  state.http.mockResolvedValueOnce(missing()).mockResolvedValueOnce(Response.json({ shares: [row] }));
+  await expect(revokeAgentNetDeviceShare(row.shareId)).rejects.toThrow('NOT_FOUND');
+  expect(agentNetSharingRoute('device-share', row.shareId)?.retired).toBeFalsy();
+  state.http.mockResolvedValueOnce(missing()).mockResolvedValueOnce(Response.json({ shares: [] }));
+  await revokeAgentNetDeviceShare(row.shareId);
+  expect(agentNetSharingRoute('device-share', row.shareId)?.retired).toBe(true);
 });
 
 it('separates a missing guest grant from a missing connection when a host sends over the primary connection', () => {
