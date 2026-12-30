@@ -183,6 +183,7 @@ export interface OneShotCandidatesPorts {
   readGenericOAuthAccessToken: typeof import('../maker-host/generic-oauth.desktop.js').readGenericOAuthAccessToken;
   getGenericOAuthLoginGeneration: typeof import('../maker-host/generic-oauth.desktop.js').getGenericOAuthLoginGeneration;
   undiciFetch: typeof import('../maker-host/outbound-fetch.desktop.js').outboundUndiciFetch;
+  admittedUndiciFetch?: typeof import('../maker-host/outbound-fetch.desktop.js').admittedOutboundUndiciFetch;
   claudeUpstreamEndpoint: typeof import('../maker-host/runtime-configs.js').claudeUpstreamEndpoint;
   reportCindyGatewayKeyRejected: typeof import('../model-access/gatewayKeyRejection.js').reportCindyGatewayKeyRejected;
   readCustomProviderKey: typeof import('../secrets/providerSecretStore.js').readCustomProviderKey;
@@ -199,7 +200,7 @@ export interface OneShotCandidatesPorts {
 export function createOneShotCandidates(ports: OneShotCandidatesPorts) {
 const getCatalog = ports.getCatalog ?? getActiveCatalog;
 const { reportAuxiliaryChainOutcome } = ports;
-const { readClaudeApiKey, getChatgptBridgeAuth, getChatgptBridgeAuthForDispatch, getGrokAccessToken, getGrokOAuthCredentialGeneration, readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, undiciFetch, claudeUpstreamEndpoint, reportCindyGatewayKeyRejected, readCustomProviderKey, ensureManagedOllamaReadyForSession, getUtilityModelChainProfiles, getEffectiveAuxiliaryModelChain } = ports;
+const { readClaudeApiKey, getChatgptBridgeAuth, getChatgptBridgeAuthForDispatch, getGrokAccessToken, getGrokOAuthCredentialGeneration, readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, undiciFetch, admittedUndiciFetch, claudeUpstreamEndpoint, reportCindyGatewayKeyRejected, readCustomProviderKey, ensureManagedOllamaReadyForSession, getUtilityModelChainProfiles, getEffectiveAuxiliaryModelChain } = ports;
 
 
 const log = createLogger('utility-model:one-shot');
@@ -1521,29 +1522,56 @@ async function requestBuiltinProviderText(
             [], false, { resuming: false, ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}) },
           ) ?? null;
           if (signal.aborted) return cancelledUtilityTextResult(profile);
-          if (!lease && input.reservePercent) {
-            const belowReserve = await ports.readLegacySubscriptionBelowReserve('openai', normalizedModel, input.reservePercent);
+          if (!lease && input.provider.id !== 'openai') {
+            if (input.beforeDispatch || input.reservePercent) {
+              const auth = await getChatgptBridgeAuthForDispatch(input.provider.id);
+              creds = auth;
+              credentialStillCurrent = () => auth.canDispatch();
+            } else {
+              creds = await getChatgptBridgeAuth(input.provider.id);
+            }
             if (signal.aborted) return cancelledUtilityTextResult(profile);
-            if (belowReserve === true) {
+            if (!creds.accountId) {
               return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
             }
-          }
-          if (lease) {
-            lease.assertDispatchable();
-            lease.running(true);
-          }
-          if (input.beforeDispatch || lease) {
-            const auth = await getChatgptBridgeAuthForDispatch(
-              lease && input.provider.subscriptionPool === 'openai' ? 'openai' : input.provider.id,
-              lease?.account,
-            );
-            creds = auth;
-            credentialStillCurrent = () => {
-              try { lease?.assertDispatchable(); return auth.canDispatch(); }
-              catch { return false; }
-            };
+            if (input.reservePercent) {
+              const belowReserve = await ports.readLegacySubscriptionBelowReserve(
+                'openai',
+                normalizedModel,
+                input.reservePercent,
+                input.provider.id,
+                creds.accountId,
+              );
+              if (signal.aborted) return cancelledUtilityTextResult(profile);
+              if (!credentialStillCurrent?.() || belowReserve === true) {
+                return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+              }
+            }
           } else {
-            creds = await (input.provider.id === 'openai' ? getChatgptBridgeAuth() : getChatgptBridgeAuth(input.provider.id));
+            if (!lease && input.reservePercent) {
+              const belowReserve = await ports.readLegacySubscriptionBelowReserve('openai', normalizedModel, input.reservePercent);
+              if (signal.aborted) return cancelledUtilityTextResult(profile);
+              if (belowReserve === true) {
+                return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+              }
+            }
+            if (lease) {
+              lease.assertDispatchable();
+              lease.running(true);
+            }
+            if (input.beforeDispatch || lease) {
+              const auth = await getChatgptBridgeAuthForDispatch(
+                lease && input.provider.subscriptionPool === 'openai' ? 'openai' : input.provider.id,
+                lease?.account,
+              );
+              creds = auth;
+              credentialStillCurrent = () => {
+                try { lease?.assertDispatchable(); return auth.canDispatch(); }
+                catch { return false; }
+              };
+            } else {
+              creds = await (input.provider.id === 'openai' ? getChatgptBridgeAuth() : getChatgptBridgeAuth(input.provider.id));
+            }
           }
         } catch {
           return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
@@ -1599,6 +1627,7 @@ async function requestBuiltinProviderText(
                 })
               : undefined,
             credentialStillCurrent,
+            admitDispatch: credentialStillCurrent,
             routeStillCurrent: requestOpts?.beforeDispatch ? input.routeStillCurrent : undefined,
           }),
         }], prompt, [], { ...input, signal });
@@ -2050,6 +2079,7 @@ async function requestProviderHttpText(input: {
   responseInstructions?: string;
   beforeDispatch?: () => Promise<boolean>;
   credentialStillCurrent?: () => boolean | Promise<boolean>;
+  admitDispatch?: () => boolean;
   routeStillCurrent?: () => boolean;
   onUnauthorized?: () => void;
   transportTrace?: UtilityTransportTrace;
@@ -2152,6 +2182,7 @@ async function requestProviderHttpText(input: {
       if (input.credentialStillCurrent && !(await input.credentialStillCurrent())) return false;
       if (input.routeStillCurrent && !input.routeStillCurrent()) return false;
       if (input.beforeDispatch && !(await input.beforeDispatch())) return false;
+      if (input.credentialStillCurrent && !(await input.credentialStillCurrent())) return false;
       return !input.routeStillCurrent || input.routeStillCurrent();
     };
     const context = auxiliaryRequestContext.getStore();
@@ -2161,6 +2192,13 @@ async function requestProviderHttpText(input: {
       if (event === 'dispatch') dispatches += 1;
       else started = true;
     } : undefined;
+    const fetchForDispatch = input.admitDispatch && admittedUndiciFetch
+      ? admittedUndiciFetch(() => {
+          if (!input.admitDispatch!()) {
+            throw new UtilityTextExecutionError({ reason: 'request_failed' });
+          }
+        })
+      : undiciFetch;
     const send = async (step: UtilityRequestStep, body: Record<string, unknown>) => {
       controller.signal.throwIfAborted();
       trace?.observe('prepare');
@@ -2169,7 +2207,7 @@ async function requestProviderHttpText(input: {
       }
       controller.signal.throwIfAborted();
       const target = targetFor(step);
-      const received = await undiciFetch(target.endpoint, {
+      const received = await fetchForDispatch(target.endpoint, {
         method: 'POST',
         signal: controller.signal,
         headers: {

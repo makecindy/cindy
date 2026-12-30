@@ -2898,14 +2898,63 @@ export async function readBoundSubscriptionBelowReserve(
   return poolBoundBelowReserve(ref.kind, usage, model, reservePercent, Date.now());
 }
 
+export type IndependentCodexUsageReader = (
+  providerId: string,
+  options?: { fresh?: boolean },
+) => Promise<unknown>;
+
+let independentCodexUsageReader: IndependentCodexUsageReader | null = null;
+
+export function setIndependentCodexUsageReader(reader: IndependentCodexUsageReader | null): void {
+  independentCodexUsageReader = reader;
+}
+
+function codexWebSnapshotAccountId(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (record.webSnapshot && typeof record.webSnapshot === 'object' && !Array.isArray(record.webSnapshot)) {
+    const webAccountId = (record.webSnapshot as Record<string, unknown>).accountId;
+    return typeof webAccountId === 'string' && webAccountId.length > 0 ? webAccountId : null;
+  }
+  if (record.source === 'openai-web') {
+    return typeof record.accountId === 'string' && record.accountId.length > 0 ? record.accountId : null;
+  }
+  return null;
+}
+
 export async function readLegacySubscriptionBelowReserve(
   provider: SubscriptionProvider,
   model: string | undefined,
   reservePercent: number,
+  providerId?: string,
+  expectedAccountId?: string | null,
 ): Promise<boolean | undefined> {
   if (reservePercent <= 0) return false;
   const state = currentRuntime();
   assertOwner(state);
+  if (providerId !== undefined && providerId !== provider) {
+    if (provider !== 'openai' || !providerId || providerId.trim() !== providerId) return undefined;
+    const ref = resolveSubscriptionPoolProvider(providerId);
+    if (ref?.apiKey) return false;
+    if (ref?.created) return undefined;
+    const reader = independentCodexUsageReader;
+    if (!reader) return undefined;
+    let raw: unknown;
+    try {
+      raw = await reader(providerId, { fresh: true });
+    } catch (error) {
+      assertOwner(state);
+      if (!(error instanceof Error) || error.message !== 'Unknown OpenAI account provider') {
+        log.warn('independent codex reserve usage read failed', { code: 'independent_codex_usage_read_failed' });
+      }
+      return undefined;
+    }
+    assertOwner(state);
+    if (expectedAccountId && codexWebSnapshotAccountId(raw) !== expectedAccountId) return undefined;
+    const codexUsage = providerGroupCodexUsageSnapshot(raw);
+    if (!codexUsage) return undefined;
+    return poolBoundBelowReserve('openai', { codexUsage }, model ?? '', reservePercent, Date.now(), 'openai-web');
+  }
   const info = await snapshot(state, provider, 'default', false, false, 'read', undefined, false, false, false, reservePercent);
   assertOwner(state);
   if (!info.auth.authenticated || !info.usage) return undefined;

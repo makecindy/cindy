@@ -113,8 +113,14 @@ export function poolAccountModelQuotaAvailability(input: PoolAccountAvailability
 
 export function poolBoundBelowReserve(
   provider: SubscriptionProvider, usage: UsageInput, model: string, reservePercent: number, now: number,
+  agentKind?: string,
 ): boolean | undefined {
-  const facts = providerGroupMemberUsageState(usage, nativeModel(provider, model), now, provider === 'openai' ? 'codex' : 'claude-code');
+  const facts = providerGroupMemberUsageState(
+    usage,
+    nativeModel(provider, model),
+    now,
+    agentKind ?? (provider === 'openai' ? 'codex' : 'claude-code'),
+  );
   return facts.limited || (facts.minWindowLeft != null ? facts.minWindowLeft <= reservePercent : undefined);
 }
 

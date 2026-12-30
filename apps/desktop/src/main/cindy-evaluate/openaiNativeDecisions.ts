@@ -94,16 +94,38 @@ export async function runOpenAiNativeDecisions(options: {
         } : {}),
       });
       if (mode === 'subscription_pool' && !lease) return evaluationFailure('CONNECTION_UNAVAILABLE', 'OpenAI 订阅池没有可用账号');
-      if (!lease && options.remote?.reservePercent
-        && await readLegacySubscriptionBelowReserve('openai', OPENAI_DECISION_MODEL, options.remote.reservePercent) === true) {
-        return evaluationFailure('UPSTREAM_UNAVAILABLE', '该共享供应商的剩余配额已达保留阈值');
+      if (!lease && model.provider_id !== 'openai') {
+        assertCurrent();
+        const auth = await getChatgptBridgeAuthForDispatch(model.provider_id);
+        headers = auth.accessToken.trim() ? { Authorization: `Bearer ${auth.accessToken}` } : {};
+        credentialStillCurrent = auth.canDispatch;
+        if (!headers.Authorization) return evaluationFailure('CONNECTION_UNAVAILABLE', 'OpenAI 凭证不可用');
+        if (options.remote?.reservePercent) {
+          const belowReserve = await readLegacySubscriptionBelowReserve(
+            'openai',
+            OPENAI_DECISION_MODEL,
+            options.remote.reservePercent,
+            model.provider_id,
+            auth.accountId,
+          );
+          assertCurrent();
+          if (!credentialStillCurrent()) return evaluationFailure('CONNECTION_UNAVAILABLE', 'OpenAI 凭证已变化');
+          if (belowReserve === true) {
+            return evaluationFailure('UPSTREAM_UNAVAILABLE', '该共享供应商的剩余配额已达保留阈值');
+          }
+        }
+      } else {
+        if (!lease && options.remote?.reservePercent
+          && await readLegacySubscriptionBelowReserve('openai', OPENAI_DECISION_MODEL, options.remote.reservePercent) === true) {
+          return evaluationFailure('UPSTREAM_UNAVAILABLE', '该共享供应商的剩余配额已达保留阈值');
+        }
+        assertCurrent();
+        lease?.assertDispatchable();
+        lease?.running(true);
+        const auth = await getChatgptBridgeAuthForDispatch(mode === 'subscription_pool' ? 'openai' : model.provider_id, lease?.account);
+        headers = auth.accessToken.trim() ? { Authorization: `Bearer ${auth.accessToken}` } : {};
+        credentialStillCurrent = auth.canDispatch;
       }
-      assertCurrent();
-      lease?.assertDispatchable();
-      lease?.running(true);
-      const auth = await getChatgptBridgeAuthForDispatch(mode === 'subscription_pool' ? 'openai' : model.provider_id, lease?.account);
-      headers = auth.accessToken.trim() ? { Authorization: `Bearer ${auth.accessToken}` } : {};
-      credentialStillCurrent = auth.canDispatch;
     }
     if (!headers.Authorization) return evaluationFailure('CONNECTION_UNAVAILABLE', 'OpenAI 凭证不可用');
     const response = await outboundFetch(OPENAI_DECISION_ENDPOINT, {

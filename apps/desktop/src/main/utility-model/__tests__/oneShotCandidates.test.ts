@@ -4483,8 +4483,8 @@ describe('utility one-shot candidates', () => {
       expect(readCodexCreds).not.toHaveBeenCalled();
       expect(maker.oneShot).not.toHaveBeenCalled();
       if (outcome === 'revoked' || outcome === 'auth-error' || outcome === 'moved') expect(fetchMock).not.toHaveBeenCalled();
-      else expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
-        Authorization: 'Bearer fake-pool-token', 'chatgpt-account-id': 'pool-account',
+      else expect(Object.fromEntries(new Headers(fetchMock.mock.calls[0]?.[1]?.headers as HeadersInit).entries())).toMatchObject({
+        authorization: 'Bearer fake-pool-token', 'chatgpt-account-id': 'pool-account',
       });
     },
   );

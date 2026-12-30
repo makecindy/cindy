@@ -1022,7 +1022,7 @@ import { getDesktopPeerAppUpdateHandler } from './device-link/peerAppUpdate.desk
 import { registerProviderGroupIpc } from './provider-group/ipc.js';
 import { registerSubscriptionAccountsIpc } from './subscription-accounts/ipc.js';
 import { startUpgradeSplitRepair } from './subscription-accounts/upgradeSplitRepair.desktop.js';
-import { acquireSubscriptionAccount, attachDefaultSubscriptionPool, disconnectSubscriptionPool, hasCreatedOpenAiImageAuth } from './subscription-accounts/runtime.js';
+import { acquireSubscriptionAccount, attachDefaultSubscriptionPool, disconnectSubscriptionPool, hasCreatedOpenAiImageAuth, setIndependentCodexUsageReader } from './subscription-accounts/runtime.js';
 import { resolveSubscriptionPoolProvider } from './subscription-accounts/placement.js';
 import { registerProviderGroupRemoteHandler } from './provider-group/remoteRegistration.js';
 import { providerGroupReshare, registerProviderGroupReshare } from './provider-group/reshareRuntime.js';
@@ -1439,6 +1439,7 @@ import { registerMakerForkIpc } from './maker-ipc/fork.js';
 import { registerMakerAuthIpc } from './maker-ipc/auth.js';
 import { registerMakerStatusIpc } from './maker-ipc/status.js';
 import {
+  readCodexAccountUsageSnapshotWithWebRefresh,
   registerMakerUsageIpc,
   syncClaudeSubscriptionUsageForAuthChange,
   syncXaiSubscriptionUsageForAuthChange,
@@ -11828,7 +11829,10 @@ async function initializeReadyDesktop(): Promise<void> {
   markStartupMilestone('client-endpoints-ready');
   registerClientEndpointsIpc();
 
-  if (!hostClientMode) initModelAccess();
+  if (!hostClientMode) {
+    initModelAccess();
+    setIndependentCodexUsageReader(readCodexAccountUsageSnapshotWithWebRefresh);
+  }
   installEvaluationRuntime({
     callEvaluate: (...args) => callEvaluate(...args),
     readEvaluationImageFile: (...args) => readEvaluationImageFile(...args),

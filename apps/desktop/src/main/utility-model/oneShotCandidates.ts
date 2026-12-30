@@ -4,7 +4,7 @@ import { readClaudeApiKey } from '../maker-host/auth-adapters.js';
 import { getChatgptBridgeAuth, getChatgptBridgeAuthForDispatch } from '../maker-host/anthropic-responses-bridge-host.js';
 import { getGrokAccessToken, getGrokOAuthCredentialGeneration } from '../maker-host/grok-oauth-login.desktop.js';
 import { readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration } from '../maker-host/generic-oauth.desktop.js';
-import { outboundUndiciFetch as undiciFetch } from '../maker-host/outbound-fetch.desktop.js';
+import { admittedOutboundUndiciFetch, outboundUndiciFetch as undiciFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { claudeUpstreamEndpoint } from '../maker-host/runtime-configs.js';
 import { reportCindyGatewayKeyRejected } from '../model-access/gatewayKeyRejection.js';
 import { readCustomProviderKey } from '../secrets/providerSecretStore.js';
@@ -56,6 +56,7 @@ const desktopOneShot = createOneShotCandidates({
   readGenericOAuthAccessToken: (...args) => readGenericOAuthAccessToken(...args),
   getGenericOAuthLoginGeneration: (...args) => getGenericOAuthLoginGeneration(...args),
   undiciFetch: (...args) => undiciFetch(...args),
+  admittedUndiciFetch: (admit) => admittedOutboundUndiciFetch(admit),
   claudeUpstreamEndpoint: (...args) => claudeUpstreamEndpoint(...args),
   reportCindyGatewayKeyRejected: (...args) => reportCindyGatewayKeyRejected(...args),
   readCustomProviderKey: (...args) => readCustomProviderKey(...args),

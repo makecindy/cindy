@@ -60,8 +60,8 @@ export function createHostAutoReview(options: {
     : hostOutbound.outboundUndiciFetch;
   const oneShot = createOneShotCandidates({
     createUsageRecorder: createAuxiliaryUsageRecorder,
-    readLegacySubscriptionBelowReserve: (provider, model, reservePercent) =>
-      readHostBoundSubscriptionBelowReserve(provider, '', model ?? '', reservePercent),
+    readLegacySubscriptionBelowReserve: (provider, model, reservePercent, providerId) =>
+      readHostBoundSubscriptionBelowReserve(providerId ?? provider, '', model ?? '', reservePercent),
     readClaudeApiKey: () => options.gateway?.credential || null,
     getChatgptBridgeAuth: (...args) => bridge().getChatgptBridgeAuth(...args),
     getChatgptBridgeAuthForDispatch: (...args) => bridge().getChatgptBridgeAuthForDispatch(...args),
@@ -73,6 +73,17 @@ export function createHostAutoReview(options: {
     undiciFetch: (...args) => {
       auxiliary?.assertDispatchAllowed();
       return oneShotFetch(...args);
+    },
+    admittedUndiciFetch: (admit) => {
+      const fetchWithAdmit = hostOutbound.admittedOutboundUndiciFetch(() => {
+        auxiliary?.assertDispatchAllowed();
+        admit();
+      });
+      return (...args) => {
+        auxiliary?.assertDispatchAllowed();
+        admit();
+        return fetchWithAdmit(...args);
+      };
     },
     claudeUpstreamEndpoint: () => options.gateway?.endpoint ?? '',
     reportCindyGatewayKeyRejected: key => { if (key) options.reportGatewayKeyRejected?.(key); },
