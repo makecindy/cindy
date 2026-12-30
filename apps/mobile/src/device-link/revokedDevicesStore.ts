@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { endRemoteAccess } from '@cindy/maker-shared/remote-access-scope';
+import { endRevokedDeviceAccess } from './remoteAccessTargets';
 
 const revoked = new Set<string>();
 const revocationTokens = new Map<string, object>();
@@ -15,7 +15,7 @@ export const revokedDevicesStore = {
   markRevoked(deviceId: string): void {
     if (deviceId) {
       revocationTokens.set(deviceId, {});
-      endRemoteAccess(deviceId);
+      endRevokedDeviceAccess(deviceId);
     }
     if (!deviceId || revoked.has(deviceId)) return;
     revoked.add(deviceId);

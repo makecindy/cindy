@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, RELAY_AUTH_CHANNEL, type DeviceLinkFrameAuth, type Envelope, type LinkAcceptPayload } from '@cindy/device-link';
+import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, RELAY_AUTH_CHANNEL, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer, type DeviceLinkFrameAuth, type Envelope, type LinkAcceptPayload } from '@cindy/device-link';
 
 const net = vi.hoisted(() => ({
   dials: [] as Array<(connected: boolean) => void>,
@@ -74,6 +74,7 @@ const wire = vi.hoisted(() => {
   const state = {
     sockets: [] as Array<{ via: string; closed: boolean; push(env: object): void }>,
     sent: [] as WireFrame[],
+    serverCapabilities: [] as string[],
     answer: (_env: WireFrame): object | null => null,
     open(via: string) {
       const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
@@ -86,7 +87,7 @@ const wire = vi.hoisted(() => {
           const env = { ...JSON.parse(raw) as Envelope, via };
           state.sent.push(env);
           const reply = env.kind === 'hello'
-            ? { v: 1, kind: 'hello-ack', payload: { serverProtocolVersion: 1, deviceId: 'mobile', userId: 'u1' } }
+            ? { v: 1, kind: 'hello-ack', payload: { serverProtocolVersion: 1, deviceId: 'mobile', userId: 'u1', capabilities: state.serverCapabilities } }
             : env.kind === 'link-open' ? state.answer(env) : null;
           if (reply) queueMicrotask(() => socket.push(reply));
         },
@@ -108,6 +109,7 @@ import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '
 import { markDeviceAccessRevoked } from '../device-link/accessRevoked';
 import { withTransientRemoteRetry } from '../device-link/remoteRetry';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
+import { presignMobileAttachmentUpload } from '../session/mobileAttachmentUpload';
 import { resetDeviceResponsivenessTracking, settleDeviceSend } from '../device-link/unresponsiveDevicesStore';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -168,6 +170,7 @@ beforeEach(async () => {
   auth.accountGeneration = 1;
   auth.deviceId = undefined;
   app.state = 'active';
+  wire.serverCapabilities = [SHARED_TASK_RELAY_CAPABILITY];
   wire.sockets.length = 0; wire.sent.length = 0; wire.answer = env => acceptFor(env);
   net.dials.length = 0; net.session = null; net.encryptedPrimary = false;
   selfHosted.auth = null;
@@ -484,6 +487,30 @@ describe('waiting for a computer that is reconnecting', () => {
     expect([opens(), invokes()]).toEqual([0, 0]);
   });
 
+  it.each(['link-open', 'invoke'] as const)('refuses a waiting %s that was made in the background without a hold', async kind => {
+    await act(async () => { background(); await vi.advanceTimersByTimeAsync(100); });
+    await act(async () => { presence(false); await vi.advanceTimersByTimeAsync(0); });
+    const waiting = await start(requests[kind]);
+    expect(waiting.result()).toBeUndefined();
+    await computerReturns();
+    expect(waiting.result()).toMatchObject({ error: { code: 'NOT_CONNECTED' } });
+    expect(written(kind)).toBe(0);
+  });
+
+  it.each([
+    ['link-open', true], ['link-open', false], ['invoke', true], ['invoke', false],
+  ] as const)('decides on a waiting %s made in the background by whether the connection is still held (held=%s)', async (kind, held) => {
+    const release = context.holdBackgroundConnection!();
+    await act(async () => { background(); await vi.advanceTimersByTimeAsync(100); });
+    const waiting = await start(requests[kind]);
+    expect(waiting.result()).toBeUndefined();
+    if (!held) release();
+    await computerReturns();
+    expect(waiting.result()?.error?.code).toBe(held ? undefined : 'NOT_CONNECTED');
+    expect(written(kind)).toBe(held ? 1 : 0);
+    if (held) release();
+  });
+
   it('does not write an invoke whose app moved to the background after the computer returned', async () => {
     const invoke = await start(requests.invoke);
     await act(async () => { presence(true); await vi.advanceTimersByTimeAsync(0); });
@@ -511,7 +538,6 @@ describe('retrying a request that was refused on the phone', () => {
   const ends = [
     ['access is revoked', revoke],
     ['the user closes the link', () => context.closeLink('host')],
-    ['the user leaves the share', () => { markDeviceAccessRevoked('host'); context.closeLink('host'); }],
     ['the account changes', () => { setMobileAuthOwner('owner-b'); auth.accountGeneration += 1; render(); }],
     ['the account starts switching', () => { invalidateMobileAuthOwnerForSwitch(); }],
   ] as const;
@@ -558,5 +584,50 @@ describe('retrying a request that was refused on the phone', () => {
     const before = opens();
     await passBackoff();
     expect(opens()).toBe(before);
+  });
+
+  describe('for a shared task', () => {
+    const shareId = '11111111-1111-4111-8111-111111111111';
+    const share = sharedTaskHostPeer(shareId, 'host-1');
+
+    const fromHost = { sharedTaskId: shareId, source: { role: 'host' }, target: { role: 'guest', memberId: 'member-1' } };
+    const shareOpens = () => new Set(wire.sent.filter(env => env.kind === 'link-open' && env.sharedTask?.sharedTaskId === shareId).map(env => env.id)).size;
+
+    it.each([false, true])('opens a refused link again only while the user is still in the share (left=%s)', async left => {
+      wire.answer = env => ({ ...acceptFor(env), sharedTask: fromHost });
+      const { attempt, run } = retried(share);
+      const open = await openWhileDialing(run);
+      await act(async () => {
+        background();
+        if (left) { markDeviceAccessRevoked(share); context.closeLink(share); }
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await finishDial('relay');
+      await act(async () => { foreground(); await vi.advanceTimersByTimeAsync(0); });
+      await passBackoff();
+      expect([attempt.mock.calls.length, shareOpens()]).toEqual(left ? [1, 0] : [2, 1]);
+      if (left) expect(open.result()?.error).toBeDefined();
+      else expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
+    });
+
+    it.each([
+      ['the host revokes access', () => relay().push({
+        v: 1, kind: 'link-close', src: 'host-1', dst: 'mobile', payload: { reason: 'revoked' },
+        sharedTask: fromHost,
+      }), 1],
+      ['the revocation is recorded on the phone', () => markDeviceAccessRevoked(share), 1],
+      ['another share is revoked', () => markDeviceAccessRevoked(sharedTaskHostPeer('22222222-2222-4222-8222-222222222222', 'host-1')), 2],
+      ['only the link to an earlier host is closed', () => context.closeLink(sharedTaskHostPeer(shareId, 'old-host')), 2],
+    ] as const)('decides whether to ask for an upload address again when %s', async (_name, change, attempts) => {
+      const apiFetch = vi.fn(async () => { throw new Error('NETWORK_UNAVAILABLE'); });
+      const upload = await start(() => presignMobileAttachmentUpload({ name: 'a.txt', size: 1, mimeType: 'text/plain' }, {
+        token: 'synthetic', sharedTaskId: shareId, deps: { apiFetch: apiFetch as never },
+      }));
+      expect([apiFetch.mock.calls.length, upload.result()]).toEqual([1, undefined]);
+      await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+      await passBackoff();
+      expect(apiFetch).toHaveBeenCalledTimes(attempts);
+      expect(upload.result()?.error).toBeDefined();
+    });
   });
 });

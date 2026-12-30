@@ -7,6 +7,12 @@ export function endSharedTaskAccess(sharedTaskId: string): void {
   endRemoteAccess(sharedTaskTarget(sharedTaskId));
 }
 
+export function endRevokedDeviceAccess(deviceId: string): void {
+  endRemoteAccess(deviceId);
+  const peer = parseSharedTaskPeer(deviceId);
+  if (peer?.role === 'host') endSharedTaskAccess(peer.sharedTaskId);
+}
+
 export function noteDeviceRequestFailure(deviceId: string, error: unknown): void {
   const peer = parseSharedTaskPeer(deviceId);
   noteRemoteFailureTargets(error, peer ? [deviceId, sharedTaskTarget(peer.sharedTaskId)] : [deviceId]);

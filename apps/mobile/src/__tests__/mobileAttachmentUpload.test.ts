@@ -164,7 +164,7 @@ describe('mobileAttachmentUpload', () => {
     ['another shared task is left', 'shared-1', () => endSharedTaskAccess('shared-2'), 2],
   ] as const)('decides whether to retry a presign when %s', async (_name, sharedTaskId, change, attempts) => {
     const apiFetch = vi.fn(async () => {
-      setTimeout(change, 0);
+      if (apiFetch.mock.calls.length === 1) setTimeout(change, 0);
       throw new Error('NETWORK_UNAVAILABLE');
     });
     await expect(presignMobileAttachmentUpload({ name: 'file.png', size: 10, mimeType: 'image/png' }, {

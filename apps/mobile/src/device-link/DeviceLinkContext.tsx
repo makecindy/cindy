@@ -3050,11 +3050,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const remainingMs = peerReconnectRemainingMs(deviceId);
     if (remainingMs <= 0) return;
     const owner = getMobileAuthOwner();
-    const releaseGeneration = backgroundReleaseGenerationRef.current;
     const closeEpoch = userCloseEpochsRef.current.get(deviceId) ?? 0;
     const sameLink = () => clientRef.current === client && isMobileAuthOwnerCurrent(owner);
-    const pausedInBackground = () => backgroundReleaseInFlightRef.current && backgroundHoldsRef.current === 0
-      && backgroundReleaseGenerationRef.current !== releaseGeneration;
+    const pausedInBackground = () => backgroundReleaseInFlightRef.current && backgroundHoldsRef.current === 0;
     const wasClosed = () => (userCloseEpochsRef.current.get(deviceId) ?? 0) !== closeEpoch;
     const assertLinkScope = captureLinkScope(client, deviceId);
     const ready = peerReconnectWaits.wait(deviceId, () => sameLink() && !wasClosed() && isPeerReconnecting(deviceId), remainingMs);
