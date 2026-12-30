@@ -166,6 +166,36 @@ describe('teammate PDF attachments', () => {
     }
   });
 
+  it('checks a stable linked workspace ancestor under platform pinning rules', async () => {
+    const parent = path.join(root, 'real-parent');
+    const alias = path.join(root, 'parent-alias');
+    await fs.mkdir(path.join(parent, 'ws'), { recursive: true });
+    await fs.writeFile(path.join(parent, 'ws', 'report.pdf'), pdf);
+    await fs.symlink(parent, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    for (const base of [parent, alias]) {
+      const issued = await issueAttachmentRef({
+        ...target, source: { kind: 'workspace', workingDir: path.join(base, 'ws'), path: 'report.pdf' },
+      });
+      if (process.platform === 'win32' && base === alias) {
+        expect(issued).toEqual({ ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE' });
+        continue;
+      }
+      if (!issued.ok) throw new Error(issued.errorCode);
+      expect(await resolveAttachmentRefs({ ...target, refs: [issued.ref] })).toMatchObject({
+        ok: true, files: [{ bytes: pdf }],
+      });
+    }
+  });
+
+  it('rejects a direct workspace symlink outside the managed layout', async () => {
+    const alias = path.join(root, 'unmanaged-root');
+    await fs.symlink(workingDir, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.writeFile(path.join(workingDir, 'direct.pdf'), pdf);
+    expect(await issueAttachmentRef({
+      ...target, source: { kind: 'workspace', workingDir: alias, path: 'direct.pdf' },
+    })).toEqual({ ok: false, errorCode: 'UNSAFE_FILE' });
+  });
+
   it('rejects a workspace link without a migration record', async () => {
     const home = path.join(root, 'unmanaged', 'bots', target.teammateId);
     await fs.mkdir(home, { recursive: true });
