@@ -27,16 +27,20 @@ function formatReset(ms: number, locale: string): string {
 }
 
 export function modelGroupWhyText(
-  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs' | 'reservePercent' | 'coolingUntilMs' | 'cooldownKind' | 'cooldownScope'> & { sourceName?: string },
+  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs' | 'reservePercent' | 'coolingUntilMs' | 'cooldownRemainingSeconds' | 'cooldownKind' | 'cooldownScope'> & { sourceName?: string },
   t: ModelGroupTranslate,
   locale: string,
   picked?: Pick<ModelGroupTraceEntry, 'why' | 'quota'> | null,
 ): string {
   const left = entry.quota ? Math.max(0, Math.round(100 - entry.quota.usedPercent)) : null;
   const reset = entry.quota?.resetAtMs ? formatReset(entry.quota.resetAtMs, locale) : null;
-  if (entry.why === 'cooldown' && typeof entry.coolingUntilMs === 'number') {
+  if (entry.why === 'cooldown') {
     const details = [entry.cooldownKind ? t(`modelGroups.cooldownKind.${entry.cooldownKind}`) : '', entry.cooldownScope ? t(`modelGroups.cooldownScope.${entry.cooldownScope}`) : ''].filter(Boolean).join(' · ');
-    return [details, t('modelGroups.why.cooldownUntil', { seconds: Math.max(0, Math.ceil((entry.coolingUntilMs - Date.now()) / 1000)) })].filter(Boolean).join(' · ');
+    const remaining = entry.cooldownRemainingSeconds;
+    const timing = typeof remaining === 'number' && Number.isFinite(remaining) && remaining >= 0
+      ? t('modelGroups.why.cooldownUntil', { seconds: remaining })
+      : t('modelGroups.settings.temporarilyUnavailable');
+    return [details, timing].filter(Boolean).join(' · ');
   }
   if (entry.why === 'belowReserve') {
     return typeof entry.reservePercent === 'number' && entry.reservePercent > 0

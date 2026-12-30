@@ -10,7 +10,7 @@ import {
   type ModelGroupRoute,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
-import { buildModelGroupRouteNote, modelGroupSkippedSourcesText } from '../../../shared/modelGroupRouteNoteText.js';
+import { buildModelGroupRouteNote, modelGroupSkippedSourcesText, modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText.js';
 import { candidateReservePercent, pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver } from '../resolver.js';
 import { beginRouteObservation, observeRouteEvent } from '../routeQuality.js';
@@ -151,6 +151,11 @@ describe('sourceCooldown and same-account remote failover', () => {
     const wire = modelGroupResolveResultForRemote(routed);
     expect(wire.trace[0].why).toBe('unavailable');
     expect(modelGroupResolveResultFromRemote(wire).trace[0]).toMatchObject({ why: 'cooldown', coolingUntilMs: until });
+    expect(modelGroupWhyText({ why: 'cooldown', quota: null, coolingUntilMs: until }, t, 'en')).toContain('modelGroups.settings.temporarilyUnavailable');
+    vi.setSystemTime(now + 30_000);
+    expect(modelGroupWhyText(result.trace[0], t, 'en')).toContain('42');
+    expect(buildModelGroupRouteNote(routed, 'Sol', t, 'en', () => '')?.reason).toContain('42');
+    expect(buildModelGroupRouteNote(routed, 'Sol', t, 'en', () => '')?.reason).not.toContain('12');
     vi.useRealTimers();
     facts[0].coolingUntilMs = routeSourceCooldownUntil(scope, route.candidates[0], until);
     expect(pickModelGroupCandidate(route, facts, { now: until }).index).toBe(0);

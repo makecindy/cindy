@@ -506,6 +506,7 @@ export interface ModelGroupTraceEntry {
   quota: ModelGroupTraceQuota | null;
   limitedUntilMs?: number | null;
   coolingUntilMs?: number;
+  cooldownRemainingSeconds?: number;
   cooldownKind?: 'connection' | 'billing' | 'model' | 'device';
   cooldownScope?: 'device' | 'provider' | 'account' | 'model';
   reservePercent?: number;
