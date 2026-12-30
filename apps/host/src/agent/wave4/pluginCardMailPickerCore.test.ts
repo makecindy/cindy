@@ -18,7 +18,7 @@ test('runtime disposal keeps pending snapshots and reclaims unreferenced ones', 
     plugins: () => currentRuntime as never,
     pluginBaseUrl: () => 'http://localhost',
     tempDir: () => base,
-    hasPendingAttachmentPath: (runtime, file) => pendingByRuntime.get(runtime)?.has(file) === true,
+    pendingAttachmentPaths: (runtime) => pendingByRuntime.get(runtime) ?? new Set(),
   });
   const kept = await picker.stage('session-1', Buffer.from('kept'), '.txt', runtimeA);
   const orphan = await picker.stage('session-1', Buffer.from('orphan'), '.txt', runtimeA);
@@ -67,7 +67,7 @@ test('global disposal keeps pending snapshots and removes unreferenced ones', as
     plugins: () => runtime as never,
     pluginBaseUrl: () => 'http://localhost',
     tempDir: () => base,
-    hasPendingAttachmentPath: (_runtime, file) => pending.has(file),
+    pendingAttachmentPaths: () => pending,
   });
   const kept = await picker.stage('session-1', Buffer.from('kept'), '.txt', runtime);
   const orphan = await picker.stage('session-1', Buffer.from('orphan'), '.txt', runtime);
@@ -106,4 +106,30 @@ test('staging namespaces separate identical owners in different profiles', async
   assert.deepEqual(relA.slice(1, 3), ['owner-a', 'profile-a']);
   assert.deepEqual(relB.slice(1, 3), ['owner-a', 'profile-b']);
   picker.dispose();
+});
+
+test('disposal scans pending references once per runtime for all staged files', async (t) => {
+  const base = await mkdtemp(path.join(tmpdir(), 'cindy-mail-picker-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const runtime = { current: () => true } as never;
+  const pending = new Set<string>();
+  let scans = 0;
+  const picker = createPluginCardMailPickerCore({
+    admission: {} as never,
+    lease: () => null,
+    plugins: () => runtime as never,
+    pluginBaseUrl: () => 'http://localhost',
+    tempDir: () => base,
+    pendingAttachmentPaths: () => {
+      scans += 1;
+      return pending;
+    },
+  });
+  const kept = await picker.stage('session-1', Buffer.from('a'), '.txt', runtime);
+  await picker.stage('session-1', Buffer.from('b'), '.txt', runtime);
+  await picker.stage('session-1', Buffer.from('c'), '.txt', runtime);
+  pending.add(kept);
+  picker.dispose();
+  assert.equal(scans, 1);
+  assert.equal(await readFile(kept, 'utf8'), 'a');
 });

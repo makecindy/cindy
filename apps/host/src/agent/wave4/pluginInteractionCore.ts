@@ -266,7 +266,7 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
     plugins: () => ports.plugins(),
     pluginBaseUrl: () => ports.pluginBaseUrl(),
     tempDir: ports.cardMailTempDir,
-    hasPendingAttachmentPath: (runtime, path) => runtime.hasPendingMailAttachment(path),
+    pendingAttachmentPaths: runtime => runtime.pendingMailAttachmentPaths(),
     now: ports.now,
     onCardActionAccepted: ports.onCardActionAccepted,
   });

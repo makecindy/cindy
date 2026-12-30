@@ -1808,13 +1808,13 @@ var cindyMail = (function () {
               recoveryReadFailed = true;
             }
           }).catch(() => { recoveryReadFailed = true; });
+          if (edit.savedAttachments?.has(message.mailAttachment))
+            return { ok: true, accepted: true };
           if (!liveForAttachment()) {
             discardUnsavedAttachment();
             if (!await cleanupPendingReference()) return failPendingCleanup();
             return { ok: false, execution: 'not_executed', message: copy.failed };
           }
-          if (edit.savedAttachments?.has(message.mailAttachment))
-            return { ok: true, accepted: true };
           if (recoveryReadFailed) {
             const cleaned = await cleanupPendingReference();
             if (edit.savedAttachments?.has(message.mailAttachment))

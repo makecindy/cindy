@@ -2426,11 +2426,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return mutation.acquire();
     },
     runtimeStates: () => ({ states: runtime.listStates() }),
-    hasPendingMailAttachment(path: string): boolean {
+    pendingMailAttachmentPaths(): Set<string> | null {
       try {
-        return mailRecords.listPendingAttachmentPaths?.().has(path) === true;
+        return mailRecords.listPendingAttachmentPaths?.() ?? new Set();
       } catch {
-        return true;
+        return null;
       }
     },
     mailAttachmentOwnerKey: dataOwnerStorageKey(options.ownerId),

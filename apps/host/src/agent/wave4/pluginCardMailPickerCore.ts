@@ -69,7 +69,7 @@ export interface PluginCardMailPickerPorts {
   plugins(): HostPluginRuntime | null;
   pluginBaseUrl(): string;
   tempDir?(): string;
-  hasPendingAttachmentPath?(runtime: HostPluginRuntime, path: string): boolean;
+  pendingAttachmentPaths?(runtime: HostPluginRuntime): ReadonlySet<string> | null;
   now?(): number;
   onCardActionAccepted?(event: {
     pluginId: string;
@@ -590,19 +590,20 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
     }
   }
 
-  function hasPendingStagedFile(file: string, fileRuntime: HostPluginRuntime | undefined, fallback?: HostPluginRuntime): boolean {
-    const runtime = fileRuntime ?? fallback ?? ports.plugins() ?? undefined;
-    if (!runtime) return true;
-    try {
-      return ports.hasPendingAttachmentPath?.(runtime, file) === true;
-    } catch {
-      return true;
-    }
-  }
-
   function reapStagedFiles(fallback?: HostPluginRuntime): void {
+    const pendingByRuntime = new Map<HostPluginRuntime, ReadonlySet<string> | null>();
     for (const [file, fileRuntime] of [...stagedFiles]) {
-      if (hasPendingStagedFile(file, fileRuntime, fallback)) continue;
+      const runtime = fileRuntime ?? fallback ?? ports.plugins() ?? undefined;
+      if (!runtime) continue;
+      if (!pendingByRuntime.has(runtime)) {
+        try {
+          pendingByRuntime.set(runtime, ports.pendingAttachmentPaths?.(runtime) ?? new Set());
+        } catch {
+          pendingByRuntime.set(runtime, null);
+        }
+      }
+      const pending = pendingByRuntime.get(runtime);
+      if (pending === null || pending?.has(file)) continue;
       stagedFiles.delete(file);
       void fs.rm(file, { force: true }).catch(() => undefined);
     }

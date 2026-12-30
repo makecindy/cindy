@@ -155,7 +155,7 @@ function fixture({
             );
             return next;
           };
-          return beforeLock ? beforeLock(name).then(start) : start();
+          return beforeLock ? beforeLock(name, fn).then(start) : start();
         },
       },
     },
@@ -4574,4 +4574,58 @@ test('a save completed while pending cleanup waits is accepted as the handoff ou
   assert.equal(receipt?.status, 'accepted');
   await f.advance(2000);
   assert.equal(f.current().attachments.filter((file) => file.filename === 'during-cleanup.txt').length, 1);
+});
+
+test('a saved pick wins before the recovery liveness rollback', async () => {
+  let key;
+  let recoveryHeld = false;
+  let deleteHeld = false;
+  const recoveryRequested = Promise.withResolvers();
+  const releaseRecovery = Promise.withResolvers();
+  const deleteRequested = Promise.withResolvers();
+  const releaseDelete = Promise.withResolvers();
+  let f;
+  f = fixture({
+    richText: true,
+    remove: async () => ({ ok: false, execution: 'not_executed', message: '删除未执行' }),
+    beforeLock: async (name, fn) => {
+      if (name !== 'mail-compose:' + key) return;
+      const source = String(fn);
+      if (!recoveryHeld && source.includes('recoveryReadFailed')) {
+        recoveryHeld = true;
+        recoveryRequested.resolve();
+        await releaseRecovery.promise;
+        return;
+      }
+      if (recoveryHeld && !deleteHeld && source.includes('deleteStarted')) {
+        deleteHeld = true;
+        deleteRequested.resolve();
+        await releaseDelete.promise;
+      }
+    },
+  });
+  await f.present();
+  key = f.cards.at(-1).draft.key;
+  f.loseNextRecordMutateResponse();
+  const attaching = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-saved-before-liveness',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'saved-before-liveness.txt', bytes: 5, contentId: 'cid-saved-before-liveness' },
+  });
+  await recoveryRequested.promise;
+  await f.tool('get');
+  const deleting = f.tool('delete', { sourceCallId: 'delete-during-recovery' });
+  await deleteRequested.promise;
+  releaseRecovery.resolve();
+  await attaching;
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-saved-before-liveness');
+  assert.equal(receipt?.status, 'accepted');
+  releaseDelete.resolve();
+  await deleting;
+  await f.advance(2000);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'saved-before-liveness.txt').length, 1);
 });
