@@ -66,8 +66,6 @@ import {
   createResponsesItemIdLengthRecoveryRule,
   createInstructionsInjectionTransform,
   createInstructionsRegistry,
-  createInstructionsSeededHistory,
-  type InstructionsSeededHistory,
   inputHasDeveloperInstructions,
   createXaiModelInputRecoveryRule,
   createXaiModelInputSanitizeTransform,
@@ -86,7 +84,6 @@ import {
   type ProxyHandle,
   type ResponseObserver,
   type ResponseObserverCtx,
-  type ResponseObserverSink,
   type RequestTransform,
   type RequestTransformCtx,
   type RoutingDecision,
@@ -914,7 +911,6 @@ let _disposeGeneration = 0;
 let dumpSeq = 0;
 
 const CODEX_RESPONSE_OBSERVER_MAX_BYTES = 2 * 1024 * 1024;
-const CODEX_RESPONSE_OBSERVER_SEED_HEAD_MAX_CHARS = 16 * 1024;
 
 const isSilentEncryptedRetryEnabled = () => readSilentEncryptedRetrySettings().enabled;
 const encryptedContentRecoveryRule = createEncryptedContentRecoveryRule({
@@ -1404,8 +1400,8 @@ function writeTransformedBodyDump(ctx: RequestTransformCtx, body: unknown): void
   }
 }
 
-function createCodexTransform(seededHistory: InstructionsSeededHistory): RequestTransform {
-  return createInstructionsInjectionTransform({ registry, logger: log, seededHistory });
+function createCodexTransform(): RequestTransform {
+  return createInstructionsInjectionTransform({ registry, logger: log });
 }
 
 const NESTED_SUBAGENT_EXEC_GUARD =
@@ -3103,83 +3099,6 @@ function tryReadSseEvent(line: string): { event: string | null; data: Record<str
   return { event: frame.event, data: frame.data };
 }
 
-function readSseSeedSignal(head: string): { terminalEvent: string | null; responseId: string | null } {
-  const eventLabel = /(?:^|\r?\n)event:\s*([^\r\n]+)/.exec(head)?.[1]?.trim() ?? null;
-  const typeLabel = /"type"\s*:\s*"([^"]+)"/.exec(head)?.[1] ?? null;
-  const terminalEvent = eventLabel && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(eventLabel)
-    ? eventLabel
-    : typeLabel && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(typeLabel) ? typeLabel : null;
-  const responseId = /"response"\s*:\s*\{\s*"id"\s*:\s*"([^"]+)"/.exec(head)?.[1] ?? null;
-  return { terminalEvent, responseId };
-}
-
-type JsonHeadSeedSignal = { responseId: string | null; errorEnvelopeSeen: boolean };
-
-function findClosingJsonQuote(head: string, openingQuoteIndex: number): number {
-  let escaped = false;
-  for (let index = openingQuoteIndex + 1; index < head.length; index += 1) {
-    const char = head[index];
-    if (escaped) {
-      escaped = false;
-    } else if (char === '\\') {
-      escaped = true;
-    } else if (char === '"') {
-      return index;
-    }
-  }
-  return -1;
-}
-
-function skipJsonWhitespace(head: string, index: number): number {
-  while (index < head.length) {
-    const char = head[index];
-    if (char !== ' ' && char !== '\t' && char !== '\n' && char !== '\r') return index;
-    index += 1;
-  }
-  return index;
-}
-
-function readJsonHeadSeedSignal(head: string): JsonHeadSeedSignal {
-  let depth = 0;
-  let responseId: string | null = null;
-  let errorEnvelopeSeen = false;
-  let index = 0;
-  while (index < head.length) {
-    const char = head[index];
-    if (char === '{' || char === '[') {
-      depth += 1;
-      index += 1;
-      continue;
-    }
-    if (char === '}' || char === ']') {
-      depth -= 1;
-      index += 1;
-      continue;
-    }
-    if (char !== '"') {
-      index += 1;
-      continue;
-    }
-    const closingQuote = findClosingJsonQuote(head, index);
-    if (closingQuote < 0) break;
-    const token = head.slice(index + 1, closingQuote);
-    index = skipJsonWhitespace(head, closingQuote + 1);
-    if (depth !== 1 || head[index] !== ':') continue;
-    index = skipJsonWhitespace(head, index + 1);
-    if (token === 'id' && responseId === null && head[index] === '"') {
-      const valueEnd = findClosingJsonQuote(head, index);
-      if (valueEnd < 0) return { responseId: null, errorEnvelopeSeen };
-      responseId = head.slice(index + 1, valueEnd);
-      index = valueEnd + 1;
-      continue;
-    }
-    if (token === 'error' && !head.startsWith('null', index) && !head.startsWith('false', index)) {
-      errorEnvelopeSeen = true;
-    }
-  }
-  return { responseId, errorEnvelopeSeen };
-}
-
 function sanitizeUpstreamOriginForLog(upstreamBase: string): string {
   try {
     const origin = new URL(upstreamBase).origin;
@@ -3189,22 +3108,20 @@ function sanitizeUpstreamOriginForLog(upstreamBase: string): string {
   }
 }
 
-function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): ResponseObserver {
+function createCodexResponseObserver(): ResponseObserver {
   const loggedCompressedEncodings = new Set<string>();
   return (ctx) => {
     try { maybeRecordXaiRateLimit(ctx); } catch { }
     if (ctx.method !== 'POST') return null;
-    const path = (ctx.url.split('?', 1)[0] ?? ctx.url).replace(/\/+$/, '');
-    if (!path.endsWith('/responses')) return null;
+    const path = ctx.url.split('?', 1)[0] ?? ctx.url;
+    if (!path.endsWith('/responses') && path !== '/responses') return null;
     if (ctx.status < 200 || ctx.status >= 300) return null;
     const contentType = headerValue(ctx.responseHeaders, 'content-type').toLowerCase();
     const isSse = contentType.includes('text/event-stream');
     const isJson = contentType.includes('application/json');
     if (!isSse && !isJson) return null;
     const contentEncoding = headerValue(ctx.responseHeaders, 'content-encoding').toLowerCase();
-    const responseEncoding = parseContentEncoding(contentEncoding);
-    const isCompressed = responseEncoding !== 'identity';
-    if (isCompressed && responseEncoding === 'unsupported') {
+    if (contentEncoding !== '' && contentEncoding !== 'identity') {
       const upstreamOrigin = sanitizeUpstreamOriginForLog(ctx.upstreamBase);
       const skipKey = `${upstreamOrigin}\0${contentEncoding}`;
       if (!loggedCompressedEncodings.has(skipKey) && loggedCompressedEncodings.size < 32) {
@@ -3222,7 +3139,6 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
     let done = false;
     let skippedOversized = false;
     let seenTerminalEvent = false;
-    let observedResponseId: string | null = null;
     let total = 0;
     let text = '';
     let frameCount = 0;
@@ -3237,16 +3153,6 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
     let lastEventType: string | null = null;
     let lastFrameBytes: number | null = null;
     let lastFrameKeys: string[] | null = null;
-    let oversizedJson = false;
-    let jsonHead = '';
-    let dispatchedBodyCache: Record<string, unknown> | null | undefined;
-
-    const acceptSeed = (responseId: string | null): void => {
-      if (dispatchedBodyCache === undefined) {
-        dispatchedBodyCache = parseJsonObject(ctx.requestBody.toString('utf8'));
-      }
-      seededHistory.acceptVerified(ctx.reqId, responseId, dispatchedBodyCache);
-    };
 
     const buildSseDiagnosticFields = () => {
       const request = readRequestMeta(ctx.requestBody);
@@ -3306,8 +3212,6 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
         return;
       }
       parsedJsonFrameCount += 1;
-      const responseId = readProviderResponseMeta(evt.data).responseId;
-      if (responseId) observedResponseId = responseId;
       const type = responseStringField(evt.data, 'type');
       lastEventType = sanitizeObserverEventLabel(type);
       lastFrameKeys = Object.keys(evt.data).slice(0, MAX_OBSERVER_FRAME_KEYS);
@@ -3317,9 +3221,6 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
         ?? (type && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(type) ? type : null);
       if (terminalEvent) {
         seenTerminalEvent = true;
-        if (terminalEvent === 'response.completed' || terminalEvent === 'response.incomplete') {
-          acceptSeed(responseId ?? observedResponseId);
-        }
         if (terminalEvent === 'response.completed') {
           done = logProviderServiceTier(ctx, evt.data);
         } else {
@@ -3363,26 +3264,10 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
       });
     };
 
-    const acceptOversizedFrameSeed = () => {
-      if (!frameHead) return;
-      const signal = readSseSeedSignal(frameHead);
-      if (signal.responseId && !observedResponseId) observedResponseId = signal.responseId;
-      if (!signal.terminalEvent) return;
-      seenTerminalEvent = true;
-      if (signal.terminalEvent === 'response.completed' || signal.terminalEvent === 'response.incomplete') {
-        acceptSeed(observedResponseId);
-      }
-      done = true;
-    };
-
     let frameBytes = 0;
-    let frameHead = '';
     let separatorPrefix = '';
     const appendFrame = (part: string) => {
       if (frameBytes > CODEX_RESPONSE_OBSERVER_MAX_BYTES) return;
-      if (frameHead.length < CODEX_RESPONSE_OBSERVER_SEED_HEAD_MAX_CHARS) {
-        frameHead += part.slice(0, CODEX_RESPONSE_OBSERVER_SEED_HEAD_MAX_CHARS - frameHead.length);
-      }
       frameBytes += Buffer.byteLength(part);
       if (frameBytes > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
         text = '';
@@ -3398,9 +3283,7 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
       for (const boundary of input.matchAll(/\r?\n\r?\n/g)) {
         appendFrame(input.slice(start, boundary.index));
         if (frameBytes <= CODEX_RESPONSE_OBSERVER_MAX_BYTES) processSseFrame(text);
-        else acceptOversizedFrameSeed();
         text = '';
-        frameHead = '';
         frameBytes = 0;
         if (done) return;
         start = boundary.index + boundary[0].length;
@@ -3411,7 +3294,7 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
     };
 
     const ingest = (chunk: Buffer) => {
-      if (done || oversizedJson) return;
+      if (done) return;
       total += chunk.length;
       if (isSse) {
         for (let offset = 0; offset < chunk.length && !done; offset += CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
@@ -3419,27 +3302,21 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
         }
         return;
       }
-      const decoded = utf8Decoder.write(chunk);
-      if (jsonHead.length < CODEX_RESPONSE_OBSERVER_SEED_HEAD_MAX_CHARS) {
-        jsonHead += decoded.slice(0, CODEX_RESPONSE_OBSERVER_SEED_HEAD_MAX_CHARS - jsonHead.length);
-      }
       if (total > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
-        oversizedJson = true;
+        done = true;
         warnOversized();
         return;
       }
-      text += decoded;
+      text += utf8Decoder.write(chunk);
     };
 
-    const sink: ResponseObserverSink = {
+    return {
       onData: ingest,
       onEnd: () => {
         if (done) return;
         if (isSse) {
           appendFrame(separatorPrefix + utf8Decoder.end());
-          if (frameBytes > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
-            acceptOversizedFrameSeed();
-          } else if (text.trim()) {
+          if (text.trim()) {
             hadTrailingIncompleteFrame = true;
             processSseFrame(text);
           }
@@ -3452,16 +3329,8 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
           }
           return;
         }
-        if (oversizedJson) {
-          const headSignal = readJsonHeadSeedSignal(jsonHead);
-          if (headSignal.responseId && !headSignal.errorEnvelopeSeen) acceptSeed(headSignal.responseId);
-          return;
-        }
         const body = parseJsonObject(text + utf8Decoder.end());
         if (!body) return;
-        const jsonErrorEnvelope = Boolean(body.error) || body.type === 'error';
-        const jsonSeedResponseId = readProviderResponseMeta(body).responseId;
-        if (jsonSeedResponseId && !jsonErrorEnvelope) acceptSeed(jsonSeedResponseId);
         done = logProviderServiceTier(ctx, body);
       },
       onError: (err) => {
@@ -3473,56 +3342,6 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
         });
       },
     };
-    if (isCompressed) {
-      const upstreamOrigin = sanitizeUpstreamOriginForLog(ctx.upstreamBase);
-      const skipKey = `${upstreamOrigin}\0${contentEncoding}`;
-      if (!loggedCompressedEncodings.has(skipKey) && loggedCompressedEncodings.size < 32) {
-        loggedCompressedEncodings.add(skipKey);
-        log.info('codex response observer decompressed response', { upstreamOrigin, contentEncoding });
-      }
-      const decompressor = createStreamingDecompressor(responseEncoding);
-      let failed = false;
-      const stopDecompressor = () => {
-        if (failed) return;
-        failed = true;
-        decompressor.destroy();
-      };
-      decompressor.on('data', (chunk: Buffer) => {
-        if (done || failed) return;
-        ingest(chunk);
-      });
-      decompressor.on('end', () => {
-        if (done || failed) return;
-        sink.onEnd?.();
-      });
-      decompressor.on('error', () => {
-        stopDecompressor();
-      });
-      return {
-        onData: (chunk: Buffer) => {
-          if (done || failed) return;
-          if (decompressor.writableLength + chunk.length > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
-            stopDecompressor();
-            return;
-          }
-          try {
-            decompressor.write(chunk);
-          } catch {
-            stopDecompressor();
-          }
-        },
-        onEnd: () => {
-          if (done || failed) return;
-          try {
-            decompressor.end();
-          } catch {
-            stopDecompressor();
-          }
-        },
-        onError: sink.onError,
-      };
-    }
-    return sink;
   };
 } function decideCodexRoute(opts: {
   model: string;
@@ -4337,9 +4156,7 @@ function createTransformRequestChain(
   guest = false,
   onPlaintextResponse?: (ctx: RequestTransformCtx) => void,
   frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
-  seededHistory?: InstructionsSeededHistory,
 ): RequestTransform[] {
-  const instructionHistory = seededHistory ?? createInstructionsSeededHistory();
   const execFunctionAdapterTransform: RequestTransform = (body, ctx) => {
     if (!isPlainObject(body)) return null;
     const { providerId, routing } = responsesCompatibilityRoute(
@@ -4399,7 +4216,7 @@ function createTransformRequestChain(
     }),
     createProviderAwareGuardianReviewerTransform(frozenAuthInjection),
     createForcedSubagentRequestTransform(),
-    createCodexTransform(instructionHistory),
+    createCodexTransform(),
     createLockedSubagentExecGuardTransform(),
     createGatewayNativeWebSearchTransform(frozenAuthInjection),
     createCrossProviderCompactionCompatTransform(),
@@ -4521,7 +4338,6 @@ async function createCodexProxyHandle(
   let guestWsFallbackToHttp = false;
   const proxyAliveAbort = new AbortController();
   const pricing: XaiRequestPricing = new Map();
-  const seededHistory = createInstructionsSeededHistory();
   const crossProviderRequests = new WeakSet<Readonly<Record<string, string>>>();
   const plaintextCollaborationResponses = new WeakSet<Readonly<Record<string, string>>>();
   const activateCallIdRecovery = createArmedHttpRecoveryStripTransform(true, responsesCallIdLengthRule.id);
@@ -5138,7 +4954,7 @@ async function createCodexProxyHandle(
     upstream: () => buildCodexGatewayBaseUrl(),
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
     transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
-      ctx => { plaintextCollaborationResponses.add(ctx.headers); }, frozenCustomProviderRoutes, seededHistory).map(
+      ctx => { plaintextCollaborationResponses.add(ctx.headers); }, frozenCustomProviderRoutes).map(
       (transform): RequestTransform => {
         const scoped: RequestTransform = (body, ctx) => {
           if (crossProviderRequests.has(ctx.headers)) {
@@ -5350,7 +5166,7 @@ async function createCodexProxyHandle(
       createResponsesCallIdLimitObserver((threadId, model, upstreamBase) =>
         responsesCallIdLengthStripController.markActive(threadId, model, upstreamBase)),
       createCodexResponseErrorObserver(),
-      createCodexResponseObserver(seededHistory),
+      createCodexResponseObserver(),
       createProviderUpstreamErrorObserver({
         agent: 'codex',
         resolveSessionId: (requestHeaders) => sessionIdFromHeaders(requestHeaders) ?? null,

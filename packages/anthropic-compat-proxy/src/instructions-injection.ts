@@ -7,20 +7,11 @@ export interface InstructionsRegistry {
   readonly size: number;
 }
 
-export interface InstructionsSeededHistory {
-  stage(reqId: number, productInstructions: string, conversationKey: string | null): void;
-  accept(reqId: number, responseId: string | null): void;
-  acceptVerified(reqId: number, responseId: string | null, dispatchedBody: unknown): void;
-  hasConversationSeed(conversationKey: string, productInstructions: string): boolean;
-  hasResponseSeed(responseId: string, productInstructions: string): boolean;
-}
-
 export interface InstructionsInjectionTransformOptions {
   registry: InstructionsRegistry;
   headerNames?: readonly string[];
   pathMatch?: (url: string) => boolean;
   logger?: ProxyLogger;
-  seededHistory?: InstructionsSeededHistory;
 }
 
 interface InjectionLogContext extends Record<string, unknown> {
@@ -33,9 +24,12 @@ interface InjectionLogContext extends Record<string, unknown> {
   inputDeveloperCount: number;
   appended: boolean;
   alreadyPresent: boolean;
+  linkedContinuation: boolean;
 }
 
 const DEFAULT_HEADER_NAMES = ['thread-id', 'x-client-request-id'] as const;
+
+const LINKED_INSTRUCTIONS_SEPARATOR = '\n\n';
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -62,64 +56,43 @@ function isDeveloperTextPart(part: unknown): part is { text: string } {
     || part.type === 'output_text';
 }
 
-function itemTextCarriesInstructions(
-  item: Record<string, unknown>,
-  productInstructions: string,
-  textPartSeparator?: '' | '\n\n',
-): boolean {
-  if (typeof item.content === 'string') {
-    if (textPartSeparator === '\n\n' && !item.content.trim()) return false;
-    return item.content.includes(productInstructions);
-  }
-  if (!Array.isArray(item.content)) return false;
-  const textParts: string[] = [];
-  for (const part of item.content) {
-    let text: string;
-    if (isDeveloperTextPart(part)) {
-      text = part.text;
-    } else if (textPartSeparator !== undefined && isPlainObject(part)
-      && part.type === 'refusal' && typeof part.refusal === 'string') {
-      text = part.refusal;
-    } else {
-      continue;
-    }
-    if (textPartSeparator === '\n\n' && !text.trim()) continue;
-    if (text.includes(productInstructions)) return true;
-    textParts.push(text);
-  }
-  if (textParts.length < 2) return false;
-  if (textPartSeparator !== undefined) {
-    return textParts.join(textPartSeparator).includes(productInstructions);
-  }
-  return textParts.join('').includes(productInstructions) || textParts.join('\n').includes(productInstructions);
-}
-
-function inputHasInstructionsInRoles(
-  body: unknown,
-  productInstructions: string,
-  roles: readonly ('developer' | 'system')[],
-  textPartSeparator?: '' | '\n\n',
-): boolean {
-  if (!productInstructions || !isPlainObject(body) || !Array.isArray(body.input)) return false;
-  for (const item of body.input) {
-    if (!isPlainObject(item)) continue;
-    if (item.role !== 'developer' && item.role !== 'system') continue;
-    if (!roles.includes(item.role)) continue;
-    if (itemTextCarriesInstructions(item, productInstructions, textPartSeparator)) return true;
-  }
-  return false;
-}
-
 export function inputHasDeveloperInstructions(
   body: unknown,
   productInstructions: string,
   textPartSeparator?: '' | '\n\n',
 ): boolean {
-  return inputHasInstructionsInRoles(body, productInstructions, ['developer'], textPartSeparator);
-}
-
-function inputHasDeveloperOrSystemInstructions(body: unknown, productInstructions: string): boolean {
-  return inputHasInstructionsInRoles(body, productInstructions, ['developer', 'system']);
+  if (!productInstructions || !isPlainObject(body) || !Array.isArray(body.input)) return false;
+  for (const item of body.input) {
+    if (!isPlainObject(item) || item.role !== 'developer') continue;
+    if (typeof item.content === 'string') {
+      if (textPartSeparator === '\n\n' && !item.content.trim()) continue;
+      if (item.content.includes(productInstructions)) return true;
+      continue;
+    }
+    if (!Array.isArray(item.content)) continue;
+    const textParts: string[] = [];
+    for (const part of item.content) {
+      let text: string;
+      if (isDeveloperTextPart(part)) {
+        text = part.text;
+      } else if (textPartSeparator !== undefined && isPlainObject(part)
+        && part.type === 'refusal' && typeof part.refusal === 'string') {
+        text = part.refusal;
+      } else {
+        continue;
+      }
+      if (textPartSeparator === '\n\n' && !text.trim()) continue;
+      if (text.includes(productInstructions)) return true;
+      textParts.push(text);
+    }
+    if (textParts.length < 2) continue;
+    if (textPartSeparator !== undefined) {
+      if (textParts.join(textPartSeparator).includes(productInstructions)) return true;
+    } else if (textParts.join('').includes(productInstructions) || textParts.join('\n').includes(productInstructions)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function instructionsText(body: unknown): string {
@@ -127,107 +100,19 @@ function instructionsText(body: unknown): string {
   return body.instructions;
 }
 
-function previousResponseId(body: Record<string, unknown>): string | null {
-  if (typeof body.previous_response_id !== 'string') return null;
-  const id = body.previous_response_id.trim();
-  return id || null;
+function hasLinkedResponseHistory(body: unknown): boolean {
+  if (!isPlainObject(body)) return false;
+  if (typeof body.previous_response_id === 'string' && body.previous_response_id.trim()) return true;
+  if (typeof body.conversation === 'string') return body.conversation.trim().length > 0;
+  return Boolean(isPlainObject(body.conversation)
+    && typeof body.conversation.id === 'string'
+    && body.conversation.id.trim().length > 0);
 }
 
-function conversationHistoryKey(body: Record<string, unknown>): string | null {
-  if (typeof body.conversation === 'string') {
-    const id = body.conversation.trim();
-    return id ? `conversation:${id}` : null;
-  }
-  const conversation = body.conversation;
-  if (isPlainObject(conversation) && typeof conversation.id === 'string') {
-    const id = conversation.id.trim();
-    return id ? `conversation:${id}` : null;
-  }
-  return null;
-}
-
-const SEEDED_HISTORY_LIMIT = 1024;
-
-function rememberSeededHistory(
-  seeded: Map<string, string>,
-  key: string,
-  productInstructions: string,
-): void {
-  seeded.delete(key);
-  seeded.set(key, productInstructions);
-  while (seeded.size > SEEDED_HISTORY_LIMIT) {
-    const oldest = seeded.keys().next().value;
-    if (oldest === undefined) break;
-    seeded.delete(oldest);
-  }
-}
-
-interface PendingSeed {
-  productInstructions: string;
-  conversationKey: string | null;
-}
-
-export function createInstructionsSeededHistory(): InstructionsSeededHistory {
-  const conversations = new Map<string, string>();
-  const responses = new Map<string, string>();
-  const pending = new Map<number, PendingSeed>();
-  const commitSeed = (seed: PendingSeed, responseId: string | null): void => {
-    if (seed.conversationKey) {
-      rememberSeededHistory(conversations, seed.conversationKey, seed.productInstructions);
-    }
-    const id = responseId?.trim();
-    if (id) rememberSeededHistory(responses, id, seed.productInstructions);
-  };
-  const history: InstructionsSeededHistory = {
-    stage(reqId, productInstructions, conversationKey) {
-      if (!productInstructions) return;
-      pending.delete(reqId);
-      pending.set(reqId, { productInstructions, conversationKey });
-      while (pending.size > SEEDED_HISTORY_LIMIT) {
-        const oldest = pending.keys().next().value;
-        if (oldest === undefined) break;
-        pending.delete(oldest);
-      }
-    },
-    accept(reqId, responseId) {
-      const seed = pending.get(reqId);
-      if (!seed) return;
-      pending.delete(reqId);
-      commitSeed(seed, responseId);
-    },
-    acceptVerified(reqId, responseId, dispatchedBody) {
-      const seed = pending.get(reqId);
-      if (!seed) return;
-      pending.delete(reqId);
-      if (!isPlainObject(dispatchedBody)) return;
-      const dispatchedKeepsInstructions = inputHasDeveloperOrSystemInstructions(dispatchedBody, seed.productInstructions);
-      const referencesSeededHistory = historyWasSeeded(history, dispatchedBody, seed.productInstructions);
-      if (!dispatchedKeepsInstructions && !referencesSeededHistory) return;
-      commitSeed(
-        { productInstructions: seed.productInstructions, conversationKey: conversationHistoryKey(dispatchedBody) },
-        responseId,
-      );
-    },
-    hasConversationSeed(conversationKey, productInstructions) {
-      return conversations.get(conversationKey) === productInstructions;
-    },
-    hasResponseSeed(responseId, productInstructions) {
-      return responses.get(responseId) === productInstructions;
-    },
-  };
-  return history;
-}
-
-function historyWasSeeded(
-  seeded: InstructionsSeededHistory,
-  body: Record<string, unknown>,
-  productInstructions: string,
-): boolean {
-  const conversationKey = conversationHistoryKey(body);
-  if (conversationKey) return seeded.hasConversationSeed(conversationKey, productInstructions);
-  const responseId = previousResponseId(body);
-  if (responseId) return seeded.hasResponseSeed(responseId, productInstructions);
-  return false;
+function appendTurnInstructions(before: string, productInstructions: string): string {
+  return before
+    ? `${before}${LINKED_INSTRUCTIONS_SEPARATOR}${productInstructions}`
+    : productInstructions;
 }
 
 function findHeader(
@@ -257,6 +142,7 @@ function createInjectionLogger(logger: ProxyLogger | undefined): (ctx: Injection
       ctx.registryHit,
       ctx.appended,
       ctx.alreadyPresent,
+      ctx.linkedContinuation,
       ctx.instructionsBeforeBytes,
       ctx.instructionsAfterBytes,
     ].join('|');
@@ -297,6 +183,7 @@ function buildInjectionLog(params: {
   inputDeveloperCount: number;
   appended: boolean;
   alreadyPresent: boolean;
+  linkedContinuation?: boolean;
 }): InjectionLogContext {
   return {
     event: 'codex_proxy_injection',
@@ -308,6 +195,7 @@ function buildInjectionLog(params: {
     inputDeveloperCount: params.inputDeveloperCount,
     appended: params.appended,
     alreadyPresent: params.alreadyPresent,
+    linkedContinuation: params.linkedContinuation ?? false,
   };
 }
 
@@ -321,9 +209,8 @@ export function createInstructionsInjectionTransform(
   });
 
   const logInjection = createInjectionLogger(opts.logger);
-  const seededHistory = opts.seededHistory ?? createInstructionsSeededHistory();
 
-  const transform: RequestTransform = (body, ctx) => {
+  return (body, ctx) => {
     if (!pathMatch(ctx.url)) return null;
 
     const inputDeveloperCount = countInputDeveloperMessages(body);
@@ -373,23 +260,22 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
-    const conversationKey = conversationHistoryKey(body);
-    const inputHasProductInstructions = inputHasDeveloperInstructions(body, productInstructions);
-    const linkedHistorySeeded = historyWasSeeded(seededHistory, body, productInstructions);
-
-    if (
-      before.includes(productInstructions)
-      || inputHasProductInstructions
-      || linkedHistorySeeded
-    ) {
-      if (inputHasProductInstructions || linkedHistorySeeded) {
-        seededHistory.stage(ctx.reqId, productInstructions, conversationKey);
-      }
+    if (before.includes(productInstructions) || inputHasDeveloperInstructions(body, productInstructions)) {
       logInjection(buildInjectionLog({
         selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
         inputDeveloperCount, appended: false, alreadyPresent: true,
       }));
       return null;
+    }
+
+    if (hasLinkedResponseHistory(body)) {
+      const nextInstructions = appendTurnInstructions(before, productInstructions);
+      const afterBytes = textBytes(nextInstructions);
+      logInjection(buildInjectionLog({
+        selected, registryHit: true, beforeBytes, afterBytes,
+        inputDeveloperCount, appended: true, alreadyPresent: false, linkedContinuation: true,
+      }));
+      return { ...body, instructions: nextInstructions };
     }
 
     const inputItems = typeof body.input === 'string'
@@ -399,12 +285,10 @@ export function createInstructionsInjectionTransform(
       { type: 'message', role: 'developer', content: [{ type: 'input_text', text: productInstructions }] },
       ...inputItems,
     ];
-    seededHistory.stage(ctx.reqId, productInstructions, conversationKey);
     logInjection(buildInjectionLog({
       selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
       inputDeveloperCount, appended: true, alreadyPresent: false,
     }));
     return { ...body, input: nextInput };
   };
-  return transform;
 }

@@ -354,7 +354,7 @@ describe('assert-codex-proxy-e2e script', () => {
     ])).toThrow(/No transformed body dump record contains sentinel "EXPECTED_PROMPT"/);
   });
 
-  it('requires an appended injection seed for every expected thread', () => {
+  it('requires an appended injection event for every expected thread', () => {
     const bodyDump = path.join(tempDir, 'bodies.ndjson');
     writeAgentLog([
       {
@@ -423,7 +423,7 @@ describe('assert-codex-proxy-e2e script', () => {
       '--expect', 'worker-thread:WORKER_SENTINEL',
       '--expect', 'other-thread:OTHER_SENTINEL',
       '--body-dump', bodyDump,
-    ])).toThrow(/Thread other-thread has no appended injection seed/);
+    ])).toThrow(/Thread other-thread has no appended injection event/);
   });
 
   it('fails when the session sentinel appears in both instructions and a developer input', () => {
