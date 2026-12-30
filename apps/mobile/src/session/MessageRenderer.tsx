@@ -111,8 +111,8 @@ import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/make
 import { attachmentPreviewKind, hasVideoCover, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { AuthorizationMessageCard } from './AuthorizationMessageCard';
 import { AskUserHistoryCard, type AskUserFollowUpSubmission } from './AskUserHistoryCard';
+import { findHistoryMobileAskSourceTarget } from './askUserContextMessages';
 import {
-  findAskQuestionContextTarget,
   type AskQuestionContextMessage,
   type AskUserFollowUpEntry,
 } from '@cindy/maker-shared/interaction';
@@ -6283,12 +6283,11 @@ function MessageBubble({
           requestId={item.message.askUserCard.requestId}
           sourceContextTarget={
             actions.askUserContextMessages
-              ? findAskQuestionContextTarget(actions.askUserContextMessages, {
+              ? findHistoryMobileAskSourceTarget(actions.askUserContextMessages, {
                   messageClientId: item.message.source.clientId,
                   persistId: item.message.source.id,
                   requestId: item.message.askUserCard.requestId,
                   questions: item.message.askUserCard.classification.items.map((entry) => entry.question),
-                  isPending: false,
                 })
               : null
           }
@@ -7680,7 +7679,11 @@ function WorkGroupCard({
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
   const lastFocusExpandKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!focusExpandKey || focusExpandKey === lastFocusExpandKeyRef.current) return;
+    if (!focusExpandKey) {
+      lastFocusExpandKeyRef.current = null;
+      return;
+    }
+    if (focusExpandKey === lastFocusExpandKeyRef.current) return;
     lastFocusExpandKeyRef.current = focusExpandKey;
     if (!expanded && !liveHeadless) {
       onToggle();
@@ -7830,7 +7833,7 @@ function WorkGroupCard({
                   </View>
                 );
               }
-              return <RenderItemView key={child.key} item={child} actions={childActions} />;
+              return <RenderItemView key={child.key} item={child} actions={childActions} focusExpandKey={focusExpandKey} />;
             })}
           </View>
         )}

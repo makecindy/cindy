@@ -2078,16 +2078,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [locallyRemovedQueueClientIds, setLocallyRemovedQueueClientIds] = useState<ReadonlySet<string>>(new Set());
   const [pendingHistoryExpanded, setPendingHistoryExpanded] = useState(false);
   const [pendingInteractionActiveRequestId, setPendingInteractionActiveRequestId] = useState<string | null>(null);
+  const jumpFocusSeqRef = useRef(0);
   const [jumpFocusTarget, setJumpFocusTarget] = useState<{
     clientId: string;
     seq: number;
   } | null>(null);
   const jumpToMessage = useCallback((clientId: string) => {
     if (!clientId) return;
-    setJumpFocusTarget((current) => ({
+    jumpFocusSeqRef.current += 1;
+    setJumpFocusTarget({
       clientId,
-      seq: (current?.seq ?? 0) + 1,
-    }));
+      seq: jumpFocusSeqRef.current,
+    });
   }, []);
   useEffect(() => {
     setJumpFocusTarget(null);
@@ -6070,7 +6072,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     prevPendingAskContextMessagesRef.current = next;
     return next;
   }, [hasPendingAskUserQuestion, tailAskContextSourceMessages]);
-  const hasUnloadedOlderHistoryForAsk = historyView.snapshot.ready ? historyView.snapshot.hasMore : hasOlderMessages;
+  const hasUnloadedOlderHistoryForAsk = historyView.snapshot.ready
+    ? (historyView.snapshot.hasMore || Boolean(historyView.snapshot.earlier?.windows.some((window) => window.hasMore)))
+    : hasOlderMessages;
   const getPendingAskSourceTarget = useCallback(
     (item: PendingInteraction) => {
       if (item.request.kind !== 'ask_user_question') return null;

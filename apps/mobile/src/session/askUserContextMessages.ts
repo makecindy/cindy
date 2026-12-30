@@ -7,7 +7,12 @@ import {
 } from '@cindy/maker-shared/interaction';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { hasSubagentParent } from '@cindy/maker-shared/message-render';
-import { historyViewLeaves, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import {
+  displayedHistorySnapshot,
+  historyLoadedItems,
+  historyViewLeaves,
+  type HistoryViewSnapshot,
+} from '@cindy/maker-shared/message-window';
 import { questionToolImageRefs } from '@cindy/maker-shared/payload-summary';
 import { isSyntheticTriggerText, parseInputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
 import type { RemoteMessage } from './types';
@@ -103,7 +108,8 @@ export function collectMobileAskContextSourceMessages(
   snapshot: HistoryViewSnapshot<RemoteMessage> | null | undefined,
   liveMessages: readonly RemoteMessage[],
 ): RemoteMessage[] {
-  if (!snapshot?.ready) return [...liveMessages];
+  const effective = snapshot ? displayedHistorySnapshot(snapshot) : null;
+  if (!effective?.ready) return [...liveMessages];
   const rows: RemoteMessage[] = [];
   const indexByKey = new Map<string, number>();
   const append = (row: RemoteMessage) => {
@@ -112,18 +118,18 @@ export function collectMobileAskContextSourceMessages(
     indexByKey.set(key, rows.length);
     rows.push(row);
   };
-  for (const item of historyViewLeaves(snapshot.items)) {
+  for (const item of historyViewLeaves(historyLoadedItems(effective))) {
     if (item.type === 'messages') {
       for (const row of item.messages) append(row);
       if (item.deferred) {
-        const detail = snapshot.details.get(item.deferred.key);
+        const detail = effective.details.get(item.deferred.key);
         if (detail?.messages?.length) {
           for (const row of detail.messages) append(row);
         }
       }
       continue;
     }
-    const detail = snapshot.details.get(item.summary.key);
+    const detail = effective.details.get(item.summary.key);
     if (detail?.messages?.length) {
       for (const row of detail.messages) append(row);
     }
@@ -213,6 +219,22 @@ function hasNewerTailContextForUnloadedAsk(
     }
   }
   return false;
+}
+
+export function findHistoryMobileAskSourceTarget(
+  messages: readonly AskQuestionContextMessage[],
+  anchor: {
+    messageClientId?: string | null;
+    persistId?: string | null;
+    requestId?: string | null;
+    questions?: readonly AskQuestion[];
+  },
+): AskQuestionContextTarget | null {
+  if (!messages.length || !hasMobileAskQuestionAnchor(messages, anchor)) return null;
+  return findAskQuestionContextTarget(messages, {
+    ...anchor,
+    isPending: false,
+  });
 }
 
 export function findPendingMobileAskSourceTarget(
