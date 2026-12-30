@@ -76,6 +76,7 @@ describe('editing a sent message with images in a task on another computer', () 
   let rows: Array<Record<string, unknown>>;
   let sent: SentItem[];
   let fetched: string[];
+  let holder: string;
   let hanging: Set<string>;
   let fetchOriginal: (url: string) => Promise<void>;
   let push: (event: Push) => void;
@@ -98,6 +99,7 @@ describe('editing a sent message with images in a task on another computer', () 
     rows = [userRow('message', 1)];
     sent = [];
     fetched = [];
+    holder = DEVICE;
     hanging = new Set();
     fetchOriginal = async () => {};
     disk.here.clear();
@@ -120,7 +122,7 @@ describe('editing a sent message with images in a task on another computer', () 
       cacheMediaForSession: async ({ url }: { url: string }) => {
         const remote = parseRemoteMediaUrl(url);
         if (remote) {
-          expect(remote.origin).toEqual({ kind: 'device', deviceId: DEVICE });
+          expect(remote.origin).toEqual({ kind: 'device', deviceId: holder });
           fetched.push(remote.origUrl);
           await fetchOriginal(remote.origUrl);
         } else {
@@ -168,7 +170,7 @@ describe('editing a sent message with images in a task on another computer', () 
     dataOwnerTesting.reset();
   });
 
-  function Box({ images, id }: { images: RewindDraftImage[]; id: string }) {
+  function Box({ images, id, message = 'message' }: { images: RewindDraftImage[]; id: string; message?: string }) {
     const state = useSyncExternalStore(
       (notify) => makerChatStore.subscribe(id, notify),
       () => makerChatStore.getSnapshot(id),
@@ -176,9 +178,9 @@ describe('editing a sent message with images in a task on another computer', () 
     const latest = state.messages.filter((message) => message.role === 'user').at(-1);
     return (
       <UserMessageEditBox
-        sessionId={id} messageClientId="message" initialText="look" images={images} workingDir="/work"
+        sessionId={id} messageClientId={message} initialText="look" images={images} workingDir="/work"
         sessionRunning={state.agentStatus.isRunning}
-        sendBlockedReason={latest && latest.clientId !== 'message' ? 'newer message' : undefined}
+        sendBlockedReason={latest && latest.clientId !== message ? 'newer message' : undefined}
         onRequestStop={stop} onCancel={onCancel} onSent={onSent}
       />
     );
@@ -298,6 +300,7 @@ describe('editing a sent message with images in a task on another computer', () 
       await setRunning(false);
       box.send();
       await waitFor(() => expect(sent).toHaveLength(1));
+      expect(fetched).toEqual([LEGACY, BLOB, BLOB]);
     },
   );
 
@@ -314,6 +317,22 @@ describe('editing a sent message with images in a task on another computer', () 
     expect(fetched).toEqual([LEGACY, BLOB]);
     expect(stop).not.toHaveBeenCalled();
     expectUntouched(box);
+  });
+
+  it('gives up when an image arrives after the limit even if the timer has not fired', async () => {
+    const hold = holdFetch();
+    const box = await open([image(LEGACY)]);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    box.send();
+    await hold.started();
+    vi.setSystemTime(Date.now() + 61_000);
+    await hold.release();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(UNAVAILABLE));
+    expectUntouched(box);
+
+    box.send();
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(fetched).toEqual([LEGACY]);
   });
 
   it('fetches an image whose check on this computer gets no answer within 3 seconds', async () => {
@@ -342,19 +361,20 @@ describe('editing a sent message with images in a task on another computer', () 
   });
 
   it.each([
-    ['a turn starts', false, async () => { await setRunning(true); }],
-    ['the running turn ends and another starts', true, async () => { await setRunning(false, 1); await setRunning(true, 2); }],
-    ['the next turn is reported without the end of the previous one', true, async () => { await setRunning(true, 2); }],
-    ['a message is queued', true, queueMessage],
-    ['a newer message arrives', true, () => act(async () => {
+    ['a turn starts', null, async () => { await setRunning(true); }],
+    ['the running turn ends and another starts', 1, async () => { await setRunning(false, 1); await setRunning(true, 2); }],
+    ['the next turn is reported without the end of the previous one', 1, async () => { await setRunning(true, 2); }],
+    ['a turn is numbered for the first time', undefined, async () => { await setRunning(true, 2); }],
+    ['a message is queued', 1, queueMessage],
+    ['a newer message arrives', 1, () => act(async () => {
       rows = [...rows, userRow('newer', 2)];
       push({ deviceId: DEVICE, channel: 'local-db:messages:created', payload: { sessionId, message: rows[1] } });
       await vi.waitFor(() => expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(2));
     })],
-  ])('neither stops nor rewinds when %s during retrieval', async (_what, running, change) => {
+  ])('neither stops nor rewinds when %s during retrieval', async (_what, turnBefore, change) => {
     const hold = holdFetch();
     const box = await open([image(LEGACY)]);
-    if (running) await setRunning(true, 1);
+    if (turnBefore !== null) await setRunning(true, turnBefore);
     box.send();
     await hold.started();
     await change();
@@ -374,6 +394,51 @@ describe('editing a sent message with images in a task on another computer', () 
     expect(stop).not.toHaveBeenCalled();
     expect(sent).toEqual([]);
     expect(box.text()).toBe('look again');
+  });
+
+  async function sendWhileOnlyTheOtherComputerIsRunning() {
+    rewind.mockRejectedValueOnce(new ApiError('SESSION_RUNNING', 409, 'running'));
+    const box = await open([image(LEGACY)]);
+    box.send();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expect(fetched).toEqual([LEGACY]);
+    expect(stop).not.toHaveBeenCalled();
+    return box;
+  }
+
+  it('reuses the fetched image on the next click, then stops the turn and sends', async () => {
+    const box = await sendWhileOnlyTheOtherComputerIsRunning();
+    rewind.mockRejectedValueOnce(new ApiError('SESSION_RUNNING', 409, 'running'));
+    vi.useFakeTimers();
+    box.send();
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(fetched).toEqual([LEGACY]);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.files).toMatchObject([{ name: 'shot.png', url: expect.stringMatching(/^xdt-oss-attach:/) }]);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['the account changed', () => setDataOwnerGeneration('another-owner', 1)],
+    ['the task moved to another computer', () => {
+      holder = 'computer-y';
+      remoteProjectsStore.setDeviceSessions(holder, holder, [{ id: sessionId } as Session]);
+      remoteProjectsStore.setDeviceSessions(DEVICE, DEVICE, []);
+    }],
+    ['the box shows another message', (box: Awaited<ReturnType<typeof open>>) => {
+      rows = [userRow('another', 2)];
+      push({ deviceId: DEVICE, channel: 'local-db:messages:created', payload: { sessionId, message: rows[0] } });
+      box.rerender(<Box images={[image(LEGACY)]} id={sessionId} message="another" />);
+    }],
+    ['the fetched copy is gone', () => {
+      for (const url of disk.here) if (url.includes('/original-')) disk.here.delete(url);
+    }],
+  ])('fetches the image again on the next click when %s', async (_what, change) => {
+    const box = await sendWhileOnlyTheOtherComputerIsRunning();
+    await act(async () => { change(box); });
+    box.send();
+    await waitFor(() => expect(fetched).toEqual([LEGACY, LEGACY]));
   });
 
   it('retries a rewind that waits for the stopped turn without fetching again', async () => {
@@ -437,21 +502,27 @@ describe('editing a sent message with images in a task on another computer', () 
     expect(sent).toEqual([]);
   });
 
+  const closeBox = async (box: Awaited<ReturnType<typeof open>>) => { box.unmount(); };
+
   it.each([
-    ['the box is closed', async (box: Awaited<ReturnType<typeof open>>) => { box.unmount(); }],
-    ['a message is queued', queueMessage],
-  ])('checks once more right before rewinding when %s', async (_what, change) => {
+    ['the box is closed', 'was fetched', false, closeBox],
+    ['the box is closed', 'was here already', true, closeBox],
+    ['a message is queued', 'was fetched', false, queueMessage],
+    ['a message is queued', 'was here already', true, queueMessage],
+  ])('checks once more right before rewinding when %s and the image %s', async (_what, _where, here, change) => {
+    if (here) disk.here.add(LEGACY);
     const box = await open([image(LEGACY)]);
     const invoke = window.electronAPI.deviceLink.invoke;
     let answer: (() => void) | undefined;
     window.electronAPI.deviceLink.invoke = (async (device: string, channel: string, args: unknown[]) => {
-      if (channel === 'local-db:messages:list' && fetched.length > 0) {
+      if (channel === 'local-db:messages:list') {
         await new Promise<void>((resolve) => { answer = resolve; });
       }
       return invoke(device, channel, args);
     }) as typeof invoke;
     box.send();
     await waitFor(() => expect(answer).toBeDefined());
+    expect(fetched).toEqual(here ? [] : [LEGACY]);
     await change(box);
     await act(async () => answer!());
     expect(rewind).not.toHaveBeenCalled();

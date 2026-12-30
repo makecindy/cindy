@@ -335,8 +335,8 @@ export function watchForNewTurn(sessionId: string): {
     hasStarted: () => {
       const hostTurn = latestHostTurn();
       return latestTurnStart() !== turnBefore
-        || (hostTurnBefore !== undefined
-          && (hostTurn?.runtime !== hostTurnBefore.runtime || hostTurn.seq !== hostTurnBefore.seq));
+        || hostTurn?.runtime !== hostTurnBefore?.runtime
+        || hostTurn?.seq !== hostTurnBefore?.seq;
     },
     hasNewMessage: () => latestMessage() !== messageBefore,
     hasQueuedMessage: () => defaultDeps.hasPendingQueue(sessionId),

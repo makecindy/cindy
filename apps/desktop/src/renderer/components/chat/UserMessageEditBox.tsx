@@ -22,7 +22,7 @@ import {
   tryRequestFollowLatest,
 } from '@/components/chat/autoFollowIntent';
 import { commitEditAndResendWithRunningRetry, watchForNewTurn } from '@/lib/editLastUserMessage';
-import { bringEditImagesHere, findEditImageDevice } from '@/lib/editRemoteImages';
+import { bringEditImagesHere, findEditImageDevice, type EditImageCopies } from '@/lib/editRemoteImages';
 import type { RewindDraftImage } from '@/lib/rewindDraftAttachments';
 import type { FileRef, PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '../../../shared/agentInputQueue';
@@ -100,7 +100,15 @@ export function UserMessageEditBox({
   const imageOperationRef = useRef(0);
   const broughtImagesRef = useRef<{
     images: readonly RewindDraftImage[];
-    isCurrent?: () => boolean;
+    fetched: boolean;
+    isCurrent: () => boolean;
+  } | null>(null);
+  const imageCopiesRef = useRef<{
+    sessionId: string;
+    messageClientId: string;
+    deviceId: string;
+    owner: ReturnType<typeof getDataOwnerGeneration>;
+    copies: EditImageCopies;
   } | null>(null);
   const pendingSendRef = useRef(false);
   const pendingCommitTextRef = useRef<string | null>(null);
@@ -261,10 +269,10 @@ export function UserMessageEditBox({
           ...(preservedPastedTextRanges ? { pastedTextRanges: preservedPastedTextRanges } : {}),
           ...(preservedSlashCommandRanges !== undefined ? { slashCommandRanges: preservedSlashCommandRanges } : {}),
           ...(rollbackHint?.kind === 'conversation-only' ? { allowFileRestore: false } : {}),
-          ...(brought?.isCurrent ? { isCurrent: brought.isCurrent } : {}),
+          ...(brought ? { isCurrent: brought.isCurrent } : {}),
           ...(!stopAlreadyRequested
             ? {
-                onSessionRunning: brought?.isCurrent
+                onSessionRunning: brought?.fetched
                   ? () => {
                       throw new ApiError('EDIT_INTERRUPTED', 0, 'a new turn started');
                     }
@@ -315,11 +323,22 @@ export function UserMessageEditBox({
         && target.messageClientId === messageClientId
         && findEditImageDevice(sessionId, originals) === deviceId;
     };
+    let remembered = imageCopiesRef.current;
+    if (
+      remembered?.sessionId !== sessionId
+      || remembered.messageClientId !== messageClientId
+      || remembered.deviceId !== deviceId
+      || !isDataOwnerGenerationCurrent(remembered.owner)
+    ) {
+      remembered = { sessionId, messageClientId, deviceId, owner, copies: new Map() };
+      imageCopiesRef.current = remembered;
+    }
+    const { copies } = remembered;
     setBringingImages(true);
     let problem: string | undefined;
     try {
       const { images: ready, fetched } = await bringEditImagesHere({
-        images: originals, deviceId, sessionId, isCurrent,
+        images: originals, deviceId, sessionId, copies, isCurrent,
       });
       if (sendBlockedReasonRef.current) {
         problem = sendBlockedReasonRef.current;
@@ -330,7 +349,7 @@ export function UserMessageEditBox({
       } else if (newTurn.hasStarted() || (!wasRunning && targetRef.current.sessionRunning)) {
         problem = t('chat.userMessage.editFailed');
       } else {
-        broughtImagesRef.current = { images: ready, ...(fetched ? { isCurrent } : {}) };
+        broughtImagesRef.current = { images: ready, fetched, isCurrent };
       }
     } catch {
       problem = isCurrent()

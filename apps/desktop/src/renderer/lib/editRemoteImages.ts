@@ -17,6 +17,8 @@ const LOCAL_PROBE_CONCURRENCY = 4;
 
 class BatchTimeoutError extends Error {}
 
+export type EditImageCopies = Map<string, { url: string; mimeType: string }>;
+
 type UrlImage = Extract<RewindDraftImage, { url: string }>;
 
 function isManagedImage(image: RewindDraftImage): image is UrlImage {
@@ -40,9 +42,10 @@ export async function bringEditImagesHere(input: {
   images: readonly RewindDraftImage[];
   deviceId: string;
   sessionId: string;
+  copies: EditImageCopies;
   isCurrent: () => boolean;
 }): Promise<{ images: readonly RewindDraftImage[]; fetched: boolean }> {
-  const { images, deviceId, sessionId, isCurrent } = input;
+  const { images, deviceId, sessionId, copies, isCurrent } = input;
   const deadline = Date.now() + BATCH_TIMEOUT_MS;
 
   const withinBatch = async <T>(start: () => Promise<T>): Promise<T> => {
@@ -58,6 +61,7 @@ export async function bringEditImagesHere(input: {
         }),
       ]);
       if (!isCurrent()) throw new Error('edit is no longer current');
+      if (Date.now() >= deadline) throw new BatchTimeoutError();
       return value;
     } finally {
       clearTimeout(timer);
@@ -69,15 +73,17 @@ export async function bringEditImagesHere(input: {
     ...new Set(managed.flatMap((image) => [image.url, editableSourceUrl(image) ?? image.url])),
   ].filter((url) => !isRemoteMediaUrl(url));
   const missing = new Set<string>();
-  const copies = new Map<string, { url: string; mimeType: string }>();
+  let fetched = false;
+
+  const isHere = (url: string) =>
+    withinBatch(() => probeImageSource(url, LOCAL_PROBE_TIMEOUT_MS, false));
 
   const checkNext = async (): Promise<void> => {
     for (let url = unchecked.shift(); url !== undefined; url = unchecked.shift()) {
-      const candidate = url;
-      const here = await withinBatch(() =>
-        probeImageSource(candidate, LOCAL_PROBE_TIMEOUT_MS, false),
-      );
-      if (!here) missing.add(candidate);
+      if (await isHere(url)) continue;
+      missing.add(url);
+      const copy = copies.get(url);
+      if (copy && !(await isHere(copy.url))) copies.delete(url);
     }
   };
 
@@ -86,11 +92,12 @@ export async function bringEditImagesHere(input: {
     if (existing) return existing;
     const remoteUrl = rewriteToRemoteMedia(url, deviceId);
     if (!isRemoteMediaUrl(remoteUrl)) throw new Error('image has no remote address');
-    const copy = await withinBatch(() =>
-      window.electronAPI.cacheMediaForSession({ url: remoteUrl, sessionId }),
-    );
-    copies.set(url, copy);
-    return copy;
+    fetched = true;
+    return withinBatch(async () => {
+      const copy = await window.electronAPI.cacheMediaForSession({ url: remoteUrl, sessionId });
+      copies.set(url, copy);
+      return copy;
+    });
   };
 
   try {
@@ -115,7 +122,7 @@ export async function bringEditImagesHere(input: {
       delete next.annotationStrokes;
       ready.push(next);
     }
-    return { images: ready, fetched: copies.size > 0 };
+    return { images: ready, fetched };
   } catch (error) {
     if (isCurrent()) {
       log.warn('bringing images of an edited message here failed', {
