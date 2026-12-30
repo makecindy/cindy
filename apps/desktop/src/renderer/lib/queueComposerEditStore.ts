@@ -189,11 +189,14 @@ function syncOwnerScope(): void {
 }
 
 function releaseAllQueueComposerEditsOnUnload(): void {
-  const activeRecords = [...editsBySession.values()];
-  const parkedRecords = parkedOwnerBucket ? [...parkedOwnerBucket.edits.values()] : [];
+  const records = [
+    ...editsBySession.values(),
+    ...(parkedOwnerBucket ? [...parkedOwnerBucket.edits.values()] : []),
+  ];
+  const pendingReleases = parkedOwnerBucket ? [...parkedOwnerBucket.pendingReleases] : [];
   editsBySession.clear();
   parkedOwnerBucket = null;
-  for (const record of activeRecords) {
+  for (const record of records) {
     if (record.saving) {
       clearComposerDraftAndNotify(record.edit.draftKey, { reason: 'sent' });
     } else {
@@ -202,7 +205,7 @@ function releaseAllQueueComposerEditsOnUnload(): void {
     record.releaseLock();
     notifySession(record.edit.sessionId);
   }
-  if (parkedRecords.length > 0) discardRecordsWithoutUnlock(parkedRecords);
+  for (const release of pendingReleases) release();
 }
 
 function ensurePageHideBound(): void {
@@ -340,7 +343,11 @@ export function discardQueueComposerEditSession(
   if (!matchesDeviceId(target.record, opts?.expectedDeviceId)) return false;
   if (!opts?.ignoreSaving && target.record.saving) return false;
   target.map.delete(sessionId);
-  discardQueueComposerEditDraft(target.record.edit, opts?.extraFiles);
+  if (target.record.saving) {
+    clearComposerDraftAndNotify(target.record.edit.draftKey, { reason: 'sent' });
+  } else {
+    discardQueueComposerEditDraft(target.record.edit, opts?.extraFiles);
+  }
   if (target.parked && parkedOwnerBucket) {
     if (opts?.releaseLock !== false) {
       parkedOwnerBucket.pendingReleases.push(target.record.releaseLock);

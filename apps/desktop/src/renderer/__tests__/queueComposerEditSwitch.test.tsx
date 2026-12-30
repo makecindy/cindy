@@ -176,6 +176,8 @@ function bridge<T extends object>(target: T): T {
   });
 }
 
+type SessionPatchListener = Parameters<typeof window.electronAPI.localDb.sessionsPush.onPatched>[0];
+const sessionPatchListeners = new Set<SessionPatchListener>();
 let projections: Map<string, AgentInputProjection>;
 let projectionListeners: Set<(projection: AgentInputProjection) => void>;
 let setEditLockMock: ReturnType<typeof vi.fn>;
@@ -306,7 +308,14 @@ function installBridge(): void {
           get: async (id: string) => sessionsById.get(id) ?? null,
           errorTailPending: async () => [],
         }),
-        sessionsPush: bridge({}),
+        sessionsPush: bridge({
+          onPatched: (listener: SessionPatchListener) => {
+            sessionPatchListeners.add(listener);
+            return () => {
+              sessionPatchListeners.delete(listener);
+            };
+          },
+        }),
         subagentRuns: bridge({ list: async () => ({ runs: [] }) }),
         messages: bridge({ list: async () => [] }),
         recentWorkdirs: bridge({ list: async () => [] }),
@@ -694,5 +703,37 @@ describe('queued message edit persistence across task switches', () => {
       expect(screen.queryByText(/Editing in the input box below/i)).toBeNull();
     });
     expect(getDraftPresence(editDraftKey)).toBe(false);
+  });
+
+  it('clears a parked local queue edit and releases its lock when an archive patch arrives from another window or device', async () => {
+    makerChatStore.__teardownGlobalListeners();
+    makerChatStore.initGlobalListeners();
+    try {
+      renderApp();
+      const editDraftKey = await openQueuedEditAndModifyDraft();
+
+      act(() => {
+        navigateTo(`/cc-agent/${SESSION_B}`);
+      });
+      await waitFor(() => {
+        expect(document.querySelector(`[data-plugin-ui-task="${SESSION_B}"]`)).toBeTruthy();
+      });
+      expect(setEditLockMock).not.toHaveBeenCalledWith(SESSION_A, QUEUE_CLIENT_ID, false);
+      expect(cleanupCachedImagesMock).not.toHaveBeenCalled();
+      expect(sessionPatchListeners.size).toBeGreaterThan(0);
+
+      act(() => {
+        for (const listener of sessionPatchListeners) {
+          listener({ sessionId: SESSION_A, patch: { status: 'archived' } });
+        }
+      });
+
+      expect(setEditLockMock).toHaveBeenCalledWith(SESSION_A, QUEUE_CLIENT_ID, false);
+      expect(getDraft(editDraftKey)).toBeUndefined();
+      expect(cleanupCachedImagesMock).toHaveBeenCalledWith([addedAttachment.url]);
+    } finally {
+      makerChatStore.__teardownGlobalListeners();
+      sessionPatchListeners.clear();
+    }
   });
 });

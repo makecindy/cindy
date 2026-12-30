@@ -259,4 +259,73 @@ describe('queueComposerEditStore', () => {
     expect(getQueueComposerEdit('sess-parked-new-owner')).toBeNull();
     expect(committedRelease).not.toHaveBeenCalled();
   });
+
+  it('preserves added staged and cached files when force-discarding an edit whose save is in flight', () => {
+    const edit = makeEdit('sess-purge-saving', 'q-purge-saving', ['orig']);
+    const release = vi.fn();
+    const added = makeFile({ id: 'added-purge-saving' });
+    saveDraft(edit.draftKey, {
+      text: plainTextToTiptapDoc('saving while archived'),
+      attachments: [makeFile({ id: 'orig' }), added],
+    });
+    beginQueueComposerEditSession(edit, vi.fn(), release);
+    expect(setQueueComposerEditSaving(edit, true)).toBe(true);
+
+    expect(
+      discardQueueComposerEditSession('sess-purge-saving', {
+        ignoreSaving: true,
+        releaseLock: true,
+      }),
+    ).toBe(true);
+
+    expect(getQueueComposerEdit('sess-purge-saving')).toBeNull();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(getDraft(edit.draftKey)).toBeUndefined();
+    expect(cleanupCachedImages).not.toHaveBeenCalled();
+    expect(cleanupStagedChatAttachments).not.toHaveBeenCalled();
+  });
+
+  it('retires parked edit locks and pending releases on pagehide during a temporary null owner boundary', () => {
+    const parkedEdit = makeEdit('sess-parked-unload', 'q-parked-unload', ['orig']);
+    const parkedRelease = vi.fn();
+    const parkedAdded = makeFile({ id: 'added-parked-unload' });
+    saveDraft(parkedEdit.draftKey, {
+      text: plainTextToTiptapDoc('parked draft'),
+      attachments: [makeFile({ id: 'orig' }), parkedAdded],
+    });
+    beginQueueComposerEditSession(parkedEdit, vi.fn(), parkedRelease);
+
+    const parkedSavingEdit = makeEdit('sess-parked-saving-unload', 'q-parked-saving', ['orig']);
+    const parkedSavingRelease = vi.fn();
+    const parkedSavingAdded = makeFile({ id: 'added-parked-saving' });
+    saveDraft(parkedSavingEdit.draftKey, {
+      text: plainTextToTiptapDoc('parked saving'),
+      attachments: [makeFile({ id: 'orig' }), parkedSavingAdded],
+    });
+    beginQueueComposerEditSession(parkedSavingEdit, vi.fn(), parkedSavingRelease);
+    expect(setQueueComposerEditSaving(parkedSavingEdit, true)).toBe(true);
+
+    const settledEdit = makeEdit('sess-parked-settled-unload', 'q-parked-settled');
+    const settledRelease = vi.fn();
+    beginQueueComposerEditSession(settledEdit, vi.fn(), settledRelease);
+    expect(setQueueComposerEditSaving(settledEdit, true)).toBe(true);
+
+    setDataOwnerGeneration(null, 2);
+    completeQueueComposerEditSession(settledEdit);
+    expect(parkedRelease).not.toHaveBeenCalled();
+    expect(parkedSavingRelease).not.toHaveBeenCalled();
+    expect(settledRelease).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event('pagehide'));
+
+    expect(parkedRelease).toHaveBeenCalledTimes(1);
+    expect(parkedSavingRelease).toHaveBeenCalledTimes(1);
+    expect(settledRelease).toHaveBeenCalledTimes(1);
+    expect(getDraft(parkedEdit.draftKey)).toBeUndefined();
+    expect(getDraft(parkedSavingEdit.draftKey)).toBeUndefined();
+    expect(cleanupCachedImages).toHaveBeenCalledWith([parkedAdded.url]);
+    expect(cleanupStagedChatAttachments).toHaveBeenCalledWith([parkedAdded.path]);
+    expect(cleanupCachedImages).not.toHaveBeenCalledWith(expect.arrayContaining([parkedSavingAdded.url]));
+    expect(cleanupStagedChatAttachments).not.toHaveBeenCalledWith(expect.arrayContaining([parkedSavingAdded.path]));
+  });
 });

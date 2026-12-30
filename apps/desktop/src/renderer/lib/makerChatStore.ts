@@ -10739,6 +10739,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             }
             if (terminal) {
               removeRemoteSessionActivityEntry(p.sessionId, push.deviceId);
+              discardQueueComposerEditSession(p.sessionId, {
+                expectedDeviceId: push.deviceId,
+                ignoreSaving: true,
+                releaseLock: true,
+              });
             }
           }
           break;
@@ -10903,8 +10908,17 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
   );
 
   const offSessionPatch = window.electronAPI.localDb.sessionsPush?.onPatched?.(({ sessionId, patch }, ownerStamp) => {
-    if (!isCurrentLocalLiveIngress(ownerStamp) || typeof patch.clearedAt !== 'string') return;
-    applyLocalHistoryClearPatch(sessionId, patch.clearedAt);
+    if (!isCurrentLocalLiveIngress(ownerStamp)) return;
+    if (patch.status === 'archived' || patch.status === 'deleted') {
+      discardQueueComposerEditSession(sessionId, {
+        expectedDeviceId: null,
+        ignoreSaving: true,
+        releaseLock: true,
+      });
+    }
+    if (typeof patch.clearedAt === 'string') {
+      applyLocalHistoryClearPatch(sessionId, patch.clearedAt);
+    }
   });
   if (offSessionPatch) ipcUnsubscribers.push(offSessionPatch);
 
