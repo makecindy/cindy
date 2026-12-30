@@ -8430,11 +8430,24 @@ export class ClaudeCodeAgent extends BaseAgent {
         })),
       });
     };
-    const forkOnce = () => sdkForkSession(opts.sourceSdkSessionId, {
-      ...(sessionStore ? { sessionStore, dir: opts.workingDir } : {}),
-      upToMessageId: opts.upToMessageId,
-      title: opts.title,
-    });
+    const forkOnce = async () => {
+      const { workingDir, sourceSdkSessionId } = opts;
+      const forkOptions = {
+        upToMessageId: opts.upToMessageId,
+        title: opts.title,
+      };
+      if (sessionStore) return sdkForkSession(sourceSdkSessionId, { ...forkOptions, sessionStore, dir: workingDir });
+      if (workingDir) {
+        try {
+          return await sdkForkSession(sourceSdkSessionId, { ...forkOptions, dir: workingDir });
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== `Session ${sourceSdkSessionId} not found in project directory for ${workingDir}`) {
+            throw error;
+          }
+        }
+      }
+      return sdkForkSession(sourceSdkSessionId, forkOptions);
+    };
     log.info('forkSdkSession ▶', {
       sourceSdkSessionId: opts.sourceSdkSessionId,
       upToMessageId: opts.upToMessageId,

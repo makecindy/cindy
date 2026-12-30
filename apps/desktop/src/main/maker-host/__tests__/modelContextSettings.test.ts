@@ -22,6 +22,10 @@ vi.mock('../../subscription-accounts/placement.js', () => ({
   isSubscriptionAccountPoolProvider: (providerId: string | null | undefined) =>
     Boolean(providerId && state.poolProviders.has(providerId)),
 }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({
+  readSubscriptionPoolCodexModels: () => null,
+  readSubscriptionPoolClaudeModels: () => null,
+}));
 
 import {
   resolveConfiguredContextWindow,
@@ -143,6 +147,22 @@ describe('implicit context settings use the startup source in history protection
     }
     state.limits.set('codex:xd:codex/shared-model', 100_000);
     expect(resolveConfiguredContextWindow(catalog, 'codex', null, 'codex/shared-model')).toBe(100_000);
+  });
+
+  it('keeps provider-less Codex dual-provider models on XD without default OAuth while honoring explicit or pool-only routes', () => {
+    const catalog = dualCatalog('codex');
+    catalog.providers.find(provider => provider.id === 'openai')!.models.codex!.push({
+      id: 'gpt-6.3-astra',
+      name: 'GPT-6.3-Astra',
+      contextWindow: 272_000,
+      contextWindowMax: 1_050_000,
+      contextWindowVerified: true,
+      efforts: [],
+      defaultEffort: null,
+    });
+    expect(resolveDesktopModelContextProviderId(catalog, 'codex', null, 'shared-model')).toBe('xd');
+    expect(resolveDesktopModelContextProviderId(catalog, 'codex', 'openai', 'shared-model')).toBe('openai');
+    expect(resolveDesktopModelContextProviderId(catalog, 'codex', null, 'gpt-6.3-astra')).toBe('openai');
   });
 });
 
