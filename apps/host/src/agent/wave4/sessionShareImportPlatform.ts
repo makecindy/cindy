@@ -13,6 +13,7 @@ import { createReservedMediaResolver, RESERVED_MODEL_MIME_BY_EXT, RESERVED_VIDEO
 import type { SessionShareImportPorts } from '../../../../desktop/src/main/session-share/sessionShareImportCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { createWorktree, detectCwd, removeWorktreeForSession, suggestName } from '../../../../desktop/src/main/worktree/WorktreeManager.js';
+import { createReadOnlyGitBudget, readOnlyGitExec } from '../../../../desktop/src/main/worktree/readOnlyGit.js';
 import { resolveNewTaskDefaultRoute } from '../../../../desktop/src/shared/draftModelCalibration.js';
 import { hostMediaJournal } from '../../media-store.js';
 
@@ -51,7 +52,13 @@ export function createHostSessionShareImportPlatform(providers: () => Promise<Pr
         importSharedCodexThread: params => codex.importSharedCodexThread(params),
         removeSharedCodexThread: (id, written) => codex.removeSharedCodexThread(id, written),
         defaultClaudeConfigDirCandidates,
-        createWorktree, detectCwd, removeWorktreeForSession, suggestWorktreeName: suggestName,
+        createWorktree,
+        detectCwd: (cwd, opts) => detectCwd(cwd, { ...opts, repairSafeDirectory: false }),
+        removeWorktreeForSession,
+        suggestWorktreeName: (baseRepo) => suggestName(baseRepo, {
+          exec: (args, cwd, opts) => readOnlyGitExec(args, cwd, createReadOnlyGitBudget(), opts),
+          ignoreGitErrors: true,
+        }),
         getCacheRoot: images.getCacheRoot,
         getSessionDir: images.getSessionDir,
         removeSessionImages: id => images.removeSession(id),

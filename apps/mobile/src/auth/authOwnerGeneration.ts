@@ -1,4 +1,5 @@
 import { accountVaultKey, type AuthRegion } from '@cindy/auth-client';
+import { endEveryRemoteAccess } from '@cindy/maker-shared/remote-access-scope';
 
 export interface MobileAuthOwnerGeneration {
   readonly accountId: string;
@@ -43,6 +44,7 @@ function publishMobileAuthOwner(
     generation: current.generation + 1,
     ...(switching ? { switching: true as const } : {}),
   };
+  endEveryRemoteAccess();
   for (const listener of listeners) listener();
 }
 

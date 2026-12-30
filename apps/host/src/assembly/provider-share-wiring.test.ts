@@ -16,6 +16,10 @@ import { createHostStandbyMembers } from './provider-share-standby-members.js';
 import { createNodeStandbyFileIo } from './provider-share-standby-file-io.js';
 import { createHostProviderShareEvents } from './provider-share-events.js';
 import { providerShareGuestPeer } from '@cindy/device-link';
+import { generateIdentity } from '@cindy/agent-net-relay';
+import { createHostShareDeletion } from './provider-share-deletion.js';
+import { createRemoteProviderAccessStore } from '../../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
+import type { HostAgentNetShareRoutesInput } from '../agent/wave4/agentNetShareRoutesCore.js';
 import { createRemoteModelAccessStore } from '../../../desktop/src/main/device-link/remoteModelAccessCore.js';
 import { readProviderShareReshares, syncProviderShareReshare, pruneProviderShareReshares } from '../../../desktop/src/main/device-link/providerShareReshareStore.js';
 import { captureSharePolicyRuntime } from '../agent/wave4/providerSharePolicyInputsCore.js';
@@ -69,6 +73,7 @@ interface FixtureExtra {
   guests?: boolean;
   reshareOnly?: boolean;
   extraMember?: boolean;
+  network?: Partial<HostAgentNetShareRoutesInput['network']>;
   recovery?: { timers?: ShareRecoveryRetryTimers; delaysMs?: readonly number[]; maxSignalRetries?: number };
   decide?: Parameters<typeof createHostProviderShareOwnerGate>[0]['decide'];
   abortRuns?: Parameters<typeof createHostProviderShareOwnerGate>[0]['abortRuns'];
@@ -120,11 +125,13 @@ async function fixture(t: TestContext, actions = false, management = false, with
       return Response.json({ shares: [], credential: null });
     }
     if (management && request.method === 'POST') {
-      assert.ok(url.endsWith('/members/member-a/pause'));
+      const removing = url.endsWith('/members/member-a/remove');
+      assert.ok(removing || url.endsWith('/members/member-a/pause'));
       await post.before();
       dispatch?.();
       post.sent++;
-      post.status = 'paused';
+      post.status = removing ? 'removed' : 'paused';
+      if (removing) removedMembers.add('member-a');
       await post.after();
       return Response.json({ memberId: 'member-a', status: post.status });
     }
@@ -366,6 +373,7 @@ async function fixture(t: TestContext, actions = false, management = false, with
           fetch: async () => { throw new Error('unexpected transport'); },
           createWebSocket: () => { throw new Error('unexpected socket'); },
           identityCard: async () => { throw new Error('unexpected identity'); },
+          ...extra.network,
         },
         legacy() { throw new Error('unexpected legacy'); },
         extras: { failed(error) { throw error; }, identityCard: async () => 'synthetic' },
@@ -1602,4 +1610,43 @@ test('recovery retry cancels immediately on offline, hold, authority loss, stop,
     assert.equal('access' in live2.command.lifecycle.guestAccess(guestB), false);
     assert.equal(clock2.scheduled.length, 0);
   }
+});
+
+test('while the encrypted origin cannot be reached, the shares of a deleted provider are still withdrawn from the ordinary one', async t => {
+  const root = generateIdentity('network');
+  const origin = { v: 2 as const, server: PARITY_ENDPOINT, networkId: 'public:test', rootPublicKey: root.signingKey, hostDeviceId: device, region: 'global' as const };
+  const f = await fixture(t, false, true, false, { network: {
+    service: () => ({ ...origin, kind: 'provider-share', resourceId: 'pending-resource' }), encryptedActive: () => true,
+    member: () => ({ base: PARITY_ENDPOINT, rootPublicKey: root.signingKey, certificate: { networkId: 'public:test' } }) as never,
+  } });
+  const store = createRemoteProviderAccessStore({ withAvailabilityPolicyMutation: async (_providerId, work) => work() });
+  await store.setRemoteProviderInvocationEnabled(row.providerId, true);
+  store.stageRemoteProviderAccessClear(row.providerId);
+  await store.setRemoteProviderInvocationEnabled(row.providerId, true);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const deletion = createHostShareDeletion({
+    region: 'global', access: () => store, service: () => f.service, selfDeviceId: () => device, endpoint: () => PARITY_ENDPOINT,
+    pluginOffered: () => true, afterPolicyChanges: work => work(), warn() {},
+  });
+  t.after(() => deletion.close());
+
+  assert.equal(await f.service.start(), false);
+  const live = f.service.current()!;
+  assert.deepEqual([live.reconciled(), deletion.shareAllowed(row.providerId, row.shareId), deletion.legacyAllowed(row.providerId)], [false, false, false]);
+  const registration = { connection: Symbol(), document: 'main', owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal };
+  const input = { action: 'set-member', memberId: 'member-a', status: 'pause' };
+  const prepared = await live.command.local(registration, input.action)!.prepare(input, { registration, signal: registration.signal, assertCurrent() {} });
+  assert.ok('commit' in prepared);
+  await assert.rejects(prepared.commit(() => {}), /Fresh owner list unavailable/);
+  for (const status of ['pause', 'resume']) {
+    const port = live.command.withdrawal!(registration, 'set-member')!;
+    await assert.rejects(async () => port.prepare({ ...input, status }, { registration, signal: registration.signal, assertCurrent() {} }), { code: 'INVALID_PARAMS' }, status);
+  }
+  assert.equal(f.post.sent, 0);
+
+  t.mock.timers.tick(60_000);
+  await waitUntil(() => deletion.legacyAllowed(row.providerId));
+  assert.deepEqual([f.post.sent, [...f.removedMembers]], [1, ['member-a']]);
+  assert.deepEqual([live.reconciled(), deletion.shareAllowed(row.providerId, row.shareId), deletion.linkAllowed(row.providerId)], [false, true, false]);
+  await assert.rejects(deletion.beforeLink(row.providerId, async () => {}), { code: 'DEVICE_LINK_NOT_CONNECTED' });
 });

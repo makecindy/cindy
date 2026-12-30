@@ -1652,6 +1652,18 @@ export class AcpSession {
     if (this.ended || this.closing) throw new Error('ACP session is closed');
     this.assertAccountCurrent?.();
     this.assertOrcaTools();
+    if (opts?.preservePlanMode === true) {
+      const currentPlanMode = this.getPlanMode();
+      if (
+        currentPlanMode !== null &&
+        (typeof opts.planMode !== 'boolean' || opts.planMode !== currentPlanMode)
+      ) {
+        throw new NotSupportedError('preservePlanMode', {
+          supported: false,
+          reason: 'not-implemented',
+        });
+      }
+    }
     const gate = this.turnGate(opts);
     const generation = this.stopGeneration;
     const accepted = this.sendChain.then(async () => {

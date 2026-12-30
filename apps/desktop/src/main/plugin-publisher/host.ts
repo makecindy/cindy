@@ -98,6 +98,7 @@ export function getPluginPublisherConfirmBridge(): PluginPublisherConfirmBridge 
 }
 
 export const {
+  confirmVisibilityChange,
   currentPublisherIdentity,
   currentPublishTargets,
   createPluginPublisherApi,

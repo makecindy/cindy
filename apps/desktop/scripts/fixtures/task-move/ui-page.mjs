@@ -6,7 +6,9 @@ export default {
   real: 'Continue-on-another-computer dialog, the source task banner states and the move dividers',
   notCovered: 'Actual device transport, packing and the target computer. Uses fixture devices and move states.',
   stubs: {
-    'src/renderer/features/bots/useRemoteBots': 'export const useRemoteBots = () => []; export const readRemoteBots = () => [];',
+    'src/renderer/components/chat/GhostToolCard':
+      'export const GhostToolCard = () => null; export const MailCardEditor = () => null; export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle";',
+    'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/features/bots/BotCollaborationCard': 'export const BotTaskCard = () => null; export const BotSessionTaskCard = () => null; export const BotSessionTaskMessageTrace = () => null;',
     'src/renderer/features/learn/LearnStatusCard': 'export const LearnStatusCard = () => null;',
   },
@@ -25,6 +27,8 @@ export default {
     'narrow-dialog': { about: 'Dialog at 320px', viewport: { width: 320, height: 720 } },
     menu: { about: 'Move submenu: projects on this computer, then the other computers (offline one disabled)', data: { view: 'menu' } },
     'running-here': { about: 'Moving a running task to another project on the same computer: wait for this turn or stop it now', data: { view: 'running-here' } },
+    'waiting-in-chat': { about: 'Full conversation view with header inline chip and unobstructed content', data: { view: 'waiting-in-chat' }, viewport: { width: 1280, height: 800 } },
+    'crowded-header': { about: 'Crowded header with project, bot chip, branch, two PRs, right sidebar and pending move chip', data: { view: 'waiting-in-chat', crowded: true }, viewport: { width: 1280, height: 800 } },
     'narrow-running-here': { about: 'The same question at 320px', data: { view: 'running-here' }, viewport: { width: 320, height: 720 } },
     picked: { about: 'Dialog opened from the Move menu for a computer that cannot take the task: it stays chosen with its reason', data: { picked: 'old' } },
   },
@@ -39,6 +43,10 @@ export default {
       await move.hover();
       await move.press('ArrowRight');
       await page.getByRole('menuitem', { name: /Studio/ }).waitFor();
+      return;
+    }
+    if (view === 'waiting-in-chat') {
+      await page.locator('[data-pending-task-move-chip]').waitFor();
       return;
     }
     if (view === 'running-here') {
@@ -75,6 +83,21 @@ export default {
       assert.equal(await (await item('Mac mini')).getAttribute('aria-disabled'), 'true');
       assert.equal(await (await item('MacBook Pro')).count(), 0);
       assert.equal(await (await item('iPhone')).count(), 0);
+      return;
+    }
+    if (ui.data.view === 'waiting-in-chat') {
+      const chip = page.locator('[data-pending-task-move-chip]');
+      await chip.waitFor();
+      const cancel = chip.getByRole('button', { name: await ui.t('taskMove.banner.cancel'), exact: true });
+      assert.equal(await cancel.count(), 1);
+      const [headerBox, chipBox, cancelBox] = await Promise.all([
+        page.locator('header').boundingBox(),
+        chip.boundingBox(),
+        cancel.boundingBox(),
+      ]);
+      assert.ok(headerBox && chipBox && cancelBox);
+      assert.ok(chipBox.x + chipBox.width <= headerBox.x + headerBox.width + 1);
+      assert.ok(cancelBox.x + cancelBox.width <= chipBox.x + chipBox.width + 1);
       return;
     }
     if (ui.data.view === 'running-here') {

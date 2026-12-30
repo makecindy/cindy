@@ -1685,8 +1685,9 @@ export function buildPiSettingsJsonContent(
   const budget = workingContextWindow && workingContextWindow > 0
     ? Math.min(workingContextWindow, effectiveContextWindow) : effectiveContextWindow;
   const nativeReserve = Math.min(PI_NATIVE_DEFAULT_RESERVE_TOKENS, Math.ceil(budget * 0.1));
+  const nativeReserveTakesQuarterOrMore = PI_NATIVE_DEFAULT_RESERVE_TOKENS >= budget / 4;
   const reserveTokens = piCompactionPct === undefined
-    ? budget === effectiveContextWindow && effectiveContextWindow > PI_NATIVE_DEFAULT_RESERVE_TOKENS
+    ? budget === effectiveContextWindow && !nativeReserveTakesQuarterOrMore
       ? undefined
       : Math.max(1, effectiveContextWindow - Math.max(1, budget - nativeReserve))
     : Math.max(1, Math.ceil(effectiveContextWindow - budget * (piCompactionPct / 100)));
@@ -7162,6 +7163,19 @@ export class PiAgent extends BaseAgent {
     const nativeAuthRebuildReason = 'Pi must restart to use the selected provider credentials';
     const findNativeAuthFile = (providers: readonly PiNativeProviderSpec[], sourceId: string | null | undefined) =>
       providers.find(provider => (provider.sourceProviderId ?? provider.id) === sourceId)?.nativeAuth?.file;
+    const samePiRouteSource = (
+      requestedModel: string,
+      requestedProvider: string | null | undefined,
+    ): boolean => {
+      if (requestedModel !== mutableModel) return false;
+      const normalize = (providerId: string | null | undefined, routeModel: string) => {
+        const resolved = providerId === undefined
+          ? (routeModel.startsWith('xai/') ? 'xai' : routeModel.startsWith('chatgpt/') ? 'openai' : null)
+          : providerId;
+        return !resolved || resolved === 'xd' || resolved === PI_PROVIDER_ID ? PI_PROVIDER_ID : resolved;
+      };
+      return normalize(requestedProvider, requestedModel) === normalize(mutableProviderId, mutableModel);
+    };
     const previewPiModelSwitch = async (
       model: string,
       target?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
@@ -7175,7 +7189,7 @@ export class PiAgent extends BaseAgent {
       const requestedProviderId = target && Object.hasOwn(target, 'providerId')
         ? target.providerId
         : mutableProviderId;
-      const sameRoute = model === mutableModel && requestedProviderId === mutableProviderId;
+      const sameRoute = samePiRouteSource(model, requestedProviderId);
       let latestProviders = nativeProviders;
       let latestEnv = nativeEnv;
       const resolveLatestNativeProviders = sessionNativeProviderResolver();
@@ -7371,7 +7385,7 @@ export class PiAgent extends BaseAgent {
       });
       let nextProviders = live?.providers ?? nativeProviders;
       let nextEnv = live?.env ?? nativeEnv;
-      const sameRoute = model === mutableModel && requestedProviderId === mutableProviderId;
+      const sameRoute = samePiRouteSource(model, requestedProviderId);
       const sourceId = requestedProviderId === undefined
         ? (model.startsWith('xai/') ? 'xai' : model.startsWith('chatgpt/') ? 'openai' : null)
         : requestedProviderId;
@@ -8379,9 +8393,14 @@ export class PiAgent extends BaseAgent {
                       });
                     });
                     rejectIfCancelled(sendOpts, 'send');
+                    if (result.noop) {
+                      throw new TurnDispatchRejectedError('Pi had no history it could compact before retrying', {
+                        diagnostic: 'pi-retry-context-compaction-noop',
+                      });
+                    }
                     const after = await readUsage();
                     const remaining = after?.tokens ?? result.estimatedTokensAfter;
-                    if (result.noop || typeof remaining !== 'number' || !Number.isFinite(remaining)
+                    if (typeof remaining !== 'number' || !Number.isFinite(remaining)
                         || remaining < 0 || remaining >= tokens || remaining >= threshold) {
                       throw new TurnDispatchRejectedError('Pi could not free enough context to retry. Compact the task or start a new task.', {
                         diagnostic: 'pi-retry-context-unavailable',
@@ -8431,7 +8450,12 @@ export class PiAgent extends BaseAgent {
                 logPromptResponse(false);
                 throw error;
               });
-              if ((resp.success || managedPackageRoute.accepted) && requestedPlanTurn && armedPlanMode) {
+              if (
+                (resp.success || managedPackageRoute.accepted) &&
+                requestedPlanTurn &&
+                armedPlanMode &&
+                !sendOpts?.preservePlanMode
+              ) {
                 armedPlanMode = false;
                 queue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'pi' });
               }
@@ -9060,6 +9084,17 @@ export class PiAgent extends BaseAgent {
         }
         void scheduleRuntimeCapabilityRefresh('fork');
         return { sdkSessionId: replacement };
+      },
+
+      async getActiveBranchUserEntryIds(): Promise<string[]> {
+        const forkMessages = await proc.request({ type: 'get_fork_messages' });
+        if (!forkMessages.success) {
+          throw new Error(`pi get_fork_messages failed: ${forkMessages.error ?? 'unknown'}`);
+        }
+        const messages = (forkMessages.data as { messages?: Array<{ entryId?: string }> } | undefined)?.messages ?? [];
+        return messages.flatMap((item) =>
+          typeof item?.entryId === 'string' && item.entryId.length > 0 ? [item.entryId] : [],
+        );
       },
 
       async getSessionTree(): Promise<SessionTreeSnapshot> {

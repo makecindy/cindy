@@ -1430,7 +1430,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       retryPlan: (input: unknown) => run('maker:bot-group:plan-retry', () => service.retryPlan!(input)),
       editPlanStep: (input: unknown) => run('maker:bot-group:plan-edit', () => service.editPlanStep!(input)),
       followThread: (input: unknown) => run('maker:chat-server:followThread', () => safe(() => writeNativeThread('followThread', input))),
-      reply: (input: unknown) => run('maker:chat-server:reply', () => safe(() => writeNativeThread('reply', input))),
+      reply: (input: unknown) => run(input && typeof input === 'object' && 'pluginCard' in input ? 'maker:chat-server:reply:v2' : 'maker:chat-server:reply',
+        () => safe(() => writeNativeThread('reply', input))),
       shareToMain: (input: unknown) => run('maker:chat-server:shareToMain', () => safe(() => writeNativeThread('shareToMain', input))),
     };
   }

@@ -7,6 +7,7 @@ import { listHookAgentModels } from '../../desktop/src/main/hook-control/agentMo
 import { createHookBindingStore } from '../../desktop/src/main/hook-control/bindings.js';
 import { createHookDispatcher, type HookDispatcherDeps } from '../../desktop/src/main/hook-control/dispatcher.js';
 import { collectOfficialGroupHistoryImages } from '../../desktop/src/main/hook-control/groupHistoryImages.js';
+import { registerGroupImageReader } from '../../desktop/src/main/hook-control/groupImageBridge.js';
 import { readImProjectCatalog, withoutRemovedProjects } from '../../desktop/src/main/hook-control/projectCatalogCore.js';
 import { createProjectWorkspaceSync, type ProjectWorkspaceSync } from '../../desktop/src/main/hook-control/projectWorkspaceSync.js';
 import { lookupWorkspaces } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
@@ -125,6 +126,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
   let started = false;
   let projectPorts: ReturnType<typeof createHostImProjectPorts> | undefined;
   let uninstallProjectPorts: (() => void) | undefined;
+  let releaseGroupImages: (() => void) | undefined;
   const syncProjectPorts = () => {
     uninstallProjectPorts?.();
     uninstallProjectPorts = projectPorts && started && !runtimeClosed && !projectSyncPaused
@@ -340,7 +342,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
           },
           buildContextPrefix: payload => {
             assertCurrent();
-            return buildGroupContextPrefix(payload, false, {
+            return buildGroupContextPrefix(payload, true, {
               ownerName: connection.ownerDisplayName(payload.externalKey),
             });
           },
@@ -385,6 +387,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       projectSyncPaused = false;
       started = true;
       connection.start();
+      releaseGroupImages ??= registerGroupImageReader(connection.readGroupImage);
       syncProjectPorts();
     },
     async pause() {
@@ -402,6 +405,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       if (closing) return closing;
       runtimeClosed = true;
       projectSyncPaused = true;
+      releaseGroupImages?.();
       syncProjectPorts();
       unsubscribeProjects?.();
       projectSync?.dispose();

@@ -493,7 +493,7 @@ export async function prepareNewSessionCreationForEdit(
         emit();
       }, { maxAttempts: 2 });
     } catch (err) {
-      if (isStaleNewSessionOwnerError(err)) {
+      if (isStaleNewSessionOwnerError(err) || !isTaskOwnerCurrent(task)) {
         cancelStaleOwnerTask(task);
         return null;
       }

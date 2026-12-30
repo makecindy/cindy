@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -5,6 +6,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WechatInboundMessage, WechatPollResult } from '@cindy/wechat-ilink';
+import { isStagedBlobHashRetained } from '../../../cindy-media/blobIngestGate';
 import { createBlobStore } from '../../../cindy-media/blobStore';
 import { createMediaIngest } from '../../../cindy-media/ingestCore';
 import * as ledger from '../../../cindy-media/ledger';
@@ -34,19 +36,21 @@ function openDatabase() {
     .replaceAll('--> statement-breakpoint', ''));
   const failures: Error[] = [];
   const postCommitFailures: Error[] = [];
+  const onBeforeCommit: Array<() => void> = [];
   const db = fakeDb({
     query: (async (q: string, p: unknown[] = []) => sql.prepare(q).all(...p)) as DbClient['query'],
     queryOne: (async (q: string, p: unknown[] = []) => sql.prepare(q).get(...p)) as DbClient['queryOne'],
     exec: (async (q: string, p: unknown[] = []) => sql.prepare(q).run(...p)) as DbClient['exec'],
     tx: (async (name: string, args: unknown) => {
       if (name !== 'wechatCommitPollBatch') return runTx(sql, { name, args } as never);
+      for (const hook of onBeforeCommit) hook();
       if (failures.length) throw failures.shift();
       const result = runTx(sql, { name, args } as never);
       if (postCommitFailures.length) throw postCommitFailures.shift();
       return result;
     }) as DbClient['tx'],
   });
-  return { sql, db, failures, postCommitFailures };
+  return { sql, db, failures, postCommitFailures, onBeforeCommit };
 }
 
 async function setup() {
@@ -218,7 +222,7 @@ it.each([
 
 async function setupWithRealMedia(downloads: Record<string, Uint8Array>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-poll-media-'));
-  const { sql, db, failures, postCommitFailures } = openDatabase();
+  const { sql, db, failures, postCommitFailures, onBeforeCommit } = openDatabase();
   const ledgerDb = drizzle(sql, { schema });
   const blobStore = createBlobStore({ getUserDataDir: () => root });
   const mediaIngest = createMediaIngest({
@@ -279,7 +283,7 @@ async function setupWithRealMedia(downloads: Record<string, Uint8Array>) {
     const unsubscribe = im.onStatusChange(() => { unsubscribe(); resolve(); });
   });
   return {
-    root, sql, ledgerDb, blobStore, failures, postCommitFailures, dispatched,
+    root, sql, ledgerDb, blobStore, failures, postCommitFailures, onBeforeCommit, dispatched,
     message(text: string, mediaRefs: WechatInboundMessage['media'] = []): WechatInboundMessage {
       sequence += 1;
       return { messageId: `message:${sequence}`, senderId: 'owner', contextToken: 'ctx', text, media: mediaRefs, createdAt: Date.now() + sequence };
@@ -374,5 +378,28 @@ it('preserves staged file attachments when poll batch commit outcome is unknown 
     expect(f.stagedFiles()).toHaveLength(1);
     expect(f.dispatched).toHaveLength(1);
     expect(fs.readFileSync(f.dispatched[0]!.attachments[0]!.absPath)).toEqual(docBytes);
+  } finally { await f.close(); }
+});
+
+it('retains staged WeChat media blobs through commitPollBatch and releases them on commit or failure', async () => {
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+  const expectedHash = createHash('sha256').update(pngBytes).digest('hex');
+  const f = await setupWithRealMedia({ image: pngBytes });
+  try {
+    const retainedAtCommit: boolean[] = [];
+    f.onBeforeCommit.push(() => {
+      retainedAtCommit.push(isStagedBlobHashRetained(expectedHash));
+    });
+    f.failures.push(new Error('transient busy'));
+    const batch = [f.message('photo', [{ kind: 'image' }])];
+    await f.deliver(batch);
+    expect(retainedAtCommit).toEqual([true]);
+    expect(isStagedBlobHashRetained(expectedHash)).toBe(false);
+
+    await f.deliver(batch);
+    expect(retainedAtCommit).toEqual([true, true]);
+    expect(isStagedBlobHashRetained(expectedHash)).toBe(false);
+    expect(f.cursor()).toBe('c2');
+    expect(f.dispatched).toHaveLength(1);
   } finally { await f.close(); }
 });

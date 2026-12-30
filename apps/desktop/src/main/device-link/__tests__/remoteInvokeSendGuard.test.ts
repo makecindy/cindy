@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkClient, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, WEB_TUNNEL_CHANNEL, parseProviderSharePeer, providerShareHostPeer, scrubSharedPluginEngineLabel, type InvokeResultPayload } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkClient, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, WEB_TUNNEL_CHANNEL, parseProviderSharePeer, providerShareHostPeer, scrubSharedPluginEngineLabel, isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, type InvokeResultPayload } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isCompanionLiveRead, isMemberLinkInvoke, recoverCompanionRead, recoverMemberInboundLink, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
@@ -36,7 +36,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
   const dependencies = {
     DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isCompanionLiveRead, isMemberLinkInvoke, recoverCompanionRead, recoverMemberInboundLink,
     acceptedHandshakeByPeer: new Map(),
-    parseProviderSharePeer, providerShareHostPeer, logicalPoolShare, receivedHostPeer, scrubSharedPluginEngineLabel,
+    isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, parseProviderSharePeer, providerShareHostPeer, logicalPoolShare, receivedHostPeer, scrubSharedPluginEngineLabel,
     isLiveShareCatalogRead, PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShare: () => null, canCancelCrossRegionInvokeBeforeWrite: () => false,
@@ -883,6 +883,7 @@ it.each([
       invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
       openOutboundLinkViaRemoteDaemon: async () => ({ appVersion: '1', allowlistHash: 'h' }),
       closeOutboundLinkViaRemoteDaemon: () => {},
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY,
       isProviderSharePeer: () => false,
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,
@@ -1078,6 +1079,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
       invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
       openOutboundLinkViaRemoteDaemon: async () => ({ appVersion: '1', allowlistHash: 'h' }),
       closeOutboundLinkViaRemoteDaemon: () => {},
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY,
       isProviderSharePeer: () => false,
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,
@@ -1190,6 +1192,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
       invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
       openOutboundLinkViaRemoteDaemon: async () => ({ appVersion: '1', allowlistHash: 'h' }),
       closeOutboundLinkViaRemoteDaemon: () => {},
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY,
       isProviderSharePeer: () => false,
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,
@@ -1331,6 +1334,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
       openOutboundLinkViaRemoteDaemon: daemonOpenLink,
       invokeOutboundViaRemoteDaemon: daemonInvoke,
       closeOutboundLinkViaRemoteDaemon: () => {},
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY,
       isProviderSharePeer: () => false,
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,

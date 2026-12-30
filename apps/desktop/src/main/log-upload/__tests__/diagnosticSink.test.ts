@@ -115,6 +115,9 @@ describe('diagnosticSink', () => {
     ['DbClient not ready: /Users/alice/.cindy/db?token=secret', 'IPC_ERROR', 'DB_NOT_READY'],
     ['PRIVATE_ALICE failed at /Users/alice?token=secret', 'IPC_ERROR', 'OTHER'],
     ['[INVALID_PARAMS] PRIVATE_ALICE /Users/alice', 'INVALID_PARAMS', 'OTHER'],
+    ["[NOT_FOUND] no local IPC handler for channel 'private:alice'", 'NOT_FOUND', 'NO_LOCAL_HANDLER'],
+    ['[NOT_FOUND] Session does not exist', 'NOT_FOUND', 'SESSION_NOT_FOUND'],
+    ['[NOT_FOUND] Session does not exist PRIVATE_ALICE', 'NOT_FOUND', 'OTHER'],
     ['PRIVATE_SERVICE_ERROR_ALICE', 'IPC_ERROR', 'OTHER'],
     ['privateSERVICE_ERRORalice', 'IPC_ERROR', 'OTHER'],
     [`${'private '.repeat(18)}xy SERVICE_ERROR_ALICE`, 'IPC_ERROR', 'OTHER'],
@@ -179,13 +182,43 @@ describe('diagnosticSink', () => {
     expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|Users|secret|alice|maker:schedule|private:unlisted|not allowed/);
   });
 
+  it('separates where a busy failure came from without keeping its text', () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    const cases: Array<[string | undefined, string]> = [
+      ['local remote invoke queue is full', 'LOCAL_QUEUE_FULL'],
+      ['remote invoke expired before dispatch', 'LOCAL_QUEUE_EXPIRED'],
+      ['[DEVICE_LINK_BUSY] remote invoke expired before dispatch', 'LOCAL_QUEUE_EXPIRED'],
+      ['remote invoke expired across system suspend', 'SYSTEM_SUSPEND'],
+      ['background refresh paused while checking relay connectivity', 'RELAY_PROBE_PAUSE'],
+      ['request expired before socket write within 10000ms', 'EXPIRED_BEFORE_WRITE'],
+      ['reliable transport buffer is full for peer a1b2c3d4', 'PEER_SEND_BUFFER_FULL'],
+      ['websocket send buffer is full', 'SOCKET_SEND_BUFFER_FULL'],
+      ['relay frame burst budget is full', 'SOCKET_SEND_BUFFER_FULL'],
+      ['Agent-Net session send backlog is full', 'SESSION_SEND_BUFFER_FULL'],
+      ['invoke expired before session dispatch', 'SESSION_QUEUE_EXPIRED'],
+      ['remote invoke execution queue is full', 'REMOTE_EXECUTION_QUEUE_FULL'],
+      ['remote invoke execution queue is full PRIVATE_ALICE', 'OTHER'],
+      ['PRIVATE_ALICE for peer a1b2c3d4', 'OTHER'],
+      [undefined, 'OTHER'],
+    ];
+    for (const [rawError] of cases) {
+      recordSyncDiagnostic({ operation: 'invoke', channel: 'local-db:sessions:list', code: 'BACKPRESSURE', rawError });
+    }
+    const events = recorder.mock.calls.map(([event]) => event);
+    expect(events.map(event => [event.code, event.meta.reason, event.meta.code]))
+      .toEqual(cases.map(([, cause]) => ['SYNC_BACKPRESSURE', 'BACKPRESSURE', cause]));
+    expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|a1b2c3d4|expired before|is full/);
+  });
+
   const UNREACHABLE = 'peer is listed online but could not be reached yet';
 
   it('separates a listed peer that cannot be dialed from a local link that is down', () => {
     const recorder = vi.fn();
     setStructuredDiagnosticRecorder(recorder);
     const dial = { reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 37, relay: 'udp', otherPeerLinked: true } as const;
-    for (const rawError of [UNREACHABLE, `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE}`, 'not connected to relay', `${UNREACHABLE} /Users/alice`]) {
+    for (const rawError of [UNREACHABLE, `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE}`,
+      `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE} (request not sent)`, 'not connected to relay', `${UNREACHABLE} /Users/alice`]) {
       recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'NOT_CONNECTED', rawError, dial });
     }
     const metas = recorder.mock.calls.map(([event]) => event.meta);
@@ -194,7 +227,7 @@ describe('diagnosticSink', () => {
       ...base, code: 'PEER_UNREACHABLE', phase: 'NATIVE_CONNECT_TIMEOUT', disposition: 'relay-udp',
       connection: 'other-peer-linked', attempt: 20,
     };
-    expect(metas).toEqual([unreachable, unreachable, { ...base, code: 'LOCAL_LINK_DOWN' }, { ...base, code: 'OTHER' }]);
+    expect(metas).toEqual([unreachable, unreachable, unreachable, { ...base, code: 'LOCAL_LINK_DOWN' }, { ...base, code: 'OTHER' }]);
   });
 
   it.each([
