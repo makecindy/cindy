@@ -51,6 +51,7 @@ import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
 import { createHostSharedTaskNetworkPorts } from '../../agent/wave4/sharedTaskSelectionCore.js';
+import { readSharedTaskQueueItem } from '../../agent/sharedTaskInputCore.js';
 import { taskArrival } from '../../agent/wave4/taskArrivalCore.js';
 import { taskTurns } from '../../agent/wave4/taskWaitingCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
@@ -960,11 +961,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
           credentials: authorize => s.captureOwnerCredentials?.('codec', authorize) ?? null,
           serverApi: s.serverApi,
         }),
-        queue: (sessionId, clientId) => {
-          const items = queue?.projection?.(sessionId)?.items;
-          const item = Array.isArray(items) ? items.find((entry: { clientId?: unknown }) => entry?.clientId === clientId) : undefined;
-          return item as ReturnType<NonNullable<NonNullable<BatchTwoPorts['taskSharing']>['sharedTasks']>['queue']>;
-        },
+        queue: (sessionId, clientId) => readSharedTaskQueueItem(queue?.projection?.(sessionId)?.pendingQueue, sessionId, clientId),
         interaction: requestId => {
           const match = s.interactionBroker?.findPending?.(requestId);
           if (!match) return undefined;
