@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import { expect, it, vi } from 'vitest';
+import { assert, expect, it, vi } from 'vitest';
 import {
   composerImagePreviewUrl, isLargeImage, LARGE_IMAGE_MAX_PIXELS, parseComposerImagePreview,
 } from '../../../shared/composerImagePreview';
@@ -90,6 +90,7 @@ it('preserves transparent pixels and rejects animation in the isolated renderer'
   const bytes = await sharp({ create: { width: 640, height: 320, channels: 4, background: '#aa550080' } })
     .png().toBuffer();
   const result = await renderLargeImage({ bytes, memoryLimit: 1024 ** 3 });
+  assert(result !== 'original');
   for (const image of [result.thumb, result.hover, result.fit]) {
     const { data, info } = await sharp(image).raw().toBuffer({ resolveWithObject: true });
     expect(info.channels).toBe(4);
@@ -106,11 +107,13 @@ it('decodes once into three bounded previews and crops rotated edge tiles in sou
     .jpeg().withMetadata({ orientation: 6 }).toBuffer();
   const request = { bytes: input, memoryLimit: 1024 ** 3 };
   const result = await renderLargeImage(request);
+  assert(result !== 'original');
   for (const [image, height] of [[result.thumb, 256], [result.hover, 1024], [result.fit, 2048]] as const) {
     expect(await sharp(image).metadata()).toMatchObject({ format: 'webp', width: height / 2, height });
   }
   const detail = { level: 0, x: 2, y: 4, columns: 1, rows: 1 };
   const edge = await renderLargeImage({ ...request, detail });
+  assert(edge !== 'original');
   expect(await sharp(edge.fit).metadata()).toMatchObject({ width: 176, height: 352 });
   await expect(renderLargeImage({ ...request, detail: { ...detail, x: 3 } })).rejects.toThrow('Empty image region');
 });
@@ -148,4 +151,58 @@ it('keeps the original full-decode guard for other formats and caps an abundant 
   expect(await previews.request('jpg', 'thumb', jpeg, pixels, fresh, signal)).toEqual(success.thumb);
   expect(render.mock.calls[0][0].memoryLimit).toBe(256 * mib + 8 * pixels);
   expect(await previews.request('png', 'fit', bytes, pixels, fresh, signal)).toEqual(success.fit);
+});
+
+it('releases queued byte reservations immediately without freeing an active decode prematurely', async () => {
+  const gate = Promise.withResolvers<LargeImageResult>();
+  const render = vi.fn<LargeImageRenderer>().mockReturnValueOnce(gate.promise).mockResolvedValue(success);
+  const previews = createLargeImagePreviews(render, plenty);
+  const input = Buffer.alloc(17 * 1024 ** 2);
+  const controllers = Array.from({ length: 8 }, () => new AbortController());
+  const request = (index: number) => previews.request(String(index), 'fit', input, pixels, fresh, controllers[index].signal);
+  const first = request(0);
+  const queued = controllers.slice(1, 7).map((_, index) => request(index + 1));
+  await Promise.resolve();
+  expect(request(7)).toBeNull();
+  for (const controller of controllers.slice(1, 7)) controller.abort();
+  const replacement = request(7);
+  expect(replacement).not.toBeNull();
+  expect(await Promise.all(queued)).toEqual(Array(6).fill(undefined));
+  controllers[0].abort();
+  expect(render.mock.calls[0][1].aborted).toBe(true);
+  expect(render).toHaveBeenCalledTimes(1);
+  gate.resolve(success);
+  expect(await first).toBeUndefined();
+  expect(await replacement).toEqual(success.fit);
+  expect(render).toHaveBeenCalledTimes(2);
+  expect(previews.get('0', 'fit')).toBeUndefined();
+});
+
+it('keeps independent subscriptions even when two requests share a stale predicate', async () => {
+  const gate = Promise.withResolvers<LargeImageResult>();
+  const render = vi.fn<LargeImageRenderer>(() => gate.promise);
+  const previews = createLargeImagePreviews(render, plenty);
+  const a = new AbortController();
+  const b = new AbortController();
+  const first = previews.request(url, 'thumb', bytes, pixels, fresh, a.signal);
+  const second = previews.request(url, 'fit', bytes, pixels, fresh, b.signal);
+  await Promise.resolve();
+  a.abort();
+  expect(render.mock.calls[0][1].aborted).toBe(false);
+  gate.resolve(success);
+  expect(await first).toBeUndefined();
+  expect(await second).toEqual(success.fit);
+});
+
+it('never returns passthrough bytes for a detail tile or below the full decode budget', async () => {
+  const render = vi.fn<LargeImageRenderer>().mockResolvedValue('original');
+  const jpeg = Buffer.from([0xff, 0xd8]);
+  const signal = new AbortController().signal;
+  const low = createLargeImagePreviews(render, () => 900 * 1024 ** 2);
+  expect(await low.request('low', 'fit', jpeg, pixels, fresh, signal)).toBeUndefined();
+  const previews = createLargeImagePreviews(render, plenty);
+  const tile = { x: 0, y: 0, columns: 1, rows: 1, level: 0 };
+  expect(await previews.request('tile', tile, jpeg, pixels, fresh, signal)).toBeUndefined();
+  expect(await previews.request('hdr', 'fit', jpeg, pixels, fresh, signal)).toEqual({ original: jpeg });
+  expect(previews.get('hdr', 'fit')).toBeUndefined();
 });

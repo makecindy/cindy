@@ -7,7 +7,7 @@ import { i18n } from '@/i18n';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { AttachmentCollectionPreview } from '@/components/chat/AttachmentCollection';
 import { galleryImagePreviewItem } from '@/components/chat/ImageGalleryContext';
-import { LargeImageDetail, visibleDetail } from '@/components/chat/LargeImageDetail';
+import { LargeImageDetail, visibleDetails } from '@/components/chat/LargeImageDetail';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
@@ -128,6 +128,17 @@ describe('ImageLightbox annotate mode', () => {
     await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(src + query));
   });
 
+  it('opens the image menu when the hit falls in a detail cutout', async () => {
+    const readImagePreviewSize = vi.fn(async () => ({ width: 4096, height: 4096 }));
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, readImagePreviewSize });
+    const src = 'cindy-media://blobs/' + 'b'.repeat(64) + '.png';
+    render(<ImageLightbox src={src} onClose={vi.fn()} />);
+    await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(src + '?composer-preview=fit'));
+    loadImage(lightboxImage());
+    fireEvent.contextMenu(lightboxImage().parentElement!, { clientX: 50, clientY: 80 });
+    expect(await screen.findByText(label('chat.media.copyImage'))).toBeTruthy();
+  });
+
   it('never mounts the original while probing a huge image and saves marks in original coordinates', async () => {
     const read = Promise.withResolvers<{ width: number; height: number }>();
     const readImagePreviewSize = vi.fn(() => read.promise);
@@ -151,7 +162,7 @@ describe('ImageLightbox annotate mode', () => {
     });
   });
 
-  it('waits until zoom settles and drops pending work when dragging or closing', () => {
+  function detailView() {
     vi.useFakeTimers();
     const image = document.createElement('img');
     const overlay = document.createElement('div');
@@ -164,13 +175,18 @@ describe('ImageLightbox annotate mode', () => {
       source, size, viewport, image: { current: image }, overlay: { current: overlay },
       scale: 4, translate: { x: 0, y: 0 }, dragging: false,
     };
+    return { image, props, read };
+  }
+
+  it('waits until zoom settles and drops pending work when dragging or closing', () => {
+    const { props, read } = detailView();
     const view = render(<LargeImageDetail {...props} />);
     act(() => vi.advanceTimersByTime(120));
     view.rerender(<LargeImageDetail {...props} scale={6} />);
     act(() => vi.advanceTimersByTime(149));
     expect(read).not.toHaveBeenCalled();
     act(() => vi.advanceTimersByTime(1));
-    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(source + '?composer-preview=detail-0-2-8-3-2');
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(props.source + '?composer-preview=detail-0-2-8-3-2');
     view.rerender(<LargeImageDetail {...props} dragging />);
     expect(view.container.querySelector('img')).toBeNull();
     view.rerender(<LargeImageDetail {...props} />);
@@ -179,14 +195,134 @@ describe('ImageLightbox annotate mode', () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it('measures the final zoom after a slow transform and drops superseded measurements', async () => {
+    const { props, image, read } = detailView();
+    const container = document.createElement('div');
+    container.append(image);
+    const first = Promise.withResolvers<void>();
+    const next = Promise.withResolvers<void>();
+    Object.defineProperty(container, 'getAnimations', {
+      value: vi.fn()
+        .mockReturnValueOnce([{ transitionProperty: 'transform', finished: first.promise }])
+        .mockReturnValueOnce([{ transitionProperty: 'transform', finished: next.promise }]),
+    });
+    const view = render(<LargeImageDetail {...props} />);
+    act(() => vi.advanceTimersByTime(150));
+    expect(read).not.toHaveBeenCalled();
+    view.rerender(<LargeImageDetail {...props} scale={6} />);
+    act(() => vi.advanceTimersByTime(150));
+    await act(async () => first.resolve());
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => next.resolve());
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector('img')?.src).toContain('detail-0-2-8-3-2');
+  });
+
+  it('does not clip the opaque JPEG base when the detail loads', () => {
+    const { image, props } = detailView();
+    const view = render(<LargeImageDetail {...props} />);
+    act(() => vi.advanceTimersByTime(150));
+    fireEvent.load(view.container.querySelector('img')!);
+    expect(image.style.clipPath).toBeFalsy();
+    expect(view.container.querySelector('img')?.style.visibility).toBe('visible');
+  });
+
+  it.each(['png', 'webp'])('cuts out the base only after each %s tile loads and restores it on drag and close', extension => {
+    const { image, props } = detailView();
+    props.source = props.source.replace('.jpg', '.' + extension);
+    const viewport = { width: 3840, height: 800 };
+    vi.mocked(props.overlay.current.getBoundingClientRect).mockReturnValue({ ...viewport, left: 0, top: 0 } as DOMRect);
+    const view = render(<LargeImageDetail {...props} viewport={viewport} />);
+    act(() => vi.advanceTimersByTime(150));
+    const tile = view.container.querySelector('img')!;
+    expect(tile.style.visibility).toBe('hidden');
+    expect(image.style.clipPath).toBeFalsy();
+    fireEvent.load(tile);
+    expect(tile.style.visibility).toBe('visible');
+    expect(image.style.clipPath).toContain('polygon(evenodd,');
+    expect(image.style.clipPath.split(', ')).toHaveLength(12);
+    const second = view.container.querySelectorAll('img')[1];
+    expect(second.style.visibility).toBe('hidden');
+    fireEvent.load(second);
+    expect(image.style.clipPath.split(', ')).toHaveLength(18);
+    view.rerender(<LargeImageDetail {...props} dragging />);
+    expect(image.style.clipPath).toBeFalsy();
+    view.rerender(<LargeImageDetail {...props} />);
+    act(() => vi.advanceTimersByTime(150));
+    fireEvent.load(view.container.querySelector('img')!);
+    expect(image.style.clipPath).toBeTruthy();
+    view.unmount();
+    expect(image.style.clipPath).toBeFalsy();
+  });
+
+  it('retries a failed tile after returning to the same view without looping while idle', () => {
+    const { image, props } = detailView();
+    const view = render(<LargeImageDetail {...props} />);
+    act(() => vi.advanceTimersByTime(150));
+    const first = view.container.querySelector('img')!;
+    fireEvent.error(first);
+    expect(image.style.clipPath).toBeFalsy();
+    view.rerender(<LargeImageDetail {...props} size={{ ...props.size }} translate={{ ...props.translate }} />);
+    act(() => vi.advanceTimersByTime(60000));
+    expect(view.container.querySelector('img')).toBeNull();
+    view.rerender(<LargeImageDetail {...props} scale={1} />);
+    view.rerender(<LargeImageDetail {...props} />);
+    act(() => vi.advanceTimersByTime(150));
+    const retry = view.container.querySelector('img')!;
+    expect(retry.src).toBe(first.src);
+    fireEvent.error(retry);
+    view.rerender(<LargeImageDetail {...props} translate={{ x: 1, y: 0 }} />);
+    act(() => vi.advanceTimersByTime(150));
+    const recovered = view.container.querySelector('img')!;
+    expect(recovered.src).toBe(first.src);
+    fireEvent.load(recovered);
+    expect(recovered.style.visibility).toBe('visible');
+  });
+
+  it('leaves original-sized animated and HDR images unobscured', () => {
+    const { image, props, read } = detailView();
+    Object.defineProperties(image, {
+      naturalWidth: { value: props.size.width }, naturalHeight: { value: props.size.height },
+    });
+    const view = render(<LargeImageDetail {...props} />);
+    act(() => vi.advanceTimersByTime(150));
+    expect(read).not.toHaveBeenCalled();
+    expect(view.container.querySelector('img')).toBeNull();
+    expect(image.style.clipPath).toBeFalsy();
+  });
+
   it('only requests higher resolution for the on-screen area and bounds the tile count', () => {
     const size = { width: 12884, height: 23635 };
     const viewport = { left: 0, top: 0, width: 1280, height: 800 };
     const image = { ...size, left: -1024, top: -4096 };
-    expect(visibleDetail(size, image, viewport, 1)).toEqual({ level: 0, x: 2, y: 8, columns: 3, rows: 2 });
-    expect(visibleDetail(size, viewport, viewport, 1)).toBeNull();
-    expect(visibleDetail(size, { ...image, top: 850 }, viewport, 2)).toBeNull();
-    expect(visibleDetail(size, image, { ...viewport, width: 4500 }, 2)?.columns).toBeLessThanOrEqual(4);
+    expect(visibleDetails(size, image, viewport, 1)).toEqual([{ level: 0, x: 2, y: 8, columns: 3, rows: 2 }]);
+    expect(visibleDetails(size, viewport, viewport, 1)).toEqual([]);
+    expect(visibleDetails(size, { ...image, top: 850 }, viewport, 2)).toEqual([]);
+    const wide = visibleDetails(size, image, { ...viewport, width: 4500 }, 2);
+    expect(wide).toHaveLength(3);
+    expect(wide.every(tile => tile.columns <= 4 && tile.level === 0)).toBe(true);
+    expect(visibleDetails(size, image, { ...size, left: -1024, top: -4096 }, 1).length).toBeLessThanOrEqual(16);
+  });
+
+  it('covers every visible 4K pixel at native resolution in non-overlapping bounded requests', () => {
+    const size = { width: 4096, height: 4096 };
+    const image = { ...size, left: -128, top: -968 };
+    const viewport = { left: 0, top: 0, width: 3840, height: 2160 };
+    const tiles = visibleDetails(size, image, viewport, 1);
+    expect(tiles).toHaveLength(4);
+    const covered: string[] = [];
+    for (const tile of tiles) {
+      expect(tile.level).toBe(0);
+      expect(tile.columns).toBeLessThanOrEqual(4);
+      expect(tile.rows).toBeLessThanOrEqual(4);
+      for (let x = 0; x < tile.columns; x++) {
+        for (let y = 0; y < tile.rows; y++) covered.push([tile.x + x, tile.y + y].join(','));
+      }
+    }
+    expect(covered).toHaveLength(48);
+    for (let x = 0; x < 8; x++) {
+      for (let y = 1; y <= 6; y++) expect(covered).toContain([x, y].join(','));
+    }
   });
 
   it('keeps image clicks open and closes once for repeated background clicks', () => {
@@ -644,8 +780,8 @@ describe('ImageLightbox send to chat', () => {
     ['adds the image to the task the draft moved to', () => moveDraftToSession(NEW_MAKER_DRAFT_KEY, taskId, null), 1],
   ])('%s while the image is being stored', async (_result, changeDraft, count) => {
     setDraftRightSidebarComposerKey(NEW_MAKER_DRAFT_KEY);
-    let finishStoring = (_media: typeof sentMedia) => {};
-    const cacheMediaForSession = vi.fn(() => new Promise<typeof sentMedia>((resolve) => { finishStoring = resolve; }));
+    const { promise, resolve: finishStoring } = Promise.withResolvers<typeof sentMedia>();
+    const cacheMediaForSession = vi.fn(() => promise);
     vi.stubGlobal('electronAPI', { cacheMediaForSession });
     const added = vi.spyOn(toast, 'success');
     render(<ImageLightbox src={SRC} sessionId={projectSidebarId} onClose={vi.fn()} />);

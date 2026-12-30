@@ -13,7 +13,7 @@ function requireScan(ok: unknown): asserts ok {
 export function isProgressive444(meta: Metadata) {
   return meta.format === 'jpeg' && meta.isProgressive && meta.depth === 'uchar' &&
     meta.chromaSubsampling === '4:4:4' && meta.space === 'srgb' && meta.channels === 3 &&
-    !meta.hasProfile && (meta.orientation ?? 1) === 1;
+    (meta.orientation ?? 1) === 1;
 }
 
 function readHuffmanTables(segment: Uint8Array, tables: Map<number, Uint16Array>) {
@@ -159,7 +159,7 @@ function decodeBlocks(bytes: Uint8Array, meta: Metadata) {
 
 export function progressiveJpegPreview(bytes: Uint8Array, meta: Metadata) {
   const pixels = meta.width * meta.height;
-  if (!isProgressive444(meta) || pixels < LARGE_IMAGE_PIXELS || pixels > LARGE_IMAGE_MAX_PIXELS ||
+  if (!isProgressive444(meta) || meta.hasProfile || pixels < LARGE_IMAGE_PIXELS || pixels > LARGE_IMAGE_MAX_PIXELS ||
       Math.max(meta.width, meta.height) < MIN_LONG_EDGE_FOR_EIGHTH_SCALE || Math.min(meta.width, meta.height) < 8) return null;
   try {
     return decodeBlocks(bytes, meta);

@@ -848,6 +848,7 @@ function ImageLightboxContent({
     try {
       e.currentTarget.setPointerCapture?.(e.pointerId);
     } catch {
+      return;
     }
   }
 
@@ -1514,6 +1515,12 @@ function ImageLightboxContent({
         onPointerCancel={isAnnotating ? handleAnnotatePointerCancel : undefined}
         onLostPointerCapture={isAnnotating ? handleAnnotatePointerUp : undefined}
         onDoubleClick={isAnnotating ? handleAnnotateDoubleClick : handleImageDoubleClick}
+        onContextMenu={(e) => {
+          if (!hasAnyAction || isAnnotating) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setMenuPos({ x: e.clientX, y: e.clientY });
+        }}
       >
         <img
           key={`${retryVersion}:${itemImage.revision}:${previewImgSrc === undefined}`}
@@ -1535,12 +1542,6 @@ function ImageLightboxContent({
             const size = largeSize ? orientedSize(largeSize, natural) : natural;
             setLoadFailed(null);
             setNaturalSize({ src: currentSrc, w: size.width, h: size.height });
-          }}
-          onContextMenu={(e) => {
-            if (!hasAnyAction || isAnnotating) return;
-            e.preventDefault();
-            e.stopPropagation();
-            setMenuPos({ x: e.clientX, y: e.clientY });
           }}
           onError={() => {
             const sourceUrl = currentItem.annotationSourceUrl;

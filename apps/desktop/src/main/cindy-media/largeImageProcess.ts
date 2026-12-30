@@ -1,8 +1,9 @@
 import sharp from 'sharp';
 import {
   COMPOSER_IMAGE_PREVIEW_LONG_EDGE, LARGE_IMAGE_FIT_EDGE, LARGE_IMAGE_MAX_PIXELS,
-  LARGE_IMAGE_THUMB_EDGE, detailRegion, type ImageDetail,
+  LARGE_IMAGE_THUMB_EDGE, detailRegion, isLargeImage, type ImageDetail,
 } from '../../shared/composerImagePreview.js';
+import { hdrTransferOf, readIccCicp, readPngHdrChunks } from '../hdrAvatarToSdr.js';
 import { fullDecodeBytes, progressiveDetailBytes, RENDER_OVERHEAD } from './largeImageMemory.js';
 import { isProgressive444, progressiveJpegPreview } from './progressiveJpeg.js';
 
@@ -24,14 +25,22 @@ export interface LargeImageResult {
   thumb?: Uint8Array;
 }
 
-export async function renderLargeImage({ bytes, detail, memoryLimit }: LargeImageRequest): Promise<LargeImageResult> {
+export async function renderLargeImage({ bytes, detail, memoryLimit }: LargeImageRequest): Promise<LargeImageResult | 'original'> {
   const input = sharp(bytes, { limitInputPixels: LARGE_IMAGE_MAX_PIXELS, sequentialRead: true });
   const metadata = await input.metadata();
-  if (!['jpeg', 'png', 'webp'].includes(metadata.format) || (metadata.pages ?? 1) > 1) {
-    throw new Error('Unsupported large image');
-  }
+  if (!['jpeg', 'png', 'webp'].includes(metadata.format)) throw new Error('Unsupported large image');
   if (memoryLimit < RENDER_OVERHEAD) throw new InsufficientMemory();
   const fullLimit = fullDecodeBytes(metadata.width * metadata.height, detail);
+  const png = metadata.format === 'png'
+    ? readPngHdrChunks(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)) : null;
+  const animated = png?.animated || (metadata.pages ?? 1) > 1;
+  const hdr = hdrTransferOf(png?.cicp ?? null) || hdrTransferOf(readIccCicp(metadata.icc)) ||
+    (metadata.format === 'jpeg' && metadata.gainMap);
+  if (animated || hdr) {
+    if (detail || !isLargeImage(metadata)) throw new Error('Unsupported large image');
+    if (memoryLimit < fullLimit) throw new InsufficientMemory();
+    return 'original';
+  }
   const image = input.autoOrient();
   if (detail) {
     const { width, height } = metadata.autoOrient;

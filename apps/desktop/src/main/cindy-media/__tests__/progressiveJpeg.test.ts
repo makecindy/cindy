@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import { expect, it } from 'vitest';
+import { assert, expect, it } from 'vitest';
 import { fullDecodeBytes, progressiveDetailBytes, RENDER_OVERHEAD } from '../largeImageMemory';
 import { renderLargeImage } from '../largeImageProcess';
 import { progressiveJpegPreview } from '../progressiveJpeg';
@@ -30,6 +30,7 @@ function progressiveFixture(width = 18435, height = 958) {
 it('produces the same three WebPs as native 1/8 decoding with partial edge blocks and a restricted budget', async () => {
   const { bytes } = progressiveFixture();
   const result = await renderLargeImage({ bytes, memoryLimit: RENDER_OVERHEAD });
+  assert(result !== 'original');
   const { data, info } = await sharp(bytes).resize(2048, 2048, { fit: 'inside' }).raw().toBuffer({ resolveWithObject: true });
   const image = () => sharp(data, { raw: info });
   expect(Buffer.from(result.fit).equals(await image().webp({ quality: 86 }).toBuffer())).toBe(true);
@@ -69,6 +70,7 @@ it('does not silently upgrade a limited request to full decode for a different s
   bytes[start - 1] = 1;
   await expect(renderLargeImage({ bytes, memoryLimit: RENDER_OVERHEAD })).rejects.toThrow('Insufficient image decode budget');
   const result = await renderLargeImage({ bytes, memoryLimit: fullDecodeBytes(width * height) });
+  assert(result !== 'original');
   expect(await sharp(result.fit).metadata()).toMatchObject({ width: 2048 });
 });
 
@@ -80,7 +82,33 @@ it('budgets the aligned coefficient planes and the actual crop before requesting
   expect(limit).toBe(RENDER_OVERHEAD + 18440 * 960 * 6 + 4 * 512 * 512);
   expect(limit).toBeLessThan(fullDecodeBytes(width * height, detail));
   await expect(renderLargeImage({ bytes, detail, memoryLimit: limit - 1 })).rejects.toThrow('Insufficient image decode budget');
-  const { fit } = await renderLargeImage({ bytes, detail, memoryLimit: limit });
+  const result = await renderLargeImage({ bytes, detail, memoryLimit: limit });
+  assert(result !== 'original');
+  const { fit } = result;
   const expected = await sharp(bytes).extract({ left: 1024, top: 0, ...crop }).webp({ quality: 90 }).toBuffer();
   expect(Buffer.from(fit).equals(expected)).toBe(true);
+});
+
+it('uses the crop budget for an ICC-tagged progressive JPEG without bypassing native colour conversion', async () => {
+  const { bytes, width, height } = progressiveFixture();
+  const sample = await sharp({ create: { width: 1, height: 1, channels: 3, background: 'black' } })
+    .withIccProfile('srgb').jpeg().toBuffer();
+  const { icc } = await sharp(sample).metadata();
+  assert(icc);
+  const profile = Buffer.concat([Buffer.from('ICC_PROFILE\0'), Buffer.from([1, 1]), icc]);
+  const length = profile.length + 2;
+  const input = Buffer.concat([bytes.subarray(0, 2), Buffer.from([255, 226, length >> 8, length]), profile, bytes.subarray(2)]);
+  const meta = await sharp(input).metadata();
+  expect(meta.hasProfile).toBe(true);
+  expect(progressiveJpegPreview(input, meta)).toBeNull();
+  const detail = { level: 0, x: 2, y: 0, columns: 1, rows: 1 };
+  const region = { left: 1024, top: 0, width: 512, height: 512 };
+  const memoryLimit = progressiveDetailBytes(width, height, region);
+  expect(memoryLimit).toBeLessThan(fullDecodeBytes(width * height, detail));
+  await expect(renderLargeImage({ bytes: input, detail, memoryLimit: memoryLimit - 1 }))
+    .rejects.toThrow('Insufficient image decode budget');
+  const result = await renderLargeImage({ bytes: input, detail, memoryLimit });
+  assert(result !== 'original');
+  const expected = await sharp(input).extract(region).webp({ quality: 90 }).toBuffer();
+  expect(Buffer.from(result.fit).equals(expected)).toBe(true);
 });

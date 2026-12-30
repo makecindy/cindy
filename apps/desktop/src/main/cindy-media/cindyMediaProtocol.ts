@@ -40,7 +40,7 @@ async function readComposerPreview(
   const { buffer, mimeType } = original;
   const size = probeImageSize(buffer);
   if (size && isLargeImage(size)) {
-    return { deferred: large.request(cacheKey, kind, buffer, size.width * size.height, stale, signal) };
+    return { mimeType, deferred: large.request(cacheKey, kind, buffer, size.width * size.height, stale, signal) };
   }
   if (!size || typeof kind !== 'string') return null;
   if (kind === 'fit' || buffer.length > THUMB_INPUT_MAX_BYTES) return original;
@@ -116,13 +116,13 @@ export function registerCindyMediaProtocolHandler(
           else activePreviews--;
         }
         if (!result || stale()) return new Response(null, { status: 403 });
-        const buffer = 'deferred' in result ? await result.deferred : result.buffer;
+        const data = 'deferred' in result ? await result.deferred : result.buffer;
         if (stale()) return new Response(null, { status: 403 });
-        if (!buffer) return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+        if (!data) return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
         void ledger.touchBlob(blob.hash);
         return buildRangedMediaResponse({
-          buffer,
-          mimeType: 'deferred' in result ? 'image/webp' : result.mimeType,
+          buffer: Buffer.isBuffer(data) ? data : data.original,
+          mimeType: 'deferred' in result && Buffer.isBuffer(data) ? 'image/webp' : result.mimeType,
           rangeHeader: request.headers.get('range'),
           cacheControl: typeof kind === 'string' ? 'public, max-age=31536000, immutable' : 'no-store',
         });
