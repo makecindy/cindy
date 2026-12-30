@@ -5956,7 +5956,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   it('refreshes Pi Fast state from the runtime store when the final profile refresh fails', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     let failRead = false;
-    let runtimeFast: boolean | 'ultrafast' = true;
+    let runtimeFast = true;
     Object.assign(harness.session, { agentKind: 'pi', model: 'fallback-model' });
     mocks.getSessionFastMode.mockImplementation(() => runtimeFast);
     mocks.getSessionProvider.mockReturnValue('byom-a');
