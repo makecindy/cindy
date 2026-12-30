@@ -12445,6 +12445,9 @@
         "keepCurrent": "Manter a visibilidade atual",
         "requireOne": "Escolha pelo menos um departamento ou membro",
         "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
+        "payloadTooLarge": "A lista de visibilidade ultrapassa 512 KiB. Remova alguns itens e tente novamente.",
+        "previousPage": "Página anterior",
+        "nextPage": "Próxima página",
         "notFound": "Não encontrado",
         "ambiguous": "Várias pessoas têm esse nome. Escolha no seletor.",
         "unresolvedLabel": "Nomes não encontrados",
@@ -12517,6 +12520,7 @@
         "server": "Erro do servidor. Tente novamente mais tarde.",
         "network": "Falha na conexão. Verifique a rede e a URL."
       },
+      "headersUnreadable": "Não é possível ler os cabeçalhos salvos neste dispositivo. Edite para reinserir os cabeçalhos ou exclua este servidor.",
       "editAria": "Editar",
       "deleteAria": "Excluir",
       "addCustom": {
@@ -12542,6 +12546,7 @@
         "tokenSaved": "Salvo",
         "tokenHelp": "Usado para autenticação: Claude o envia como um cabeçalho Authorization: Bearer; Codex só oferece suporte à autenticação Bearer.",
         "headers": "Cabeçalhos (opcional)",
+        "headersUnreadableHelp": "Não é possível ler os cabeçalhos salvos neste dispositivo. Insira novos cabeçalhos e salve para substituí-los, ou deixe em branco para manter os dados criptografados existentes.",
         "headerNamePlaceholder": "Nome do cabeçalho",
         "headerValuePlaceholder": "Valor",
         "addHeader": "Adicionar cabeçalho",
@@ -13343,6 +13348,9 @@
           "line": "Desconecta toda hora",
           "title": "A conexão cai toda hora",
           "body": "Verifique a rede primeiro. Se continuar assim, reinicie o Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Não foi possível verificar o registro no Agent-Net"
         },
         "relay-down": {
           "state": "Este computador, só direto",
@@ -15519,6 +15527,51 @@
   "bots": {
     "rosterLoadFailed": "Não foi possível carregar os amigos",
     "rosterReload": "Recarregar amigos",
+    "decisions": {
+      "waiting_one": "{{count}} decisão espera por você",
+      "waiting_other": "{{count}} decisões esperam por você",
+      "waiting_many": "{{count}} decisões esperam por você",
+      "allDone": "Tudo decidido",
+      "mainChat": "Chat principal",
+      "thisComputer": "este computador",
+      "runsOn": "Executa em {{device}}",
+      "recommended": "Recomendado",
+      "condition": "Adicionar uma condição (opcional)",
+      "reply": "Escreva sua resposta",
+      "send": "Enviar",
+      "deny": "Não permitir",
+      "allowOnce": "Permitir uma vez",
+      "visual": "Você precisa ver as imagens para escolher.",
+      "failed_one": "{{count}} falhou",
+      "failed_other": "{{count}} falharam",
+      "failed_many": "{{count}} falharam",
+      "openTask": "Abrir tarefa",
+      "openMain": "Abrir chat principal",
+      "recovered": "Recuperado ou já resolvido",
+      "problem": {
+        "interrupted": "Parou no meio do caminho.",
+        "attention": "Algo precisa de você.",
+        "blocked": "Está travado e precisa de você.",
+        "config": "A configuração está incompleta.",
+        "signIn": "A conta do modelo saiu ou não tem acesso.",
+        "quota": "A cota do modelo acabou."
+      },
+      "openTopic": "Abrir tópico",
+      "openToChoose": "Ver imagens e escolher",
+      "offline": "Esse computador está offline. Resolva quando ele se reconectar.",
+      "elsewhere": "Resolvido em outro lugar",
+      "ended": "Já havia terminado e sua resposta não foi usada",
+      "allowed": "Permitido uma vez",
+      "denied": "Não permitido",
+      "answered": "Respondido: {{answer}}",
+      "unconfirmed": "Entrega ainda não confirmada. Veja o resultado no tópico.",
+      "retry": "Não foi entregue. Você pode tentar de novo.",
+      "open": {
+        "complex": "Isso precisa ser resolvido no tópico original.",
+        "long": "O conteúdo é longo. Leia tudo no tópico antes de decidir.",
+        "unavailable": "Não foi possível carregar o conteúdo agora. Veja no tópico."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Precisa da sua confirmação",
       "error": "Precisa de atenção",
@@ -24441,6 +24494,17 @@
     "max": "Máximo",
     "ultra": "Ultra",
     "persistent": "Persistente"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Respostas rápidas com raciocínio leve",
+      "medium": "Equilíbrio entre velocidade e profundidade",
+      "high": "Raciocínio mais profundo para tarefas difíceis",
+      "xhigh": "Raciocínio estendido para problemas complexos",
+      "max": "Raciocínio máximo em um único Agent; não cria Subagents automaticamente",
+      "ultra": "Cria Subagents em paralelo automaticamente para tarefas complexas",
+      "persistent": "Trabalho autônomo prolongado; não cria Subagents automaticamente"
+    }
   },
   "scheduler": {
     "piModelSelection": {

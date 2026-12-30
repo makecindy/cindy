@@ -277,6 +277,9 @@ export function createChatHistory(input: {
       for (const page of oldest.slice(0, excess)) delete state.pages[page.key];
     }
     assertCurrent();
+    if (state.snapshot.messages.some(m => state.messages[m.id] && state.messages[m.id] !== m)) {
+      state.snapshot = { ...state.snapshot, messages: state.snapshot.messages.map(m => state.messages[m.id] ?? m) };
+    }
     state.stalePages = state.stalePages?.filter(key => state.pages[key]);
     const retained = new Set([...state.snapshot.messages.map(m => m.id), ...Object.values(state.pages).flat(), ...(state.lookups ?? [])]);
     state.staleLookups = state.staleLookups?.filter(id => state.lookups?.includes(id));
@@ -469,6 +472,7 @@ export function createChatHistory(input: {
       if (!targets.has(id) || !state.staleAggregates?.includes(id)) continue;
       const known = state.messages[id];
       if (!known) continue;
+      if (!isCursor(known.seq)) return bootstrap(room);
       const query = new URLSearchParams({ limit: '1', before: String(BigInt(known.seq) + 1n) });
       if (known.threadRootId) query.set('threadRootId', known.threadRootId);
       const rows = await input.api<ChatHistoryMessage[]>(`/conversations/${room}/messages?${query}`);
@@ -768,19 +772,22 @@ export function createChatHistory(input: {
       if (state.stalePages?.includes(key)) {
         for (const id of state.pages[key] ?? []) aggregateTargets.add(id);
       }
-      const needRoot = needsMessageFetch(state, rootId);
       const staleAggregateIds = (state.staleAggregates ?? []).filter(id => aggregateTargets.has(id));
-      const nonRootStaleAggregates = needRoot ? staleAggregateIds.filter(id => id !== rootId) : staleAggregateIds;
       const rootInSnapshot = state.snapshot.messages.some(message => message.id === rootId);
-      const rootOnlyStaleAggregate = !needRoot
+      const cachedPageIds = (state.stalePages?.includes(key) ? undefined : state.pages[key]) ?? coveredPage(state, query);
+      const rootOnlyStaleAggregate = cachedPageIds === undefined
         && !rootInSnapshot
-        && nonRootStaleAggregates.length === 1
-        && nonRootStaleAggregates[0] === rootId
-        && Boolean(state.messages[rootId]);
-      if (nonRootStaleAggregates.length && !rootOnlyStaleAggregate) {
-        state = await refreshAggregates(room, state, nonRootStaleAggregates);
+        && staleAggregateIds.length === 1
+        && staleAggregateIds[0] === rootId
+        && Boolean(state.messages[rootId])
+        && isCursor(state.messages[rootId]!.seq);
+      if (staleAggregateIds.length && !rootOnlyStaleAggregate) {
+        state = await refreshAggregates(room, state, staleAggregateIds);
       }
-      let pageIds = (state.stalePages?.includes(key) ? undefined : state.pages[key]) ?? coveredPage(state, query);
+      const needRoot = !rootOnlyStaleAggregate && needsMessageFetch(state, rootId);
+      let pageIds = rootOnlyStaleAggregate
+        ? undefined
+        : ((state.stalePages?.includes(key) ? undefined : state.pages[key]) ?? coveredPage(state, query));
       const needPage = pageIds === undefined;
       let dirtyState = false;
       if (needRoot || needPage || rootOnlyStaleAggregate) {
@@ -818,7 +825,6 @@ export function createChatHistory(input: {
         if (needRoot) {
           if (fetchedRoot?.id !== rootId || !isCursor(fetchedRoot.seq)) throw new Error('CHAT_RESPONSE_INVALID');
           merge(room, state, fetchedRoot);
-          clearAggregates(state, [rootId]);
           state.lookups = [...(state.lookups ?? []).filter(value => value !== rootId), rootId].slice(-100);
           state.staleLookups = state.staleLookups?.filter(value => value !== rootId);
           dirtyState = true;

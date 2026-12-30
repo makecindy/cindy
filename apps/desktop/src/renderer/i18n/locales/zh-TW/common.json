@@ -12272,6 +12272,9 @@
         "keepCurrent": "沿用目前範圍",
         "requireOne": "請至少選擇一個部門或成員",
         "tooMany": "{{kind}}最多 {{max}} 項，目前 {{count}} 項，請先刪減。",
+        "payloadTooLarge": "可見範圍超過 512 KiB，請減少選取的項目後再試。",
+        "previousPage": "上一頁",
+        "nextPage": "下一頁",
         "notFound": "找不到",
         "ambiguous": "有多個同名，請在選擇器裡選",
         "unresolvedLabel": "未對上的名稱",
@@ -12344,6 +12347,7 @@
         "server": "伺服器出錯，請稍後再試。",
         "network": "連線失敗，請檢查網路與網址。"
       },
+      "headersUnreadable": "已儲存的標頭無法在此裝置上讀取。請編輯並重新填寫標頭，或刪除此伺服器。",
       "editAria": "編輯",
       "deleteAria": "刪除",
       "addCustom": {
@@ -12369,6 +12373,7 @@
         "tokenSaved": "已儲存",
         "tokenHelp": "用於鑑權：Claude 會以 Authorization: Bearer 標頭傳送；Codex 僅支援 Bearer 型鑑權。",
         "headers": "請求標頭（選填）",
+        "headersUnreadableHelp": "已儲存的標頭無法在此裝置上讀取。填寫新標頭並儲存可覆蓋恢復；留空儲存將保留原加密資料。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "新增請求標頭",
@@ -13154,6 +13159,9 @@
           "line": "連線反覆中斷",
           "title": "連線反覆中斷又重新連上",
           "body": "先檢查網路。一直這樣的話，重新啟動 Cindy。"
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 註冊未通過驗證"
         },
         "relay-down": {
           "state": "這台電腦，只剩直連",
@@ -15260,6 +15268,47 @@
   "bots": {
     "rosterLoadFailed": "未能讀取夥伴列表",
     "rosterReload": "重新讀取夥伴",
+    "decisions": {
+      "waiting_other": "{{count}} 件等你定",
+      "allDone": "都定好了",
+      "mainChat": "主對話",
+      "thisComputer": "這台電腦",
+      "runsOn": "在{{device}}上執行",
+      "recommended": "推薦",
+      "condition": "可以補一個條件",
+      "reply": "寫下你的回答",
+      "send": "傳送",
+      "deny": "不允許",
+      "allowOnce": "允許這一次",
+      "visual": "需要看圖才能選。",
+      "failed_other": "{{count}} 件出錯了",
+      "openTask": "開啟任務",
+      "openMain": "開啟主對話",
+      "recovered": "已經恢復或處理過了",
+      "problem": {
+        "interrupted": "中途斷了。",
+        "attention": "有事需要你處理。",
+        "blocked": "卡住了，需要你處理。",
+        "config": "還缺設定，暫時無法工作。",
+        "signIn": "模型帳號登入失效，或沒有使用權限。",
+        "quota": "模型配額用完了。"
+      },
+      "openTopic": "看原話題",
+      "openToChoose": "看圖再選",
+      "offline": "那台電腦離線了，連上後再處理。",
+      "elsewhere": "已在別處處理",
+      "ended": "這件已經結束，沒有用上這次回答",
+      "allowed": "已允許這一次",
+      "denied": "已拒絕",
+      "answered": "已回答：{{answer}}",
+      "unconfirmed": "還沒確認是否送到，到原話題裡看結果。",
+      "retry": "沒有送到，可以再點一次。",
+      "open": {
+        "complex": "這件要到原話題裡處理。",
+        "long": "內容較長，到原話題看完整再定。",
+        "unavailable": "暫時讀不到內容，到原話題裡看。"
+      }
+    },
     "avatarStatus": {
       "awaiting": "待你確認",
       "error": "需要注意",
@@ -23958,6 +24007,17 @@
     "max": "最高",
     "ultra": "極致",
     "persistent": "持久"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "快速回應，輕度推理",
+      "medium": "速度與思考品質均衡",
+      "high": "更深推理，適合較複雜任務",
+      "xhigh": "大幅加深推理，適合高難度問題",
+      "max": "單 Agent 最深思考，不主動拆分 Subagent",
+      "ultra": "自動拆分 Subagent 平行分工，適合複雜多步任務",
+      "persistent": "超長自主推進複雜任務，不主動拆分 Subagent"
+    }
   },
   "scheduler": {
     "piModelSelection": {

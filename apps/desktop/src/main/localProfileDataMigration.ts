@@ -1,4 +1,4 @@
-import fs from 'original-fs';
+import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
