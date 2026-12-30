@@ -1,7 +1,8 @@
 import type { ImageStyle, TextStyle, ViewStyle } from 'react-native';
-import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useTheme, useThemedStyles, useUnscaledThemedStyles, type ThemeColors } from '@/theme';
 import { useReadingMultiplier } from './ReadingScaleContext';
-import { readingLayout, type ReadingLayout } from './readingLayout';
+import { readingLayout, scaleReadableFontSize, type ReadingLayout } from './readingLayout';
+import { scaleReadingSheetCompact } from './scaleSheet';
 
 export { readingLayout, type ReadingLayout } from './readingLayout';
 
@@ -14,20 +15,23 @@ export function createReadingStyles<
 >(make: (colors: ThemeColors) => S, textKeys: readonly K[]) {
   const cache = new WeakMap<S, Map<number, S>>();
   return function useReadingStyles(): S {
-    const base = useThemedStyles(make);
+    const raw = useUnscaledThemedStyles(make);
+    const chrome = useThemedStyles(make);
     const multiplier = useReadingMultiplier();
-    if (multiplier === 1) return base;
-    let sizes = cache.get(base);
+    if (multiplier === 1) return raw;
+    let sizes = cache.get(chrome);
     if (!sizes) {
       sizes = new Map();
-      cache.set(base, sizes);
+      cache.set(chrome, sizes);
     }
     const cached = sizes.get(multiplier);
     if (cached) return cached;
-    const scaled = { ...base };
+    const scaled = { ...chrome };
     for (const key of textKeys) {
-      const style = base[key];
-      scaled[key] = { ...style, fontSize: style.fontSize * multiplier, lineHeight: style.lineHeight * multiplier };
+      const style = raw[key];
+      const nextFontSize = scaleReadableFontSize(style.fontSize, multiplier);
+      const nextLineHeight = style.lineHeight * multiplier;
+      scaled[key] = { ...style, fontSize: nextFontSize, lineHeight: nextLineHeight };
     }
     sizes.set(multiplier, scaled);
     return scaled;
@@ -42,7 +46,7 @@ export function scaleSheetText<T extends { [K in keyof T]: AnyStyle }>(sheet: T,
     if (typeof style?.fontSize !== 'number') continue;
     scaled[key] = {
       ...style,
-      fontSize: style.fontSize * reading.multiplier,
+      fontSize: scaleReadableFontSize(style.fontSize, reading.multiplier),
       ...(typeof style.lineHeight === 'number' ? { lineHeight: reading.scale(style.lineHeight) } : null),
     } as T[keyof T];
   }
@@ -70,7 +74,8 @@ export function useReadingThemedStyles<T extends { [K in keyof T]: AnyStyle }>(m
   const cached = bySize.get(multiplier);
   if (cached) return cached as T;
   const reading = readingLayout(multiplier);
-  const sheet = scaleSheetText(make(colors, reading), reading);
+  const built = make(colors, reading);
+  const sheet = multiplier < 1 ? scaleReadingSheetCompact(built, reading) : scaleSheetText(built, reading);
   bySize.set(multiplier, sheet);
   return sheet;
 }

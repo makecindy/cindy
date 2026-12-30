@@ -137,6 +137,8 @@
     "readingScale": {
       "title": "읽기 글자 크기",
       "options": {
+        "xxxs": "최소",
+        "xxs": "매우 작게",
         "xs": "아주 작게",
         "sm": "작게",
         "md": "기본",

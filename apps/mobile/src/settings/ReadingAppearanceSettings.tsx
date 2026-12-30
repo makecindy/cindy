@@ -33,7 +33,14 @@ export function ReadingSizeSetting() {
                   Alert.alert(title, t('settings.appearance.readingScale.saveFailed')));
               }}
               style={[styles.step, step === selected && styles.selectedStep]}>
-              <Text style={styles.stepLabel}>{value}</Text>
+              <Text
+                adjustsFontSizeToFit
+                minimumFontScale={0.72}
+                numberOfLines={1}
+                style={styles.stepLabel}
+              >
+                {value}
+              </Text>
             </Pressable>
           );
         })}
@@ -113,9 +120,9 @@ export function ReadingAppearancePreview() {
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   scaleTrack: { flexDirection: 'row', marginTop: spacing.xs, padding: spacing.xs, borderRadius: radius.control, backgroundColor: colors.surfaceChip },
-  step: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.micro },
+  step: { flex: 1, minHeight: 44, paddingHorizontal: 2, alignItems: 'center', justifyContent: 'center', borderRadius: radius.micro },
   selectedStep: { backgroundColor: colors.surfaceElevated },
-  stepLabel: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  stepLabel: { color: colors.textPrimary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   preview: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   sample: { color: colors.textPrimary },
   statuses: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },

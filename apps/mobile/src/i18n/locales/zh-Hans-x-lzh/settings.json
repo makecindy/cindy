@@ -137,6 +137,8 @@
     "readingScale": {
       "title": "阅字大小",
       "options": {
+        "xxxs": "极微",
+        "xxs": "甚微",
         "xs": "至小",
         "sm": "小",
         "md": "常",

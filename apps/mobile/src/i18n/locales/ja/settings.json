@@ -137,6 +137,8 @@
     "readingScale": {
       "title": "メッセージの文字サイズ",
       "options": {
+        "xxxs": "最小",
+        "xxs": "超小",
         "xs": "極小",
         "sm": "小",
         "md": "標準",

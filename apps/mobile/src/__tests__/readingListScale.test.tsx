@@ -64,8 +64,9 @@ describe('task list rows at every reading size', () => {
       const reading = readingLayout(multiplier);
       const row = homeSessionRowMetrics(reading);
       const textHeight = lineHeight.listTitle + lineHeight.bodySmall;
-      expect(row.height, scale).toBeGreaterThanOrEqual(12 + textHeight * multiplier * MAX_SYSTEM_FONT_SCALE);
-      expect(row.singleLineHeight, scale).toBeGreaterThanOrEqual(12 + lineHeight.listTitle * multiplier * MAX_SYSTEM_FONT_SCALE);
+      const chrome = row.verticalPadding * 2;
+      expect(row.height, scale).toBeGreaterThanOrEqual(chrome + textHeight * multiplier * MAX_SYSTEM_FONT_SCALE);
+      expect(row.singleLineHeight, scale).toBeGreaterThanOrEqual(chrome + lineHeight.listTitle * multiplier * MAX_SYSTEM_FONT_SCALE);
       expect(row.height, scale).toBeGreaterThan(previous.height);
       expect(row.singleLineHeight, scale).toBeGreaterThanOrEqual(previous.singleLineHeight);
       expect(Math.abs(row.iconTop + STATUS_MARK_HALF - titleCenter(row.height, reading) - iconOffset), scale)
@@ -74,6 +75,7 @@ describe('task list rows at every reading size', () => {
     }
     expect(homeSessionRowMetrics(readingLayout(READING_SCALE_VALUES.xl)).height).toBeGreaterThan(70);
     expect(homeSessionRowMetrics(readingLayout(READING_SCALE_VALUES.xs)).height).toBeLessThan(70);
+    expect(homeSessionRowMetrics(readingLayout(READING_SCALE_VALUES.xxxs)).height).toBe(48);
   });
 });
 

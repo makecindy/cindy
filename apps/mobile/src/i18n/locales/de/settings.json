@@ -137,6 +137,8 @@
     "readingScale": {
       "title": "Leseschriftgröße",
       "options": {
+        "xxxs": "Kompakt",
+        "xxs": "Winzig",
         "xs": "Sehr klein",
         "sm": "Klein",
         "md": "Standard",

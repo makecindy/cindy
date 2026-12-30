@@ -585,7 +585,15 @@ export function resolveHomeAvatarRingPalette(mode: ThemeMode, colorBlindFriendly
   return homeAvatarRingPalettes[colorBlindFriendly ? 'friendly' : 'standard'][mode];
 }
 
-export const READING_SCALE_VALUES = { xs: 0.88, sm: 0.94, md: 1, lg: 1.12, xl: 1.25 } as const;
+export const READING_SCALE_VALUES = {
+  xxxs: 0.68,
+  xxs: 0.78,
+  xs: 0.88,
+  sm: 0.94,
+  md: 1,
+  lg: 1.12,
+  xl: 1.25,
+} as const;
 export type ReadingScale = keyof typeof READING_SCALE_VALUES;
 export const READING_SCALES = Object.keys(READING_SCALE_VALUES) as ReadingScale[];
 export const DEFAULT_READING_SCALE: ReadingScale = 'md';

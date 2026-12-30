@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Appearance, StyleSheet, useColorScheme, type ViewStyle, type TextStyle, type ImageStyle } from 'react-native';
 import { palettes, resolveThemeColors, DEFAULT_READING_SCALE, type ReadingScale, type ThemeColors, type ThemeMode } from './tokens';
-import { ReadingScaleContext } from './ReadingScaleContext';
+import { ReadingScaleContext, useReadingMultiplier } from './ReadingScaleContext';
+import { scaleSheetCompact } from './scaleSheet';
 import { readReadingAppearance, saveReadingScale, saveColorBlindFriendly, saveOneLineWorkerReports } from './readingAppearanceStore';
 import {
   readThemePreference,
@@ -123,8 +124,9 @@ export function ThemeOverrideProvider({
 type StyleFactory<T> = (colors: ThemeColors) => T;
 
 const sheetCache = new WeakMap<StyleFactory<unknown>, WeakMap<ThemeColors, unknown>>();
+const compactSheetCache = new WeakMap<StyleFactory<unknown>, WeakMap<ThemeColors, Map<number, unknown>>>();
 
-export function useThemedStyles<T extends { [K in keyof T]: ViewStyle | TextStyle | ImageStyle }>(make: StyleFactory<T>): T {
+export function useUnscaledThemedStyles<T extends { [K in keyof T]: ViewStyle | TextStyle | ImageStyle }>(make: StyleFactory<T>): T {
   const { colors } = useTheme();
   return useMemo(() => {
     const factory = make as StyleFactory<unknown>;
@@ -139,4 +141,29 @@ export function useThemedStyles<T extends { [K in keyof T]: ViewStyle | TextStyl
     byPalette.set(colors, sheet);
     return sheet;
   }, [make, colors]);
+}
+
+export function useThemedStyles<T extends { [K in keyof T]: ViewStyle | TextStyle | ImageStyle }>(make: StyleFactory<T>): T {
+  const { colors } = useTheme();
+  const base = useUnscaledThemedStyles(make);
+  const multiplier = useReadingMultiplier();
+  return useMemo(() => {
+    if (multiplier >= 1) return base;
+    const factory = make as StyleFactory<unknown>;
+    let byPalette = compactSheetCache.get(factory);
+    if (!byPalette) {
+      byPalette = new WeakMap();
+      compactSheetCache.set(factory, byPalette);
+    }
+    let bySize = byPalette.get(colors);
+    if (!bySize) {
+      bySize = new Map();
+      byPalette.set(colors, bySize);
+    }
+    const cached = bySize.get(multiplier);
+    if (cached) return cached as T;
+    const scaled = StyleSheet.create(scaleSheetCompact(base, multiplier));
+    bySize.set(multiplier, scaled);
+    return scaled;
+  }, [make, colors, base, multiplier]);
 }

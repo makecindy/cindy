@@ -137,6 +137,8 @@
     "readingScale": {
       "title": "Taille de lecture",
       "options": {
+        "xxxs": "Compact",
+        "xxs": "Minuscule",
         "xs": "Très petit",
         "sm": "Petit",
         "md": "Par défaut",

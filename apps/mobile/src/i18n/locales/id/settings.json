@@ -137,6 +137,8 @@
     "readingScale": {
       "title": "Ukuran teks bacaan",
       "options": {
+        "xxxs": "Paling kecil",
+        "xxs": "Ekstra kecil",
         "xs": "Sangat kecil",
         "sm": "Kecil",
         "md": "Default",

@@ -11,6 +11,7 @@ import { Text } from '@/components/AppText';
 import { MobileProviderMark } from '@/session/MobileProviderMark';
 import { CountUp, OpeningLiquid, TUBE_STAGGER } from './usageOpeningMotion';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
 import { fontWeight, iconSize, iconStroke, spacing, textStyles } from '@/theme/tokens';
 
 type Strings = MobileUsageWidgetSnapshot['strings'];
@@ -58,9 +59,15 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
   opening?: number;
 }) {
   const { colors, mode } = useTheme();
+  const compactScale = Math.min(1, useReadingMultiplier());
   const id = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const width = small ? 22 : dense ? 28 : 32, height = small ? 46 : 82;
-  const inset = 3, innerHeight = height - 2 * inset, innerWidth = width - 2 * inset;
+  const baseWidth = small ? 22 : dense ? 28 : 32;
+  const baseHeight = small ? 46 : 82;
+  const width = Math.round(baseWidth * compactScale);
+  const height = Math.round(baseHeight * compactScale);
+  const inset = Math.max(2, Math.round(3 * compactScale));
+  const innerHeight = height - 2 * inset;
+  const innerWidth = width - 2 * inset;
   const corner = Math.min(13, width / 2);
   const fill = Math.min(1, Math.max(0, source.fill));
   const liquid = fill === 0 ? 0 : Math.max(3, innerHeight * fill);
