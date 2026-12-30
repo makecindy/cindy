@@ -1096,6 +1096,24 @@ describe('cindy-bridge extension source', () => {
     expect(adapt(original, { ...model, api: 'openai-codex-responses' })).toBeUndefined();
   });
 
+  it('aborts the native request on an explicit host block while preserving an ordinary degradation', async () => {
+    const start = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('async function runtimeModelControl(');
+    const end = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function currentPermissionState(', start);
+    const compiled = ts.transpileModule(CINDY_BRIDGE_EXTENSION_SOURCE.slice(start, end), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const sandbox = { process: { env: {} }, compactModelRequestPayload: (request: unknown) => ({ request }),
+      pruneBridgeModelOriginals: vi.fn() };
+    const control = runInNewContext(compiled + '\nruntimeModelControl', sandbox);
+    const input = { phase: 'payload', provider: 'p', model: 'm', request: { messages: [] } };
+    const ctx = { abort: vi.fn(), ui: { input: vi.fn().mockResolvedValueOnce('{"degraded":true}')
+      .mockResolvedValueOnce('{"blocked":true,"error":"Model request blocked"}') } };
+    await expect(control(ctx, input)).resolves.toEqual({});
+    expect(ctx.abort).not.toHaveBeenCalled();
+    await expect(control(ctx, input)).rejects.toThrow('Model request blocked');
+    expect(ctx.abort).toHaveBeenCalledTimes(1);
+  });
+
   it('executes the registered native provider request hook and preserves explicit ceilings', async () => {
     const helperStart = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function reserveLargeCompletionHeadroom(');
     const helperEnd = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function boundedChatToolIds(', helperStart);

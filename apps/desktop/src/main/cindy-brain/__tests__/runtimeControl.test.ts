@@ -1070,6 +1070,199 @@ describe('task runtime plugin control', () => {
     expect(f.screen).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['recover', 'repeat', 'partial', 'incremental', 'other', 'sibling', 'blocks', 'rebound', 'media'] as const)('guards old Codex tool text before forwarding: %s', async mode => {
+    const pluginId = mode === 'other' ? 'other' : '_root__tool-payload-fold';
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId, onFailure: 'skip-optimization' }] };
+    const f = fixture(settings);
+    const rootDir = mkdtempSync(join(tmpdir(), 'cindy-fold-guard-'));
+    try {
+      const runner = createModelRequestPayloadRunner({ diagnose: vi.fn(), control: () => f.control, readSettings: () => settings,
+        readOwnerId: () => 'owner', rootDir, retention: createToolResultRetention() });
+      const input = Array.from({ length: 44 }, (_, i) => ({
+        type: 'function_call_output', call_id: 'c' + i, output: mode === 'blocks' ? [{ type: 'input_text', text: 't'.repeat(31990) }, { type: 'input_text', text: 'v'.repeat(10) }]
+          : mode === 'media' ? [{ type: 'input_image', image_url: 't'.repeat(32000) }]
+          : 't'.repeat(mode === 'sibling' || mode === 'rebound' ? 16000 : 32000),
+      }));
+      const request = { model: 'm', input, ...(mode === 'incremental' ? { previous_response_id: 'resp_x' } : {}) };
+      const args = { sessionId: 's', request, route: { agentKind: 'codex' as const, providerId: 'p', model: 'm' } };
+      const fold = (n: number) => ({ action: 'transform' as const, ghostId: pluginId, ghostName: 'Folder',
+        request: { ...request, input: input.map((item, i) => i < n ? { ...item, output: '[folded]' } : item) } });
+      if (mode === 'sibling' || mode === 'rebound') {
+        f.screen.mockResolvedValueOnce(fold(40));
+        expect((await runner.runPayload(args)).kind).toBe('transformed');
+        if (mode === 'sibling') input[0] = { ...input[0]!, call_id: 'another' };
+        f.screen.mockClear();
+      }
+      if (mode === 'recover') f.screen.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(fold(40));
+      if (mode === 'partial') f.screen.mockResolvedValue(fold(10));
+      const outcome = await runner.runPayload(args);
+      if (mode === 'incremental' || mode === 'other' || mode === 'sibling' || mode === 'media') {
+        expect(outcome.kind).toBe('unchanged');
+        expect(f.screen).toHaveBeenCalledTimes(1);
+      } else {
+        expect(outcome.kind).toBe(mode === 'recover' ? 'transformed' : 'block');
+        expect(f.screen).toHaveBeenCalledTimes(2);
+        expect(f.screen.mock.calls[1]?.[1]).toMatchObject({ optimizationRecovery: true });
+        if (outcome.kind === 'transformed') expect(outcome.request).not.toHaveProperty('optimizationRecovery');
+      }
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  const folder = '_root__tool-payload-fold';
+  const foldSettings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: folder, onFailure: 'skip-optimization' }] };
+  it('renews the fold payload budget after five seconds of cumulative work in one turn', async () => {
+    let now = 0;
+    const waits: number[] = [];
+    const control = createRuntimePluginControl({ readSettings: () => foldSettings, captureOwner: () => () => true, now: () => now,
+      screen: async (_point, _data, _target, timeoutMs) => {
+        waits.push(timeoutMs!);
+        now += 600;
+        return { action: 'allow' };
+      } });
+    control.beginTurn('task');
+    const runner = createModelRequestPayloadRunner({ diagnose: vi.fn(), control: () => control, readSettings: () => foldSettings, readOwnerId: () => 'owner' });
+    for (let i = 0; i < 12; i++) {
+      const outcome = await runner.runPayload({ sessionId: 'task', route: input.route, request: { model: 'm1', messages: [] } });
+      expect(outcome.kind).toBe('unchanged');
+    }
+    expect(waits).toEqual(Array(12).fill(1000));
+  });
+
+  const foldRoutes = [
+    ['cc', 'anthropic'], ['pi', 'anthropic'], ['pi', 'chat'], ['pi', 'gemini'], ['pi', 'responses'], ['codex', 'responses'],
+  ] as const;
+
+  function foldWire(format: string, results: string[], cached = false) {
+    const model = 'long';
+    if (format === 'responses') return { model, input: results.map((output, i) => ({
+      type: 'function_call_output', call_id: 'id' + i, output: [{ type: 'input_text', text: output }],
+    })) };
+    if (format === 'gemini') return { model, contents: results.map(output => ({
+      role: 'user', parts: [{ functionResponse: { name: 'exec', response: { output } } }],
+    })) };
+    if (format === 'chat') return { model, messages: results.map((content, i) => ({
+      role: 'tool', tool_call_id: 'id' + i, content,
+    })) };
+    return { model, messages: results.map((text, i) => ({
+      role: 'user', content: [{ type: 'tool_result', tool_use_id: 'id' + i, content: [{ type: 'text', text }],
+        ...(cached && i === results.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}) }],
+    })) };
+  }
+
+  const retained = Array.from({ length: 44 }, (_, i) => ({ token: i.toString(16).padStart(16, '0'), chars: 9000, preview: 'x' }));
+  const markers = retained.map(({ token }) => '__cindy_retained__:' + token);
+  function foldVerdict(request: Record<string, unknown>) {
+    return { action: 'transform' as const, ghostId: folder, ghostName: 'Folder', request };
+  }
+
+  it.each(foldRoutes)('recovers and blocks partial history loss before sending %s/%s', async (agentKind, format) => {
+    const f = fixture(foldSettings);
+    const rootDir = mkdtempSync(join(tmpdir(), 'cindy-fold-parity-'));
+    try {
+      const runner = createModelRequestPayloadRunner({ diagnose: vi.fn(), control: () => f.control, readSettings: () => foldSettings,
+        readOwnerId: () => 'owner', rootDir, retention: createToolResultRetention() });
+      const raw = agentKind === 'pi' ? markers : markers.map((_, i) => 'x'.repeat(9000) + i);
+      const args = { sessionId: 's', route: { agentKind, providerId: 'p', model: 'long' },
+        request: foldWire(format, raw), preRetained: agentKind === 'pi' ? retained : undefined };
+      const folded = foldVerdict(foldWire(format, raw.map((v, i) => i < 40 ? '[folded]' : v)));
+      f.screen.mockResolvedValueOnce(folded);
+      expect((await runner.runPayload(args)).kind).toBe('transformed');
+      f.screen.mockClear();
+      f.screen.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(folded);
+      expect((await runner.runPayload({ ...args, route: { ...args.route, providerId: 'second' } })).kind).toBe('transformed');
+      expect(f.screen).toHaveBeenCalledTimes(2);
+      expect(f.screen.mock.calls[1]?.[1]).toMatchObject({ optimizationRecovery: true });
+      f.screen.mockClear();
+      f.screen.mockResolvedValue(foldVerdict(foldWire(format, raw.map((v, i) => i < 4 ? '[folded]' : v))));
+      expect((await runner.runPayload(args)).kind).toBe('block');
+      expect(f.screen).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['cc', 'codex', 'ws'] as const)('stops unrecovered history at the %s proxy before forwarding', async mode => {
+    const f = fixture(foldSettings);
+    const rootDir = mkdtempSync(join(tmpdir(), 'cindy-fold-proxy-'));
+    try {
+      const policy = createRuntimeModelRequestProxyPolicy({ diagnose: vi.fn(), control: () => f.control, readSettings: () => foldSettings,
+        retention: createToolResultRetention(), rootDir, readOwnerId: () => 'owner' });
+      const identity = { sessionId: 's', agentKind: mode === 'cc' ? 'cc' as const : 'codex' as const, providerId: 'p' };
+      const ctx = { reqId: 1, method: 'POST', url: mode === 'cc' ? '/v1/messages' : '/v1/responses', headers: {} };
+      const wire = foldWire(mode === 'cc' ? 'anthropic' : 'responses', Array(44).fill('x'.repeat(32000)));
+      const raw = Buffer.from(JSON.stringify(wire));
+      const send = vi.fn();
+      const forward = async () => {
+        if (mode === 'ws') return send(await policy.transformWebSocketModelRequest(raw, wire, identity));
+        const wrapped = policy.withRuntimeModelRequestPolicy(null, identity, ctx);
+        return send(await wrapped!.transformRequestBody!(raw, ctx));
+      };
+      await expect(forward()).rejects.toMatchObject({ name: 'ProxyPluginAbortError', kind: 'block' });
+      expect(send).not.toHaveBeenCalled();
+      expect(f.screen).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(foldRoutes)('keeps new text, recent results and updated calls out of the %s/%s watermark', async (agentKind, format) => {
+    const f = fixture(foldSettings);
+    const rootDir = mkdtempSync(join(tmpdir(), 'cindy-fold-growth-'));
+    try {
+      const runner = createModelRequestPayloadRunner({ diagnose: vi.fn(), control: () => f.control, readSettings: () => foldSettings,
+        readOwnerId: () => 'owner', rootDir, retention: createToolResultRetention() });
+      const send = (values: string[]) => runner.runPayload({ sessionId: 's', route: { agentKind, model: 'long', providerId: 'p' },
+        request: { ...foldWire(format, values), instructions: 'i'.repeat(400000) } });
+      const raw = markers.map((_, i) => 'x'.repeat(8000) + i);
+      f.screen.mockResolvedValueOnce(foldVerdict(foldWire(format, raw.map(() => '[folded]'))));
+      expect((await send(raw)).kind).toBe('transformed');
+      const changed = raw.map((s, i) => i >= 40 ? 'r'.repeat(310000) : 'y' + s.slice(1));
+      expect((await send(changed)).kind).toBe('unchanged');
+      expect(f.screen).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(foldRoutes)('catches a stalled first wave of 20 out of 34 old batches on %s/%s', async (agentKind, format) => {
+    const f = fixture(foldSettings);
+    const rootDir = mkdtempSync(join(tmpdir(), 'cindy-fold-wave-'));
+    try {
+      const runner = createModelRequestPayloadRunner({ diagnose: vi.fn(), control: () => f.control, readSettings: () => foldSettings,
+        readOwnerId: () => 'owner', rootDir, retention: createToolResultRetention() });
+      const raw = Array.from({ length: 106 }, (_, i) => String(i) + 'z'.repeat(12400));
+      const route = { agentKind, model: 'long', providerId: 'p' };
+      f.screen.mockResolvedValue(foldVerdict(foldWire(format, raw.map((text, i) => i < 60 ? '[folded]' : text))));
+      const outcome = await runner.runPayload({ sessionId: 's', route, request: foldWire(format, raw) });
+      expect(outcome.kind).toBe('block');
+      expect(f.screen).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps Pi history protection across turns and allows normal growth behind cache markers', async () => {
+    const f = fixture(foldSettings);
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control: f.control, readSettings: () => foldSettings,
+      readRoute: async () => input.route, routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn() });
+    const prepare = async (task: string) => (await service.prepare(task, 'message'))![MODEL_REQUEST_CONTROL]!;
+    const cached = foldWire('anthropic', markers, true) as { model: string; messages: Array<Record<string, unknown>> };
+    const request = { ...cached, messages: [...cached.messages, { role: 'user', content: [{ type: 'text', text: 'continue' }] }] };
+    const payload = { phase: 'payload' as const, providerId: 'p', model: 'long', retained, request };
+    const first = await prepare('pi');
+    f.screen.mockResolvedValueOnce(foldVerdict(foldWire('anthropic', markers.map(() => '[folded]'), true)));
+    await first(payload);
+    const normal = await prepare('long');
+    const long = { ...payload, retained: retained.map(r => ({ ...r, chars: 34000 })) };
+    await expect(normal(long)).resolves.toMatchObject({ request: long.request });
+    const next = await prepare('pi');
+    f.screen.mockClear();
+    await expect(next(payload)).rejects.toMatchObject({ action: 'block', pluginId: folder });
+    expect(f.screen).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['cc', 'codex'] as const)('transforms oversized %s proxy requests and rehydrates untouched payloads byte-for-byte', async agentKind => {
     const settings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' as const }] };
     const f = fixture(settings);

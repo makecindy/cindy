@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { createModelRequestFoldGuard } from './modelRequestFoldGuard.js';
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { brotliCompress, brotliDecompress, gzip, gunzip, zstdCompress, zstdDecompress } from 'node:zlib';
@@ -117,6 +118,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
   const retention = deps.retention ?? getToolResultRetention();
   const resolveRoot = () => deps.rootDir ?? defaultRetentionRoot();
   const readOwnerId = deps.readOwnerId ?? activeOwnerScopeKey;
+  const guard = createModelRequestFoldGuard();
   const tokenSecret = deps.tokenSecret ?? PROCESS_RETENTION_TOKEN_SECRET;
 
   const lastDiagnostic = new Map<string, number>();
@@ -303,80 +305,106 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
     });
     const { requestId, requestStartedAt } = input.requestIdentity ?? createModelRequestIdentity();
     input.onRequestIdentity?.({ requestId, requestStartedAt });
-    const initialData: GhostModelPayloadPointData = {
-      sessionId: input.sessionId,
-      requestId,
-      requestStartedAt,
-      route: input.route,
-      phase: 'payload',
-      request: pluginRequest,
-      ...(retainedForPlugin?.length ? { retained: retainedForPlugin } : {}),
-    };
-    const { onCompanionRewrite } = input;
-    const pending = deps.control().run<GhostModelPayloadPointData>(
-      'will-model-request',
-      input.sessionId,
-      async () => initialData,
-      async (verdict, data) => {
-        if (verdict.action === 'transform') {
-          if (input.isReadbackAvailable && (!verdict.readbackTool ||
-            !await input.isReadbackAvailable(verdict.ghostId, verdict.readbackTool).catch(() => false))) return;
-          assertRuntimeRequestShape(data.request!, verdict.request);
-          deps.changed?.(input.sessionId, verdict.ghostId, 'payload');
-          return { ...data, request: verdict.request };
-        }
-      },
-      input.signal,
-      inputError,
-      budget,
-      {
-        companionPayloadTargets,
-        explicitTaskSelection: input.explicitTaskSelection,
-        independentTurnBudget: input.independentTurnBudget,
-        onCompanionRewrite: onCompanionRewrite && (check => onCompanionRewrite(async () => {
-          try {
-            return await check();
-          } catch (error) {
-            if (isModelRequestSelectionChanged(error)) {
-              diagnose(input.sessionId, 'selection-changed');
-              return false;
-            }
-            throw error;
+    const target = targets?.find(item => item.onFailure === 'skip-optimization'
+      && (item.pluginId === 'tool-payload-fold' || item.pluginId === '_root__tool-payload-fold'));
+    const { agentKind } = input.route;
+    const guarded = target && (agentKind === 'codex' || agentKind === 'cc' || agentKind === 'pi');
+    const owner = guarded ? readOwnerId() : undefined;
+    const regressed = owner && input.request
+      ? guard(owner, input.sessionId, agentKind, input.request, input.preRetained?.length ? retainedForPlugin : undefined)
+      : undefined;
+    const attempt = async (recovery: boolean): Promise<ModelRequestPayloadRunResult> => {
+      const initialData: GhostModelPayloadPointData = {
+        sessionId: input.sessionId,
+        requestId,
+        requestStartedAt,
+        route: input.route,
+        phase: 'payload',
+        ...(recovery ? { optimizationRecovery: true } : {}),
+        request: pluginRequest,
+        ...(retainedForPlugin?.length ? { retained: retainedForPlugin } : {}),
+      };
+      const { onCompanionRewrite } = input;
+      const pending = deps.control().run<GhostModelPayloadPointData>(
+        'will-model-request',
+        input.sessionId,
+        async () => initialData,
+        async (verdict, data) => {
+          if (verdict.action === 'transform') {
+            if (input.isReadbackAvailable && (!verdict.readbackTool ||
+              !await input.isReadbackAvailable(verdict.ghostId, verdict.readbackTool).catch(() => false))) return;
+            assertRuntimeRequestShape(data.request!, verdict.request);
+            deps.changed?.(input.sessionId, verdict.ghostId, 'payload');
+            return { ...data, request: verdict.request };
           }
-        })),
-        onDiagnostic: (reason) => diagnose(input.sessionId, reason),
-      },
-    );
+        },
+        input.signal,
+        inputError,
+        recovery ? deps.control().requestBudget() : budget,
+        {
+          companionPayloadTargets,
+          explicitTaskSelection: input.explicitTaskSelection,
+          independentTurnBudget: input.independentTurnBudget,
+          foldTarget: guarded ? target.pluginId : undefined,
+          onCompanionRewrite: onCompanionRewrite && (check => onCompanionRewrite(async () => {
+            try {
+              return await check();
+            } catch (error) {
+              if (isModelRequestSelectionChanged(error)) {
+                diagnose(input.sessionId, 'selection-changed');
+                return false;
+              }
+              throw error;
+            }
+          })),
+          onDiagnostic: (reason) => diagnose(input.sessionId, reason),
+        },
+      );
 
-    if (!pending) return { kind: 'unchanged' };
+      if (!pending) return { kind: 'unchanged' };
 
-    let finalData: GhostModelPayloadPointData;
-    try {
-      finalData = await pending;
-    } catch (error) {
-      if (isModelRequestSelectionChanged(error)) {
-        diagnose(input.sessionId, 'selection-changed');
-        return { kind: 'unchanged' };
-      }
-      if (error instanceof RuntimePluginControlError) {
-        if (error.action === 'skip-optimization') {
-          if (error.diagnostic) diagnose(input.sessionId, error.diagnostic);
-          return { kind: 'degraded' };
+      let finalData: GhostModelPayloadPointData;
+      try {
+        finalData = await pending;
+      } catch (error) {
+        if (isModelRequestSelectionChanged(error)) {
+          diagnose(input.sessionId, 'selection-changed');
+          return { kind: 'unchanged' };
         }
-        if (error.action === 'skip') return { kind: 'skip', reason: error.reason || 'Plugin skipped model request', failure: error.failure, pluginId: error.pluginId };
-        if (error.action === 'block') return { kind: 'block', reason: error.reason || 'Plugin blocked model request', failure: error.failure, pluginId: error.pluginId };
+        if (error instanceof RuntimePluginControlError) {
+          if (error.action === 'skip-optimization') {
+            if (error.diagnostic) diagnose(input.sessionId, error.diagnostic);
+            return { kind: 'degraded' };
+          }
+          if (error.action === 'skip') return { kind: 'skip', reason: error.reason || 'Plugin skipped model request', failure: error.failure, pluginId: error.pluginId };
+          if (error.action === 'block') return { kind: 'block', reason: error.reason || 'Plugin blocked model request', failure: error.failure, pluginId: error.pluginId };
+        }
+        if (skipOptimization) return { kind: 'degraded' };
+        throw error;
       }
-      if (skipOptimization) return { kind: 'degraded' };
-      throw error;
+
+      if (finalData === initialData || !finalData.request) return { kind: 'unchanged' };
+
+      const outRequest = localKeptTexts
+        ? (rehydrateModelRequestPayload(finalData.request, (token) => localKeptTexts!.get(token)) as Record<string, unknown>)
+        : finalData.request;
+      return { kind: 'transformed', request: outRequest };
+    };
+    const first = await attempt(false);
+    if (!regressed || !target || !input.request || first.kind === 'skip' || first.kind === 'block') return first;
+    if (!regressed(first.kind === 'transformed' ? first.request : input.request)) return first;
+    const current = () => {
+      const selected = readSettings(input.sessionId)?.['will-model-request'];
+      return !input.signal?.aborted && readOwnerId() === owner && selected?.length === 1
+        && selected[0]?.pluginId === target.pluginId && selected[0].onFailure === 'skip-optimization';
+    };
+    if (!inputError && !input.companionPayloadTargets?.length && current()) {
+      const second = await attempt(true);
+      if (second.kind === 'skip' || second.kind === 'block') return second;
+      if (current() && second.kind === 'transformed' && !regressed(second.request)) return second;
     }
-
-    if (finalData === initialData || !finalData.request) return { kind: 'unchanged' };
-
-    const outRequest = localKeptTexts
-      ? (rehydrateModelRequestPayload(finalData.request, (token) => localKeptTexts!.get(token)) as Record<string, unknown>)
-      : finalData.request;
-
-    return { kind: 'transformed', request: outRequest };
+    return { kind: 'block', pluginId: target.pluginId, failure: false,
+      reason: '历史工具输出大幅增加，重新折叠未能恢复。本次请求尚未发送，请稍后重试或压缩会话。' };
   }
 
   return { runPayload };

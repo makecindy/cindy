@@ -144,6 +144,7 @@ export function createRuntimePluginControl(deps: {
       requestBudget?: WaitBudget,
       scope?: {
         taskSelectionOnly?: boolean;
+        foldTarget?: string;
         explicitTaskSelection?: boolean;
         independentTurnBudget?: boolean;
         companionPayloadTargets?: readonly CompanionPayloadTarget[];
@@ -208,7 +209,9 @@ export function createRuntimePluginControl(deps: {
         const ask = async (target: RuntimePluginDispatchTarget) => {
           assertCurrent();
           if (inputError) throw inputError;
-          const budgets = requestBudget ? [turnBudget, requestBudget] : [turnBudget];
+          const fold = point === 'will-model-request' && 'phase' in data && data.phase === 'payload'
+            && !target.payloadScope && target.pluginId === scope?.foldTarget && target.onFailure === 'skip-optimization';
+          const budgets = requestBudget ? (fold ? [requestBudget] : [turnBudget, requestBudget]) : [turnBudget];
           const timeoutMs = Math.min(GHOST_CONTROL_POINTS[point].timeoutMs, ...budgets.map(budget => budget.remaining()));
           if (timeoutMs <= 0) throw new RuntimePluginWaitBudgetError();
           const release = budgets.map(budget => budget.start());

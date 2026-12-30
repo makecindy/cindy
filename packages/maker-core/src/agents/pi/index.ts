@@ -419,8 +419,10 @@ async function resolvePiControl(title: string, raw: unknown, context: PiInternal
     }
     if (expired()) throw new Error('Internal request expired');
     return JSON.stringify(result);
-  } catch {
-    return JSON.stringify({ error: hook ? 'Tool hook failed' : 'Model request control failed' });
+  } catch (error) {
+    const blocked = !hook && error instanceof Error && 'action' in error && error.action === 'block';
+    return JSON.stringify(blocked ? { blocked: true, error: 'Model request blocked by task plugin' }
+      : { error: hook ? 'Tool hook failed' : 'Model request control failed' });
   }
 }
 

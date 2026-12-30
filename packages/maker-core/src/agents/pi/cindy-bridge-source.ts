@@ -2154,6 +2154,10 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
     ctx.abort();
     throw new Error('Selected task plugin skipped this request');
   }
+  if (result?.blocked === true) {
+    ctx.abort();
+    throw new Error(result.error ?? 'Model request blocked by task plugin');
+  }
   if (result?.degraded === true) return {};
   if (!result || result.error) throw new Error(result?.error ?? 'Model request control is unavailable');
   if (result.request && keptTexts && keptTexts.size > 0) {
