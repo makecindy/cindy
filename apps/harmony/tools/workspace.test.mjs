@@ -12507,3 +12507,58 @@ test('codexEffortDescription distinguishes ultra parallel Subagents from max and
   assert.equal(codexEffortDescription('claude-code', ['low', 'medium', 'high', 'max'], 'max', 'zh-CN'), '');
   assert.equal(codexEffortDescription('codex', ['low', 'medium', 'high', 'xhigh', 'max'], 'max', 'zh-CN'), '');
 });
+
+test('Harmony callTranscript preserves multiple handoffs per turn and merges updates for the same handoff id', async () => {
+  globalThis.harmonyPorts ??= {};
+  const { taskPage } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#call-transcript-multi'
+  );
+  const rows = [
+    {
+      id: 'call-multi-row',
+      sessionId: 'sess-voice',
+      role: 'assistant',
+      content: '',
+      agentMeta: {
+        voiceCall: {
+          version: 1,
+          callId: 'call-multi',
+          startedAt: 1000,
+          endedAt: 15000,
+          turns: [
+            { id: 'u1', role: 'user', text: '帮我看一下构建状态', complete: true, createdAt: 1100 },
+            {
+              id: 'u2',
+              role: 'user',
+              text: '查一下明天的天气，再给小王发消息说会议改到三点',
+              complete: true,
+              createdAt: 2100,
+            },
+          ],
+          handoffs: [
+            { id: 'voice-task:call-multi:u1', inputId: 'u1', text: '帮我看一下构建状态', state: 'sending' },
+            { id: 'voice-task:call-multi:u1', inputId: 'u1', text: '帮我看一下构建状态', state: 'accepted' },
+            { id: 'voice-task:call-multi:u2', inputId: 'u2', text: '查一下明天的天气', state: 'failed' },
+            { id: 'voice-task:call-multi:2:u2', inputId: 'u2', text: '给小王发消息说会议改到三点', state: 'sending' },
+            { id: 'voice-task:call-multi:2:u2', inputId: 'u2', text: '给小王发消息说会议改到三点', state: 'accepted' },
+            { id: 'voice-task:call-multi:orphan', inputId: 'missing', text: '补发任务一', state: 'completed' },
+            { id: 'voice-task:call-multi:2:orphan', inputId: 'missing', text: '补发任务二', state: 'failed' },
+          ],
+        },
+      },
+    },
+  ];
+  const page = taskPage(rows, 'sess-voice');
+  assert.equal(page.length, 1);
+  assert.deepEqual(
+    page[0].voiceCall.lines.map(line => [line.role, line.text, line.status]),
+    [
+      ['user', '帮我看一下构建状态', 'accepted'],
+      ['user', '查一下明天的天气，再给小王发消息说会议改到三点', undefined],
+      ['user', '查一下明天的天气', 'failed'],
+      ['user', '给小王发消息说会议改到三点', 'accepted'],
+      ['user', '补发任务一', 'completed'],
+      ['user', '补发任务二', 'failed'],
+    ],
+  );
+});
