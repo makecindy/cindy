@@ -3,6 +3,7 @@ import * as favs from '@/state/modelFavorites';
 import * as draft from '@/state/newMakerDraft';
 import * as memory from '@/state/providerModelMemory';
 import * as deviceMemory from '@/state/agentDeviceModelMemory';
+import { mergeInterveningWindowDefaults } from '@/state/appDefaultModelMirror';
 
 class MemLocalStorage {
   private store = new Map<string, string>();
@@ -339,5 +340,123 @@ describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
     expect(calls).toEqual(['import']);
     expect(hostModelFavorites.get).not.toHaveBeenCalled();
     expect(favs.listModelFavorites().map(i => i.uid)).toEqual(['fav-2']);
+  });
+
+  it('preserves local agentDeviceModelMemory when Host snapshot omits the field', () => {
+    deviceMemory.setAgentDeviceModelMemoryOwner('owner-a');
+    deviceMemory.setAgentDeviceModelEffort('peer-mac-1', 'codex', 'openai', 'gpt-5-4', 'high');
+    deviceMemory.setAgentDeviceModelFast('peer-mac-1', 'codex', 'openai', 'gpt-5-4', true);
+    deviceMemory.setAgentDeviceModelThinking('peer-mac-1', 'codex', 'openai', 'gpt-5-4', true);
+
+    deviceMemory.applyHostAgentDeviceModelMemory('owner-a', undefined);
+    const preserved = deviceMemory.snapshotAllAgentDeviceModelMemoryForOwner('owner-a');
+    expect(preserved?.['peer-mac-1']?.['codex:openai']?.effortByModel['gpt-5-4']).toBe('high');
+    expect(preserved?.['peer-mac-1']?.['codex:openai']?.fastByModel['gpt-5-4']).toBe(true);
+    expect(preserved?.['peer-mac-1']?.['codex:openai']?.thinkingByModel['gpt-5-4']).toBe(true);
+  });
+
+  it('hydrates and clears selectedOverlay.pluginModel alongside the Host route', () => {
+    draft.setNewMakerDraftOwner('owner-a');
+    draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
+      selectedRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+      selectedOverlay: {
+        modelGroupId: null,
+        pluginModel: { pluginId: 'plugin-alpha', modelId: 'alpha-1' },
+      },
+      lastByVendor: {
+        cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'anthropic' },
+      },
+      worktreeEnabled: true,
+    });
+    expect(draft.getDraft().pluginModel).toEqual({ pluginId: 'plugin-alpha', modelId: 'alpha-1' });
+    expect(draft.getDraft().defaultTupleCustomized).toBe(true);
+
+    draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: false },
+      selectedOverlay: {
+        modelGroupId: null,
+        pluginModel: null,
+      },
+      lastByVendor: {
+        codex: { model: 'gpt-5-4', effort: 'high', providerId: 'openai' },
+      },
+      worktreeEnabled: true,
+    });
+    expect(draft.getDraft().vendor).toBe('codex');
+    expect(draft.getDraft().pluginModel).toBeNull();
+  });
+
+  it('merges imported Host defaults with intervening local edits without erasing Host-only preferences', () => {
+    const preWindow = {
+      selectedRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      permissionMode: 'ask',
+      lastByVendor: {
+        cc: { model: 'claude-sonnet-4-6', effort: 'medium', permissionMode: 'ask', providerId: 'anthropic' },
+        codex: { model: 'gpt-5-4', effort: 'medium', permissionMode: 'ask', providerId: 'openai' },
+        pi: { model: 'glm-5', effort: 'medium', permissionMode: 'ask', providerId: null },
+      },
+      modelChosenByVendor: { cc: true, codex: false, pi: false },
+      fastModeByModel: {},
+      effortByModel: { 'claude-sonnet-4-6': 'medium' },
+      providerModelMemory: {
+        'claude-code:anthropic': { effortByModel: { 'claude-sonnet-4-6': 'medium' }, fastByModel: {}, thinkingByModel: {} },
+      },
+      agentDeviceModelMemory: {},
+      worktreeEnabled: true,
+      worktreeMode: 'on-demand',
+    };
+    const hostSnapshot = {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: true },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: true },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      permissionMode: 'auto',
+      lastByVendor: {
+        cc: { model: 'claude-sonnet-4-6', effort: 'medium', permissionMode: 'auto', providerId: 'anthropic' },
+        codex: { model: 'gpt-5-4', effort: 'high', permissionMode: 'auto', providerId: 'openai' },
+      },
+      modelChosenByVendor: { cc: true, codex: true, pi: false },
+      fastModeByModel: { 'gpt-5-4': true },
+      effortByModel: { 'gpt-5-4': 'high', 'claude-sonnet-4-6': 'medium' },
+      providerModelMemory: {
+        'codex:openai': { effortByModel: { 'gpt-5-4': 'high' }, fastByModel: { 'gpt-5-4': true }, thinkingByModel: {} },
+        'claude-code:anthropic': { effortByModel: { 'claude-sonnet-4-6': 'medium' }, fastByModel: {}, thinkingByModel: {} },
+      },
+      agentDeviceModelMemory: {
+        'peer-mac-1': {
+          'codex:openai': { effortByModel: { 'gpt-5-4': 'max' }, fastByModel: {}, thinkingByModel: {} },
+        },
+      },
+      worktreeEnabled: false,
+      worktreeCustomized: true,
+      windowImported: true,
+    };
+    const postWindow = {
+      ...structuredClone(preWindow),
+      selectedRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'max', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'max', fastMode: false },
+      effortByModel: { 'claude-sonnet-4-6': 'max' },
+      lastByVendor: {
+        ...structuredClone(preWindow.lastByVendor),
+        cc: { model: 'claude-sonnet-4-6', effort: 'max', permissionMode: 'ask', providerId: 'anthropic' },
+      },
+      providerModelMemory: {
+        'claude-code:anthropic': { effortByModel: { 'claude-sonnet-4-6': 'max' }, fastByModel: {}, thinkingByModel: {} },
+      },
+    };
+
+    const merged = mergeInterveningWindowDefaults(hostSnapshot, preWindow, postWindow);
+    expect(merged.worktreeEnabled).toBe(false);
+    expect(merged.permissionMode).toBe('auto');
+    expect((merged.selectedRoute as { harness?: string }).harness).toBe('codex');
+    expect((merged.fastModeByModel as Record<string, unknown>)['gpt-5-4']).toBe(true);
+    expect((merged.effortByModel as Record<string, unknown>)['gpt-5-4']).toBe('high');
+    expect((merged.effortByModel as Record<string, unknown>)['claude-sonnet-4-6']).toBe('max');
+    const mergedMemory = merged.providerModelMemory as Record<string, { effortByModel: Record<string, string> }>;
+    expect(mergedMemory['codex:openai']?.effortByModel['gpt-5-4']).toBe('high');
+    expect(mergedMemory['claude-code:anthropic']?.effortByModel['claude-sonnet-4-6']).toBe('max');
+    const mergedDevice = merged.agentDeviceModelMemory as Record<string, Record<string, { effortByModel: Record<string, string> }>>;
+    expect(mergedDevice['peer-mac-1']?.['codex:openai']?.effortByModel['gpt-5-4']).toBe('max');
   });
 });

@@ -113,6 +113,7 @@ import {
   applyAgentDeviceModelPreference,
   applyAppDefaultModelSelectionAndSyncMemory,
   buildNewMakerDraftMirrorPayload,
+  mergeInterveningWindowDefaults,
 } from '@/state/appDefaultModelMirror';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
@@ -244,23 +245,39 @@ async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise<boolea
   else inFlightHostDefaultsRefreshCount += 1;
   try {
     let snapshot: Record<string, unknown>;
+    let preImportPayload: Record<string, unknown> | null = null;
     let preImportSignature: string | null = null;
     if (needsImport) {
       const built = buildNewMakerDraftMirrorPayload({ ownerStamp: stamp });
       if (!built) return false;
-      preImportSignature = serializeHostDefaultsPayload(built.payload as unknown as Record<string, unknown>);
+      preImportPayload = built.payload as unknown as Record<string, unknown>;
+      preImportSignature = serializeHostDefaultsPayload(preImportPayload);
       lastHostDefaultsPayloadSignature = preImportSignature;
-      snapshot = await hostApi.importFromWindow(built.payload as unknown as Record<string, unknown>);
+      snapshot = await hostApi.importFromWindow(preImportPayload);
     } else {
       snapshot = await hostApi.getSnapshot();
     }
     if (!isDataOwnerPushStampCurrent(stamp)) return false;
     if (needsImport) {
       hostDefaultsHydratedKey = key;
-      const postImportSignature = computeCurrentHostDefaultsSignature(owner);
+      const postBuilt = buildNewMakerDraftMirrorPayload({ ownerStamp: stamp });
+      const postPayload = postBuilt ? (postBuilt.payload as unknown as Record<string, unknown>) : null;
+      const postImportSignature = postPayload ? serializeHostDefaultsPayload(postPayload) : null;
       if (hostDefaultsLocalDirtySeq !== dirtyAtStart
+        && preImportPayload
+        && postPayload
         && postImportSignature !== null
         && postImportSignature !== preImportSignature) {
+        const mergedSnapshot = mergeInterveningWindowDefaults(snapshot, preImportPayload, postPayload);
+        applyingHostDefaults = true;
+        try {
+          applyHostProviderModelMemory(owner.dataOwnerId, mergedSnapshot.providerModelMemory);
+          applyHostAgentDeviceModelMemory(owner.dataOwnerId, mergedSnapshot.agentDeviceModelMemory);
+          applyHostNewMakerDefaultsSnapshot(owner.dataOwnerId, mergedSnapshot);
+        } finally {
+          applyingHostDefaults = false;
+        }
+        lastHostDefaultsPayloadSignature = null;
         syncNewMakerPrefs();
         return true;
       }

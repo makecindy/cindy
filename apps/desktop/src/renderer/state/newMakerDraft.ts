@@ -1120,6 +1120,12 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
     }
   }
   const modelGroup = sanitizeModelGroupSelection(snap.selectedModelGroup) ?? null;
+  const overlay = snap.selectedOverlay && typeof snap.selectedOverlay === 'object' && !Array.isArray(snap.selectedOverlay)
+    ? (snap.selectedOverlay as Record<string, unknown>)
+    : null;
+  const pluginModel = overlay && 'pluginModel' in overlay
+    ? sanitizePluginModel(overlay.pluginModel)
+    : null;
   let pluginEngine = sanitizePluginEngine(snap.selectedPluginEngine);
   let vendor: MakerVendor = base.vendor;
   let localBuiltinVendor = base.localBuiltinVendor;
@@ -1197,6 +1203,7 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
     snap.selectedRoute
     || snap.selectedAppDefaultRoute
     || pluginEngine
+    || pluginModel
     || modelGroup
     || Object.values(nextModelChosen).some(Boolean)
     || Object.keys(effortByModel).length > 0
@@ -1237,6 +1244,7 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
     defaultTupleCustomized: base.defaultTupleCustomized || hasExplicitHostSelection,
     defaultTupleSelectionCustomized: base.defaultTupleSelectionCustomized || hasExplicitHostSelection,
     modelGroup,
+    pluginModel,
     pluginEngine,
     remoteModelChoice,
     agentDeviceId,

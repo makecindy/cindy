@@ -400,6 +400,7 @@ export function setAgentDeviceModelMemoryOwner(ownerId: string | null): void {
 export function applyHostAgentDeviceModelMemory(ownerId: string | null, raw: unknown): void {
   const normalized = typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId : null;
   if (activeDataOwnerId !== normalized) return;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
   const next = sanitize(raw);
   const current = load();
   if (JSON.stringify(current) === JSON.stringify(next)) return;
