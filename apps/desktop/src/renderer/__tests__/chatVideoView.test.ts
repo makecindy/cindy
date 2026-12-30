@@ -12,6 +12,7 @@ vi.mock('@/hooks/useRemoteMediaUrl', () => ({ useRemoteMediaUrl: (url: string) =
 import { ChatVideoView } from '../components/chat/ChatVideoView';
 import { Tooltip } from '@/components/ui/tooltip';
 import { __resetMediaBusForTests } from '@/lib/mediaPlaybackBus';
+import { stripMediaReloadMark } from '../../shared/mediaReload';
 import { parseRemoteMediaManualRetry, stripRemoteMediaRetry } from '../../shared/remoteMediaUrl';
 
 describe('ChatVideoView inline keyboard controls', () => {
@@ -101,10 +102,10 @@ describe('ChatVideoView 加载失败', () => {
       expect(screen.getByText('chat.media.videoUnavailable')).toBeTruthy();
 
       act(() => vi.advanceTimersByTime(2000));
-      expect(view.container.querySelector('video')?.getAttribute('src')).toBe(remoteSrc);
-      expect(
-        parseRemoteMediaManualRetry(view.container.querySelector('video')?.getAttribute('src') ?? ''),
-      ).toBeUndefined();
+      const autoRetrySrc = view.container.querySelector('video')?.getAttribute('src') ?? '';
+      expect(autoRetrySrc).not.toBe(remoteSrc);
+      expect(stripMediaReloadMark(autoRetrySrc)).toBe(remoteSrc);
+      expect(parseRemoteMediaManualRetry(autoRetrySrc)).toBeUndefined();
 
       fireEvent.error(view.container.querySelector('video')!);
       const retryBtn = screen.getByRole('button', { name: 'chat.errorBanner.retry' });
@@ -115,7 +116,9 @@ describe('ChatVideoView 加载失败', () => {
 
       fireEvent.error(view.container.querySelector('video')!);
       act(() => vi.advanceTimersByTime(2000));
-      expect(view.container.querySelector('video')?.getAttribute('src')).toBe(remoteSrc);
+      const nextAutoRetrySrc = view.container.querySelector('video')?.getAttribute('src') ?? '';
+      expect(nextAutoRetrySrc).not.toBe(autoRetrySrc);
+      expect(stripMediaReloadMark(nextAutoRetrySrc)).toBe(remoteSrc);
     } finally {
       vi.useRealTimers();
     }
