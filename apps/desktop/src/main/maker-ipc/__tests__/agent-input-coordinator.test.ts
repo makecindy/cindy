@@ -4985,6 +4985,57 @@ describe('agent-chosen control steering', () => {
       expect(h.coordinator.getLastUserActionAt(sid)).toBeNull();
     },
   );
+  it.each([
+    ['new', 'screening'], ['queued', 'screening'],
+    ['new', 'authorization'], ['queued', 'authorization'],
+  ] as const)('skips a %s handoff expiring during %s', async (source, stage) => {
+    let now = 999;
+    const h = createHarness({ now: () => now });
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = makeItem('handoff', 'stale', { expiresAtMs: 1000,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'stale' } });
+    if (source === 'queued') h.coordinator.enqueue(sid, item);
+    h.setScreenUserMessage(async () => {
+      if (stage === 'screening') now = 1000;
+      return { action: 'allow' };
+    });
+    const beforeMutation = async () => { if (stage === 'authorization') now = 1000; };
+    expect(await h.coordinator.steerControlInput(
+      sid, source === 'queued' ? { queuedClientId: item.clientId } : { item },
+      { ...expected(h), beforeMutation },
+    )).toBe('not-attempted');
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.hasPendingQueueItem(sid, item.clientId)).toBe(false);
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledTimes(source === 'queued' ? 1 : 0);
+    if (source === 'queued') expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(
+      sid, expect.objectContaining({ clientId: item.clientId }), { expired: true },
+    );
+    expect(await h.coordinator.steerControlInput(sid, { item: makeItem('next', 'fresh') }, expected(h)))
+      .toBe('steered');
+  });
+
+  it('leaves a handoff that expired during preparation for the normal queue expiry path', async () => {
+    let now = 999;
+    const h = createHarness({ now: () => now });
+    h.setRunning(true);
+    const item = makeItem('handoff', 'stale', { expiresAtMs: 1000,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'stale' } });
+    const steering = h.coordinator.steerControlInput(sid, { item }, expected(h));
+    now = 1000;
+    expect(await steering).toBe('not-attempted');
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+
+    h.coordinator.enqueue(sid, item);
+    finishTurn(h, sid);
+    await vi.waitFor(() => expect(h.onDiscardedQueuedMessage).toHaveBeenCalledOnce());
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(
+      sid, { ...item, hostAcceptedAtMs: expect.any(Number) }, { expired: true },
+    );
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
   it('joins a running turn even though ordinary new turns must queue', async () => {
     const h = createHarness();
     h.setRunning(true);
