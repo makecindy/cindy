@@ -2027,12 +2027,6 @@ export function createTurnRunner(
     };
   }
 
-  function buildImAutoReviewSendOptions(...args: Parameters<typeof buildImAutoReviewSendOptionsImpl>) {
-    const result = buildImAutoReviewSendOptionsImpl(...args);
-    if (args[4]) startTypingFor(args[2].turn);
-    return result;
-  }
-
   function companionGroupPermission(
     userId: string,
     item: QueuedSend,
@@ -4683,6 +4677,12 @@ export function createTurnRunner(
         `endOutboundTurn failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+  }
+
+  function buildImAutoReviewSendOptions(...args: Parameters<typeof buildImAutoReviewSendOptionsImpl>) {
+    const result = buildImAutoReviewSendOptionsImpl(...args);
+    if (args[4]) startTypingFor(args[2].turn);
+    return result;
   }
 
   function startTypingFor(turn: TurnState): void {
