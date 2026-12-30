@@ -58,7 +58,7 @@ import { ACP_ACTION_REQUIRED_REASON, redactSensitiveText } from '@cindy/maker-sh
 import { isStartupRecoveryRetry } from './wave4/providerGroup/groupSendCore.ts';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
-import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
+import { isInterruptedTurnDone, isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
 import { isFencedStaleTerminalEvent } from '../../../desktop/src/main/maker-ipc/fencedStaleTerminal.ts';
 import { noteClaudeSessionTurnState } from '../../../desktop/src/main/maker-host/claude-session-background-activity.ts';
 import { syncBackgroundCommandWork } from '../../../desktop/src/main/maker-host/claude-background-command-work-sync.ts';
@@ -441,6 +441,10 @@ export function createTurnExecutor(deps) {
     }
   }
 
+  function groupClientIdFor(turn) {
+    return turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
+  }
+
   function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
     if (turn.terminal) return turn.settlement;
     turn.terminal = true;
@@ -489,7 +493,13 @@ export function createTurnExecutor(deps) {
         && (!turn.assertMarkerCurrent || !deps.isProfileHeld?.())) {
         try {
           if (turn.assertMarkerCurrent) await markExclusiveTurnEnded(sessionId, turn);
-          else await markOrdinaryTurnEnded(sessionId, turn);
+          else {
+            await markOrdinaryTurnEnded(sessionId, turn);
+            if (turn.userAbortSettled && deps.markEnded && !turn.endDurable && !turn.undispatchedMarkerCleanup) {
+              turn.undispatchedMarkerCleanup = true;
+              await markOrdinaryTurnEnded(sessionId, turn);
+            }
+          }
         }
         catch (failure) {
           if (!turn.assertMarkerCurrent || (!deps.isProfileHeld?.() && deps.isCurrent() && !deps.isStoppingRuntime())) {
@@ -510,12 +520,14 @@ export function createTurnExecutor(deps) {
             clientId: turn.clientId, status: 'interrupted' });
         }
         const failure = event?.data ?? error;
-        const groupClientId = turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
+        const groupClientId = groupClientIdFor(turn);
         const groupHeld = turn.groupInputId && (recoveryOwnsError || turn.groupResumeHeld);
         const groupTerminal = groupClientId && !groupHeld && !turn.interruptedByShutdown && deps.isCurrent() ? {
           sessionId, activeInputClientId: groupClientId, outcome: error ? 'error' : 'done',
-          resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
-          resultMessageClientId: consumed,
+          ...(!error && (event ? isInterruptedTurnDone(event) : turn.abortRequested) ? { resultText: '', interrupted: true } : {
+            resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
+            resultMessageClientId: consumed,
+          }),
           ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId),
             readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(failure) } : {}),
@@ -793,6 +805,19 @@ export function createTurnExecutor(deps) {
         errorReceipts.clear(session);
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
+      const turnInputClientIds = event.type === 'done' ? deps.activeInputClientIds?.(sessionId) ?? [] : [];
+      const captureHandoff = prepared && event.type === 'done' && event.turnScope !== 'background'
+        && !isTurnContinuationBoundaryEvent(event) && event.data?.silentStop !== true;
+      const deliveredInputs = captureHandoff
+        ? deps.getActiveTurnDeliveredInputs?.(sessionId, {
+          vendorTurnGeneration: event.sessionTurnGeneration,
+          sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+        })?.inputs : undefined;
+      const pendingSilentHandoff = captureHandoff && !deliveredInputs
+        ? deps.capturePendingSilentHandoff?.(sessionId, {
+          sessionTurnGeneration: event.sessionTurnGeneration,
+          sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+        }) : undefined;
       const handedOver = prepared && handTerminalToCoordinator(sessionId, event, session);
       if (prepared) {
         if (handleInteractionDismissedEvent(dismissedPorts, session, event)) return;
@@ -977,14 +1002,30 @@ export function createTurnExecutor(deps) {
           : undefined;
         if (handedOver) turn.terminalHandedOver = true;
         if (productOwner) guardProductTurn(sessionId, () => settleProductTurn(session, event, productOwner, claim));
+        if (isSuccessfulForegroundDoneForSilence && event.agentMeta?.silentCompletion === true &&
+          !event.agentMeta.quietArchivePending && claim === 'idle' && !deps.isAutoResumeHeld?.(sessionId) &&
+          !turn.abortRequested && !deps.isStoppingRuntime()) {
+          const completedAt = Date.now();
+          pendingSilentHandoff?.(clientId => history.markSilentHandoffCompleted(sessionId, clientId, completedAt));
+          for (const input of deliveredInputs ?? []) {
+            if (input.sourceKind === 'session') {
+              history.markSilentHandoffCompleted(sessionId, input.clientId, completedAt);
+            }
+          }
+        }
         void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot, productOwner);
         if (claim === 'idle' && !deps.isAutoResumeHeld?.(sessionId) && deps.turnNotificationRegistry) {
+          const silencedOnPurpose =
+            deps.turnNotificationRegistry.getActiveRecord(sessionId)?.explicitOverride === 'silent';
           const settled = deps.turnNotificationRegistry.settleTurn(
             sessionId,
             isSuccessfulForegroundDoneForSilence ? 'done' : 'error',
             event.sessionTurnGeneration,
           );
           const { quietArchive, turnToken, quietArchiveAttempt } = settled;
+          if (settled.silenced && silencedOnPurpose && turnInputClientIds.length) {
+            void history.markTurnTriggersSilenced(sessionId, turnInputClientIds);
+          }
           if (settled.silenced && quietArchive && turnToken && deps.onQuietSilentTurnArchive) {
             const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
             void turn.settlement.then(() => {
@@ -1022,6 +1063,7 @@ export function createTurnExecutor(deps) {
       if (status === 'closed' && bindings.get(sessionId)?.session === session) {
         releaseBinding(sessionId);
         confirmLearnDrain(turns.get(sessionId), session, history, 'closed');
+        deps.onSessionClosed?.(sessionId);
       }
     });
     const unsubscribeRecovery = session.onRuntimeRecovery?.(event => {
@@ -2159,6 +2201,7 @@ export function createTurnExecutor(deps) {
     reconcileIdle(id) {
       const turn = turns.get(id);
       if (!turn || turn.terminal || turn.session?.isTurnRunning?.() !== false) return false;
+      if (turn.abortRequested && !turn.userAbortSettled && groupClientIdFor(turn) && !deps.isStoppingRuntime()) return false;
       if (!turn.abortRequested) {
         const session = turn.session;
         if (!turn.running || !deps.isCurrent() || deps.isStoppingRuntime() || deps.isProfileHeld?.()
@@ -2203,10 +2246,12 @@ export function createTurnExecutor(deps) {
         await turn?.preparing?.catch(() => {});
         if (exclusiveReservation && !ownsExclusiveTurn()) return;
         try { checkRevision?.(); }
-        catch (error) { if (turn) turn.abortRequested = false; throw error; }
+        catch (error) { if (turn && !turn.userAbortSettled) turn.abortRequested = false; throw error; }
         const session = deps.getMaker()?.getSession(id);
         try {
           if (session && !(exclusiveReservation && learn && session.hasStartedClosing?.())) await session.abort();
+          if (turn && !turn.terminal && !turn.exclusiveReservation && turns.get(id) === turn
+              && groupClientIdFor(turn) && session?.wasStopRejected?.() === true) throw new Error('Stop request was rejected');
           if (exclusiveReservation && learn && ownsExclusiveTurn() && !deps.isStoppingRuntime()
               && (session.hasStartedClosing?.() || session.isTurnRunning?.() !== false)) {
             const closed = await deps.getMaker().closeSessionIfCurrent(session);
@@ -2216,21 +2261,29 @@ export function createTurnExecutor(deps) {
             }
           }
         } catch (error) {
-          if (turn) turn.abortRequested = false;
+          if (turn && !turn.userAbortSettled) turn.abortRequested = false;
           deps.hub.publish({ type: 'turn_stop_failed', sessionId: id });
           throw error;
         }
         deps.hub.publish({ type: 'turn_stopped', sessionId: id });
-        if (turn && !deps.isStoppingRuntime()) turn.userAbortSettled = true;
+        if (turn && !deps.isStoppingRuntime()) turn.userAbortSettled = turn.abortRequested = true;
+        const canCloseStoppedMarker = () => turn?.userAbortSettled && (turn.markerWritten || turn.carriesUnclosedUndispatchedMarker)
+          && !turn.endDurable && !turn.assertMarkerCurrent && turns.get(id) === turn && deps.isCurrent();
+        const closeStoppedMarker = beforeClose => closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
+          log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) });
+        }, beforeClose);
+        if (turn?.running && !turn.terminal && turn.markerWritten && groupClientIdFor(turn)) {
+          const arrivedEvents = new Promise(resolve => setImmediate(resolve));
+          if (canCloseStoppedMarker()) {
+            void closeStoppedMarker(session?.isTurnRunning?.() === true
+              ? undefined
+              : () => arrivedEvents.then(() => deps.isStoppingRuntime()));
+          }
+          await arrivedEvents;
+        }
         if (turn && session?.isTurnRunning?.() !== true &&
             !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
-        else if (turn?.userAbortSettled && (turn.markerWritten || turn.carriesUnclosedUndispatchedMarker)
-          && !turn.terminal && !turn.endDurable
-          && !turn.assertMarkerCurrent && turns.get(id) === turn && deps.isCurrent()) {
-          await closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
-            log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) });
-          });
-        }
+        else if (canCloseStoppedMarker() && !turn.terminal) await closeStoppedMarker();
         if (session) confirmLearnDrain(turn, session, histories.get(id));
       };
       if (!learn) return stop();

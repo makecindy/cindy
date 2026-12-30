@@ -134,10 +134,10 @@ function pluginContext(caller: Extract<HostToolCaller, { kind: 'plugin' }>, work
 }
 
 export function createProviderHostToolRuntime(current: readonly LiziMcpProvider[], server: string,
-  caller: Extract<HostToolCaller, { kind: 'plugin' }>) {
+  caller: Extract<HostToolCaller, { kind: 'plugin' }>, workingDir = '') {
   const provider = current.find(item => item.name === server && item.toHostTools);
   if (!provider?.toHostTools) return null;
-  const context = pluginContext(caller, '');
+  const context = pluginContext(caller, workingDir);
   if (provider.isEnabled?.(context) === false) return null;
   return provider.toHostTools(context);
 }

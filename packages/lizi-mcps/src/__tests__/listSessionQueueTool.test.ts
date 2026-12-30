@@ -170,7 +170,7 @@ describe("list_session_queue", () => {
     expect(
       parse(await registry.call("list_session_queue", { session_id: "local::s-1" })),
     ).toMatchObject({ ok: true, session_id: "s-1", queued_count: 0 });
-    expect(listSessionQueue).toHaveBeenNthCalledWith(1, "s-1");
+    expect(listSessionQueue).toHaveBeenNthCalledWith(1, "s-1", "caller-1");
 
     expect(
       parse(await registry.call("list_session_queue", { session_id: "studio::r-1" })),

@@ -141,6 +141,7 @@ export async function attemptHandoffSteer(params: {
   if (outcome === 'rejected') {
     return { kind: 'rejected', message: 'Message was blocked by input screening.' };
   }
+  if (item.expiresAtMs !== undefined && Date.now() >= item.expiresAtMs) return { kind: 'fallback' };
   return params.getLiveSession()?.isTurnRunning?.() === true
     ? { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' }
     : { kind: 'fallback' };
@@ -224,7 +225,7 @@ export interface SessionHandoffControlDeps {
     beforeMutation?: () => Promise<void>;
     remotePluginCaller?: SessionControlRemotePluginCaller;
   }): Promise<{ ok: true; result: unknown } | { ok: false; errorCode: string; message: string; data?: Record<string, unknown> }>;
-  listSessionQueue(sessionId: string): Promise<
+  listSessionQueue(sessionId: string, callerSessionId?: string): Promise<
     | { ok: true; messages: unknown[] }
     | { ok: false; errorCode: string; message: string }
   >;

@@ -388,8 +388,8 @@ test('managed Linux handover resumes an unsealed pending ledger with accepted in
       CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER,
         active_turn_started_at INTEGER, last_turn_ended_at INTEGER);
       INSERT INTO sessions(id,status) VALUES ('chat','active');
-      CREATE TABLE messages(session_id TEXT, created_at INTEGER, role TEXT, rewind_at INTEGER, content TEXT);
-      INSERT INTO messages VALUES ('chat',1,'user',NULL,'saved');
+      CREATE TABLE messages(session_id TEXT, created_at INTEGER, role TEXT, rewind_at INTEGER, content TEXT, agent_meta TEXT);
+      INSERT INTO messages (session_id, created_at, role, rewind_at, content) VALUES ('chat',1,'user',NULL,'saved');
       CREATE TABLE agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER)`);
   } finally { db.close(); }
   const main = readFileSync(source);

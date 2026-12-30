@@ -78,7 +78,7 @@ export interface ProviderShareGuestReadSources {
 }
 
 export function createProviderShareGuestReads(sources: ProviderShareGuestReadSources) {
-  async function insights(command: Extract<ProviderShareGuestReadCommand, { action: 'insights' }>, check: () => void): Promise<ProviderShareInsights> {
+  async function insights(command: Extract<ProviderShareGuestReadCommand, { action: 'insights' }>, check: () => void, reshareKey?: string): Promise<ProviderShareInsights> {
     const share = sources.findReceivedShare(command.shareId);
     const revision = sources.accessEpoch(command.shareId);
     if (!share || share.status !== 'active') throwIpcError('PERMISSION_DENIED', 'Provider share is not available');
@@ -90,7 +90,8 @@ export function createProviderShareGuestReads(sources: ProviderShareGuestReadSou
         throwIpcError('PERMISSION_DENIED', 'Provider share changed');
       }
     };
-    const response = await invoke(`share:${command.shareId}`, PROVIDER_SHARE_INSIGHTS_CHANNEL, [{ version: 1, includeUsage: command.includeUsage }],
+    const request = { version: 1, includeUsage: command.includeUsage, ...(reshareKey ? { reshareKey } : {}) };
+    const response = await invoke(`share:${command.shareId}`, PROVIDER_SHARE_INSIGHTS_CHANNEL, [request],
       { preSend: assertShare }).catch(error => {
       assertShare();
       if (error instanceof DeviceLinkError || (error instanceof Error && 'code' in error && error.code === 'DEVICE_UNRESPONSIVE')) {
@@ -109,6 +110,9 @@ export function createProviderShareGuestReads(sources: ProviderShareGuestReadSou
   }
 
   return {
+    reshareQuota(shareId: string, key: string, check: () => void) {
+      return insights({ action: 'insights', shareId, includeUsage: false }, check, key);
+    },
     async execute(command: ProviderShareGuestReadCommand, check: () => void): Promise<unknown> {
       switch (command.action) {
         case 'insights':

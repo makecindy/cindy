@@ -68,11 +68,11 @@ On the host Mac, **Cindy Remote Desktop** has its own permissions. Click **Open 
 On **macOS 27.3 or later**, follow the steps for each missing permission.
 
 - For **screen recording**, turn on the app’s switch if it’s listed. Otherwise, click **+** below the recording list. Drag the app from the guide into the file picker. Check the selection, click **Open**, and follow the system prompts.
-- For **keyboard and mouse control**, click **+** and choose the app. If it’s already listed, click **ⓘ** next to it to review access. Remote input requires control of the entire Mac. It won’t work with access to selected apps only. Review the scope before granting permission.
+- For **keyboard and mouse control**, open **System & App Protection Override** and click **+** below the list. Drag the app from the guide into the file picker, then click **Add**. If it’s already listed, click **ⓘ** next to it to review access. Remote input requires control of the entire Mac. It won’t work with access to selected apps only. Review the scope before granting permission.
 
 On **macOS 27.2 or earlier**, turn on the app’s switch in the Screen Recording or Accessibility list. If the app is missing, drag the highlighted app card from the guide into the list and follow the prompts.
 
-If dragging has no effect, click **Copy app path** in the guide and use **+** below the list to open the file picker. Press **⇧⌘G**, paste the path, and press Return. Check the selection and click **Open**. Cindy checks the permission status automatically. If macOS asks you to reopen the app, follow the prompt.
+If dragging has no effect, click **Copy app path** in the guide and use **+** below the list to open the file picker. Press **⇧⌘G**, paste the path, and press Return. Check the selection and click **Open** or **Add**. Cindy checks the permission status automatically. If macOS asks you to reopen the app, follow the prompt.
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
 
@@ -88,7 +88,7 @@ When you connect from another computer, clipboard sync is on by default. If the 
 
 ## Choose whether to enable lock screen control on Windows
 
-If the viewer says it can’t control the Windows PC right now, try reconnecting first. This message can also appear when Cindy can’t tell whether the PC is locked. If the PC is locked, unlock it locally or check the lock screen control permission.
+If the viewer says it can’t control the Windows PC right now, try reconnecting first. If the PC is locked, unlock it locally or check the lock screen control permission. When Cindy can’t tell whether the PC is locked, it does not treat the PC as locked; if the screen stays visible but input is unavailable, try again later.
 
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 

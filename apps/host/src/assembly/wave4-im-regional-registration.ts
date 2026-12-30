@@ -76,7 +76,7 @@ const resultFields = {
       workingDir: 'required',
       companionBotId: 'optional',
       workingDirAvailable: 'required',
-    } satisfies ResultFields<Omit<ReturnType<typeof readWechatChannelSettings>, 'syncDesktopReplies'>>,
+    } satisfies ResultFields<Omit<ReturnType<typeof readWechatChannelSettings>, 'syncDesktopReplies' | 'longTaskProcessingNotice'>>,
   },
   'wecomBot:disconnect': wecomConfigFields,
   'wecomBot:get-status': wecomConfigFields,

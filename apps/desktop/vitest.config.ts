@@ -65,6 +65,9 @@ export default defineConfig({
   },
   test: {
     globals: true,
+    env: {
+      VITE_CINDY_AUTH_REGION: clientBuildEnv.VITE_CINDY_AUTH_REGION,
+    },
     ...(localMaxWorkers !== undefined ? { maxWorkers: localMaxWorkers } : {}),
     ...(fileTimingReporters ? { reporters: fileTimingReporters } : {}),
     sequence: {
@@ -73,6 +76,7 @@ export default defineConfig({
     setupFiles: [
       './src/test/vitest/user-data-dir-setup.ts',
       './src/test/vitest/event-loop-yield-setup.ts',
+      './src/test/vitest/jsdom-range-geometry-setup.ts',
       './src/test/vitest/jsdom-teardown-setup.ts',
     ],
     testTimeout: process.platform === 'win32' ? 60_000 : 5_000,

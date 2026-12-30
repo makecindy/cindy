@@ -172,7 +172,23 @@
     "jumpToSourceContext": "Ir a la pregunta original",
     "followedUpBelow": "Respondido más abajo",
     "followUpSending": "Enviando respuesta…",
-    "addFollowUp": "Añadir más"
+    "addFollowUp": "Añadir más",
+    "restoredTitle": "Preguntas de antes del reinicio · {{count}}",
+    "restoredAskedAt": "Preguntado {{time}}",
+    "restoredStale": "Esta pregunta ya se gestionó o ya no está disponible",
+    "restoredVerifyFailed": "No se pudo comprobar esta pregunta ahora. Inténtalo de nuevo.",
+    "restoredSendFailed": "No se envió la respuesta. Inténtalo de nuevo.",
+    "restoredSendUnconfirmed": "No se recibió confirmación. Puedes intentarlo de nuevo.",
+    "restoredExpand": "Mostrar preguntas de antes del reinicio",
+    "restoredCollapse": "Ocultar preguntas de antes del reinicio",
+    "restoredDismiss": "Dejar de recordar",
+    "restoredDismissHint": "No se envía ningún mensaje a la tarea; las tarjetas siguen en el historial del chat",
+    "restoredFollowUpDisclaimer": "Pregunta de antes del reinicio. La tarea comprobará si tu respuesta aún aplica.",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "Anterior",
+    "restoredNext": "Siguiente",
+    "restoredLoadFailed": "No se puede cargar esta pregunta ahora",
+    "restoredRetry": "Reintentar"
   },
   "kinds": {
     "permission": {
@@ -372,7 +388,7 @@
       "expired": "La entrada manual finalizó tras esperar demasiado."
     },
     "failure": {
-      "permission": "Cindy no puede leer la interfaz de este Mac. Comprueba el permiso de control de la copia de Cindy que está en ejecución. En macOS 27.3 o posterior, el permiso de control está en «System & App Protection Override». En versiones anteriores, está en Accesibilidad. Si Cindy solo puede controlar algunas apps, añade también esta.",
+      "permission": "Cindy no puede leer la interfaz de este Mac. Comprueba el permiso de control de la copia de Cindy que está en ejecución. En macOS 27.3 o posterior, el permiso de control está en «Anulación de las protecciones del sistema y las apps». En versiones anteriores, está en Accesibilidad. Si Cindy solo puede controlar algunas apps, añade también esta.",
       "target_gone": "La ventana de destino se cerró.",
       "unreadable": "No se puede leer esta pantalla. Completa el paso en la computadora anfitriona y devuelve el control al Agent.",
       "action_failed": "Esa acción no surtió efecto. Comprueba la pantalla y vuelve a intentarlo.",

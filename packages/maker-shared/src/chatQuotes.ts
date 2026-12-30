@@ -226,9 +226,11 @@ export function joinChatQuoteTextSegments(segments: readonly ChatQuoteSegment[])
     for (let index = body.length - 1; index >= 0 && trailingNewlines < 2; index -= 1) {
       if (body[index] !== '\n') break;
       trailingNewlines += 1;
+      if (index > 0 && body[index - 1] === '\r') index -= 1;
     }
     let leadingNewlines = 0;
     for (let index = 0; index < segment.text.length && leadingNewlines < 2; index += 1) {
+      if (segment.text[index] === '\r' && segment.text[index + 1] === '\n') index += 1;
       if (segment.text[index] !== '\n') break;
       leadingNewlines += 1;
     }

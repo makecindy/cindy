@@ -18,6 +18,29 @@ const interruption = {
 };
 
 describe('persisted interruption on remote Desktop', () => {
+  it('honors the remote host question without a local card and keeps real errors visible', () => {
+    const session = { ...interruption, id: 'remote', deviceLinkDeviceId: 'host', interruptedAwaitingAnswerAt: 1000 };
+    expect(resolveSidebarRightStatus(projectSidebarSessionActivity({
+      sessionId: session.id,
+      interruption: session,
+      attentionKind: undefined,
+      isUrgentFromContext: false,
+      isRunning: false,
+      hasAttentionNotification: false,
+    }))).toBe('awaiting');
+    const input = {
+      sessions: [session],
+      runningSessionIds: new Set<string>(),
+      notifications: new Set<string>(),
+      attentionKinds: new Map(),
+      urgentSessionIds: new Set<string>(),
+      remotePhaseOf: () => undefined,
+    };
+    expect(resolveCollapsedAttention(input)).toEqual({ tone: null, errorSessionIds: [] });
+    expect(resolveCollapsedAttention({ ...input, remotePhaseOf: () => 'error' }))
+      .toEqual({ tone: 'error', errorSessionIds: ['remote'] });
+  });
+
   it('keeps the red dot after reading without relying on the local notification store', () => {
     const input = {
       sessionId: 'remote',
