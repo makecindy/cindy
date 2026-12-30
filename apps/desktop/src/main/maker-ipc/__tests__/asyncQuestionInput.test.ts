@@ -7,6 +7,7 @@ import {
   channelQuestionAnswerOrigin,
   guestImQuestionOrigin,
   GuestQuestionOwner,
+  questionDispatchGuard,
   hasChannelQuestionRoute,
   hasTelegramQuestionRoute,
   inheritTelegramQuestionRetry,
@@ -117,6 +118,44 @@ it('keeps a failed answer stop retryable without repeating successful stops', as
   await owner.retire();
   expect(stop).toHaveBeenCalledTimes(2);
   expect(other).toHaveBeenCalledOnce();
+});
+
+it.each(['resume', 'stop', 'retire', 'abort'])('preserves parent admission through queued answer startup and retry (%s)', async action => {
+  let paused = false;
+  const owner = new GuestQuestionOwner(undefined, () => paused);
+  const origin = guestImQuestionOrigin(undefined, owner);
+  let live = true;
+  const stop = vi.fn(async () => { live = false; });
+  const h = harness(() => ({ live: () => live, stop }));
+  await h.run('answer', origin);
+  const item = h.coordinator.enqueue.mock.calls[0][1];
+  const retry = { clientId: 'retry' } as AgentInputQueuedMessage;
+  inheritTelegramQuestionRetry(item, retry);
+  expect(questionDispatchGuard(retry)).toBe(questionDispatchGuard(item));
+  expect(questionDispatchGuard(JSON.parse(JSON.stringify(item)))).toBeUndefined();
+  const signal = new AbortController();
+  paused = true;
+  const start = vi.fn();
+  const gate = questionDispatchGuard(retry)!;
+  const pending = gate(signal.signal).then(() => { if (!signal.signal.aborted) start(); });
+  const outcome = action === 'stop' || action === 'retire'
+    ? expect(pending).rejects.toThrow('Question session changed') : pending;
+  owner.advance();
+  await Promise.resolve();
+  expect(start).not.toHaveBeenCalled();
+  if (action === 'abort') signal.abort();
+  if (action === 'stop') await owner.stopLive();
+  if (action === 'retire') await owner.retire();
+  if (action !== 'resume') await outcome;
+  paused = false;
+  owner.advance();
+  owner.advance();
+  await outcome;
+  expect(start).toHaveBeenCalledTimes(action === 'resume' ? 1 : 0);
+  expect(stop).toHaveBeenCalledTimes(action === 'stop' || action === 'retire' ? 1 : 0);
+  live = false;
+  expect(owner.has()).toBe(false);
+  await expect(gate(new AbortController().signal)).rejects.toThrow('Question session changed');
 });
 
 it.each(['build', 'steer', 'fallback', 'stop'])('rechecks group admission at the answer boundary (%s)', async phase => {

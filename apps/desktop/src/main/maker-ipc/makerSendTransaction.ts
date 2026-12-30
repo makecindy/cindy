@@ -228,6 +228,7 @@ type MakerSendOptions = {
   channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
+  readonly waitForQuestionDispatch?: SessionSendOptions['waitForDispatch'];
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
   readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
   onRuntimePreparation?: () => void;
@@ -2619,6 +2620,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           throwOnStartFailure: so.throwOnStartFailure,
           ...(so.toolsDisabled === true ? { toolsDisabled: true } : {}),
           turnAttemptToken: so.turnAttemptToken,
+          ...(so.waitForQuestionDispatch ? { waitForDispatch: so.waitForQuestionDispatch } : {}),
           signal: so.signal,
           [ASYNC_QUESTION_ANSWER]: so[ASYNC_QUESTION_ANSWER],
           [PI_CACHE_RECOVERY_EXPECTATION]: so[PI_CACHE_RECOVERY_EXPECTATION],

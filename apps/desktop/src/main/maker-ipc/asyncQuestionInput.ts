@@ -70,6 +70,7 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), remote, { rendererInput }),
       remote, readDeviceLinkInvokeSourceDevice(),
     );
+    preparing?.bindDispatch(item);
     const withAdmission = async <T>(action: () => T) => {
       while (preparing?.paused()) await preparing.admit();
       assertCurrent();

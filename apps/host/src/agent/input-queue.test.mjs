@@ -597,7 +597,14 @@ test('a transferred Feishu answer waits for its group and stop cancels only that
     let dispatch, generation;
     session.setOwnedAsyncQuestionAnswerDispatcher = (send, current) => { dispatch = send; generation = current; };
     h.queue.wireHostSession(session);
-    const owner = new GuestQuestionOwner(() => {});
+    let paused = false;
+    const owner = new GuestQuestionOwner(() => {}, () => paused);
+    const send = session.send.bind(session);
+    session.send = async (text, opts) => {
+      paused = true;
+      await opts.waitForDispatch?.(new AbortController().signal);
+      return send(text, opts);
+    };
     const origin = guestImQuestionOrigin(undefined, owner, 'member-b');
     assert.equal(generation(origin), 0);
     assert.equal(generation({ kind: 'user' }), undefined);
@@ -611,6 +618,12 @@ test('a transferred Feishu answer waits for its group and stop cancels only that
     assert.deepEqual(session.sent, []);
     owner.advance();
     await pending;
+    await waitFor(() => paused);
+    assert.deepEqual(session.sent, []);
+    assert.equal(owner.has('member-b'), true);
+    paused = false;
+    owner.advance();
+    owner.advance();
     await waitFor(() => session.sent.length === 1);
     assert.deepEqual(session.sent, ['answer']);
     assert.equal(owner.has('member-b'), true);

@@ -8,7 +8,7 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 const log = createLogger('telegram-question');
 
 type AnswerInput = { live(): boolean; stop(): Promise<void> };
-type MemberAnswer = AnswerInput & { sessionId?: string; memberId?: string; admit?: () => void };
+type MemberAnswer = AnswerInput & { sessionId?: string; memberId?: string; admit?: () => void; claimed?: AnswerInput };
 
 export class GuestQuestionOwner {
   retired = false;
@@ -21,18 +21,31 @@ export class GuestQuestionOwner {
   prepare(sessionId: string, origin: SendOrigin, signal: AbortSignal) {
     const controller = new AbortController();
     let preparing = true;
-    let input: AnswerInput | undefined;
     const cancel = () => { controller.abort(); entry.admit?.(); };
     const entry: MemberAnswer = {
       sessionId, memberId: routes.get(origin)?.memberId,
-      live: () => (preparing && !controller.signal.aborted) || !!input?.live(),
-      stop: async () => { cancel(); if (input?.live()) await input.stop(); },
+      live: () => ((preparing || !!entry.admit) && !controller.signal.aborted) || !!entry.claimed?.live(),
+      stop: async () => { cancel(); if (entry.claimed?.live()) await entry.claimed.stop(); },
     };
     const admit = () => new Promise<void>(resolve => {
       entry.admit = resolve;
       if (this.schedule) this.schedule();
       else this.advance();
     });
+    const waitForDispatch = async (reservation: AbortSignal) => {
+      const wake = () => entry.admit?.();
+      try {
+        while (!reservation.aborted) {
+          if (this.retired || controller.signal.aborted || !this.inputs.has(entry)) throw new Error('Question session changed');
+          if (!this.isPaused?.()) return;
+          reservation.addEventListener('abort', wake, { once: true });
+          await admit();
+        }
+      } finally {
+        reservation.removeEventListener('abort', wake);
+        entry.admit = undefined;
+      }
+    };
     this.track(entry);
     if (this.retired || signal.aborted) cancel();
     else signal.addEventListener('abort', cancel, { once: true });
@@ -40,7 +53,8 @@ export class GuestQuestionOwner {
       ready: controller.signal.aborted ? Promise.resolve() : admit(),
       paused: () => !controller.signal.aborted && this.isPaused?.(),
       admit, signal: controller.signal,
-      claim: (accepted: AnswerInput) => { input = accepted; },
+      claim: (accepted: AnswerInput) => { entry.claimed = accepted; },
+      bindDispatch: (item: QueuedAnswer) => { item[QUESTION_DISPATCH] = waitForDispatch; },
       release: () => {
         signal.removeEventListener('abort', cancel);
         preparing = false;
@@ -67,7 +81,7 @@ export class GuestQuestionOwner {
     let current = sessionId;
     for (const [input, stopping] of this.inputs) {
       if (!stopping && !input.live()) this.inputs.delete(input);
-      else if (!input.admit || stopping) current ??= input.sessionId;
+      else if (input.claimed || !input.admit || stopping) current ??= input.sessionId;
     }
     let blocked = false;
     for (const input of this.inputs.keys()) {
@@ -129,6 +143,7 @@ interface QuestionRoute {
 }
 const routes = new WeakMap<SendOrigin, QuestionRoute>();
 export const TELEGRAM_QUESTION_ORIGIN = Symbol('telegram-question-origin');
+export const QUESTION_DISPATCH = Symbol('question-dispatch');
 
 export function telegramQuestionOrigin(
   activate: (session: object) => void,
@@ -199,6 +214,7 @@ export function activateTelegramQuestionReply(origin: SendOrigin | undefined, se
 }
 
 type QueuedAnswer = AgentInputQueuedMessage & {
+  [QUESTION_DISPATCH]?: SessionSendOptions['waitForDispatch'];
   [TELEGRAM_QUESTION_ORIGIN]?: Pick<AgentInputQueuedMessage, 'clientId' | 'text' | 'persistedContent'> & { origin: SendOrigin };
 };
 
@@ -207,6 +223,10 @@ export function stampTelegramQuestionAnswer(item: QueuedAnswer, origin: SendOrig
   if (isGuestChannelQuestionOrigin(origin)) {
     item.channelGuestInput = true;
   }
+}
+
+export function questionDispatchGuard(item: QueuedAnswer) {
+  return item[QUESTION_DISPATCH];
 }
 
 export function telegramQuestionAnswerOrigin(item: QueuedAnswer): SendOrigin | undefined {
@@ -219,6 +239,7 @@ export function telegramQuestionAnswerOrigin(item: QueuedAnswer): SendOrigin | u
 
 export function inheritTelegramQuestionRetry(previous: QueuedAnswer, retry: QueuedAnswer): void {
   if (previous.channelGuestInput) retry.channelGuestInput = true;
+  if (previous[QUESTION_DISPATCH]) retry[QUESTION_DISPATCH] = previous[QUESTION_DISPATCH];
   const origin = telegramQuestionAnswerOrigin(previous);
   if (origin) stampTelegramQuestionAnswer(retry, origin);
 }
