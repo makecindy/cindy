@@ -606,6 +606,7 @@ import {
   type HostDelegatedIpcDeps,
   type HostDelegatedSyncHandle,
 } from './host-delegation';
+import { requestHostLocalDbEnsureReady, type HostGuestAdoptionProgress, type HostLocalDbEnsureResult } from './hostGuestAdoptionClientCore.js';
 import { hostClientUiCapabilities } from '../shared/hostRemoteTargets.js';
 import { deliverHostPluginPush, deliverHostSkillhubRefresh, deliverHostPreferencePush, isHostActiveOwnerPush, isHostPreferencePush } from './hostPluginPushDelivery.js';
 import { deliverCompanionWallpaperHostPush } from './companionWallpaperCommandsCore.js';
@@ -1859,6 +1860,11 @@ let dbSlimmingStartupWindow: DbSlimmingStartupWindow | undefined;
 let localModeHost: LocalModeHost & {
   apply(auth: authManager.AuthState): Promise<void>;
 } | undefined;
+let ensureHostLocalDbReady: ((
+  userId: string,
+  guestAdoption: import('../shared/guestAdoption.js').GuestAdoptionRequest | undefined,
+  onProgress: (progress: HostGuestAdoptionProgress) => void,
+) => Promise<HostLocalDbEnsureResult>) | undefined;
 let localModeWindow: ((document: { id: string; signal: AbortSignal }) => Promise<{ instance: string; stream: string } | null>) | undefined;
 const windowDocuments = new WeakMap<Electron.WebContents, AbortController>();
 function embeddedDocument(sender: Electron.WebContents) {
@@ -3211,6 +3217,19 @@ function installHostClientMode(): boolean {
       eventBridge.reconnect();
       return applyHostAuthStateImpl(auth);
     },
+  };
+  ensureHostLocalDbReady = async (userId, guestAdoption, onProgress) => {
+    const targetInstance = connectedInstance ?? delegation.instanceId;
+    const result = await requestHostLocalDbEnsureReady(
+      targetInstance ? { ...delegation, instanceId: targetInstance } : delegation,
+      { userId, ...(guestAdoption ? { guestAdoption } : {}) },
+      onProgress,
+    );
+    if (result.ready) {
+      refreshHostOwnerCaches(authManager.getAuthState());
+      if (hostConnectionState?.status !== 'connected') eventBridge.reconnect();
+    }
+    return result;
   };
   localModeWindow = async document => (await ipcProxy.openLocalModeWindow?.(document)) ?? null;
   const refreshWindowBindings = (disconnected = false) => {
@@ -11976,7 +11995,17 @@ async function initializeReadyDesktop(): Promise<void> {
     discardStaleOwner: (userId) =>
       lifecycleDbClientManager.dispose(`stale-owner-after-ready:${userId}`),
     beforeEnsureReady: async (userId, recovery, request) => {
-      if (hostClientMode) return;
+      if (hostClientMode) {
+        if (userId === LOCAL_PROFILE_DATA_OWNER_ID) return;
+        const hostResult = await ensureHostLocalDbReady?.(userId, request?.guestAdoption, (progress) =>
+          localDbHostUi().broadcast('local-db:guest-adoption-progress', {
+            ...getActiveDataOwnerPushStamp(),
+            ...progress,
+          }),
+        );
+        if (hostResult && !hostResult.ready) return hostResult;
+        return;
+      }
       await lifecycleDbClientManager.prepareForEnsure(userId, recovery !== undefined, () => {
         const current = getActiveDataOwnerPushStamp();
         return isLocalDbOwnerCurrent(authManager.getAuthState(), userId, isAppSessionBoundaryPending())

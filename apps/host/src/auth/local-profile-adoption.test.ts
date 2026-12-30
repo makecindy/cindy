@@ -425,7 +425,7 @@ test('existing non-empty cloud DB skips adoption without claiming local-v1 for o
   assert.deepEqual(readSessions(newDb), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
 });
 
-test('an existing schema-only cloud DB is never replaced or refilled from the local profile', async (t) => {
+test('an existing schema-only empty cloud DB can be replaced from the local profile', async (t) => {
   const profileDir = makeTempDir(t, 'cindy-host-local-empty-target-');
   seedLocalProfileData(profileDir);
   const emptyTarget = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-empty');
@@ -441,10 +441,9 @@ test('an existing schema-only cloud DB is never replaced or refilled from the lo
     ownerId: 'cloud-empty',
     assertWritable: () => {},
   });
-  assert.equal(result.status, 'target-exists');
-  assert.deepEqual(readSessions(emptyTarget), []);
+  assert.equal(result.status, 'adopted');
+  assert.deepEqual(readSessions(emptyTarget), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
   assert.equal(fs.existsSync(ownerScopedPath(profileDir, 'cloud-empty', 'guest-adoption.json')), false);
-  assert.equal(fs.existsSync(localMarkerPath(profileDir)), false);
 });
 
 test('resuming an interrupted adopting record honors its recorded partial selection', async (t) => {

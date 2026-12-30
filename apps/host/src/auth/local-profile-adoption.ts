@@ -8,6 +8,8 @@ import {
   forgetGuestOwnerFileCopies,
   type GuestAdoptionFileSelection,
 } from '../../../desktop/src/main/guestAdoptionFiles.js';
+import { isGuestAdoptionTargetDbEmpty } from '../../../desktop/src/main/localDb/guestAdoptionSnapshot.js';
+import { readModelVisibilityAdoption } from '../../../desktop/src/main/localDb/modelVisibilityAdoption.js';
 import type { GuestAdoptionDbSelection } from '../../../desktop/src/main/localDb/guestAdoptionSnapshot.js';
 import {
   adoptLocalProfileDatabase,
@@ -43,7 +45,7 @@ export interface AdoptHostLocalProfileOptions {
   readonly forgetOwnerFiles?: typeof forgetGuestOwnerFileCopies;
 }
 
-function wrapMigrationFs(
+export function wrapMigrationFs(
   base: LocalProfileDataMigrationFs,
   assertWritable: () => void,
 ): LocalProfileDataMigrationFs {
@@ -198,9 +200,16 @@ export async function adoptHostLocalProfileForCloudOwner(
     assertWritable();
   };
 
+  const isReplaceableEmptyTarget = (file: string): boolean =>
+    readModelVisibilityAdoption(file) !== 'adopted' && isGuestAdoptionTargetDbEmpty(file);
+
+  let replaceEmptyTarget = false;
   if (targetExists && !pendingPublication) {
-    await settleExistingTarget();
-    return { status: !sourceExists && !sourceSidecarExists ? 'no-local-db' : 'target-exists' };
+    replaceEmptyTarget = sourceExists && isReplaceableEmptyTarget(targetDb);
+    if (!replaceEmptyTarget) {
+      await settleExistingTarget();
+      return { status: !sourceExists && !sourceSidecarExists ? 'no-local-db' : 'target-exists' };
+    }
   }
 
   if (sourceExists && claim.status === 'unclaimed' && adoptProviderKeys) {
@@ -240,6 +249,7 @@ export async function adoptHostLocalProfileForCloudOwner(
   assertWritable();
   const result = await adoptLocalProfileDatabase(normalizedOwnerId, guardedDeps, {
     ...(dbSelection ? { selection: dbSelection } : {}),
+    ...(replaceEmptyTarget ? { replaceEmptyTarget: isReplaceableEmptyTarget } : {}),
   });
   if (result.status === 'adopted' || result.status === 'target-exists') {
     if (copiedOwnerFiles && isWritable(assertWritable)) {
