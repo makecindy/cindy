@@ -1215,7 +1215,7 @@ describe('independent V2 relay', () => {
         await ownerSock.waitForFrame(
           frame => frame.type === 'directory' && !!frame.devices?.some(d => d.certificate.deviceId === 'member' && d.online),
         );
-        await presenceWrite.mock.results.at(-1)?.value;
+        await presenceWrite.mock.results[0].value;
         presenceWrite.mockRestore();
         await vi.waitFor(async () => {
           const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
@@ -1539,7 +1539,7 @@ describe('independent V2 relay', () => {
       };
       const presenceWrite = vi.spyOn(Store.prototype, 'transaction');
       const firstMember = await connect(memberApi);
-      await presenceWrite.mock.results.at(-1)?.value;
+      await presenceWrite.mock.results[0].value;
       presenceWrite.mockRestore();
       await vi.waitFor(async () => {
         const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
@@ -1593,6 +1593,7 @@ describe('independent V2 relay', () => {
       expect((await secondClosed)[0]).toBe(1001);
       await offlineBeforeReconnect;
       await deferredEntered;
+      const deferredWrite = txSpy.mock.results.at(-1)!.value;
 
       clock = timeoutAt + 5_000;
       const reconnectedAt = clock;
@@ -1605,7 +1606,7 @@ describe('independent V2 relay', () => {
         if (m) staleViews.push(m.online);
       });
       continueDeferred();
-      await Promise.all(txSpy.mock.results.slice(-2).map(result => result.value));
+      await deferredWrite;
       await vi.waitFor(async () => {
         const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
         expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(reconnectedAt);

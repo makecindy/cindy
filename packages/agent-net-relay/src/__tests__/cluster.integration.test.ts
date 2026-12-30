@@ -445,6 +445,21 @@ describe('replicated official relay', () => {
     expect(verifyUdpDown(data, second.udp!.key)).toBeNull();
   });
 
+  it.each([0, 50])('skips goaway when drainMs=%i leaves no handshake budget', async drainMs => {
+    const set = await replicaSet({}, drainMs);
+    const entry = await set.start('entry');
+    await set.enroll(entry, 'owner');
+    const home = await set.start(set.joinerTakingOver('leaving'));
+    const old = await set.client(entry, 'owner').connect({ goaway: true });
+    set.uplinks.push(old);
+    const moved = vi.fn();
+    old.goaway.listen(moved);
+    const closed = once(old, 'close');
+    await home.close();
+    expect(await closed).toEqual([1012, 'replica leaving', undefined]);
+    expect(moved).not.toHaveBeenCalled();
+  });
+
   it('bounds a stalled handoff within the drain budget and lets the old pair exchange until 1012', async () => {
     const set = await replicaSet({}, 650);
     const entry = await set.start('entry');
@@ -503,7 +518,7 @@ describe('replicated official relay', () => {
     let closed = [once(x, 'close'), once(y, 'close')];
     const joinerId = set.joinerTakingOver('replica-new-');
     const joiner = await set.start(joinerId);
-    expect((await Promise.all(closed)).map(([code]) => code)).toEqual([1012, 1012]);
+    expect(await Promise.all(closed)).toEqual(Array(2).fill([1012, 'network moved', undefined]));
     x = await owner.connect(); y = await member.connect(); set.uplinks.push(x, y);
     expect(set.roles().homeId).toBe(joinerId);
     await exchange(x, y);
@@ -512,7 +527,7 @@ describe('replicated official relay', () => {
 
     closed = [once(x, 'close'), once(y, 'close')];
     await joiner.close();
-    expect((await Promise.all(closed)).map(([code]) => code)).toEqual([1012, 1012]);
+    expect(await Promise.all(closed)).toEqual(Array(2).fill([1012, 'replica leaving', undefined]));
     x = await owner.connect(); y = await member.connect(); set.uplinks.push(x, y);
     await exchange(x, y);
     expect((await member.directory()).find(d => d.certificate.deviceId === 'owner')).toMatchObject({

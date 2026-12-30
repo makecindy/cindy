@@ -176,6 +176,8 @@ export function BotGroupComposer({
   const [caret, setCaret] = useState(0);
   const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [focused, setFocused] = useState(false);
+  const focusedRef = useRef(false);
+  const suppressBlurAutocorrectRef = useRef(false);
   const trackedMentions = useRef<BotGroupTrackedMention[]>([]);
   const [alsoSendToMain, setAlsoSendToMain] = useState(false);
   const [sending, setSending] = useState(false);
@@ -195,21 +197,12 @@ export function BotGroupComposer({
   };
   const titleInput = useTopicTitleInput(title, updateTitle);
   const topicComposerOpenRef = useRef(topicComposerOpen);
-  const topicEditorEpochRef = useRef(0);
-  useLayoutEffect(() => {
-    if (!screenFocused) return;
-    return () => {
-      topicEditorEpochRef.current += 1;
-    };
-  }, [screenFocused]);
   const updateTopicComposerOpen = (open: boolean) => {
-    if (open && !topicComposerOpenRef.current) topicEditorEpochRef.current += 1;
     topicComposerOpenRef.current = open;
     setTopicComposerOpen(open);
   };
   const showTopicTitleControls = topicMode && !topic;
   useLayoutEffect(() => {
-    topicEditorEpochRef.current += 1;
     if (!showTopicTitleControls) {
       updateTitle('');
       updateTopicComposerOpen(false);
@@ -473,18 +466,23 @@ export function BotGroupComposer({
         return;
       }
     }
-    if (!keepEditor) {
-      inputRef.current?.blur();
-      setFocused(false);
-      Keyboard.dismiss();
-    }
     updateText('');
     setSelectionQuotes([]);
     updateTitle('');
     updateTopicComposerOpen(false);
-    const sendEditorEpoch = topicEditorEpochRef.current;
     setCaret(0);
     trackedMentions.current = [];
+    inputRef.current?.clear?.();
+    if (!keepEditor) {
+      pill.finishOpening();
+      if (Platform.OS === 'ios' && focusedRef.current) {
+        suppressBlurAutocorrectRef.current = true;
+      }
+      inputRef.current?.blur();
+      focusedRef.current = false;
+      setFocused(false);
+      Keyboard.dismiss();
+    }
     const restoreDraft = () => {
       setSelectionQuotes(current => [...draftQuotes, ...current]);
       if (textRef.current) return;
@@ -571,11 +569,6 @@ export function BotGroupComposer({
       setPlugin(undefined);
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
-      if (!showTopicTitleControls && !keepEditor && !textRef.current && topicEditorEpochRef.current === sendEditorEpoch) {
-        inputRef.current?.blur();
-        setFocused(false);
-        Keyboard.dismiss();
-      }
     } catch {
       restoreDraft();
     } finally {
@@ -801,6 +794,10 @@ export function BotGroupComposer({
       selectionColor={colors.inputCaret}
       selection={forcedSelection}
       onChangeText={(value: string) => {
+        if (suppressBlurAutocorrectRef.current) {
+          suppressBlurAutocorrectRef.current = false;
+          return;
+        }
         onParticipate?.();
         const { start: editStart, end: editEnd } = selectionRef.current;
         const previous = textRef.current;
@@ -818,8 +815,17 @@ export function BotGroupComposer({
         setForcedSelection(undefined);
         setCaret(event.nativeEvent.selection.end);
       }}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
+      onFocus={() => {
+        suppressBlurAutocorrectRef.current = false;
+        focusedRef.current = true;
+        setFocused(true);
+        pill.finishOpening();
+      }}
+      onBlur={() => {
+        suppressBlurAutocorrectRef.current = false;
+        focusedRef.current = false;
+        setFocused(false);
+      }}
       onPasteImages={(uris) => {
         if (!pasteAllowedRef.current) { tray.dropPastedImages(uris); return; }
         if (uris.length > 0) tray.addPastedImages(uris);

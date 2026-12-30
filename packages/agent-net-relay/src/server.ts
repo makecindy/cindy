@@ -17,6 +17,7 @@ import {
 import { sha256, verifySignature, verifyCertificate, verifyDelegation, verifyJoinRequest, verifyRequestProof, verifyRequestDigestProof, verifyTenantJoinRequest } from './identity.js';
 import { Store, type DeviceRecord, type NetworkRecord, type RelayStore, type State } from './store.js';
 import { ClusterStore, RelayStateUnavailableError, type RelayStoreChange } from './clusterStore.js';
+import { createClusterHandoff, withinDeadline } from './clusterHandoff.js';
 import { CLUSTER_PATH, checkClusterOptions, clusterOwner, createClusterRouter, routingNetwork, type RelayClusterMember, type RelayClusterOptions } from './cluster.js';
 import type { SharingState } from '@cindy/device-link-sharing/repositories';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
@@ -291,6 +292,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const owner = ownerOf(networkId);
     return owner ? owner.id === cluster.replicaId : !joined;
   };
+  const clusterHandoff = createClusterHandoff(sessions, owns, depart);
   const ownerless = (req: IncomingMessage) => {
     if (!cluster || !joined || router?.trusted(req)) return false;
     const networkId = routingNetwork(req);
@@ -447,21 +449,16 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         capabilities: online ? session.capabilities : [] };
     });
   }
-  function depart(id: string, session: Session, reason: 'network moved' | 'replica leaving', graceMs: number): void {
+  function depart(session: Session, drainRemainingMs: number | undefined, finish: (code?: number, reason?: string) => void): void {
     if (session.ws.readyState !== WebSocket.OPEN) return;
     if (!active(session.principal)) {
-      sessions.delete(id);
-      session.ws.close(expiredCredential(session.principal) ? 4408 : 4410, 'access unavailable');
+      finish(expiredCredential(session.principal) ? 4408 : 4410, 'access unavailable');
       return;
     }
-    const finish = () => {
-      if (sessions.get(id) !== session) return;
-      sessions.delete(id);
-      session.ws.close(1012, reason);
-    };
+    const graceMs = drainRemainingMs === undefined ? RELAY_GOAWAY_MAX_MS : Math.min(RELAY_GOAWAY_MAX_MS, drainRemainingMs - 50);
     if (!session.goaway || !ownerOf(session.principal.networkId) || graceMs <= 0) { finish(); return; }
     if (session.departure) {
-      if (reason === 'replica leaving') {
+      if (drainRemainingMs !== undefined) {
         const deadline = setTimeout(finish, graceMs);
         unrefTimer(deadline);
         session.ws.once('close', () => clearTimeout(deadline));
@@ -1404,14 +1401,15 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           departing.delete(session);
           clearTimeout(session.departure);
           if (session.udp && udpSessions.get(session.udp.session.toString('hex')) === session) udpSessions.delete(session.udp.session.toString('hex'));
-          const current = sessions.get(id) === session;
-          if (current) sessions.delete(id);
-          if (current && owns(principal.networkId)) {
-            if (session.presenceReported || session.previouslyAnnouncedOnline) announce(principal.networkId);
-            if (!principal.delegation) void store.transaction(state => {
-              const device = state.networks[principal.networkId]?.devices[principal.deviceId];
-              if (device && device.revokedAt === null) device.lastSeenAt = now();
-            }).catch(() => undefined);
+          if (sessions.get(id) === session) {
+            sessions.delete(id);
+            if (!draining && owns(principal.networkId)) {
+              if (session.presenceReported || session.previouslyAnnouncedOnline) announce(principal.networkId);
+              if (!principal.delegation) void store.transaction(state => {
+                const device = state.networks[principal.networkId]?.devices[principal.deviceId];
+                if (device && device.revokedAt === null) device.lastSeenAt = now();
+              }).catch(() => undefined);
+            }
           }
           if (!sessions.has(id)) {
             const hashes = peerHashes.get(principal.networkId);
@@ -1499,9 +1497,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           }
         }
         session.ws.close(1001, 'heartbeat timeout');
-      } else if (!owns(session.principal.networkId)) {
-        depart(id, session, 'network moved', RELAY_GOAWAY_MAX_MS);
-      } else session.ws.ping();
+      } else if (owns(session.principal.networkId)) session.ws.ping();
     }
     const ownedIds = store instanceof ClusterStore ? store.networkIds().filter(owns) : undefined;
     const swept = ownedIds ? ownedIds.flatMap(id => store.network(id) ?? []) : store.networks();
@@ -1579,13 +1575,15 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     unsubscribe.push(cluster.backend.onMembers((next) => {
       members = next; owners.clear();
       if (draining) return;
-      for (const [id, session] of sessions) if (!owns(session.principal.networkId)) depart(id, session, 'network moved', RELAY_GOAWAY_MAX_MS);
+      clusterHandoff.move();
     }));
     unsubscribe.push(store.onRemoteChange((change) => {
-      const live = new Set([...departing].map(session => session.principal.networkId));
-      const affected = new Set([...change.networks].filter(id => owns(id) || live.has(id)));
+      const retained = draining ? sessions.values() : departing;
+      const live = new Set([...retained].map(session => session.principal.networkId));
+      const relevant = (id: string) => owns(id) || clusterHandoff.isPending(id) || live.has(id);
+      const affected = new Set([...change.networks].filter(relevant));
       if (change.global.has('sharing') || change.global.has('delegationRequests')) {
-        for (const networkId of sharingNetworks(change, store.sharingStorage().read(), store.delegationRequests())) if (owns(networkId) || live.has(networkId)) affected.add(networkId);
+        for (const networkId of sharingNetworks(change, store.sharingStorage().read(), store.delegationRequests())) if (relevant(networkId)) affected.add(networkId);
       }
       for (const networkId of affected) refresh(networkId);
     }));
@@ -1593,32 +1591,19 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       await cluster.backend.join({ id: cluster.replicaId, url: cluster.url ?? listeningUrl });
     } catch (error) {
       for (const stop of unsubscribe) stop();
+      clusterHandoff.cancel();
       store.close(); clearInterval(sweep); server.closeAllConnections(); server.close(); udp?.close();
       throw error;
     }
     members = cluster.backend.members(); owners.clear(); joined = true;
+    clusterHandoff.move();
   }
   async function leaveCluster(): Promise<void> {
     if (!cluster) return;
     draining = true; owners.clear();
-    await boundedWait(cluster.backend.leave(cluster.replicaId).catch(() => logger.warn({}, 'agent-net cluster leave failed')), 5_000);
-    const drain = cluster.drainMs ?? 1_000;
-    const started = performance.now();
-    const grace = Math.min(RELAY_GOAWAY_MAX_MS, Math.max(0, drain - 50));
-    const closed = [...sessions].map(([id, session]) => new Promise<void>((resolve) => {
-      if (session.ws.readyState === WebSocket.CLOSED) { resolve(); return; }
-      session.ws.once('close', () => resolve());
-      depart(id, session, 'replica leaving', grace);
-    }));
-    await boundedWait(Promise.all(closed), drain || 1_000);
-    const remaining = (cluster.drainMs ?? 0) - (performance.now() - started);
-    if (remaining > 0) await new Promise<void>(resolve => { const timer = setTimeout(resolve, remaining); unrefTimer(timer); });
-  }
-  async function boundedWait(operation: Promise<unknown>, ms: number): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([operation, new Promise<void>(resolve => { timer = setTimeout(resolve, ms); unrefTimer(timer); })]);
-    } finally { clearTimeout(timer); }
+    clusterHandoff.cancel();
+    await withinDeadline(cluster.backend.leave(cluster.replicaId).catch(() => logger.warn({}, 'agent-net cluster leave failed')), 5_000);
+    await clusterHandoff.drain(cluster.drainMs);
   }
   let closeOperation: Promise<void> | undefined;
   return {

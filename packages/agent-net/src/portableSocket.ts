@@ -21,6 +21,7 @@ const REDIAL_TAKEOVER_MS = 10_000;
 const REDIAL_FIRST_MS = 1_000;
 const REDIAL_MAX_MS = 30_000;
 const RELAY_STABLE_MS = 10_000;
+const RESTART_JITTER_MS = 250;
 const LATE_DIAL_MS = 1_000;
 const EARLY_DATAGRAMS = 32;
 const REMEMBERED_CANDIDATE_DIAL_MS = 350;
@@ -1127,7 +1128,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           }
           this.closeOnIdentityRefusal(message);
         } else if (!handoff) {
-          const nextRetryMs = this.roster.size > 0 ? Math.max(this.retryMs, this.replacedReconnectUntil - Date.now()) : 0;
+          const restarting = message === 'AGENT_NET_CLOSED_1012';
+          const nextRetryMs = this.roster.size > 0 || (restarting && this.transport) ? this.reconnectDelay(restarting) : 0;
+          if (restarting && nextRetryMs) this.scheduleReconnect(nextRetryMs);
           this.options.onRelayConnectFailed?.(this.sanitizeRelayError(error), attempt, nextRetryMs);
         }
         throw error;
@@ -1182,7 +1185,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         }
         if (code === 1006 && !localReason) this.resendWhenRelayBack = true;
         if (this.ready) this.acknowledgeHello(false);
-        this.scheduleReconnect();
+        this.scheduleReconnect(this.reconnectDelay(code === 1012));
       });
       if (this.localHello && !this.options.client.delegation) uplink.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
       if (this.ready) this.acknowledgeHello(false);
@@ -1206,13 +1209,17 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       capabilities,
     } });
   }
-  private scheduleReconnect(): void {
+  private reconnectDelay(restarting = false): number {
+    const jitter = restarting ? Math.floor(Math.random() * (RESTART_JITTER_MS + 1)) : 0;
+    return Math.max(this.retryMs - jitter, this.replacedReconnectUntil - Date.now());
+  }
+  private scheduleReconnect(delay = this.reconnectDelay()): void {
     if (this.closed || this.reconnect || this.uplink) return;
     this.reconnect = setTimeout(() => {
       this.reconnect = null;
       if (this.uplink) return;
       void this.connectRelay().catch(() => this.scheduleReconnect());
-    }, Math.max(this.retryMs, this.replacedReconnectUntil - Date.now()));
+    }, delay);
     unrefTimer(this.reconnect); this.retryMs = Math.min(15_000, this.retryMs * 2);
   }
   send(text: string, handoffOnClose = false): void {
