@@ -1,0 +1,506 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  checksumPin,
+  verifyHostRelease,
+  type ReleasePin,
+  type ReleaseTarget,
+} from '../releaseHandoverCore.js';
+
+const COMMIT = 'b'.repeat(40);
+const tempRoots: string[] = [];
+const localRequire = createRequire(import.meta.url);
+const electronPath = (() => {
+  try {
+    const resolved = localRequire('electron') as unknown;
+    return typeof resolved === 'string' && fs.existsSync(resolved) ? resolved : null;
+  } catch {
+    return null;
+  }
+})();
+const tsxLoaderPath = (() => {
+  try {
+    return localRequire.resolve('tsx');
+  } catch {
+    return null;
+  }
+})();
+const hasElectronRuntime = Boolean(electronPath && tsxLoaderPath);
+
+function createTempRoot(prefix: string): string {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  tempRoots.push(dir);
+  return dir;
+}
+
+function makeObserverBinary(platform: 'darwin' | 'linux', arch: 'arm64' | 'x64', size = 128): Buffer {
+  const buf = Buffer.alloc(size);
+  if (platform === 'darwin') {
+    buf.writeUInt32LE(0xfeedfacf, 0);
+    buf.writeUInt32LE(arch === 'arm64' ? 0x0100000c : 0x01000007, 4);
+    buf.writeUInt32LE(2, 12);
+  } else {
+    buf.writeUInt32BE(0x7f454c46, 0);
+    buf[4] = 2;
+    buf[5] = 1;
+    buf.writeUInt16LE(3, 16);
+    buf.writeUInt16LE(arch === 'arm64' ? 0xb7 : 0x3e, 18);
+  }
+  return buf;
+}
+
+function sha256(data: Buffer | string): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+interface ReleaseFixture {
+  root: string;
+  target: ReleaseTarget;
+  pin: ReleasePin;
+  entries: Record<string, string>;
+}
+
+function createReleaseFixture(options: {
+  platform?: 'darwin' | 'linux' | 'win32';
+  arch?: 'arm64' | 'x64';
+  extraSmallFiles?: number;
+  includeLargeFiles?: boolean;
+  includeAllowedSymlink?: boolean;
+  observerSize?: number;
+  includeAsarFile?: boolean;
+  releaseOverrides?: Record<string, unknown>;
+} = {}): ReleaseFixture {
+  const platform = options.platform ?? (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin');
+  const arch = options.arch ?? (process.arch === 'arm64' ? 'arm64' : 'x64');
+  const root = createTempRoot('cindy-release-verify-');
+  const target: ReleaseTarget = { platform, arch, version: '1.2.3', region: 'global' };
+  const entries: Record<string, string> = {};
+
+  const writeRel = (rel: string, data: Buffer, mode?: number) => {
+    const full = path.join(root, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, data);
+    if (mode !== undefined && process.platform !== 'win32') fs.chmodSync(full, mode);
+    entries[rel] = sha256(data);
+  };
+
+  const nodeRel = platform === 'win32' ? 'bin/node.exe' : 'bin/node';
+  writeRel(nodeRel, Buffer.from('node-runtime-fixture-bytes'), 0o755);
+  writeRel('bin/host.mjs', Buffer.from('export const hostReady = true;\n'));
+  writeRel('node_modules/empty/zero.txt', Buffer.alloc(0));
+
+  if (platform === 'darwin' || platform === 'linux') {
+    writeRel(
+      'resources/native/cindy-tree-observer',
+      makeObserverBinary(platform, arch, options.observerSize ?? 128),
+      0o755,
+    );
+  }
+
+  if (options.includeAsarFile) {
+    writeRel('resources/credential-runtime/default_app.asar', Buffer.from('physical-asar-bytes-not-virtual-dir'));
+  }
+
+  if (options.includeLargeFiles) {
+    const exactBoundary = Buffer.alloc(512 * 1024, 0x41);
+    exactBoundary[0] = 0x10;
+    exactBoundary[exactBoundary.length - 1] = 0x20;
+    writeRel('resources/harnesses/boundary-512k.bin', exactBoundary);
+
+    const chunked = Buffer.alloc(768 * 1024, 0x52);
+    chunked[0] = 0x30;
+    chunked[600 * 1024] = 0x40;
+    chunked[chunked.length - 1] = 0x50;
+    writeRel('resources/harnesses/chunked-768k.bin', chunked);
+  }
+
+  const extraCount = options.extraSmallFiles ?? 0;
+  for (let i = 0; i < extraCount; i += 1) {
+    const dirIdx = i % 8;
+    const rel = `node_modules/pkg-${dirIdx}/file-${i}.js`;
+    writeRel(rel, Buffer.from(`export const index = ${i};\n`));
+  }
+
+  if (options.includeAllowedSymlink && platform === 'darwin' && process.platform !== 'win32') {
+    writeRel('resources/chromium/target.bin', Buffer.from('chromium-framework-bytes'));
+    const linkRel = 'resources/chromium/current-link';
+    const linkFull = path.join(root, ...linkRel.split('/'));
+    fs.symlinkSync('target.bin', linkFull);
+    entries[linkRel] = sha256('link\0target.bin');
+  }
+
+  const releaseJson = Buffer.from(JSON.stringify({
+    version: target.version,
+    platform: target.platform,
+    arch: target.arch,
+    region: target.region,
+    modules: '127',
+    commit: COMMIT,
+    runId: '42',
+    ...options.releaseOverrides,
+  }));
+  writeRel('release.json', releaseJson);
+
+  const sumsBytes = Buffer.from(JSON.stringify(entries));
+  fs.writeFileSync(path.join(root, 'SHA256SUMS.json'), sumsBytes);
+  const pin: ReleasePin = {
+    sha256: checksumPin(fs, root),
+    commit: COMMIT,
+    modules: '127',
+  };
+
+  return { root, target, pin, entries };
+}
+
+afterEach(() => {
+  while (tempRoots.length > 0) {
+    const dir = tempRoots.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('verifyHostRelease full integrity protection across multi-worker and single-thread paths', () => {
+  it('accepts valid multi-worker release with small, empty, exact-512KiB, chunked >512KiB files and allowed darwin symlink', async () => {
+    const fixture = createReleaseFixture({
+      extraSmallFiles: 48,
+      includeLargeFiles: true,
+      includeAllowedSymlink: true,
+    });
+    const phases: string[] = [];
+    const postCheck = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, (phase) => {
+      phases.push(phase);
+    });
+    expect(() => postCheck()).not.toThrow();
+    expect(phases).toEqual([
+      'managed-host-directory',
+      'managed-checksum-manifest',
+      'managed-package-files',
+      'managed-tree-observer',
+      'managed-checksum-manifest',
+      'managed-release-metadata',
+      'managed-package-files',
+    ]);
+  });
+
+  it('rejects 1-byte tamper in small, boundary-512KiB, and chunked >512KiB files even when mtime is restored', async () => {
+    const fixture = createReleaseFixture({
+      extraSmallFiles: 48,
+      includeLargeFiles: true,
+    });
+    const targets = [
+      path.join(fixture.root, 'node_modules', 'pkg-0', 'file-0.js'),
+      path.join(fixture.root, 'resources', 'harnesses', 'boundary-512k.bin'),
+      path.join(fixture.root, 'resources', 'harnesses', 'chunked-768k.bin'),
+    ];
+
+    for (const filePath of targets) {
+      const original = fs.readFileSync(filePath);
+      const originalStat = fs.lstatSync(filePath, { bigint: true });
+      const mutated = Buffer.from(original);
+      mutated[mutated.length - 1] = mutated[mutated.length - 1]! ^ 0xff;
+      fs.writeFileSync(filePath, mutated);
+      const atimeSec = Number(originalStat.atimeNs) / 1e9;
+      const mtimeSec = Number(originalStat.mtimeNs) / 1e9;
+      fs.utimesSync(filePath, atimeSec, mtimeSec);
+
+      await expect(
+        verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+        path.basename(filePath),
+      ).rejects.toThrow(/Invalid managed Host release/);
+
+      fs.writeFileSync(filePath, original);
+    }
+
+    const validCheck = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+    expect(() => validCheck()).not.toThrow();
+  });
+
+  it('rejects replacing a file or directory with a symlink, and rejects hardlinked files', async () => {
+    const fixture = createReleaseFixture({ extraSmallFiles: 48 });
+    const targetFile = path.join(fixture.root, 'node_modules', 'pkg-1', 'file-1.js');
+    const siblingFile = path.join(fixture.root, 'node_modules', 'pkg-2', 'file-2.js');
+    const original = fs.readFileSync(targetFile);
+
+    const externalHardlink = path.join(createTempRoot('cindy-hardlink-'), 'alias.js');
+    fs.linkSync(targetFile, externalHardlink);
+    await expect(
+      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+    ).rejects.toThrow(/Invalid managed Host release/);
+    fs.unlinkSync(externalHardlink);
+
+    let fileSymlinkCreated = false;
+    try {
+      fs.unlinkSync(targetFile);
+      fs.symlinkSync(siblingFile, targetFile);
+      fileSymlinkCreated = true;
+    } catch (error) {
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+      fs.writeFileSync(targetFile, original);
+    }
+    if (fileSymlinkCreated) {
+      await expect(
+        verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+      ).rejects.toThrow(/Invalid managed Host release/);
+      fs.unlinkSync(targetFile);
+      fs.writeFileSync(targetFile, original);
+    }
+
+    const subDir = path.join(fixture.root, 'node_modules', 'pkg-3');
+    const shadowDir = path.join(createTempRoot('cindy-dirlink-'), 'pkg-3-real');
+    fs.cpSync(subDir, shadowDir, { recursive: true });
+    fs.rmSync(subDir, { recursive: true, force: true });
+    fs.symlinkSync(shadowDir, subDir, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(
+      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+    ).rejects.toThrow(/Invalid managed Host release/);
+  });
+
+  it('rejects extra file, missing file, and tampered SHA256SUMS.json manifest', async () => {
+    const fixture = createReleaseFixture({ extraSmallFiles: 48 });
+
+    const extraPath = path.join(fixture.root, 'node_modules', 'pkg-0', 'injected.js');
+    fs.writeFileSync(extraPath, 'evil');
+    await expect(
+      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+    ).rejects.toThrow(/Invalid managed Host release/);
+    fs.unlinkSync(extraPath);
+
+    const victimPath = path.join(fixture.root, 'node_modules', 'pkg-4', 'file-4.js');
+    const victimBytes = fs.readFileSync(victimPath);
+    fs.unlinkSync(victimPath);
+    await expect(
+      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+    ).rejects.toThrow(/Invalid managed Host release/);
+    fs.writeFileSync(victimPath, victimBytes);
+
+    const manifestPath = path.join(fixture.root, 'SHA256SUMS.json');
+    const manifestBytes = fs.readFileSync(manifestPath);
+    fs.writeFileSync(manifestPath, Buffer.concat([manifestBytes, Buffer.from(' ')]));
+    await expect(
+      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+    ).rejects.toThrow(/Invalid managed Host release/);
+    fs.writeFileSync(manifestPath, manifestBytes);
+
+    const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+    expect(() => check()).not.toThrow();
+  });
+
+  it('rejects mid-verification file replacement during both in-flight hashing and post-verify check', async () => {
+    const fixture = createReleaseFixture({
+      extraSmallFiles: 48,
+      includeLargeFiles: true,
+    });
+    const swappedFile = path.join(fixture.root, 'node_modules', 'pkg-0', 'file-0.js');
+    const original = fs.readFileSync(swappedFile);
+
+    await expect(
+      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, (phase) => {
+        if (phase === 'managed-release-metadata') {
+          const staged = swappedFile + '.staged';
+          fs.writeFileSync(staged, original);
+          fs.renameSync(staged, swappedFile);
+        }
+      }),
+    ).rejects.toThrow(/Invalid managed Host release/);
+
+    const postCheck = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+    const stagedPost = swappedFile + '.post';
+    fs.writeFileSync(stagedPost, original);
+    fs.renameSync(stagedPost, swappedFile);
+    expect(() => postCheck()).toThrow(/Invalid managed Host release/);
+  });
+
+  it('rejects mid-read file swap in custom io path (before vs after stat mismatch)', async () => {
+    const fixture = createReleaseFixture({ extraSmallFiles: 4 });
+    const victim = path.join(fixture.root, 'node_modules', 'pkg-0', 'file-0.js');
+    const original = fs.readFileSync(victim);
+    let swapped = false;
+    const hookedIo = Object.create(fs) as typeof fs;
+    hookedIo.readFileSync = ((targetPath: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      const result = (fs.readFileSync as (...args: unknown[]) => Buffer)(targetPath, ...rest);
+      if (!swapped && typeof targetPath === 'string' && targetPath === victim) {
+        swapped = true;
+        const staged = victim + '.swap';
+        fs.writeFileSync(staged, original);
+        fs.renameSync(staged, victim);
+      }
+      return result;
+    }) as typeof fs.readFileSync;
+
+    await expect(
+      verifyHostRelease(hookedIo, fixture.root, fixture.target, fixture.pin),
+    ).rejects.toThrow(/Invalid managed Host release/);
+  });
+
+  it('emits no unhandledRejection when walk error and worker hash failure occur concurrently', async () => {
+    const fixture = createReleaseFixture({
+      extraSmallFiles: 48,
+      includeLargeFiles: true,
+    });
+    const largeFile = path.join(fixture.root, 'resources', 'harnesses', 'chunked-768k.bin');
+    const largeBytes = fs.readFileSync(largeFile);
+    largeBytes[0] = largeBytes[0]! ^ 0xff;
+    fs.writeFileSync(largeFile, largeBytes);
+    fs.writeFileSync(path.join(fixture.root, 'node_modules', 'pkg-7', 'extra.js'), 'extra');
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(
+        verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+      ).rejects.toThrow(/Invalid managed Host release/);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('enforces identical integrity rules for win32 and linux targets including rejecting symlinks', async () => {
+    const targetPlatforms: Array<'win32' | 'linux'> = process.platform === 'win32' ? ['win32'] : ['win32', 'linux'];
+    for (const targetPlatform of targetPlatforms) {
+      const fixture = createReleaseFixture({
+        platform: targetPlatform,
+        arch: 'x64',
+        extraSmallFiles: 36,
+        includeLargeFiles: true,
+      });
+      const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+      expect(() => check(), targetPlatform).not.toThrow();
+
+      const filePath = path.join(fixture.root, 'node_modules', 'pkg-0', 'file-0.js');
+      const original = fs.readFileSync(filePath);
+      fs.writeFileSync(filePath, Buffer.concat([original, Buffer.from('x')]));
+      await expect(
+        verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+        `${targetPlatform}-tamper`,
+      ).rejects.toThrow(/Invalid managed Host release/);
+      fs.writeFileSync(filePath, original);
+
+      if (process.platform !== 'win32') {
+        const linkPath = path.join(fixture.root, 'resources', 'chromium', 'disallowed-link');
+        fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+        fs.symlinkSync(filePath, linkPath);
+        await expect(
+          verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+          `${targetPlatform}-symlink`,
+        ).rejects.toThrow(/Invalid managed Host release/);
+        fs.unlinkSync(linkPath);
+      }
+    }
+  });
+
+  it('enforces tree observer header, mode, >512KiB chunked header, empty-file tamper, and release metadata rules', async () => {
+    const emptyTamperFixture = createReleaseFixture({ extraSmallFiles: 40 });
+    const zeroPath = path.join(emptyTamperFixture.root, 'node_modules', 'empty', 'zero.txt');
+    fs.writeFileSync(zeroPath, '1');
+    await expect(
+      verifyHostRelease(fs, emptyTamperFixture.root, emptyTamperFixture.target, emptyTamperFixture.pin),
+    ).rejects.toThrow(/Invalid managed Host release/);
+
+    const badReleaseMeta = createReleaseFixture({
+      extraSmallFiles: 40,
+      releaseOverrides: { environment: 'prod' },
+    });
+    await expect(
+      verifyHostRelease(fs, badReleaseMeta.root, badReleaseMeta.target, badReleaseMeta.pin),
+    ).rejects.toThrow(/Invalid managed Host release/);
+
+    if (process.platform !== 'win32') {
+      const largeObserverFixture = createReleaseFixture({
+        extraSmallFiles: 40,
+        observerSize: 600 * 1024,
+      });
+      const checkLargeObserver = await verifyHostRelease(
+        fs,
+        largeObserverFixture.root,
+        largeObserverFixture.target,
+        largeObserverFixture.pin,
+      );
+      expect(() => checkLargeObserver()).not.toThrow();
+
+      const obsPath = path.join(largeObserverFixture.root, 'resources', 'native', 'cindy-tree-observer');
+      fs.chmodSync(obsPath, 0o775);
+      await expect(
+        verifyHostRelease(fs, largeObserverFixture.root, largeObserverFixture.target, largeObserverFixture.pin),
+      ).rejects.toThrow(/Invalid managed Host release: tree observer/);
+
+      fs.chmodSync(obsPath, 0o644);
+      await expect(
+        verifyHostRelease(fs, largeObserverFixture.root, largeObserverFixture.target, largeObserverFixture.pin),
+      ).rejects.toThrow(/Invalid managed Host release: tree observer/);
+
+      fs.chmodSync(obsPath, 0o755);
+      const diagnostics: Array<[string, string | undefined]> = [];
+      const blockedAccessIo = Object.create(fs) as typeof fs;
+      blockedAccessIo.accessSync = ((targetPath: fs.PathLike, mode?: number) => {
+        if (String(targetPath) === obsPath) {
+          throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        }
+        return fs.accessSync(targetPath, mode);
+      }) as typeof fs.accessSync;
+      await expect(
+        verifyHostRelease(
+          blockedAccessIo,
+          largeObserverFixture.root,
+          largeObserverFixture.target,
+          largeObserverFixture.pin,
+          undefined,
+          (phase, code) => {
+            diagnostics.push([phase, code]);
+          },
+        ),
+      ).rejects.toThrow(/Invalid managed Host release: tree observer/);
+      expect(diagnostics).toContainEqual(['managed-tree-observer', 'EACCES']);
+
+      const nodePath = path.join(largeObserverFixture.root, 'bin', 'node');
+      fs.chmodSync(nodePath, 0o644);
+      await expect(
+        verifyHostRelease(fs, largeObserverFixture.root, largeObserverFixture.target, largeObserverFixture.pin),
+      ).rejects.toThrow(/Invalid managed Host release/);
+    }
+  });
+
+  it.skipIf(!hasElectronRuntime)('verifies multi-worker release including physical .asar via Electron original-fs', () => {
+    const fixture = createReleaseFixture({
+      extraSmallFiles: 40,
+      includeLargeFiles: true,
+      includeAsarFile: true,
+    });
+    const modulePath = path.resolve(import.meta.dirname, '../releaseHandoverCore.ts');
+    const script = `
+      (async () => {
+        const originalFs = require('original-fs');
+        const { pathToFileURL } = require('node:url');
+        const { verifyHostRelease } = await import(pathToFileURL(${JSON.stringify(modulePath)}).href);
+        const check = await verifyHostRelease(
+          originalFs,
+          ${JSON.stringify(fixture.root)},
+          ${JSON.stringify(fixture.target)},
+          ${JSON.stringify(fixture.pin)},
+        );
+        check();
+        process.stdout.write('ELECTRON_VERIFY_OK');
+      })().catch((error) => {
+        console.error(error);
+        process.exit(1);
+      });
+    `;
+    const result = spawnSync(electronPath!, ['--import', tsxLoaderPath!, '-e', script], {
+      encoding: 'utf8',
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', TSX_DISABLE_CACHE: '1' },
+      timeout: 30_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe('ELECTRON_VERIFY_OK');
+  });
+});
