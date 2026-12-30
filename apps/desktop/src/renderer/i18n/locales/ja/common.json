@@ -16649,6 +16649,49 @@
               "countOption": "{{count}} 回",
               "pausedNotice": "{{count}} 回連続返信したためメンバーへの返信を一時停止中です。",
               "resume": "再開"
+            },
+            "effectivePermissions": {
+              "title": "現在の有効な権限",
+              "note": "他のメンバー、グループアシスタント、他メンバーの仲間からの実行では、ツールが有効でも他のタスクへの送信やアカウントレベルの操作はできません。",
+              "memoryTag": "読み取り専用メモリを含む",
+              "degraded": {
+                "guestsPaused": "連続返信上限に達したため、他メンバーへの返信は停止中です。",
+                "serverToolsLocalChat": "グループ側でツールは許可されていますが、このパソコンは「チャットのみ」のためツールは使われません。",
+                "readOnlyNoProject": "「紐付けプロジェクトの読み取り専用」が選択されていますが、プロジェクト未設定のため「チャットのみ」で動作します。"
+              },
+              "rows": {
+                "owner": {
+                  "label": "あなた（オーナー）",
+                  "value": "仲間自身の権限で実行し、他のタスクにも送信できます"
+                },
+                "trustedMembers": {
+                  "labelAll": "グループメンバー（全員に許可）",
+                  "labelTrusted": "信頼するメンバー（{{count}} 人選択中）"
+                },
+                "otherMembers": {
+                  "label": "その他のメンバー"
+                },
+                "ownCompanions": {
+                  "label": "同一アカウントの自分の仲間",
+                  "value": "仲間自身の権限で連携し、他のタスクにも送信できます"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "グループアシスタントと他メンバーの仲間",
+                  "value": "他メンバーの仲間：{{level}} · グループアシスタントからの連携は別タスク送信不可"
+                }
+              },
+              "levels": {
+                "owner-full": "仲間自身の権限",
+                "disabled": "無効（本人のみ）",
+                "paused": "連続返信上限で停止中",
+                "ignored": "返信せず無視",
+                "chat-only": "チャットのみ（ツール・ファイル不可）",
+                "server-tools-local-chat": "チャットのみ（ローカル設定で制限）",
+                "read-only-project": "紐付けプロジェクトの読み取り専用",
+                "read-only-fallback-chat": "チャットのみ（プロジェクト未設定）",
+                "auto": "ツール利用可（自動承認まで）",
+                "same-as-owner": "仲間自身と同等権限"
+              }
             }
           },
           "botReplyInThread": "ボットがスレッドで返信",

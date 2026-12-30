@@ -208,3 +208,116 @@ export function groupBotGuestPolicyCode(permission: GroupBotGuestPermission): 'r
 export function groupBotNeedsServerToolsGrant(permission: GroupBotGuestPermission): boolean {
   return permission !== 'chat';
 }
+
+export type GroupBotServerAccess = 'none' | 'chat' | 'tools';
+
+export type GroupBotEffectiveLevel =
+  | 'owner-full'
+  | 'disabled'
+  | 'paused'
+  | 'ignored'
+  | 'chat-only'
+  | 'server-tools-local-chat'
+  | 'read-only-project'
+  | 'read-only-fallback-chat'
+  | 'auto'
+  | 'same-as-owner';
+
+export type GroupBotDegradedReason =
+  | 'guests-paused'
+  | 'server-tools-local-chat'
+  | 'read-only-no-project';
+
+export interface GroupBotEffectivePermissions {
+  owner: {
+    level: 'owner-full';
+    crossSession: true;
+  };
+  trustedMembers: {
+    mode: GroupBotWhoCanAsk;
+    count: number;
+    level: GroupBotEffectiveLevel;
+    crossSession: false;
+    memoryRead: boolean;
+  };
+  otherMembers: {
+    level: GroupBotEffectiveLevel;
+    crossSession: false;
+    memoryRead: boolean;
+  };
+  ownCompanions: {
+    level: 'owner-full';
+    crossSession: true;
+  };
+  otherBotsAndAssistant: {
+    otherBotsLevel: GroupBotEffectiveLevel;
+    assistantHandoffRestricted: true;
+    crossSession: false;
+  };
+  degradedReason: GroupBotDegradedReason | null;
+}
+
+export function deriveGroupBotEffectivePermissions(input: {
+  serverAccess: GroupBotServerAccess;
+  settings: GroupBotSettings;
+  runtime: GroupBotRuntimeState;
+  effectiveProjectDir: string | null;
+}): GroupBotEffectivePermissions {
+  const { serverAccess, settings, runtime, effectiveProjectDir } = input;
+  const guestsPaused = settings.idleGuestLimitEnabled
+    && (runtime.guestPaused || runtime.consecutiveGuestReplies >= settings.idleGuestLimitMax);
+  const allowedGuestLevel: GroupBotEffectiveLevel = serverAccess === 'none'
+    ? 'disabled'
+    : guestsPaused
+      ? 'paused'
+      : serverAccess === 'chat'
+        ? 'chat-only'
+        : settings.guestPermission === 'chat'
+          ? 'server-tools-local-chat'
+          : settings.guestPermission === 'read-only-project'
+            ? (effectiveProjectDir ? 'read-only-project' : 'read-only-fallback-chat')
+            : settings.guestPermission === 'auto'
+              ? 'auto'
+              : 'same-as-owner';
+  const memoryActive = allowedGuestLevel !== 'disabled' && allowedGuestLevel !== 'paused' && settings.allowGuestMemory;
+  const nonTrustedLevel: GroupBotEffectiveLevel = serverAccess === 'none'
+    ? 'disabled'
+    : settings.whoCanAsk === 'trusted'
+      ? 'ignored'
+      : allowedGuestLevel;
+  const degradedReason: GroupBotDegradedReason | null = serverAccess !== 'none' && guestsPaused
+    ? 'guests-paused'
+    : serverAccess === 'tools' && settings.guestPermission === 'chat'
+      ? 'server-tools-local-chat'
+      : serverAccess === 'tools' && settings.guestPermission === 'read-only-project' && !effectiveProjectDir
+        ? 'read-only-no-project'
+        : null;
+  return {
+    owner: {
+      level: 'owner-full',
+      crossSession: true,
+    },
+    trustedMembers: {
+      mode: settings.whoCanAsk,
+      count: settings.trustedMemberIds.length,
+      level: allowedGuestLevel,
+      crossSession: false,
+      memoryRead: memoryActive,
+    },
+    otherMembers: {
+      level: nonTrustedLevel,
+      crossSession: false,
+      memoryRead: settings.whoCanAsk === 'all' && memoryActive,
+    },
+    ownCompanions: {
+      level: 'owner-full',
+      crossSession: true,
+    },
+    otherBotsAndAssistant: {
+      otherBotsLevel: nonTrustedLevel,
+      assistantHandoffRestricted: true,
+      crossSession: false,
+    },
+    degradedReason,
+  };
+}

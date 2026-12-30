@@ -16934,6 +16934,49 @@
               "countOption": "{{count}} respostas",
               "pausedNotice": "Respostas aos membros em pausa após {{count}} respostas consecutivas sem si.",
               "resume": "Retomar"
+            },
+            "effectivePermissions": {
+              "title": "Permissões efetivas neste grupo",
+              "note": "Pedidos feitos por outros membros, pelo assistente do grupo ou por amigos de outros membros não podem enviar mensagens para outras tarefas nem executar ações da conta, mesmo com ferramentas ativadas.",
+              "memoryTag": "incl. memória só de leitura do amigo",
+              "degraded": {
+                "guestsPaused": "As respostas a membros estão em pausa devido ao limite consecutivo.",
+                "serverToolsLocalChat": "O grupo permite ferramentas, mas este computador está em «Apenas conversa», pelo que nenhuma ferramenta é executada.",
+                "readOnlyNoProject": "«Projeto associado só de leitura» está selecionado, mas não há projeto associado; as respostas voltam a «Apenas conversa»."
+              },
+              "rows": {
+                "owner": {
+                  "label": "Você (titular da conta)",
+                  "value": "Segue o nível de permissão do amigo; pode enviar para outras tarefas"
+                },
+                "trustedMembers": {
+                  "labelAll": "Membros do grupo (todos permitidos)",
+                  "labelTrusted": "Membros de confiança ({{count}} selecionados)"
+                },
+                "otherMembers": {
+                  "label": "Outros membros do grupo"
+                },
+                "ownCompanions": {
+                  "label": "Os seus outros amigos neste grupo",
+                  "value": "Segue o nível do amigo em turnos próprios; pode enviar para outras tarefas"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "Assistente do grupo e amigos de outros membros",
+                  "value": "Amigos de outros membros: {{level}} · O assistente do grupo não envia para outras tarefas"
+                }
+              },
+              "levels": {
+                "owner-full": "Nível de permissão do amigo",
+                "disabled": "Desativado (apenas você)",
+                "paused": "Em pausa pelo limite de respostas",
+                "ignored": "Ignorado em silêncio",
+                "chat-only": "Apenas conversa (sem ferramentas nem ficheiros)",
+                "server-tools-local-chat": "Apenas conversa (limitado localmente)",
+                "read-only-project": "Projeto só de leitura",
+                "read-only-fallback-chat": "Apenas conversa (sem projeto associado)",
+                "auto": "Ferramentas até Aprovação automática",
+                "same-as-owner": "O mesmo nível deste amigo"
+              }
             }
           },
           "botReplyInThread": "Respostas dos bots em tópicos",

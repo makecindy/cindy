@@ -16756,6 +16756,49 @@
               "countOption": "{{count}} replies",
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
+            },
+            "effectivePermissions": {
+              "title": "Effective permissions in this group",
+              "note": "Turns triggered by other members, the group assistant, or other members’ buddies cannot send messages to other sessions or run account-level actions, even when tool access is enabled.",
+              "memoryTag": "incl. read-only buddy memory",
+              "degraded": {
+                "guestsPaused": "Member replies are currently paused by the idle reply limit.",
+                "serverToolsLocalChat": "Server access allows tools, but this computer is set to Chat only, so other members’ turns run without tools.",
+                "readOnlyNoProject": "Read-only bound project is selected, but no project is bound yet, so other members’ turns fall back to Chat only."
+              },
+              "rows": {
+                "owner": {
+                  "label": "You (account owner)",
+                  "value": "Follows the buddy’s own permission tier; can send messages to other sessions"
+                },
+                "trustedMembers": {
+                  "labelAll": "Group members (all allowed)",
+                  "labelTrusted": "Trusted members ({{count}} selected)"
+                },
+                "otherMembers": {
+                  "label": "Other group members"
+                },
+                "ownCompanions": {
+                  "label": "Your other buddies in this group",
+                  "value": "Follows the buddy’s own permission tier in owner turns; can hand off to other sessions"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "Group assistant and other members’ buddies",
+                  "value": "Other members’ buddies: {{level}} · Group assistant handoffs cannot dispatch to other sessions"
+                }
+              },
+              "levels": {
+                "owner-full": "Buddy’s own permission tier",
+                "disabled": "Disabled (only you can ask)",
+                "paused": "Paused by idle reply limit",
+                "ignored": "Silently ignored",
+                "chat-only": "Chat only (no tools or files)",
+                "server-tools-local-chat": "Chat only (restricted by local setting)",
+                "read-only-project": "Read-only bound project",
+                "read-only-fallback-chat": "Chat only (no bound project)",
+                "auto": "Tools up to Auto approval",
+                "same-as-owner": "Same permission tier as this buddy"
+              }
             }
           },
           "botReplyInThread": "Bot replies in threads",

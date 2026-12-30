@@ -25,9 +25,9 @@ const mocks = vi.hoisted(() => ({
       modelRoute: null as import('../../../../shared/groupBotSettings').GroupBotModelRouteOverride | null,
       systemPrompt: '',
       allowGuestMemory: false,
-      whoCanAsk: 'all' as const,
+      whoCanAsk: 'all' as import('../../../../shared/groupBotSettings').GroupBotWhoCanAsk,
       trustedMemberIds: [] as string[],
-      guestPermission: 'chat' as const,
+      guestPermission: 'chat' as import('../../../../shared/groupBotSettings').GroupBotGuestPermission,
       idleGuestLimitEnabled: false,
       idleGuestLimitMax: 5,
     },
@@ -1754,4 +1754,75 @@ it('does not leak stale effort when picking a remote model group without an expl
   ));
   mocks.hostLocations = undefined;
   mocks.devicePluginEngines = new Map();
+});
+
+it('shows effective permissions with degradation notices and trusted member separation', async () => {
+  const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
+  mocks.groupBotSettingsGet.mockResolvedValueOnce({
+    settings: {
+      projectMode: 'follow',
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: '',
+      allowGuestMemory: false,
+      whoCanAsk: 'all',
+      trustedMemberIds: [],
+      guestPermission: 'chat',
+      idleGuestLimitEnabled: false,
+      idleGuestLimitMax: 5,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null },
+    effectiveProjectDir: null,
+    availableProjects: [],
+  });
+  const toolsGroup: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'lin', botId: 'lin', actorKind: 'human', isSelf: false, name: 'Lin', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'bot-actor', botId: 'bot', actorKind: 'bot', isOwned: true, name: 'Partner', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'tools', accessRevision: 2 },
+    ],
+  };
+  const firstRender = renderAt(toolsGroup, 'companion:bot-actor');
+  const section = await screen.findByTestId('chat-group-effective-permissions');
+  expect(section.textContent).toContain(bc('effectivePermissions.title'));
+  expect(section.textContent).toContain(bc('effectivePermissions.note'));
+  expect(screen.getByTestId('chat-group-effective-permissions-degraded').textContent)
+    .toContain(bc('effectivePermissions.degraded.serverToolsLocalChat'));
+  for (const rowId of ['owner', 'trustedMembers', 'otherMembers', 'ownCompanions', 'otherBotsAndAssistant']) {
+    expect(screen.getByTestId(`chat-group-effective-permissions-row-${rowId}`)).toBeTruthy();
+  }
+  expect(screen.getByTestId('chat-group-effective-permissions-row-trustedMembers').textContent)
+    .toContain(bc('effectivePermissions.levels.server-tools-local-chat'));
+  firstRender.unmount();
+
+  mocks.groupBotSettingsGet.mockResolvedValueOnce({
+    settings: {
+      projectMode: 'follow',
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: '',
+      allowGuestMemory: true,
+      whoCanAsk: 'trusted',
+      trustedMemberIds: ['lin'],
+      guestPermission: 'read-only-project',
+      idleGuestLimitEnabled: false,
+      idleGuestLimitMax: 5,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null },
+    effectiveProjectDir: null,
+    availableProjects: [],
+  });
+  renderAt(toolsGroup, 'companion:bot-actor');
+  await screen.findByTestId('chat-group-effective-permissions');
+  expect(screen.getByTestId('chat-group-effective-permissions-degraded').textContent)
+    .toContain(bc('effectivePermissions.degraded.readOnlyNoProject'));
+  expect(screen.getByTestId('chat-group-effective-permissions-row-trustedMembers').textContent)
+    .toContain(bc('effectivePermissions.rows.trustedMembers.labelTrusted'));
+  expect(screen.getByTestId('chat-group-effective-permissions-row-trustedMembers').textContent)
+    .toContain(bc('effectivePermissions.levels.read-only-fallback-chat'));
+  expect(screen.getByTestId('chat-group-effective-permissions-row-trustedMembers').textContent)
+    .toContain(bc('effectivePermissions.memoryTag'));
+  expect(screen.getByTestId('chat-group-effective-permissions-row-otherMembers').textContent)
+    .toContain(bc('effectivePermissions.levels.ignored'));
 });

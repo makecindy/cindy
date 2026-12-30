@@ -16649,6 +16649,49 @@
               "countOption": "{{count}} 次",
               "pausedNotice": "已连续回复群友 {{count}} 次，当前暂停回复群友。",
               "resume": "恢复"
+            },
+            "effectivePermissions": {
+              "title": "当前实际生效权限",
+              "note": "其他群成员、群公共助手及其他成员的伙伴触发时，即使已允许使用工具，也不能向其他任务发消息或执行账号级任务操作。",
+              "memoryTag": "含只读伙伴记忆",
+              "degraded": {
+                "guestsPaused": "当前已达无人发言连续回复上限，其他成员的提问已暂停。",
+                "serverToolsLocalChat": "群侧已开放工具，但本机权限仍为「仅对话」，其他成员提问实际不调用工具。",
+                "readOnlyNoProject": "已选「只读绑定项目」，但当前未绑定可用项目，其他成员提问将回退为「仅对话」。"
+              },
+              "rows": {
+                "owner": {
+                  "label": "你本人（拥有者）",
+                  "value": "按伙伴自身权限档执行，可向其他任务发消息"
+                },
+                "trustedMembers": {
+                  "labelAll": "群成员（已允许全员提问）",
+                  "labelTrusted": "受信任成员（已选 {{count}} 人）"
+                },
+                "otherMembers": {
+                  "label": "其他群成员"
+                },
+                "ownCompanions": {
+                  "label": "同账号自有伙伴",
+                  "value": "按伙伴自身权限档接力，可向其他任务发消息"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "群公共助手与其他成员的伙伴",
+                  "value": "其他成员的伙伴：{{level}} · 群公共助手接力不可跨任务派发"
+                }
+              },
+              "levels": {
+                "owner-full": "伙伴自身权限档",
+                "disabled": "已关闭（仅本人可用）",
+                "paused": "已因连续回复上限暂停",
+                "ignored": "静默忽略",
+                "chat-only": "仅对话（不可用工具与文件）",
+                "server-tools-local-chat": "仅对话（受本机设置限制）",
+                "read-only-project": "只读绑定项目",
+                "read-only-fallback-chat": "仅对话（未绑定项目）",
+                "auto": "可用工具（最高自动审批）",
+                "same-as-owner": "同伙伴自身权限档"
+              }
             }
           },
           "botReplyInThread": "机器人在话题中回复",

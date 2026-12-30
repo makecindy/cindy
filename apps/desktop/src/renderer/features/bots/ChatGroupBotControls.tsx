@@ -8,7 +8,7 @@ import { Collapse } from '@/components/ui/collapse';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SearchInput } from '@/components/ui/search-input';
 import { Select, type SelectOption } from '@/components/ui/select';
-import { SettingsCard, SettingsNotice, SettingsSection } from '@/components/ui/settings-rows';
+import { SETTINGS_DIVIDER, SettingsCard, SettingsNotice, SettingsSection } from '@/components/ui/settings-rows';
 import { Spinner } from '@/components/ui/spinner';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -43,7 +43,9 @@ import {
   DEFAULT_GROUP_BOT_RUNTIME_STATE,
   DEFAULT_GROUP_BOT_SETTINGS,
   GROUP_BOT_SYSTEM_PROMPT_MAX_CHARS,
+  deriveGroupBotEffectivePermissions,
   groupBotNeedsServerToolsGrant,
+  type GroupBotEffectiveLevel,
   type GroupBotGuestPermission,
   type GroupBotModelAgentKind,
   type GroupBotModelRouteOverride,
@@ -668,6 +670,59 @@ export function ChatGroupBotControls({
     { value: 'same-as-owner', title: `${K}.guestPerm.sameAsOwnerTitle`, hint: `${K}.guestPerm.sameAsOwnerHint` },
   ];
 
+  const effectivePermissions = useMemo(
+    () => deriveGroupBotEffectivePermissions({
+      serverAccess,
+      settings,
+      runtime,
+      effectiveProjectDir: view?.effectiveProjectDir ?? null,
+    }),
+    [serverAccess, settings, runtime, view?.effectiveProjectDir],
+  );
+  const formatEffectiveLevel = (level: GroupBotEffectiveLevel, memoryRead = false) => {
+    const base = t(`${K}.effectivePermissions.levels.${level}`);
+    return memoryRead ? `${base} · ${t(`${K}.effectivePermissions.memoryTag`)}` : base;
+  };
+  const degradedNoticeText = effectivePermissions.degradedReason === 'guests-paused'
+    ? t(`${K}.effectivePermissions.degraded.guestsPaused`)
+    : effectivePermissions.degradedReason === 'server-tools-local-chat'
+      ? t(`${K}.effectivePermissions.degraded.serverToolsLocalChat`)
+      : effectivePermissions.degradedReason === 'read-only-no-project'
+        ? t(`${K}.effectivePermissions.degraded.readOnlyNoProject`)
+        : null;
+  const effectivePermissionRows: ReadonlyArray<{ id: string; label: string; value: string; muted?: boolean }> = [
+    {
+      id: 'owner',
+      label: t(`${K}.effectivePermissions.rows.owner.label`),
+      value: t(`${K}.effectivePermissions.rows.owner.value`),
+    },
+    {
+      id: 'trustedMembers',
+      label: effectivePermissions.trustedMembers.mode === 'trusted'
+        ? t(`${K}.effectivePermissions.rows.trustedMembers.labelTrusted`, { count: effectivePermissions.trustedMembers.count })
+        : t(`${K}.effectivePermissions.rows.trustedMembers.labelAll`),
+      value: formatEffectiveLevel(effectivePermissions.trustedMembers.level, effectivePermissions.trustedMembers.memoryRead),
+    },
+    {
+      id: 'otherMembers',
+      label: t(`${K}.effectivePermissions.rows.otherMembers.label`),
+      value: formatEffectiveLevel(effectivePermissions.otherMembers.level, effectivePermissions.otherMembers.memoryRead),
+      muted: effectivePermissions.otherMembers.level === 'ignored' || effectivePermissions.otherMembers.level === 'disabled',
+    },
+    {
+      id: 'ownCompanions',
+      label: t(`${K}.effectivePermissions.rows.ownCompanions.label`),
+      value: t(`${K}.effectivePermissions.rows.ownCompanions.value`),
+    },
+    {
+      id: 'otherBotsAndAssistant',
+      label: t(`${K}.effectivePermissions.rows.otherBotsAndAssistant.label`),
+      value: t(`${K}.effectivePermissions.rows.otherBotsAndAssistant.value`, {
+        level: formatEffectiveLevel(effectivePermissions.otherBotsAndAssistant.otherBotsLevel),
+      }),
+    },
+  ];
+
   const promptPreview = settings.systemPrompt.trim()
     ? settings.systemPrompt.trim().replace(/\s+/g, ' ').slice(0, 60)
     : t(`${K}.systemPrompt.empty`);
@@ -1095,6 +1150,43 @@ export function ChatGroupBotControls({
               </div>
             </div>
           </Collapse>
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection
+        title={t(`${K}.effectivePermissions.title`)}
+        caption={t(`${K}.effectivePermissions.note`)}
+        testId="chat-group-effective-permissions"
+      >
+        <SettingsCard>
+          {degradedNoticeText && (
+            <div
+              role="status"
+              data-testid="chat-group-effective-permissions-degraded"
+              className="border-b border-[var(--border-default)] bg-[var(--surface-hover-soft)]/60 px-4 py-2.5 text-12 leading-[1.45] text-[var(--warning-fg)]"
+            >
+              {degradedNoticeText}
+            </div>
+          )}
+          {effectivePermissionRows.map((row) => (
+            <div
+              key={row.id}
+              data-testid={`chat-group-effective-permissions-row-${row.id}`}
+              className={cn(SETTINGS_DIVIDER, 'flex flex-col gap-0.5 px-4 py-2.5')}
+            >
+              <span className="text-13 font-medium leading-[1.43] text-[var(--text-primary)] tabular-nums">
+                {row.label}
+              </span>
+              <span
+                className={cn(
+                  'text-12 leading-[1.45] [overflow-wrap:anywhere]',
+                  row.muted ? 'text-[var(--text-tertiary)]' : 'text-[var(--text-secondary)]',
+                )}
+              >
+                {row.value}
+              </span>
+            </div>
+          ))}
         </SettingsCard>
       </SettingsSection>
     </div>

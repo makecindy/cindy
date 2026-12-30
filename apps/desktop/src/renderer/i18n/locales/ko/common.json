@@ -16649,6 +16649,49 @@
               "countOption": "{{count}}회",
               "pausedNotice": "연속 {{count}}회 답변하여 멤버 답변이 일시정지되었습니다.",
               "resume": "재개"
+            },
+            "effectivePermissions": {
+              "title": "현재 실제 적용 권한",
+              "note": "다른 멤버, 그룹 어시스턴트, 다른 멤버의 동반자가 호출할 때는 도구 사용이 허용되어 있어도 다른 작업으로 메시지를 보내거나 계정 수준 작업을 수행할 수 없습니다.",
+              "memoryTag": "읽기 전용 동반자 메모리 포함",
+              "degraded": {
+                "guestsPaused": "연속 답변 한도에 도달해 다른 멤버의 질문이 일시정지되었습니다.",
+                "serverToolsLocalChat": "그룹에서는 도구가 허용되지만 이 컴퓨터가 ‘대화만 허용’으로 설정되어 도구가 호출되지 않습니다.",
+                "readOnlyNoProject": "‘연결된 프로젝트 읽기 전용’이 선택되었지만 연결된 프로젝트가 없어 ‘대화만 허용’으로 동작합니다."
+              },
+              "rows": {
+                "owner": {
+                  "label": "나(소유자)",
+                  "value": "동반자 자체 권한 수준으로 실행되며 다른 작업으로 전송 가능"
+                },
+                "trustedMembers": {
+                  "labelAll": "그룹 멤버(전체 허용)",
+                  "labelTrusted": "신뢰하는 멤버({{count}}명 선택됨)"
+                },
+                "otherMembers": {
+                  "label": "기타 그룹 멤버"
+                },
+                "ownCompanions": {
+                  "label": "같은 계정의 내 동반자",
+                  "value": "동반자 자체 권한 수준으로 이어받으며 다른 작업으로 전송 가능"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "그룹 어시스턴트 및 다른 멤버의 동반자",
+                  "value": "다른 멤버의 동반자: {{level}} · 그룹 어시스턴트 전달은 다른 작업 전송 불가"
+                }
+              },
+              "levels": {
+                "owner-full": "동반자 자체 권한 수준",
+                "disabled": "비활성(본인만 사용)",
+                "paused": "연속 답변 한도로 일시정지",
+                "ignored": "조용히 무시",
+                "chat-only": "대화만 허용(도구·파일 불가)",
+                "server-tools-local-chat": "대화만 허용(로컬 설정 제한)",
+                "read-only-project": "연결된 프로젝트 읽기 전용",
+                "read-only-fallback-chat": "대화만 허용(연결된 프로젝트 없음)",
+                "auto": "도구 사용 가능(자동 승인 한도)",
+                "same-as-owner": "동반자 자체 권한과 동일"
+              }
             }
           },
           "botReplyInThread": "봇이 스레드에서 답장",

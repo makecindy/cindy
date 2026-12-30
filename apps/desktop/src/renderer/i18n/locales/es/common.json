@@ -16934,6 +16934,49 @@
               "countOption": "{{count}} respuestas",
               "pausedNotice": "Respuestas a miembros en pausa tras {{count}} respuestas consecutivas sin tu intervención.",
               "resume": "Reanudar"
+            },
+            "effectivePermissions": {
+              "title": "Permisos efectivos en este grupo",
+              "note": "Las solicitudes de otros miembros, del asistente del grupo o de amigos de otros miembros no pueden enviar mensajes a otras tareas ni ejecutar acciones de cuenta, aunque las herramientas estén activadas.",
+              "memoryTag": "incl. memoria de solo lectura del amigo",
+              "degraded": {
+                "guestsPaused": "Las respuestas a miembros están en pausa por el límite de respuestas seguidas.",
+                "serverToolsLocalChat": "El grupo permite herramientas, pero este equipo está en «Solo chat», así que no se ejecutan herramientas.",
+                "readOnlyNoProject": "Se eligió «Proyecto vinculado de solo lectura», pero no hay proyecto vinculado; las respuestas vuelven a «Solo chat»."
+              },
+              "rows": {
+                "owner": {
+                  "label": "Tú (titular de la cuenta)",
+                  "value": "Usa el nivel de permisos del amigo; puede escribir a otras tareas"
+                },
+                "trustedMembers": {
+                  "labelAll": "Miembros del grupo (todos permitidos)",
+                  "labelTrusted": "Miembros de confianza ({{count}} seleccionados)"
+                },
+                "otherMembers": {
+                  "label": "Otros miembros del grupo"
+                },
+                "ownCompanions": {
+                  "label": "Tus otros amigos en este grupo",
+                  "value": "Usa el nivel del amigo en turnos propios; puede escribir a otras tareas"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "Asistente del grupo y amigos de otros miembros",
+                  "value": "Amigos de otros miembros: {{level}} · El asistente del grupo no puede despachar a otras tareas"
+                }
+              },
+              "levels": {
+                "owner-full": "Nivel de permisos del amigo",
+                "disabled": "Desactivado (solo tú)",
+                "paused": "En pausa por el límite de respuestas",
+                "ignored": "Ignorado en silencio",
+                "chat-only": "Solo chat (sin herramientas ni archivos)",
+                "server-tools-local-chat": "Solo chat (limitado localmente)",
+                "read-only-project": "Proyecto vinculado de solo lectura",
+                "read-only-fallback-chat": "Solo chat (sin proyecto vinculado)",
+                "auto": "Herramientas hasta Aprobación automática",
+                "same-as-owner": "Mismo nivel que este amigo"
+              }
             }
           },
           "botReplyInThread": "Respuestas de bots en hilos",

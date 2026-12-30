@@ -16702,6 +16702,49 @@
               "countOption": "{{count}} balasan",
               "pausedNotice": "Balasan ke anggota dijeda setelah {{count}} balasan berturut-turut tanpamu.",
               "resume": "Lanjutkan"
+            },
+            "effectivePermissions": {
+              "title": "Izin efektif di grup ini",
+              "note": "Permintaan dari anggota lain, asisten grup, atau rekan milik anggota lain tidak dapat mengirim pesan ke tugas lain atau menjalankan tindakan tingkat akun, meski akses alat diaktifkan.",
+              "memoryTag": "termasuk memori rekan hanya baca",
+              "degraded": {
+                "guestsPaused": "Balasan ke anggota sedang dijeda karena batas balasan beruntun.",
+                "serverToolsLocalChat": "Server mengizinkan alat, tetapi komputer ini diatur ke Hanya obrolan sehingga alat tidak dijalankan.",
+                "readOnlyNoProject": "Proyek terikat hanya baca dipilih, tetapi belum ada proyek yang terikat sehingga kembali ke Hanya obrolan."
+              },
+              "rows": {
+                "owner": {
+                  "label": "Anda (pemilik akun)",
+                  "value": "Mengikuti tingkat izin rekan; dapat mengirim ke tugas lain"
+                },
+                "trustedMembers": {
+                  "labelAll": "Anggota grup (semua diizinkan)",
+                  "labelTrusted": "Anggota tepercaya ({{count}} dipilih)"
+                },
+                "otherMembers": {
+                  "label": "Anggota grup lainnya"
+                },
+                "ownCompanions": {
+                  "label": "Rekan lain milik Anda di grup ini",
+                  "value": "Mengikuti tingkat izin rekan pada giliran pemilik; dapat mengirim ke tugas lain"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "Asisten grup dan rekan anggota lain",
+                  "value": "Rekan anggota lain: {{level}} · Serah terima asisten grup tidak dapat mengirim ke tugas lain"
+                }
+              },
+              "levels": {
+                "owner-full": "Tingkat izin rekan sendiri",
+                "disabled": "Nonaktif (hanya Anda)",
+                "paused": "Dijeda oleh batas balasan",
+                "ignored": "Diabaikan secara diam-diam",
+                "chat-only": "Hanya obrolan (tanpa alat atau file)",
+                "server-tools-local-chat": "Hanya obrolan (dibatasi secara lokal)",
+                "read-only-project": "Proyek hanya baca",
+                "read-only-fallback-chat": "Hanya obrolan (belum ada proyek)",
+                "auto": "Alat hingga Persetujuan otomatis",
+                "same-as-owner": "Sama dengan tingkat rekan ini"
+              }
             }
           },
           "botReplyInThread": "Balasan bot di utas",

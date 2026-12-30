@@ -16934,6 +16934,49 @@
               "countOption": "{{count}} réponses",
               "pausedNotice": "Réponses aux membres mises en pause après {{count}} réponses consécutives sans intervention de votre part.",
               "resume": "Reprendre"
+            },
+            "effectivePermissions": {
+              "title": "Autorisations effectives dans ce groupe",
+              "note": "Les requêtes d’autres membres, de l’assistant du groupe ou des amis d’autres membres ne peuvent ni envoyer de messages à d’autres tâches ni effectuer d’actions de compte, même avec l’accès aux outils.",
+              "memoryTag": "avec mémoire en lecture seule",
+              "degraded": {
+                "guestsPaused": "Les réponses aux membres sont en pause en raison de la limite consécutive.",
+                "serverToolsLocalChat": "Le groupe autorise les outils, mais cet ordinateur est réglé sur « Conversation uniquement » ; aucun outil ne s’exécute.",
+                "readOnlyNoProject": "« Projet lié en lecture seule » est sélectionné, mais aucun projet n’est lié ; les réponses reviennent en conversation uniquement."
+              },
+              "rows": {
+                "owner": {
+                  "label": "Vous (titulaire du compte)",
+                  "value": "Suit le niveau d’autorisation de l’ami ; peut écrire à d’autres tâches"
+                },
+                "trustedMembers": {
+                  "labelAll": "Membres du groupe (tous autorisés)",
+                  "labelTrusted": "Membres de confiance ({{count}} sélectionné(s))"
+                },
+                "otherMembers": {
+                  "label": "Autres membres du groupe"
+                },
+                "ownCompanions": {
+                  "label": "Vos autres amis dans ce groupe",
+                  "value": "Suit le niveau de l’ami en relais propre ; peut écrire à d’autres tâches"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "Assistant du groupe et amis d’autres membres",
+                  "value": "Amis d’autres membres : {{level}} · L’assistant du groupe ne peut pas dispatcher vers d’autres tâches"
+                }
+              },
+              "levels": {
+                "owner-full": "Niveau d’autorisation de l’ami",
+                "disabled": "Désactivé (vous uniquement)",
+                "paused": "En pause (limite atteinte)",
+                "ignored": "Ignoré silencieusement",
+                "chat-only": "Conversation uniquement (sans outils ni fichiers)",
+                "server-tools-local-chat": "Conversation uniquement (limité localement)",
+                "read-only-project": "Projet en lecture seule",
+                "read-only-fallback-chat": "Conversation uniquement (aucun projet lié)",
+                "auto": "Outils jusqu’à l’approbation automatique",
+                "same-as-owner": "Même niveau que cet ami"
+              }
             }
           },
           "botReplyInThread": "Réponses des bots dans les fils",

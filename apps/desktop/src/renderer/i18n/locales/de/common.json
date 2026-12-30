@@ -16757,6 +16757,49 @@
               "countOption": "{{count}} Antworten",
               "pausedNotice": "Antworten an Mitglieder nach {{count}} aufeinanderfolgenden Antworten ohne dich pausiert.",
               "resume": "Fortsetzen"
+            },
+            "effectivePermissions": {
+              "title": "Tatsächlich wirksame Berechtigungen",
+              "note": "Anfragen anderer Mitglieder, des Gruppenassistenten oder fremder Freunde können auch bei aktiviertem Tool-Zugriff keine Nachrichten an andere Aufgaben senden oder kontoweite Aufgabenaktionen ausführen.",
+              "memoryTag": "inkl. schreibgeschütztem Freund-Speicher",
+              "degraded": {
+                "guestsPaused": "Antworten an andere Mitglieder sind wegen des Antwortlimits derzeit pausiert.",
+                "serverToolsLocalChat": "Der Server erlaubt Tools, aber dieser Computer ist auf „Nur Chat“ gestellt, sodass keine Tools ausgeführt werden.",
+                "readOnlyNoProject": "„Verknüpftes Projekt (nur Lesen)“ ist gewählt, aber noch kein Projekt verknüpft; Antworten erfolgen nur im Chat."
+              },
+              "rows": {
+                "owner": {
+                  "label": "Du (Kontoinhaber)",
+                  "value": "Eigene Berechtigungsstufe des Freunds; kann andere Aufgaben anschreiben"
+                },
+                "trustedMembers": {
+                  "labelAll": "Gruppenmitglieder (alle erlaubt)",
+                  "labelTrusted": "Vertrauenswürdige Mitglieder ({{count}} ausgewählt)"
+                },
+                "otherMembers": {
+                  "label": "Andere Gruppenmitglieder"
+                },
+                "ownCompanions": {
+                  "label": "Eigene weitere Freunde in dieser Gruppe",
+                  "value": "Eigene Berechtigungsstufe bei Übergabe; kann andere Aufgaben anschreiben"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "Gruppenassistent und Freunde anderer Mitglieder",
+                  "value": "Freunde anderer Mitglieder: {{level}} · Übergaben des Gruppenassistenten ohne Weiterleitung an andere Aufgaben"
+                }
+              },
+              "levels": {
+                "owner-full": "Eigene Berechtigungsstufe des Freunds",
+                "disabled": "Deaktiviert (nur du)",
+                "paused": "Wegen Antwortlimit pausiert",
+                "ignored": "Still ignoriert",
+                "chat-only": "Nur Chat (keine Tools oder Dateien)",
+                "server-tools-local-chat": "Nur Chat (lokal eingeschränkt)",
+                "read-only-project": "Projekt schreibgeschützt",
+                "read-only-fallback-chat": "Nur Chat (kein Projekt verknüpft)",
+                "auto": "Tools bis Automatische Genehmigung",
+                "same-as-owner": "Gleiche Stufe wie dieser Freund"
+              }
             }
           },
           "botReplyInThread": "Bot-Antworten in Threads",

@@ -16649,6 +16649,49 @@
               "countOption": "{{count}} 次",
               "pausedNotice": "已連續回覆群友 {{count}} 次，目前暫停回覆群友。",
               "resume": "恢復"
+            },
+            "effectivePermissions": {
+              "title": "目前實際生效權限",
+              "note": "其他群成員、群公共助手及其他成員的夥伴觸發時，即使已允許使用工具，也不能向其他任務發送訊息或執行帳號層級任務操作。",
+              "memoryTag": "含唯讀夥伴記憶",
+              "degraded": {
+                "guestsPaused": "目前已達無人發言連續回覆上限，其他成員的提問已暫停。",
+                "serverToolsLocalChat": "群側已開放工具，但本機權限仍為「僅對話」，其他成員提問實際不呼叫工具。",
+                "readOnlyNoProject": "已選「僅可查閱關聯專案」，但目前未綁定可用專案，其他成員提問將退回為「僅對話」。"
+              },
+              "rows": {
+                "owner": {
+                  "label": "你本人（擁有者）",
+                  "value": "依夥伴自身權限檔執行，可向其他任務發送訊息"
+                },
+                "trustedMembers": {
+                  "labelAll": "群成員（已允許全員提問）",
+                  "labelTrusted": "受信任成員（已選 {{count}} 人）"
+                },
+                "otherMembers": {
+                  "label": "其他群成員"
+                },
+                "ownCompanions": {
+                  "label": "同帳號自有夥伴",
+                  "value": "依夥伴自身權限檔接力，可向其他任務發送訊息"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "群公共助手與其他成員的夥伴",
+                  "value": "其他成員的夥伴：{{level}} · 群公共助手接力不可跨任務派發"
+                }
+              },
+              "levels": {
+                "owner-full": "夥伴自身權限檔",
+                "disabled": "已關閉（僅本人可用）",
+                "paused": "已因連續回覆上限暫停",
+                "ignored": "靜默忽略",
+                "chat-only": "僅對話（不可用工具與檔案）",
+                "server-tools-local-chat": "僅對話（受本機設定限制）",
+                "read-only-project": "僅可查閱關聯專案",
+                "read-only-fallback-chat": "僅對話（未綁定專案）",
+                "auto": "可用工具（最高自動核准）",
+                "same-as-owner": "同夥伴自身權限檔"
+              }
             }
           },
           "botReplyInThread": "機器人在話題中回覆",

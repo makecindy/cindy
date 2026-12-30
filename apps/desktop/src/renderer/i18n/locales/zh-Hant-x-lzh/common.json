@@ -16649,6 +16649,49 @@
               "countOption": "{{count}} 次",
               "pausedNotice": "已連續回覆群友 {{count}} 次，目前暫停回覆群友。",
               "resume": "恢復"
+            },
+            "effectivePermissions": {
+              "title": "今時實效權柄",
+              "note": "他人、群公助手與他家同伴所啟，縱已允用器，亦不得寄信他事或行帳號級之務。",
+              "memoryTag": "含唯讀同伴記憶",
+              "degraded": {
+                "guestsPaused": "已達連答上限，暫止應答他人。",
+                "serverToolsLocalChat": "群側已許用器，然本機仍為「唯言談」，實不用器。",
+                "readOnlyNoProject": "已選「唯讀綁定專案」，然無可用專案，暫退為「唯言談」。"
+              },
+              "rows": {
+                "owner": {
+                  "label": "君本人（擁有者）",
+                  "value": "依同伴本權而行，可寄信他事"
+                },
+                "trustedMembers": {
+                  "labelAll": "群中諸人（皆可提問）",
+                  "labelTrusted": "所信之人（已選 {{count}} 人）"
+                },
+                "otherMembers": {
+                  "label": "其餘群成員"
+                },
+                "ownCompanions": {
+                  "label": "同帳號自有同伴",
+                  "value": "依同伴本權接力，可寄信他事"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "群公助手與他家同伴",
+                  "value": "他家同伴：{{level}} · 群公助手不可跨事派發"
+                }
+              },
+              "levels": {
+                "owner-full": "同伴本權",
+                "disabled": "已閉（唯本人可用）",
+                "paused": "已因上限暫止",
+                "ignored": "靜默不應",
+                "chat-only": "唯言談（不用器與檔案）",
+                "server-tools-local-chat": "唯言談（本機所限）",
+                "read-only-project": "唯讀綁定專案",
+                "read-only-fallback-chat": "唯言談（無綁定專案）",
+                "auto": "可用器（最高自動核准）",
+                "same-as-owner": "與同伴本權同"
+              }
             }
           },
           "botReplyInThread": "機器人於話題中答",

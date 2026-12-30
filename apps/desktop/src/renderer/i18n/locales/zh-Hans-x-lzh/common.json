@@ -16649,6 +16649,49 @@
               "countOption": "{{count}} 次",
               "pausedNotice": "已连续回复群友 {{count}} 次，当前暂停回复群友。",
               "resume": "恢复"
+            },
+            "effectivePermissions": {
+              "title": "今时实效权柄",
+              "note": "他人、群公助手与他家同伴所启，纵已允用器，亦不得寄信他事或行账号级之务。",
+              "memoryTag": "含唯读同伴记忆",
+              "degraded": {
+                "guestsPaused": "已达连答上限，暂止应答他人。",
+                "serverToolsLocalChat": "群侧已许用器，然本机仍为「唯言谈」，实不用器。",
+                "readOnlyNoProject": "已选「只读绑定项目」，然无可用项目，暂退为「唯言谈」。"
+              },
+              "rows": {
+                "owner": {
+                  "label": "君本人（拥有者）",
+                  "value": "依同伴本权而行，可寄信他事"
+                },
+                "trustedMembers": {
+                  "labelAll": "群中诸人（皆可提问）",
+                  "labelTrusted": "所信之人（已选 {{count}} 人）"
+                },
+                "otherMembers": {
+                  "label": "其余群成员"
+                },
+                "ownCompanions": {
+                  "label": "同账号自有同伴",
+                  "value": "依同伴本权接力，可寄信他事"
+                },
+                "otherBotsAndAssistant": {
+                  "label": "群公助手与他家同伴",
+                  "value": "他家同伴：{{level}} · 群公助手不可跨事派发"
+                }
+              },
+              "levels": {
+                "owner-full": "同伴本权",
+                "disabled": "已闭（唯本人可用）",
+                "paused": "已因上限暂止",
+                "ignored": "静默不应",
+                "chat-only": "唯言谈（不用器与档案）",
+                "server-tools-local-chat": "唯言谈（本机所限）",
+                "read-only-project": "只读绑定项目",
+                "read-only-fallback-chat": "唯言谈（无绑定项目）",
+                "auto": "可用器（最高自动审批）",
+                "same-as-owner": "与同伴本权同"
+              }
             }
           },
           "botReplyInThread": "机器人于话题中答",
