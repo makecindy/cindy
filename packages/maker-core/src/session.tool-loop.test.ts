@@ -72,6 +72,94 @@ function setup(agentKind: 'pi' | 'codex', hangAbort = false, toolLoopReviewer: T
     } };
 }
 
+function catalogLoop() {
+  const reviewer = vi.fn<ToolLoopReviewer>(async () => 'stop');
+  const t = setup('codex', false, reviewer);
+  const redirect = vi.fn(async () => {});
+  t.handle.redirectToolLoop = redirect;
+  const codex = { rt: newCodexRuntimeState(), log: t.logger };
+  let id = 0;
+  const query = async (ok = true) => {
+    await vi.advanceTimersByTimeAsync(2_100);
+    const item = { type: 'mcpToolCall', id: String(++id), server: 'cindy_helper', tool: 'list_tools',
+      arguments: { category: 'history' } };
+    const params = { threadId: 'parent', turnId: 'turn' };
+    translateItemNotification('started', { ...params, item: { ...item, status: 'inProgress' } }, t.queue, codex);
+    const text = JSON.stringify(ok ? { ok, tools: [{ name: 'list_sessions' }] } : { ok, errorCode: 'INVALID_ARGS' });
+    translateItemNotification('completed', { ...params, item: { ...item, status: 'completed',
+      result: { content: [{ type: 'text', text }] }, error: null } }, t.queue, codex);
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  const repeat = async (ok = true) => {
+    for (let i = 0; i < 4; i++) await query(ok);
+  };
+  return { ...t, reviewer, redirect, query, repeat };
+}
+
+it('redirects a reviewed Codex catalog loop once per turn and lets a different tool proceed', async () => {
+  const t = catalogLoop();
+  await t.session.send('List sessions');
+  await t.repeat();
+  expect(t.handle.abort).not.toHaveBeenCalled();
+  expect(t.redirect).toHaveBeenCalledOnce();
+  await t.tool('sessions', {}, 'mcp:cindy_helper:list_sessions', {});
+  expect(t.handle.steer).not.toHaveBeenCalled();
+  expect(t.handle.send).toHaveBeenCalledOnce();
+  expect(t.errors()).toHaveLength(0);
+  await t.repeat();
+  expect(t.redirect).toHaveBeenCalledOnce();
+  expect(t.handle.abort).toHaveBeenCalledOnce();
+});
+
+it('allows one already sampled catalog call and stops the next identical repeat without another review', async () => {
+  const t = catalogLoop();
+  await t.session.send('List sessions');
+  await t.repeat();
+  await t.query();
+  expect(t.handle.abort).not.toHaveBeenCalled();
+  await t.query();
+  expect(t.redirect).toHaveBeenCalledOnce();
+  expect(t.reviewer).toHaveBeenCalledOnce();
+  expect(t.handle.abort).toHaveBeenCalledOnce();
+  expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 6 } } });
+});
+
+it('never redirects other tools even when the Codex handle supports injection', async () => {
+  const t = catalogLoop();
+  await t.session.send('Update a task');
+  for (let i = 0; i < 4; i++) await t.tool(String(i), {}, 'mcp:cindy_helper:call_tool', { name: 'send_to_session' });
+  expect(t.redirect).not.toHaveBeenCalled();
+  expect(t.handle.abort).toHaveBeenCalledOnce();
+});
+
+it('keeps the original stop on failed catalog receipts and failed injection', async () => {
+  for (const ok of [false, true]) {
+    const t = catalogLoop();
+    t.redirect.mockRejectedValue(new Error('unsupported'));
+    await t.session.send('List sessions');
+    await t.repeat(ok);
+    expect(t.redirect).toHaveBeenCalledTimes(ok ? 1 : 0);
+    expect(t.handle.abort).toHaveBeenCalledOnce();
+  }
+});
+
+it('discards a late redirect failure after progress and resets the allowance for a new turn', async () => {
+  const t = catalogLoop();
+  let reject!: (reason: Error) => void;
+  t.redirect.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+  await t.session.send('List sessions');
+  await t.repeat();
+  await t.tool('sessions', {}, 'mcp:cindy_helper:list_sessions', {});
+  reject(new Error('late failure'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(t.handle.abort).not.toHaveBeenCalled();
+  await t.end();
+  await t.session.send('List sessions again');
+  await t.repeat();
+  expect(t.redirect).toHaveBeenCalledTimes(2);
+  expect(t.handle.abort).not.toHaveBeenCalled();
+});
+
 const IDENTICAL_EDIT_FILES = [
   { path: 'C:/work/s3_verify_v4.py', oldText: 'print("\\nALL CHECKS PASSED!")' },
   { path: 'C:/work/s2_tile_pipeline_v4.py', oldText: 'print("tile pipeline ok")' },

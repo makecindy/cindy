@@ -2632,6 +2632,11 @@ export class Session {
           sessionId: this.id, agentKind: this.agentKind as AgentKind, model: this.handle.model,
           userIntent: this.toolLoopUserIntent,
         }),
+        redirectCatalogLoop: () => {
+          const control = this.toolLoopControlFor(generation);
+          if (this.agentKind !== 'codex' || !control || control.pendingToolLoop) return;
+          return this.handle.redirectToolLoop?.();
+        },
         onReviewedStop: (verdict) => this.interruptReviewedToolLoop(verdict, generation),
         logger: this.logger,
       }),

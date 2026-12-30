@@ -14602,6 +14602,20 @@ assertRouteCurrent();
         flushInteractionIdleWaiters();
       },
 
+      async redirectToolLoop() {
+        assertCurrentHost('thread/inject_items');
+        if (closed || manualCompact || !isTurnInFlight || !currentTurnId || !threadId) {
+          throw new Error('No active Codex turn for tool loop redirect');
+        }
+        const text = 'For this turn only, cindy_helper.list_tools has repeatedly returned the same successful result. '
+          + 'Reuse the catalog already retrieved and proceed to the next step or explain what is missing. '
+          + 'Repeating the same lookup again may stop this turn.';
+        await host.request(Method.ThreadInjectItems, {
+          threadId,
+          items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] }],
+        }, { timeoutMs: STEER_ACK_TIMEOUT_MS });
+      },
+
       async steer(message: UserMessage, sendOpts?: SendOptions) {
         const admission = subscriptionDispatch();
         if (manualCompact) throw new Error('Cannot steer while Codex is compacting');

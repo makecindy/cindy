@@ -30,6 +30,16 @@ function shouldStopWithoutModel(verdict: HardToolLoopVerdict): boolean {
   return !!(verdict.repeatedInvalidArgs || verdict.repeatedIdenticalError);
 }
 
+function isSuccessfulCatalog(output: string | null): boolean {
+  if (!output) return false;
+  try {
+    const result = JSON.parse(output);
+    return result?.ok === true && Array.isArray(result.tools);
+  } catch {
+    return false;
+  }
+}
+
 export interface ToolLoopReviewBudget {
   used: number;
 }
@@ -38,6 +48,7 @@ export interface ToolLoopMonitorOptions {
   reviewer?: ToolLoopReviewer;
   reviewBudget?: ToolLoopReviewBudget;
   context: () => Pick<ToolLoopReviewRequest, 'sessionId' | 'agentKind' | 'model' | 'userIntent'>;
+  redirectCatalogLoop?: () => Promise<void> | undefined;
   onReviewedStop: (verdict: HardToolLoopVerdict) => void;
   logger: Logger;
 }
@@ -46,6 +57,8 @@ export class ToolLoopMonitor {
   private review: AbortController | null = null;
   private reviewedPattern: ReadonlySet<string> | null = null;
   private reviewingStopOnFallback = false;
+  private redirectUsed = false;
+  private redirected: { userIntent?: AutoReviewUserIntent; allowInFlight: boolean } | undefined;
   private readonly budget: ToolLoopReviewBudget;
   private assistantExplanation = '';
   private explanationBeforeTool = false;
@@ -81,6 +94,19 @@ export class ToolLoopMonitor {
       || !this.reviewedPattern?.has(this.guard.lastResultCallFingerprint ?? ''))) {
       this.cancelReview();
     }
+    if (this.redirected && this.guard.lastResultObserved) {
+      if (verdict.kind === 'hard' && verdict.reason === 'consecutive' && !verdict.final
+        && this.redirected.userIntent === this.opts.context().userIntent
+        && !this.guard.hasPendingCallOutside(this.guard.lastSuspectPattern)) {
+        if (this.redirected.allowInFlight && !isError) {
+          this.redirected.allowInFlight = false;
+          return { kind: 'ok' };
+        }
+        this.redirected = undefined;
+        return verdict;
+      }
+      this.redirected = undefined;
+    }
     if (verdict.kind !== 'hard') return verdict;
     if (verdict.final) {
       this.cancelReview();
@@ -94,13 +120,18 @@ export class ToolLoopMonitor {
       this.guard.acceptCurrentPattern(REVIEW_GRACE_RESULTS);
       return { kind: 'ok' };
     }
-    this.startReview(verdict, this.opts.reviewer);
+    const catalog = !!this.opts.redirectCatalogLoop && !this.redirectUsed && !isError
+      && verdict.reason === 'consecutive' && verdict.toolName === 'mcp:cindy_helper:list_tools'
+      && isSuccessfulCatalog(output);
+    this.startReview(verdict, this.opts.reviewer, catalog);
     return { kind: 'ok' };
   }
 
   resetTurn(): void {
     this.cancelReview();
     this.budget.used = 0;
+    this.redirectUsed = false;
+    this.redirected = undefined;
     this.guard.resetTurn();
     this.assistantExplanation = '';
     this.explanationBeforeTool = false;
@@ -108,6 +139,7 @@ export class ToolLoopMonitor {
 
   dispose(): void {
     this.cancelReview();
+    this.redirected = undefined;
   }
 
   private cancelReview(): void {
@@ -116,7 +148,25 @@ export class ToolLoopMonitor {
     this.reviewedPattern = null;
   }
 
-  private logDecision(verdict: HardToolLoopVerdict, outcome: string, decision: ToolLoopReviewDecision): void {
+  private redirectCatalogLoop(verdict: HardToolLoopVerdict, request: ToolLoopReviewRequest): boolean {
+    const calls = request.evidence.slice(-verdict.count);
+    if (calls.length !== verdict.count || calls.some(call => call.toolName !== verdict.toolName || call.isError)) return false;
+    const delivery = this.opts.redirectCatalogLoop?.();
+    if (!delivery) return false;
+    this.redirectUsed = true;
+    const redirect = { userIntent: request.userIntent, allowInFlight: true };
+    this.redirected = redirect;
+    void delivery.catch(() => {
+      if (this.redirected !== redirect || redirect.userIntent !== this.opts.context().userIntent) return;
+      this.redirected = undefined;
+      if (this.guard.hasPendingCallOutside(this.guard.lastSuspectPattern)) return;
+      this.logDecision(verdict, 'redirect_failed', 'stop');
+      this.stopReviewedLoop(verdict);
+    });
+    return true;
+  }
+
+  private logDecision(verdict: HardToolLoopVerdict, outcome: string, decision: ToolLoopReviewDecision | 'redirect'): void {
     const skipped = outcome === 'budget_exhausted' || outcome === 'no_reviewer';
     this.opts.logger.info(skipped ? 'tool loop review skipped' : 'tool loop review settled', {
       outcome, decision, timedOut: outcome === 'timeout',
@@ -124,7 +174,7 @@ export class ToolLoopMonitor {
     });
   }
 
-  private startReview(verdict: HardToolLoopVerdict, reviewer: ToolLoopReviewer): void {
+  private startReview(verdict: HardToolLoopVerdict, reviewer: ToolLoopReviewer, catalog: boolean): void {
     const controller = new AbortController();
     this.review = controller;
     this.reviewingStopOnFallback = shouldStopWithoutModel(verdict);
@@ -159,16 +209,24 @@ export class ToolLoopMonitor {
       }
       const fromModel = outcome === 'stop' || outcome === 'continue';
       const decision = outcome === 'stop' || (!fromModel && shouldStopWithoutModel(verdict)) ? 'stop' : 'continue';
+      if (outcome === 'stop' && catalog && this.redirectCatalogLoop(verdict, request)) {
+        this.logDecision(verdict, 'reviewer', 'redirect');
+        return;
+      }
       this.logDecision(verdict, fromModel ? 'reviewer' : outcome, decision);
       if (decision === 'continue') {
         this.guard.acceptCurrentPattern(REVIEW_GRACE_RESULTS);
         return;
       }
-      try {
-        this.opts.onReviewedStop(verdict);
-      } catch (error) {
-        this.opts.logger.warn('tool loop reviewed stop handler threw', { error: String(error) });
-      }
+      this.stopReviewedLoop(verdict);
     });
+  }
+
+  private stopReviewedLoop(verdict: HardToolLoopVerdict): void {
+    try {
+      this.opts.onReviewedStop(verdict);
+    } catch (error) {
+      this.opts.logger.warn('tool loop reviewed stop handler threw', { error: String(error) });
+    }
   }
 }

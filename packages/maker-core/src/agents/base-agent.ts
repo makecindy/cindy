@@ -1675,6 +1675,8 @@ export interface AgentSessionHandle {
 
   steer(message: UserMessage, opts?: SendOptions): Promise<void>;
 
+  redirectToolLoop?(): Promise<void>;
+
   abort(): Promise<void>;
 
   wasStopRejected?(): boolean;

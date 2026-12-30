@@ -28549,6 +28549,28 @@ describe('CodexAgent steer', () => {
     await expect(handle.steer({ type: 'user', content: 'steer message' })).rejects.toThrow(/session is closed/i);
   });
 
+  it('uses a developer item only on an active turn for a tool loop redirect', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => method === Method.ThreadInjectItems ? {} : undefined);
+    const handle = await agent.startSession({
+      sessionId: 'loop-redirect', model: 'gpt-5.4', workingDir: '/repo', userPrompt: 'USER PROMPT',
+    });
+    try {
+      await expect(handle.redirectToolLoop!()).rejects.toThrow(/active/i);
+      host.getThreadHandlers()!.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-a' } });
+      await handle.redirectToolLoop!();
+      const calls = host.request.mock.calls.filter(([method]) =>
+        method === Method.ThreadInjectItems || method === Method.TurnStart || method === Method.TurnSteer);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![1]).toEqual({
+        threadId: 'start-thread-id',
+        items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: expect.stringContaining('list_tools') }] }],
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('injects the message into the active turn via turn/steer without interrupting', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent, (method) => {
