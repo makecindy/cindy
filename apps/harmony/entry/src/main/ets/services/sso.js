@@ -9,6 +9,7 @@ const pendingKey = 'cn.sso.pending';
 const lifetime = 10 * 60 * 1000;
 let listener;
 let launchCallback;
+let pendingAccess = Promise.resolve();
 
 function base64url(bytes) {
   return new util.Base64Helper().encodeToStringSync(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -29,16 +30,26 @@ export function listenForWant(fn) {
   }
 }
 
-export async function pendingAuthorization(deviceId) {
+function withPendingFlow(operation) {
+  const result = pendingAccess.then(operation);
+  pendingAccess = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function readPendingFlow(deviceId) {
   const flow = await readSession(pendingKey);
   if (!flow) return null;
   if (flow.deviceId === deviceId && flow.createdAt <= Date.now() && Date.now() - flow.createdAt <= lifetime) return flow;
-  await cancelAuthorization();
+  await saveSession(null, pendingKey);
   return null;
 }
 
+export function pendingAuthorization(deviceId) {
+  return withPendingFlow(() => readPendingFlow(deviceId));
+}
+
 export function cancelAuthorization() {
-  return saveSession(null, pendingKey);
+  return withPendingFlow(() => saveSession(null, pendingKey));
 }
 
 export function authorizationPair() {
@@ -59,7 +70,9 @@ export async function authorize(context, deviceId, connectionId, locale, social 
     code_challenge: challenge, code_challenge_method: 'S256', client_state: state, ui_locale: locale
   })) params.set(key, value);
   if (social) params.set('capabilities', 'signup_confirmation_v1');
-  await saveSession({ state, verifier, deviceId, createdAt: Date.now() }, pendingKey);
+  await withPendingFlow(() => {
+    if (current()) return saveSession({ state, verifier, deviceId, createdAt: Date.now() }, pendingKey);
+  });
   if (!current()) return;
   try {
     await context.startAbility({
@@ -76,13 +89,15 @@ export async function consumeAuthorization(uri, deviceId) {
   const value = new url.URL(uri);
   if (value.protocol !== 'cindycn:' || value.host !== 'auth' || value.username || value.password ||
       value.hash || (value.pathname && value.pathname !== '/')) return null;
-  const flow = await pendingAuthorization(deviceId);
-  const query = value.searchParams;
-  if (!flow || query.getAll('state').length !== 1 || query.get('state') !== flow.state) return null;
-  await cancelAuthorization();
-  if (query.has('error')) throw feedbackError('sso_denied');
-  if (query.getAll('code').length !== 1 || !query.get('code')) throw feedbackError('sso_callback');
-  return { grantType: 'authorization_code', code: query.get('code'), codeVerifier: flow.verifier, deviceId };
+  return withPendingFlow(async () => {
+    const flow = await readPendingFlow(deviceId);
+    const query = value.searchParams;
+    if (!flow || query.getAll('state').length !== 1 || query.get('state') !== flow.state) return null;
+    await saveSession(null, pendingKey);
+    if (query.has('error')) throw feedbackError('sso_denied');
+    if (query.getAll('code').length !== 1 || !query.get('code')) throw feedbackError('sso_callback');
+    return { grantType: 'authorization_code', code: query.get('code'), codeVerifier: flow.verifier, deviceId };
+  });
 }
 
 export function decodeQrLoginUrl(raw) {

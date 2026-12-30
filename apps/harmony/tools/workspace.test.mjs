@@ -470,6 +470,70 @@ async function loginStepFixture(tag, request) {
   return app;
 }
 
+test('canceling a pending SSO save clears the cold-start prompt and preserves an immediate retry', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  for (const retry of [false, true]) {
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const launches = [];
+    let pending, startedSaving = false;
+    globalThis.harmonyPorts = {
+      deviceIdentity: async () => 'phone',
+      accountUrl: 'https://login.example.invalid',
+      readSession: async key => key === 'cn.sso.pending' ? pending : null,
+      saveSession: async (flow, key) => {
+        assert.equal(key, 'cn.sso.pending');
+        if (flow && !startedSaving) {
+          startedSaving = true;
+          started.resolve();
+          await release.promise;
+        }
+        pending = flow;
+      },
+    };
+    const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#cancel-save-' + retry);
+    const app = new Workspace(() => {});
+    await app.init({ startAbility: async want => { launches.push(new URL(want.uri)); } });
+    app.show({ social: ['wechat'] });
+    const first = app.startSSO('wechat', true);
+    await started.promise;
+    const cancel = app.cancelSSO();
+    assert.equal(app.state.ssoWaiting, false);
+    const next = retry ? app.startSSO('wechat', true) : undefined;
+    release.resolve();
+    await Promise.all([first, cancel, next]);
+    assert.equal(launches.length, retry ? 1 : 0);
+    const restored = new Workspace(() => {});
+    await restored.init({});
+    assert.equal(restored.state.ssoWaiting, retry);
+    if (retry) assert.ok(pending.state === launches[0].searchParams.get('client_state'));
+  }
+});
+
+test('a failed pending SSO write reports the failure and allows the next sign-in', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  let writes = 0;
+  globalThis.harmonyPorts = {
+    accountUrl: 'https://login.example.invalid',
+    saveSession: async () => {
+      if (++writes === 1) throw new Error('storage unavailable');
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#retry-sso-write');
+  const app = new Workspace(() => {});
+  let launches = 0;
+  app.id = 'phone';
+  app.locale = 'zh-CN';
+  app.context = { startAbility: async () => { launches++; } };
+  app.show({ social: ['wechat'] });
+  await assert.rejects(app.startSSO('wechat', true), /storage unavailable/);
+  assert.equal(app.state.ssoWaiting, false);
+  assert.equal(launches, 0);
+  await app.startSSO('wechat', true);
+  assert.equal(launches, 1);
+  assert.equal(app.state.ssoWaiting, true);
+});
+
 test('canceling organization discovery and account selection ignores late replies', async () => {
   let complete;
   const app = await loginStepFixture('cancel-login', () => new Promise(resolve => { complete = resolve; }));
