@@ -731,7 +731,8 @@
           "amount": "估额"
         },
         "estimateNote": "金额依此机单价估算，非供方实际帐单。",
-        "moreAria": "{{name}} 之余者操作"
+        "moreAria": "{{name}} 之余者操作",
+        "statusPendingAcceptance": "待启"
       },
       "removeConfirm": {
         "title": "删对 {{name}} 之分享乎？",
@@ -957,7 +958,10 @@
       "rejectedTitle": "分享之请未准",
       "rejectedBody": "{{name}} 未许分享 {{provider}}",
       "reshareTitle": "新使用之请",
-      "reshareBody": "{{name}} 欲经 {{owner}} 之机组，用君所分享之 {{provider}}"
+      "reshareBody": "{{name}} 欲经 {{owner}} 之机组，用君所分享之 {{provider}}",
+      "invitationTitle": "{{name}} 邀君共用 {{provider}}",
+      "invitationMultipleTitle": "有 {{count}} 处远程供应商待启",
+      "invitationBody": "点击赴「设置 → 模型供应商」启用"
     },
     "runLimits": {
       "title": "远程差事之数",
@@ -1016,6 +1020,56 @@
       "updated": "新于 {{time}}",
       "usageTitle": "耗用明细",
       "allowUsageDescription": "启之，则此分享之一切用户，皆可览分享者及其余用户之昵称与历史耗用明细。"
+    },
+    "custody": {
+      "title": "托付企业台署",
+      "rowTitle": "托付企业台署",
+      "disabledHint": "既启，惟君自理于台署，可径增企业成员取用，亦可邀同侪共理。",
+      "activeSummaryEmpty": "尚未添协理 · 惟同步此机余额度",
+      "activeSummaryOne": "协理：{{name}} · 惟同步此机余额度",
+      "activeSummaryMany": "协理：{{name}}等 {{count}} 人 · 惟同步此机余额度",
+      "remoteOnlyHint": "请于「{{deviceName}}」启闭托付。",
+      "openConsole": "赴企业台署治理",
+      "enableFailed": "启托未成，少顷再试。",
+      "disableFailed": "止托未成，少顷再试。",
+      "openConsoleFailed": "未能启企业台署，少顷再试。",
+      "stopConfirm": {
+        "title": "止「{{provider}}」之企业台署托付乎？",
+        "description": "既止，协理不可复治，台署额度录亦尽删；既入之员仍留。若此机不再用，宜先除员。",
+        "confirm": "停止托付"
+      },
+      "legacyDisabledHint": "今连制不纳企业台署托付，须许兼容连路。",
+      "legacyDisabledActiveHint": "今连制未许兼容连路，台署增员与新契暂不可行；可止托付或许兼容连路。",
+      "legacyDisabledError": "今连制不纳企业台署托付或已托供方之兼容契，须许兼容连路。",
+      "desktopDeviceRequired": "请于既录之桌面机启托。",
+      "featureDisabled": "此企业尚未启台署托付。",
+      "alreadyStopped": "企业台署托付已止。",
+      "rateLimited": "操作过频，少顷再试。",
+      "permissionDenied": "无权改此企业台署托付。",
+      "unavailable": "托付服务暂不可用，少顷再试。",
+      "loadFailed": "未能载入企业台署托付状。",
+      "retry": "重试",
+      "existingMembersHint": "今有 {{count}} 位用者皆如故，并将并列于君之名册。"
+    },
+    "invitation": {
+      "title": "{{name}} 邀君共承 {{provider}}，可启之乎？",
+      "factAutoRoute": "既启则列于模型之目，或亦自动择用；君可随时辞去",
+      "factAutoRouteDetail": "暂不启则仍止用，后可于「设置 → 模型供应商」随时启之。",
+      "ownerPausedHint": "彼方暂止此享，既启则俟其复通即可用。",
+      "decline": "辞却",
+      "later": "暂不启用",
+      "enable": "启用",
+      "pendingBadge": "待启",
+      "detailHeading": "尚未启用",
+      "detailDescription": "未启之先皆止用，不列模型之目，亦不自动择用。既启则事行于 {{name}} 之机，问答与 AI 所阅卷宗皆经并存彼机。",
+      "donePausedTitle": "已启 {{name}} 之 {{provider}}",
+      "donePausedDescription": "彼方暂止此享，复通后即现于模型之目。",
+      "enabledToast": "已启 {{name}} 之 {{provider}}",
+      "enabledPausedToast": "已启 {{name}} 之 {{provider}}，俟彼方复通可用",
+      "declinedToast": "已辞 {{name}} 之 {{provider}}",
+      "toastMultiple": "有 {{count}} 处远端供应商待君启用",
+      "toastAction": "前往察看",
+      "revokedToast": "此邀已失效"
     }
   },
   "providerGroup": {
@@ -12061,6 +12115,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在审核，请先观之或罢其审。",
           "PLUGIN_PENDING_DELIST_EXISTS": "此法器方有下架之请待决，俟其毕后再呈新版。",
           "CONTRIBUTION_PACKAGE_CHANGED": "此机法器于摘要显示后已变，请重整摘要后核对。",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "此次提审结果未定。请先于发布之录察其已入审核否，或少待再试。",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "此法器尚有他版提审未定结果。请先于发布之录察明或待前事了结，再呈新版。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理已下架，须由管理复上架",
           "PLUGIN_REVIEW_REQUIRED": "尚无审核通过之版本，暂不可上架。",
           "PLUGIN_REVIEW_FINAL": "此版本审核已毕，不可撤其提审。",
@@ -20368,6 +20424,9 @@
         }
       }
     },
+    "silentTurns": {
+      "title_other": "已理后台协作 {{count}} 轮"
+    },
     "imageDelivery": {
       "stored": "图已交付",
       "failed": "图交付未成，可再遣已有之图。",
@@ -20781,6 +20840,7 @@
       "inputItemLimit": "所传条目过多。可另起一事，惟录所需。",
       "contextOverflow": "此请已逾模型上下文之限。可另立任务，述其所求，附所需之要。若输入或附件过大，可分次发送。",
       "piContextWindowEstimate": "本机估之，附工具所得，恐逾模型上下文之限，故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
+      "piContextWindowBudget": "本机估之，虽节工具所得，此请尚需约 {{estimatedInput, number}} tokens，可纳输入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供输出）。故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
       "attachmentAccessDeniedTitle": "Cindy 不能读来源附件，讯未遣出。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
@@ -21422,6 +21482,10 @@
           "freeSpace": "余地"
         },
         "estimate": {
+          "acpNote": "仅估 Cindy 所发及所见之文。不计引擎内置诸令及器具、内压之旧事与实分词。与实报输入及上下文总数分列。",
+          "engineUsageUnavailable": "引擎未报上下文用量",
+          "mcpTrimmed": "约 {{tokens}} tokens（已依 12 KB 裁节）",
+          "mcpUntrimmed": "约 {{tokens}} tokens（全声明）",
           "title": "文字估数",
           "delivery": "答复呈式",
           "host": "Cindy 规约",
@@ -23876,6 +23940,11 @@
     "persistent": "恒久"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi 模型之擇須確認，以其目標上下文窗更小",
+      "highContextUsage": "Pi 模型之擇受阻，因此務已用其上下文窗之大半。請壓縮上下文而後重試。",
+      "windowUnconfirmed": "Pi 模型之擇須確認，以未能核實上下文窗。請於務中確認所擇而後重試。"
+    },
     "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
     "feishuUnavailable": "其果存于本机。请察飞书连线及所系对话。",
     "feishuConfirmChanged": "计划或所系对话已变，请重启详情确认。",
@@ -26367,7 +26436,7 @@
       "ccBinaryMissingTitle": "Claude Code 组件未备",
       "ccBinaryMissingDescription": "Claude Code 组件尚未安装，此功暂不可用。连网之后，往「规制 → 关于」安装之。",
       "codexBinaryMissingTitle": "Codex 组件未备",
-      "codexBinaryMissingDescription": "Codex 组件尚未备妥，此功暂不可用。请稍后再试，或往「模型供方」察 Codex 相通之状。",
+      "codexBinaryMissingDescription": "Codex 组件尚未安装，此功暂不可用。连网之后，往「规制 → 关于」安装之。",
       "piBinaryMissingTitle": "Pi 组件未备",
       "piBinaryMissingDescription": "Pi 组件尚未备妥，此功暂不可用。请稍后再试，或往「规制 → 关于」管理或复原 Pi。",
       "goToSettings": "往规制",

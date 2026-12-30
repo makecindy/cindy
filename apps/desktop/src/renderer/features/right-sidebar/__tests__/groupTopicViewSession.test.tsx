@@ -316,6 +316,166 @@ it('consumes a sidebar jump only after locating the reply and allows a fresh jum
   expect(locate).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ align: 'nearest' }));
 });
 
+function topicViewportGeometry(height: () => number, viewport = 500) {
+  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute('data-group-mention-viewport') ? height() : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute('data-group-mention-viewport') ? viewport : 0;
+  });
+}
+
+function jumpToBottomButton() {
+  const button = screen.queryByRole('button', { name: 'chat.jumpToBottom' });
+  if (!button) return null;
+  for (let node: HTMLElement | null = button; node; node = node.parentElement) {
+    if (node.hasAttribute('inert') || node.getAttribute('aria-hidden') === 'true') return null;
+    if (typeof node.className === 'string' && node.className.includes('opacity-0')) return null;
+  }
+  return button;
+}
+
+function makeTopicContext(patchState: (patch: unknown) => void = vi.fn()) {
+  return {
+    tabId: 'tab-1', sessionId: botGroupSidebarSessionId('g1'), workdir: '', remoteHostId: null,
+    patchState, onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {},
+  };
+}
+
+it('keeps a topic at the latest bottom after locating an older reply, scrolling to the bottom, and switching away and back', async () => {
+  installTopicApi();
+  topicViewportGeometry(() => 2000);
+  const root = makeMessage();
+  const replies = [answer('earlier', 2, {}), answer('latest', 3, {})];
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: makeGroup() });
+  mocks.thread.mockResolvedValue({ ok: true, root, replies, hasMore: false });
+  const locate = vi.spyOn(groupMessageLocate, 'locateGroupMessage').mockReturnValue(true);
+  let state = hydrateGroupThreadTabState({ groupId: 'g1', rootId: root.id, focusMessageId: 'earlier', focusNonce: 1 });
+  const ctx = makeTopicContext((patch) => { state = hydrateGroupThreadTabState({ ...state, ...patch as object }); });
+  const open = async () => {
+    const view = render(<ConfirmDialogProvider><Tooltip.Provider>
+      <GroupThreadTabBody state={state} ctx={ctx} />
+    </Tooltip.Provider></ConfirmDialogProvider>);
+    await screen.findByText('latest');
+    return view;
+  };
+  const located = await open();
+  expect(locate).toHaveBeenCalledTimes(1);
+  expect(state.consumedFocusNonce).toBe(1);
+  const scroller = located.container.querySelector<HTMLElement>('[data-group-mention-viewport]')!;
+  scroller.scrollTop = 1500;
+  fireEvent.scroll(scroller);
+  located.unmount();
+  locate.mockClear();
+  const restored = await open();
+  expect(locate).not.toHaveBeenCalled();
+  const restoredScroller = restored.container.querySelector<HTMLElement>('[data-group-mention-viewport]')!;
+  expect(restoredScroller.scrollHeight - restoredScroller.scrollTop - restoredScroller.clientHeight).toBeLessThan(48);
+});
+
+it('offers the topic jump-to-bottom control after scrolling down away from the bottom and hides it after two seconds idle', async () => {
+  installTopicApi();
+  const root = makeMessage();
+  const replies = Array.from({ length: 6 }, (_, index) => answer(`reply-${index}`, index + 2, {}));
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: makeGroup() });
+  mocks.thread.mockResolvedValue({ ok: true, root, replies, hasMore: false });
+  const view = render(<ConfirmDialogProvider><Tooltip.Provider>
+    <GroupThreadTabBody state={{ groupId: 'g1', rootId: root.id }} ctx={makeTopicContext()} />
+  </Tooltip.Provider></ConfirmDialogProvider>);
+  await screen.findByText('reply-5');
+  const scroller = view.container.querySelector<HTMLElement>('[data-group-mention-viewport]')!;
+  Object.defineProperties(scroller, {
+    scrollHeight: { configurable: true, value: 2000 },
+    clientHeight: { configurable: true, value: 500 },
+  });
+  expect(jumpToBottomButton()).toBeNull();
+  vi.useFakeTimers();
+  try {
+    scroller.scrollTop = 100;
+    fireEvent.scroll(scroller);
+    expect(jumpToBottomButton()).not.toBeNull();
+    act(() => vi.advanceTimersByTime(2000));
+    expect(jumpToBottomButton()).toBeNull();
+    scroller.scrollTop = 200;
+    fireEvent.scroll(scroller);
+    expect(jumpToBottomButton()).not.toBeNull();
+    scroller.scrollTop = 100;
+    fireEvent.scroll(scroller);
+    expect(jumpToBottomButton()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('returns a topic to the latest reply and resumes following when the jump-to-bottom control is clicked', async () => {
+  installTopicApi();
+  const pushes: Array<(payload: { groupId: string; change: string }) => void> = [];
+  Object.assign(window.electronAPI.maker, {
+    onBotGroupChanged: (handler: (payload: { groupId: string; change: string }) => void) => {
+      pushes.push(handler);
+      return () => {};
+    },
+  });
+  const root = makeMessage();
+  const replies = Array.from({ length: 6 }, (_, index) => answer(`reply-${index}`, index + 2, {}));
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: makeGroup() });
+  mocks.thread.mockResolvedValue({ ok: true, root, replies, hasMore: false });
+  const view = render(<ConfirmDialogProvider><Tooltip.Provider>
+    <GroupThreadTabBody state={{ groupId: 'g1', rootId: root.id }} ctx={makeTopicContext()} />
+  </Tooltip.Provider></ConfirmDialogProvider>);
+  await screen.findByText('reply-5');
+  const scroller = view.container.querySelector<HTMLElement>('[data-group-mention-viewport]')!;
+  let contentHeight = 2000;
+  Object.defineProperties(scroller, {
+    scrollHeight: { configurable: true, get: () => contentHeight },
+    clientHeight: { configurable: true, value: 500 },
+    scrollTo: { configurable: true, value: (options?: ScrollToOptions | number, y?: number) => {
+      const top = typeof options === 'object' ? options.top : y;
+      if (top !== undefined) scroller.scrollTop = top;
+      fireEvent.scroll(scroller);
+    } },
+  });
+  scroller.scrollTop = 100;
+  fireEvent.scroll(scroller);
+  const jump = jumpToBottomButton();
+  expect(jump).not.toBeNull();
+  fireEvent.click(jump!);
+  expect(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight).toBeLessThan(48);
+  contentHeight = 3000;
+  mocks.thread.mockResolvedValue({ ok: true, root, replies: [...replies, answer('latest-reply', 8, {})], hasMore: false });
+  act(() => { pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })); });
+  await screen.findByText('latest-reply');
+  expect(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight).toBeLessThan(48);
+});
+
+it('keeps a following topic pinned to the newest reply when replies arrive', async () => {
+  installTopicApi();
+  const pushes: Array<(payload: { groupId: string; change: string }) => void> = [];
+  Object.assign(window.electronAPI.maker, {
+    onBotGroupChanged: (handler: (payload: { groupId: string; change: string }) => void) => {
+      pushes.push(handler);
+      return () => {};
+    },
+  });
+  const root = makeMessage();
+  const replies = [answer('earlier', 2, {}), answer('latest', 3, {})];
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: makeGroup() });
+  mocks.thread.mockResolvedValue({ ok: true, root, replies, hasMore: false });
+  let contentHeight = 2000;
+  topicViewportGeometry(() => contentHeight);
+  const view = render(<ConfirmDialogProvider><Tooltip.Provider>
+    <GroupThreadTabBody state={{ groupId: 'g1', rootId: root.id }} ctx={makeTopicContext()} />
+  </Tooltip.Provider></ConfirmDialogProvider>);
+  await screen.findByText('latest');
+  const scroller = view.container.querySelector<HTMLElement>('[data-group-mention-viewport]')!;
+  expect(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight).toBeLessThan(48);
+  contentHeight = 3000;
+  mocks.thread.mockResolvedValue({ ok: true, root, replies: [...replies, answer('newest', 4, {})], hasMore: false });
+  act(() => { pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })); });
+  await screen.findByText('newest');
+  expect(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight).toBeLessThan(48);
+});
+
 describe('group topic session entries', () => {
   it.each([['root-1', 'tab-1'], ['root-2', 'tab-2']])('jumps from the popped-out tab of %s', async (topic, tabId) => {
     mocks.sidebar = true;

@@ -14,6 +14,7 @@ function releaseSnapshotWrites(): void {
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
+    getAllKeys: async () => [...storage.keys()],
     getItem: async (key: string) => storage.get(key) ?? null,
     setItem: async (key: string, value: string) => {
       if (
