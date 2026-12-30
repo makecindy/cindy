@@ -1,6 +1,6 @@
 import { isSafeGhostRelativePath } from './internal/ghostPath.js';
 import { validateCspDomains } from './appCsp.js';
-import { parseGhostHostUi, parseStoredGhostHostUi, type GhostHostUi } from './hostUi.js';
+import { isDraftAppend, parseGhostHostUi, parseStoredGhostHostUi, type GhostHostUi } from './hostUi.js';
 import { GHOST_TOOLS_MAX } from './internal/toolsLimit.js';
 export const PLUGIN_UI_MIN_CINDY_VERSION = '0.1.122-beta';
 export type GhostUiBrowserFeature = 'worker' | 'wasm';
@@ -32,16 +32,24 @@ export function ghostMcpAppsValidationError(raw: unknown): string {
     const localOnlyIndex = raw.ui.resources.findIndex(resource => object(resource) && resource.localOnly !== undefined && typeof resource.localOnly !== 'boolean');
     if (localOnlyIndex >= 0) return `mcpApps.ui.resources[${localOnlyIndex}].localOnly 必须是布尔值`;
   }
+  if (object(raw) && object(raw.host) && Array.isArray(raw.host.contributions)) {
+    const draft = Array.isArray(raw.host.capabilities) && raw.host.capabilities.includes('draft');
+    const index = raw.host.contributions.findIndex(item => object(item) &&
+      (item.composerAction === 'append-text' || item.appendText !== undefined) && (!draft || !isDraftAppend(item)));
+    if (index >= 0) return `mcpApps.host.contributions[${index}] 追加动作需声明 draft，限 composer.header 按钮，静态正文长度为 1 至 4096，动态模板不能带正文`;
+  }
   return 'mcpApps.ui 页面或工具声明无效，页面域名必须在 network.hosts 内';
 }
 export function parseGhostMcpApps(raw: unknown, tools: readonly { name: string }[], hosts: readonly string[], safePath: (value: unknown) => boolean): GhostMcpApps | null {
   if (!object(raw)) return null;
   const ui = raw.ui === undefined ? undefined : parseGhostUi(raw.ui, tools, hosts, safePath);
-  if (raw.ui !== undefined && !ui) return null;
+  const empty = object(raw.ui) && Array.isArray(raw.ui.resources) && !raw.ui.resources.length &&
+    object(raw.ui.tools) && !Object.keys(raw.ui.tools).length;
+  if (raw.ui !== undefined && !ui && !(empty && raw.host !== undefined)) return null;
   if (raw.host !== undefined) {
     const host = parseGhostHostUi(raw.host,
       new Set(ui?.resources.map(resource => resource.uri) ?? []), new Set(tools.map(tool => tool.name)));
-    if (!host) return null;
+    if (!host || empty && !host.contributions?.some(isDraftAppend)) return null;
     for (const action of host.contributions ?? []) {
       if (!action.messageAccess) continue;
       const link = action.tool && ui?.tools[action.tool];

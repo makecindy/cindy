@@ -24,6 +24,8 @@ import { GhostInstallReceiptStore } from '../../cindy-brain/ghostInstallReceipt.
 import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { refreshGhostLocalizationIfChanged } from '../../cindy-brain/ghostLocalizationRefresh.js';
 import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
+import { checkDraftAppend } from '../../mcp-apps/draftAppend.js';
+import { NativePluginUiState } from '../../mcp-apps/nativeState.js';
 import { createPluginAppRegistry } from '../pluginAppRegistryCore.js';
 const state = vi.hoisted(() => ({
   owner: 'A',
@@ -922,4 +924,70 @@ it('revalidates plugin authority after async await boundaries in assertViewAutho
   } finally {
     await host.reset();
   }
+});
+
+it('authorizes one draft action against fresh instance evidence and the sending window before fan-out', async () => {
+  const { refreshPluginApps, readPluginHostUi } = createPluginAppRegistry(() => {});
+  const ghost: InstalledGhost = { dir: '/fixture', enabled: true, approval: { state: 'approved', revision: 'one' },
+    approvedDraftAppends: ['["plain","A"]', '["phrases",true]'],
+    manifest: { id: 'phrases', name: 'Phrases', version: '1', kind: 'chip', entry: 'main.js', schemaVersion: 3,
+      mcpApps: { host: { capabilities: ['draft'], contributions: [
+        { position: 'composer.header', id: 'plain', title: 'Plain', composerAction: 'append-text', appendText: 'A' },
+        { position: 'composer.header', id: 'phrases', title: 'Choices', composerAction: 'append-text', dynamicItems: true },
+      ] } } } };
+  const original = { ...ghost, packageSha256: 'a'.repeat(64) };
+  const verify = vi.fn<() => typeof original | null | undefined>(() => original);
+  const fallback = vi.fn(() => original);
+  const deps = { find: fallback, evidence: fallback, verify, available: () => true };
+  refreshPluginApps([ghost], deps);
+  const send = vi.fn();
+  const controls = new NativePluginUiState({ owner: () => state.owner, send, demand: vi.fn(),
+    authority: entry => readPluginHostUi(entry.instanceId), messageHost: id => readPluginHostUi(id)?.host,
+    staticDraftAppend: entry => entry.id === 'plain' });
+  const ownerStamp = { dataOwnerId: 'A', ownerGeneration: 1 };
+  const target = { instanceId: 'phrases', sessionId: 'task' };
+  const request = { ...target, approvalRevision: 'one', contributionId: 'plain', stateRevision: null,
+    op: 'check-draft-append-v1', ownerStamp };
+  const check = (input: unknown = request, caller = 'renderer:1') =>
+    checkDraftAppend([input], caller, ownerStamp, readPluginHostUi, controls);
+  const ok = { op: request.op, ok: true, text: 'A' };
+  expect(check().ok).toBe(false);
+  const initial = controls.subscribe('renderer:1', 'epoch', [{ ...target, id: 'plain' }, { ...target, id: 'phrases' }]);
+  expect(initial).toMatchObject([{ revision: 0, state: {} }]);
+  verify.mockClear();
+  expect(check()).toEqual(ok);
+  expect(verify).toHaveBeenCalledTimes(1);
+  expect(check(request, 'renderer:2').ok).toBe(false);
+  for (const patch of [{ ownerStamp: undefined }, { ownerStamp: { ...ownerStamp, ownerGeneration: 2 } },
+    { op: 'wrong' }, { sessionId: 'other' }, { caller: 'renderer:1' }, { deviceId: 'remote' }, { clientId: 'other' },
+    { stateRevision: 0 }, { stateRevision: 2 }, { itemId: 'other' }, { approvalRevision: 'old' }])
+    expect(check({ ...request, ...patch }).ok).toBe(false);
+  expect(checkDraftAppend([request, request], 'renderer:1', ownerStamp, readPluginHostUi, controls).ok).toBe(false);
+  verify.mockReturnValueOnce(undefined);
+  expect(check()).toEqual({ op: request.op, ok: false, reason: 'unavailable' });
+  expect(check()).toEqual(ok);
+  for (const revoked of [null, { ...original, enabled: false }, { ...original, approvedDraftAppends: ['["phrases",true]'] },
+    { ...original, packageSha256: 'b'.repeat(64) }, { ...original, dir: '/elsewhere' },
+    { ...original, approval: { state: 'approved' as const, revision: 'two' } }]) {
+    verify.mockReturnValueOnce(revoked);
+    expect(check().ok).toBe(false);
+  }
+  expect(fallback).not.toHaveBeenCalled();
+  const item = { id: 'first', title: 'B', appendText: 'B' };
+  const dynamic = { ...request, contributionId: 'phrases', itemId: item.id };
+  expect(check(dynamic).ok).toBe(false);
+  for (const items of [[], [{ ...item, visible: false }], [{ ...item, disabled: true }], [{ ...item, appendText: 'C' }], [item]]) {
+    controls.publish('phrases', 'phrases', target, () => ({ visible: true, items: [item] }));
+    await Promise.resolve();
+    const delivered = { ...dynamic, stateRevision: send.mock.calls.at(-1)![2][0].revision };
+    expect(check(delivered)).toEqual({ ...ok, text: 'B' });
+    controls.publish('phrases', 'phrases', target, () => ({ visible: true, items }));
+    expect(check(delivered).ok).toBe(false);
+  }
+  controls.publish('phrases', 'plain', target, () => ({ disabled: true }));
+  expect(check().ok).toBe(false);
+  controls.release('renderer:1');
+  expect(check().ok).toBe(false);
+  state.owner = 'B';
+  expect(check().ok).toBe(false);
 });

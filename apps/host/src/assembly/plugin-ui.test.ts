@@ -15,9 +15,9 @@ import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, H
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
-import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation.js';
+import { announceHostWindowKey, registerHostDelegatedSync } from '../../../desktop/src/main/host-delegation.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
-import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from '../../../desktop/src/main/host-window-adapters/hostPluginUiWindowCore.js';
+import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay, createHostDraftCheck } from '../../../desktop/src/main/host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostWindowRoles, nativeWindowPublicKeySpki } from '../../../desktop/src/main/hostWindowRoleCore.js';
 import { isMcpAppHostBusy } from '../../../desktop/src/main/mcp-apps/ipcFailure.js';
 import { localAgentRegistration } from '../../../desktop/src/main/local-agent/attachedCore.js';
@@ -43,7 +43,7 @@ import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
 import { pluginUiFamily } from './plugin-ui.js';
-import { createPluginUiAppInvoker, createPluginUiSubscriber } from './wiring/plugins.js';
+import { createPluginDraftCheck, createPluginUiAppInvoker, createPluginUiSubscriber } from './wiring/plugins.js';
 import type { PluginAppWindow } from '../plugins/pluginWindowAppsCore.js';
 import { createHostPluginGateway } from '../plugins/gateway.js';
 import { createHostRemotePluginUi } from '../plugins/remotePluginUiCore.js';
@@ -116,7 +116,7 @@ function installPageSubstitute(t: TestContext, onDeliver: (message: unknown) => 
   };
 }
 
-async function createFixture(context: TestContext) {
+async function createFixture(context: TestContext, draft = false) {
   const t = lifoCleanup(context);
   const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-ui-native-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -143,8 +143,13 @@ async function createFixture(context: TestContext) {
     mcpApps: {
       ui: { resources: [{ uri: 'ui://view', file: 'ui/view.html' }], tools: {} },
       host: {
+        ...(draft ? { capabilities: ['draft'] } : {}),
         views: [{ id: 'body', title: 'Body', resourceUri: 'ui://view', scope: 'task' }, { id: 'page', title: 'Page', resourceUri: 'ui://view' }],
         contributions: [
+          ...(draft ? [
+            { id: 'plain', title: 'Plain', position: 'composer.header', composerAction: 'append-text', appendText: 'A' },
+            { id: 'phrases', title: 'Phrases', position: 'composer.header', composerAction: 'append-text', dynamicItems: true },
+          ] : []),
           { id: 'status', title: 'Status', position: 'statusbar', kind: 'status' },
           { id: 'header', title: 'Header', position: 'session.header', kind: 'status' },
           { id: 'body', title: 'Body', position: 'message.body', view: 'body' },
@@ -153,7 +158,8 @@ async function createFixture(context: TestContext) {
       },
     },
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>', 'ui/view.html': '<p>view</p>' });
-  const installed = await manager.install(await archive('1.0.0'), { namespace: 'local', uiCapabilityApproved: true });
+  const installed = await manager.install(await archive('1.0.0'), { namespace: 'local', uiCapabilityApproved: true,
+    ...(draft ? { approvedDraftAppends: ['["plain","A"]', '["phrases",true]'] } : {}) });
   assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
   const id = installedGhostStoragePart(installed.ghost);
 
@@ -218,12 +224,13 @@ async function createFixture(context: TestContext) {
     };
     const subscribe = createPluginUiSubscriber(services as never);
     const sources = {
+      checkPluginDraft: createPluginDraftCheck(services as never),
       invokePluginUiApp: createPluginUiAppInvoker(services as never),
-      subscribePluginUi(args: readonly unknown[], request: never) {
+      subscribePluginUi(args: readonly unknown[], request: never, draft: boolean) {
         hostCalls.subscribe += 1;
         const gate = hostCalls.hold;
         hostCalls.hold = undefined;
-        return gate ? gate.then(() => subscribe(args, request)) : subscribe(args, request);
+        return gate ? gate.then(() => subscribe(args, request, draft)) : subscribe(args, request, draft);
       },
     };
     const ipcRoute = createHostIpcRoute({
@@ -427,8 +434,21 @@ async function createFixture(context: TestContext) {
     state.stream = await connect();
     const renderer = async (index: number, epoch: string, interests: unknown[], sender: unknown = windows[index]!.sender): Promise<unknown> =>
       handlers.get(MCP_APPS_INVOKE)!({ sender, senderFrame: windows[index]!.frame } as never, null, { op: 'native-interest', epoch, entries: interests });
+    type SyncEvent = { returnValue: unknown; sender?: Sender };
+    let list!: (event: SyncEvent, ...args: unknown[]) => void;
+    await registerHostDelegatedSync({
+      channel: 'ghosts:list', path: '/api/ghosts', client: { request: async () => ({ ghosts: ['cached'] }) },
+      ipcMain: { on: (_channel, listener) => { list = listener; } },
+      onRequest: createHostDraftCheck({
+        proxy, readOwner, warn: () => {},
+        captureTrusted: (event: SyncEvent) => trusted.has(event.sender) ? track(event.sender as never) : undefined,
+      }),
+    }).ready;
+    const sync = (index: number, ...args: unknown[]) => new Promise<unknown>(resolve => {
+      list({ sender: windows[index]?.sender, set returnValue(result: unknown) { resolve(result); } }, ...args);
+    });
     return {
-      windows, state, received, renderer, switchStream, relay,
+      windows, state, received, renderer, switchStream, relay, sync,
       document: (index: number) => track(windows[index]!.sender as never),
       navigate(index: number) {
         windows[index]!.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
@@ -453,6 +473,62 @@ async function createFixture(context: TestContext) {
     raw: (payload: unknown) => page.send('send', payload),
   };
 }
+
+test('attached Desktop checks each draft append against the subscribed Host document and current install', async t => {
+  const f = await createFixture(t, true);
+  const gateway = createHostPluginGateway({
+    runtime: f.runtime, profileDir: f.profile, ownerId: f.ownerId, version: 'test', assertWritable: f.assertWritable,
+    isProfileHeld: () => f.state.held, credentials: { encrypt: (value: string) => value, decrypt: (value: string) => value, read: () => null },
+    getSession: () => undefined, restoreSession: async () => { throw new Error('SESSION_NOT_FOUND'); }, cards: {},
+  } as never);
+  t.after(() => gateway.close());
+  await gateway.refresh();
+  const desktop = await f.openDesktop();
+  const target = { sessionId: 'sess-a' };
+  const interests = ['plain', 'phrases'].map(id => ({ id, instanceId: f.id, ...target }));
+  const initial = await desktop.renderer(0, '1', interests) as Pick<Frame, 'updates'>;
+  assert.deepEqual(initial.updates.map(u => [u.revision, u.state]), [[0, {}]]);
+  const approval = f.runtime.getGhostReadOnly(f.id)!.approval;
+  assert.equal(approval.state, 'approved');
+  const op = 'check-draft-append-v1';
+  const plain = { op, ownerStamp: getActiveDataOwnerPushStamp(), instanceId: f.id, ...target,
+    approvalRevision: approval.revision, contributionId: 'plain', stateRevision: null };
+  const denied = { op, ok: false, reason: 'unavailable' };
+  const stale = { op, ok: false, reason: 'stale' };
+  assert.deepEqual(await desktop.sync(0), { ghosts: ['cached'] });
+  assert.deepEqual(await desktop.sync(0, plain), { op, ok: true, text: 'A' });
+  assert.deepEqual(await desktop.sync(1, plain), denied);
+  assert.deepEqual(await desktop.sync(-1, plain), denied);
+  assert.deepEqual(await desktop.sync(0, plain, plain), { op, ok: false, reason: 'invalid' });
+  assert.deepEqual(await desktop.sync(0, { ...plain, sessionId: 'other' }), stale);
+  assert.deepEqual(await f.raw({ type: 'ui-state-update', updates: [
+    { id: 'plain', target, state: { visible: true } },
+  ] }), { ok: true, observed: [true] });
+  await f.until(() => desktop.received[0]!.length === 1, 'the static control has published a state');
+  const published = { ...plain, stateRevision: desktop.received[0]![0]!.updates[0]!.revision };
+  assert.deepEqual(await desktop.sync(0, plain), stale);
+  assert.deepEqual(await desktop.sync(0, published), { op, ok: true, text: 'A' });
+  const publish = (appendText: string) => f.raw({ type: 'ui-state-update', updates: [
+    { id: 'phrases', target, state: { visible: true, items: [{ id: 'item', title: 'Phrase', appendText }] } },
+  ] });
+  assert.deepEqual(await publish('B'), { ok: true, observed: [true] });
+  await f.until(() => desktop.received[0]!.length === 2, 'the subscribed Desktop gets the published phrase');
+  const change = desktop.received[0]![1]!.updates[0]!;
+  assert.deepEqual(change.state.items, [{ id: 'item', title: 'Phrase', appendText: 'B' }]);
+  const dynamic = { ...plain, contributionId: 'phrases', itemId: 'item', stateRevision: change.revision };
+  assert.deepEqual(await desktop.sync(0, dynamic), { op, ok: true, text: 'B' });
+  const replay = await desktop.renderer(0, '2', interests) as Pick<Frame, 'updates'>;
+  assert.deepEqual(replay.updates.find(u => u.revision === change.revision), change);
+  const legacy = await f.openWindow('secondary');
+  assert.deepEqual((await legacy.subscribe('1', interests)).body.result, { updates: [] });
+  await publish('C');
+  assert.deepEqual(await desktop.sync(0, dynamic), stale);
+  assert.deepEqual(legacy.received, []);
+  assert.deepEqual(await desktop.sync(0, published), { op, ok: true, text: 'A' });
+  await f.runtime.setEnabled(f.id, false, ghostInstallApprovalToken(approval));
+  assert.deepEqual(await desktop.sync(0, published), stale);
+  assert.deepEqual(await desktop.sync(0), { ghosts: ['cached'] });
+});
 
 test('a subscribed original window receives only its own control state through the Host page bridge and event stream', async t => {
   const f = await createFixture(t);

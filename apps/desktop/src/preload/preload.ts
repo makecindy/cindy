@@ -1084,6 +1084,10 @@ if (process.platform === 'win32' && typeof window !== 'undefined') {
   }, true);
 }
 
+function readGhostListSync(...args: [] | [import('../shared/pluginUi').DraftAppendCheck]) {
+  return ipcRenderer.sendSync('ghosts:list', ...args);
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
   orcaSuggestWorkerLabels: (roles: readonly string[]): Promise<import('../shared/orcaWorkerLabelSuggestion').OrcaWorkerLabelSuggestions> =>
@@ -1496,7 +1500,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     recommendationsSync:
       (): import('../shared/homePluginRecommendations').HomePluginRecommendationsSnapshot =>
         ipcRenderer.sendSync('ghosts:recommendations'),
-    listSync: (): { ghosts: unknown[] } => ipcRenderer.sendSync('ghosts:list'),
+    listSync: (): { ghosts: unknown[] } => readGhostListSync(),
+    checkDraftAppendSync: (input: import('../shared/pluginUi').DraftAppendCheck): import('../shared/pluginUi').DraftAppendResult =>
+      readGhostListSync(input),
     recentUsageSync: (): { ids: string[] } => {
       try {
         const result = ipcRenderer.sendSync('ghosts:recent-usage') as { ids?: unknown } | null;

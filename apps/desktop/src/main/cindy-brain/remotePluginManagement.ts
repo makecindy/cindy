@@ -780,6 +780,7 @@ export class RemotePluginManagement {
     };
     prompt.uiCapabilityApproval = input.uiConsentVersion === 1 || petConsent;
     prompt.composerPetApproval = petConsent;
+    prompt.draftAppendApproval = false;
     prompt.messageActionApproval = false;
     const work = (async () => {
       try {

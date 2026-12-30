@@ -38,12 +38,17 @@ let feedbackRevision = 0;
 const plugin: InstalledGhost = {
   enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'fixture' },
   uiCapabilityApproved: true,
+  ...(ctx.data.headerAppend ? { approvedDraftAppends: ['["fixed","A"]', '["actions",true]'] } : {}),
   manifest: {
     schemaVersion: 3, id: 'composer-fixture', name: 'Composer fixture', kind: 'chip', entry: 'main.js', version: '1',
     tools: [{ name: 'run', description: 'Run the fixture action' }],
     mcpApps: { ui: { resources: ctx.data.headerLong ? [{ uri: 'ui://header', file: 'header.html' }] : [], tools: { run: { visibility: ['app'] } } }, host: {
       views: ctx.data.headerLong ? [{ id: 'header', title: 'Header panel', resourceUri: 'ui://header', scope: 'task' as const }] : [],
-      contributions: ctx.data.pluginHeader ? ctx.data.headerDynamic ? [
+      ...(ctx.data.headerAppend ? { capabilities: ['draft'] } : {}),
+      contributions: ctx.data.pluginHeader ? ctx.data.headerAppend ? [
+        { id: 'fixed', title: 'Fixed', position: 'composer.header', composerAction: 'append-text', appendText: 'A' },
+        { id: 'actions', title: 'Phrases', position: 'composer.header', composerAction: 'append-text', dynamicItems: true },
+      ] : ctx.data.headerDynamic ? [
         { id: 'actions', title: 'Do not display the template', position: 'composer.header', tool: 'run', dynamicItems: true, visible: false },
       ] : [
         { id: 'refresh', title: ctx.data.headerLong ? 'Refresh with a very long plugin action title that must stay on one line' : 'Refresh', position: 'composer.header', tool: 'run', ...(ctx.data.headerIcons ? { icon: 'sparkles' } : {}) },
@@ -272,6 +277,9 @@ void mountPage({
             })),
           });
         }
+        if (ctx.data.headerAppend && input.op === 'native-interest') return {
+          updates: (input.entries ?? []).filter(e => e.id === 'fixed').map(e => ({ key: pluginUiInterestKey(e), revision: 0, state: {} })),
+        };
         return { updates: ctx.data.pluginHidden ? (input.entries ?? []).map(interest => ({
           key: pluginUiInterestKey(interest), revision: 1, state: { visible: false },
         })) : [] };
@@ -291,7 +299,11 @@ void mountPage({
         invoke: async () => ({ success: true, items: [], skills: [], truncated: false }),
       } : {}),
     },
-    ghosts: { listSync: () => ({ ghosts: ctx.data.pluginToolbar || ctx.data.pluginHeader ? [plugin] : [] }), onChanged: subscription('ghosts') },
+    ghosts: { checkDraftAppendSync: (input: { contributionId: string; itemId?: string; stateRevision: number | null }) => {
+      const text = input.contributionId === 'fixed' && input.stateRevision === null ? 'A'
+        : input.contributionId === 'actions' && input.itemId === 'second' && input.stateRevision === feedbackRevision ? 'B' : undefined;
+      return { op: 'check-draft-append-v1', ok: !!text, text };
+    }, listSync: () => ({ ghosts: ctx.data.pluginToolbar || ctx.data.pluginHeader ? [plugin] : [] }), onChanged: subscription('ghosts') },
   },
   render: () => {
     if (ctx.data.switchPreparation) makerChatStore.mirrorAgentSwitchIntent('fixture-companion', {

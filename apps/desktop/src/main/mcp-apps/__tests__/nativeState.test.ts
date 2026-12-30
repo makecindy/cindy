@@ -1,3 +1,4 @@
+import { checkDraftAppend } from '../draftAppend.js';
 import { parsePluginUiInterests, parsePluginUiUpdates } from '../pluginUiInterests.js';
 import { pluginUiInterestKey } from '../../../shared/pluginUi.js';
 import { expect, it, vi } from 'vitest';
@@ -171,4 +172,73 @@ it('withdraws revoked plugin demand from all windows and renews the target on ap
   approval = {};
   state.refreshRemote();
   expect(state.publish('plugin', 'progress', restored, () => ({ title: 'Old' }))).toBe(false);
+});
+
+it('validates an entire draft item batch before replacing the last valid snapshot', async () => {
+  const send = vi.fn();
+  const authority = {};
+  const state = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, send, demand: vi.fn(),
+    messageHost: () => ({ capabilities: ['draft'], contributions: [{ id: interest.id, title: 'Phrases',
+      position: 'composer.header', composerAction: 'append-text', dynamicItems: true }] }) });
+  state.subscribe('window', 'one', [interest]);
+  const items = Array.from({ length: 512 }, (_, i) => ({ id: String(i), title: 'Item', appendText: '文'.repeat(128) }));
+  const publish = (values: typeof items) => state.publishBatch('plugin', [{ id: interest.id, state: { items: values } }]);
+  expect(publish(items)).toEqual([true]);
+  await Promise.resolve();
+  expect(send.mock.calls[0][2][0].state.items).toEqual(items);
+  for (const bad of [[...items, { ...items[0], id: 'more' }], [...items.slice(1), items[1]],
+    [...items.slice(1), { ...items[0], appendText: '' }], [...items.slice(1), { ...items[0], appendText: '文'.repeat(129) }]])
+    expect(() => publish(bad)).toThrow('MCP_APP_INVALID_CONTROL_STATE');
+  expect(() => state.publishBatch('plugin', [{ id: interest.id, state: { items: [] } },
+    { id: interest.id, state: { items: [{ id: 'missing', title: 'Missing' }] } }])).toThrow('MCP_APP_INVALID_CONTROL_STATE');
+  await Promise.resolve();
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('distinguishes an active unpublished draft control from a missing or replaced authority', () => {
+  const original = {};
+  let authority = original;
+  const state = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, send: vi.fn(), demand: vi.fn(),
+    staticDraftAppend: () => true });
+  expect(state.draftSnapshot('window', interest, authority)).toBeUndefined();
+  expect(state.subscribe('window', 'one', [interest])).toEqual([{ key: pluginUiInterestKey(interest), revision: 0, state: {} }]);
+  expect(state.draftSnapshot('window', interest, authority)).toBeNull();
+  expect(state.draftSnapshot('other', interest, authority)).toBeUndefined();
+  state.publish('plugin', 'progress', interest, () => ({ disabled: true }));
+  expect(state.draftSnapshot('window', interest, authority)).toMatchObject({ revision: 1, state: { disabled: true } });
+  authority = {};
+  expect(state.draftSnapshot('window', interest, original)).toBeUndefined();
+  expect(state.draftSnapshot('window', interest, authority)).toBeUndefined();
+  state.subscribe('window', 'two', [interest]);
+  expect(state.draftSnapshot('window', interest, authority)).toBeNull();
+});
+
+it('drops a previous installation snapshot while two windows resubscribe to a static draft action', () => {
+  const next = {
+    ghost: { approval: { state: 'approved', revision: 'new' } },
+    readCurrentHost: () => ({ capabilities: ['draft'], contributions: [{
+      id: interest.id, position: 'composer.header', title: 'Append', composerAction: 'append-text' as const, appendText: 'Hello',
+    }] }),
+  };
+  let authority: object = {};
+  const state = new NativePluginUiState({ owner: () => 'owner', authority: () => authority,
+    staticDraftAppend: () => authority === next, send: vi.fn(), demand: vi.fn() });
+  const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  const check = (caller: string) => checkDraftAppend([{ op: 'check-draft-append-v1', ownerStamp,
+    instanceId: interest.instanceId, sessionId: interest.sessionId, contributionId: interest.id,
+    approvalRevision: 'new', stateRevision: null }], caller, ownerStamp, () => next, state);
+  for (const caller of ['first', 'second']) state.subscribe(caller, 'old', [interest]);
+  state.publish('plugin', 'progress', interest, () => ({ disabled: true }));
+  authority = next;
+  const initial = [{ key: pluginUiInterestKey(interest), revision: 0, state: {} }];
+  expect(state.subscribe('first', 'new', [interest])).toEqual(initial);
+  expect(check('second').ok).toBe(false);
+  expect(state.subscribe('second', 'new', [interest])).toEqual(initial);
+  for (const caller of ['first', 'second']) {
+    expect(state.draftSnapshot(caller, interest, next)).toBeNull();
+    expect(check(caller)).toMatchObject({ ok: true, text: 'Hello' });
+  }
+  state.publish('plugin', 'progress', interest, () => ({ disabled: true }));
+  expect(state.subscribe('first', 'again', [interest])).toMatchObject([{ state: { disabled: true } }]);
+  expect(check('second').ok).toBe(false);
 });

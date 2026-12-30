@@ -6,7 +6,7 @@ import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
 import { claimProxiedChannels } from '../../host-delegation.js';
 import { registerHostIpcProxies } from '../../host-ipc-proxy.js';
-import { HOST_PLUGIN_UI_ALIAS, PLUGIN_UI_NATIVE_INTEREST, createHostPluginUiWindowRelay } from '../hostPluginUiWindowCore.js';
+import { createHostDraftCheck, draftCheckEntry, interestV2Entry, HOST_PLUGIN_UI_ALIAS, PLUGIN_UI_NATIVE_INTEREST, createHostPluginUiWindowRelay } from '../hostPluginUiWindowCore.js';
 
 function fakeSender() {
   const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
@@ -132,6 +132,58 @@ describe('client-mode plugin UI interest alias', () => {
   });
 });
 
+describe('attached draft validation', () => {
+  const owner = { dataOwnerId: 'a', ownerGeneration: 3 };
+  const request = { op: 'check-draft-append-v1', instanceId: 'phrases', sessionId: 'task', contributionId: 'plain',
+    approvalRevision: 'one', ownerStamp: owner, stateRevision: null };
+  const denied = { op: request.op, ok: false, reason: 'unavailable' };
+  const accepted = { op: request.op, ok: true, text: 'A' };
+
+  function start() {
+    const current = { owner, abort: new AbortController() };
+    const pending = Promise.withResolvers<unknown>();
+    const reply = Promise.withResolvers<unknown>();
+    const send = vi.fn(reply.resolve);
+    const warn = vi.fn();
+    const check = createHostDraftCheck({
+      readOwner: () => current.owner,
+      captureTrusted: () => ({ id: 'win', signal: current.abort.signal }),
+      proxy: { invoke: () => pending.promise }, warn,
+    });
+    check({ set returnValue(value: unknown) { send(value); } }, [request]);
+    return { current, pending, reply: reply.promise, send, warn };
+  }
+
+  it('rejects a late grant after navigation or account change and ignores obsolete roster replies', async () => {
+    const navigation = start();
+    navigation.current.abort.abort();
+    navigation.pending.resolve(accepted);
+    expect(await navigation.reply).toEqual(denied);
+    const switched = start();
+    switched.current.owner = { ...owner, ownerGeneration: 4 };
+    switched.pending.resolve(accepted);
+    expect(await switched.reply).toEqual(denied);
+    const oldHost = start();
+    oldHost.pending.resolve({ ghosts: [] });
+    expect(await oldHost.reply).toEqual(denied);
+  });
+
+  it('unblocks the renderer on timeout and never delivers a second result', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = start();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await f.reply).toEqual(denied);
+      f.pending.resolve(accepted);
+      await vi.runAllTimersAsync();
+      expect(f.send).toHaveBeenCalledTimes(1);
+      expect(f.warn).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('desktop registration', () => {
   it('serves both the GitHub sign-in and the plugin views while the views entry stays closed to renderers', async () => {
     const source = readFileSync(new URL('../../bootstrap-electron.ts', import.meta.url), 'utf8');
@@ -145,10 +197,10 @@ describe('desktop registration', () => {
     const pluginAppEntry = findHostIpcEntry('plugin-ui:views')!;
     const pluginActionEntry = findHostIpcEntry('plugin-ui:actions')!;
     const interest = findHostIpcEntry(PLUGIN_UI_NATIVE_INTEREST)!;
-    const scope = { vaultWindow: undefined, ipcMain: undefined, openGithubSignIn, pluginAppEntry, pluginActionEntry, localAgentControls: [], relayHostControls: [],
+    const scope = { vaultWindow: undefined, ipcMain: undefined, openGithubSignIn, pluginAppEntry, pluginActionEntry, draftCheckEntry, interestV2Entry, localAgentControls: [], relayHostControls: [],
       HOST_IPC_ENTRIES: [], HOST_PLUGIN_UI_ALIAS, pluginViews: { invoke: views, redeemDrag } };
     const { ipcMain: _ipcMain, ...registration } = new Function(...Object.keys(scope), `${compiled}\nreturn registration;`)(...Object.values(scope)) as Registration;
-    const r = register(undefined, { registration: { ...registration, entries: [...signIn, pluginAppEntry, pluginActionEntry, interest] } });
+    const r = register(undefined, { registration: { ...registration, entries: [...signIn, pluginAppEntry, pluginActionEntry, interest, draftCheckEntry, interestV2Entry] } });
     const sender = fakeSender();
     r.trusted.add(sender);
     for (const entry of signIn) await expect(r.call(sender, entry.channel, 'sign-in')).resolves.toBe(true);
@@ -157,6 +209,8 @@ describe('desktop registration', () => {
     expect(views).toHaveBeenCalledTimes(1);
     expect(r.handlers.has(pluginAppEntry.channel)).toBe(false);
     expect(r.handlers.has(pluginActionEntry.channel)).toBe(false);
+    expect(r.handlers.has(draftCheckEntry.channel)).toBe(false);
+    expect(r.handlers.has(interestV2Entry.channel)).toBe(false);
     await expect(r.call(fakeSender(), 'maker:redeem-composer-attachment-drag', {})).rejects.toThrow(/PERMISSION_DENIED/);
     expect(redeemDrag).not.toHaveBeenCalled();
     await expect(r.call(sender, 'maker:redeem-composer-attachment-drag', {})).resolves.toBe('dropped');

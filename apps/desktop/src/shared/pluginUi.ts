@@ -1,6 +1,6 @@
 export interface PluginUiTarget { sessionId?: string | null; clientId?: string; deviceId?: string; subscriptionId?: string }
 export interface PluginUiInterest extends PluginUiTarget { instanceId: string; id: string }
-export interface PluginUiControlItem { id: string; title: string; icon?: string; disabled?: boolean; visible?: boolean }
+export interface PluginUiControlItem { appendText?: string; id: string; title: string; icon?: string; disabled?: boolean; visible?: boolean }
 export interface PluginMessageSpan { kind: 'code' | 'math' | 'link' | 'image'; start: number; end: number }
 export interface PluginMessageBlock {
   id: string;
@@ -47,3 +47,18 @@ export const DEFAULT_PLUGIN_UI_REGIONS: PluginUiRegions = { workspace: true, sid
   composer: true, tools: true, windowControls: true };
 export const pluginUiInterestKey = (entry: PluginUiInterest) =>
   JSON.stringify([entry.instanceId, entry.id, entry.sessionId ?? null, entry.clientId ?? null, ...(entry.deviceId ? [entry.deviceId] : [])]);
+
+export interface DraftAppendCheck {
+  op: 'check-draft-append-v1';
+  ownerStamp: import('./dataOwnerPush').DataOwnerPushStamp;
+  instanceId: string;
+  approvalRevision: string;
+  sessionId: string;
+  contributionId: string;
+  itemId?: string;
+  stateRevision: number | null;
+}
+export type DraftAppendResult = { op: DraftAppendCheck['op'] } & (
+  | { ok: true; text: string }
+  | { ok: false; reason: 'invalid' | 'stale' | 'unavailable' }
+);

@@ -681,7 +681,7 @@ for (const failure of ['offline', 'rate'] as const) {
 test('waits for an open plugin page to close without blocking the download', async t => {
   const f = await createIdleFixture(t, { stateful: false });
   const close = f.runtime.bindPluginPageViews(() => { throw new Error('unexpected page resolution'); },
-    id => id === f.runtimeId);
+    id => id === f.runtimeId, () => undefined);
   await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
   assert.equal(f.state.downloads, 1);
   assert.equal(f.state.updates, 0);

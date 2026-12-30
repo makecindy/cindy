@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.15.0';
+const revision = 'v3.16.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
 const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
@@ -268,6 +268,18 @@ const sourceStrings = name => {
 schema.definitions.GhostSubscribeNeeds.allOf = [{
   if: has('defaultOn'),
   then: { ...has('hooks'), properties: { hooks: { items: { enum: sourceStrings('GHOST_RUNTIME_DEFAULT_ON_HOOKS') } } } },
+}];
+schema.definitions.GhostHostUiContribution.allOf = [{
+  if: { required: ['composerAction'], properties: { composerAction: { const: 'append-text' } } },
+  then: {
+    properties: { position: { const: 'composer.header' }, kind: { const: 'button' }, remoteSessions: { const: false },
+      appendText: { type: 'string', minLength: 1, maxLength: 4096 } },
+    not: { anyOf: ['view', 'tool', 'arguments', 'presentation', 'concurrency', 'messageAccess', 'match', 'trigger', 'accept', 'options', 'iconOnly'].map(name => ({ required: [name] })) },
+    if: { required: ['dynamicItems'], properties: { dynamicItems: { const: true } } },
+    then: { not: { required: ['appendText'] } },
+    else: { required: ['appendText'] },
+  },
+  else: { not: { required: ['appendText'] } },
 }];
 schema.allOf = [
   whenPresentRequire('command', 'tools'),

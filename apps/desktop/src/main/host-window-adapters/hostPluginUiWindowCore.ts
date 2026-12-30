@@ -1,7 +1,8 @@
-import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { checkHostIpcValue, findHostIpcEntry, matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
-import type { HostIpcChannelAlias } from '../host-ipc-proxy.js';
+import { validDraftAppendRequest } from '../mcp-apps/draftAppend.js';
+import type { HostIpcChannelAlias, HostIpcProxy } from '../host-ipc-proxy.js';
 import type { HostPluginPromptStream } from './hostPluginConfirmationsCore.js';
 
 export const PLUGIN_UI_STATE_CHANNEL = 'plugin-ui:state';
@@ -18,6 +19,41 @@ function mapNativeInterest(args: readonly unknown[]): unknown[] {
 export const HOST_PLUGIN_UI_ALIAS: HostIpcChannelAlias = Object.freeze({
   channel: MCP_APPS_INVOKE, entry: PLUGIN_UI_NATIVE_INTEREST, map: mapNativeInterest,
 });
+
+export const draftCheckEntry = findHostIpcEntry('plugin-ui:check-draft-append')!;
+export const interestV2Entry = findHostIpcEntry('plugin-ui:native-interest:v2')!;
+
+export function createHostDraftCheck(deps: {
+  captureTrusted(event: { returnValue: unknown }): { id: string; signal: AbortSignal } | undefined;
+  readOwner(): HostIpcOwnerStamp | null;
+  proxy: Pick<HostIpcProxy, 'invoke'>;
+  warn(): void;
+}) {
+  return (event: { returnValue: unknown }, args: readonly unknown[]) => {
+    const op = 'check-draft-append-v1';
+    const unavailable = { op, ok: false, reason: 'unavailable' };
+    const check = async () => {
+      const [input] = args;
+      const owner = deps.readOwner();
+      if (args.length !== 1 || !validDraftAppendRequest(input) || !owner?.dataOwnerId ||
+          !matchesHostIpcOwnerStamp(input.ownerStamp, owner)) return { op, ok: false, reason: 'invalid' };
+      const document = deps.captureTrusted(event);
+      if (!document || document.signal.aborted) return unavailable;
+      const result = await deps.proxy.invoke(draftCheckEntry, args, document);
+      if (document.signal.aborted || !matchesHostIpcOwnerStamp(deps.readOwner(), owner) ||
+          checkHostIpcValue(draftCheckEntry.result, result)) return unavailable;
+      return result;
+    };
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Draft check timed out')), draftCheckEntry.timeoutMs);
+    });
+    void Promise.race([check(), deadline]).then(
+      result => { event.returnValue = result; },
+      () => { event.returnValue = unavailable; deps.warn(); },
+    ).finally(() => clearTimeout(timer));
+  };
+}
 
 export interface HostPluginUiFrame {
   readonly document: unknown;
