@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -100,7 +100,7 @@ function generateCerts(certDir) {
   console.log(`Generated test CA and server certificates in ${certDir}`);
 }
 
-function runProbe(nodeArgs, envOverrides, probeConfig) {
+async function runProbe(nodeArgs, envOverrides, probeConfig) {
   const probeScript = `
 import assert from 'node:assert/strict';
 import https from 'node:https';
@@ -198,11 +198,38 @@ process.stdout.write(JSON.stringify({ systemCount, results: errors }));
     CINDY_CA_PROBE_CONFIG: JSON.stringify(probeConfig),
     ...envOverrides,
   });
-  const stdout = execFileSync(process.execPath, [...nodeArgs, '--import', 'tsx', '--input-type=module', '-e', probeScript], {
-    cwd: hostRoot,
-    env,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'inherit'],
+  const stdout = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [...nodeArgs, '--import', 'tsx', '--input-type=module', '-e', probeScript], {
+      cwd: hostRoot,
+      env,
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const chunks = [];
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill();
+      reject(new Error(`Host system CA probe timed out after 60s (mode=${probeConfig.mode})`));
+    }, 60_000);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => chunks.push(chunk));
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('close', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code !== 0) {
+        reject(new Error(`Host system CA probe exited with code=${code} signal=${signal ?? 'none'}`));
+        return;
+      }
+      resolve(chunks.join(''));
+    });
   });
   return JSON.parse(stdout);
 }
@@ -274,7 +301,7 @@ async function verifySystemCa(certDir) {
   const serverCert = fs.readFileSync(path.join(certDir, 'server.crt'), 'utf8');
 
   const httpsServer = https.createServer({ key: serverKey, cert: serverCert }, (_req, res) => {
-    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.writeHead(200, { 'content-type': 'text/plain', connection: 'close' });
     res.end('system-ca-ok');
   });
   const wss = new WebSocketServer({ server: httpsServer });
@@ -334,20 +361,20 @@ async function verifySystemCa(certDir) {
   };
 
   try {
-    const cliEnabled = runProbe(['--use-system-ca'], { ...proxyEnv, NODE_USE_SYSTEM_CA: undefined }, { ...baseConfig, mode: 'full' });
+    const cliEnabled = await runProbe(['--use-system-ca'], { ...proxyEnv, NODE_USE_SYSTEM_CA: undefined }, { ...baseConfig, mode: 'full' });
     assert.ok(cliEnabled.systemCount > 0, 'expected OS system CA store to contain at least one certificate');
     assertAllOk('cli(--use-system-ca)', cliEnabled);
 
-    const cliDisabled = runProbe([], { ...proxyEnv, NODE_USE_SYSTEM_CA: '0' }, { ...baseConfig, mode: 'full' });
+    const cliDisabled = await runProbe([], { ...proxyEnv, NODE_USE_SYSTEM_CA: '0' }, { ...baseConfig, mode: 'full' });
     assertAllTlsRejected('disabled(NODE_USE_SYSTEM_CA=0)', cliDisabled);
 
-    const unattendedLazy = runProbe([], { ...proxyEnv, NODE_USE_SYSTEM_CA: undefined }, { ...baseConfig, mode: 'full' });
+    const unattendedLazy = await runProbe([], { ...proxyEnv, NODE_USE_SYSTEM_CA: undefined }, { ...baseConfig, mode: 'full' });
     assertAllOk('unattended-lazy', unattendedLazy);
 
-    const unattendedWarmup = runProbe([], { ...proxyEnv, NODE_USE_SYSTEM_CA: undefined }, { ...baseConfig, mode: 'warmup' });
+    const unattendedWarmup = await runProbe([], { ...proxyEnv, NODE_USE_SYSTEM_CA: undefined }, { ...baseConfig, mode: 'warmup' });
     assertAllOk('unattended-warmup', unattendedWarmup);
 
-    const unattendedDisabled = runProbe([], { ...proxyEnv, NODE_USE_SYSTEM_CA: '0' }, { ...baseConfig, mode: 'warmup' });
+    const unattendedDisabled = await runProbe([], { ...proxyEnv, NODE_USE_SYSTEM_CA: '0' }, { ...baseConfig, mode: 'warmup' });
     assertAllTlsRejected('unattended-warmup-disabled', unattendedDisabled);
 
     assert.ok(connectCount >= 6, `expected HTTP CONNECT proxy to carry proxied checks, saw ${connectCount}`);
