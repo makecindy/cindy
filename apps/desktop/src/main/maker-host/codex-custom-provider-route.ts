@@ -111,7 +111,7 @@ function frozenRoutingDescriptor(
 function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
   if (!isCustomRoutedProvider(provider) || !provider.agents.includes('codex')) return null;
   const routing = provider.routing.codex;
-  if (!routing || routing.disabled) return null;
+  if (!routing || routing.disabled || routing.headerOverrideState === 'unknown') return null;
   const capabilities: CodexCustomProviderCapabilities = {
     imageGeneration: routing.supportsImageGeneration === true,
   };

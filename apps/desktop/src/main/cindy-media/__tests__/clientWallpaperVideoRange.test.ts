@@ -9,6 +9,7 @@ vi.mock('electron', () => ({ app: { getPath: () => h.dir }, protocol: { handle: 
 vi.mock('../ledger', () => ({ touchBlob: h.touch }));
 import { registerCindyMediaProtocolHandler } from '../cindyMediaProtocol';
 import { openClientWallpaperVideo } from '../blobStore.desktop';
+import { markMediaReload } from '../../../shared/mediaReload';
 
 const hash = 'a'.repeat(64);
 const url = `cindy-media://client-wallpaper/${hash}.mp4`;
@@ -79,6 +80,14 @@ describe('account audio and video protocol streaming', () => {
     expect(streams.map(stream => stream.bytesRead)).toEqual([1024, 1024, 1024]);
     expect(h.touch.mock.calls).toEqual([[hash], [hash], [hash]]);
     await vi.waitFor(() => expect(files.every(file => file.fd === -1)).toBe(true));
+  });
+
+  it('reads a blob again when the address carries a reload mark', async () => {
+    const audio = createBlob('.mp3');
+    const response = await handler(new Request(markMediaReload(audio)));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('0123456789');
+    expect((await handler(new Request(`${audio}#other`))).status).toBe(403);
   });
 
   it('closes a full video response on cancellation and an out-of-range response without reading', async () => {

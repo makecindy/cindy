@@ -30,10 +30,16 @@ export function createReservedMediaResolver(
     if (typeof url !== 'string' || !url.startsWith(`${scheme}://`)) {
       throw new Error(`${scheme}: invalid url`);
     }
+    if (url.includes('?') || url.includes('#')) {
+      throw new Error(`${scheme}: malformed url`);
+    }
     let parsed: URL;
     try {
       parsed = new URL(url);
     } catch {
+      throw new Error(`${scheme}: malformed url`);
+    }
+    if (parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
       throw new Error(`${scheme}: malformed url`);
     }
     let host: string;
