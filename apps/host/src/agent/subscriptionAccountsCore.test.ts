@@ -30,7 +30,7 @@ import { accountDirectory, defaultPool, readAccountBinding, readPool, updatePool
 import { subscriptionUsageFingerprint } from '../../../desktop/src/main/subscription-accounts/usageFingerprint.js';
 import { writeStoredAccountUsage, writeStoredLegacyAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
-import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig, type SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig, type SubscriptionPoolConfig, type SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 
 const MODEL = 'claude-sonnet-4-6';
 const LIMITED = /SUBSCRIPTION_ACCOUNT_LIMITED/;
@@ -336,24 +336,39 @@ test('a main-account task opened before any account was listed stops while its a
   assert.deepEqual(task.sent, ['listed', 'back']);
 });
 
-for (const kind of ['anthropic', 'openai'] as const) test(`a main-account task opened before any ${kind} account was listed stops once that account is paused or removed`, async t => {
-  const f = await fixture(t, [{ id: 'default', facts: { ...signedIn('main'), models: ['gpt-5.4'] } }, { facts: signedIn('b') }], { listed: false, kind });
-  const task = await f.openClaude({ providerId: kind, model: kind === 'openai' ? 'gpt-5.4' : MODEL });
-  await task.send('before the list');
-  await f.list();
-  await task.send('listed');
+const STOPPED: Record<string, (pool: SubscriptionPoolConfig) => SubscriptionPoolConfig> = {
+  paused: pool => ({ ...pool, accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, paused: true } : account) }),
+  removed: pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== 'default') }),
+  disconnected: pool => ({ ...pool, disconnected: true }),
+};
+for (const kind of ['anthropic', 'openai'] as const) for (const [how, stop] of Object.entries(STOPPED)) {
+  test(`a main-account task opened before any ${kind} account was listed cannot send once that account is ${how}, and can again once it is back`, async t => {
+    const f = await fixture(t, [{ id: 'default', facts: { ...signedIn('main'), models: ['gpt-5.4'] } }, { facts: { ...signedIn('b'), models: ['gpt-5.4'] } }], { listed: false, kind });
+    const choice = { providerId: kind, model: kind === 'openai' ? 'gpt-5.4' : MODEL };
+    const task = await f.openClaude(choice);
+    await task.send('before the list');
+    await f.list();
+    await task.send('listed');
+    const listed = readPool(kind)!;
 
-  const main = (change: Partial<SubscriptionAccountConfig>) =>
-    updatePool(kind, pool => ({ ...pool, accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, ...change } : account) }));
-  await main({ paused: true });
-  await assert.rejects(task.send('paused'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
-  await main({ paused: false });
-  await task.send('resumed');
-  await updatePool(kind, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== 'default') }));
-  await assert.rejects(task.send('removed'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    await updatePool(kind, stop);
+    await assert.rejects(task.send('stopped'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    await updatePool(kind, () => listed);
+    await task.send('back');
+    await updatePool(kind, stop);
+    await assert.rejects(task.send('stopped again'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    assert.deepEqual(task.sent, ['before the list', 'listed', 'back']);
+    await task.close();
 
-  assert.deepEqual(task.sent, ['before the list', 'listed', 'resumed']);
-});
+    await assert.rejects(f.openClaude({ ...choice, resumeSessionId: 'native' }), /SUBSCRIPTION_ACCOUNT_|disconnected/);
+    assert.notEqual(readAccountBinding('task:task', kind)?.accountId, f.ids[1]);
+    if (how === 'disconnected') return assert.rejects(f.openClaude({ ...choice, sessionId: 'unsent' }), /disconnected/);
+    const unsent = await f.openClaude({ ...choice, sessionId: 'unsent' });
+    await unsent.send('retried');
+    assert.deepEqual(unsent.sent, ['retried']);
+    assert.equal(readAccountBinding('task:unsent', kind)?.accountId, f.ids[1]);
+  });
+}
 
 for (const listed of [true, false]) test(`${listed ? 'an extra account' : 'a main account without an account list'} stays in use while a finished reply still waits for work that wakes the task`, async t => {
   const f = await fixture(t, [{ ...(listed ? {} : { id: 'default' }), facts: signedIn('me') }], { listed });
