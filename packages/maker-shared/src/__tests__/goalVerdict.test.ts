@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { stripGoalVerdictBlock } from '../goalVerdict';
+import { stripGoalVerdictBlock, stripStrictGoalVerdictBlock } from '../goalVerdict';
 
 describe('stripGoalVerdictBlock', () => {
   it('strips a trailing fenced json verdict block', () => {
@@ -41,8 +41,78 @@ describe('stripGoalVerdictBlock', () => {
     );
   });
 
+  it('keeps the existing loose key match for chat and mobile callers', () => {
+    const bare = 'Reply.\n{"field":"goal_status","count":2}';
+    const fenced = 'Reply.\n\n```json\n{"column":"goal_setup","enabled":false}\n```';
+    expect(stripGoalVerdictBlock(bare)).toBe('Reply.');
+    expect(stripGoalVerdictBlock(fenced)).toBe('Reply.');
+  });
+
+  it('strips trailing verdict blocks when whitespace precedes the colon', () => {
+    const fenced =
+      'Done.\n\n```json\n{"goal_status" : "complete","reason":"ok"}\n```';
+    const bare = 'Done.\n{"goal_setup" : true,"ready":true,"objective":"x"}';
+    expect(stripGoalVerdictBlock(fenced)).toBe('Done.');
+    expect(stripGoalVerdictBlock(bare)).toBe('Done.');
+  });
+
   it('strips a trailing bare goal_setup object', () => {
     const input = 'Ready to go.\n{"goal_setup":true,"ready":true,"objective":"x","maxTurns":20,"budgetTokens":null,"noProgressLimit":3,"note":"ok"}';
     expect(stripGoalVerdictBlock(input)).toBe('Ready to go.');
+  });
+});
+
+describe('stripStrictGoalVerdictBlock', () => {
+  const invalidPayloads: Array<[string, string]> = [
+    ['a non-verdict draft status', '{"goal_status":"draft","count":2}'],
+    ['a numeric status', '{"goal_status":1}'],
+    ['a wrong-case status', '{"goal_status":"Complete"}'],
+    ['goal_setup false', '{"goal_setup":false}'],
+    ['goal_setup string ready', '{"goal_setup":"ready"}'],
+    ['goal_status only as a value', '{"field":"goal_status","count":2}'],
+    ['goal_setup only as a value', '{"column":"goal_setup","enabled":false}'],
+    ['verdict words inside the reason of an invalid status', '{"goal_status":"draft","reason":"\\"goal_status\\":\\"complete\\""}'],
+    ['valid verdict text inside an ordinary value', '{"note":"\\"goal_setup\\":true"}'],
+  ];
+
+  it.each(invalidPayloads)('preserves %s with preceding prose', (_name, payload) => {
+    const content = `Visible answer.\n${payload}`;
+    expect(stripStrictGoalVerdictBlock(content)).toBe(content);
+  });
+
+  it.each(invalidPayloads)('preserves %s when fenced', (_name, payload) => {
+    const content = `Visible answer.\n\n\`\`\`json\n${payload}\n\`\`\``;
+    expect(stripStrictGoalVerdictBlock(content)).toBe(content);
+  });
+
+  it.each([
+    ['complete', '{"goal_status":"complete","reason":"ok"}'],
+    ['continue', '{"goal_status":"continue","reason":"wip"}'],
+    ['blocked', '{"goal_status":"blocked","reason":"stuck"}'],
+    ['waiting', '{"goal_status":"waiting","reason":"wait"}'],
+    ['goal_setup true', '{"goal_setup":true,"ready":false,"objective":"x"}'],
+  ])('strips a valid %s verdict with preceding prose', (_name, payload) => {
+    expect(stripStrictGoalVerdictBlock(`Visible answer.\n${payload}`)).toBe('Visible answer.');
+    expect(stripStrictGoalVerdictBlock(`Visible answer.\n\n\`\`\`json\n${payload}\n\`\`\``)).toBe('Visible answer.');
+  });
+
+  it('strips jsonc fences, whitespace and newlines around colons, reordered keys and backticks in reason', () => {
+    expect(
+      stripStrictGoalVerdictBlock('Done.\n\n```jsonc\n{"goal_status"\n:\n"complete","reason":"ok"}\n```'),
+    ).toBe('Done.');
+    expect(
+      stripStrictGoalVerdictBlock('Done.\n{"reason":"ok","goal_status":"complete"}'),
+    ).toBe('Done.');
+    expect(
+      stripStrictGoalVerdictBlock('Done.\n\n```json\n{"goal_status":"complete","reason":"Use ``` fences."}\n```'),
+    ).toBe('Done.');
+    expect(
+      stripStrictGoalVerdictBlock('Done.\n\n```json\n{"goal_setup": true, "ready": true}\n```'),
+    ).toBe('Done.');
+  });
+
+  it('keeps the existing looser behavior unchanged for other callers', () => {
+    expect(stripGoalVerdictBlock('{"goal_status":"draft","count":2}')).toBe('');
+    expect(stripGoalVerdictBlock('{"goal_setup":"ready"}')).toBe('');
   });
 });

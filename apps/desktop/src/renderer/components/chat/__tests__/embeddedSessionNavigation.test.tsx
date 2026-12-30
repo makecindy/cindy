@@ -27,7 +27,7 @@ const mocks = vi.hoisted(() => ({
     title: `Session ${sessionId}`,
     status: 'active',
   })),
-  resolveSessionMessageText: vi.fn(async () => 'Target message\nfull text'),
+  resolveSessionMessageText: vi.fn<(sessionId: string, messageClientId: string, deviceId?: string | null) => Promise<string | null>>(async () => 'Target message\nfull text'),
   listSessions: vi.fn(async (): Promise<unknown[]> => []),
 }));
 
@@ -1041,6 +1041,30 @@ describe('sidebar-embedded session navigation boundary', () => {
         },
       },
     });
+  });
+
+  it('shows the quoted message fallback when resolved message text is empty', async () => {
+    const pendingRead = deferred<string | null>();
+    mocks.resolveSessionMessageText.mockReturnValueOnce(pendingRead.promise);
+    const { container } = render(
+      <SessionLinkChip href="cindy://session/session-message?message=empty-body" />,
+    );
+    const label = () =>
+      container.querySelector('button[data-session-message-link]')?.getAttribute('aria-label');
+
+    await waitFor(() =>
+      expect(mocks.resolveSessionMessageText).toHaveBeenCalledWith('session-message', 'empty-body'),
+    );
+    let resolved: string | null | undefined;
+    await act(async () => {
+      pendingRead.resolve(null);
+      resolved = await pendingRead.promise;
+    });
+    expect(resolved).toBeNull();
+    expect(mocks.resolveSessionMessageText).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(label()).toBe('chat.userMessage.messageLinkFallback'),
+    );
   });
 
   it('caps anchored message labels before mounting them in the DOM', async () => {
