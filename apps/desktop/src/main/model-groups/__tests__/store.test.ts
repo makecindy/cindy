@@ -832,6 +832,81 @@ describe('model groups store', () => {
     expect(remoteViews).toHaveBeenCalledTimes(3);
   });
 
+  it('serves cached remote catalogs immediately on model-groups:get after TTL expiry while refreshing in the background, and still waits on cold start or scope change', async () => {
+    const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-swr-a-'));
+    const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-swr-b-'));
+    paths.file = path.join(dirA, 'model-groups.json');
+    let clock = 100_000;
+    let releaseSlowPeer: (() => void) | null = null;
+    const releasePeer = () => {
+      const fn = releaseSlowPeer;
+      releaseSlowPeer = null;
+      fn?.();
+    };
+    let slowNextRead = false;
+    const remotePluginEngines = vi.fn(async (deviceId: string) => {
+      if (slowNextRead) {
+        await new Promise<void>((resolve) => { releaseSlowPeer = resolve; });
+      }
+      return deviceId === 'peer-mac' ? [REMOTE_AGY('acp-plugin:_root__cindy-antigravity-acp:agy')] : [];
+    });
+    const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
+      scope: () => paths.file,
+      localViews: async () => [],
+      pluginEngines: () => [REMOTE_AGY('acp-plugin:_ns__local__agy-acp:agy')],
+      localAgents: () => ['codex', 'claude-code', 'pi'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: 'peer-mac' }] }),
+      remoteViews: async () => ({ views: [], stale: false }),
+      remotePluginEngines,
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => clock,
+    });
+    const handlers = createModelGroupHandlers({
+      runtime: () => runtime,
+      isDeviceLink: () => true,
+      deviceLinkOrigin: () => 'owner',
+      readSessionTarget: async () => null,
+      readTaskAccount: () => undefined,
+      routeNotePorts: {} as ModelGroupRouteNotePorts,
+    });
+    try {
+      const cold = await handlers.get({ includeSourceRoutes: true });
+      expect(cold.sourceRoutes?.map((route) => route.id)).toContain('auto:antigravity');
+      expect(remotePluginEngines).toHaveBeenCalledTimes(1);
+
+      clock += 65_000;
+      slowNextRead = true;
+      const warm = await handlers.get({ includeSourceRoutes: true });
+      expect(warm.sourceRoutes?.map((route) => route.id)).toContain('auto:antigravity');
+      await vi.waitFor(() => expect(remotePluginEngines).toHaveBeenCalledTimes(2));
+      expect(releaseSlowPeer).not.toBeNull();
+      releasePeer();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      paths.file = path.join(dirB, 'model-groups.json');
+      let scopeBSettled = false;
+      const scopeBRead = handlers.get({ includeSourceRoutes: true }).then((result) => {
+        scopeBSettled = true;
+        return result;
+      });
+      await vi.waitFor(() => expect(remotePluginEngines).toHaveBeenCalledTimes(3));
+      expect(scopeBSettled).toBe(false);
+      releasePeer();
+      const scopeBResult = await scopeBRead;
+      expect(scopeBResult.sourceRoutes?.map((route) => route.id)).toContain('auto:antigravity');
+    } finally {
+      releasePeer();
+      fs.rmSync(dirA, { recursive: true, force: true });
+      fs.rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
   it('persists, preserves via keep, normalizes, and clears autoName overrides', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-groups-autoname-'));
     paths.file = path.join(dir, 'model-groups.json');

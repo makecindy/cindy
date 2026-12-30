@@ -330,14 +330,31 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return lastLocal?.scope === ports.scope() ? lastLocal.views : [];
   }
 
-  function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean; forceRemote?: boolean; requireLocalCatalog?: boolean; remoteMaxAgeMs?: number } = {}): Promise<void> {
+  function hasUsableRemoteCatalog(scope: string): boolean {
+    return remoteCatalogs?.scope === scope
+      && (!remoteCatalogs.provisional || remoteCatalogs.value.size > 0 || remoteCatalogs.pluginEngines.size > 0);
+  }
+
+  function refreshAutoModelGroupRoutes(options: {
+    waitRemote?: boolean;
+    preferCachedRemote?: boolean;
+    forceRemote?: boolean;
+    requireLocalCatalog?: boolean;
+    remoteMaxAgeMs?: number;
+  } = {}): Promise<void> {
     const refresh = !refreshing && !localCatalogInvalidated && currentLocalCatalog(ports.scope())
       && now() - refreshedAt < LOCAL_CATALOG_TTL_MS
       ? Promise.resolve(localRefreshSucceeded)
       : (refreshing ??= refreshLocalCatalog().finally(() => { refreshing = null; }));
     return refresh.then(succeeded => {
       if (!succeeded && options.requireLocalCatalog) throw new Error('MODEL_GROUP_LOCAL_CATALOG_UNAVAILABLE');
-      if (options.waitRemote) return readRemoteCatalogs(true, undefined, options.forceRemote);
+      if (options.waitRemote) {
+        if (options.preferCachedRemote && !options.forceRemote && hasUsableRemoteCatalog(ports.scope())) {
+          void readRemoteCatalogs(false, options.remoteMaxAgeMs);
+          return;
+        }
+        return readRemoteCatalogs(true, undefined, options.forceRemote);
+      }
       if (succeeded) void readRemoteCatalogs(false, options.remoteMaxAgeMs);
     });
   }
