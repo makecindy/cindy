@@ -12,6 +12,8 @@ import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } 
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     subscribeAll: () => () => {},
+    subscribePendingInteractions: () => () => {},
+    peekPendingInteractions: () => null,
     getRunningSnapshot: () => mocks.running,
     ensureInitialMessages: (...args: [string]) => mocks.ensureInitialMessages(...args),
   },

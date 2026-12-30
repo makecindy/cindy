@@ -81,6 +81,7 @@ function DecisionPanelBody({ name, decisions, placement, mainSessionId, onClose 
   const positions = useRef<DecisionCardPositions>(new Map());
   const listHeight = useRef(0);
   const scrollTop = useRef(0);
+  const viewHeight = useRef(0);
   const guardedUntil = useRef(performance.now() + PANEL_OPEN_GUARD_MS);
   const allowClick = useCallback(() => performance.now() >= guardedUntil.current, []);
   const focusPanel = useCallback(() => {
@@ -105,11 +106,14 @@ function DecisionPanelBody({ name, decisions, placement, mainSessionId, onClose 
     const next = measureCards(listNode, growth);
     const pulledBack = scrollNode.scrollTop < scrollTop.current - 1;
     scrollTop.current = scrollNode.scrollTop;
-    if (pulledBack || decisionCardsShifted(positions.current, next)) {
+    const resized = placement.growth === 'start' && growth === 'end'
+      && viewHeight.current > 0 && scrollNode.clientHeight !== viewHeight.current;
+    viewHeight.current = scrollNode.clientHeight;
+    if (pulledBack || resized || decisionCardsShifted(positions.current, next)) {
       guardedUntil.current = performance.now() + PANEL_SHIFT_GUARD_MS;
     }
     positions.current = next;
-  }, [nextItems, revision, growth, placement.width, t]);
+  }, [nextItems, revision, growth, placement, t]);
 
   const pending = nextItems.filter((item) =>
     item.state === 'waiting' && getDecisionSubmission(item.decision.key)?.status !== 'accepted');

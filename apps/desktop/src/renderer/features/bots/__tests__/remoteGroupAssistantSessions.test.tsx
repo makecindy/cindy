@@ -150,6 +150,8 @@ vi.mock('@/lib/makerChatStore', () => {
       ensureInitialMessages: vi.fn(),
       getRunningSnapshot: () => running,
       subscribeAll: () => () => {},
+      subscribePendingInteractions: () => () => {},
+      peekPendingInteractions: () => null,
     },
   };
 });

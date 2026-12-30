@@ -150,6 +150,13 @@ describe('decision projection', () => {
     expect(projectCompanionDecisions([roster], () => null, () => false).decisions).toHaveLength(1);
   });
 
+  it('keeps that placeholder when the item there was sent by a task on this computer', () => {
+    const worker = source('worker', { deviceId: 'pc', lead: { sessionId: 'task', deviceId: null } });
+    const roster = source('main', { deviceId: 'pc', fallback: 'roster' });
+    expect(projectCompanionDecisions([worker, roster], () => null, () => false).decisions.map((item) => item.sessionId))
+      .toEqual(['worker', 'main']);
+  });
+
   it('waits for the recheck before offering a placeholder again', () => {
     const some = projectCompanionDecisions([source('s')], () => null, () => false);
     const settling = projectCompanionDecisions([source('s')], () => null, () => true);

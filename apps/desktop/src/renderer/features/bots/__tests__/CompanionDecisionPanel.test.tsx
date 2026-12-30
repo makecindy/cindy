@@ -334,6 +334,24 @@ describe('main chat reminder', () => {
       .toEqual([':task:two', ':task:one', ':task:three']);
   });
 
+  it('ignores clicks for a moment when a long list shrinks to fit and its cards move down', () => {
+    placeAtTheBottom();
+    let full = 900;
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(() => full);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => Math.min(full, 300));
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => full);
+    const view = render(strip([question('one'), question('two')]));
+    fireEvent.click(screen.getByRole('button'));
+    act(() => { vi.advanceTimersByTime(500); });
+    full = 200;
+    view.rerender(strip([question('one')]));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Yes' })[0]!);
+    expect(mocks.answerUserQuestion).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(450); });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Yes' })[0]!);
+    expect(mocks.answerUserQuestion).toHaveBeenCalledTimes(1);
+  });
+
   it('counts everything, including that card, once something else waits', () => {
     reminder([question('one', 'main'), question('two')]);
     expect(screen.getByRole('button').textContent).toBe('bots.decisions.waiting:2');

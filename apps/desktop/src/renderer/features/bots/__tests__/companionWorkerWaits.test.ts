@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   devices: [{ deviceId: 'mini', deviceName: 'Mini' }], revision: 0, reads: 0,
   projections: [] as unknown[], sessions: [] as unknown[],
-  remote: [] as unknown[], self: null as string | null, phases: new Map<string, string>(), running: new Map<string, unknown>(), attention: new Map<string, string>(),
+  remote: [] as unknown[], self: null as string | null, phases: new Map<string, string>(), running: new Map<string, unknown>(), pending: new Map<string, unknown>(), attention: new Map<string, string>(),
 }));
 vi.mock('@/features/cc-agent/hooks/workerProjectionStore', () => ({
   listRetainedWorkerProjections: () => mocks.projections, subscribeAllWorkerProjections: () => () => {},
@@ -25,7 +25,7 @@ vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({
 vi.mock('@/lib/authDeviceIdStore', () => ({
   getCurrentAuthDeviceId: () => mocks.self, subscribeCurrentAuthDeviceId: () => () => {},
 }));
-vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { getRunningSnapshot: () => mocks.running, subscribeAll: () => () => {} } }));
+vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { getRunningSnapshot: () => mocks.running, subscribeAll: () => () => {}, peekPendingInteractions: (id: string) => mocks.pending.get(id) ?? null } }));
 vi.mock('@/lib/sessionAttentionStore', () => ({ getSessionAttentionKinds: () => mocks.attention, subscribeSessionAttention: () => () => {} }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { getByFilter: () => mocks.sessions, subscribe: () => () => {} } }));
 
@@ -39,6 +39,7 @@ beforeEach(() => {
   mocks.phases.clear();
   mocks.revision += 1;
   mocks.running = new Map();
+  mocks.pending.clear();
   mocks.attention = new Map();
 });
 
@@ -47,6 +48,15 @@ it('lists every waiting worker of a lead, permissions included', () => {
   mocks.attention.set('a', 'awaiting');
   mocks.running.set('b', { hasPendingPermission: true });
   expect(listAttentionWorkers().map((item) => item.contentSessionId)).toEqual(['a', 'b']);
+});
+
+it('lists a worker whose only request is a file access confirmation', () => {
+  mocks.projections = [['lead', { workers: [{ sessionId: 'a' }, { sessionId: 'idle' }] }]];
+  mocks.pending.set('a', { pendingGhostGrantConfirm: { requestId: 'grant' } });
+  mocks.pending.set('idle', {});
+  expect(listAttentionWorkers().map((item) => item.contentSessionId)).toEqual(['a']);
+  mocks.pending.clear();
+  expect(listAttentionWorkers()).toEqual([]);
 });
 
 it('separates the proxy on the lead computer from the session on the worker computer', () => {

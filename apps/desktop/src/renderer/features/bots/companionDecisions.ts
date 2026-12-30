@@ -299,7 +299,7 @@ type DecisionPlace = Pick<DecisionSource, 'deviceId' | 'lead'>;
 function explainsFallback(place: DecisionPlace, source: DecisionSource): boolean {
   return source.fallback === 'lead'
     ? place.lead?.sessionId === source.sessionId && place.lead.deviceId === source.deviceId
-    : (place.lead?.deviceId ?? place.deviceId) === source.deviceId;
+    : (place.lead ? place.lead.deviceId : place.deviceId) === source.deviceId;
 }
 
 export function projectCompanionDecisions(

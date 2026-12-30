@@ -10,9 +10,9 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import { getCurrentAuthDeviceId, subscribeCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { getSessionAttentionKinds, subscribeSessionAttention } from '@/lib/sessionAttentionStore';
+import { getSessionAttentionKinds } from '@/lib/sessionAttentionStore';
 import { sessionsStore } from '@/lib/sessionsStore';
-import { isLocalSessionWaiting } from './localSessionWaits';
+import { isLocalSessionWaiting, subscribeLocalSessionWaits } from './localSessionWaits';
 
 export interface AttentionWorker {
   leadSessionId: string;
@@ -29,8 +29,7 @@ export function subscribeAttentionWorkers(listener: () => void): () => void {
   const stops = [
     subscribeAllWorkerProjections(listener),
     subscribeRemoteSessionActivity(listener),
-    subscribeSessionAttention(listener),
-    makerChatStore.subscribeAll(listener),
+    subscribeLocalSessionWaits(listener),
     sessionsStore.subscribe(listener),
     remoteProjectsStore.subscribe(listener),
     subscribeCurrentAuthDeviceId(listener),
@@ -107,6 +106,7 @@ function collectAttentionWorkers(): AttentionWorker[] {
 }
 
 function attentionInputs(): readonly unknown[] {
+  const projections = listRetainedWorkerProjections();
   return [
     sessionsStore.getByFilter('active') ?? sessionsStore.getByFilter('all'),
     remoteProjectsStore.getVisibleMergedRemoteSessions(),
@@ -115,7 +115,9 @@ function attentionInputs(): readonly unknown[] {
     getSessionAttentionKinds(),
     makerChatStore.getRunningSnapshot(),
     getRemoteSessionActivityRevision(),
-    ...listRetainedWorkerProjections().flat(),
+    ...projections.flat(),
+    ...projections.flatMap(([, { workers }]) => workers.map((worker) =>
+      isLocalSessionWaiting(worker.executionDevice?.remoteSessionId ?? worker.sessionId))),
   ];
 }
 

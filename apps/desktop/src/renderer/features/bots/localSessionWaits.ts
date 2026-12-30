@@ -2,16 +2,18 @@ import { useMemo, useSyncExternalStore } from 'react';
 import { resolveOrcaWorkerTaskAttention } from '@/features/cc-agent/lib/orcaWorkerTaskAttention';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getSessionAttentionKinds, subscribeSessionAttention } from '@/lib/sessionAttentionStore';
+import { hasDecisionContent } from './companionDecisions';
 
 export function isLocalSessionWaiting(sessionId: string): boolean {
   return resolveOrcaWorkerTaskAttention(
     getSessionAttentionKinds().get(sessionId),
     makerChatStore.getRunningSnapshot().get(sessionId),
-  ) === 'awaiting';
+  ) === 'awaiting' || hasDecisionContent(makerChatStore.peekPendingInteractions(sessionId));
 }
 
-function subscribeLocalSessionWaits(listener: () => void): () => void {
-  const stops = [subscribeSessionAttention(listener), makerChatStore.subscribeAll(listener)];
+export function subscribeLocalSessionWaits(listener: () => void): () => void {
+  const stops = [subscribeSessionAttention(listener), makerChatStore.subscribeAll(listener),
+    makerChatStore.subscribePendingInteractions(listener)];
   return () => { for (const stop of stops) stop(); };
 }
 
