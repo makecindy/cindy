@@ -858,6 +858,7 @@ export function LoginScreen({
           subtitle={`${loginText('codeSentTo')} ${state.identifier}`}
         />
         <CodeInput
+          autoFocus
           disabled={disabled}
           error={!!error}
           onChange={setVerificationCode}
@@ -1065,6 +1066,7 @@ export function LoginScreen({
           <>
             <LoginTextLinkSlot>{contact}</LoginTextLinkSlot>
             <CodeInput
+              autoFocus
               disabled={disabled}
               error={!!error}
               onChange={setBindingCode}
@@ -1692,12 +1694,14 @@ function socialLabel(provider: SocialProvider): string {
 }
 
 function CodeInput({
+  autoFocus,
   disabled,
   error,
   onChange,
   onSubmit,
   value,
 }: {
+  autoFocus?: boolean;
   disabled: boolean;
   error?: boolean;
   onChange: (value: string) => void;
@@ -1707,6 +1711,7 @@ function CodeInput({
   return (
     <LoginSkinInput
       autoComplete="one-time-code"
+      autoFocus={autoFocus}
       center
       editable={!disabled}
       error={error}

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import * as loginLayout from '../loginSkinLayout';
 import { isCompleteCnPhone, sanitizeCnPhoneInput, toCnE164, CN_PHONE_PREFIX } from '../cnPhone';
@@ -23,10 +24,28 @@ import {
   LOGIN_SSO_ORG_HISTORY,
 } from '../loginSkinLayout';
 import { loginSizes } from '../../theme/tokens';
+import { LoginSkinInput } from '@/components/LoginSkinControls';
 
 vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'zh-CN' }],
 }));
+const nativeTextInput = vi.hoisted(() => ({ props: [] as Record<string, unknown>[] }));
+vi.mock('react-native', () => ({
+  StyleSheet: { absoluteFill: {}, create: (sheet: unknown) => sheet },
+  TextInput: (props: Record<string, unknown>) => {
+    nativeTextInput.props.push(props);
+    return null;
+  },
+}));
+vi.mock('react-native-svg', () => ({ default: () => null, Circle: () => null, Path: () => null }));
+vi.mock('@/theme', async () => {
+  const { lightColors } = await import('@/theme/tokens');
+  return { useTheme: () => ({ colors: lightColors }), useThemedStyles: (make: (colors: typeof lightColors) => unknown) => make(lightColors) };
+});
+vi.mock('@/theme/ThemeProvider', async () => {
+  const { lightColors } = await import('@/theme/tokens');
+  return { useTheme: () => ({ colors: lightColors }) };
+});
 
 const loginSource = readFileSync(
   resolve(process.cwd(), 'app/(auth)/login.tsx'),
@@ -54,6 +73,14 @@ function readRenderCallbacks(node: ts.Node) {
   ts.forEachChild(node, readRenderCallbacks);
 }
 readRenderCallbacks(loginTree);
+const codeInputText = ts.forEachChild(loginTree, function visit(node: ts.Node): string | undefined {
+  if (ts.isFunctionDeclaration(node) && node.name?.text === 'CodeInput') return node.getText(loginTree);
+  return ts.forEachChild(node, visit);
+});
+if (!codeInputText) throw new Error('Missing production CodeInput');
+const productionCodeInput = new Function('React', 'LoginSkinInput', 'loginText', ts.transpileModule(codeInputText, {
+  compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 },
+}).outputText + '\nreturn CodeInput;')(React, LoginSkinInput, (key: string) => key);
 function productionRender(name: string, state: any, overrides: Record<string, unknown> = {}) {
   const components = Object.fromEntries(['LoginPanel', 'LoginTitleBlock', 'LoginPrimaryButton', 'LoginSkinPhoneInput', 'LoginSkinInput', 'LoginSocialRow', 'LoginSocialButton', 'LoginSocialGlyph', 'AppleLogoGlyph', 'LoginErrorText', 'LoginTextLinkSlot', 'LoginSsoOrgHistoryList', 'LoginMethodRow', 'LoginTextAction', 'LoginInlinePrompt', 'LoginResendCountdown', 'LoginLoadingRing', 'CodeInput'].map((key) => [key, key]));
   const bindings = { React, ...loginLayout, ...components, isValidEmail, CN_PHONE_PREFIX, isCompleteCnPhone, sanitizeCnPhoneInput, toCnE164,
@@ -81,6 +108,12 @@ function control(tree: any, id: string): any {
   if (Array.isArray(tree)) return tree.map((child) => control(child, id)).find(Boolean);
   if (tree.props?.testID === id) return tree.props;
   return control(tree.props?.children, id);
+}
+function elementOf(tree: any, type: unknown): any {
+  if (!tree || typeof tree !== 'object') return undefined;
+  if (Array.isArray(tree)) return tree.map((child) => elementOf(child, type)).find(Boolean);
+  if (tree.type === type) return tree;
+  return elementOf(tree.props?.children, type);
 }
 
 describe('production login state renderers', () => {
@@ -253,6 +286,19 @@ describe('production login state renderers', () => {
     const code = productionRender('renderBinding', { step: 'binding', bindType: 'email', codeRequested: true, contact: 'a@example.invalid' });
     expect(control(code.tree, 'login.bindingVerifyButton')).toBeDefined();
     expect(control(code.tree, 'login.bindingSendButton')).toBeUndefined();
+  });
+
+  it.each([
+    ['verification-code', 'renderVerification', { step: 'verification-code', kind: 'phone', identifier: '+8613800000000' }],
+    ['binding', 'renderBinding', { step: 'binding', bindType: 'email', codeRequested: true, contact: 'a@example.invalid' }],
+  ])('focuses the code input as soon as the %s step appears', (_step, renderer, state) => {
+    nativeTextInput.props.length = 0;
+    const rendered = productionRender(renderer, state, { CodeInput: productionCodeInput, LoginSkinInput });
+    renderToStaticMarkup(elementOf(rendered.tree, productionCodeInput));
+    expect(nativeTextInput.props).toHaveLength(1);
+    const [codeInput] = nativeTextInput.props;
+    expect(codeInput).toMatchObject({ testID: 'login.codeInput' });
+    expect(codeInput.autoFocus).toBe(true);
   });
 });
 
