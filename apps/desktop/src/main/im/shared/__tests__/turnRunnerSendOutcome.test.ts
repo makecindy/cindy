@@ -6838,7 +6838,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         prepareUnhealthySession: vi.fn(async () => undefined),
       });
       try {
-        await localRunner.runAgentTurn({ botContextId: BOT_ID, userId: USER_ID, text: 'retry', attachments: [] });
+        await localRunner.runAgentTurn({ botContextId: BOT_ID, userId: USER_ID, text: 'retry', attachments: [], userMessageId: 'typing-option-failure' });
         await vi.advanceTimersByTimeAsync(0);
         harness.emit({ type: 'error', data: { message: 'Selected model is at capacity. Please try a different model.',
           reason: 'upstream-overload', isTerminal: true } });
