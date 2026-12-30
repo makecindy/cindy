@@ -72,8 +72,8 @@ export const OWNERSHIP_RULES = [
   },
   {
     owner: 'B',
-    reason: '桌面内嵌插件逻辑页（ghostPreload）内部探活管道；客户端附着模式拒绝该管道，Host 进程内经 Chromium 沙箱 __cindyPluginRequest(ping) 承担',
-    kind: 'invoke', onlyModule: 'cindy-brain/index.ts', embeddedPluginPipeOnly: true, channel: /^ghost-pipe:ping$/,
+    reason: '桌面内嵌插件逻辑页（ghostPreload）内部探活与消息管道；客户端附着模式拒绝该管道，Host 进程内经 Chromium 沙箱 __cindyPluginRequest(ping/send) 承担',
+    kind: 'invoke', onlyModule: 'cindy-brain/index.ts', embeddedPluginPipeOnly: true, channel: /^ghost-pipe:(ping|send)$/,
   },
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
@@ -1157,8 +1157,8 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
     return false;
   }
 
-  function guardedForEmbeddedPluginPipe(call) {
-    const fn = functionBody(call.arguments[1]);
+  function hasEmbeddedPluginPipeGuard(handlerArg) {
+    const fn = functionBody(handlerArg);
     if (!fn || !ts.isBlock(fn.body) || fn.body.statements.length === 0) return false;
     const first = fn.body.statements[0];
     if (!ts.isExpressionStatement(first) || !ts.isCallExpression(first.expression)) return false;
@@ -1174,6 +1174,80 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
     return Boolean(modeDecl && ts.isImportSpecifier(modeDecl)
       && (modeDecl.propertyName ?? modeDecl.name).text === 'isHostClientMode'
       && /^\.\.\/host-client-mode(?:\.js)?$/.test(modeDecl.parent.parent.parent.moduleSpecifier.text));
+  }
+
+  function forwardsEmbeddedPluginPipeHandler(call, channel) {
+    const keyParam = parameterOf(call.arguments[0]);
+    const wrapperFn = keyParam?.parent;
+    if (!wrapperFn || !ts.isFunctionLike(wrapperFn) || wrapperFn.parameters[0] !== keyParam || wrapperFn.parameters.length < 2) {
+      return false;
+    }
+    const listenerParam = wrapperFn.parameters[1];
+    if (!ts.isIdentifier(listenerParam.name)) return false;
+    const listenerSymbol = checker.getSymbolAtLocation(listenerParam.name);
+    const handlerExpr = unwrapExpr(call.arguments[1]);
+    if (!ts.isCallExpression(handlerExpr) || !ts.isIdentifier(handlerExpr.expression)
+      || handlerExpr.expression.text !== 'pluginCommand' || handlerExpr.arguments.length < 2) {
+      return false;
+    }
+    const innerFn = functionBody(handlerExpr.arguments[1]);
+    if (!innerFn) return false;
+    let bodyExpr = innerFn.body;
+    if (ts.isBlock(bodyExpr)) {
+      if (bodyExpr.statements.length !== 1 || !ts.isReturnStatement(bodyExpr.statements[0]) || !bodyExpr.statements[0].expression) {
+        return false;
+      }
+      bodyExpr = bodyExpr.statements[0].expression;
+    }
+    const forwarded = unwrapExpr(bodyExpr);
+    if (!ts.isCallExpression(forwarded) || !ts.isIdentifier(forwarded.expression)
+      || checker.getSymbolAtLocation(forwarded.expression) !== listenerSymbol) {
+      return false;
+    }
+    const prop = wrapperFn.parent;
+    if (!prop || !ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) return false;
+    const handleMethodName = prop.name.text;
+    const obj = prop.parent;
+    if (!obj || !ts.isObjectLiteralExpression(obj) || !obj.parent || !ts.isCallExpression(obj.parent)
+      || obj.parent.arguments[0] !== obj) return false;
+    const registerParam = parameterOf(obj.parent.expression);
+    if (!registerParam) return false;
+    const callbacks = wrapperArguments(registerParam);
+    if (!callbacks || callbacks.length === 0) return false;
+    let matched = 0;
+    for (const cbArg of callbacks) {
+      const cb = functionBody(cbArg);
+      if (!cb || cb.parameters.length < 1 || !ts.isIdentifier(cb.parameters[0].name)) return false;
+      const regParam = cb.parameters[0].name;
+      const sf = regParam.getSourceFile();
+      const refs = service.getReferencesAtPosition(sf.fileName, regParam.getStart()) ?? [];
+      for (const ref of refs) {
+        if (ref.fileName === sf.fileName && ref.textSpan.start === regParam.getStart()) continue;
+        const refFile = program.getSourceFile(ref.fileName);
+        if (!refFile || isTestFile(ref.fileName)) continue;
+        const node = findNode(refFile, ref.textSpan.start);
+        const access = node?.parent;
+        const invoke = access?.parent;
+        if (!access || !ts.isPropertyAccessExpression(access) || access.expression !== node
+          || access.name.text !== handleMethodName || !invoke || !ts.isCallExpression(invoke)
+          || invoke.expression !== access || invoke.arguments.length < 2) {
+          return false;
+        }
+        const channels = constValues(invoke.arguments[0]);
+        if (!channels) return false;
+        if (!channels.includes(channel)) continue;
+        if (!hasEmbeddedPluginPipeGuard(invoke.arguments[1])) return false;
+        matched += 1;
+      }
+    }
+    return matched > 0;
+  }
+
+  function guardedForEmbeddedPluginPipe(call, site, channel) {
+    if (site.parent === call && call.arguments.length >= 2 && hasEmbeddedPluginPipeGuard(call.arguments[1])) {
+      return true;
+    }
+    return forwardsEmbeddedPluginPipeHandler(call, channel);
   }
 
   function register(call, method, scope, bound = false, receiver) {
@@ -1201,7 +1275,7 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
       for (const channel of values) registrations.push({
         gui, sync, channel, kind, ...at, enclosing, perWebContents: atWindow,
         ...(channel === 'ghosts:dev-runtime' && registeredInUnpackagedApp(call) && { developmentOnly: true }),
-        ...(channel === 'ghost-pipe:ping' && guardedForEmbeddedPluginPipe(call) && { embeddedPluginPipeOnly: true }),
+        ...((channel === 'ghost-pipe:ping' || channel === 'ghost-pipe:send') && guardedForEmbeddedPluginPipe(call, site, channel) && { embeddedPluginPipeOnly: true }),
         registeredAt: at.file === registeredAt.file && at.line === registeredAt.line ? undefined : `${registeredAt.file}:${registeredAt.line}`,
       });
     }
