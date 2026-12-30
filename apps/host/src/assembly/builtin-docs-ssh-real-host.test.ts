@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { generateOpenSshEd25519KeyPair } from '@cindy/maker-remote-ssh';
 import { createProfileHostKeyStore } from '../../../desktop/src/main/remote-ssh/profileHostKeyStore.js';
 import { createHostMaintenanceSupervisor } from '../agent/wave4/maintenanceSupervisorProcessCore.js';
 import { createHostGhostManager } from '../plugins-installed.js';
@@ -28,8 +29,10 @@ const JSZip = desktopRequire('jszip');
 const sshRequire = createRequire(new URL('../../../packages/maker-remote-ssh/package.json', import.meta.url));
 const ssh2 = sshRequire('ssh2');
 
-const HOST_KEY = ssh2.utils.generateKeyPairSync('ed25519');
-const CLIENT_KEY = ssh2.utils.generateKeyPairSync('ed25519');
+const [HOST_KEY, CLIENT_KEY] = await Promise.all([
+  generateOpenSshEd25519KeyPair('builtin-docs-ssh-real-host'),
+  generateOpenSshEd25519KeyPair('builtin-docs-ssh-real-client'),
+]);
 
 function parseToolText(response: { content?: Array<{ type?: string; text?: string }> } | undefined): unknown {
   const text = response?.content?.find((item) => item.type === 'text')?.text ?? '';
@@ -81,11 +84,11 @@ test('real Host process mounts, lists, and executes cindy_docs and cindy_ssh aga
   const sshDir = path.join(homeDir, '.ssh');
   fs.mkdirSync(sshDir, { recursive: true, mode: 0o700 });
   const keyPath = path.join(sshDir, 'id_fixture');
-  fs.writeFileSync(keyPath, CLIENT_KEY.private, { mode: 0o600 });
+  fs.writeFileSync(keyPath, CLIENT_KEY.privateKey, { mode: 0o600 });
 
-  const clientPub = ssh2.utils.parseKey(CLIENT_KEY.public);
+  const clientPub = ssh2.utils.parseKey(CLIENT_KEY.publicKey);
   const sshCommands: string[] = [];
-  const sshServer = new ssh2.Server({ hostKeys: [HOST_KEY.private] }, (sshClient: any) => {
+  const sshServer = new ssh2.Server({ hostKeys: [HOST_KEY.privateKey] }, (sshClient: any) => {
     sshClient.on('error', () => {});
     sshClient.on('authentication', (ctx: any) => {
       if (
@@ -113,7 +116,7 @@ test('real Host process mounts, lists, and executes cindy_docs and cindy_ssh aga
   await once(sshServer, 'listening');
   t.after(() => new Promise<void>((resolve) => sshServer.close(() => resolve())));
   const sshPort = (sshServer.address() as { port: number }).port;
-  const fingerprint = `SHA256:${createHash('sha256').update(ssh2.utils.parseKey(HOST_KEY.public).getPublicSSH()).digest('base64').replace(/=+$/, '')}`;
+  const fingerprint = `SHA256:${createHash('sha256').update(ssh2.utils.parseKey(HOST_KEY.publicKey).getPublicSSH()).digest('base64').replace(/=+$/, '')}`;
 
   fs.writeFileSync(
     path.join(sshDir, 'config'),
