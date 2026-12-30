@@ -3296,6 +3296,10 @@
       "value": "공유 중지"
     },
     {
+      "name": "guest_switch_discard",
+      "value": "다른 작업을 열면 현재 초안과 첨부 파일이 사라집니다. 계속할까요?"
+    },
+    {
       "name": "guest_leave_confirm",
       "value": "나가면 이 공유 작업에 더 이상 접근할 수 없습니다. 나가시겠습니까?"
     },

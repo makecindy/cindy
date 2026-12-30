@@ -143,7 +143,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     if (!transferLeaveOpen) return;
     if (!mustTransferToLeave) { setTransferLeaveOpen(false); return; }
     if (!transferCandidates.some(candidate => candidate.actorId === transferTargetId)) {
-      setTransferTargetId(transferCandidates[0]?.actorId ?? '');
+      setTransferTargetId('');
     }
   }, [transferLeaveOpen, mustTransferToLeave, transferCandidates, transferTargetId]);
   const [botSettingsMap, setBotSettingsMap] = useState<Record<string, GroupBotSettingsEntry>>({});
@@ -902,7 +902,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     {transferLeaveOpen && mustTransferToLeave && (
       <TransferLeaveDialog
         candidates={transferCandidates}
-        selectedId={transferTargetId || transferCandidates[0]?.actorId || ''}
+        selectedId={transferTargetId}
         busy={busy}
         onSelect={setTransferTargetId}
         onClose={() => { if (!busy) setTransferLeaveOpen(false); }}
@@ -925,7 +925,7 @@ function TransferLeaveDialog({ candidates, selectedId, busy, onSelect, onClose, 
   onConfirm: (actorId: string) => void;
 }) {
   const { t } = useTranslation();
-  const activeId = candidates.some(candidate => candidate.actorId === selectedId) ? selectedId : (candidates[0]?.actorId ?? '');
+  const activeId = candidates.some(candidate => candidate.actorId === selectedId) ? selectedId : '';
   return (
     <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose(); }}>
       <Dialog.Portal>

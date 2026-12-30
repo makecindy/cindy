@@ -2985,6 +2985,10 @@
       "value": "停止共享"
     },
     {
+      "name": "guest_switch_discard",
+      "value": "打开另一个任务会丢弃当前草稿和附件。"
+    },
+    {
       "name": "guest_leave_confirm",
       "value": "退出后将无法继续查看或参与此共享任务，确定退出吗？"
     },

@@ -27,7 +27,10 @@ const saveDialog = vi.hoisted(() => vi.fn());
 const windowRouting = vi.hoisted(() => ({
   windows: [] as BrowserWindow[], focusMain: vi.fn(), notifications: [] as EventEmitter[],
 }));
-vi.mock('../../deepLink.js', () => ({ focusMainWindow: windowRouting.focusMain }));
+vi.mock('../../deepLink.js', () => ({
+  focusMainWindow: windowRouting.focusMain,
+  openMainWindowVoiceSettings: vi.fn(),
+}));
 const received = vi.hoisted(() => ({ shares: [] as ProviderShareReceived[], ready: true }));
 vi.mock('electron', () => ({
   app: { getPath: () => 'test-provider-share-user-data' },
@@ -55,7 +58,8 @@ const usageStores = vi.hoisted(() => ({ ownHistory: vi.fn(), memberQuery: vi.fn(
   actual: null as ReturnType<typeof import('../providerShareUsageStore').createProviderShareUsageStore> | null }));
 const memberNotes = vi.hoisted(() => ({ read: vi.fn(), readStrict: vi.fn(), set: vi.fn() }));
 const reshareList = vi.hoisted(() => vi.fn());
-vi.mock('../providerShareQuota.js', () => ({ readProviderShareQuota: vi.fn(), readProviderShareQuotaAccount: vi.fn() }));
+const reshareDecision = vi.hoisted(() => vi.fn());
+vi.mock('../providerShareQuota.js', () => ({ createDesktopShareQuotaReader: () => vi.fn(), readProviderShareQuotaAccount: vi.fn() }));
 const visibility = vi.hoisted(() => ({ read: vi.fn(), set: vi.fn() }));
 const modelAccess = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
@@ -80,6 +84,7 @@ vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (file: string) => path.join(state.noteRoot, state.owner, file),
   isAppSessionBoundaryPending: () => state.boundaryPending,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.owner, ownerGeneration: 1 }),
+  getDataOwnerLifetime: () => 1,
 }));
 vi.mock('../../authManager.js', () => ({
   getDeviceId: () => 'host-device',
@@ -157,6 +162,7 @@ vi.mock('../agentNetSharing.js', () => ({
   legacyProviderShareSource: () => 'legacy',
   reachableProviderShareSources: () => legacyAvailability.allowed ? ['legacy'] : [],
   providerShareSourceConfirmed: () => true,
+  onAgentNetProviderShareRecovered: () => () => {},
 }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://share.example.test' }));
 vi.mock('../../serverApiClient.desktop.js', () => ({
@@ -185,6 +191,7 @@ vi.mock('../dispatch.desktop.js', () => ({
 vi.mock('../providerShareReshare.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../providerShareReshare.js')>(),
   listProviderShareReshares: reshareList,
+  decideProviderShareReshare: reshareDecision,
   pruneProviderShareReshares: vi.fn(async () => undefined),
 }));
 vi.mock('../providerShareHost.js', () => ({
@@ -1887,6 +1894,17 @@ it('debounces policy edit bursts into publish-only sync and scopes provider back
     stopProviderShareRuntime();
     vi.useRealTimers();
   }
+});
+
+it('immediately republishes the approved share after a reshare decision', async () => {
+  const share = { shareId: 'share-a', hostDeviceId: 'host-device', providerId: 'group-a', members: [] };
+  host.snapshot.mockReturnValue([share]);
+  const key = JSON.stringify(['owner-a', 'owner-a', 'https://share.example.test', 'share-a']);
+  standbyPublishBackoff.fail(key, 'conflict');
+  reshareDecision.mockResolvedValue({ previous: 'pending', record: { shareId: share.shareId, state: 'approved' } });
+  await executeProviderShareManagementCommand({ action: 'reshare-decide', id: 'approval-1', decision: 'approve' });
+  expect(standbyPublishBackoff.remaining(key)).toBe(0);
+  expect(standby.publish).toHaveBeenCalledWith([share]);
 });
 
 it('preserves 404 backoff across reordered snapshots and transient omissions, and skips legacy sync when encrypted-only', async () => {

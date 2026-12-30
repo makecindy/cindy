@@ -170,7 +170,7 @@ function ShareReserveRow({
             className={cn(
               'h-7 rounded-full border px-2.5 text-12 font-medium tabular-nums transition-colors disabled:opacity-50',
               value === null
-                ? 'border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--bg-primary)]'
+                ? 'border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--surface)]'
                 : 'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
             )}
           >
@@ -191,7 +191,7 @@ function ShareReserveRow({
                 className={cn(
                   'h-7 rounded-full border px-2.5 text-12 font-medium tabular-nums transition-colors disabled:opacity-50',
                   active
-                    ? 'border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--bg-primary)]'
+                    ? 'border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--surface)]'
                     : 'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
                 )}
               >

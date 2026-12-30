@@ -152,6 +152,40 @@ describe('reuse of owner-selected existing OAuth accounts', () => {
       hideSource: () => { available = false; } };
   }
 
+  it.each([
+    ['accounts', false],
+    ['client-id', true],
+    ['missing', false],
+  ] as const)('连接时区分复用默认账号来源读取失败和确实缺失 (%s, 重连 %s)', async (suffix, reconnect) => {
+    const h = setup();
+    const decl = h.consumerManifest.network!.secrets![0]!.oauth!;
+    delete h.sourceManifest.network!.secrets![0]!.oauth!.clientId;
+    h.fetchImpl.mockImplementation(async (...args: unknown[]) => jsonResponse(
+      String(args[0]) === DECL.identity!.url
+        ? { email: 'second@example.com' }
+        : { access_token: 'second-access', refresh_token: 'second-refresh', expires_in: 3600 },
+    ));
+    if (reconnect) expect(await h.mgr.connectAccount(h.consumer, KEY, decl)).toMatchObject({ ok: true });
+    const reused = await h.mgr.reuseAccount(h.consumer, KEY, decl, h.selection);
+    if (!reused.ok) throw new Error(reused.error);
+    const read = h.vault.read;
+    const fails = (id: string, key: string) => id === GHOST && key === `${KEY}-${suffix}`;
+    h.vault.read = (id, key) => fails(id, key) ? null : read(id, key);
+    h.vault.readStrict = (id, key) => {
+      if (fails(id, key)) throw new Error('READ_FAILED');
+      return read(id, key);
+    };
+    if (suffix === 'missing') h.vault.remove(GHOST, `${KEY}-accounts`);
+    const connected = await h.mgr.connectAccount(h.consumer, KEY, decl);
+    if (!connected.ok) throw new Error(connected.error);
+    h.vault.read = read;
+    h.vault.readStrict = read;
+    expect(h.mgr.listAccounts(h.consumer, KEY, decl)).toHaveLength(2);
+    expect(await h.mgr.getFreshAccessToken(h.consumer, KEY, decl)).toMatchObject({
+      ok: true, accountId: suffix === 'missing' ? connected.account.id : reused.account.id,
+    });
+  });
+
   it('resolves and rechecks tokens without enumerating the source catalogue', async () => {
     const h = setup();
     const decl = h.consumerManifest.network!.secrets![0]!.oauth!;

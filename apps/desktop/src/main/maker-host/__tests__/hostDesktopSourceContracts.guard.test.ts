@@ -143,12 +143,13 @@ it('gates every legacy-only provider share registration on the one cutover flag 
     "if (process.platform === 'darwin' && !providerShare.legacyRetired) wakeReceivedShareRefresh(() => !getPowerSleepTime().suspended && net.isOnline());",
     "if (!providerShare.legacyRetired) onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');",
   ]);
-  for (const call of ['configureSharedImageAccess({', 'configureRemoteDecisionsAccess({', "onQuit('provider-share-usage'", 'wakeReceivedShareRefresh(() =>']) {
+  for (const call of ['configureSharedImageAccess({', 'configureRemoteDecisionsAccess(', 'configureRemoteUtilityTextAccess(', "onQuit('provider-share-usage'", 'wakeReceivedShareRefresh(() =>']) {
     expect(entry.split(call).length - 1, call).toBe(1);
   }
   const block = between(entry, '  if (!providerShare.legacyRetired) {\n', '\n  }\n');
   expect(block).toContain('configureSharedImageAccess({');
-  expect(block).toContain('configureRemoteDecisionsAccess({');
+  expect(block).toContain('configureRemoteDecisionsAccess(');
+  expect(block).toContain('configureRemoteUtilityTextAccess(');
 });
 
 it('gates every legacy-only provider group registration on the one cutover flag and uses the cutover nowhere else', () => {
@@ -194,7 +195,7 @@ it('gates every legacy-only provider group registration on the one cutover flag 
   expect(fastPolicy).toMatch(/hostOwned:\s*isDesktopProviderGroupHostOwned/);
   expect(sessionPrefs).toMatch(/const updateAtomically = hostOwnedGroupWrite\(\s*isDesktopProviderGroupHostOwned,/);
   expect(coolingStore).toMatch(/export const writeProviderGroupCooling = hostOwnedGroupWrite\(\s*isDesktopProviderGroupHostOwned,/);
-  expect(read(path.join(pgDir, 'runtime.ts'))).toMatch(/writeCooling:\s*\(value\)\s*=>\s*\{\s*void writeProviderGroupCooling\(value\)\.catch\(/);
+  expect(read(path.join(pgDir, 'runtime.ts'))).toMatch(/writeCooling:\s*\(value,\s*recovered\)\s*=>\s*\{\s*void writeProviderGroupCooling\(value,\s*undefined,\s*recovered\)\.catch\(/);
   expect(registration).toMatch(/rebalanceDecision:\s*hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned,/);
   expect(registration).toMatch(/rebalancePreference:\s*hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned,/);
   for (const kept of [
@@ -228,6 +229,21 @@ describe('Host owner-scoped desktop events', () => {
     expect(bootstrap).toMatch(
       /if \(isHostActiveOwnerPush\(channel\)\) \{\s*if \(!authManager\.getAuthState\(\)\.ownerBoundaryPending\) deliverPluginPush\(channel, payload, ownerStamp\);\s*return;/,
     );
+  });
+});
+
+describe('remote text production wiring', () => {
+  it('passes the explicit local model entry to Desktop remote hosting', () => {
+    const install = call(read(desktopIndex), 'installRemoteAgentHost(');
+    expect(install).toMatch(/getTextGenerator:\(\)=>requestExplicitUtilityText[,}]/);
+  });
+
+  it('resolves the current Host one-shot port when remote hosting requests it', () => {
+    const hosting = call(read(path.join(hostSrc, 'main.ts')), 'createHostBuiltinRemoteHosting(');
+    expect(hosting).toMatch(/getOneShot:\(\)=>agentGraph\?\.autoReview\.oneShot[,}]/);
+    expect(hosting).toContain('holdGeneration:inputQueue.profileHoldGeneration');
+    expect(hosting).toContain('assertAccepting:()=>maintenance.assertAccepting()');
+    expect(hosting).toContain('assertWritable:assertHostIpcWritable');
   });
 });
 

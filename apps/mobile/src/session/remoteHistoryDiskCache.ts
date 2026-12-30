@@ -1,3 +1,4 @@
+import { timedStallWork } from '@/debug/stallWork';
 import { settleHistoryMessages, settleHistoryViewItems, type HistoryEarlierWindow, type HistoryViewItem, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { getActiveMobileSessionRealm } from '@/config/env';
@@ -208,6 +209,9 @@ export function isConversationDiskResident(residency: ConversationDiskResidency 
   return loadedStore?.isResident(residency.authority.key, residency.file) === true;
 }
 
+const parseHistoryJson = timedStallWork('history_json', (text: string) => JSON.parse(text));
+const stringifyHistoryJson = timedStallWork('history_json', (value: unknown) => JSON.stringify(value));
+
 export async function readConversationDiskWithResidency<T>(
   authority: Authority,
   validate: (value: unknown) => value is T,
@@ -216,7 +220,7 @@ export async function readConversationDiskWithResidency<T>(
   const generation = diskGeneration(authority);
   try {
     const result = await (await disk()).readWithFile(authority.key, authority.current);
-    const value: unknown = result?.text ? JSON.parse(result.text) : null;
+    const value: unknown = result?.text ? parseHistoryJson(result.text) : null;
     if (!result || !authority.current() || !validate(value)) return null;
     return { value, residency: { authority, generation, file: result.file } };
   } catch { return null; }
@@ -230,7 +234,7 @@ export async function writeConversationDiskWithResidency(
   if (historyValueBytes(value, HISTORY_DISK_ITEM_BYTES) > HISTORY_DISK_ITEM_BYTES) return null;
   const generation = diskGeneration(authority);
   try {
-    const file = await (await disk()).writeWithFile(authority.key, JSON.stringify(value), authority.current);
+    const file = await (await disk()).writeWithFile(authority.key, stringifyHistoryJson(value), authority.current);
     if (!file || !authority.current()) return null;
     return { authority, generation, file };
   } catch { return null; }
@@ -295,13 +299,13 @@ function pendingHistorySnapshot(authority: Authority): HistoryViewSnapshot<Remot
   return snapshot.ready && !snapshot.loading && !snapshot.error ? snapshot : undefined;
 }
 
-function cachedHistoryFields(snapshot: HistoryViewSnapshot<RemoteMessage>) {
+const cachedHistoryFields = timedStallWork('history_fit', function (snapshot: HistoryViewSnapshot<RemoteMessage>) {
   return {
     items: settleHistoryViewItems(snapshot.items),
     details: [...snapshot.details].filter(([, detail]) => detail.complete && !detail.loading && !detail.error)
       .map(([key, detail]) => [key, { ...detail, messages: settleHistoryMessages(detail.messages) }] as const),
   };
-}
+});
 
 export async function readHistoryViewCache(authority: Authority): Promise<HistoryViewSnapshot<RemoteMessage> | null> {
   if (!authority.current()) return null;
@@ -332,7 +336,7 @@ export async function readHistoryDisk(authority: Authority): Promise<HistoryView
   try {
     const text = await (await disk()).read(authority.key, authority.current);
     if (!text || !authority.current()) return null;
-    const value = JSON.parse(text);
+    const value = parseHistoryJson(text);
     if (value.version !== 1 || !validItems(value.items) || typeof value.hasMore !== 'boolean'
       || (value.nextCursor !== null && typeof value.nextCursor !== 'string')
       || !Array.isArray(value.expanded) || !value.expanded.every((key: unknown) => typeof key === 'string')
@@ -365,7 +369,7 @@ type ShrinkResult =
   | { snapshot: HistoryViewSnapshot<RemoteMessage>; stage: 'none' | 'drop-earlier' | 'drop-collapsed' | 'drop-details' | 'trim-items'; droppedDetails: number }
   | null;
 
-function shrinkHistorySnapshotForDisk(snapshot: HistoryViewSnapshot<RemoteMessage>): ShrinkResult {
+const shrinkHistorySnapshotForDisk = timedStallWork('history_fit', function (snapshot: HistoryViewSnapshot<RemoteMessage>): ShrinkResult {
   const limit = HISTORY_DISK_SNAPSHOT_LIMIT;
   if (snapshot.earlier) {
     const loaded = [snapshot.items, snapshot.details, snapshot.expanded, snapshot.nextCursor, snapshot.earlier.windows];
@@ -431,7 +435,7 @@ function shrinkHistorySnapshotForDisk(snapshot: HistoryViewSnapshot<RemoteMessag
     return { snapshot: candidate, stage: 'trim-items', droppedDetails: snapshot.details.size };
   }
   return null;
-}
+});
 
 export function fitHistorySnapshotForDisk(
   snapshot: HistoryViewSnapshot<RemoteMessage>,
@@ -485,7 +489,7 @@ export async function writeHistoryDisk(
     });
   }
   try {
-    const text = JSON.stringify({ version: 1, readReceipt: toWrite.readReceipt, ...cachedHistoryFields(toWrite),
+    const text = stringifyHistoryJson({ version: 1, readReceipt: toWrite.readReceipt, ...cachedHistoryFields(toWrite),
       expanded: [...toWrite.expanded], nextCursor: toWrite.nextCursor, hasMore: toWrite.hasMore,
       ...(toWrite.earlier ? { earlierWindows: toWrite.earlier.windows } : {}),
     });

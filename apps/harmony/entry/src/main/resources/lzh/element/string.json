@@ -3296,6 +3296,10 @@
       "value": "止此共議"
     },
     {
+      "name": "guest_switch_discard",
+      "value": "另啟差事，今之草稿與附件將棄。仍啟乎？"
+    },
+    {
       "name": "guest_leave_confirm",
       "value": "辭出後將無從復閱此共議，確欲退出乎？"
     },

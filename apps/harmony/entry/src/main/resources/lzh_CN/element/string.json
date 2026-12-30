@@ -547,6 +547,7 @@
     {"name": "extra_dir_exists", "value": "此目录已在列"},
     {"name": "guest_leave", "value": "辞出共议"},
     {"name": "guest_stop_sharing", "value": "止此共议"},
+    {"name": "guest_switch_discard", "value": "另启差事，今之草稿与附件将弃。仍启乎？"},
     {"name": "guest_leave_confirm", "value": "辞出后将无从复阅此共议，确欲退出乎？"},
     {"name": "guest_stop_sharing_confirm", "value": "止此共议则诸员悉失权限，确欲止乎？"},
     {"name": "confirm", "value": "确行"},
