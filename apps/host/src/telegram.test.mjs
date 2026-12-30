@@ -1460,9 +1460,15 @@ test('local Telegram management validates, receives, resumes and removes the enc
       t.after(() => session.emit({ type: 'done', data: {} }));
       const current = () => getCurrentDbClientSnapshot() === dbScope;
       const confirmations = createHostConfirmations({ current });
+      let sharedGuest = false;
       const tools = createHostToolService({ profileDir: profile, ownerId, current, confirmations,
         owner: getActiveDataOwnerPushStamp, getGhost: () => null, t: key => key, getSession: maker.getSession,
         hasFeishuConnection: telegram.hasFeishuConnection,
+        imChannels: {
+          holdGeneration: () => queue.profileHoldGeneration(), getInputState: id => queue.taskActionInput(id),
+          isActiveInputAccountScoped: id => queue.isActiveInputAccountScoped(id),
+          isSharedGuestTurnActive: () => sharedGuest, isSessionSharedTaskActive: () => false,
+        },
       });
       t.after(() => { tools.close(); confirmations.close(); });
       const context = { sessionId: session.id, sessionInstanceId: session.instanceId, agentKind: session.agentKind,
@@ -1475,11 +1481,17 @@ test('local Telegram management validates, receives, resumes and removes the enc
       t.after(async () => { await mcp.close(); await instance.close(); });
       await Promise.all([mcp.connect(clientWire), instance.connect(serverWire)]);
       stage = 'creating the card';
-      const result = await mcp.callTool({ name: 'interactive_card', arguments: {
+      const createCard = () => mcp.callTool({ name: 'interactive_card', arguments: {
         op: 'create', operationId: 'create-card', card: { forms: [{ name: 'details', fields: [{ name: 'name', label: 'Name', type: 'input', required: true }] }],
           actions: [{ name: 'save', form: 'details', mode: 'once', label: 'Save' }] },
       } });
-      const frame = feishuFrames.find(f => f.type === 'feishu.card.request' && f.payload.requestId === requestId);
+      const cardFrame = () => feishuFrames.find(f => f.type === 'feishu.card.request' && f.payload.requestId === requestId);
+      sharedGuest = true;
+      assert.equal(JSON.parse((await createCard()).content[0].text).errorCode, 'CARD_SCOPE_UNAVAILABLE');
+      assert.equal(cardFrame(), undefined);
+      sharedGuest = false;
+      const result = await createCard();
+      const frame = cardFrame();
       assert.ok(frame, JSON.stringify(result.content));
       assert.deepEqual(JSON.parse(result.content[0].text), { ok: true, data: { cardId: frame.payload.cardId, revision: 1 } });
       stage = 'finishing the card turn';

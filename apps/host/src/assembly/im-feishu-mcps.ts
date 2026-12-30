@@ -51,7 +51,6 @@ export interface HostFeishuMcpPorts {
 interface FeishuTarget {
   im: FeishuToolTransport;
   personal: FeishuIM | null;
-  requesterIsOwner: boolean;
   assertCurrent(): void;
 }
 
@@ -94,7 +93,7 @@ export function createHostFeishuMcpProviders(ports: HostFeishuMcpPorts): LiziMcp
   };
   const captureLane = (ctx: LiziMcpSessionContext) => caller.captureActiveChannelScope(ctx, 'feishu');
   const laneTarget = ({ scope, assertCurrent }: NonNullable<ReturnType<typeof captureLane>>): FeishuTarget => ({
-    im: scope.im, personal: personalOf(scope.im), requesterIsOwner: scope.requesterIsOwner, assertCurrent,
+    im: scope.im, personal: personalOf(scope.im), assertCurrent,
   });
 
   async function resolveTarget(ctx: LiziMcpSessionContext, ownerOpenId?: string): Promise<FeishuTarget> {
@@ -110,12 +109,12 @@ export function createHostFeishuMcpProviders(ports: HostFeishuMcpPorts): LiziMcp
       if (!isAttached(transport.im)) throw new HostImCallerError('CALLER_CHANGED', 'Feishu connection changed.');
     };
     assertCurrent();
-    return { im: transport.im, personal: personalOf(transport.im), requesterIsOwner: true, assertCurrent };
+    return { im: transport.im, personal: personalOf(transport.im), assertCurrent };
   }
 
   async function sendAuthorizedFile(
     ctx: LiziMcpSessionContext,
-    target: Pick<FeishuTarget, 'im' | 'requesterIsOwner' | 'assertCurrent'>,
+    target: Pick<FeishuTarget, 'im' | 'assertCurrent'>,
     to: string,
     absPath: string,
     displayName?: string,
@@ -130,10 +129,9 @@ export function createHostFeishuMcpProviders(ports: HostFeishuMcpPorts): LiziMcp
       return { ok: false, reason: 'NOT_FOUND' };
     }
     if (!stat.isFile()) return { ok: false, reason: 'FILE_ACCESS_DENIED' };
-    if (await isOutsideWorkingDir(realPath, ctx.workingDir)) {
-      if (!target.requesterIsOwner || !await caller.authorizeSessionPath(ctx, realPath, 'cindy_feishu_bot.send_file', 'read')) {
-        return { ok: false, reason: 'FILE_ACCESS_DENIED' };
-      }
+    if (await isOutsideWorkingDir(realPath, ctx.workingDir)
+      && !await caller.authorizeSessionPath(ctx, realPath, 'cindy_feishu_bot.send_file', 'read')) {
+      return { ok: false, reason: 'FILE_ACCESS_DENIED' };
     }
     target.assertCurrent();
     return target.im.sendFile(to, realPath, displayName, {
@@ -161,7 +159,7 @@ export function createHostFeishuMcpProviders(ports: HostFeishuMcpPorts): LiziMcp
       sendMarkdownText: (to, markdown) => write(() => im.sendMarkdownText(to, markdown)),
       replyText: (id, text) => write(() => im.replyText(id, text)),
       replyMarkdownText: (id, markdown) => write(() => im.replyMarkdownText(id, markdown)),
-      sendFile: (to, absPath, displayName) => write(() => sendAuthorizedFile(ctx, { ...target, assertCurrent }, to, absPath, displayName)),
+      sendFile: (to, absPath, displayName) => write(() => sendAuthorizedFile(ctx, { im, assertCurrent }, to, absPath, displayName)),
       reactToMessage: (id, emoji) => write(() => im.reactToMessage(id, emoji)),
       removeMessageReaction: (id, reaction) => write(() => im.removeMessageReaction(id, reaction)),
       getChatInfo: id => read(() => im.getChatInfo(id)),

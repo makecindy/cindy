@@ -156,10 +156,12 @@ test('a group member can answer in the current chat and send only files from the
 });
 
 test('the bound user needs approval for files outside the task folder and remote tasks cannot send local files', async t => {
-  const { h, outsideDir, bot, connect } = await setup(t);
+  const { h, workDir, outsideDir, bot, connect } = await setup(t);
   const feishu = createFakeFeishu('personal');
   const outside = path.join(outsideDir, 'chart.png');
+  const sameNameHere = path.join(workDir, 'chart.png');
   await fs.writeFile(outside, 'png');
+  await fs.writeFile(sameNameHere, 'png');
   const tools = await connect(bot);
   const release = beginLane(laneScope(feishu.im));
   t.after(release);
@@ -176,7 +178,9 @@ test('the bound user needs approval for files outside the task folder and remote
 
   const remote = await connect(bot, { ...h.context, remoteHostId: 'remote-1' });
   h.setAuthorizePathDecision({ allowed: true });
-  assert.equal((await remote.callTool('send_file', { path: outside })).body.errorCode, 'FILE_ACCESS_DENIED');
+  for (const file of [outside, sameNameHere]) {
+    assert.equal((await remote.callTool('send_file', { path: file })).body.errorCode, 'FILE_ACCESS_DENIED');
+  }
   assert.equal(feishu.calls.filter(call => call.method === 'sendFile').length, 1);
 });
 
@@ -211,7 +215,7 @@ test('a desktop task reaches the bound user and a companion only uses its own bo
   const buddy = createFakeFeishu('buddy');
   let companion: FeishuIM | null = buddy.im;
   let attached = true;
-  const { h, root, bot, connect } = await setup(t, {}, {
+  const { h, root, workDir, bot, connect } = await setup(t, {}, {
     personalIm: () => personal.im,
     companionIm: id => id === 'buddy' ? companion : null,
     isAttached: () => attached,
@@ -233,6 +237,20 @@ test('a desktop task reaches the bound user and a companion only uses its own bo
   attached = true;
   assert.equal(personal.calls.length, 1);
 
+  const report = path.join(workDir, 'report.txt');
+  await fs.writeFile(report, 'report');
+  const refusals: unknown[] = [];
+  personal.during('sendFile', () => {
+    const { assertCurrent } = personal.calls.at(-1)!.args[3] as { assertCurrent(): void };
+    assertCurrent();
+    h.setAccountScoped(false);
+    try { assertCurrent(); } catch (error) { refusals.push((error as { code?: string }).code); }
+    h.setAccountScoped(true);
+  });
+  assert.equal((await tools.callTool('call_tool', { name: 'send_file_to_user', args: { absPath: report } })).isError, false);
+  assert.deepEqual(refusals, ['PERMISSION_DENIED']);
+  assert.equal(personal.calls.length, 2);
+
   db.prepare("UPDATE sessions SET source = 'bot' WHERE id = 'sess-1'").run();
   db.prepare("INSERT INTO bot_profiles (id, display_name, status, created_at, updated_at) VALUES ('buddy', 'Buddy', 'active', 1, 1)").run();
   db.prepare("INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('link-1', 'buddy', 'sess-1', 'canonical', 1)").run();
@@ -241,7 +259,7 @@ test('a desktop task reaches the bound user and a companion only uses its own bo
   assert.deepEqual(buddy.calls.map(call => call.method), ['sendMarkdownText']);
   companion = null;
   assert.equal((await notify()).isError, true);
-  assert.equal(personal.calls.length, 1);
+  assert.equal(personal.calls.length, 2);
 });
 
 test('without a Feishu connection the tool says there is no one to write to', async t => {
