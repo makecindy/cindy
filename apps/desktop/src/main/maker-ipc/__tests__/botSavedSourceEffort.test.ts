@@ -268,6 +268,30 @@ describe('task effort before the first companion send', () => {
     expect(h.recordUserChoice).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('saves effort for the displayed Claude route without probing it until send (changed again=%s)', async changedAgain => {
+    const h = topic();
+    Object.assign(h.current, { agentKind: 'claude-code', model: 'opus' });
+    Object.assign(h.primary, { harness: 'claude', model: 'opus' });
+    await h.reconcile(h.id);
+    h.primary.model = 'sonnet';
+    await h.setEffort(h.id, 'low', true);
+    expect(h.apply).not.toHaveBeenCalled();
+    expect(h.current).toMatchObject({ model: 'opus', effort: 'low' });
+    const next = { model: 'sonnet', effort: 'low' };
+    expect(h.broadcast).toHaveBeenCalledWith(h.id, expect.objectContaining(next));
+    expect(await h.reconcile.preview(h.id)).toMatchObject(next);
+    if (changedAgain) h.primary.model = 'haiku';
+    const expected = changedAgain ? { model: 'haiku', effort: 'high' } : next;
+    const restored = h.open();
+    expect(await restored.preview(h.id)).toMatchObject(expected);
+    expect(h.apply).not.toHaveBeenCalled();
+    await restored(h.id);
+    expect(h.apply).toHaveBeenCalledTimes(1);
+    expect(h.current).toMatchObject(expected);
+    expect(await h.open().preview(h.id)).toMatchObject(expected);
+    expect(h.recordUserChoice).not.toHaveBeenCalled();
+  });
+
   it.each(['busy', 'manual', 'deferred', 'owner'] as const)('protects %s topics during axis changes', async mode => {
     const h = topic(mode);
     h.primary.model = 'next';

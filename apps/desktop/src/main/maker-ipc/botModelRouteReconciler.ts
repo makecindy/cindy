@@ -1,7 +1,7 @@
 import type { DmThreadPreview } from '../localDb/botDmThreadModelCore.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { BotRouteWaitingForIdleError, ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
-import { getSessionRuntimeControlSnapshot } from './sessionRuntimeControl';
+import { getSessionRuntimeControlSnapshot, type SessionRuntimeProfile } from './sessionRuntimeControl';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
@@ -49,6 +49,11 @@ interface BotRouteState {
 interface RouteApplyOptions {
   accountId?: string;
   preserveScheduledBaseline?: boolean;
+}
+
+interface TopicEffortChange {
+  effort: string;
+  saveForNextSend(profile: SessionRuntimeProfile): Promise<void>;
 }
 
 export function botRouteAcceptsTaskEffort(
@@ -230,7 +235,14 @@ export function createBotModelRouteReconciler(deps: {
     if (previous?.startsWith(pendingEffortPrefix)) {
       const effort = state.current.effort;
       if (state.acceptsTaskEffort && effort && previous === pendingEffortKey(state, effort)
-        && chainMatches) taskEffort = effort;
+        && chainMatches) {
+        taskEffort = effort;
+        if (state.dmThread && !state.hasRuntimeOverride && !state.scheduledModelBaseline
+          && chain[0]?.harness === 'claude' && !chain[0].modelGroup && chain[0].model !== state.current.model) {
+          const route = configuredRoute(state, undefined, chain);
+          if (route) return { route: { ...route, effort }, keptEffort: effort };
+        }
+      }
       previous = undefined;
     } else if (previous?.startsWith(appliedEffortPrefix)) {
       const saved = parseAppliedEffortKey(previous);
@@ -265,7 +277,7 @@ export function createBotModelRouteReconciler(deps: {
     return epoch;
   };
   const reconcile = async (
-    sessionId: string, sessionLockHeld = false, options?: { followingThreadOnly: true },
+    sessionId: string, sessionLockHeld = false, options?: { followingThreadOnly: true; change?: TopicEffortChange },
   ): Promise<void> => {
     const epoch = syncOwner();
     const existing = inFlight.get(sessionId);
@@ -273,7 +285,7 @@ export function createBotModelRouteReconciler(deps: {
     const run = async () => {
       for (;;) {
         const revision = revisions.get(sessionId) ?? 0;
-        const state = options ? await deps.read(sessionId, 'apply', options) : await deps.read(sessionId, 'apply');
+        const state = options ? await deps.read(sessionId, 'apply', { followingThreadOnly: true }) : await deps.read(sessionId, 'apply');
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         if (!state) return;
@@ -328,6 +340,21 @@ export function createBotModelRouteReconciler(deps: {
         try {
           if (state.dmThread && (needsApply || modelGroupPick || state.dmThread.detachGroup) && !state.dmThread.isIdle()) {
             throw new BotRouteWaitingForIdleError(state.dmThread.isIdle);
+          }
+          const change = options?.change;
+          if (change?.effort && state.dmThread && state.acceptsTaskEffort && !state.hasRuntimeOverride
+            && !state.chain[0]?.modelGroup && !state.dmThread.detachGroup && !state.next
+            && route.agentKind === 'claude-code' && current.agentKind === route.agentKind
+            && !route.agentDeviceId && !current.agentDeviceId && route.model !== current.model) {
+            await change.saveForNextSend({
+              ...route, agentKind: route.agentKind, effort: change.effort as SessionRuntimeProfile['effort'],
+            });
+            if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
+            if ((revisions.get(sessionId) ?? 0) !== revision) throw new ScheduledModelSelectionBusyError('Companion selection changed');
+            const pending = pendingEffortKey(state, change.effort);
+            await deps.applied?.set(sessionId, pending);
+            if (deps.ownerEpoch() === epoch && (revisions.get(sessionId) ?? 0) === revision) configured.set(sessionId, pending);
+            return;
           }
           if (accountId) await deps.apply(sessionId, route, current, { accountId });
           else if (needsApply) await deps.apply(sessionId, route, current);
@@ -414,7 +441,7 @@ export function createBotModelRouteReconciler(deps: {
       };
       return deps.withSessionLock ? deps.withSessionLock(sessionId, run) : run();
     },
-    reconcileThreadBeforeAxis: (sessionId: string) => reconcile(sessionId, true, { followingThreadOnly: true }),
+    reconcileThreadBeforeAxis: (sessionId: string, change?: TopicEffortChange) => reconcile(sessionId, true, { followingThreadOnly: true, change }),
     async rememberThreadFastMode(sessionId: string, fastMode: RuntimeRoute['fastMode']): Promise<void> {
       const epoch = syncOwner();
       const revision = revisions.get(sessionId);

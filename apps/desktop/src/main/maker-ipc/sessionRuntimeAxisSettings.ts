@@ -289,7 +289,7 @@ export function createSetSessionEffort(ports: {
   persistSessionFields: PersistSessionFields;
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
   updateRouteEffort: ((sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>) | undefined;
-  reconcileThreadBeforeAxis?: (sessionId: string) => Promise<void>;
+  reconcileThreadBeforeAxis?: ReturnType<typeof import('./botModelRouteReconciler.js').createBotModelRouteReconciler>['reconcileThreadBeforeAxis'];
   rememberTaskEffort?: (sessionId: string, effort: string) => void | Promise<void>;
   log: Logger;
 }) {
@@ -317,6 +317,7 @@ export function createSetSessionEffort(ports: {
     };
     const remoteInvoke = isDeviceLinkInvoke();
     const remoteResponse = remoteInvoke ? {} : undefined;
+    let nextTopicProfile: SessionRuntimeProfile | undefined;
     const persistEffort = async () => {
       assertOwnerCurrent();
       assertSharedTaskCurrent.admit();
@@ -347,8 +348,16 @@ export function createSetSessionEffort(ports: {
       assertOwnerCurrent();
       if (taskChoice && runtimeStatus.source === 'bot' && runtimeStatus.status === 'active'
         && !agentSwitchPending.get(sessionId) && ports.reconcileThreadBeforeAxis) {
-        await ports.reconcileThreadBeforeAxis(sessionId);
+        await ports.reconcileThreadBeforeAxis(sessionId, {
+          effort,
+          async saveForNextSend(profile) {
+            await persistEffort();
+            setSessionEffort(sessionId, effort);
+            nextTopicProfile = profile;
+          },
+        });
         assertOwnerCurrent();
+        if (nextTopicProfile) return remoteResponse;
       }
       const userIntent = agentSwitchPending.get(sessionId);
       const resetRouteEffort = taskChoice && effort === '';
@@ -469,7 +478,7 @@ export function createSetSessionEffort(ports: {
         return await applyEffort();
       } finally {
         if (sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
-          await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
+          await broadcastSessionRuntimeProjection(sessionId, nextTopicProfile).catch((error) => {
             log.debug('set-effort runtime projection broadcast failed', {
               sessionId,
               error: error instanceof Error ? error.message : String(error),
