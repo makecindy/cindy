@@ -174,6 +174,33 @@ describe('encrypted BYOK snapshot contract', () => {
     },
   );
 
+  it('keeps the rotated connection revision when a legacy directory later omits the bound provider', async () => {
+    const binding = { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' };
+    const pluginModel = { ...provider.models[0]!, id: 'byok/a/plugin', agents: [], perAgent: {},
+      pluginEngine: { wireProtocol: 'anthropic-messages' } };
+    const confirmed = { ...directory, schemaVersion: 3, capabilities: ['byok_plugin_engines'],
+      providers: [{ ...provider, pluginEngine: binding, models: [...provider.models, pluginModel] }] };
+    const rotated = { ...credentials, credentials: [{ ...credentials.credentials[0]!, connectionRevision: 2 }] };
+    const legacy = { ...directory, schemaVersion: 3, revision: '2', providers: [{ ...provider, connectionRevision: 2 }] };
+    const fetch = vi.fn().mockResolvedValueOnce(confirmed).mockResolvedValueOnce(credentials)
+      .mockResolvedValueOnce(legacy).mockResolvedValueOnce(rotated)
+      .mockResolvedValueOnce({ ...legacy, revision: '3', providers: [] }).mockResolvedValueOnce(rotated)
+      .mockResolvedValueOnce({ ...legacy, revision: '4', providers: [] }).mockResolvedValueOnce(credentials);
+    const replace = vi.fn();
+    const runtime = createByokSync({ fetch, replace });
+    runtime.setOwner(owner);
+    expect(await runtime.sync()).toBe(true);
+    await runtime.sync();
+    expect(replace.mock.lastCall?.[1][0].credential.connectionRevision).toBe(2);
+    await runtime.sync();
+    expect(replace.mock.lastCall?.[1]).toMatchObject([{
+      provider: { connectionRevision: 2, pluginEngine: binding, models: [{ id: pluginModel.id, agents: [] }] },
+      credential: { connectionRevision: 2 },
+    }]);
+    await runtime.sync();
+    expect(replace.mock.lastCall?.[1]).toEqual([]);
+  });
+
   it('keeps an incompatible plugin route paused across old replicas until a confirmed directory arrives', async () => {
     const binding = { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' };
     const route = { wireProtocol: 'anthropic-messages' };

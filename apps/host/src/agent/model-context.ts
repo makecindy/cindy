@@ -22,12 +22,14 @@ export function createHostModelContext(ports: {
   readGatewayKey(): string | null;
   hasCodexOAuthLogin(): boolean;
   codexAccountState(providerId: string): { authenticated: boolean };
+  projectCatalog?(catalog: Catalog): Catalog;
   check?(): void;
 }): HostModelContext {
   const check = ports.check ?? (() => {});
   const readCatalog = (routing = false): Catalog => {
     check();
-    const base = filterProviderCatalogForAccount(getActiveCatalog(), {
+    const active = getActiveCatalog();
+    const base = filterProviderCatalogForAccount(ports.projectCatalog?.(active) ?? active, {
       canUseCindyGateway: getAppCapabilities().canUseCindyGateway,
     });
     const catalog = projectSubscriptionPoolCatalog(base, { readPool, codexAccountState: ports.codexAccountState,

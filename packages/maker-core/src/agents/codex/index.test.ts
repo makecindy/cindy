@@ -17,6 +17,7 @@ import {
   isCodexRollbackMethodRemovedError,
   isCodexRollbackUnavailableError,
   isExactNoRolloutThreadResumeError,
+  resolveCodexReasoningSummary,
   resolveCodexUpstreamIdleTimeoutMs,
   toAppServerInput,
 } from './index.js';
@@ -32,7 +33,7 @@ import { AUTO_REVIEW_CONTINUATION_POLICY } from '../shared/continuation-policy.j
 import { assembleSystemPromptSections } from '../shared/system-prompt-sections.js';
 import { readOnlyOmittedAttachmentsNotice } from '../shared/review-read-scope.js';
 import { Method, type CodexErrorInfo, type TurnStartParams } from './app-server/protocol.js';
-import type { Effort } from '../../types/common.js';
+import type { Effort, ReasoningDisplay } from '../../types/common.js';
 import type { AppServerHost, ThreadEventHandlers } from './app-server/host.js';
 import {
   REVIEW_LIVE_DELIVERY,
@@ -9937,6 +9938,58 @@ describe('CodexAgent send', () => {
     );
     await handle.close();
   });
+
+  it('distinguishes ultra automatic parallel subagent delegation from max and persistent in effort metadata and effort clamping', () => {
+    const agent = new CodexAgent(createDeps());
+    const effortsById = new Map(agent.capabilities.effortLevels.map((level) => [level.id, level]));
+    expect(effortsById.get('ultra')?.description).toMatch(/automatic parallel subagent/i);
+    expect(effortsById.get('max')?.description).toMatch(/without proactive subagent/i);
+    expect(effortsById.get('persistent')?.description).toMatch(/without proactive subagent/i);
+    expect(clampEffortForCodex('gpt-6.3-astra', 'max', { supportsPersistent: true })).toBe('max');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'ultra', { supportsPersistent: true })).toBe('ultra');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: true })).toBe('persistent');
+  });
+
+  it.each([
+    [undefined, 'detailed'],
+    ['summarized', 'detailed'],
+    ['full', 'detailed'],
+    ['off', 'none'],
+  ] as ReadonlyArray<readonly [ReasoningDisplay | undefined, 'detailed' | 'none']>)(
+    'maps displayReasoning=%s to Codex summary=%s in thread/start config and turn/start',
+    async (displayReasoning, expectedSummary) => {
+      expect(resolveCodexReasoningSummary(displayReasoning)).toBe(expectedSummary);
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent);
+      const handle = await agent.startSession({
+        sessionId: `session-reasoning-summary-${displayReasoning ?? 'default'}`,
+        model: 'gpt-6.3-astra',
+        effort: 'max',
+        workingDir: '/repo',
+        ...(displayReasoning !== undefined ? { displayReasoning } : {}),
+      });
+
+      await handle.send({ type: 'user', content: 'hello' });
+
+      expect(host.request).toHaveBeenCalledWith(
+        Method.ThreadStart,
+        expect.objectContaining({
+          config: expect.objectContaining({
+            model_reasoning_summary: expectedSummary,
+          }),
+        }),
+        expect.any(Object),
+      );
+      expect(host.request).toHaveBeenCalledWith(
+        Method.TurnStart,
+        expect.objectContaining({
+          summary: expectedSummary,
+        }),
+        expect.objectContaining({ timeoutMs: expect.any(Number) }),
+      );
+      await handle.close();
+    },
+  );
 
   it('clamps minimal effort set during a session to low before turn/start', async () => {
     const agent = new CodexAgent(createDeps());
@@ -35476,6 +35529,37 @@ describe('CodexAgent plan mode', () => {
     expect(reviseParams.input).toEqual([{ type: 'text', text: '再加一步测试' }]);
     expect(reviseParams.collaborationMode).toEqual({ mode: 'plan', settings: PLAN_SETTINGS });
     expect(handle.getPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
+  it.each(['timeout', 'User denied', 'wechat_user_denied', 'card send failed: retry'])('still revises the plan when the user writes %s', async (reason) => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-literal-feedback');
+    handle.setInteractionResolver(async () => ({ kind: 'plan_review', behavior: 'deny', reason }));
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. do X');
+    await vi.waitFor(() => expect(turnStartCalls(host)).toHaveLength(2));
+    expect(turnStartCalls(host)[1]![1]).toMatchObject({
+      input: [{ type: 'text', text: reason }], collaborationMode: { mode: 'plan' },
+    });
+    await handle.close();
+  });
+
+  it('ends a dismissed plan without a revision turn and accepts the next message', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-dismissed');
+    handle.setInteractionResolver(async () => ({
+      kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied', dismissed: true,
+    }));
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. do X');
+    await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+    expect(turnStartCalls(host)).toHaveLength(1);
+    await handle.send({ type: 'user', content: 'next message' });
+    await vi.waitFor(() => expect(turnStartCalls(host)).toHaveLength(2));
+    expect(turnStartCalls(host)[1]![1]).toMatchObject({ input: [{ type: 'text', text: 'next message' }] });
     await handle.close();
   });
 

@@ -195,6 +195,8 @@
   "mailAttaching": "正在新增附件…",
   "mailAttachFailed": "無法新增附件，請檢查連線後重試。",
   "mailAttachTooLarge": "單個郵件附件不能超過 16 MB。",
+  "mailBodyTooLong": "內文超出長度上限，請刪減後再傳送。",
+  "mailBodyInvalidCharacter": "內文包含不支援的控制字元，請移除後再傳送。",
   "mailRemoveAttachment": "移除 {{name}}",
   "management": {
     "checkResult": "核實結果",
