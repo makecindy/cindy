@@ -163,6 +163,22 @@ function reconcileRenderItem(
       const prior = previous as Extract<ReconciledRenderItem, { type: 'bot_started_tasks' }>;
       return botStartedTasksEqual(prior.tasks, next.tasks) ? prior : next;
     }
+    case 'silent_turns': {
+      const prior = previous as Extract<ReconciledRenderItem, { type: 'silent_turns' }>;
+      const priorTurns = new Map(prior.turns.map(turn => [turn.turnId, turn] as const));
+      const turns = next.turns.map(turn => {
+        const priorTurn = priorTurns.get(turn.turnId);
+        if (!priorTurn) return turn;
+        const items = reconcileMobileMessageRenderItems(priorTurn.items, turn.items);
+        const rows = turn.rows && priorTurn.rows ? reconcileMobileMessageRenderItems(priorTurn.rows, turn.rows) : turn.rows;
+        return items === priorTurn.items && rows === priorTurn.rows ? priorTurn
+          : { ...turn, items: [...items], ...(rows ? { rows: [...rows] } : {}) };
+      });
+      return prior.preview === next.preview && prior.turns.length === turns.length
+        && turns.every((turn, index) => turn === prior.turns[index])
+        ? prior
+        : { ...next, turns };
+    }
     default:
       return next;
   }
@@ -215,6 +231,7 @@ function normalizedMessageEqual(
     && deepValueEqual(previous.orcaDispatchEvidence, next.orcaDispatchEvidence)
     && previous.isTurnFinalAssistant === next.isTurnFinalAssistant
     && previous.isSyntheticTrigger === next.isSyntheticTrigger
+    && previous.hasOpenQuestion === next.hasOpenQuestion
     && botStartedTasksEqual(previous.botStartedTasks, next.botStartedTasks)
     && remoteMessageEqual(previous.source, next.source);
 }

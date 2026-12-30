@@ -14,6 +14,7 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
   - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
+  - "apps/desktop/src/renderer/components/chat/BotStartedTasks.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
@@ -91,11 +92,17 @@ sources:
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeCheckoutNotice.tsx"
+  - "apps/desktop/src/renderer/components/chat/WorktreeDependenciesBanner.tsx"
+  - "apps/desktop/src/main/worktree/dependencyPrepCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/acp/session.ts"
+  - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "packages/maker-core/src/agents/claude-code/index.ts"
+  - "packages/maker-core/src/agents/codex/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
@@ -134,7 +141,9 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 
 本机 Claude Code、Codex 和 Pi 可以在原任务里申请检出。例如，直接说“用插件查询本机请求历史”或“点击已打开的计算器里的数字 7”。外部只读查询会优先使用获准的项目查询。如果快照无法完成请求，可以直接说“请检出独立副本并继续刚才的请求”，无需修改文件或提交代码。切换到自动模式不会检出副本。
 
-本机 Claude Code 和 Codex 会先请你确认检出。确认只允许准备副本，拒绝或取消会保留只读快照。检出后，Cindy 在同一提交上继续原请求。命令、联网、插件调用和桌面操作仍须遵守工具和操作系统的权限设置。
+本机 Claude Code 或 Codex 任务需要用 SSH 等工具查询外部信息时，如果待检出提示中显示 **填入检出请求**，点击它。检查草稿，按需补充查询内容后发送。
+
+本机 Claude Code 和 Codex 会先请你确认检出。确认只允许准备副本，拒绝或取消会保留只读快照。检出后，Cindy 在同一提交上继续原任务，保留项目绑定和聊天记录。命令、联网、插件调用和桌面操作仍须遵守工具和操作系统的权限设置。
 
 如果 Claude Code、Codex 或 Pi 提示 GitHub 查询不可用，请检查查询参数，并确认 cindy-github 插件已安装、启用并获得授权。
 
@@ -168,6 +177,16 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 
 手机新建任务时，如果提示目标电脑没有可用引擎，请在提示中的电脑上安装引擎，重启 Cindy，再点任务里的 **重试**。如果已经返回首页，重新打开 **新建任务**，核对保留的原文和目标电脑后点发送。
 
+### 自动准备依赖
+
+新的独立副本不会复制或共享主目录里的 `node_modules`。项目根目录有 `package.json` 和 pnpm、npm、Yarn 或 Bun 的锁文件时，Cindy 可以在后台安装依赖，任务不用等它完成。
+
+第一次为某个项目准备依赖前，输入框上方会显示要运行的命令和项目安装脚本。点 **允许并准备** 后才会运行；点 **这次不用** 则跳过。允许的记录只保存在这台电脑的当前账号下。之后的副本如果命令、锁文件、包管理器配置、安装脚本和脚本直接调用的文件都没变，会自动准备；有变化就再次询问。这些文件再引用的其他文件不在检查范围内。
+
+准备过程中可以点 **取消**。失败或取消后，副本会保留，任务可以继续，也可以点 **重试**。自动化任务和从手机、聊天发起的任务只会使用已有的允许记录；没有记录时不安装，直接继续。
+
+有多种包管理器的锁文件，且 `package.json` 没有用 `packageManager` 指明时，Cindy 不会猜测。使用稀疏检出配置的副本也不会自动准备。
+
 ## 从审查面板请求修改
 
 在可发送消息的桌面任务中，打开右侧的**审查**，展开文件，点击行号添加批注。要引用片段，先在同一变更块的同一侧选中代码，再点击选区内的行号。删除行用旧文件行号，新增行用新文件行号。
@@ -190,6 +209,12 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 
 点**继续任务**，或在原任务里发一条消息，说明还要核对哪些结果。原对话仍可查看。重建的上下文可能省略媒体和较长的工具输出。
 
+## 查看插件引擎的上下文
+
+在 ACP 插件引擎任务里发送 `/context`，展开 **上下文用量**。**文本估算**列出 Cindy 下发和可见的文本，包括指令、已下发的工具声明和对话文本。支持上报窗口用量的引擎会在卡片中另外显示实测值。
+
+缓存用量显示「—」表示引擎的缓存回执不完整。引擎明确上报缓存为零时，命中率仍可显示为 0%。
+
 ## 压缩插件引擎的上下文
 
 在桌面端，使用共享模型或另一台电脑插件引擎（ACP）的任务空闲时，可以点上下文圆环，或在输入框输入 `/compact`。引擎支持该命令时会压缩原会话的上下文。请勿附加指令。
@@ -200,7 +225,9 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 
 在桌面端，如果 Cindy 提示无法确认 Pi 任务已使用的上下文，消息会保留在队列里。此时 Cindy 无法判断目标模型能否容纳已有上下文。提示会列出已知的当前模型和目标模型名称。点 **请选择模型和供应商**，选回原模型或选择上下文窗口不小于原模型的模型，再重试发送队首消息。要使用窗口更小的模型，可以新建任务。伙伴主对话是长期共享的会话，不能靠新建任务绕过；可以在伙伴设置里选择 **重启伙伴** 重建上下文（历史记录和待发消息会保留，失败的待切换模型选择会被清理），重启后重新选择可用或上下文窗口较小的模型，再发送消息。
 
-跨设备切换远程模型后，如果发送失败，先看队列提示。若远程模型目录已过期，可等目录刷新后重试。若无法检查目录或核实目标型号的窗口大小，在手机上点 **切换模型**，在桌面端点 **请选择模型和供应商**，选回原型号或选择窗口大小已核实的型号。如果消息仍在队首，手机上点 **重试发送**，桌面端点 **重试**。未改选时，重试会再次尝试上次的选择。
+在手机上或桌面端为已有会话的远程 Claude Code 任务选模时，如果任务电脑和模型供应电脑都在线且报告的 Cindy 版本不同，选择器会提示两者的版本。浏览多台电脑的模型时，可在对应的模型行或收藏行查看版本差异。远程目录已过期或无法核实模型窗口时，选择器会标出「上下文窗口未核实」。仍可选择该模型，但发送时切换可能会失败。版本不同本身不代表切换会失败。
+
+跨设备切换远程模型后，如果发送失败，先看队列提示。窗口校验失败时，手机和桌面端也会显示已知的版本差异。若远程模型目录已过期，可等目录刷新后重试。若无法检查目录或核实目标型号的窗口大小，在手机上点 **切换模型**，在桌面端点 **请选择模型和供应商**，选回原型号或选择窗口大小已核实的型号。如果消息仍在队首，手机上点 **重试发送**，桌面端点 **重试**。未改选时，重试会再次尝试上次的选择。
 
 手机上遇到模型额度用完时，如果卡片显示自动继续时间，可以等到该时间，也可以点 **取消自动继续** 停止本次等待。点卡片标题查看错误详情、手动重试或打开诊断。
 
@@ -313,6 +340,8 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 想换个好认的名字，在话题列表里右键点话题，选择 **重命名**；在手机上长按话题，选择 **重命名话题**。电脑和手机会显示同一个名字，消息和排序不变。
 
 点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
+
+如果伙伴把工作交给了另一个任务，点击 **交给任务** 后面的任务标题，或展开回信后点击 **打开任务**。任务会在新窗口打开，原来的话题仍留在侧栏。也可以按 Tab 选中标题，再按 Enter 打开。
 
 ## 更换伙伴的主力电脑
 

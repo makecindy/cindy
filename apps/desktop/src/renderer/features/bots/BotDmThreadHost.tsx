@@ -115,7 +115,8 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         rootClientId,
         ...(focusMessageId ? { focusMessageId } : {}),
         threadSessionId,
-        title: topicTabTitle(getConfirmedDmTopicTitle(threadSessionId) ?? listedTitle ?? existingProjection?.title) ?? newTopicTitle(root?.content),
+        title: topicTabTitle(getConfirmedDmTopicTitle(threadSessionId, undefined, listedTitle ?? existingProjection?.title))
+          ?? newTopicTitle(root?.content),
       }));
     },
     [bot.id, profile?.sessions, rootSessionId],
