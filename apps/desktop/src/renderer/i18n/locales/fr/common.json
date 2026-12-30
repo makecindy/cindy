@@ -412,6 +412,9 @@
       "moved": "Déplacée de {{from}} vers {{to}}",
       "modelChanged": "{{from}} n’est pas disponible ici, la suite se fait avec {{to}}",
       "anotherComputer": "un autre ordinateur"
+    },
+    "headerChip": {
+      "waiting": "Vers {{name}}"
     }
   },
   "taskMigration": {
@@ -12442,6 +12445,9 @@
         "keepCurrent": "Conserver la visibilité actuelle",
         "requireOne": "Choisissez au moins un service ou un membre",
         "tooMany": "{{kind}} : {{max}} au maximum, {{count}} sélectionnés. Retirez-en d’abord.",
+        "payloadTooLarge": "La liste de visibilité dépasse 512 Kio. Retirez des éléments et réessayez.",
+        "previousPage": "Page précédente",
+        "nextPage": "Page suivante",
         "notFound": "Introuvable",
         "ambiguous": "Plusieurs personnes portent ce nom. Choisissez dans le sélecteur.",
         "unresolvedLabel": "Noms non reconnus",
@@ -13340,6 +13346,9 @@
           "line": "Coupures à répétition",
           "title": "La connexion ne cesse de se couper",
           "body": "Vérifiez d’abord votre réseau. Si cela persiste, redémarrez Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "L’inscription à Agent-Net n’a pas pu être vérifiée"
         },
         "relay-down": {
           "state": "Cet ordinateur, direct uniquement",
@@ -24429,6 +24438,17 @@
     "max": "Maximal",
     "ultra": "Ultra",
     "persistent": "Persistant"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Réponses rapides avec raisonnement léger",
+      "medium": "Équilibre entre vitesse et profondeur",
+      "high": "Raisonnement approfondi pour les tâches difficiles",
+      "xhigh": "Raisonnement étendu pour les problèmes complexes",
+      "max": "Raisonnement maximal sur un seul Agent ; ne lance pas de sous-Agents automatiquement",
+      "ultra": "Lance automatiquement des sous-Agents en parallèle pour les tâches complexes",
+      "persistent": "Travail autonome prolongé ; ne lance pas de sous-Agents automatiquement"
+    }
   },
   "scheduler": {
     "piModelSelection": {

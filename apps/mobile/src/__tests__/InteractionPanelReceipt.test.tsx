@@ -117,7 +117,8 @@ vi.mock('lucide-react-native', async () => {
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
-    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended' || key === 'interaction.permission.sessionAllowScope'
+    t: (key: string, options?: Record<string, unknown>) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended' || key === 'interaction.permission.sessionAllowScope'
+      || key === 'interaction.pluginPublish.remove' || key.startsWith('interaction.pluginPublish.roleLabels.')
       ? i18n.t(key, { ...options, lng: 'en' }) : key,
     i18n: { language: 'en' },
   }),
@@ -2245,6 +2246,51 @@ it('requires two taps to trust a shared provider on mobile and hides the trust b
   expect(host.querySelector('[data-testid="interaction.permission.trustShareBox"]')).toBeNull();
 });
 
+
+it('shows known and legacy roles in a prefilled publish scope and keeps both on confirmation', async () => {
+  const current = { type: 'matchAny' as const, roles: ['admin', 'model_admin'] };
+  const initial = { ...current, emails: ['member@example.test'] };
+  publishDirectory.mockResolvedValue({ departments: [] });
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
+    audience: { kind: 'editable', isNew: false, current, initial, members: [], unresolved: [],
+      write: { expectedVisibilityRevision: 'r1', explicit: true } },
+  } }]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  const labels = Array.from(host.querySelectorAll('button'), button => button.textContent);
+  expect(labels).toContain('Remove Admin');
+  expect(labels).toContain('Remove model_admin');
+  await click('interaction.publish.confirm');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: true, visibilityAudience: initial,
+  });
+});
+
+it('pages 5,000 emails and confirms the complete publish scope after removal', async () => {
+  const emails = Array.from({ length: 5000 }, (_, index) => 'member' + index + '@example.test');
+  publishDirectory.mockResolvedValue({ departments: [] });
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
+    audience: { kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails }, members: [], unresolved: [] },
+  } }]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  const buttons = () => Array.from(host.querySelectorAll('button'));
+  const remove = () => buttons().filter(button => /^Remove member\d+@example\.test$/.test(button.textContent ?? ''));
+  expect(remove()).toHaveLength(50);
+  await act(async () => buttons().find(button => button.textContent === 'interaction.pluginPublish.nextPage')!.click());
+  await act(async () => remove()[0]!.click());
+  await click('interaction.publish.confirm');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: true,
+    visibilityAudience: { type: 'matchAny', emails: emails.filter((_, index) => index !== 50) },
+  });
+});
 
 it('restores the chosen publish scope when the phone panel remounts and clears it after confirmation', async () => {
   publishDirectory.mockResolvedValue({ departments: [
