@@ -10,6 +10,10 @@ import { createPluginPromptReads } from "@/plugins/pluginPromptReads";
 import { forwardNavigationLock } from "@/utils/navigationLock";
 
 const fixture = vi.hoisted(() => ({
+  sharedPlugin: undefined as string | undefined,
+  sharedPluginShareId: undefined as string | undefined,
+  openURL: vi.fn(async () => {}),
+  sharedOrganizationPlugin: undefined as string | undefined,
   props: new Map<string, any>(),
   keyboardDismiss: vi.fn(),
   originalSettingsMounts: 0,
@@ -20,6 +24,7 @@ const fixture = vi.hoisted(() => ({
   realManagement: false,
   realConfirmation: false,
   accountGeneration: 0,
+  connectionEpoch: 1,
   wire: vi.fn(),
   subscribe: vi.fn(async () => {}),
   unsubscribe: vi.fn(async () => {}),
@@ -99,6 +104,10 @@ vi.mock("@/session/ModelPickerSheet", () => ({
 vi.mock("@/session/permissionPresentation", () => ({
   permissionPresentation: (mode: string) => ({ label: mode }),
 }));
+vi.mock("@/plugins/groupPluginShare", () => ({
+  groupPluginMarketId: vi.fn(),
+  groupPluginShareUrl: (id: string) => id && "https://share.invalid/s/" + id,
+}));
 vi.mock("@/plugins/pluginManagementClient", async (importOriginal) => {
   const actual = await importOriginal<any>();
   return { ...actual, createPluginManagementClient: (...args: any[]) => fixture.realManagement
@@ -137,6 +146,7 @@ vi.mock("react-native", async () => {
     } },
     ActivityIndicator: view,
     Alert: { alert: fixture.alert },
+    Linking: { openURL: fixture.openURL },
     BackHandler: { addEventListener: () => ({ remove() {} }) },
     Image: view,
     Pressable: (p: any) => {
@@ -171,7 +181,8 @@ vi.mock("expo-router", async () => {
       },
     },
     useIsFocused: () => fixture.focused,
-    useLocalSearchParams: () => ({}),
+    useLocalSearchParams: () => ({ sharedPlugin: fixture.sharedPlugin, sharedPluginShareId: fixture.sharedPluginShareId,
+      sharedOrganizationPlugin: fixture.sharedOrganizationPlugin }),
     useNavigation: () => fixture.navigation,
     useRouter: () => ({ push: fixture.push }),
     useFocusEffect: (effect: () => void | (() => void)) => { useEffect(effect, [effect]); },
@@ -179,6 +190,7 @@ vi.mock("expo-router", async () => {
 });
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
 vi.mock("react-i18next", () => ({
+  initReactI18next: { type: "3rdParty", init: () => {} },
   useTranslation: () => ({
     t: (key: string, options?: { device?: string }) =>
       key === "plugins.updateComputer" && options?.device ? `${key}: ${options.device}` : key,
@@ -223,7 +235,7 @@ export function resourceListener(listener: (device: string, payload: any) => voi
   return () => { fixture.resourceListeners.delete(listener); };
 }
 vi.mock("@/device-link/DeviceLinkContext", () => ({
-  useDeviceLink: () => ({ invoke: fixture.wire, subscribe: fixture.subscribe, unsubscribe: fixture.unsubscribe,
+  useDeviceLink: () => ({ connectionEpoch: fixture.connectionEpoch, invoke: fixture.wire, subscribe: fixture.subscribe, unsubscribe: fixture.unsubscribe,
     onRemoteResourceChanged: resourceListener,
   }),
 }));
@@ -353,6 +365,10 @@ beforeEach(() => {
   __retainedForTests?.clear();
   clearPluginMarketCache();
   fixture.props.clear();
+  fixture.sharedPlugin = undefined;
+  fixture.sharedPluginShareId = undefined;
+  fixture.openURL.mockClear();
+  fixture.sharedOrganizationPlugin = undefined;
   fixture.originalSettingsMounts = 0;
   fixture.catalogAccountId = undefined;
   fixture.maker.listPluginEngines.mockReset().mockResolvedValue([]);
@@ -360,6 +376,7 @@ beforeEach(() => {
   fixture.realConfirmation = false;
   fixture.promptReads = null;
   fixture.accountGeneration = 0;
+  fixture.connectionEpoch = 1;
   fixture.wire.mockReset();
   fixture.management = { state: null, controller: null };
   fixture.marketManagement = { state: null, controller: null };

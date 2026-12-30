@@ -20,7 +20,7 @@ import {
   type BotMemoryUpdateInput,
 } from '../../shared/botMemory.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 const PREVIEW_CHARS = 240;
 const DESCRIPTION_MAX = 200;
@@ -360,7 +360,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       let data: { title?: unknown; description?: unknown; bodyLength?: unknown } = {};
       let content = raw;
       try {
-        const parsed = matter(raw);
+        const parsed = parseFrontmatterDocument(raw);
         if (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) {
           data = parsed.data as { title?: unknown; description?: unknown; bodyLength?: unknown };
         }

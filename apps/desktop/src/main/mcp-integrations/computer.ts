@@ -4432,7 +4432,12 @@ async function callComputerDriverTool(
     return ports.prepareIdleSample?.(ifExpired ? { ifExpired: true } : undefined);
   };
   const prepared = prepareIdleSample(false);
-  if (prepared) await prepared;
+  if (prepared) {
+    await prepared;
+    if (sessionId && inputObservations.get(sessionId) !== observations) {
+      throw new ComputerDriverError('Computer Use session closed; no further action was dispatched.', 'REQUEST_CANCELLED');
+    }
+  }
   assertCurrent();
   return callComputerDriverToolImpl(name, args, context, assertCurrent, () => prepareIdleSample(true));
 }

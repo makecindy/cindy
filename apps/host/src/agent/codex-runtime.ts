@@ -280,7 +280,8 @@ export function createHostCodexRuntime(options: {
     return { authInjection: proxy.getCodexProxyAuthInjectionState() ?? (native.hasLogin() ? 'oauth-bearer' : 'env-key') };
   };
   const modelContext = createHostModelContext({ readGatewayKey: credential, hasCodexOAuthLogin: native.hasLogin,
-    codexAccountState: id => options.config.codexAccounts.codexAccountState(id), check });
+    codexAccountState: id => options.config.codexAccounts.codexAccountState(id),
+    projectCatalog: options.config.piGoogleAiUltra?.projectCatalog, check });
   const spawnProxy: typeof proxy = {
     ...proxy,
     getCodexProxyEndpoint: () => inbound.track(proxy.getCodexProxyEndpoint(), proxy.isCodexProxyHandleReady()),

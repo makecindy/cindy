@@ -1,4 +1,4 @@
-import { resolveBotGroupSlowmodeScope, type BotGroupChatMode, type BotGroupMessageView, type BotGroupQuoteView, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import { botGroupThreadShareOperationId, resolveBotGroupSlowmodeScope, type BotGroupChatMode, type BotGroupMessageView, type BotGroupQuoteView, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import {
   persistDurableUploadResult,
   type DurableOutboxRecord,
@@ -9,6 +9,7 @@ import {
 import { finishDurableUploadTransfer } from '@/session/durableOutboxUpload';
 import { durableOutboxUploadUri, removeOutboxFiles } from '@/session/durableOutboxFiles';
 import { cancelAdoptedInFlightUploads, claimAdoptedInFlightUpload, outboxUploadAdoptionKey } from '@/session/inFlightUploadAdoption';
+import { rememberLocalMessageIdentity } from '@/session/localSendMotion';
 import { buildOutboxItem, outboxItemAttachments, type MobileOutboxItem } from '@/session/sessionOutbox';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -30,7 +31,9 @@ function isConfirmingRow(row: DurableOutboxRecord) {
 }
 
 export function isChatSendCandidate(row: DurableOutboxRecord) {
-  return !!row.chat && !isConfirmingRow(row) && !(row.chat.messageId && row.suspended);
+  return !!row.chat && !isConfirmingRow(row) && !(row.chat.messageId && row.suspended)
+    && !(row.state === 'failed' && !row.suspended && row.enqueueStarted === false && !row.chat.messageId
+      && row.chat.attachmentRejected === true);
 }
 
 export function pendingChatProjection(row: DurableOutboxRecord) {
@@ -218,6 +221,10 @@ export function hasUnsavedChatReceipt(row: DurableOutboxRecord): boolean {
   return !row.chat?.messageId && unsavedReceipts.has(row.item);
 }
 
+export function peekUnsavedChatReceiptId(row: DurableOutboxRecord): string | undefined {
+  return unsavedReceipts.get(row.item)?.messageId;
+}
+
 function postedMessageFromReceipt(
   receipt: unknown,
   row: DurableOutboxRecord,
@@ -366,10 +373,18 @@ export function createChatOutboxDelivery(deps: {
       ...(retryWaitMs !== undefined ? { retryWaitMs } : {}),
       elapsedMs: Date.now() - startedAt,
     });
+    const code = (error as { code?: string })?.code ?? message;
+    const operationConflict = stage === 'post' && status === 409 && code === 'OPERATION_CONFLICT';
+    const attachmentRejected = stage === 'post' && row.enqueueStarted === true && !previouslyStarted
+      && row.chat?.input.conversationKind === undefined && !!row.chat?.input.attachments?.length
+      && (status === 400 || status === 413 || status === 422)
+      && ['INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE'].includes(code)
+      && row.chat?.operationConflict !== true;
     try {
       await store.update(row, { state: refused ? 'failed' : 'queued', error: message,
         ...(refused && !previouslyStarted && !row.chat!.messageId
-          ? { enqueueStarted: false, chat: { ...row.chat!, body: undefined } } : {}),
+          ? { enqueueStarted: false, chat: { ...row.chat!, body: undefined, attachmentRejected: attachmentRejected || undefined,
+            ...(operationConflict ? { operationConflict: true } : {}) } } : {}),
         ...(lost ? { suspended: true } : {}) });
     } catch { }
     try {
@@ -640,6 +655,9 @@ export function createChatOutboxDelivery(deps: {
         const receiptId = receipt && typeof receipt.id === 'string' ? receipt.id : '';
         if (receiptId) {
           stage = 'receipt';
+          if (row.item.clientId !== botGroupThreadShareOperationId(receiptId)) {
+            rememberLocalMessageIdentity(receiptId, row.item.clientId);
+          }
           if (!unsavedReceipts.has(row.item)) unsavedReceipts.set(row.item, { messageId: receiptId, attempts: 0, nextAttemptAt: 0 });
         }
         try { guard(); }

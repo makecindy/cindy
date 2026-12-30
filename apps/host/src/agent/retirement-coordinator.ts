@@ -308,8 +308,7 @@ async function scanSharedProfile(root: string, fencedRegistry?: string, original
       if (daemonRuntimeFiles.has(path) || daemonTokens.has(path)) {
         if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
         if (daemonTokens.has(path)) {
-          hash.update(JSON.stringify([path, ...[stat.dev, stat.ino, stat.birthtimeNs, stat.mode,
-            stat.size, stat.mtimeNs].map(String)]));
+          hash.update(JSON.stringify([path, 'daemon-token', ...[stat.dev, stat.mode, stat.size].map(String)]));
         }
         continue;
       }

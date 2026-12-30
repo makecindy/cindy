@@ -716,13 +716,19 @@ export function buildPreflightArgs(root, workspace, preflight) {
 	throw new Error(`Unsupported preflight type: ${preflight.type}`);
 }
 
+function resolveVitestEntry(workspaceDir) {
+	const manifest = require.resolve("vitest/package.json", { paths: [workspaceDir, ROOT] });
+	const { bin } = require(manifest);
+	return path.resolve(path.dirname(manifest), typeof bin === "string" ? bin : bin.vitest);
+}
+
 export function resolveTestInvocation(pnpmArgs, options = {}) {
 	const platform = options.platform ?? process.platform;
 	if (platform !== "win32" || pnpmArgs[2] !== "exec" || pnpmArgs[3] !== "vitest") {
 		return resolvePnpmInvocation(pnpmArgs, options);
 	}
 	const execPath = options.execPath ?? process.execPath;
-	const vitestEntry = options.vitestEntry ?? require.resolve("vitest/vitest.mjs");
+	const vitestEntry = options.vitestEntry ?? resolveVitestEntry(pnpmArgs[1]);
 	const env = { ...(options.env ?? process.env) };
 	const pathKeys = Object.keys(env).filter((key) => key.toLowerCase() === "path");
 	const pathKey = pathKeys[0] ?? "Path";

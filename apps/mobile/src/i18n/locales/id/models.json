@@ -52,6 +52,15 @@
       "max": "Maksimum",
       "ultra": "Ultra",
       "persistent": "Persisten"
+    },
+    "codexEffortDescriptions": {
+      "low": "Respons cepat dengan penalaran ringan",
+      "medium": "Kecepatan dan kedalaman penalaran seimbang",
+      "high": "Penalaran lebih dalam untuk tugas sulit",
+      "xhigh": "Penalaran lanjutan untuk masalah kompleks",
+      "max": "Penalaran terdalam satu Agent; tidak memecah Subagent secara otomatis",
+      "ultra": "Memecah Subagent paralel secara otomatis untuk tugas kompleks bertahap",
+      "persistent": "Kerja otonom jangka panjang; tidak memecah Subagent secara otomatis"
     }
   },
   "contextWindowSwitch": {

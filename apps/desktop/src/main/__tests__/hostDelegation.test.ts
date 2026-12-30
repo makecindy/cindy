@@ -181,6 +181,31 @@ describe('host proxies', () => {
     expect(send.body.item.text).toBe('hello');
     expect(send.body.item.model).toBe('m1');
   });
+
+  it('sends only local folder and plugin worktree creations through the calling window', async () => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const ipcMain = { removeHandler() {}, handle: (key: string, handler: never) => { handlers.set(key, handler); } };
+    const direct: unknown[] = [];
+    const client = { request: async (_path: string, body?: unknown) => { direct.push(body); return { id: 'direct' }; } };
+    const trusted = {} as IpcMainInvokeEvent;
+    const createWindowTask = vi.fn(async () => ({ id: 'window' }));
+    registerHostDelegatedIpc({ client, ipcMain: ipcMain as never, createWindowTask, assertTrusted(event) {
+      if (event !== trusted) throw new Error('untrusted page');
+    } });
+    const create = async (body: unknown, event = trusted) => handlers.get('local-db:sessions:create')!(event, body);
+    const local = [{ writableDirs: ['/fixture'] }, { localPluginWorktree: { name: 'tree', sourceBranch: 'main' } }];
+    for (const body of local) {
+      expect(await create(body)).toEqual({ id: 'window' });
+      expect(createWindowTask).toHaveBeenLastCalledWith(trusted, body);
+      await expect(create(body, {} as IpcMainInvokeEvent)).rejects.toThrow('untrusted page');
+    }
+    expect(createWindowTask).toHaveBeenCalledTimes(2);
+    expect(direct).toEqual([]);
+    const ordinary = [{ model: 'm' }, { writableDirs: [] }, { writableDirs: ['/fixture'], remoteHostId: 'ssh' }];
+    for (const body of ordinary) expect(await create(body)).toEqual({ id: 'direct' });
+    expect(direct).toEqual(ordinary);
+    expect(createWindowTask).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('host proxy round trip', () => {
@@ -1140,6 +1165,23 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
   } finally {
     fetchSpy.mockRestore();
   }
+});
+
+it('shapes a delegated sync reply for the window that asked without changing the cache', async () => {
+  const listeners = new Map<string, (event: { returnValue: unknown }) => void>();
+  const guest = { returnValue: undefined as unknown };
+  const handle = registerHostDelegatedSync({
+    channel: 'ghosts:list', path: '/api/ghosts',
+    client: { request: async () => ['shared', 'trusted-only'] },
+    replyFor: (event, value) => event === guest ? (value as string[]).slice(0, 1) : value,
+    ipcMain: { on: (channel, listener) => { listeners.set(channel, listener); } },
+  });
+  await handle.ready;
+  const trusted = { returnValue: undefined as unknown };
+  listeners.get('ghosts:list')!(guest);
+  listeners.get('ghosts:list')!(trusted);
+  expect(guest.returnValue).toEqual(['shared']);
+  expect(trusted.returnValue).toEqual(['shared', 'trusted-only']);
 });
 
 it('clears and refreshes registerHostDelegatedSync caches on account switch and discards stale in-flight A responses (§8.6)', async () => {

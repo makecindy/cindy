@@ -62,6 +62,7 @@ export interface SessionModelRouteSnapshot {
   model: string;
   effort: Effort | '';
   providerId: string | null;
+  fastMode?: boolean | 'ultrafast';
 }
 
 export interface ImSessionRepo {
@@ -676,6 +677,7 @@ export async function readModelRouteSnapshot(
       effort: sessions.effort,
       providerId: sessions.providerId,
       agentDeviceId: sessions.agentDeviceId,
+      fastMode: sessions.fastMode,
     })
     .from(sessions)
     .where(eq(sessions.id, sessionId))
@@ -685,6 +687,7 @@ export async function readModelRouteSnapshot(
   return {
     model: row.model,
     effort: row.effort as Effort,
+    fastMode: row.fastMode ?? false,
     providerId: row.providerId ?? null,
     agentDeviceId: row.agentDeviceId ?? null,
   };
@@ -695,6 +698,7 @@ export async function updateModelEffort(
   model: string,
   effort: Effort | '',
   providerId?: string | null,
+  fastMode?: boolean | 'ultrafast',
 ): Promise<void> {
   const db = getDbClient().drizzle;
   await db
@@ -703,6 +707,7 @@ export async function updateModelEffort(
       model,
       effort: effort as Effort,
       ...(providerId !== undefined ? { providerId } : {}),
+      ...(fastMode !== undefined ? { fastMode } : {}),
       updatedAt: Date.now(),
     })
     .where(eq(sessions.id, sessionId));

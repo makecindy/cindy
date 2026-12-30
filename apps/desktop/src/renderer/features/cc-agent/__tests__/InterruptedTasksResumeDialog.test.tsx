@@ -251,8 +251,9 @@ describe('InterruptedTasksResumeDialog', () => {
     });
     const original = ['already-queued', 'unchecked', 'selected'];
     const fresh = autoContinue ? original : [...original.slice(1), 'new-candidate'];
+    const now = Date.now();
     const candidates = (ids: string[]) => ids.map((sessionId, index) => ({
-      sessionId, interruptedAt: Date.now() - index, activity: null,
+      sessionId, interruptedAt: now - index, activity: null,
     }));
     const listCandidates = vi.fn().mockResolvedValueOnce(candidates(original));
     if (autoContinue) listCandidates.mockResolvedValueOnce(candidates(original));

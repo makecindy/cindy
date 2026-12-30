@@ -200,7 +200,7 @@ async function loadTailUserTurns(
   });
 }
 
-async function loadRewindContext(
+export async function loadRewindContext(
   ports: RewindOrchestrationPorts,
   sessionId: string,
   clientId: string,
@@ -401,7 +401,8 @@ async function loadRewindContext(
   let assistantUuid = assistantAnchor?.uuid;
 
   const latestRebuild = await getDbClient().queryOne<{ created_at: number | null }>(
-    "SELECT MAX(created_at) AS created_at FROM messages WHERE session_id = ? AND role = 'context_rebuild'",
+    `SELECT MAX(created_at) AS created_at FROM messages WHERE session_id = ?
+      AND role IN ('context_rebuild', 'agent_switch') AND (role = 'context_rebuild' OR rewind_at IS NULL)`,
     [sessionId],
   );
   const clearedAt = await rereadSessionClearedAt(sessionId);

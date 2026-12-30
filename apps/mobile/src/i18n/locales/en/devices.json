@@ -837,6 +837,7 @@
         "automations": "Automation sessions",
         "taskCreated": "Sessions from other sessions",
         "teammates": "Buddy sessions",
+        "groupChat": "Group chat sessions",
         "im": "IM sessions",
         "taskSuggestions": "Session suggestions",
         "inboxClearedHint": "Inbox clear message"
@@ -1328,7 +1329,6 @@
     "permissionDenied": "Permission to read or save this item is missing. Fix permissions, then retry.",
     "setupDeferred": "Continue sign-in and verification in the buddy chat.",
     "automationInvalid": "The automation definition could not be converted; it was not created.",
-    "backgroundServiceUnsupported": "Not available yet in background service mode: importing buddies from other apps",
     "itemFailed": "This item is unfinished. Retry or view import details.",
     "chatPartial": "Your buddy is created, but some content was not fully saved. The items below still need attention; other content and chat remain available.",
     "imBotOwnerMissing": "No owner user ID was found. Finish connecting this bot on the buddy’s Messaging platforms page.",

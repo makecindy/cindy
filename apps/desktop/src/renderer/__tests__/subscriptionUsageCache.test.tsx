@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-l
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
+import type { ProviderView } from '@cindy/model-providers';
+import { useProviderUsageSnapshots } from '@/components/new-chat/useProviderWeeklyQuota';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useClaudeSubscriptionUsage } from '@/hooks/useClaudeSubscriptionUsage';
 import { useXaiSubscriptionUsage } from '@/hooks/useXaiSubscriptionUsage';
@@ -147,6 +149,30 @@ const sources = [
 const previous = { accountId: 'a', fiveHour: { utilization: 20 }, creditUsagePercent: 20 };
 const next = { ...previous, fiveHour: { utilization: 30 }, creditUsagePercent: 30 };
 
+function usePickerUsage(id: string) {
+  const provider: ProviderView = {
+    id, name: id, source: 'builtin', connected: true, auth: { method: 'oauth' },
+    access: { kind: 'subscription', product: 'test' }, agents: [], routing: {}, models: {},
+  };
+  const details = useProviderUsageSnapshots(provider, { deviceId: null },
+    { web: true, zhipuPerRuntime: true, readCommandCode: false });
+  const rail = useProviderUsageSnapshots(provider, { deviceId: null }, { allowBailianPersonal: true });
+  return [details, rail];
+}
+
+it('shares a Codex rate limit read between picker details and rail', async () => {
+  setDataOwnerGeneration('codex-picker');
+  const pending = Promise.withResolvers<unknown>();
+  const reader = vi.fn().mockReturnValue(pending.promise);
+  vi.stubGlobal('electronAPI', { maker: { usage: { getCodexRateLimits: reader } } });
+  const panel = renderHook(() => usePickerUsage('openai'));
+  expect(reader).toHaveBeenCalledTimes(1);
+  const secondary = { windowMinutes: 10080, usedPercent: 20 };
+  await act(async () => pending.resolve({ account: { planType: 'plus' }, rateLimits: { secondary } }));
+  expect(panel.result.current.map(usage => usage.codex?.buckets?.codex?.secondary)).toEqual([secondary, secondary]);
+  expect(reader).toHaveBeenCalledTimes(1);
+});
+
 for (const source of sources) {
   describe(`${source.name} subscription display cache`, () => {
     function setup(reader = vi.fn().mockResolvedValue(previous)) {
@@ -171,6 +197,37 @@ for (const source of sources) {
       await act(async () => resolve(previous));
       expect(reader).toHaveBeenCalledTimes(1);
       expect(other.result.current).toBe(stop === 'clear' ? null : previous);
+    });
+
+    function usePickerSnapshots() {
+      const id = source.name.toLowerCase();
+      const key = id === 'anthropic' ? 'claude' : 'xai';
+      return usePickerUsage(id).map(usage => usage[key]);
+    }
+
+    it('shares a pending read between picker details and rail without overwriting a newer push', async () => {
+      setDataOwnerGeneration('picker-shared');
+      const pending = Promise.withResolvers<unknown>();
+      const { reader, push } = setup(vi.fn().mockReturnValue(pending.promise));
+      const panel = renderHook(usePickerSnapshots);
+      expect(reader).toHaveBeenCalledExactlyOnceWith(source.name.toLowerCase());
+      act(() => push(next));
+      await act(async () => pending.resolve(previous));
+      expect(panel.result.current).toEqual([next, next]);
+      expect(reader).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes once on a quick picker reopen while the initial read is still pending', async () => {
+      setDataOwnerGeneration('picker-reopen');
+      const pending = Promise.withResolvers<unknown>();
+      const { reader } = setup(vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(next));
+      const first = renderHook(usePickerSnapshots);
+      first.unmount();
+      const second = renderHook(usePickerSnapshots);
+      expect(reader).toHaveBeenCalledTimes(1);
+      await act(async () => pending.resolve(previous));
+      expect(reader).toHaveBeenCalledTimes(2);
+      expect(second.result.current).toEqual([next, next]);
     });
 
     it('retains latest-read priority for ordinary simultaneous consumers', async () => {

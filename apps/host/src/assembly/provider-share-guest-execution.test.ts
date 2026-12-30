@@ -24,9 +24,18 @@ import {
   type LinkOpenPayload,
   type ProviderShareReceived,
 } from '@cindy/device-link';
-import type { AgentEvent, AgentSessionHandle, UserMessage } from '@cindy/maker-core';
+import Database from 'better-sqlite3';
+import {
+  MakerMemoryManager,
+  USER_MEMORY_SCOPE_KEY,
+  type AgentEvent,
+  type AgentSessionHandle,
+  type Logger,
+  type PiExtraSpawnConfigContext,
+  type UserMessage,
+} from '@cindy/maker-core';
 import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
-import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { beginAppSessionBoundary, commitVolatileAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import type { CrossRegion, CrossRegionMarkerFs } from '../../../desktop/src/main/device-link/providerShareCrossRegionCore.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
@@ -44,7 +53,7 @@ import { createHostDeviceLink } from '../device-link.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { LOCAL, owner as FIXTURE_OWNER, providerGroupFixture } from '../test-support/provider-group-fixture.js';
 import { waitFor } from '../test-support/share-guest-outbound-owner.js';
-import { createHostSharedModelTasks } from './shared-model-tasks.js';
+import { createHostSharedModelTasks, withPlacesReturned } from './shared-model-tasks.js';
 import {
   createHostShareGuestExecution,
   HOST_SHARE_GUEST_EXECUTION_NOTES,
@@ -136,6 +145,8 @@ async function collectTurn(handle: AgentSessionHandle, text: string): Promise<Ag
 interface HostedRegionLedger {
   allocations: Array<{ sessionId: string; preferredExecutorDeviceId?: string }>;
   releases: Array<{ sessionId: string; generation: string }>;
+  releaseReply: Promise<void> | null;
+  allocateReply: Promise<void> | null;
   sends: string[];
   aborts: number;
   closed: number;
@@ -219,11 +230,13 @@ function createHostedRemotePeer(
         slot.active.push({ generation, deviceId: assigned });
         slot.latest = generation;
         ledger.slots.set(request.sessionId, slot);
+        await ledger.allocateReply;
         return { deviceId: assigned, generation, leaseDurationMs: LEASE_MS };
       },
       status() {},
       async release(_controller: string, request: { sessionId: string; generation: string }) {
         ledger.releases.push({ sessionId: request.sessionId, generation: request.generation });
+        await ledger.releaseReply;
         const slot = ledger.slots.get(request.sessionId);
         if (slot?.latest === request.generation) ledger.slots.delete(request.sessionId);
       },
@@ -401,6 +414,8 @@ function emptyLedger(): HostedRegionLedger {
   return {
     allocations: [],
     releases: [],
+    releaseReply: null,
+    allocateReply: null,
     sends: [],
     aborts: 0,
     closed: 0,
@@ -845,6 +860,231 @@ test('an ordinary Host task runs on a shared model, keeps one place across turns
   tasks.release(SESSION_ID);
   await waitFor(() => w.sameLedger.releases.length === 1, 'the shared computer gets its place back');
   assert.equal(w.sameLedger.slots.size, 0);
+});
+
+test('createHostSharedModelTasks threads makerMemory, eligibility, and per-share trust through the production Host assembly', async t => {
+  const w = await setupLoopbackWorld(t, { withCrossRegion: false });
+  const memoryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-shared-tasks-memory-'));
+  const noopLogger: Logger = {
+    trace: () => {},
+    debug: () => {},
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+    fatal: () => {},
+    child: () => noopLogger,
+  };
+  const memory = new MakerMemoryManager({
+    basePath: memoryRoot,
+    sqliteFactory: file => new Database(file),
+    agents: {},
+    logger: noopLogger,
+    initialEnabled: true,
+    ownerScopeKey: () => 'owner:shared-tasks-test',
+  });
+  t.after(() => {
+    memory.dispose();
+    fs.rmSync(memoryRoot, { recursive: true, force: true });
+  });
+  await (await memory.getStore(USER_MEMORY_SCOPE_KEY)).write({
+    type: 'user',
+    name: 'private-note',
+    title: 'Private Note',
+    description: 'Account private',
+    body: 'PRIVATE_TASK_CANARY',
+  });
+  await (await memory.getStore(w.workDir)).write({
+    type: 'project',
+    name: 'assembly-rule',
+    title: 'Assembly Rule',
+    description: 'Project rule via shared model tasks',
+    body: 'ASSEMBLY_PROJECT_CANARY',
+  });
+
+  let trusted = true;
+  const checkedShares: string[] = [];
+  const mcpContexts: PiExtraSpawnConfigContext[] = [];
+  const tasks = createHostSharedModelTasks({
+    source: {
+      session: w.shareSession,
+      deviceLink: () => w.deviceLink,
+      onChanged: listener => w.deviceLink.relay.onChanged(listener),
+      recheckAccess: async () => {},
+      location: {
+        captureAccess: () => () => {},
+        async prepareAccess(agentDeviceId) {
+          const directory = w.shareSession.access.shareDirectory()!;
+          const captured = directory.captureShareGuestAccess(agentDeviceId.slice('share:'.length));
+          return () => captured.assertCurrent();
+        },
+        readRuntimeCatalog: async () => { throw new Error('unused'); },
+      },
+    },
+    realm: () => w.state.realm,
+    writable: () => w.state.writable,
+    held: () => w.state.held,
+    holdGeneration: () => w.state.holdGeneration,
+    credentialConsentSkipped: shareId => {
+      checkedShares.push(shareId);
+      return trusted && shareId === SAME_SHARE;
+    },
+    canInheritProjectMemory: async () => true,
+  }, {
+    deviceStarter: async () => { throw new Error('unused'); },
+    readProviderGroupBinding: () => null,
+    rgPath: () => path.join(w.workDir, 'rg'),
+    mcpProviders: [],
+    prepareMcpBridge: async (_providers, ctx) => {
+      mcpContexts.push(ctx);
+      return null;
+    },
+    makerMemory: () => memory,
+    disabledSkillPaths: () => [],
+  });
+  t.after(() => tasks.dispose());
+
+  const handle = await tasks.startDeviceAgentSession({
+    deviceId: `share:${SAME_SHARE}`,
+    agentKind: 'claude-code',
+    options: {
+      sessionId: SESSION_ID,
+      workingDir: w.workDir,
+      projectDir: w.workDir,
+      workspaceKind: 'project',
+      model: MODEL,
+      providerId: PROVIDER_ID,
+      makerMemoryEnabled: true,
+    },
+  });
+  t.after(() => handle.close());
+  assert.ok(checkedShares.includes(SAME_SHARE));
+  assert.equal(mcpContexts.length, 1);
+  assert.equal(mcpContexts[0]!.memoryEnabled, true);
+  assert.equal(mcpContexts[0]!.memoryProjectOnly, true);
+  assert.equal(mcpContexts[0]!.isMemoryAccessAllowed?.(), true);
+  trusted = false;
+  assert.equal(mcpContexts[0]!.isMemoryAccessAllowed?.(), false);
+  await handle.close();
+  tasks.release(SESSION_ID);
+});
+
+async function sharedTaskWorld(t: TestContext, withNativeSkillHandoff = async () => {}, returnLimitMs?: number) {
+  const w = await setupLoopbackWorld(t, { withCrossRegion: false });
+  const state: { deviceLink: { stop(): unknown } | null } = { deviceLink: { stop: w.stopDeviceLink } };
+  const tasks = createHostSharedModelTasks({
+    source: {
+      session: w.shareSession,
+      deviceLink: () => state.deviceLink ? w.deviceLink : null,
+      onChanged: listener => w.deviceLink.relay.onChanged(listener),
+      async recheckAccess() {},
+      location: { captureAccess: () => () => {}, prepareAccess: async () => () => {}, readRuntimeCatalog: async () => { throw new Error('unused'); } },
+    },
+    realm: () => w.state.realm, writable: () => w.state.writable && !isAppSessionBoundaryPending(),
+    held: () => w.state.held, holdGeneration: () => w.state.holdGeneration,
+  }, {
+    deviceStarter: async () => { throw new Error('unused'); }, readProviderGroupBinding: () => null,
+    rgPath: () => path.join(w.workDir, 'rg'), mcpProviders: [], prepareMcpBridge: async () => null, disabledSkillPaths: () => [],
+  }, returnLimitMs);
+  t.after(() => tasks.dispose());
+  const start = () => tasks.startDeviceAgentSession({
+    deviceId: `share:${SAME_SHARE}`, agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: w.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+  const begin = () => withPlacesReturned(tasks, 'handoff', async () => {
+    const release = beginAppSessionBoundary();
+    try {
+      await withNativeSkillHandoff();
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  });
+  const tearDown = () => withPlacesReturned(tasks, 'close', async () => {
+    const link = state.deviceLink;
+    state.deviceLink = null;
+    await link?.stop();
+  });
+  const leave = async () => {
+    t.after(await begin());
+    await tearDown();
+  };
+  const counts = () => [w.sameLedger.allocations.length, w.sameLedger.releases.length, w.sameLedger.slots.size];
+  return { w, tasks, state, start, begin, tearDown, leave, counts };
+}
+
+test('leaving the account gives a shared place back before the account closes and the link stops', async t => {
+  const h = await sharedTaskWorld(t);
+  const handle = await h.start();
+  await collectTurn(handle, 'hello');
+  assert.deepEqual(h.counts(), [1, 0, 1]);
+  await h.leave();
+  assert.deepEqual([h.counts(), h.state.deviceLink], [[1, 1, 0], null]);
+  await assert.rejects(h.start(), /PRECONDITION_FAILED/);
+  assert.deepEqual(h.counts(), [1, 1, 0]);
+});
+
+test('leaving the account while a shared task is still taking its place gives that place back', async t => {
+  const h = await sharedTaskWorld(t);
+  const reply = Promise.withResolvers<void>();
+  h.w.sameLedger.allocateReply = reply.promise;
+  const refused = assert.rejects(h.start(), /PRECONDITION_FAILED/);
+  await waitFor(() => h.w.sameLedger.slots.size === 1, 'the owner sets a place aside');
+  const leaving = h.leave();
+  reply.resolve();
+  await Promise.all([leaving, refused]);
+  assert.deepEqual([h.counts(), h.state.deviceLink, h.w.sameLedger.sends], [[1, 1, 0], null, []]);
+});
+
+test('closing the runtime after a failed start gives a shared place back before the link stops', async t => {
+  const h = await sharedTaskWorld(t);
+  await collectTurn(await h.start(), 'hello');
+  await h.tearDown();
+  assert.deepEqual([h.counts(), h.state.deviceLink], [[1, 1, 0], null]);
+});
+
+test('an account change that is called off leaves shared tasks able to take a new place', async t => {
+  const failed = new Error('Skill projection stayed busy');
+  const h = await sharedTaskWorld(t, async () => { throw failed; });
+  await collectTurn(await h.start(), 'hello');
+  await assert.rejects(h.begin(), error => error === failed);
+  assert.equal(isAppSessionBoundaryPending(), false);
+  assert.deepEqual(h.counts(), [1, 1, 0]);
+  await collectTurn(await h.start(), 'again');
+  assert.deepEqual([h.counts(), h.w.sameLedger.sends], [[2, 1, 1], [`${SAME_EXEC_DEV}:hello`, `${SAME_EXEC_DEV}:again`]]);
+
+  const reply = Promise.withResolvers<void>();
+  h.w.sameLedger.releaseReply = reply.promise;
+  const returning = h.tasks.returnPlaces();
+  await assert.rejects(h.start(), /PRECONDITION_FAILED/);
+  reply.resolve();
+  await returning;
+  assert.deepEqual(h.counts(), [2, 2, 0]);
+});
+
+test('an owner computer that never answers does not hold up leaving the account', { timeout: 20_000 }, async t => {
+  const h = await sharedTaskWorld(t, undefined, 50);
+  await collectTurn(await h.start(), 'hello');
+  const reply = Promise.withResolvers<void>();
+  t.after(() => reply.resolve());
+  h.w.sameLedger.releaseReply = reply.promise;
+  const began = performance.now();
+  await h.leave();
+  assert.ok(performance.now() - began < 10_000, 'leaving does not wait for the release request itself to time out');
+  assert.deepEqual([h.counts(), h.state.deviceLink], [[1, 1, 1], null]);
+});
+
+test('an account change waits for nothing when no shared place is held', async t => {
+  const h = await sharedTaskWorld(t);
+  assert.equal(h.tasks.returnPlaces(), null);
+  const leaving = h.begin();
+  assert.equal(isAppSessionBoundaryPending(), true);
+  (await leaving)();
+  assert.equal(isAppSessionBoundaryPending(), false);
+  let stopped = false;
+  const closing = withPlacesReturned(null, 'close', () => { stopped = true; });
+  assert.equal(stopped, true);
+  await closing;
 });
 
 test('an ordinary Host task on a cross-region share is refused without using the same-region relay', async t => {
