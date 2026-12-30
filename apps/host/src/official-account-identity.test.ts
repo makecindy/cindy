@@ -219,6 +219,24 @@ test('the request ledger keeps every record under the current account and drops 
   }
 });
 
+test('a merged request ledger over the limit is cut to the limit even when only pending records remain', t => {
+  const { entries: limit } = HOOK_REQUEST_LEDGER_LIMITS;
+  const root = ownerRoot(t);
+  const now = Date.now();
+  writeJson(root, 'hook-request-ledger.json', {
+    version: 1, entries: [
+      ...Array.from({ length: 3 }, (_, index) => finished(from, `old${index}`, 'sent', now + index)),
+      ...Array.from({ length: limit + 100 }, (_, index) => finished(to, `current${index}`, 'pending', now + index)),
+    ],
+  });
+  adopt(root);
+  const entries: HookTerminalRecord[] = readJson(root, 'hook-request-ledger.json').entries;
+  assert.equal(entries.length, limit);
+  assert.deepEqual(entries.filter(entry => entry.connectionId === lane(from)), []);
+  assert.equal(entries.some(entry => entry.requestId === `current${limit + 99}`), true, 'the newest record survives');
+  assert.equal(entries.some(entry => entry.requestId === 'current0'), false, 'the oldest record is the one that goes');
+});
+
 test('damaged or absent record files are left alone', t => {
   const root = ownerRoot(t);
   assert.deepEqual(adopt(root), { settings: false, conversations: 0, requests: 0 });

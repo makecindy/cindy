@@ -169,11 +169,13 @@ function withinLedgerLimits(previous: Row[], current: Row[]): Row[] {
   const dropOldest = (rows: Row[]) => {
     for (const row of [...rows].sort((a, b) => time(a.completedAt) - time(b.completedAt))) {
       if (weights.size <= HOOK_REQUEST_LEDGER_LIMITS.entries && bytes <= HOOK_REQUEST_LEDGER_LIMITS.fileBytes) return;
+      if (!weights.has(row)) continue;
       bytes -= weights.get(row)!;
       weights.delete(row);
     }
   };
   dropOldest(previous);
   dropOldest(current.filter(row => row.delivery === 'sent'));
+  dropOldest(current);
   return [...weights.keys()];
 }
