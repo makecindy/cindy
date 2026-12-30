@@ -1,5 +1,10 @@
 {
   "apiType": "stageMode",
+  "buildOption": {
+    "sourceOption": {
+      "workers": ["./src/main/ets/workers/SpeakerWorker.js"]
+    }
+  },
   "targets": [
     {
       "name": "default"
