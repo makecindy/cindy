@@ -44,7 +44,8 @@
     "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automatizações, por isso o Cindy não mudou para o serviço em segundo plano. As tuas rotinas e dados continuam intactos. Abre o Cindy de novo para tentar outra vez. Se a mensagem voltar a aparecer, envia ao suporte os nomes dos Amigos indicados abaixo.",
     "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (sessões do navegador integrado, definições da interface, rascunhos e posições de janela). Os ficheiros originais continuam intactos. Podes tentar novamente ou abrir a Cindy sem os copiar.",
     "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
-    "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar"
+    "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",
+    "WINDOW_DATA_COPY_CANCEL": "Sair"
   },
   "antigravityVerification": {
     "title": "Valide a sua Conta Google",

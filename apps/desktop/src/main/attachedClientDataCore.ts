@@ -214,15 +214,16 @@ export function resolveAttachedClientDataPlan(input: AttachedClientDataInput): A
   });
 }
 
-export function prepareAttachedClientDataDir(input: AttachedClientDataInput): AttachedClientDataLayout | null {
-  const plan = resolveAttachedClientDataPlan(input);
-  if (!plan) return null;
-  const firstServiceConnection = input.unattendedService && !existsSync(plan.root);
-  const root = ensureIsolatedChildDir(plan.parent, plan.name, plan.profileDir, input.platform);
-  const sessionDataDir = ensureIsolatedChildDir(root, 'session', plan.profileDir, input.platform);
-  const crashDumpsDir = ensureIsolatedChildDir(root, 'Crashpad', plan.profileDir, input.platform);
+export function ensureAttachedClientDataDirs(
+  plan: AttachedClientDataPlan,
+  platform: NodeJS.Platform,
+): AttachedClientDataLayout {
+  const firstServiceConnection = plan.unattendedService && !existsSync(plan.root);
+  const root = ensureIsolatedChildDir(plan.parent, plan.name, plan.profileDir, platform);
+  const sessionDataDir = ensureIsolatedChildDir(root, 'session', plan.profileDir, platform);
+  const crashDumpsDir = ensureIsolatedChildDir(root, 'Crashpad', plan.profileDir, platform);
   return Object.freeze({
-    ...(input.unattendedService ? { unattendedService: true as const } : {}),
+    ...(plan.unattendedService ? { unattendedService: true as const } : {}),
     ...(firstServiceConnection ? { firstServiceConnection: true as const } : {}),
     profileDir: plan.profileDir,
     scope: plan.scope,
@@ -230,6 +231,12 @@ export function prepareAttachedClientDataDir(input: AttachedClientDataInput): At
     sessionDataDir,
     crashDumpsDir,
   });
+}
+
+export function prepareAttachedClientDataDir(input: AttachedClientDataInput): AttachedClientDataLayout | null {
+  const plan = resolveAttachedClientDataPlan(input);
+  if (!plan) return null;
+  return ensureAttachedClientDataDirs(plan, input.platform);
 }
 
 export function applyAttachedClientElectronPaths(

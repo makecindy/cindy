@@ -44,7 +44,8 @@
     "ROUTINES_WAITING": "部分夥伴的舊版例行任務尚未轉成自動化，Cindy 暫未切換到背景服務，任務與資料都保留在原處。請重新開啟 Cindy 再試一次。若仍看到這則提示，請將下方的夥伴名單傳給支援團隊。",
     "WINDOW_DATA_COPY_FAILED": "未能帶入原來的視窗資料（內嵌瀏覽器登入、介面設定、草稿與視窗位置等）。原目錄裡的資料完好無損。可以重試，或先不帶過去直接開啟 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重試",
-    "WINDOW_DATA_COPY_SKIP": "先不帶過去"
+    "WINDOW_DATA_COPY_SKIP": "先不帶過去",
+    "WINDOW_DATA_COPY_CANCEL": "結束"
   },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",

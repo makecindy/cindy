@@ -44,7 +44,8 @@
     "ROUTINES_WAITING": "一部の仲間の旧ルーティンが自動化にまだ変換されていないため、Cindy はバックグラウンドサービスに切り替わっていません。ルーティンとデータは元のまま残っています。Cindy を開き直して、もう一度お試しください。このメッセージが再び表示される場合は、下記の仲間の名前をサポートチームに送ってください。",
     "WINDOW_DATA_COPY_FAILED": "元のウィンドウデータ（内蔵ブラウザのログイン、画面設定、下書き、ウィンドウ位置など）をコピーできませんでした。元のフォルダのデータはそのまま残っています。再試行するか、コピーせずに Cindy を開くことができます。",
     "WINDOW_DATA_COPY_RETRY": "再試行",
-    "WINDOW_DATA_COPY_SKIP": "コピーせずに続行"
+    "WINDOW_DATA_COPY_SKIP": "コピーせずに続行",
+    "WINDOW_DATA_COPY_CANCEL": "終了"
   },
   "antigravityVerification": {
     "title": "Google アカウントの確認",

@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
@@ -24,6 +24,7 @@ import {
 } from '../attachedClientDataCore.js';
 import {
   copyAttachedWindowDataOnce,
+  formatWindowDataCopyErrorCode,
   runAttachedWindowDataStartupCopy,
   stripHandoverResultArg,
   WINDOW_DATA_BROWSER_PARTITION_REL,
@@ -460,9 +461,100 @@ describe('attachedWindowDataCopyCore', () => {
     })).rejects.toThrow(AdmissionError);
     expect(admissionDialog).not.toHaveBeenCalled();
 
-    expect(await promptAttachedWindowDataCopyFailure({ showMessageBox: async () => ({ response: 0, checkboxChecked: false }) }, (k) => k)).toBe('retry');
+    let capturedOptions: { buttons?: string[]; cancelId?: number; defaultId?: number } | undefined;
+    expect(await promptAttachedWindowDataCopyFailure({
+      showMessageBox: async (opts) => {
+        capturedOptions = 'buttons' in opts ? opts : undefined;
+        return { response: 0, checkboxChecked: false };
+      },
+    }, (k) => k)).toBe('retry');
+    expect(capturedOptions?.buttons).toEqual([
+      'profileHandover.WINDOW_DATA_COPY_RETRY',
+      'profileHandover.WINDOW_DATA_COPY_SKIP',
+      'profileHandover.WINDOW_DATA_COPY_CANCEL',
+    ]);
+    expect(capturedOptions?.cancelId).toBe(2);
+    expect((capturedOptions?.cancelId ?? -1) < (capturedOptions?.buttons?.length ?? 0)).toBe(true);
     expect(await promptAttachedWindowDataCopyFailure({ showMessageBox: async () => ({ response: 1, checkboxChecked: false }) }, (k) => k)).toBe('skip');
     expect(await promptAttachedWindowDataCopyFailure({ showMessageBox: async () => ({ response: 2, checkboxChecked: false }) }, (k) => k)).toBe('abort');
+
+    expect(formatWindowDataCopyErrorCode(Object.assign(new Error('EACCES: permission denied, open /Users/alice/IndexedDB/https_bank.example'), { code: 'EACCES' }))).toBe('EACCES');
+    expect(formatWindowDataCopyErrorCode(new Error('/Users/alice/secret'))).toBe('UNKNOWN');
+    expect(formatWindowDataCopyErrorCode({ code: '../bad/path' })).toBe('UNKNOWN');
+  });
+
+  it('serializes concurrent skip against an active copy and reclaims stale dead-PID copy locks', async () => {
+    const root = mkRoot('cindy-wcopy-lock-');
+    const appDataDir = path.join(root, 'appData');
+    const profileDir = path.join(appDataDir, 'Cindy');
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(profileDir, 'window-state.json'), '{"x":77}');
+
+    const plan = resolveAttachedClientDataPlan({
+      appDataDir,
+      profileDir,
+      region: 'global',
+      platform: 'darwin',
+      sameDirectoryCutover: true,
+    })!;
+
+    const lockDir = path.join(plan.parent, `.${plan.name}.copy-lock`);
+    mkdirSync(lockDir, { mode: 0o700 });
+    writeFileSync(path.join(lockDir, 'pid'), '99999999', 'utf8');
+
+    const staleRecovered = await runAttachedWindowDataStartupCopy({
+      plan,
+      platform: 'darwin',
+      isCloudGuest: () => false,
+      onWarn: () => {},
+      prepareDialog: async () => () => {},
+      promptChoice: async () => 'abort',
+      createEmptyTarget: () => {},
+      lockPollMs: 5,
+    });
+    expect(staleRecovered).toBe('continue');
+    expect(existsSync(lockDir)).toBe(false);
+    expect(readFileSync(path.join(plan.root, 'window-state.json'), 'utf8')).toBe('{"x":77}');
+
+    rmSync(plan.root, { recursive: true, force: true });
+    let releaseOtherCopy: () => void = () => {};
+    const otherCopyStarted = new Promise<void>((resolve) => {
+      releaseOtherCopy = resolve;
+    });
+    const emptyTargetSpy = vi.fn();
+    let skipWaitPolls = 0;
+
+    const skipOutcome = await runAttachedWindowDataStartupCopy({
+      plan,
+      platform: 'darwin',
+      isCloudGuest: () => false,
+      onWarn: () => {},
+      prepareDialog: async () => () => {},
+      promptChoice: async () => {
+        mkdirSync(lockDir, { mode: 0o700 });
+        writeFileSync(path.join(lockDir, 'pid'), String(process.pid), 'utf8');
+        releaseOtherCopy();
+        return 'skip';
+      },
+      createEmptyTarget: emptyTargetSpy,
+      retryDelaysMs: [],
+      lockPollMs: 5,
+      sleep: async () => {
+        skipWaitPolls += 1;
+        await otherCopyStarted;
+        if (skipWaitPolls === 2) {
+          copyAttachedWindowDataOnce(plan, { platform: 'darwin' });
+          rmSync(lockDir, { recursive: true, force: true });
+        }
+      },
+      copy: () => { throw Object.assign(new Error('transient fail'), { code: 'EIO' }); },
+    });
+
+    expect(skipOutcome).toBe('relaunch');
+    expect(skipWaitPolls).toBeGreaterThanOrEqual(2);
+    expect(emptyTargetSpy).not.toHaveBeenCalled();
+    expect(readFileSync(path.join(plan.root, 'window-state.json'), 'utf8')).toBe('{"x":77}');
+    expect(existsSync(lockDir)).toBe(false);
   });
 
   it('publishes cleanly under concurrent startup race and slow-fs without leaving partial targets or temp dirs', async () => {
@@ -475,9 +567,9 @@ describe('attachedWindowDataCopyCore', () => {
     seedLegacyDesktopProfile(profileDir, outsideFile);
 
     const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-    const coreModule = path.resolve(moduleDir, '../attachedWindowDataCopyCore.ts');
-    const clientModule = path.resolve(moduleDir, '../attachedClientDataCore.ts');
-    const slowFsLoader = path.resolve(moduleDir, '../../../../host/src/loaders/test-slow-fs.ts');
+    const coreModule = pathToFileURL(path.resolve(moduleDir, '../attachedWindowDataCopyCore.ts')).href;
+    const clientModule = pathToFileURL(path.resolve(moduleDir, '../attachedClientDataCore.ts')).href;
+    const slowFsLoader = pathToFileURL(path.resolve(moduleDir, '../../../../host/src/loaders/test-slow-fs.ts')).href;
     const script = [
       `import { resolveAttachedClientDataPlan } from ${JSON.stringify(clientModule)};`,
       `import { copyAttachedWindowDataOnce } from ${JSON.stringify(coreModule)};`,

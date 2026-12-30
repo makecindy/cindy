@@ -12,6 +12,7 @@ export async function promptAttachedWindowDataCopyFailure(
     buttons: [
       t('profileHandover.WINDOW_DATA_COPY_RETRY'),
       t('profileHandover.WINDOW_DATA_COPY_SKIP'),
+      t('profileHandover.WINDOW_DATA_COPY_CANCEL'),
     ],
     defaultId: 0,
     cancelId: 2,

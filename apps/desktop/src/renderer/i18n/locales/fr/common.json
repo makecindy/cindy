@@ -44,7 +44,8 @@
     "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous.",
     "WINDOW_DATA_COPY_FAILED": "Impossible de copier les anciennes données de fenêtre (connexions du navigateur intégré, réglages d’interface, brouillons et positions de fenêtre). Les fichiers d’origine restent intacts. Vous pouvez réessayer ou ouvrir Cindy sans les copier.",
     "WINDOW_DATA_COPY_RETRY": "Réessayer",
-    "WINDOW_DATA_COPY_SKIP": "Continuer sans copier"
+    "WINDOW_DATA_COPY_SKIP": "Continuer sans copier",
+    "WINDOW_DATA_COPY_CANCEL": "Quitter"
   },
   "antigravityVerification": {
     "title": "Validez votre compte Google",

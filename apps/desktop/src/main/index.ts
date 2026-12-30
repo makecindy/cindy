@@ -26,11 +26,16 @@ import { acquirePendingBetaProfile } from './betaRecoveryAdmission.js';
 import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope } from './host-cutover-launch.js';
 import {
   applyAttachedClientElectronPaths,
+  ensureAttachedClientDataDirs,
   prepareAttachedClientDataDir,
   resolveAttachedClientDataPlan,
   type AttachedClientDataLayout,
 } from './attachedClientDataCore.js';
-import { runAttachedWindowDataStartupCopy, stripHandoverResultArg } from './attachedWindowDataCopyCore.js';
+import {
+  formatWindowDataCopyErrorCode,
+  runAttachedWindowDataStartupCopy,
+  stripHandoverResultArg,
+} from './attachedWindowDataCopyCore.js';
 import { promptAttachedWindowDataCopyFailure } from './attachedWindowDataCopyPrompt.js';
 import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
@@ -237,8 +242,7 @@ async function startDesktop(): Promise<void> {
                 platform: process.platform,
                 isCloudGuest: () => isUnattendedCloudGuest(),
                 onWarn: (message, error) => {
-                  const detail = error instanceof Error ? error.message : String(error);
-                  stderr.write(`[cindy] ${message}: ${detail}\n`);
+                  stderr.write(`[cindy] ${message}: code=${formatWindowDataCopyErrorCode(error)}\n`);
                 },
                 prepareDialog: async () => {
                   let promptDir: string;
@@ -258,7 +262,7 @@ async function startDesktop(): Promise<void> {
                   return promptAttachedWindowDataCopyFailure(dialog, t);
                 },
                 createEmptyTarget: () => {
-                  prepareAttachedClientDataDir(attachedInput);
+                  ensureAttachedClientDataDirs(plan, process.platform);
                 },
               });
             } catch (error) {

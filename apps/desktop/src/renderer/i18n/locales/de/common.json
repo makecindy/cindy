@@ -44,7 +44,8 @@
     "ROUTINES_WAITING": "Einige Freunde haben noch ältere Routinen, die nicht in Automatisierungen umgewandelt wurden. Cindy hat daher noch nicht zum Hintergrunddienst gewechselt. Deine Routinen und Daten sind unverändert. Öffne Cindy erneut, um es noch einmal zu versuchen. Erscheint die Meldung wieder, sende die unten genannten Freunde an den Support.",
     "WINDOW_DATA_COPY_FAILED": "Die bisherigen Fensterdaten (Anmeldungen im integrierten Browser, Oberflächeneinstellungen, Entwürfe und Fensterpositionen) konnten nicht kopiert werden. Die Originaldateien bleiben unverändert. Du kannst es erneut versuchen oder Cindy ohne Kopieren öffnen.",
     "WINDOW_DATA_COPY_RETRY": "Erneut versuchen",
-    "WINDOW_DATA_COPY_SKIP": "Ohne Kopieren fortfahren"
+    "WINDOW_DATA_COPY_SKIP": "Ohne Kopieren fortfahren",
+    "WINDOW_DATA_COPY_CANCEL": "Beenden"
   },
   "antigravityVerification": {
     "title": "Google-Konto bestätigen",

@@ -44,7 +44,8 @@
     "ROUTINES_WAITING": "일부 동반자의 이전 루틴이 아직 자동화로 전환되지 않아 Cindy가 백그라운드 서비스로 전환하지 않았습니다. 루틴과 데이터는 그대로 남아 있습니다. Cindy를 다시 열어 한 번 더 시도하세요. 이 메시지가 다시 표시되면 아래 동반자 이름을 지원팀에 보내세요.",
     "WINDOW_DATA_COPY_FAILED": "이전 창 데이터(내장 브라우저 로그인, 화면 설정, 임시 저장, 창 위치 등)를 복사하지 못했습니다. 원래 폴더의 데이터는 그대로 남아 있습니다. 다시 시도하거나 복사하지 않고 Cindy를 열 수 있습니다.",
     "WINDOW_DATA_COPY_RETRY": "다시 시도",
-    "WINDOW_DATA_COPY_SKIP": "복사하지 않고 계속"
+    "WINDOW_DATA_COPY_SKIP": "복사하지 않고 계속",
+    "WINDOW_DATA_COPY_CANCEL": "종료"
   },
   "antigravityVerification": {
     "title": "Google 계정 확인",

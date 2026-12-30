@@ -44,7 +44,8 @@
     "ROUTINES_WAITING": "有同伴之旧常务未转为自运，Cindy 故未移至后台服务，诸务与资料皆存原处。请重开 Cindy 再试。若仍见此示，请将下列同伴之名送交支援。",
     "WINDOW_DATA_COPY_FAILED": "未能携入旧窗资料（内嵌浏览器登录、界面设置、草稿与窗位等）。原处资料无损。可重试，或暂不携入而径启 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重试",
-    "WINDOW_DATA_COPY_SKIP": "暂不携入"
+    "WINDOW_DATA_COPY_SKIP": "暂不携入",
+    "WINDOW_DATA_COPY_CANCEL": "退"
   },
   "antigravityVerification": {
     "title": "验 Google 账户",
