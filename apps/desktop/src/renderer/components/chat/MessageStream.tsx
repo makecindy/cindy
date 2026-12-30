@@ -2576,7 +2576,8 @@ export function buildMessageStreamRenderProjection({
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
         isLocalMessage: row => row === pendingTool || isEphemeralHistoryRow(row),
-        placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable',
+        placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable' || row.systemCardType === 'compact',
+        preserveWorkDetailAnchor: row => row.systemCardType === 'compact',
         isLocalUser: (row) =>
           row.role === 'user' &&
           (row.isPendingPersist === true ||

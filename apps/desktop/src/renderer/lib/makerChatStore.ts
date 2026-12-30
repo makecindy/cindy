@@ -7901,6 +7901,7 @@ export function handleStreamEvent(
       ) {
         nextState = applyBackgroundStatus(state, { contextTokens: postTokens, contextWindow });
       }
+      const createdAt = resolveCompactBoundaryCreatedAt(event.sessionId, nextState.messages);
       return {
         ...nextState,
         messages: [
@@ -7913,7 +7914,7 @@ export function handleStreamEvent(
             systemCardType: 'compact',
             isLocalSystemCard: true,
             systemCardData: data as unknown as Record<string, unknown>,
-            createdAt: new Date().toISOString(),
+            createdAt,
           },
         ],
       };
@@ -7931,6 +7932,45 @@ export function handleStreamEvent(
     return clearCompactingAgentStatus(reduced, compactingFallbackStatus);
   }
   return reduced;
+}
+
+function resolveCompactBoundaryCreatedAt(
+  sessionId: string,
+  messages: readonly ChatMessage[],
+): string {
+  if (!isRemoteSession(sessionId) && !isRemoteSessionSticky(sessionId)) {
+    return new Date().toISOString();
+  }
+  let latestHostMs = 0;
+  const snapshot = getRemoteHistoryView(sessionId)?.getSnapshot();
+  if (snapshot?.ready) {
+    const snapshotEndMs = historyViewEndMs({ items: snapshot.items });
+    if (Number.isFinite(snapshotEndMs) && snapshotEndMs > latestHostMs) {
+      latestHostMs = snapshotEndMs;
+    }
+  }
+  for (const row of messages) {
+    if (row.isLocalSystemCard || row.isPendingPersist || row.remoteToolReceipt) continue;
+    const hostTimestampMs =
+      row.role === 'thinking' && typeof row.thinkingStartedAt === 'number' && Number.isFinite(row.thinkingStartedAt)
+        ? row.thinkingStartedAt + (typeof row.thinkingDurationMs === 'number' && Number.isFinite(row.thinkingDurationMs) ? Math.max(0, row.thinkingDurationMs) : 0)
+        : row.id
+          ? messageTime(row.createdAt)
+          : Number.NaN;
+    if (Number.isFinite(hostTimestampMs) && hostTimestampMs > latestHostMs) {
+      latestHostMs = hostTimestampMs;
+    }
+  }
+  if (latestHostMs <= 0) return new Date().toISOString();
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const row = messages[index];
+    if (row.isLocalSystemCard) continue;
+    if (row.id) break;
+    if (row.role === 'assistant' && !row.systemCardType && row.content.trim().length > 0) {
+      return new Date().toISOString();
+    }
+  }
+  return new Date(latestHostMs + 1).toISOString();
 }
 
 function matchesFallbackCompactClientId(clientId: string, fallbackPrefix: string): boolean {

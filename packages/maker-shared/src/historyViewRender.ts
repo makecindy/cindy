@@ -34,6 +34,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   isLocalUser?(message: T): boolean;
   isLocalMessage?(message: T): boolean;
   placeBeforeLaterWork?(message: T): boolean;
+  preserveWorkDetailAnchor?(message: T): boolean;
   structure: {
     placeholder(summary: HistoryWorkSummary): T;
     children(item: TItem): readonly TItem[] | undefined;
@@ -157,28 +158,56 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   }
   const renderedIds = new Set(rows.map((row) => row.clientId));
   let beforeClientId: string | undefined;
+  const anchoredBefore = new Map<string, string>();
+  const laterLiveRowsByLocal = new Map<string, T[]>();
+  const trailingNonLocal: T[] = [];
   for (let index = orderedLiveMessages.length - 1; index >= 0; index--) {
     const row = orderedLiveMessages[index];
     if (renderedIds.has(row.clientId)) {
       beforeClientId = row.clientId;
+      trailingNonLocal.length = 0;
     } else if (isLocal(row)) {
       const before = beforeClientId === undefined ? -1 : rows.findIndex((item) => item.clientId === beforeClientId);
       rows.splice(before < 0 ? rows.length : before, 0, row);
       renderedIds.add(row.clientId);
+      if (beforeClientId !== undefined) anchoredBefore.set(row.clientId, beforeClientId);
+      if (trailingNonLocal.length > 0) laterLiveRowsByLocal.set(row.clientId, [...trailingNonLocal]);
       beforeClientId = row.clientId;
+    } else {
+      trailingNonLocal.push(row);
     }
   }
   if (options.placeBeforeLaterWork && references.size > 0) {
+    let precedingNonWorkClientId: string | undefined;
     for (const row of orderedLiveMessages) {
+      if (renderedIds.has(row.clientId) && !isLocal(row) && !references.has(row.clientId)) {
+        precedingNonWorkClientId = row.clientId;
+      }
       if (!isLocal(row) || !options.placeBeforeLaterWork(row)) continue;
       const current = rows.findIndex(item => item.clientId === row.clientId);
+      if (current < 0) continue;
+      const preserveInline = options.preserveWorkDetailAnchor?.(row) === true;
+      const anchoredId = anchoredBefore.get(row.clientId);
+      if (preserveInline && anchoredId !== undefined && references.has(anchoredId)) continue;
+      const minIndex = precedingNonWorkClientId === undefined
+        ? -1
+        : rows.findIndex(item => item.clientId === precedingNonWorkClientId);
       const time = Date.parse(row.createdAt);
-      const beforeWork = rows.findIndex((item, index) => {
-        if (index >= current || sourceIds.has(item.clientId)) return false;
-        const summary = references.get(item.clientId);
-        return summary && !snapshot.expanded.has(summary.key) && time < summary.endedAtMs;
+      const laterLiveRows = laterLiveRowsByLocal.get(row.clientId) ?? [];
+      const beforeWork = findWorkPlacementIndex({
+        rows,
+        current,
+        minIndex,
+        time,
+        laterLiveRows,
+        preserveInline,
+        isLocal,
+        sourceIds,
+        references,
+        placeholders,
+        expanded: snapshot.expanded,
       });
-      if (beforeWork >= 0) {
+      if (beforeWork >= 0 && beforeWork < current) {
         const [moved] = rows.splice(current, 1);
         rows.splice(beforeWork, 0, moved);
       }
@@ -244,4 +273,97 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     });
   };
   return options.build(rows, options.streaming, historyArtifactsFor(snapshot), partialWorkBySourceId).map(bind);
+}
+
+function isFoldableWorkRole(role: string): boolean {
+  return role === 'thinking' || role === 'tool_use' || role === 'tool_result';
+}
+
+function summaryMatchesLiveRow<T extends HistoryMessageSource>(
+  summary: HistoryWorkSummary,
+  row: T,
+): boolean {
+  if (summary.anchorClientId === row.clientId) return true;
+  if (summary.lastMessageId === row.id || summary.lastMessageId === row.clientId) return true;
+  if (summary.firstMessageId === row.id || summary.firstMessageId === row.clientId) return true;
+  if (summary.liveMessageIds?.includes(row.clientId) === true) return true;
+  return summary.lines?.some(
+    (line) => line.key === row.clientId || line.key.startsWith(`${row.clientId}:action:`),
+  ) === true;
+}
+
+function findWorkPlacementIndex<T extends HistoryMessageSource>({
+  rows,
+  current,
+  minIndex,
+  time,
+  laterLiveRows,
+  preserveInline,
+  isLocal,
+  sourceIds,
+  references,
+  placeholders,
+  expanded,
+}: {
+  rows: readonly T[];
+  current: number;
+  minIndex: number;
+  time: number;
+  laterLiveRows: readonly T[];
+  preserveInline: boolean;
+  isLocal: (row: T) => boolean;
+  sourceIds: ReadonlySet<string>;
+  references: ReadonlyMap<string, HistoryWorkSummary>;
+  placeholders: ReadonlySet<string>;
+  expanded: ReadonlySet<string>;
+}): number {
+  if (!preserveInline) {
+    return rows.findIndex((item, index) => {
+      if (index <= minIndex || index >= current || sourceIds.has(item.clientId)) return false;
+      const summary = references.get(item.clientId);
+      return summary !== undefined && !expanded.has(summary.key) && time < summary.endedAtMs;
+    });
+  }
+  const hasLaterWorkRow = laterLiveRows.some((later) => isFoldableWorkRole(later.role));
+  let contiguousWorkSummaryKey: string | undefined;
+  for (let index = current - 1; index > minIndex; index--) {
+    const item = rows[index];
+    if (sourceIds.has(item.clientId)) continue;
+    const summary = references.get(item.clientId);
+    if (summary) {
+      contiguousWorkSummaryKey = summary.key;
+      break;
+    }
+    if (!isLocal(item)) break;
+  }
+  const visitedSummaries = new Set<string>();
+  for (let index = minIndex + 1; index < current; index++) {
+    const item = rows[index];
+    if (sourceIds.has(item.clientId)) continue;
+    const summary = references.get(item.clientId);
+    if (!summary || visitedSummaries.has(summary.key)) continue;
+    visitedSummaries.add(summary.key);
+    const timeBeforeEnd = Number.isFinite(time) && time < summary.endedAtMs;
+    const matchesLaterLive = laterLiveRows.some((later) => summaryMatchesLiveRow(summary, later));
+    const matchesContiguousLaterWork = hasLaterWorkRow && summary.key === contiguousWorkSummaryKey;
+    if (!timeBeforeEnd && !matchesLaterLive && !matchesContiguousLaterWork) continue;
+    let hasDetailRows = false;
+    let inlineIndex = -1;
+    for (let cursor = index; cursor < current; cursor++) {
+      const candidate = rows[cursor];
+      if (sourceIds.has(candidate.clientId) || references.get(candidate.clientId) !== summary) continue;
+      if (placeholders.has(candidate.clientId)) continue;
+      hasDetailRows = true;
+      if (inlineIndex < 0 && Number.isFinite(time) && Date.parse(candidate.createdAt) > time) {
+        inlineIndex = cursor;
+      }
+    }
+    if (hasDetailRows) {
+      if (inlineIndex >= 0) return inlineIndex;
+      if (matchesLaterLive || matchesContiguousLaterWork) return index;
+      continue;
+    }
+    return index;
+  }
+  return -1;
 }

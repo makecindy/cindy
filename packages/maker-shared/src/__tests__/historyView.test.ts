@@ -1130,6 +1130,64 @@ describe('shared history view lifecycle', () => {
     view.setActive(false);
   });
 
+  it('places ephemeral work dividers before later folded work and preserves inline detail anchors', async () => {
+    type Message = HistoryMessageSource & { localDivider?: boolean };
+    const user = row(1, 'user', 'question');
+    const preWork = row(2, 'thinking', 'before compact');
+    const postWork = row(4, 'thinking', 'after compact');
+    const answer = row(6, 'assistant', 'done');
+    let source: Message[] = [user, preWork, postWork];
+    let details: Message[] = [preWork, postWork];
+    const view = new HistoryViewController<Message>({
+      page: async () => ({ version: 1, items: projectHistoryView(source, true), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages: details, hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    const render = (liveMessages: Message[]) => renderHistoryView<Message, string>({
+      view, snapshot: view.getSnapshot(), liveMessages, streaming: true,
+      isLocalMessage: (message) => message.localDivider === true,
+      placeBeforeLaterWork: (message) => message.localDivider === true,
+      preserveWorkDetailAnchor: (message) => message.localDivider === true,
+      build: (rows) => rows.map((message) => message.clientId),
+      structure: {
+        placeholder: (summary) => ({
+          id: summary.firstMessageId,
+          clientId: summary.anchorClientId ?? summary.key,
+          role: 'thinking',
+          content: '',
+          createdAt: new Date(summary.startedAtMs).toISOString(),
+        }),
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    try {
+      await view.refresh();
+      const divider: Message = { ...row(3, 'assistant', ''), clientId: 'compact-1', localDivider: true };
+      const skewedDivider: Message = { ...row(90, 'assistant', ''), clientId: 'compact-skewed', localDivider: true };
+      expect(render([preWork, divider, postWork])).toEqual(['c1', 'compact-1', 'c2']);
+      expect(render([preWork, skewedDivider, postWork])).toEqual(['c1', 'compact-skewed', 'c2']);
+
+      const summary = historyWorkSummaries(view.getSnapshot().items)[0];
+      view.setExpanded(summary.key, true);
+      await view.loadDetails(summary);
+      expect(render([preWork, divider, postWork])).toEqual(['c1', 'c2', 'compact-1', 'c4']);
+      expect(render([preWork, divider])).toEqual(['c1', 'c2', 'compact-1', 'c4']);
+
+      view.setExpanded(summary.key, false);
+      expect(render([preWork, divider, postWork])).toEqual(['c1', 'c2', 'compact-1', 'c4']);
+
+      source = [user, preWork, postWork, answer];
+      details = [preWork, postWork];
+      await view.refresh();
+      const laggingPostAnswer: Message = { ...row(2, 'assistant', ''), clientId: 'compact-after-answer', localDivider: true };
+      expect(render([user, answer, laggingPostAnswer])).toEqual(['c1', 'c2', 'c4', 'c6', 'compact-after-answer']);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it('preserves current local user bubbles, source authority and store order despite clock skew', async () => {
     type Message = HistoryMessageSource & { isPendingPersist?: boolean; blockedByGhost?: boolean };
     const source = [row(1, 'user', 'kept'), row(10, 'assistant', 'answer'), row(11, 'user', 'persisted rewrite')];

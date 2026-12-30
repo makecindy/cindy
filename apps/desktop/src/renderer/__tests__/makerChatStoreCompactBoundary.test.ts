@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { EMPTY_SESSION_STATE, handleStreamEvent, type ChatMessage } from '@/lib/makerChatStore';
 
 const SESSION_ID = 'compact-boundary-session';
@@ -352,5 +353,59 @@ describe('handleStreamEvent compact boundary identity', () => {
     expect(afterReplayedBoundary).toBe(compactingWithPriorBoundary);
     expect(afterReplayedBoundary.agentStatus.status).toBe('Compacting...');
     expect(afterReplayedBoundary.agentStatus.manualCompact).toBe(true);
+  });
+
+  it('aligns remote compact_boundary createdAt with host timestamps despite local clock skew', () => {
+    const remoteSessionId = 'remote-compact-clock-skew';
+    const hostMs = Date.parse('2026-09-08T00:00:05.000Z');
+    const viewerAheadMs = Date.parse('2026-09-08T00:02:00.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(viewerAheadMs);
+    remoteProjectsStore.setDeviceSessions('remote-host', 'Host', [{
+      id: remoteSessionId,
+      title: 'Remote ACP',
+      workingDir: '/work',
+      agentKind: 'acp',
+      createdAt: '2026-09-08T00:00:00.000Z',
+      updatedAt: '2026-09-08T00:00:05.000Z',
+    } as never]);
+    try {
+      const state = {
+        ...EMPTY_SESSION_STATE,
+        isStreaming: true,
+        messages: [
+          {
+            id: 'srv-user-1',
+            clientId: 'user-1',
+            role: 'user' as const,
+            content: 'Continue long task',
+            createdAt: '2026-09-08T00:00:01.000Z',
+          },
+          {
+            clientId: 'think-1',
+            role: 'thinking' as const,
+            content: 'Inspecting workspace',
+            isStreaming: false,
+            thinkingStartedAt: hostMs - 1000,
+            thinkingDurationMs: 1000,
+            createdAt: '2026-09-08T00:00:04.000Z',
+          },
+        ],
+      };
+      const afterCompact = handleStreamEvent(state, {
+        ...compactEvent('remote-boundary-1'),
+        sessionId: remoteSessionId,
+      });
+      const divider = afterCompact.messages.at(-1)!;
+      expect(divider.systemCardType).toBe('compact');
+      expect(Date.parse(divider.createdAt ?? '')).toBe(hostMs + 1);
+      expect(Date.parse(divider.createdAt ?? '')).toBeLessThan(Date.parse('2026-09-08T00:00:06.000Z'));
+
+      const localAfterCompact = handleStreamEvent(state, compactEvent('local-boundary-1'));
+      expect(Date.parse(localAfterCompact.messages.at(-1)!.createdAt ?? '')).toBe(viewerAheadMs);
+    } finally {
+      vi.useRealTimers();
+      remoteProjectsStore.removeDevice('remote-host');
+    }
   });
 });
