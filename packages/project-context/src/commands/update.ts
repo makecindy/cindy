@@ -5,6 +5,7 @@ import { findRepoRoot, getCurrentHead, getDiff, getDiffText } from '../git.js';
 import { loadConfig, migrateLegacyContextRoot, resolvePaths, resolveReadOnlyPaths } from '../config.js';
 import { buildIgnoreFilter } from '../ignore.js';
 import { readKnowledgeFile, writeKnowledgeFile } from '../knowledge.js';
+import { acquireLock } from '../lock.js';
 import {
   findKnowledgeIdsForFile,
   findEntryById,
@@ -58,9 +59,10 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     );
   }
 
-  const lockHandle = options.checkOnly ? null : tryAcquireLock(paths.lockPath);
-  if (options.checkOnly ? fs.existsSync(paths.lockPath) : lockHandle === null) {
+  const lock = options.checkOnly ? null : await acquireLock(repoRoot, paths.lockPath);
+  if (options.checkOnly ? fs.existsSync(paths.lockPath) : !lock?.release) {
     console.log(chalk.dim('update: another instance is running (lock held). Skipping.'));
+    if (lock?.hint) console.log(chalk.dim(lock.hint));
     return {
       updated: [],
       staled: [],
@@ -247,7 +249,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
 
     return { updated, staled, readOnlySkipped, uncoveredFiles, skippedNoChange: false };
   } finally {
-    releaseLock(paths.lockPath, lockHandle);
+    lock?.release?.();
   }
 }
 
@@ -271,27 +273,5 @@ function bumpAllSyncedCommits(modulesDir: string, concernsDir: string, head: str
       knowledge.frontmatter.last_synced_commit = head;
       writeKnowledgeFile(filePath, knowledge.frontmatter, knowledge.body);
     }
-  }
-}
-
-function tryAcquireLock(lockPath: string): number | null {
-  try {
-    return fs.openSync(lockPath, 'wx');
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return null;
-    throw err;
-  }
-}
-
-function releaseLock(lockPath: string, handle: number | null): void {
-  if (handle == null) return;
-  try {
-    fs.closeSync(handle);
-  } catch {
-  }
-  try {
-    fs.unlinkSync(lockPath);
-  } catch {
   }
 }

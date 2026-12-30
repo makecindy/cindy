@@ -4,6 +4,7 @@ import chalk from 'chalk';
 import { findRepoRoot } from '../git.js';
 import { loadConfig, migrateLegacyContextRoot, resolvePaths, resolveReadOnlyPaths } from '../config.js';
 import { readKnowledgeFile, writeKnowledgeFile } from '../knowledge.js';
+import { acquireLock } from '../lock.js';
 import { readManifest, rebuildManifestFromDisk, writeManifest } from '../manifest.js';
 import { makeAdapter } from '../adapters/factory.js';
 import type { AgentAdapter } from '../adapters/types.js';
@@ -112,10 +113,11 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
     }
   };
 
-  const lockHandle = checkOnly ? null : tryAcquireLock(paths.lockPath);
+  const lock = checkOnly ? null : await acquireLock(repoRoot, paths.lockPath);
   try {
-    if (checkOnly ? fs.existsSync(paths.lockPath) : lockHandle === null) {
+    if (checkOnly ? fs.existsSync(paths.lockPath) : !lock?.release) {
       console.log(chalk.dim('refresh: another instance is running (lock held). Skipping.'));
+      if (lock?.hint) console.log(chalk.dim(lock.hint));
       return { refreshed: [], skipped: [], failed: [] };
     }
 
@@ -141,7 +143,7 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
     writeManifest(paths.manifestPath, rebuildManifestFromDisk(paths));
     writeToc(paths);
   } finally {
-    releaseLock(paths.lockPath, lockHandle);
+    lock?.release?.();
   }
 
   console.log('');
@@ -223,26 +225,4 @@ async function runWithConcurrency<T>(
   };
   const lanes = Array.from({ length: Math.min(concurrency, items.length) }, () => pump());
   await Promise.all(lanes);
-}
-
-function tryAcquireLock(lockPath: string): number | null {
-  try {
-    return fs.openSync(lockPath, 'wx');
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return null;
-    throw err;
-  }
-}
-
-function releaseLock(lockPath: string, handle: number | null): void {
-  if (handle == null) return;
-  try {
-    fs.closeSync(handle);
-  } catch {
-  }
-  try {
-    fs.unlinkSync(lockPath);
-  } catch {
-  }
 }

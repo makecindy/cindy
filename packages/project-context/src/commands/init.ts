@@ -5,6 +5,7 @@ import { findRepoRoot, getCurrentHead } from '../git.js';
 import { loadConfig, migrateLegacyContextRoot, resolvePaths, writeDefaultConfigIfMissing } from '../config.js';
 import { discoverModules, defaultCoversForPath } from '../discovery.js';
 import { createSkeletonBody, makeFrontmatter, writeKnowledgeFile } from '../knowledge.js';
+import { acquireLock } from '../lock.js';
 import { rebuildManifestFromDisk, writeManifest } from '../manifest.js';
 import { writeToc } from '../toc.js';
 
@@ -30,9 +31,9 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
   const paths = resolvePaths(repoRoot);
 
   fs.mkdirSync(paths.contextDir, { recursive: true });
-  const lockHandle = tryAcquireLock(paths.lockPath);
-  if (lockHandle === null) {
-    throw new Error('init: another instance is running (lock held).');
+  const lock = await acquireLock(repoRoot, paths.lockPath);
+  if (!lock.release) {
+    throw new Error(['init: another instance is running (lock held).', lock.hint].filter(Boolean).join(' '));
   }
 
   const created: string[] = [];
@@ -97,7 +98,7 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
     writeManifest(paths.manifestPath, entries);
     tocResult = writeToc(paths);
   } finally {
-    releaseLock(paths.lockPath, lockHandle);
+    lock.release();
   }
 
   console.log(chalk.bold(`project-context init`));
@@ -149,28 +150,4 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
   }
 
   return { created, skipped, orphans, pruned, configCreated, bootstrapAttempted };
-}
-
-function tryAcquireLock(lockPath: string): number | null {
-  try {
-    return fs.openSync(lockPath, 'wx');
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return null;
-    throw err;
-  }
-}
-
-function releaseLock(lockPath: string, handle: number | null): void {
-  if (handle == null) return;
-  try {
-    fs.closeSync(handle);
-  } catch {
-    void 0;
-  }
-  try {
-    fs.unlinkSync(lockPath);
-  } catch {
-    void 0;
-  }
 }
