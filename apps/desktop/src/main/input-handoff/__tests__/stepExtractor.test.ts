@@ -1782,9 +1782,9 @@ describe('logical field plans', () => {
     );
 
     it.each(['https://example.test/f', 'https://other.test/f'])(
-      'ignores button-only embedded web areas when splitting offscreen forms and picking main-page submits (%s)',
+      'ignores detached CJK button-only embedded web areas when splitting offscreen forms and picking main-page submits while keeping English iframe behavior (%s)',
       (iframeUrl) => {
-        for (const foreignButton of ['确认', '确定', '提交', '登录', '发送', 'Confirm', 'Submit']) {
+        for (const foreignButton of ['确认', '确定', '提交', '登录', '发送']) {
           const resetWithOffscreenPwd = extractStep(snapshot([
             node('0', 'AXWebArea', { url: 'https://example.test/reset', frame: [0, 60, 1200, 840] }),
             node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
@@ -1798,6 +1798,20 @@ describe('logical field plans', () => {
           expect(resetWithOffscreenPwd.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
         }
 
+        for (const foreignButton of ['Confirm', 'Submit']) {
+          const zhWithEnglishFrame = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/reset', frame: [0, 60, 1200, 840] }),
+            node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+            node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+            node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 200, 600, 80] }),
+            node('0.3.1', 'AXButton', { title: foreignButton, depth: 3, frame: [100, 220, 140, 36] }),
+            node('0.4', 'AXTextField', { title: '新密码', secure: true, frame: [100, 2000, 300, 30] }),
+            node('0.5', 'AXButton', { title: '登录', frame: [100, 2060, 140, 36] }),
+          ]));
+          expect(zhWithEnglishFrame.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '验证码']);
+          expect(zhWithEnglishFrame.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([foreignButton]);
+        }
+
         const enOffscreenPwd = extractStep(snapshot([
           node('0', 'AXWebArea', { url: 'https://example.test/reset', frame: [0, 60, 1200, 840] }),
           node('0.1', 'AXTextField', { title: 'Email', frame: [100, 100, 300, 30] }),
@@ -1807,8 +1821,8 @@ describe('logical field plans', () => {
           node('0.4', 'AXTextField', { title: 'New password', secure: true, frame: [100, 2000, 300, 30] }),
           node('0.5', 'AXButton', { title: 'Sign in', frame: [100, 2060, 140, 36] }),
         ]));
-        expect(enOffscreenPwd.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['Email', 'Verification code', 'New password']);
-        expect(enOffscreenPwd.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in']);
+        expect(enOffscreenPwd.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['Email', 'Verification code']);
+        expect(enOffscreenPwd.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Confirm']);
 
         const visibleWithMainLogin = extractStep(snapshot([
           node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
@@ -1887,11 +1901,14 @@ describe('logical field plans', () => {
           ['手机号', '确认', ['继续'], '继续'],
           ['手机号', '确认', ['发送验证码', '下一步'], '下一步'],
           ['验证码', '确认', ['发送验证码', '下一步'], '下一步'],
-          ['Phone', 'Confirm', ['Continue'], 'Continue'],
-          ['Phone', 'Confirm', ['Next'], 'Next'],
+          ['Phone', 'Confirm', ['Continue'], 'Confirm'],
+          ['Phone', 'Confirm', ['Next'], 'Confirm'],
+          ['手机号', 'Confirm', ['登录'], 'Confirm'],
+          ['Password', 'Next', ['Send code'], 'Next'],
           ['手机号', '确认', ['登录账号'], '登录账号'],
           ['手机号', '确认', ['同意用户协议并登录'], '同意用户协议并登录'],
           ['Phone', '下一步', ['Continue'], 'Continue'],
+          ['Phone', '提交', ['Continue with password'], 'Continue with password'],
           ['Phone', 'Submit', ['Continue with password'], 'Submit'],
           ['手机号', '提交', ['使用密码登录'], '提交'],
           ['Phone', 'Submit', ['Send code'], 'Submit'],
@@ -1908,6 +1925,52 @@ describe('logical field plans', () => {
           ]));
           expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([expected]);
         }
+      },
+    );
+
+    it.each(['https://example.test/f', 'https://other.test/f'])(
+      'keeps English button-only iframe behavior aligned with main while deferring detached CJK iframe buttons (%s)',
+      (iframeUrl) => {
+        const suffixedEnOverCjkFrame = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: 'Email', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: 'Password', secure: true, frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 200, 600, 80] }),
+          node('0.3.1', 'AXButton', { title: '确认', depth: 3, frame: [100, 220, 140, 36] }),
+          node('0.4', 'AXButton', { title: 'Sign in to Example', frame: [100, 320, 220, 36] }),
+        ]));
+        expect(suffixedEnOverCjkFrame.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in to Example']);
+
+        const phoneConfirmOffscreenNewsletter = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: 'Phone', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 80] }),
+          node('0.2.1', 'AXButton', { title: 'Confirm', depth: 3, frame: [100, 180, 140, 36] }),
+          node('0.3', 'AXTextField', { title: 'Newsletter', frame: [100, 2000, 300, 30] }),
+          node('0.4', 'AXButton', { title: 'Submit', frame: [100, 2060, 140, 36] }),
+        ]));
+        expect(phoneConfirmOffscreenNewsletter.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['Phone']);
+        expect(phoneConfirmOffscreenNewsletter.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Confirm']);
+
+        const zhPhoneCjkFrameOffscreenNewsletter = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 80] }),
+          node('0.2.1', 'AXButton', { title: '确认', depth: 3, frame: [100, 180, 140, 36] }),
+          node('0.3', 'AXTextField', { title: '订阅邮箱', frame: [100, 2000, 300, 30] }),
+          node('0.4', 'AXButton', { title: '提交', frame: [100, 2060, 140, 36] }),
+        ]));
+        expect(zhPhoneCjkFrameOffscreenNewsletter.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '订阅邮箱']);
+        expect(zhPhoneCjkFrameOffscreenNewsletter.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['提交']);
+
+        const standaloneOrderSubmit = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/order', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 80] }),
+          node('0.2.1', 'AXButton', { title: '提交订单', depth: 3, frame: [100, 180, 140, 36] }),
+          node('0.3', 'AXButton', { title: '返回', frame: [100, 260, 140, 36] }),
+        ]));
+        expect(standaloneOrderSubmit.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['提交订单']);
       },
     );
 

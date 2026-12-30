@@ -570,6 +570,16 @@ function isInlineOtpSend(
   return false;
 }
 
+function isDetachedCjkButton(
+  control: ScreenControl,
+  fieldAreas: ReadonlySet<string>,
+  controlAreas?: ReadonlyMap<string, string>,
+): boolean {
+  const area = areaOf(control, controlAreas);
+  return control.kind === 'button' && !!area && fieldAreas.size > 0 && !fieldAreas.has(area) &&
+    /[\u4e00-\u9fff]/.test(control.label);
+}
+
 function primaryActionIndex(
   controls: ScreenControl[],
   away: ReadonlySet<string>,
@@ -618,50 +628,32 @@ function primaryActionIndex(
   const hasCodeFor = (control: ScreenControl) => lastAreaHasCode || areaHasCode(control);
   const lastInput = controls.reduce((last, control, i) =>
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
-  const fieldAreas = controlAreas?.size
-    ? new Set(controls.filter((control) => isOwnerField(control) && !away.has(control.id)).map((control) => areaOf(control, controlAreas)))
-    : undefined;
-  const isButtonOnlyFrame = (control: ScreenControl) => {
-    const area = areaOf(control, controlAreas);
-    return !!area && !!fieldAreas?.size && !fieldAreas.has(area);
+  const fieldAreas = new Set(controls
+    .filter((control) => isOwnerField(control) && !away.has(control.id))
+    .map((control) => areaOf(control, controlAreas)));
+  const choose = (allowed: (control: ScreenControl) => boolean): number => {
+    const find = (from: number, match: (control: ScreenControl) => boolean) =>
+      controls.findIndex((control, i) => i > from && i < end && allowed(control) && match(control));
+    if (lastField >= 0) {
+      const canEnd = (control: ScreenControl) => !hasCodeFor(control) || !isBareSendAction(control);
+      const exact = find(lastField, (control) => isExactFormEndAction(control) && canEnd(control));
+      if (exact >= 0) return exact;
+      const submit = find(lastField, (control) => isFormEndAction(control) && canEnd(control));
+      if (submit >= 0) return submit;
+    }
+    const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
+      isSubmitAction(control) && (!hasCodeFor(control) || (!isSendCodeHelper(control) && !isBareSendAction(control)));
+    const exactNext = find(lastInput, (control) =>
+      isCandidate(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
+      (lastAreaHasCode || /[\u4e00-\u9fff]/.test(control.label)));
+    if (exactNext >= 0) return exactNext;
+    const fallback = find(lastInput, isCandidate);
+    if (fallback >= 0) return fallback;
+    return find(lastField, (control) =>
+      hasCodeFor(control) && isBareSendAction(control) && !isSendCodeHelper(control));
   };
-  const own = (match: (control: ScreenControl, i: number) => boolean) =>
-    controls.findIndex((control, i) => match(control, i) && !isButtonOnlyFrame(control));
-  const ownContinuation = own((control, i) =>
-    i > lastInput && i < end && isSubmitAction(control) &&
-    PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
-    !isSendCodeHelper(control) && !isBareSendAction(control));
-  const pick = (match: (control: ScreenControl, i: number) => boolean) => {
-    const direct = own(match);
-    if (direct >= 0) return direct;
-    const framed = controls.findIndex(match);
-    return framed >= 0 && ownContinuation >= 0 ? ownContinuation : framed;
-  };
-  if (lastField >= 0) {
-    const isExact = (control: ScreenControl, i: number) =>
-      i > lastField && i < end && isExactFormEndAction(control) && (!hasCodeFor(control) || !isBareSendAction(control));
-    const isSubmit = (control: ScreenControl, i: number) =>
-      i > lastField && i < end && isFormEndAction(control) && (!hasCodeFor(control) || !isBareSendAction(control));
-    const direct = own(isExact);
-    if (direct >= 0) return direct;
-    const directSubmit = own(isSubmit);
-    if (directSubmit >= 0) return directSubmit;
-    const framed = pick(isExact);
-    if (framed >= 0) return framed;
-    const framedSubmit = pick(isSubmit);
-    if (framedSubmit >= 0) return framedSubmit;
-  }
-  const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
-    isSubmitAction(control) && (!hasCodeFor(control) || (!isSendCodeHelper(control) && !isBareSendAction(control)));
-  const exactNext = pick((control, i) =>
-    i > lastInput && i < end && isCandidate(control) &&
-    PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
-    (lastAreaHasCode || /[\u4e00-\u9fff]/.test(control.label)));
-  if (exactNext >= 0) return exactNext;
-  const fallback = pick((control, i) => i > lastInput && i < end && isCandidate(control));
-  if (fallback >= 0) return fallback;
-  return pick((control, i) =>
-    i > lastField && i < end && hasCodeFor(control) && isBareSendAction(control) && !isSendCodeHelper(control));
+  const attached = choose((control) => !isDetachedCjkButton(control, fieldAreas, controlAreas));
+  return attached >= 0 ? attached : choose(() => true);
 }
 
 function fieldsOutOfView(
@@ -671,7 +663,7 @@ function fieldsOutOfView(
 ): Set<string> {
   const fields = controls.filter(isOwnerField);
   if (!offscreen.size || !fields.some((field) => !offscreen.has(field.id))) return new Set();
-  const fieldAreas = controlAreas?.size ? new Set(fields.map((field) => areaOf(field, controlAreas))) : undefined;
+  const fieldAreas = new Set(fields.map((field) => areaOf(field, controlAreas)));
   const away = new Set<string>();
   let run: typeof fields = [];
   const finish = () => {
@@ -683,7 +675,7 @@ function fieldsOutOfView(
     if (isOwnerField(control)) run.push(control);
     else if (
       isFormEndAction(control) &&
-      (!fieldAreas || !areaOf(control, controlAreas) || fieldAreas.has(areaOf(control, controlAreas))) &&
+      !isDetachedCjkButton(control, fieldAreas, controlAreas) &&
       !isInlineOtpSend(controls, i, run, undefined, controlAreas)
     ) finish();
   }
