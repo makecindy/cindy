@@ -126,6 +126,52 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
   });
 
+  it('retains the same navigation through the docked width transition and releases it when hidden', async () => {
+    const view = render(<Harness isCollapsed={false} />);
+    const upper = screen.getByTestId('sidebar-upper');
+    const nav = screen.getByTestId('sidebar-top-nav');
+    const collapse = Promise.withResolvers<void>();
+    const other = Promise.withResolvers<void>();
+    Object.defineProperty(screen.getByRole('complementary'), 'getAnimations', {
+      value: () => [
+        { transitionProperty: 'opacity', finished: other.promise },
+        { transitionProperty: 'width', finished: collapse.promise },
+      ],
+    });
+
+    view.rerender(<Harness isCollapsed />);
+    expect(screen.getByTestId('sidebar-upper')).toBe(upper);
+    expect(screen.getByTestId('sidebar-top-nav')).toBe(nav);
+    expect(nav.closest('aside')?.hasAttribute('inert')).toBe(true);
+
+    await act(async () => collapse.resolve());
+    expect(screen.queryByTestId('sidebar-upper')).toBeNull();
+    expect(screen.queryByTestId('sidebar-top-nav')).toBeNull();
+    other.resolve();
+  });
+
+  it('ignores a canceled collapse after reopening, including during the next collapse', async () => {
+    const view = render(<Harness isCollapsed={false} />);
+    const upper = screen.getByTestId('sidebar-upper');
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    let current = first;
+    Object.defineProperty(screen.getByRole('complementary'), 'getAnimations', {
+      value: () => [{ transitionProperty: 'width', finished: current.promise }],
+    });
+
+    view.rerender(<Harness isCollapsed />);
+    view.rerender(<Harness isCollapsed={false} />);
+    expect(screen.getByTestId('sidebar-upper')).toBe(upper);
+    expect(upper.closest('aside')?.hasAttribute('inert')).toBe(false);
+    current = second;
+    view.rerender(<Harness isCollapsed />);
+    await act(async () => first.reject(new DOMException('Canceled', 'AbortError')));
+    expect(screen.getByTestId('sidebar-upper')).toBe(upper);
+    await act(async () => second.reject(new DOMException('Canceled', 'AbortError')));
+    expect(screen.queryByTestId('sidebar-upper')).toBeNull();
+  });
+
   it('unmounts the task-list content when the secondary sidebar is hidden again', () => {
     const view = render(<Harness isCollapsed={false} />);
     expect(screen.getByTestId('sidebar-upper')).toBeTruthy();

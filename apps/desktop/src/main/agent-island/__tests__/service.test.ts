@@ -9711,6 +9711,37 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['new-pinned-child']);
   }, 20_000);
 
+  it('hides group bot and group-origin local tasks under hideGroupChat fallback rules', async () => {
+    const { isLocalSessionHiddenByFallbackRules } = await import('../sidebarFacts.js');
+    const rules = {
+      hideAutomations: false,
+      hideIm: false,
+      hideTaskCreated: false,
+      hideGroupChat: true,
+      hideTeammates: false,
+    };
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'bot', title: 'Group lane', pinnedAt: null, hasCreatedBySession: false,
+      workingDir: '/repo', projectDir: '/repo', companionRole: 'group',
+    }, rules)).toBe(true);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Group child', pinnedAt: null, hasCreatedBySession: true,
+      createdByGroup: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(true);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Group Cindy root', pinnedAt: null, hasCreatedBySession: false,
+      isGroupAssistant: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(true);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Pinned group Cindy root', pinnedAt: 1, hasCreatedBySession: false,
+      isGroupAssistant: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(false);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Private buddy child', pinnedAt: null, hasCreatedBySession: true,
+      createdByGroup: false, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(false);
+  });
+
   it('keeps brand-new task-created local tasks visible on the island when awaiting permission or errored under hideTaskCreated', async () => {
     const { AgentIslandService } = await import('../service.js');
     const published: AgentIslandDisplayState[] = [];
@@ -12112,6 +12143,177 @@ describe('publishable active sessions match replaySessionActivity', () => {
     } finally {
       mocks.isSessionHiddenSync.mockReturnValue(false);
       service.resetRuntimeState();
+    }
+  });
+});
+
+describe('same-account issue confirmation', () => {
+  async function setup(isCurrentOwner = () => true) {
+    const { AgentIslandService } = await import('../service.js');
+    const { IssueConfirmBridge } = await import('../../github-issue/issueConfirmBridge.js');
+    const service = new AgentIslandService({ getMainWindow: () => null });
+    const send = vi.fn();
+    const muted = vi.fn(() => false);
+    const bridge = new IssueConfirmBridge({
+      broadcast: vi.fn(), timeoutMs: 100,
+      activity: {
+        service: () => service, muted, send,
+        generation: () => 7, detail: () => 'Needs reply', title: () => 'Task',
+      },
+    });
+    const sessionId = 'ordinary';
+    const draft = { title: 'private title', body: 'private body', type: 'bug' as const };
+    const request = () => {
+      const result = bridge.request(sessionId, draft, {
+        appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1',
+        harness: 'Claude Code', modelId: 'private', region: 'cn',
+      }, { platform: { kind: 'platform', login: 'private' } }, undefined, isCurrentOwner);
+      return { result, id: bridge.pendingSnapshots(sessionId).at(-1)!.request.requestId };
+    };
+    return { service, sessionId, send, muted, bridge, draft, request };
+  }
+
+  it.each(['queued follow-up preview', 'image-only dispatch after stop'] as const)(
+    'shows one card and submits once for a live turn with %s',
+    async (scenario) => {
+      const { submitGithubIssueWithConfirm } = await import('../../github-issue/githubIssueSubmitService.js');
+      const { service, sessionId, send, bridge, draft } = await setup();
+      const meta = { sessionId, agentKind: 'claude-code' as const };
+      service.handleUserPrompt(meta, 'first turn');
+      if (scenario === 'image-only dispatch after stop') {
+        service.handleSessionStopped(sessionId);
+        bridge.cleanupForSession(sessionId, 'session_aborted');
+        service.handleUserPromptDispatching(sessionId);
+      }
+      const interaction = bridge.captureInteraction(sessionId);
+      const postIssue = vi.fn(async () => ({ githubIssue: { number: 1, url: 'https://example.org/1' } }));
+      const result = await submitGithubIssueWithConfirm({
+        getAppVersion: () => '1',
+        getOsInfo: () => ({ platform: 'darwin', arch: 'arm64', osVersion: '1' }),
+        getTurnModelId: async () => 'private',
+        getRegion: () => 'cn',
+        getFallbackLocale: () => 'en',
+        getSubmitterName: () => 'Tester',
+        resolveSubmissionChoices: async () => {
+          if (scenario === 'queued follow-up preview') service.handleUserPrompt(meta, 'follow-up');
+          return { platform: { kind: 'platform', login: 'private' } };
+        },
+        confirm: async (id, prepared, env, choices, name) => {
+          const decision = bridge.request(id, prepared, env, choices, name, () => true, interaction);
+          await Promise.resolve();
+          const cards = bridge.pendingSnapshots(id);
+          expect(cards).toHaveLength(1);
+          const { requestId } = cards[0].request;
+          expect(service.getNotificationRequestIds(id)).toEqual([requestId]);
+          expect(send).toHaveBeenCalledTimes(1);
+          bridge.resolve(requestId, { confirmed: true, ...prepared, publicName: name });
+          return decision;
+        },
+        postIssue,
+      }, { ...meta, ...draft, workingDir: '/repo' });
+      expect(result.ok).toBe(true);
+      expect(postIssue).toHaveBeenCalledTimes(1);
+      expect(bridge.pendingSnapshots(sessionId)).toEqual([]);
+    },
+  );
+
+  it.each(['stop before cleanup', 'cleanup alone', 'stop and cleanup'] as const)(
+    'rejects a late issue confirmation after %s',
+    async (boundary) => {
+      const { service, sessionId, send, bridge, draft } = await setup();
+      const meta = { sessionId, agentKind: 'claude-code' as const };
+      service.handleUserPrompt(meta, 'first turn');
+      const interaction = bridge.captureInteraction(sessionId);
+      if (boundary !== 'cleanup alone') service.handleSessionStopped(sessionId);
+      if (boundary !== 'stop before cleanup') bridge.cleanupForSession(sessionId, 'session_aborted');
+      if (boundary !== 'cleanup alone') {
+        service.handleUserPrompt(meta, 'replacement turn');
+        service.handleUserPromptDispatching(sessionId);
+      }
+
+      const result = bridge.request(sessionId, draft, {
+        appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1',
+        harness: 'Claude Code', modelId: 'private', region: 'cn',
+      }, { platform: { kind: 'platform', login: 'private' } }, undefined, () => true, interaction);
+      await Promise.resolve();
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
+      expect(send).not.toHaveBeenCalled();
+      expect(bridge.pendingSnapshots(sessionId)).toEqual([]);
+      expect(await result).toEqual({ confirmed: false, reason: 'session_aborted' });
+    },
+  );
+
+  it('skips a queued phone alert when stop precedes bridge cleanup', async () => {
+    const { service, sessionId, send, bridge, request } = await setup();
+    const pending = request();
+    service.handleSessionStopped(sessionId);
+    await Promise.resolve();
+    bridge.cleanupForSession(sessionId, 'session_aborted');
+    expect(await pending.result).toEqual({ confirmed: false, reason: 'session_aborted' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('clears expired local activity without retiring notifications under a different owner', async () => {
+    let owned = true;
+    const { service, sessionId, send, request } = await setup(() => owned);
+    vi.useFakeTimers();
+    try {
+      const pending = request();
+      await Promise.resolve();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([pending.id]);
+      owned = false;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending.result).toEqual({ confirmed: false, reason: 'timeout' });
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
+      expect(service.getSessionActivitySnapshot(sessionId)?.phase).not.toBe('needs-interaction');
+      expect(retireAnsweredMobileNotifications).not.toHaveBeenCalledWith(sessionId, pending.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tracks each request independently and sends only generic text', async () => {
+    const { service, sessionId, send, bridge, draft, request } = await setup();
+    const first = request();
+    const second = request();
+    await Promise.resolve();
+    expect(service.getSessionActivitySnapshot(sessionId)).toMatchObject({
+      phase: 'needs-interaction', interactionKind: 'issue_confirm',
+    });
+    expect(send.mock.calls).toEqual([first, second].map(({ id }) => [{
+      sessionId, eventId: id, requestId: id, title: 'Task', kind: 'needs-reply',
+      fallbackBody: 'Needs reply', generation: 7,
+    }]));
+    bridge.resolve(first.id, { confirmed: true, ...draft, publicName: 'Tester' });
+    expect(await first.result).toMatchObject({ confirmed: true });
+    expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith(sessionId, first.id);
+    expect(service.getNotificationRequestIds(sessionId)).toEqual([second.id]);
+    expect(service.getSessionActivitySnapshot(sessionId)?.phase).toBe('needs-interaction');
+    bridge.resolve(second.id, { confirmed: false });
+    expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith(sessionId, second.id);
+    expect(service.getSessionActivitySnapshot(sessionId)?.phase).not.toBe('needs-interaction');
+  });
+
+  it('skips a delayed alert after confirmation and clears a muted request on timeout', async () => {
+    const { service, sessionId, send, muted, bridge, draft, request } = await setup();
+    vi.useFakeTimers();
+    try {
+      const first = request();
+      bridge.resolve(first.id, { confirmed: true, ...draft, publicName: 'Tester' });
+      await first.result;
+      expect(send).not.toHaveBeenCalled();
+      muted.mockReturnValue(true);
+      const second = request();
+      await Promise.resolve();
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([second.id]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await second.result).toEqual({ confirmed: false, reason: 'timeout' });
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
+      expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith(sessionId, second.id);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

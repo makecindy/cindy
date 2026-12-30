@@ -61,6 +61,7 @@ export interface QuietArchiveAttempt {
 }
 
 export async function shouldKeepSilentDispatchOpen(row: ArchiveCandidateRow): Promise<QuietArchiveVeto> {
+  if (row.automation) return true;
   const db = getDbClient();
   if (row.worktreePath && await isWorktreeDirty(row.worktreePath).catch(() => true)) return true;
   try {
@@ -78,6 +79,7 @@ export interface QuietRunArchivePorts {
   isBusy(sessionId: string): boolean;
   hasPendingInput(sessionId: string): boolean;
   hasInflightScheduledRun(sessionId: string, excludeRunId?: string): boolean;
+  pendingTurnEndWork?(sessionId: string): Promise<void> | undefined;
   waitForSettlement?(sessionId: string, isUnattended: () => boolean, excludeRunId?: string): Promise<void>;
   flushQueueSnapshots?(sessionId: string): Promise<void>;
   shouldKeepOpen?(row: ArchiveCandidateRow): Promise<QuietArchiveVeto> | QuietArchiveVeto;
@@ -102,7 +104,9 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
     return session ? pendingTurnEndSnapshot(session) : undefined;
   };
   const isSettled = (id: string, isUnattended: () => boolean, excludeRunId?: string) =>
-    isUnattendedAndIdle(id, isUnattended, excludeRunId) && !pendingSnapshot(id);
+    isUnattendedAndIdle(id, isUnattended, excludeRunId)
+    && !pendingSnapshot(id)
+    && !ports.pendingTurnEndWork?.(id);
   const settle = async (id: string, isUnattended: () => boolean, excludeRunId?: string): Promise<boolean> => {
     ports.assertOwner?.();
     if (ports.waitForSettlement) {
@@ -110,9 +114,12 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
       ports.assertOwner?.();
     }
     if (!isUnattendedAndIdle(id, isUnattended, excludeRunId)) return false;
-    const snapshot = pendingSnapshot(id);
-    if (snapshot) {
-      await snapshot;
+    for (let pass = 0; pass < 4; pass++) {
+      const snapshot = pendingSnapshot(id);
+      const turnEndWork = ports.pendingTurnEndWork?.(id);
+      if (!snapshot && !turnEndWork) break;
+      if (snapshot) await snapshot;
+      if (turnEndWork) await turnEndWork;
       ports.assertOwner?.();
       if (!isUnattendedAndIdle(id, isUnattended, excludeRunId)) return false;
     }
