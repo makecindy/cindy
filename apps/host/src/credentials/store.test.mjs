@@ -303,3 +303,68 @@ test('evicts direct decrypt cache entries on write and remove for pre-existing r
   assert.equal(store.decrypt(removeCiphertext), 'old-remove-secret');
   assert.equal(decryptCalls, 5);
 });
+
+test('reads and snapshots fall back to .enc.bak only on primary ENOENT, writes clear stale .bak, and remove clears .bak before .enc', async (t) => {
+  const userDataDir = tempProfile(t);
+  const store = await createPreparedLinuxCredentialStore({ userDataDir, keyPromise: Promise.resolve(testKey()) });
+  const storageDir = path.join(userDataDir, 'safe-storage');
+  const primaryFile = path.join(storageDir, 'cindy_auth_session_v1.enc');
+  const backupFile = `${primaryFile}.bak`;
+
+  store.write('cindy_auth_session_v1', 'session-from-bak');
+  fs.renameSync(primaryFile, backupFile);
+  assert.equal(fs.existsSync(primaryFile), false);
+  assert.equal(fs.existsSync(backupFile), true);
+
+  assert.equal(store.read('cindy_auth_session_v1'), 'session-from-bak');
+  assert.equal(await store.readSnapshot('cindy_auth_session_v1'), 'session-from-bak');
+  assert.equal(store.revision('cindy_auth_session_v1'), null);
+
+  fs.writeFileSync(primaryFile, 'corrupted-not-valid-base64-ciphertext', { mode: 0o600 });
+  assert.throws(() => store.read('cindy_auth_session_v1'));
+  await assert.rejects(() => store.readSnapshot('cindy_auth_session_v1'));
+
+  fs.rmSync(primaryFile);
+  fs.mkdirSync(primaryFile);
+  assert.throws(() => store.read('cindy_auth_session_v1'), { code: 'EISDIR' });
+  await assert.rejects(() => store.readSnapshot('cindy_auth_session_v1'), { code: 'EISDIR' });
+  fs.rmdirSync(primaryFile);
+
+  store.write('cindy_auth_session_v1', 'session-fresh');
+  assert.equal(fs.existsSync(primaryFile), true);
+  assert.equal(fs.existsSync(backupFile), false);
+  assert.equal(store.read('cindy_auth_session_v1'), 'session-fresh');
+  const primaryStat = fs.statSync(primaryFile, { bigint: true });
+  assert.equal(
+    store.revision('cindy_auth_session_v1'),
+    [primaryStat.dev, primaryStat.ino, primaryStat.size, primaryStat.mtimeNs, primaryStat.ctimeNs].join(':'),
+  );
+
+  const watched = [];
+  const unwatched = [];
+  const watchMock = t.mock.method(fs, 'watchFile', (target) => { watched.push(String(target)); });
+  const unwatchMock = t.mock.method(fs, 'unwatchFile', (target) => { unwatched.push(String(target)); });
+  const stopObserve = store.observeSnapshot('cindy_auth_session_v1', () => {});
+  assert.deepEqual(watched, [primaryFile, backupFile]);
+  stopObserve();
+  assert.deepEqual(unwatched, [primaryFile, backupFile]);
+  watchMock.mock.restore();
+  unwatchMock.mock.restore();
+
+  fs.copyFileSync(primaryFile, backupFile);
+  let commitChecks = 0;
+  assert.throws(() => store.remove('cindy_auth_session_v1', () => {
+    commitChecks += 1;
+    if (commitChecks === 3) throw new Error('hold_between_bak_and_primary');
+  }), /hold_between_bak_and_primary/);
+  assert.equal(fs.existsSync(backupFile), false);
+  assert.equal(fs.existsSync(primaryFile), true);
+
+  fs.copyFileSync(primaryFile, backupFile);
+  store.remove('cindy_auth_session_v1');
+  assert.equal(fs.existsSync(primaryFile), false);
+  assert.equal(fs.existsSync(backupFile), false);
+  assert.equal(store.read('cindy_auth_session_v1'), null);
+  assert.equal(await store.readSnapshot('cindy_auth_session_v1'), null);
+  assert.equal(store.revision('cindy_auth_session_v1'), null);
+});

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.ts';
 import { unattendedCodec } from '../unattended/vault.ts';
 import { createNativeCredentialCodec } from './native-codec.mjs';
 
@@ -218,80 +219,109 @@ export async function createCredentialStore(options) {
     decrypt: value => decryptCached(value),
     observeSnapshot(recordKey, changed) {
       const file = recordPath(recordKey);
+      const backup = `${file}.bak`;
       fs.watchFile(file, { persistent: false, interval: 5000 }, changed);
-      return () => fs.unwatchFile(file, changed);
+      fs.watchFile(backup, { persistent: false, interval: 5000 }, changed);
+      return () => {
+        fs.unwatchFile(file, changed);
+        fs.unwatchFile(backup, changed);
+      };
     },
     async readSnapshot(recordKey) {
+      const file = recordPath(recordKey);
+      const backup = `${file}.bak`;
+      const decryptAsync = async (ciphertext) =>
+        (codec.decryptSnapshot ? await codec.decryptSnapshot(ciphertext) : codec.decrypt(ciphertext));
       let ciphertext;
       try {
-        ciphertext = await fs.promises.readFile(recordPath(recordKey), 'utf8');
+        ciphertext = await fs.promises.readFile(file, 'utf8');
       } catch (error) {
-        if (error?.code === 'ENOENT') return null;
-        throw error;
+        if (error?.code !== 'ENOENT') throw error;
+        try {
+          ciphertext = await fs.promises.readFile(backup, 'utf8');
+        } catch (backupError) {
+          if (backupError?.code === 'ENOENT') return null;
+          throw backupError;
+        }
       }
-      return codec.decryptSnapshot ? await codec.decryptSnapshot(ciphertext) : codec.decrypt(ciphertext);
+      return await decryptAsync(ciphertext);
     },
     revision(recordKey) {
       return readFileRevision(recordPath(recordKey));
     },
     read(recordKey) {
       const file = recordPath(recordKey);
+      const backup = `${file}.bak`;
+      const decryptAndCache = (ciphertext, target, tag) => {
+        const rawRevision = readFileRevision(target);
+        const fileRevision = rawRevision === null ? null : `${tag}:${rawRevision}`;
+        const cached = readCache.get(recordKey);
+        if (cached && cached.ciphertext === ciphertext && cached.revision === fileRevision) {
+          setBounded(readCache, recordKey, cached);
+          setBounded(decryptCache, ciphertext, cached.plaintext);
+          return cached.plaintext;
+        }
+        const plaintext = cached ? codec.decrypt(ciphertext) : decryptCached(ciphertext);
+        if (cached && cached.ciphertext !== ciphertext) {
+          decryptCache.delete(cached.ciphertext);
+        }
+        if (fileRevision !== null) {
+          setBounded(readCache, recordKey, { revision: fileRevision, ciphertext, plaintext });
+        }
+        setBounded(keyCiphertexts, recordKey, ciphertext);
+        setBounded(decryptCache, ciphertext, plaintext);
+        return plaintext;
+      };
       let ciphertext;
+      let target = file;
+      let tag = 'p';
       try {
         ciphertext = fs.readFileSync(file, 'utf8');
       } catch (error) {
-        if (error?.code === 'ENOENT') {
-          evictRecord(recordKey);
-          return null;
+        if (error?.code !== 'ENOENT') throw error;
+        try {
+          ciphertext = fs.readFileSync(backup, 'utf8');
+          target = backup;
+          tag = 'b';
+        } catch (backupError) {
+          if (backupError?.code === 'ENOENT') {
+            evictRecord(recordKey);
+            return null;
+          }
+          throw backupError;
         }
-        throw error;
       }
-      const fileRevision = readFileRevision(file);
-      const cached = readCache.get(recordKey);
-      if (cached && cached.ciphertext === ciphertext && cached.revision === fileRevision) {
-        setBounded(readCache, recordKey, cached);
-        setBounded(decryptCache, ciphertext, cached.plaintext);
-        return cached.plaintext;
-      }
-      const plaintext = cached ? codec.decrypt(ciphertext) : decryptCached(ciphertext);
-      if (cached && cached.ciphertext !== ciphertext) {
-        decryptCache.delete(cached.ciphertext);
-      }
-      if (fileRevision !== null) {
-        setBounded(readCache, recordKey, { revision: fileRevision, ciphertext, plaintext });
-      }
-      setBounded(keyCiphertexts, recordKey, ciphertext);
-      setBounded(decryptCache, ciphertext, plaintext);
-      return plaintext;
+      return decryptAndCache(ciphertext, target, tag);
     },
     write(recordKey, value, assertCommit) {
       const file = recordPath(recordKey);
+      const backup = `${file}.bak`;
       const encrypted = codec.encrypt(value);
       assertCommit?.();
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const temporary = `${file}.tmp-${randomUUID()}`;
-      let previousDiskCiphertext = null;
-      try {
-        fs.writeFileSync(temporary, encrypted, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-        assertCommit?.();
-        if (decryptCache.size > 0) previousDiskCiphertext = readExistingCiphertext(file);
-        fs.renameSync(temporary, file);
-      } finally {
-        fs.rmSync(temporary, { force: true });
-      }
-      evictRecord(recordKey, previousDiskCiphertext);
+      const previousPrimary = decryptCache.size > 0 ? readExistingCiphertext(file) : null;
+      const previousBackup = decryptCache.size > 0 ? readExistingCiphertext(backup) : null;
+      atomicWriteFileSync(file, encrypted, { durable: true, beforeWrite: assertCommit });
+      evictRecord(recordKey, previousPrimary);
+      if (previousBackup !== null) decryptCache.delete(previousBackup);
       setBounded(keyCiphertexts, recordKey, encrypted);
     },
     remove(recordKey, assertCommit) {
       const file = recordPath(recordKey);
+      const backup = `${file}.bak`;
       assertCommit?.();
-      const previousDiskCiphertext = decryptCache.size > 0 ? readExistingCiphertext(file) : null;
-      try {
-        fs.unlinkSync(file);
-      } catch (error) {
-        if (error?.code !== 'ENOENT') throw error;
+      const previousPrimary = decryptCache.size > 0 ? readExistingCiphertext(file) : null;
+      const previousBackup = decryptCache.size > 0 ? readExistingCiphertext(backup) : null;
+      for (const candidate of [backup, file]) {
+        assertCommit?.();
+        try {
+          fs.unlinkSync(candidate);
+        } catch (error) {
+          if (error?.code !== 'ENOENT') throw error;
+        }
       }
-      evictRecord(recordKey, previousDiskCiphertext);
+      evictRecord(recordKey, previousPrimary);
+      if (previousBackup !== null) decryptCache.delete(previousBackup);
     },
   };
 }
