@@ -275,7 +275,7 @@ vi.mock('../../cindy-brain/cardService.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../cindy-brain/cardService.js')>(), withCardToken: (r: unknown) => r,
 }));
 vi.mock('../../cindy-brain/forge.js', () => ({
-  FORGE_GUIDE: 'guide',
+  loadForgeGuide: async () => ({ FORGE_GUIDE: 'guide', FORGE_PAGE_MANUAL: 'pages' }),
   packGhostDir: packGhostDirMock,
   prepareForgePackage: prepareForgePackageMock,
   scaffoldGhostDir: scaffoldGhostDirMock,
@@ -3315,6 +3315,87 @@ describe('Cindy media 本机路径揭示', () => {
       errorCode: 'LOCAL_PATH_REVEAL_CONFIRM_UNAVAILABLE',
     });
     expect(noSession).not.toHaveProperty('local_path');
+    expect(callCindyMediaMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects resolve_local_path before media lookup when session authority is stale, scopes guest turns, and blocks symlink reveal', async () => {
+    const url = 'xdt-image://guest-sess/logo.svg';
+    liveGrantStateMock.mockReturnValueOnce({
+      permissionMode: 'ask',
+      remoteHostId: null,
+      isCurrent: () => false,
+    });
+    const stale = await makeDeps('claude-code', 'guest-sess', 'guest-inst').callMedia?.({
+      action: 'resolve_local_path',
+      url,
+    });
+    expect(stale).toMatchObject({ ok: false, errorCode: 'LOCAL_PATH_REVEAL_DENIED' });
+    expect(callCindyMediaMock).not.toHaveBeenCalled();
+
+    liveGrantStateMock.mockReturnValueOnce(null);
+    const expiredInstance = await makeDeps('claude-code', 'guest-sess', 'replaced-inst').callMedia?.({
+      action: 'resolve_local_path',
+      url,
+    });
+    expect(expiredInstance).toMatchObject({ ok: false, errorCode: 'LOCAL_PATH_REVEAL_DENIED' });
+    expect(callCindyMediaMock).not.toHaveBeenCalled();
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+
+    const realFile = path.join(outsideDir, 'real-logo.svg');
+    fs.writeFileSync(realFile, '<svg/>');
+    callCindyMediaMock.mockResolvedValue({
+      ok: true,
+      url,
+      local_path: realFile,
+      mime_type: 'image/svg+xml',
+    });
+
+    const releaseGuest = beginChannelToolScope({
+      sessionId: 'guest-sess',
+      sessionInstanceId: 'guest-inst',
+      scope: {
+        channel: 'wecom',
+        botId: 'bot',
+        laneUserId: 'g/chat',
+        chatId: 'chat',
+        chatKind: 'group',
+        requesterIsOwner: false,
+        companion: true,
+      },
+    });
+    try {
+      await makeDeps('claude-code', 'guest-sess', 'guest-inst').callMedia?.({
+        action: 'resolve_local_path',
+        url,
+      });
+    } finally {
+      releaseGuest();
+    }
+    expect(callCindyMediaMock).toHaveBeenLastCalledWith(
+      { action: 'resolve_local_path', url },
+      undefined,
+      'guest-sess',
+      undefined,
+      undefined,
+      { restrictedToSessionId: 'guest-sess' },
+    );
+
+    if (process.platform !== 'win32') {
+      const linkPath = path.join(outsideDir, 'linked-logo.svg');
+      fs.symlinkSync(realFile, linkPath);
+      callCindyMediaMock.mockResolvedValueOnce({
+        ok: true,
+        url,
+        local_path: linkPath,
+        mime_type: 'image/svg+xml',
+      });
+      const symlinkResult = await makeDeps('claude-code', 'guest-sess', 'guest-inst').callMedia?.({
+        action: 'resolve_local_path',
+        url,
+      });
+      expect(symlinkResult).toMatchObject({ ok: false, errorCode: 'MEDIA_FILE_NOT_FOUND' });
+      expect(symlinkResult).not.toHaveProperty('local_path');
+    }
   });
 });
 

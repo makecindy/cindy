@@ -35,7 +35,7 @@ import { importPickedFiles } from './pickedFiles.js';
 import { readBoundedHandleRange } from '../utils/readBoundedFile.js';
 import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
 import { GHOST_UI_PROMPTS_CHANGED, pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
-import { ghostPermissionItems, isByokAcpBridgeManifest } from '../../shared/ghost.js';
+import { ghostPermissionItems, ghostPreviewUrlAllowed, isByokAcpBridgeManifest } from '../../shared/ghost.js';
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { configurePluginSettings, pluginSettingsEntries } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
@@ -54,7 +54,7 @@ import { createPluginAutomationHostAccess } from './pluginAutomationHostAccessCo
 import { deviceSyncKeyStore } from '../device-sync-keys/keyStore.js';
 import { RemotePluginPreferences } from './remotePluginPreferences.js';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
-import { isSharedTaskPeer, isProviderSharePeer } from '@cindy/device-link';
+import { isSharedTaskPeer, isProviderSharePeer, PLUGIN_PREVIEW_OPEN_CAPABILITY, PLUGIN_PREVIEW_OPEN_CHANNEL } from '@cindy/device-link';
 import { RemotePluginManagement, type RemotePluginManagementDeps } from './remotePluginManagement.js';
 import { projectPluginWorkdir, resolvePluginWorkdir } from './remotePluginProjects.js';
 import { takePeerAttachment } from '../device-link/peerAttachmentStore.js';
@@ -146,6 +146,9 @@ import {
 } from './ghostAgentModels.js';
 import { createGhostModelPreferencesProvider } from './ghostModelPreferences.js';
 import { applyHostModelFavorite, readHostModelPreferences } from '../maker-ipc/modelFavoritesSync.js';
+import { readTurnInputDevice } from '../maker-ipc/turnInputDevice.js';
+import { controllerSupports } from '../device-link/subscriptions.js';
+import { pluginPreviewAddresses } from '../loopback-tunnel/pluginPreviewAddresses.js';
 import { modelDescriptionKey } from '../../shared/modelDescriptionKey.js';
 import {
   GhostModelPicker,
@@ -5421,7 +5424,23 @@ export function getGhostPreviewSlot(): GhostPreviewSlot {
     previewSlotSingleton = new GhostPreviewSlot({
       getGhost: findGhostForInstanceId,
       focusedSessionId: () => ghostSessionFocusTracker.current(),
-      openMobile: (pageId, ghostId, url) => mobilePluginPages?.present(pageId, ghostId, { kind: 'preview', url }) ?? false,
+      openMobile: (pageId, ghostId, preview) => mobilePluginPages?.presentPreview(pageId, ghostId, preview) ?? null,
+      openOnSourceComputer: (push) => {
+        const device = readTurnInputDevice(push.sessionId);
+        return device?.platform === 'desktop'
+          && tapWindowBroadcast(PLUGIN_PREVIEW_OPEN_CHANNEL, { target: device.deviceId, ...push });
+      },
+      remember: ({ ghostId, sessionId, url, linkedOrigins }) => {
+        const owner = captureDataOwnerBroadcastScope();
+        pluginPreviewAddresses.note({
+          sessionId, url, linkedOrigins,
+          isCurrent: () => {
+            const ghost = findGhostForInstanceId(ghostId);
+            return isDataOwnerBroadcastScopeCurrent(owner) && ghost?.enabled === true
+              && [url, ...linkedOrigins].every((address) => ghostPreviewUrlAllowed(ghost.manifest, address));
+          },
+        });
+      },
       broadcast: (payload) => {
         const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed());
         windows.forEach((window) => {
@@ -9966,6 +9985,7 @@ export function registerGhostIpc(
     },
     revision: ghost => JSON.stringify([ghost.manifest.version, ghostInstallApprovalToken(ghost.approval)]),
     captureOwner: () => { const scope = captureDataOwnerBroadcastScope(); return () => isDataOwnerBroadcastScopeCurrent(scope); },
+    opensComputerPreview: id => controllerSupports(id, PLUGIN_PREVIEW_OPEN_CAPABILITY),
     captureController: id => {
       const assertCurrent = capturePluginOauthPeer(id);
       return () => { try {

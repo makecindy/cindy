@@ -171,6 +171,7 @@ export type AutoReviewAuxiliaryFallback = (
 export interface OneShotCandidatesPorts {
   getCatalog?: typeof getActiveCatalog;
   acquireSubscriptionAccount?: typeof import('../subscription-accounts/runtime.js').acquireSubscriptionAccount;
+  prepareCodexLoginReserve?(providerId: string, model: string | undefined, reservePercent: number): Promise<() => boolean>;
   readLegacySubscriptionBelowReserve: typeof import('../subscription-accounts/runtime.js').readLegacySubscriptionBelowReserve;
   createUsageRecorder?: (attribution: AuxiliaryAttribution) => AuxiliaryUsageRecorder;
 
@@ -1521,8 +1522,14 @@ async function requestBuiltinProviderText(
             [], false, { resuming: false, ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}) },
           ) ?? null;
           if (signal.aborted) return cancelledUtilityTextResult(profile);
+          let reserveCurrent: (() => boolean) | undefined;
           if (!lease && input.reservePercent) {
-            const belowReserve = await ports.readLegacySubscriptionBelowReserve('openai', normalizedModel, input.reservePercent);
+            if (input.provider.id !== 'openai' && ports.prepareCodexLoginReserve) {
+              reserveCurrent = await ports.prepareCodexLoginReserve(input.provider.id, normalizedModel, input.reservePercent);
+            }
+            const belowReserve = reserveCurrent
+              ? !reserveCurrent()
+              : await ports.readLegacySubscriptionBelowReserve('openai', normalizedModel, input.reservePercent);
             if (signal.aborted) return cancelledUtilityTextResult(profile);
             if (belowReserve === true) {
               return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
@@ -1539,7 +1546,7 @@ async function requestBuiltinProviderText(
             );
             creds = auth;
             credentialStillCurrent = () => {
-              try { lease?.assertDispatchable(); return auth.canDispatch(); }
+              try { lease?.assertDispatchable(); return (reserveCurrent?.() ?? true) && auth.canDispatch(); }
               catch { return false; }
             };
           } else {

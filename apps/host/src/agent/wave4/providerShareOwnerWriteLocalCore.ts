@@ -88,6 +88,8 @@ export interface ProviderShareOwnerWriteLocalSources {
   agentNet?: ProviderShareOwnerAgentNet;
   link?: ProviderShareOwnerLinkSources;
   ownerLinks?: ProviderShareOwnerLinkRoutes;
+  forceV1ForProvider?: ProviderShareCreateLinkPorts['forceV1ForProvider'];
+  forceLegacyProvider?(providerId: string): boolean;
   approvalWindows?: { clearRequestQuiet(providerId: string): Promise<void> };
   memberNotes?: { set(memberId: string, note: string, assertCurrent: () => void): Promise<void> };
   listSource?(shareId: string): 'legacy' | 'agent-net' | 'unknown';
@@ -129,8 +131,15 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
   const requireNotes = () => sources.memberNotes ?? unavailable('Provider share member notes are unavailable on this computer');
   const requireOwnerLinks = () => sources.ownerLinks ?? unsupported();
 
-  function linkRoute(): AgentNetSharingRoute | null {
+  function linkRoute(forceV1 = false): AgentNetSharingRoute | null {
     const agentNet = requireAgentNet();
+    if (forceV1) {
+      if (!agentNet.allowsLegacy()) {
+        throwIpcError('REMOTE_AGENT_SHARE_LEGACY_DISABLED', 'PROVIDER_SHARE_CUSTODY_LEGACY_DISABLED');
+      }
+      if (!sources.ownerLinks) unavailable('Provider share identity cards are unavailable on this computer');
+      return null;
+    }
     const route = agentNet.selectedRoute() as AgentNetSharingRoute | null;
     if (route) { requireOwnerLinks(); return route; }
     if (!agentNet.allowsLegacy()) unsupported();
@@ -145,7 +154,7 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
 
   function writeRoute(command: ProviderShareOwnerWriteCommand, admitted = false): AgentNetSharingRoute | null {
     if (!SERVER_ACTIONS.has(command.action)) return null;
-    if (command.action === 'create-link') return linkRoute();
+    if (command.action === 'create-link') return linkRoute(sources.forceLegacyProvider?.(command.providerId) === true);
     const agentNet = requireAgentNet();
     const target = aliasTarget(command);
     const aliased = target ? agentNet.alias(...target) as AgentNetSharingRoute | null : null;
@@ -185,15 +194,15 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
     current: () => void,
     route: () => AgentNetSharingRoute | null,
   ): ProviderShareOwnerWritePorts {
-    const guarded = (extra?: () => void) => {
-      const target = route(), chosen = routeKey(target);
+    const guarded = (extra?: () => void, routeOverride: () => AgentNetSharingRoute | null = route) => {
+      const target = routeOverride(), chosen = routeKey(target);
       const caller = () => {
         extra?.();
         current();
       };
       const beforeDispatch = () => {
         caller();
-        if (routeKey(route()) !== chosen) unsupported();
+        if (routeKey(routeOverride()) !== chosen) unsupported();
       };
       beforeDispatch();
       const precise = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -206,7 +215,14 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
       };
       return { target, beforeDispatch, precise };
     };
-    const aliasApi = (beforeDispatch: () => void) => createProviderShareAliasApi(requireOwnerLinks().aliasPorts(beforeDispatch));
+    const aliasApi = (beforeDispatch: () => void) => {
+      const aliasPorts = requireOwnerLinks().aliasPorts(beforeDispatch);
+      return createProviderShareAliasApi(
+        sources.forceLegacyProvider
+          ? { ...aliasPorts, forceLegacyProvider: sources.forceLegacyProvider }
+          : aliasPorts,
+      );
+    };
     const aliasedApi = (beforeDispatch: () => void, target: AgentNetSharingRoute) => {
       const ports = requireOwnerLinks().aliasPorts(beforeDispatch), chosen = routeKey(target);
       return createProviderShareAliasApi({
@@ -235,9 +251,11 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
         pluginEngineView: providerId => link.pluginEngineView(providerId),
         listProviders: () => link.listProviders(),
         deviceId: () => link.deviceId(),
+        ...(sources.forceV1ForProvider ? { forceV1ForProvider: sources.forceV1ForProvider } : {}),
         createLink: (input, check) => {
           requireOwnerLinks();
-          const { beforeDispatch, precise } = guarded(check);
+          const forced = input.forceLegacy === true || sources.forceLegacyProvider?.(input.providerId) === true;
+          const { beforeDispatch, precise } = guarded(check, forced ? () => linkRoute(true) : undefined);
           return precise(() => aliasApi(beforeDispatch).createLink(input, beforeDispatch));
         },
         markActive: () => owner.markActive(),
