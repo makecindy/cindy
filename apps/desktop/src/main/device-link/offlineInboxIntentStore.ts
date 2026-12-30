@@ -11,8 +11,9 @@ import {
   type OfflineInboxIntent,
 } from '@cindy/maker-shared/offline-inbox-intent';
 import { ownerScopedUserDataPath } from '../appSessionState';
+import { ghostUninstallStorageErrorCode } from '../cindy-brain/ghostUninstallDataCore.js';
 import { createLogger, maskPath } from '../logger.js';
-import { AtomicBackupUnrecoverableError, atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
+import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
 import { describeErrorChain } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate';
 
@@ -20,7 +21,40 @@ const log = createLogger('device-link:offline-inbox');
 const STORE_FILENAME = 'offline-inbox-intents.json';
 const MAX_STORE_BYTES = 256 * 1024;
 const MAX_CORRUPT_BACKUPS = 3;
+const MAX_TRACKED_FAILURE_PATHS = 64;
+const CORRUPT_BACKUP_COLLISION_CODE = 'CORRUPT_BACKUP_NAME_COLLISION';
+const BUSINESS_ERROR_CODES = new Set(['ATOMIC_BACKUP_UNRECOVERABLE', CORRUPT_BACKUP_COLLISION_CODE]);
 let corruptBackupSerial = 0;
+
+class CorruptBackupCollisionError extends Error {
+  readonly code = CORRUPT_BACKUP_COLLISION_CODE;
+
+  constructor() {
+    super('offline inbox corrupt backup name collision');
+    this.name = 'CorruptBackupCollisionError';
+  }
+}
+
+function diagnosticCodeFor(error: unknown): string {
+  const errnoError = error as NodeJS.ErrnoException | null;
+  const code = errnoError?.code;
+  if (typeof code === 'string') {
+    if (BUSINESS_ERROR_CODES.has(code)) return code;
+    return ghostUninstallStorageErrorCode(error);
+  }
+  const systemCode = getSystemErrorMap().get(errnoError?.errno ?? 0)?.[0];
+  return systemCode ? ghostUninstallStorageErrorCode({ code: systemCode }) : 'UNKNOWN';
+}
+
+function markFailurePath(paths: Set<string>, filePath: string): boolean {
+  if (paths.has(filePath)) return false;
+  paths.add(filePath);
+  if (paths.size > MAX_TRACKED_FAILURE_PATHS) {
+    const oldest = paths.values().next().value;
+    if (oldest !== undefined) paths.delete(oldest);
+  }
+  return true;
+}
 
 interface StoredOfflineInboxIntents {
   schemaVersion: 1;
@@ -44,7 +78,9 @@ export function createOfflineInboxIntentStore(
   resolveFilePath: () => string,
 ): OfflineInboxIntentStore {
   let chain: Promise<unknown> = Promise.resolve();
-  let failedWritePath: string | undefined;
+  const failedReadPaths = new Set<string>();
+  const failedBackupPaths = new Set<string>();
+  const failedWritePaths = new Set<string>();
 
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
     const next = chain.then(task, task);
@@ -56,9 +92,14 @@ export function createOfflineInboxIntentStore(
     let raw: string | null;
     try {
       raw = readAtomicFileSync(filePath);
-    } catch {
-      return lenient ? { kind: 'ok', intents: [] } : { kind: 'failed' };
+    } catch (error) {
+      if (lenient) return { kind: 'ok', intents: [] };
+      if (markFailurePath(failedReadPaths, filePath)) {
+        log.warn(`offline inbox intent read failed code=${diagnosticCodeFor(error)} stage=read`);
+      }
+      return { kind: 'failed' };
     }
+    if (failedReadPaths.delete(filePath)) log.info('offline inbox intent read recovered');
     if (!raw) return { kind: 'ok', intents: [] };
     try {
       const parsed: unknown = JSON.parse(raw);
@@ -114,6 +155,7 @@ export function createOfflineInboxIntentStore(
       try {
         fs.copyFileSync(filePath, backupPath, fs.constants.COPYFILE_EXCL);
         pruneCorruptBackups(filePath);
+        if (failedBackupPaths.delete(filePath)) log.info('offline inbox intent corrupt backup recovered');
         return;
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') continue;
@@ -124,7 +166,7 @@ export function createOfflineInboxIntentStore(
         throw error;
       }
     }
-    throw new Error('offline inbox corrupt backup collision');
+    throw new CorruptBackupCollisionError();
   }
 
   function writeAllSync(filePath: string, intents: OfflineInboxIntent[]): OfflineInboxIntent[] {
@@ -140,18 +182,12 @@ export function createOfflineInboxIntentStore(
     try {
       atomicWriteFileSync(filePath, serialized);
     } catch (error) {
-      if (failedWritePath !== filePath) {
-        failedWritePath = filePath;
-        const errno = (error as NodeJS.ErrnoException | null)?.errno;
-        const code = error instanceof AtomicBackupUnrecoverableError
-          ? error.code
-          : getSystemErrorMap().get(errno ?? 0)?.[0] ?? 'UNKNOWN';
-        log.warn(`offline inbox intent write failed code=${code} path=${describeErrorChain(maskPath(filePath))}`);
+      if (markFailurePath(failedWritePaths, filePath)) {
+        log.warn(`offline inbox intent write failed code=${diagnosticCodeFor(error)} path=${describeErrorChain(maskPath(filePath))}`);
       }
       throwIpcError('INTERNAL', 'Failed to persist offline inbox intents');
     }
-    if (failedWritePath === filePath) log.info('offline inbox intent write recovered');
-    failedWritePath = undefined;
+    if (failedWritePaths.delete(filePath)) log.info('offline inbox intent write recovered');
     return normalized;
   }
 
@@ -175,7 +211,10 @@ export function createOfflineInboxIntentStore(
         if (read.kind === 'corrupt') {
           try {
             backupCorruptFile(filePath);
-          } catch {
+          } catch (error) {
+            if (markFailurePath(failedBackupPaths, filePath)) {
+              log.warn(`offline inbox intent corrupt backup failed code=${diagnosticCodeFor(error)} stage=backup`);
+            }
             throwPersistError();
           }
         }

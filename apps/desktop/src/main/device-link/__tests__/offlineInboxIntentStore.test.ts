@@ -238,6 +238,184 @@ describe('createOfflineInboxIntentStore', () => {
     expect(await store.upsert(makeIntent('dev-2', 'sess-2'))).toHaveLength(2);
   });
 
+  it('logs throttled read failures with a controlled code and recovery', async () => {
+    const { dir, filePath, store } = makeStore('read-failure-log');
+    await fsp.mkdir(dir, { recursive: true });
+    const original = JSON.stringify({ schemaVersion: 1, intents: [makeIntent()] });
+    await fsp.writeFile(filePath, original);
+    const reader = vi.spyOn(atomicFile, 'readAtomicFileSync').mockImplementation(() => {
+      throw Object.assign(new Error(`read failed at ${filePath} secret-account secret-inbox`), { code: 'EBUSY' });
+    });
+    warn.mockClear();
+    info.mockClear();
+    try {
+      await expect(store.upsert(makeIntent('dev-2', 'sess-2')))
+        .rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      await expect(store.remove('dev-1', 'sess-1'))
+        .rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      await expect(store.clearDevice('dev-1'))
+        .rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      expect(warn).toHaveBeenCalledExactlyOnceWith('offline inbox intent read failed code=EBUSY stage=read');
+      const logged = warn.mock.calls.flat().map(String).join('\n');
+      expect(logged).not.toContain(filePath);
+      expect(logged).not.toContain('secret-account');
+      expect(logged).not.toContain('secret-inbox');
+      expect(await fsp.readFile(filePath, 'utf8')).toBe(original);
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      reader.mockRestore();
+    }
+    expect(await store.list()).toHaveLength(1);
+    expect(info).toHaveBeenCalledExactlyOnceWith('offline inbox intent read recovered');
+  });
+
+  it('maps unlisted error codes to UNKNOWN while preserving allowlisted business codes', async () => {
+    const unknown = makeStore('unlisted-code');
+    await fsp.mkdir(unknown.dir, { recursive: true });
+    await fsp.writeFile(unknown.filePath, JSON.stringify({ schemaVersion: 1, intents: [makeIntent()] }));
+    warn.mockClear();
+    const reader = vi.spyOn(atomicFile, 'readAtomicFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('secret code detail'), { code: 'SECRET_CODE' });
+    });
+    try {
+      await expect(unknown.store.upsert(makeIntent())).rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      expect(warn).toHaveBeenCalledExactlyOnceWith('offline inbox intent read failed code=UNKNOWN stage=read');
+      expect(warn.mock.calls.flat().map(String).join('\n')).not.toContain('SECRET_CODE');
+    } finally {
+      reader.mockRestore();
+    }
+
+    const atomic = makeStore('atomic-code');
+    await fsp.mkdir(atomic.dir, { recursive: true });
+    await fsp.writeFile(`${atomic.filePath}.bak`, JSON.stringify({ schemaVersion: 1, intents: [makeIntent()] }));
+    warn.mockClear();
+    const restoreReader = vi.spyOn(atomicFile, 'readAtomicFileSync').mockImplementation(() => {
+      throw new atomicFile.AtomicBackupUnrecoverableError(atomic.filePath);
+    });
+    try {
+      await expect(atomic.store.upsert(makeIntent())).rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      expect(warn).toHaveBeenCalledExactlyOnceWith('offline inbox intent read failed code=ATOMIC_BACKUP_UNRECOVERABLE stage=read');
+    } finally {
+      restoreReader.mockRestore();
+    }
+  });
+
+  it('throttles and recovers each path and stage independently', async () => {
+    const dirA = path.join(tmpDir, 'alternating-a');
+    const dirB = path.join(tmpDir, 'alternating-b');
+    const fileA = path.join(dirA, 'offline-inbox-intents.json');
+    const fileB = path.join(dirB, 'offline-inbox-intents.json');
+    await fsp.mkdir(dirA, { recursive: true });
+    await fsp.mkdir(dirB, { recursive: true });
+    let current = fileA;
+    const failPaths = new Set([fileA, fileB]);
+    const store = createOfflineInboxIntentStore(() => current);
+    const originalRead = atomicFile.readAtomicFileSync;
+    const reader = vi.spyOn(atomicFile, 'readAtomicFileSync').mockImplementation((inputPath, options) => {
+      if (failPaths.has(String(inputPath))) {
+        throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+      }
+      return originalRead(inputPath, options);
+    });
+    warn.mockClear();
+    info.mockClear();
+    try {
+      current = fileA;
+      await expect(store.upsert(makeIntent('dev-a', 'sess-a'))).rejects.toThrow('[INTERNAL]');
+      current = fileB;
+      await expect(store.upsert(makeIntent('dev-b', 'sess-b'))).rejects.toThrow('[INTERNAL]');
+      current = fileA;
+      await expect(store.upsert(makeIntent('dev-a', 'sess-a'))).rejects.toThrow('[INTERNAL]');
+      current = fileB;
+      await expect(store.upsert(makeIntent('dev-b', 'sess-b'))).rejects.toThrow('[INTERNAL]');
+      expect(warn.mock.calls.map((call) => String(call[0]))).toEqual([
+        'offline inbox intent read failed code=EBUSY stage=read',
+        'offline inbox intent read failed code=EBUSY stage=read',
+      ]);
+      expect(info).not.toHaveBeenCalled();
+
+      failPaths.delete(fileA);
+      current = fileA;
+      await store.upsert(makeIntent('dev-a', 'sess-a'));
+      expect(info.mock.calls.map((call) => String(call[0]))).toEqual([
+        'offline inbox intent read recovered',
+      ]);
+
+      current = fileB;
+      await expect(store.upsert(makeIntent('dev-b', 'sess-b'))).rejects.toThrow('[INTERNAL]');
+      expect(warn).toHaveBeenCalledTimes(2);
+
+      failPaths.delete(fileB);
+      current = fileB;
+      await store.upsert(makeIntent('dev-b', 'sess-b'));
+      expect(info.mock.calls.map((call) => String(call[0]))).toEqual([
+        'offline inbox intent read recovered',
+        'offline inbox intent read recovered',
+      ]);
+    } finally {
+      reader.mockRestore();
+    }
+  });
+
+  it('evicts the oldest tracked failure path once the bound is exceeded', async () => {
+    const paths = Array.from({ length: 65 }, (_, index) => (
+      path.join(tmpDir, `bound-${index}`, 'offline-inbox-intents.json')
+    ));
+    let current = paths[0]!;
+    const store = createOfflineInboxIntentStore(() => current);
+    const reader = vi.spyOn(atomicFile, 'readAtomicFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+    });
+    warn.mockClear();
+    try {
+      for (const filePath of paths) {
+        current = filePath;
+        await expect(store.upsert(makeIntent())).rejects.toThrow('[INTERNAL]');
+      }
+      expect(warn).toHaveBeenCalledTimes(65);
+      current = paths[0]!;
+      await expect(store.upsert(makeIntent())).rejects.toThrow('[INTERNAL]');
+      expect(warn).toHaveBeenCalledTimes(66);
+      current = paths[2]!;
+      await expect(store.upsert(makeIntent())).rejects.toThrow('[INTERNAL]');
+      expect(warn).toHaveBeenCalledTimes(66);
+    } finally {
+      reader.mockRestore();
+    }
+  });
+
+  it('records a collision code after eight duplicate backup names and leaves files untouched', async () => {
+    const { dir, filePath, store } = makeStore('corrupt-backup-collision');
+    await fsp.mkdir(dir, { recursive: true });
+    const original = Buffer.from('{broken', 'utf8');
+    await fsp.writeFile(filePath, original);
+    const existingName = 'offline-inbox-intents.json.corrupt-existing.bak';
+    await fsp.writeFile(path.join(dir, existingName), 'keep-existing');
+    warn.mockClear();
+    info.mockClear();
+    const copier = vi.spyOn(fs, 'copyFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('file exists'), { code: 'EEXIST' });
+    });
+    try {
+      await expect(store.upsert(makeIntent()))
+        .rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      expect(copier).toHaveBeenCalledTimes(8);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        'offline inbox intent corrupt backup failed code=CORRUPT_BACKUP_NAME_COLLISION stage=backup',
+      );
+      expect(await fsp.readFile(filePath)).toEqual(original);
+      expect(corruptBackups(dir)).toEqual([existingName]);
+      expect(await fsp.readFile(path.join(dir, existingName), 'utf8')).toBe('keep-existing');
+      await expect(store.upsert(makeIntent()))
+        .rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      expect(copier).toHaveBeenCalledTimes(16);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      copier.mockRestore();
+    }
+  });
+
   it('reads and merges stores written by a higher schema version without refusing writes', async () => {
     const { dir, filePath, store } = makeStore('higher-version');
     await fsp.mkdir(dir, { recursive: true });
@@ -324,6 +502,40 @@ describe('createOfflineInboxIntentStore', () => {
     const rebuilt = await store.upsert(makeIntent('dev-new', 'sess-new'));
     expect(rebuilt.map((intent) => intent.deviceId)).toEqual(['dev-new']);
     expect(await store.list()).toEqual([expect.objectContaining({ deviceId: 'dev-new' })]);
+  });
+
+  it.each([
+    ['EACCES', 'permission denied'],
+    ['ENOSPC', 'no space left'],
+  ])('logs a single throttled backup failure for %s without paths and leaves the corrupt file unchanged', async (code, description) => {
+    const { dir, filePath, store } = makeStore(`corrupt-backup-log-${code}`);
+    await fsp.mkdir(dir, { recursive: true });
+    const original = Buffer.from('{broken', 'utf8');
+    await fsp.writeFile(filePath, original);
+    const errno = [...getSystemErrorMap()].find(([, [name]]) => name === code)?.[0];
+    warn.mockClear();
+    info.mockClear();
+    const copier = vi.spyOn(fs, 'copyFileSync').mockImplementation(() => {
+      throw Object.assign(new Error(`${description} at ${filePath} secret-account secret-inbox`), { code, errno });
+    });
+    try {
+      await expect(store.upsert(makeIntent()))
+        .rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      await expect(store.upsert(makeIntent()))
+        .rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      expect(warn).toHaveBeenCalledExactlyOnceWith(`offline inbox intent corrupt backup failed code=${code} stage=backup`);
+      const logged = warn.mock.calls.flat().map(String).join('\n');
+      expect(logged).not.toContain(filePath);
+      expect(logged).not.toContain('secret-account');
+      expect(logged).not.toContain('secret-inbox');
+      expect(await fsp.readFile(filePath)).toEqual(original);
+      expect(corruptBackups(dir)).toEqual([]);
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      copier.mockRestore();
+    }
+    expect(await store.upsert(makeIntent())).toHaveLength(1);
+    expect(info).toHaveBeenCalledExactlyOnceWith('offline inbox intent corrupt backup recovered');
   });
 
   it('reports backup failure and leaves corrupt file unchanged without writing new content', async () => {
