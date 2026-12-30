@@ -122,7 +122,6 @@ export function assembleHostGuestAdoption(ports: HostGuestAdoptionAssemblyPorts)
     serviceOptions: { readonly linuxCommands?: boolean; readonly recoverSkills?: boolean },
   ): Promise<void> => {
     const saved = ports.captureAuth();
-    const generation = ports.getOwnerGeneration();
     try {
       await ports.ensureRuntimeForAdoption(ownerId);
       startCloudRuntimeServices(serviceOptions);
@@ -132,7 +131,7 @@ export function assembleHostGuestAdoption(ports: HostGuestAdoptionAssemblyPorts)
           !ports.isShuttingDown()
           && !ports.isAuthClosed()
           && !ports.isBoundaryPending()
-          && ports.getOwnerGeneration() === generation
+          && ports.captureAuth().token === saved.token
           && ports.getAccountUserId() === ownerId;
         await ports.disposeRuntime().catch(() => undefined);
         if (stillCurrent && !ports.isShuttingDown() && !ports.isBoundaryPending()) {

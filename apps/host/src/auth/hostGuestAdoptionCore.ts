@@ -258,6 +258,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
   let awaitingOwnerId: string | null = null;
   let recoveryPending = false;
   let promptDelivered = false;
+  const noPromptOwners = new Set<string>();
   let cancelTimer: (() => void) | null = null;
   let disposed = false;
 
@@ -286,6 +287,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
       try {
         await ports.activateDeferredCloudRuntime(ownerId);
         awaitingOwnerId = null;
+        if (reason === 'legacy-desktop') noPromptOwners.add(ownerId);
       } catch (error) {
         awaitingOwnerId = ports.isAwaitingOwner(ownerId) ? ownerId : null;
         ports.log?.warn?.('deferred clean cloud runtime activation failed', {
@@ -359,7 +361,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
   };
 
   const shouldDeferDefaultBot = (ownerId: string | null): boolean => {
-    if (!ownerId || ownerId === LOCAL_PROFILE_DATA_OWNER_ID) return false;
+    if (!ownerId || ownerId === LOCAL_PROFILE_DATA_OWNER_ID || noPromptOwners.has(ownerId)) return false;
     try {
       const deps = buildDeps(() => {}, () => false);
       return inspectGuestAdoptionOffer(deps, ownerId) !== null;
@@ -378,6 +380,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
       awaitingOwnerId = null;
       recoveryPending = false;
       promptDelivered = false;
+      noPromptOwners.clear();
       const normalized = ownerId.trim();
       if (!normalized || normalized === LOCAL_PROFILE_DATA_OWNER_ID) return { kind: 'proceed' };
       assertWritable();
@@ -407,6 +410,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
           ports.log?.info?.('skipping blocking guest adoption prompt; opening clean cloud database', {
             ownerId: normalized, reason: ports.isUnattended?.() === true ? 'unattended' : 'legacy-desktop',
           });
+          noPromptOwners.add(normalized);
           return { kind: 'proceed' };
         }
         awaitingOwnerId = normalized;
@@ -472,6 +476,9 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
               const deps = buildDeps(assertWritable, () => false);
               if (parseGuestAdoptionRecord(deps.readRecord(normalized))?.nativeTransferPending !== true) return;
               await resolveGuestAdoption(deps, normalized, undefined);
+              if (parseGuestAdoptionRecord(deps.readRecord(normalized))?.nativeTransferPending === true) {
+                throw new Error('native subscription transfer is still pending');
+              }
             });
         } catch (error) {
           if (!isWritable(assertWritable) && !ports.isAwaitingOwner(normalized)) return fail('DB_INIT_FAILED', STALE_OWNER_MESSAGE);
@@ -557,6 +564,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
     awaitingOwnerId = null;
     recoveryPending = false;
     promptDelivered = false;
+    noPromptOwners.clear();
   };
   const dispose = () => {
     disposed = true;
@@ -673,12 +681,16 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
       return result;
     }
     releaseBoundary();
-    await ports.afterRelease?.().catch((error: unknown) => {
-      ports.log?.warn?.('post-boundary guest adoption settlement failed', {
+    try {
+      await ports.afterRelease?.();
+    } catch (error) {
+      ports.markAwaitingOnError();
+      ports.log?.warn?.('post-boundary guest adoption settlement failed; staying closed for retry', {
         ownerId: ports.ownerId,
         error: error instanceof Error ? error.message : String(error),
       });
-    });
+      throw error;
+    }
     await ports.reopenRuntime();
     reopened = true;
     return result;

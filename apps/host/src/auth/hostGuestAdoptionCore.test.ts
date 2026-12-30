@@ -950,6 +950,7 @@ test('activateDeferredCloudRuntime failure leaves awaiting state intact so retri
   let accountUserId: string | null = ownerId;
   let failOpen = true;
   let openAttempts = 0;
+  let ownerGeneration = 1;
 
   const coordinator = assembleHostGuestAdoption({
     getUserDataDir: () => profileDir,
@@ -972,7 +973,7 @@ test('activateDeferredCloudRuntime failure leaves awaiting state intact so retri
     isSessionStorageOpen: () => activeOwner !== null,
     isHeldForDesktop: () => false,
     getProfileAdmission: () => null,
-    getOwnerGeneration: () => 1,
+    getOwnerGeneration: () => ownerGeneration,
     getHoldGeneration: () => 0,
     captureAuth: () => ({ user: { id: accountUserId }, token: 'tok', deviceId: 'dev', realm: 'global' }),
     restoreAuth: (saved) => {
@@ -982,6 +983,7 @@ test('activateDeferredCloudRuntime failure leaves awaiting state intact so retri
     },
     ensureRuntimeForAdoption: async (id) => {
       openAttempts += 1;
+      ownerGeneration += 1;
       if (failOpen) throw new Error('TRANSIENT_OPEN_FAILURE');
       activeOwner = id;
       runtime.state = 'ready';
@@ -1397,4 +1399,54 @@ test('guest adoption on the client path uses one writable guard captured when th
   assert.ok('error' in reply);
   assert.equal(reply.error.code, 'DB_INIT_FAILED');
   assert.equal(captures, 1);
+});
+
+test('late adoption stays closed and retryable when the post-boundary native transfer fails', async () => {
+  const calls: string[] = [];
+  await assert.rejects(runHostEmptyCloudAdoptionBoundary({
+    ownerId: 'cloud-native-transfer-fail',
+    beginHandoff: async () => () => {},
+    freezeOwnerRequests: () => {},
+    resumeOwnerRequests: () => {},
+    runBoundary: async (steps) => {
+      await steps.beforeDispose();
+      await steps.dispose();
+      return { result: await steps.afterDispose(), errors: [] };
+    },
+    beforeDispose: async () => {},
+    disposeRuntime: async () => {},
+    restoreAuth: () => {},
+    markAwaitingOnError: () => { calls.push('awaiting'); },
+    runAdoption: async () => ({ kind: 'adopted' } as const),
+    afterRelease: async () => { throw new Error('native subscription transfer is still pending'); },
+    reopenRuntime: async () => { calls.push('reopen'); },
+  }), /still pending/);
+  assert.deepEqual(calls, ['awaiting']);
+});
+
+test('clean opens that no desktop prompt can settle do not keep the default partner deferred', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-ga-unattended-defer-');
+  seedLocalProfile(profileDir);
+  const ownerId = 'cloud-unattended-defer';
+  const coordinator = createHostGuestAdoptionCoordinator({
+    getUserDataDir: () => profileDir,
+    isUnattended: () => true,
+    isOwnerRuntimeReady: () => false,
+    isAwaitingOwner: () => false,
+    isOwnerDbOpen: () => false,
+    assertWritableForClient: () => {},
+    activateDeferredCloudRuntime: async () => {},
+    createDeps: (assertWritable, isOwnerDbOpen) => createHostGuestAdoptionDeps({
+      userDataDir: profileDir,
+      assertWritable,
+      isOwnerDbOpen: isOwnerDbOpen ?? (() => false),
+      inspectNativeSubscriptions: () => 0,
+      transferNativeSubscriptions: () => true,
+      keepNativeSubscriptionsWithGuest: () => {},
+    }),
+  });
+  t.after(() => coordinator.dispose());
+  assert.equal(coordinator.shouldDeferDefaultBot(ownerId), true);
+  assert.deepEqual(await coordinator.prepareCloudOwner(ownerId, () => {}), { kind: 'proceed' });
+  assert.equal(coordinator.shouldDeferDefaultBot(ownerId), false);
 });
