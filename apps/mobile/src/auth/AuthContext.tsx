@@ -164,6 +164,7 @@ import { clearAllMobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { clearComposerDrafts } from '@/session/composerDraftStore';
 import { clearSyncedComposerDrafts } from '@/session/syncedComposerDraftStore';
 import { clearPersistedMessageReadingPositions } from '@/session/messageReadingPosition';
+import { clearPersistedBotGroupDrafts } from '@/session/botGroupDraftStore';
 import { clearAllMobileVoiceCredentials } from '@/session/mobileVoiceCredentialStore';
 import { clearMobileSpeakerFilterForAccount, retryPendingMobileSpeakerFilterCleanup } from '@/session/mobileSpeakerFilterStorage';
 import {
@@ -3235,6 +3236,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearComposerDrafts().catch(() => undefined),
         clearSyncedComposerDrafts().catch(() => undefined),
         clearPersistedMessageReadingPositions().catch(() => undefined),
+        clearPersistedBotGroupDrafts(cleanupAccountKey || undefined).catch(() => undefined),
         clearRemoteResourceCache().catch(() => undefined),
         clearPersistedDeviceDirectoryCache().catch(() => undefined),
         clearPersistedAutomationsCache().catch(() => undefined),

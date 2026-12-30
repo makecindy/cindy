@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "Le service en arrière-plan de Cindy est inaccessible. Lancez-le sur cet ordinateur, puis ouvrez Cindy.",
     "HOST_BUSY": "Le service en arrière-plan de Cindy démarre ou est occupé. Réessayez dans un instant. Si le problème persiste, envoyez le code ci-dessous au support.",
     "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement.",
-    "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous."
+    "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous.",
+    "WINDOW_DATA_COPY_FAILED": "Impossible de copier les anciennes données de fenêtre (connexions du navigateur intégré, réglages d’interface, brouillons et positions de fenêtre). Les fichiers d’origine restent intacts. Vous pouvez réessayer ou ouvrir Cindy sans les copier.",
+    "WINDOW_DATA_COPY_RETRY": "Réessayer",
+    "WINDOW_DATA_COPY_SKIP": "Continuer sans copier",
+    "WINDOW_DATA_COPY_CANCEL": "Quitter"
   },
   "antigravityVerification": {
     "title": "Validez votre compte Google",
@@ -706,6 +710,8 @@
       "loadFailed": "Impossible de charger les détails du partage. Réessayez dans un instant.",
       "gateRemoteControl": "Cet ordinateur n'autorise pas le contrôle à distance : les partages existants sont donc en pause et vous ne pouvez pas créer de nouveaux liens.",
       "gateInvocation": "« Autoriser l'utilisation à distance » est désactivé pour ce fournisseur : les partages existants sont donc en pause et vous ne pouvez pas créer de nouveaux liens.",
+      "unavailable": "Ce fournisseur ne peut pas être utilisé à distance ni partagé pour le moment. S’il est déconnecté ou désactivé, revenez d’abord à ses détails pour y remédier.",
+      "unavailableReceived": "Une autre personne a partagé ce fournisseur avec vous ; c’est elle qui gère les paramètres de partage.",
       "pending": {
         "title": "En attente",
         "applying": "a demandé l'accès",

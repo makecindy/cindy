@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "Layanan latar belakang Cindy tidak terhubung. Jalankan layanan di komputer ini, lalu buka Cindy.",
     "HOST_BUSY": "Layanan latar belakang Cindy sedang dimulai atau sibuk. Coba lagi sebentar lagi. Jika tetap tidak merespons, kirim kode di bawah ke tim dukungan.",
     "HANDOVER_PENDING": "Serah terima profil belum selesai. Jalankan layanan latar belakang Cindy dengan versi yang sama atau lebih baru untuk melanjutkan. Jangan kembali ke versi lama atau menghapus berkas secara manual.",
-    "ROUTINES_WAITING": "Beberapa Rekan masih memiliki Rutinitas lama yang belum diubah menjadi Otomasi, sehingga Cindy belum beralih ke layanan latar belakang. Rutinitas dan data Anda tidak berubah. Buka kembali Cindy untuk mencoba lagi. Jika pesan ini muncul lagi, kirim nama Rekan di bawah ini ke tim dukungan."
+    "ROUTINES_WAITING": "Beberapa Rekan masih memiliki Rutinitas lama yang belum diubah menjadi Otomasi, sehingga Cindy belum beralih ke layanan latar belakang. Rutinitas dan data Anda tidak berubah. Buka kembali Cindy untuk mencoba lagi. Jika pesan ini muncul lagi, kirim nama Rekan di bawah ini ke tim dukungan.",
+    "WINDOW_DATA_COPY_FAILED": "Tidak dapat menyalin data jendela sebelumnya (login peramban bawaan, pengaturan tampilan, draf, dan posisi jendela). Berkas asli tetap utuh. Anda dapat mencoba lagi atau membuka Cindy tanpa menyalinnya.",
+    "WINDOW_DATA_COPY_RETRY": "Coba lagi",
+    "WINDOW_DATA_COPY_SKIP": "Lanjut tanpa menyalin",
+    "WINDOW_DATA_COPY_CANCEL": "Keluar"
   },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",
@@ -699,6 +703,8 @@
       "loadFailed": "Detail berbagi tidak bisa dimuat. Coba lagi sebentar lagi.",
       "gateRemoteControl": "Komputer ini belum mengizinkan kontrol jarak jauh, jadi berbagi yang ada dijeda dan tautan baru tidak bisa dibuat.",
       "gateInvocation": "“Izinkan pemakaian jarak jauh” belum aktif untuk penyedia ini, jadi berbagi yang ada dijeda dan tautan baru tidak bisa dibuat.",
+      "unavailable": "Penyedia ini belum bisa dipakai dari jarak jauh atau dibagikan saat ini. Jika belum terhubung atau dinonaktifkan, kembali ke detailnya untuk mengatasinya dulu.",
+      "unavailableReceived": "Penyedia ini dibagikan kepadamu oleh orang lain, jadi pengaturan berbaginya dikelola oleh orang tersebut.",
       "pending": {
         "title": "Menunggu",
         "applying": "meminta akses",
