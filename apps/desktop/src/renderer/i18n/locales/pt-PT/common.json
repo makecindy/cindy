@@ -19893,6 +19893,15 @@
       "progressCheckout": "A fazer checkout",
       "progressRefreshingIndex": "A atualizar o índice"
     },
+    "repositoryTrust": {
+      "title": "Confiar neste repositório git?",
+      "description": "Esta pasta está num repositório git que pertence a outra conta do sistema. É comum em pastas criadas por um administrador e em unidades externas ou de rede.",
+      "effect": "As definições de um repositório de confiança podem executar programas neste computador. A sua escolha fica guardada na configuração global do git, pelo que os terminais e outras ferramentas também confiarão nele. Confie apenas se souber de onde veio.",
+      "declineHint": "Se não confiar, pode usá-lo na mesma como uma pasta normal, sem funcionalidades do git.",
+      "confirm": "Confiar no repositório",
+      "decline": "Não confiar",
+      "failed": "Não foi possível guardar a sua escolha. A pasta será aberta como uma pasta normal."
+    },
     "worktree": {
       "detecting": "A detetar o ambiente…",
       "detectFailed": "Falha na deteção do ambiente; worktree indisponível de momento",
@@ -20129,6 +20138,7 @@
       "credentialSwitchDeferred": "Fornecedor de modelos alterado — a alteração entra em vigor quando a tarefa atual terminar.",
       "effortRuntimeDirty": "O esforço de raciocínio ainda está a ser atualizado. Aguarde um momento e volte a enviar.",
       "steerNotSent": "Mensagem não enviada. O encaminhamento está temporariamente indisponível; o rascunho foi mantido.",
+      "clearNotDelivered": "A conversa não foi limpa. Execute /clear novamente.",
       "credentialSwitchApplied": "A mudança de fornecedor de modelos já está em vigor.",
       "credentialSwitchFailed": "A mudança de fornecedor de modelos falhou. Escolha novamente o modelo.",
       "credentialSwitchKeptSettings": "A alteração não foi concluída. A tarefa continuará a usar as definições anteriores.",
@@ -27053,7 +27063,7 @@
       "title": {
         "permissionDenied": "Não é possível aceder ao diretório da worktree",
         "gitCryptLocked": "O repositório git-crypt não está desbloqueado",
-        "dubiousOwnership": "Propriedade duvidosa do repositório git",
+        "dubiousOwnership": "Este repositório git pertence a outra conta do sistema",
         "lfsError": "Falha na sincronização git-lfs",
         "notAGitRepo": "O diretório atual não é um repositório git",
         "gitNotInstalled": "git não detetado",
@@ -27062,7 +27072,7 @@
       "hint": {
         "permissionDenied": "Verifique as permissões do diretório ou escolha outro diretório de trabalho e tente novamente.",
         "gitCryptLocked": "Execute `git-crypt unlock` num terminal e tente novamente.",
-        "dubiousOwnership": "A adição automática de safe.directory também falhou; verifique manualmente a configuração global do git.",
+        "dubiousOwnership": "Abra o Cindy no computador onde está o repositório, escolha novamente a pasta e confirme que confia nele.",
         "lfsError": "Certifique-se de que o git-lfs está instalado e consegue aceder ao remoto, ou execute `git lfs pull`.",
         "notAGitRepo": "Mude o diretório de trabalho para a raiz de um repositório git.",
         "gitNotInstalled": "Instale o git e certifique-se de que está no PATH do sistema.",

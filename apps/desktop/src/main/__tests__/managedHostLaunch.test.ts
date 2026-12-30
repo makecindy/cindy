@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
@@ -145,6 +145,46 @@ posix('the first switch waits for a readable key, asks once per start and then p
   recordSwitch(f.source);
   await start();
   expect((await child.report()).key).toBe(key.toString('hex'));
+});
+
+posix('a refused key leaves the chosen custom version exactly as it was', async () => {
+  const f = installed('');
+  const id = randomUUID();
+  const versions = path.join(f.source, 'cindy-versions');
+  const executable = path.join(versions, 'versions', id, 'runtime', 'Cindy.app', 'Contents', 'MacOS', 'Cindy');
+  const selected = path.join(versions, 'selected.json');
+  const choice = JSON.stringify({ id }) + '\n';
+  mkdirSync(path.dirname(executable), { recursive: true });
+  writeFileSync(executable, 'custom version');
+  writeFileSync(selected, choice);
+  const enter = (readKey: () => Buffer) => launcher.enterManagedDesktop(f.input, f.resources, verify, undefined, undefined, credential(readKey));
+  const untouched = () => {
+    expect(readFileSync(selected, 'utf8')).toBe(choice);
+    expect(readFileSync(executable, 'utf8')).toBe('custom version');
+    expect(existsSync(path.join(f.source, 'handover-reboot.sqlite'))).toBe(false);
+  };
+
+  expect(await enter(() => { throw recoveryFailure('KEYCHAIN'); })).toBe('retire');
+  expect(launcher.requestManagedRetirement(owner)).toBe(false);
+  expect(launcher.pendingManagedRetirement(f.source, owner)).toBeUndefined();
+  untouched();
+
+  const readKey = vi.fn(() => key);
+  expect(await enter(readKey)).toBe('retire');
+  const switching = path.join(versions, 'pending.json');
+  writeFileSync(switching, JSON.stringify({ id: randomUUID(), pid: process.pid }) + '\n');
+  expect(launcher.requestManagedRetirement(owner)).toBe(false);
+  expect(readKey).not.toHaveBeenCalled();
+  await rm(switching);
+  untouched();
+
+  expect(await enter(readKey)).toBe('retire');
+  expect(launcher.requestManagedRetirement(owner)).toBe(true);
+  untouched();
+  const start = launcher.pendingManagedRetirement(f.source, owner)!;
+  expect(JSON.parse(readFileSync(selected, 'utf8'))).toEqual({ id: 'original' });
+  start.restoreCustomVersionSelection();
+  untouched();
 });
 
 mac('a Mac Host only starts with a key from the desktop', async () => {

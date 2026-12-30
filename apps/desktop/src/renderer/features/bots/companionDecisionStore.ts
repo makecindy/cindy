@@ -62,9 +62,9 @@ export function getDecisionFocusVersion(): number {
   return focusVersion;
 }
 
-export function isDecisionSettling(key: string): boolean {
+export function isDecisionSettling(key: string, hasContent?: boolean): boolean {
   const entry = checks.get(key);
-  return Boolean(entry && entry.settleUntil > Date.now());
+  return Boolean(entry && (entry.settleUntil > Date.now() || (hasContent === false && entry.hadContent)));
 }
 
 function dropCheck(key: string): void {
