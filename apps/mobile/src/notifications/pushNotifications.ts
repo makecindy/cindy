@@ -178,6 +178,10 @@ function isRefusalCurrent(refusal: RefusedPushToken): boolean {
     && Date.now() < refusal.until;
 }
 
+function withoutRefusal(token: string, agentNetScope: string | null): RefusedPushToken[] {
+  return refusedPushTokens.filter(refusal => refusal.token !== token || refusal.agentNetScope !== agentNetScope);
+}
+
 function rememberRefusedPushToken(
   error: unknown,
   token: string,
@@ -189,7 +193,7 @@ function rememberRefusedPushToken(
   if (!code || !PERSISTENT_PUSH_CONFIG_FAILURE_CODES.has(code)
     || generation !== pushLifecycleGeneration || !isMobileAuthOwnerCurrent(owner)) return;
   refusedPushTokens = [
-    ...refusedPushTokens.filter(refusal => refusal.token !== token && isRefusalCurrent(refusal)),
+    ...withoutRefusal(token, agentNetScope).filter(isRefusalCurrent),
     { token, generation, owner, agentNetScope, until: Date.now() + PERSISTENT_PUSH_CONFIG_FAILURE_COOLDOWN_MS },
   ];
 }
@@ -680,7 +684,7 @@ async function syncPushRegistrationInternal(
   }
   await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
   eventRegistration = { generation: lifecycleGeneration, owner, agentNetScope, token: body.token, taskBadgeVersion };
-  refusedPushTokens = refusedPushTokens.filter(refusal => refusal.token !== body.token);
+  refusedPushTokens = withoutRefusal(body.token, agentNetScope);
   if (Platform.OS === 'android') setAndroidPushAvailability(delivery.task && delivery.chat ? 'available' : 'unavailable');
   mobileDebugLog('info', 'network', 'push registration', { stage: 'registered', realm,
     appVariant: body.appVariant, apnsEnv: body.apnsEnv });

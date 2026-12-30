@@ -98,6 +98,8 @@ it('keeps the automatic registration cooldown to the refused token and relay', a
     expect(isPushTokenRefused('b'.repeat(64))).toBe(false);
     updateMobileAgentNetNotificationTrust(identity, [self, remote], guard);
     await refused('b'.repeat(64), 3);
+    scope = 'relay-a';
+    expect(isPushTokenRefused('b'.repeat(64))).toBe(true);
   } finally {
     installMobileAgentNetPush({ selected: () => false, scope: () => null, clear() {}, mutate: async () => {}, refreshPreferences: async () => {} });
   }
