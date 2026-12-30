@@ -60,6 +60,7 @@ export async function buddiesWithUnconvertedRoutines<T extends { id: string }>(o
 export function createRoutineHandoverGate(ports: {
   handingOver(): boolean;
   working(): Promise<readonly string[]>;
+  unsent(): Promise<readonly string[]>;
   ownerRoot(): string;
   waiting(): Promise<Array<{ name: string }>>;
   check(): Promise<ProfileCheck | undefined>;
@@ -91,15 +92,17 @@ export function createRoutineHandoverGate(ports: {
     if (postponed) return;
     const before = await ports.working();
     const result = await ports.check();
+    const unsent = result?.ok === false ? [] : await ports.unsent();
     const working = result?.ok ? [...before, ...await ports.working()] : [];
     if (postponed) return;
     if (result?.ok === false) {
       log.warn(`handover postponed to the next start: the profile check did not pass ${describeProfileCheck(result)}`);
       postpone();
     } else if (ports.ownerRoot() === root && (!result || ports.handingOver())) {
-      if (!working.length) ports.retire();
+      const reasons = [...new Set([...working, ...unsent])];
+      if (!reasons.length) ports.retire();
       else {
-        log.info('handover postponed to the next start: work was in progress', { reasons: [...new Set(working)] });
+        log.info('handover postponed to the next start: work was in progress or not sent', { reasons });
         postpone();
       }
     }
