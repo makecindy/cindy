@@ -36797,6 +36797,229 @@ describe('CodexAgent plan mode', () => {
     pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
     await session.close();
   });
+
+  it('preserves a pending plan turn when an earlier cancelled turn emits a late terminal error while two starts are in flight', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    const secondTurnStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? firstTurnStart.promise : secondTurnStart.promise;
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-two-pending-late-error',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const session = new Session({
+      id: 'session-plan-two-pending-late-error',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const pendingReview = deferred<InteractionDecision>();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return pendingReview.promise;
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+    const ac = new AbortController();
+    const firstSend = handle.send(
+      { type: 'user', content: 'first plan' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+
+    ac.abort();
+    await handle.abort();
+
+    const secondSend = handle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'stale turn failed' },
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+
+    secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+    await secondSend;
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-2',
+      item: { type: 'plan', id: 'turn-2-plan', text: '1. second plan after stale error' },
+    } as never);
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    await session.close();
+  });
+
+  it.each(['interrupted', 'failed'] as const)(
+    'preserves a pending plan turn when an earlier cancelled turn emits a late %s completion while two starts are in flight',
+    async (staleStatus) => {
+      const firstTurnStart = deferred<{ turn: { id: string } }>();
+      const secondTurnStart = deferred<{ turn: { id: string } }>();
+      let turnSeq = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnSeq += 1;
+          return turnSeq === 1 ? firstTurnStart.promise : secondTurnStart.promise;
+        }
+        if (method === Method.TurnInterrupt) return {};
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-plan-two-pending-late-${staleStatus}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-plan-two-pending-late-${staleStatus}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const pendingReview = deferred<InteractionDecision>();
+      let reviewCount = 0;
+      handle.setInteractionResolver(async () => {
+        reviewCount += 1;
+        return pendingReview.promise;
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+      const ac = new AbortController();
+      const firstSend = handle.send(
+        { type: 'user', content: 'first plan' },
+        { planMode: true, signal: ac.signal },
+      );
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(1);
+      });
+
+      ac.abort();
+      await handle.abort();
+
+      const secondSend = handle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(2);
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+      handlers.turnCompleted?.({
+        threadId: 'start-thread-id',
+        turn: { id: 'turn-1', status: staleStatus },
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+
+      secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+      await secondSend;
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+      firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+      await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-2',
+        item: { type: 'plan', id: 'turn-2-plan', text: '1. second plan after stale completion' },
+      } as never);
+      handlers.turnCompleted?.({
+        threadId: 'start-thread-id',
+        turn: { id: 'turn-2', status: 'completed' },
+      });
+      await vi.waitFor(() => {
+        expect(reviewCount).toBe(1);
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+      pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+      await session.close();
+    },
+  );
+
+  it('clears execution plan mode when the sole pending plan turn/start receives a terminal error before turn/start resolves', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) return firstTurnStart.promise;
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-sole-pending-terminal-error',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    const sendPromise = handle.send({ type: 'user', content: 'make a plan' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'upstream 500' },
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await sendPromise;
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.close();
+  });
 });
 
 describe('CodexAgent upstream-response-idle watchdog', () => {

@@ -5438,6 +5438,20 @@ assertRouteCurrent();
       currentTurnPlanModeActive = false;
       if (clearPendingTurnStart) pendingTurnStartPlanMode = null;
     }
+    const isSoleCurrentPendingStart = (): boolean => {
+      if (inFlightStarts.size !== 1) return false;
+      const [onlyStart] = inFlightStarts.values();
+      return onlyStart?.sendGen === sendGeneration;
+    };
+    const canClearPlanCycleForTurn = (
+      turnId: string | null | undefined,
+      matchesCurrentTurn: boolean,
+    ): boolean => {
+      const origin = turnId ? turnOriginByTurnId.get(turnId) : undefined;
+      if (origin !== undefined) return origin.sendGen === sendGeneration;
+      if (matchesCurrentTurn) return true;
+      return isSoleCurrentPendingStart();
+    };
     const endPlanCycleAfterPreStartFailure = (reason: string): void => {
       if (!planCycleActive) return;
       clearPlanCycleState(true);
@@ -11998,6 +12012,7 @@ assertRouteCurrent();
         flushDeferredTerminalTurnCompletionsIfIdle();
         return;
       }
+      const wasCurrentTurn = currentTurnId === turn.id;
       const completedTurnWasPlanMode = currentTurnPlanModeActive;
       if (currentTurnId === turn.id || currentTurnId === null) {
         isTurnInFlight = false;
@@ -12078,8 +12093,7 @@ assertRouteCurrent();
       });
 
       if (suppressTerminalUi) {
-        const turnOrigin = turnOriginByTurnId.get(turn.id);
-        if (!overloadRetryPending() && (turnOrigin === undefined || turnOrigin.sendGen === sendGeneration)) {
+        if (!overloadRetryPending() && canClearPlanCycleForTurn(turn.id, wasCurrentTurn)) {
           clearPlanCycleState();
         }
         if (unsettledBeforeEndTurn.length > 0) {
@@ -12124,7 +12138,9 @@ assertRouteCurrent();
       );
 
       if (turn.status === 'failed' || turn.status === 'interrupted') {
-        clearPlanCycleState();
+        if (canClearPlanCycleForTurn(turn.id, wasCurrentTurn)) {
+          clearPlanCycleState();
+        }
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
@@ -13834,11 +13850,16 @@ assertRouteCurrent();
           dismissPendingUserInputForTurn(terminalTurnId, 'turn_failed');
           clearActiveToolContextsForTurn(terminalTurnId);
         }
+        const matchesActiveTurn =
+          (currentTurnId !== null && (effectiveParams.turnId === currentTurnId || effectiveParams.turnId === ''))
+          || (isTransportError && isTurnInFlight);
         stopActiveRolloutPlanFallback();
         isTurnInFlight = false;
         currentTurnId = null;
         if (!wasTurnRunning) return;
-        clearPlanCycleState(targetsPendingTurn);
+        if (canClearPlanCycleForTurn(terminalTurnId, matchesActiveTurn)) {
+          clearPlanCycleState(targetsPendingTurn);
+        }
         revokeOverloadRetryOnTerminalSettle('terminal error notification');
         cancelActiveYieldContinuation('terminal error');
         eventQueue.push({
