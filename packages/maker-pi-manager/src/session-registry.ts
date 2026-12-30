@@ -40,6 +40,7 @@ function sockFileName(sessionId: string): string {
   return `pi-${digest}${SOCK_EXT}`;
 }
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const FS_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{1,31}$/;
 const MAX_SESSIONS = 36;
 const KILL_GRACE_MS = 3_000;
 const KILL_CONFIRM_MS = 5_000;
@@ -398,6 +399,17 @@ export class PiSessionRegistry {
       throw makeServerError('INTERNAL', `env-file write failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 
+    const sockPath = path.join(this.sockDir, sockFileName(sessionId));
+    try {
+      await fsPromises.rm(sockPath, { force: true });
+    } catch (err) {
+      this.logger.warn?.('stale sock cleanup failed — continuing', {
+        sessionId,
+        sockPath,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+
     if (this.shuttingDown) {
       await fsPromises.rm(envFile, { force: true }).catch(() => {});
       throw makeServerError('INTERNAL', 'pi-manager is shutting down');
@@ -429,21 +441,24 @@ export class PiSessionRegistry {
         `invalid spawn input: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    const sockPath = path.join(this.sockDir, sockFileName(sessionId));
-    try {
-      await fsPromises.rm(sockPath, { force: true });
-    } catch (err) {
-      this.logger.warn?.('stale sock cleanup failed — continuing', {
-        sessionId,
-        sockPath,
-        error: err instanceof Error ? err.message : String(err),
+    child.on('error', (err) => {
+      this.logger.warn('pi child error', { sessionId, error: err.message });
+    });
+    if (child.pid === undefined) {
+      await fsPromises.rm(envFile, { force: true }).catch((err) => {
+        this.logger.warn?.('env-file cleanup failed', {
+          sessionId,
+          stage: 'spawn_no_pid',
+          errorCode: getControlledFsErrorCode(err),
+        });
       });
+      throw makeServerError('INTERNAL', `pi exited immediately (code=${child.exitCode} signal=${child.signalCode})`);
     }
 
     const state: PiSessionState = {
       sessionId,
       child,
-      pid: child.pid ?? 0,
+      pid: child.pid,
       sockPath,
       envHash,
       envFile,
@@ -589,9 +604,6 @@ export class PiSessionRegistry {
         this.logger.warn?.('pi stderr', { sessionId, line: text.slice(0, 500) });
       }
     });
-    child.on('error', (err) => {
-      this.logger.warn('pi child error', { sessionId, error: err.message });
-    });
     child.on('close', (code, signal) => {
       this.logger.info('pi child exited', { sessionId, code, signal });
       this.teardown(
@@ -636,7 +648,7 @@ export class PiSessionRegistry {
         code: child.exitCode,
         signal: child.signalCode,
       });
-      this.teardown(
+      await this.teardown(
         state,
         state.dying ? 'killed' : child.exitCode === 0 ? 'completed' : 'error',
         `pi exited before registration code=${child.exitCode} signal=${child.signalCode}`,
@@ -764,6 +776,16 @@ export function scrubCredentialText(text: string): string {
   out = out.replace(SENSITIVE_KEY_RE, (_m, pre: string, quote: string, _k1: string, _k2: string, _k3: string, sep: string) =>
     `${pre}${quote}[REDACTED]${sep}[REDACTED]`);
   return out;
+}
+
+function getControlledFsErrorCode(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string' && FS_ERROR_CODE_RE.test(code)) {
+      return code;
+    }
+  }
+  return 'UNKNOWN';
 }
 
 function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {

@@ -6,6 +6,7 @@ import type { CreateSessionOptions } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { invokeProjectQuery } from '../hook-control/projectQueryToolsCore.js';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
+import { acquireSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { isSafeProjectSubdir, relativeProjectSubdir, worktreeSubdirPath } from './projectSubdir.js';
 import { readProjectSnapshot } from './projectSnapshotCore.js';
@@ -73,6 +74,7 @@ export async function prepareProjectCheckout(
       subdir: projectSubdir,
       checkoutWorkingDir: worktreeSubdirPath(meta.path, projectSubdir),
     } : {}),
+    acquireCheckoutLock: signal => acquireSendToSessionLock(id, undefined, () => 'project-checkout', signal),
     isOwnerTurn() {
       guard();
       return !isSharedGuestTurnActive(id);

@@ -10,6 +10,7 @@ import { isDbTransportOutcomeUnknown } from '../../localDb/client/DbTransport.js
 import { findImQuestionReply } from '../shared/questionPresentation';
 import { attributeImQuestion } from '../shared/interactionCardModel';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -247,6 +248,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   #receiveLinkDown = false;
   #sendLinkDown = false;
   #recountFailures = new WeakMap<AbortSignal, number>();
+  #outboxFlushes = new WeakMap<AbortSignal, { promise: Promise<void>; rerun: boolean }>();
   #pollBarrier: Promise<void> = Promise.resolve();
   #compatibilityDisabled = false;
   #compatibilityRevision = 0;
@@ -854,7 +856,10 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     userId: string,
     absPath: string,
     displayName?: string,
-    opts?: NonNullable<Parameters<RichChannelIM['sendFile']>[3]> & { assertCurrent?: () => void },
+    opts?: NonNullable<Parameters<RichChannelIM['sendFile']>[3]> & {
+      assertCurrent?: () => void;
+      expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint };
+    },
   ): Promise<SendFileResult> {
     const epoch = this.#epoch;
     if (!epoch || this.#compatibilityDisabled || epoch.signal.aborted) {
@@ -876,8 +881,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         opts?.assertCurrent?.();
         if (this.#compatibilityDisabled || epoch.signal.aborted) throw new Error('WECHAT_SEND_STALE');
       };
-      const uploaded = await withOutboundWechatFile(absPath, displayName, check, local =>
-        epoch.transport.uploadMedia({ peerId: userId, ...local }, epoch.signal),
+      const uploaded = await withOutboundWechatFile(
+        absPath,
+        displayName,
+        check,
+        local => epoch.transport.uploadMedia({ peerId: userId, ...local }, epoch.signal),
+        opts?.expectedFileIdentity,
       );
       uploadedSuccessfully = true;
       epoch.scope?.assertCurrent();
@@ -2098,81 +2107,124 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     signal: AbortSignal,
   ): Promise<void> {
     if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
-    const store = this.#requireStore();
+    const active = this.#outboxFlushes.get(signal);
+    if (active) {
+      active.rerun = true;
+      return active.promise;
+    }
+    const state = { rerun: false, promise: Promise.resolve() };
     const sentNotices = new Set<string>();
-    for (const item of await store.listDueOutbox(bindingEpoch, this.#now())) {
-      if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
-      const nowBeforeSend = this.#now();
-      const attemptLimitReached = item.attempts >= WECHAT_OUTBOX_ATTEMPT_LIMIT;
-      if (attemptLimitReached) {
-        await store.recordOutboxFailure({
-          bindingEpoch,
-          outboxId: item.id,
-          nextRetryAt: nowBeforeSend,
-          terminal: true,
-          errorCode: 'WECHAT_OUTBOX_ATTEMPTS_EXHAUSTED',
-          now: nowBeforeSend,
-          fromPending: true,
-        });
-        continue;
+    state.promise = (async () => {
+      try {
+        let keepGoing = true;
+        do {
+          state.rerun = false;
+          keepGoing = await this.#drainOutboxOnce(transport, bindingEpoch, signal, sentNotices);
+        } while (
+          keepGoing && state.rerun && this.#isSendEpochCurrent(bindingEpoch, signal) && !this.#isLinkDown()
+        );
+      } finally {
+        if (this.#outboxFlushes.get(signal) === state) this.#outboxFlushes.delete(signal);
       }
-      let retryWithFreshContext = false;
-      for (let immediateAttempt = 0; immediateAttempt <= OUTBOX_ATTEMPTS_PER_ROUND; immediateAttempt += 1) {
-        if (!this.#isSendEpochCurrent(bindingEpoch, signal) || this.#isLinkDown()) return;
-        const priorAttempts = item.attempts + immediateAttempt;
-        if (!(await store.claimOutbox(bindingEpoch, item.id, priorAttempts))) break;
-        if (!this.#isSendEpochCurrent(bindingEpoch, signal)) {
+    })();
+    this.#outboxFlushes.set(signal, state);
+    return state.promise;
+  }
+
+  async #drainOutboxOnce(
+    transport: WechatTransport,
+    bindingEpoch: string,
+    signal: AbortSignal,
+    sentNotices: Set<string>,
+  ): Promise<boolean> {
+    const store = this.#requireStore();
+    while (this.#isSendEpochCurrent(bindingEpoch, signal) && !this.#isLinkDown()) {
+      const due = await store.listDueOutbox(bindingEpoch, this.#now());
+      if (due.length === 0) return true;
+      let deliveredAny = false;
+      const blockedTasks = new Set<string>();
+      for (const item of due) {
+        if (!this.#isSendEpochCurrent(bindingEpoch, signal) || this.#isLinkDown()) return false;
+        if (blockedTasks.has(item.taskId)) continue;
+        const nowBeforeSend = this.#now();
+        const attemptLimitReached = item.attempts >= WECHAT_OUTBOX_ATTEMPT_LIMIT;
+        if (attemptLimitReached) {
           await store.recordOutboxFailure({
             bindingEpoch,
             outboxId: item.id,
-            nextRetryAt: this.#now(),
-            terminal: false,
-            errorCode: 'ABORTED',
+            nextRetryAt: nowBeforeSend,
+            terminal: true,
+            errorCode: 'WECHAT_OUTBOX_ATTEMPTS_EXHAUSTED',
+            now: nowBeforeSend,
+            fromPending: true,
           });
-          return;
+          blockedTasks.add(item.taskId);
+          continue;
         }
-        try {
-          await this.#sendOutboxItem(transport, bindingEpoch, item, signal, sentNotices);
-          this.#sendLinkDown = false;
-          await store.markOutboxDelivered(bindingEpoch, item.id, this.#now());
-          break;
-        } catch (error) {
-          const failure = classifyOutboxSendError(error);
-          const attempts = priorAttempts + 1;
-          const now = this.#now();
-          const linkFailure = LINK_FAILURE_CODES.has(failure.code);
-          this.#sendLinkDown = linkFailure;
-          const agesOut = !linkFailure && failure.code !== 'ABORTED';
-          const exhausted = attempts >= WECHAT_OUTBOX_ATTEMPT_LIMIT
-            || (agesOut && now - item.createdAt >= WECHAT_OUTBOX_AGE_LIMIT_MS);
-          const terminal = !failure.retryable || exhausted;
-          const retryNow = failure.retryable && !exhausted && !retryWithFreshContext && attempts % OUTBOX_ATTEMPTS_PER_ROUND !== 0;
-          const checkBlocking = failure.retryable && !exhausted && !retryNow && attempts >= BLOCKING_OUTBOX_ATTEMPT_LIMIT &&
-            this.#isSendEpochCurrent(bindingEpoch, signal);
-          const result = await store.recordOutboxFailure({
-            bindingEpoch,
-            outboxId: item.id,
-            nextRetryAt: terminal || retryNow ? now : now + retryDelay(attempts),
-            terminal,
-            errorCode: failure.code,
-            now: agesOut ? now : undefined,
-            terminalIfBlocking: checkBlocking
-              ? { now, contextNonce: retryWithFreshContext ? undefined : item.contextNonce }
-              : undefined,
-          });
-          if (failure.code === 'AUTH_REPLACED' || failure.code === 'AUTH_EXPIRED') {
-            this.#setPollState({
-              ...this.#state,
-              phase: 'needs_reauth',
-              errorCode: failure.code.toLowerCase(),
+        let delivered = false;
+        let retryWithFreshContext = false;
+        for (let immediateAttempt = 0; immediateAttempt <= OUTBOX_ATTEMPTS_PER_ROUND; immediateAttempt += 1) {
+          if (!this.#isSendEpochCurrent(bindingEpoch, signal) || this.#isLinkDown()) return false;
+          const priorAttempts = item.attempts + immediateAttempt;
+          if (!(await store.claimOutbox(bindingEpoch, item.id, priorAttempts))) break;
+          if (!this.#isSendEpochCurrent(bindingEpoch, signal)) {
+            await store.recordOutboxFailure({
+              bindingEpoch,
+              outboxId: item.id,
+              nextRetryAt: this.#now(),
+              terminal: false,
+              errorCode: 'ABORTED',
             });
-            return;
+            return false;
           }
-          retryWithFreshContext = result.retryWithFreshContext === true;
-          if (!retryNow && !retryWithFreshContext) break;
+          try {
+            await this.#sendOutboxItem(transport, bindingEpoch, item, signal, sentNotices);
+            this.#sendLinkDown = false;
+            await store.markOutboxDelivered(bindingEpoch, item.id, this.#now());
+            delivered = true;
+            deliveredAny = true;
+            break;
+          } catch (error) {
+            const failure = classifyOutboxSendError(error);
+            const attempts = priorAttempts + 1;
+            const now = this.#now();
+            const linkFailure = LINK_FAILURE_CODES.has(failure.code);
+            this.#sendLinkDown = linkFailure;
+            const agesOut = !linkFailure && failure.code !== 'ABORTED';
+            const exhausted = attempts >= WECHAT_OUTBOX_ATTEMPT_LIMIT
+              || (agesOut && now - item.createdAt >= WECHAT_OUTBOX_AGE_LIMIT_MS);
+            const terminal = !failure.retryable || exhausted;
+            const retryNow = failure.retryable && !exhausted && !retryWithFreshContext && attempts % OUTBOX_ATTEMPTS_PER_ROUND !== 0;
+            const checkBlocking = failure.retryable && !exhausted && !retryNow && attempts >= BLOCKING_OUTBOX_ATTEMPT_LIMIT &&
+              this.#isSendEpochCurrent(bindingEpoch, signal);
+            const result = await store.recordOutboxFailure({
+              bindingEpoch,
+              outboxId: item.id,
+              nextRetryAt: terminal || retryNow ? now : now + retryDelay(attempts),
+              terminal,
+              errorCode: failure.code,
+              now: agesOut ? now : undefined,
+              terminalIfBlocking: checkBlocking
+                ? { now, contextNonce: retryWithFreshContext ? undefined : item.contextNonce }
+                : undefined,
+            });
+            if (failure.code === 'AUTH_REPLACED' || failure.code === 'AUTH_EXPIRED') {
+              this.#setPollState({
+                ...this.#state,
+                phase: 'needs_reauth',
+                errorCode: failure.code.toLowerCase(),
+              });
+              return false;
+            }
+            retryWithFreshContext = result.retryWithFreshContext === true;
+            if (!retryNow && !retryWithFreshContext) break;
+          }
         }
+        if (!delivered) blockedTasks.add(item.taskId);
       }
+      if (!deliveredAny) return true;
     }
+    return false;
   }
 
   #isLinkDown(): boolean {
@@ -2603,20 +2655,35 @@ async function withOutboundWechatFile<T>(
   displayName: string | undefined,
   check: () => void,
   upload: (input: Omit<WechatUploadRequest, 'peerId'>) => Promise<T>,
+  expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint },
 ): Promise<T> {
   if (!path.isAbsolute(absPath)) {
     throw Object.assign(new Error('WeChat outbound path must be absolute.'), {
       code: 'ENOENT',
     });
   }
-  const handle = await fs.open(absPath, 'r');
+  const canonical = expectedFileIdentity ? expectedFileIdentity.realPath : await fs.realpath(absPath);
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  const handle = await fs.open(canonical, flags);
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) {
+    const bigStat = await handle.stat({ bigint: true });
+    if (!bigStat.isFile()) {
       throw Object.assign(new Error('WeChat outbound path is not a regular file.'), {
         code: 'ENOENT',
       });
     }
+    if (expectedFileIdentity) {
+      if (
+        bigStat.dev !== expectedFileIdentity.dev
+        || bigStat.ino !== expectedFileIdentity.ino
+        || (await fs.realpath(canonical)) !== expectedFileIdentity.realPath
+      ) {
+        throw Object.assign(new Error('WeChat outbound file identity changed.'), {
+          code: 'EACCES',
+        });
+      }
+    }
+    const stat = { size: Number(bigStat.size), isFile: () => true };
     if (stat.size === 0) {
       throw Object.assign(new Error('WeChat outbound file is empty.'), {
         code: 'WECHAT_FILE_EMPTY',
@@ -2655,9 +2722,9 @@ async function withOutboundWechatFile<T>(
           offset += next.length;
           yield next;
         }
-        const end = await handle.stat();
+        const end = await handle.stat({ bigint: true });
         check();
-        if (end.size !== stat.size || end.mtimeMs !== stat.mtimeMs) throw new Error('WECHAT_OUTBOUND_FILE_CHANGED');
+        if (end.size !== bigStat.size || end.mtimeNs !== bigStat.mtimeNs) throw new Error('WECHAT_OUTBOUND_FILE_CHANGED');
       },
     };
     return await upload({ bytes, ...metadata });

@@ -465,7 +465,7 @@ import * as imageCacheStore from './imageCacheStore.desktop';
 import { readCachedImage } from './cindy-media/readCachedImage';
 import { forwardAttachment, isAttachmentTransfer } from './cindy-media/attachmentTransferCore.js';
 import { captureSessionImageOwner, forwardSessionImage } from './cindy-media/sessionImageClient.js';
-import { registerLightboxMediaIpc } from './lightboxMediaIpc';
+import { openNoFollowLocalSaveSource, registerLightboxMediaIpc } from './lightboxMediaIpc';
 import { collectStreamWithLimit, REMOTE_IMAGE_MAX_BYTES } from './lightboxMediaActions';
 import { createChatAttachmentSaveHandler } from './chatAttachmentSave';
 import { createChatAttachmentStageHandler } from './chatAttachmentStage';
@@ -578,6 +578,7 @@ import { handleOpenFileInBrowser } from './openFileInBrowser';
 import { revealRemoteProgramCopy } from './remoteProgramCopy';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
 import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopStartupLifecycle.js';
+import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
@@ -9231,6 +9232,7 @@ const registerIpcHandlers = () => {
     needsChoice: () => !hostClientMode && app.isPackaged && !isCindyPersonalRuntime()
       && !(isManagedCliDisabled('claude-code') && isManagedCliDisabled('codex'))
       && needsInitialEngineChoice(),
+    isUnattended: () => isUnattendedCloudGuest(),
     isWindows: process.platform === 'win32',
     userDataPath: () => app.getPath('userData'),
     translate: t,
@@ -9642,6 +9644,10 @@ const registerIpcHandlers = () => {
     prepareSharedSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
     getMainWindow: () => mainWindowRef,
     getLegacyMigrated: () => didMigrateLegacyDataForUser(authManager.getCurrentUserId()),
+    getAccountState: () => {
+      const { ownerGeneration, ownerBoundaryPending } = authManager.getAuthState();
+      return { generation: ownerGeneration, boundaryPending: isAppSessionBoundaryPending() || ownerBoundaryPending === true };
+    },
   });
   disposeSkillhubAutoSyncAuthListener = authManager.onAuthStateChange((state) => {
     if (!state.isAuthenticated) return;
@@ -10952,6 +10958,8 @@ const registerIpcHandlers = () => {
       },
       fileExists: (absPath) => fs.existsSync(absPath),
       statSize: async (absPath) => (await fs.promises.stat(absPath)).size,
+      statSource: (absPath) => fs.promises.stat(absPath, { bigint: true }),
+      openSource: openNoFollowLocalSaveSource,
       copyFile: (src, dest) => fs.promises.copyFile(src, dest),
       writeFile: (dest, data) => fs.promises.writeFile(dest, data),
       readFile: (absPath) => fs.promises.readFile(absPath),
@@ -13221,6 +13229,10 @@ export const bootstrapElectron = createDesktopReadyInitializer(
   !hostClientMode && app.hasSingleInstanceLock() ? {
     reports: getPreviousRunReports(),
     warn: async () => {
+      if (isUnattendedCloudGuest()) {
+        createLogger('startup-diagnostics').warn('previous instance is stalled; continuing startup on an unattended cloud computer');
+        return;
+      }
       try {
         await showStartupErrorBox(app, dialog, t('login.stalledInstance'));
       } catch {

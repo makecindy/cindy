@@ -270,6 +270,7 @@ import {
   resolvePiRuntimeModelDescriptor,
   resolvePiGatewayDescriptorProviderId,
 } from './catalog-to-descriptors.js';
+import { getDesktopProviderModelAccessCatalog } from './subscriptionPoolCatalog.desktop.js';
 import { resolveDesktopModelContextProviderId, readStoredSessionContextWindowBudget, resolveConfiguredContextWindow, applySessionContextWindowBudgetToCreateOpts } from './model-context-settings.js';
 import { createClaudeModelResolvers, createCodexModelResolvers } from './engineModelResolvers.js';
 import { createCodexCapabilityRouting } from './codexCapabilityRouting.js';
@@ -324,7 +325,7 @@ import { resolveDesktopClaudeSubagentModelAccess } from './subagent-model-access
 import { claudeSubagentUsageBridge } from './claude-subagent-usage-bridge.js';
 import { createAutoPermissionReviewer } from './auto-permission-reviewer.js';
 import { createToolLoopReviewer } from './tool-loop-reviewer.js';
-import { createCustomAutoReviewFallback, requestUtilityText } from '../utility-model/oneShotCandidates.js';
+import { createCustomAutoReviewFallback, requestExplicitUtilityText, requestUtilityText } from '../utility-model/oneShotCandidates.js';
 import {
   AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   createAutoReviewModelRouter,
@@ -2422,7 +2423,7 @@ export function getMaker(): Maker {
           }
           await applySessionContextWindowBudgetToCreateOpts(
             sessionId, opts as Parameters<typeof applySessionContextWindowBudgetToCreateOpts>[1],
-            getActiveCatalog(),
+            getDesktopProviderModelAccessCatalog(),
           );
           await preparePersistedOrcaSessionStart(sessionId, opts as MakerSessionCreateOpts);
           if (opts.vendorOptions && STARTUP_GHOST_TOOLS_OWNER_KEY in opts.vendorOptions) {
@@ -2670,11 +2671,12 @@ export function getMaker(): Maker {
     _maker.recyclePiRuntimeIfResourcesDrifted = async (session: Session) =>
       withRehydrateCloseSuppressed(session.id, () => baseRecyclePiRuntimeIfResourcesDrifted(session));
     installRemoteAgentHost({
+      getTextGenerator: () => requestExplicitUtilityText,
       getMaker: () => getMaker(),
       userDataDir: app.getPath('userData'),
       settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>
         resolveConfiguredContextWindow(
-          getActiveCatalog(), kind, providerId, model, budget, undefined,
+          getDesktopProviderModelAccessCatalog(), kind, providerId, model, budget, undefined,
           settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
         ),
       managedSkills: async () => (await listCindyManagedSkills()).flatMap((skill) =>

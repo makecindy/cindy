@@ -149,8 +149,9 @@ function createScrollClaimDetector(swipe: ReturnType<typeof Gesture.Pan>): Horiz
   };
 }
 
-export function BotGroupSwipeToReply({ enabled, onReply, children }: {
+export function BotGroupSwipeToReply({ enabled, standby = false, onReply, children }: {
   enabled: boolean;
+  standby?: boolean;
   onReply?: () => void;
   children: ReactNode;
 }) {
@@ -172,9 +173,11 @@ export function BotGroupSwipeToReply({ enabled, onReply, children }: {
   const fireReply = () => replyRef.current?.();
   const cancelChildPresses = () => { for (const suppress of suppressorsRef.current) suppress(); };
 
+  const activeSwipe = enabled && hasReply;
   const pan = useMemo(() => {
-    if (!enabled || !hasReply) return null;
+    if (!activeSwipe && !standby) return null;
     return Gesture.Pan()
+      .enabled(activeSwipe)
       .activeOffsetX(-10)
       .failOffsetX(10)
       .failOffsetY([-14, 14])
@@ -215,8 +218,8 @@ export function BotGroupSwipeToReply({ enabled, onReply, children }: {
           if (triggered) runOnJS(fireReply)();
         }
       });
-  }, [enabled, hasReply, translateX, crossed, armed, animateMotionSv]);
-  const ScrollClaimDetector = useMemo(() => (pan ? createScrollClaimDetector(pan) : null), [pan]);
+  }, [activeSwipe, standby, translateX, crossed, armed, animateMotionSv]);
+  const ScrollClaimDetector = useMemo(() => (pan && activeSwipe ? createScrollClaimDetector(pan) : null), [pan, activeSwipe]);
 
   const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: translateX.value }] }));
   const badgeStyle = useAnimatedStyle(() => {

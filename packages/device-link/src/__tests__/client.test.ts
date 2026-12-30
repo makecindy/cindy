@@ -127,9 +127,11 @@ function makeHarness(opts?: {
   peerFailurePolicy?: ConstructorParameters<typeof DeviceLinkClient>[0]['peerFailurePolicy'];
   reliablePeerTransport?: ConstructorParameters<typeof DeviceLinkClient>[0]['reliablePeerTransport'];
   backoffOfflineLinkOpen?: boolean;
+  coalesceControllerOpens?: boolean;
   peerResetReadRetry?: ConstructorParameters<typeof DeviceLinkClient>[0]['peerResetReadRetry'];
   invokeMetrics?: ConstructorParameters<typeof DeviceLinkClient>[0]['invokeMetrics'];
   frameAuth?: ConstructorParameters<typeof DeviceLinkClient>[0]['frameAuth'];
+  waitUntilOnlineAllowed?: () => boolean;
   transportAllowed?: () => boolean;
   retainDirectPathsOnRelayLoss?: boolean;
   directRuntime?: DirectRuntime;
@@ -157,8 +159,10 @@ function makeHarness(opts?: {
     reliablePeerTransport: opts?.reliablePeerTransport,
     peerResetReadRetry: opts?.peerResetReadRetry,
     backoffOfflineLinkOpen: opts?.backoffOfflineLinkOpen,
+    coalesceControllerOpens: opts?.coalesceControllerOpens,
     invokeMetrics: opts?.invokeMetrics,
     frameAuth: opts?.frameAuth,
+    waitUntilOnlineAllowed: opts?.waitUntilOnlineAllowed,
     transportAllowed: opts?.transportAllowed,
     retainDirectPathsOnRelayLoss: opts?.retainDirectPathsOnRelayLoss,
     directRuntime: opts?.directRuntime,
@@ -1211,6 +1215,95 @@ describe('outbound invoke admission', () => {
 });
 
 describe('self-hosted relay device signatures', () => {
+  describe('a handshake waiting for the computer to prove its identity', () => {
+    const offer = { controllerName: 'test', protocolVersion: 1, appVersion: '1' };
+    async function setup() {
+      vi.useFakeTimers();
+      let state: 'ready' | 'needed' = 'needed';
+      const session = {};
+      const h = makeHarness({ coalesceControllerOpens: true, timing: { pingIntervalMs: 600_000, requestTimeoutMs: 30_000 },
+        frameAuth: () => ({ sign: () => ({ signature: 'unit' }), verify: () => true, peerChallenge: { session, state: () => state } }) });
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      const ws = h.current();
+      return {
+        client: h.client,
+        opens: () => ws.sent.filter(env => env.kind === 'link-open'),
+        needProof: () => { state = 'needed'; },
+        prove: async () => {
+          state = 'ready';
+          ws.push({ v: 1, kind: 'push', id: 'auth-response', src: 'host', payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } } });
+          await vi.advanceTimersByTimeAsync(0);
+        },
+        accept: () => ws.push({ v: 1, kind: 'link-accept', id: ws.sent.find(env => env.kind === 'link-open')!.id, src: 'host',
+          payload: { appVersion: '1', allowlistHash: 'hash' } }),
+      };
+    }
+    function guard() {
+      const gate = { allowed: true, refused: 0, beforeDispatch: () => {
+        if (gate.allowed) return;
+        gate.refused += 1;
+        throw new DeviceLinkError('NOT_CONNECTED', 'refused locally');
+      } };
+      return gate;
+    }
+
+    it.each(['unchanged', 'refused', 'refused only while waiting'] as const)('checks beforeDispatch when the wait ends (%s)', async mode => {
+      const h = await setup();
+      try {
+        const gate = guard();
+        const opening = h.client.openLink('host', offer, undefined, gate).catch(error => error);
+        expect(h.opens()).toHaveLength(0);
+        gate.allowed = mode === 'unchanged';
+        await vi.advanceTimersByTimeAsync(3_000);
+        if (mode === 'refused only while waiting') gate.allowed = true;
+        await h.prove();
+        await vi.advanceTimersByTimeAsync(3_000);
+        if (mode === 'refused') {
+          expect(await opening).toMatchObject({ code: 'NOT_CONNECTED', message: 'refused locally' });
+          expect(h.opens()).toHaveLength(0);
+          expect(gate.refused).toBe(1);
+        } else {
+          expect(new Set(h.opens().map(env => env.id)).size).toBe(1);
+          h.accept();
+          expect(await opening).toMatchObject({ appVersion: '1' });
+        }
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    });
+
+    it('keeps resending and accepting a handshake that was already written', async () => {
+      const h = await setup();
+      try {
+        const gate = guard();
+        const opening = h.client.openLink('host', offer, undefined, gate).catch(error => error);
+        await h.prove();
+        expect(h.opens()).toHaveLength(1);
+        gate.allowed = false;
+        h.needProof();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await h.prove();
+        expect(h.opens().length).toBeGreaterThan(1);
+        expect(new Set(h.opens().map(env => env.id)).size).toBe(1);
+        h.accept();
+        expect(await opening).toMatchObject({ appVersion: '1' });
+        expect(gate.refused).toBe(0);
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    });
+
+    it.each([true, false])('sends a shared handshake while one of its requests is still wanted (%s)', async wanted => {
+      const h = await setup();
+      try {
+        const [first, second] = [guard(), guard()];
+        const results = [first, second].map(gate => h.client.openLink('host', offer, undefined, gate).catch(error => error));
+        first.allowed = false;
+        second.allowed = wanted;
+        await h.prove();
+        expect(h.opens()).toHaveLength(wanted ? 1 : 0);
+        if (wanted) h.accept();
+        expect(await Promise.all(results)).toMatchObject(Array(2).fill(wanted ? { appVersion: '1' } : { code: 'NOT_CONNECTED' }));
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    });
+  });
+
   it.each(['drain', 'identity', 'stop'] as const)('keeps burst-held authentication results safe on %s', async mode => {
     vi.useFakeTimers();
     let ready = false;
@@ -9081,6 +9174,57 @@ describe('DeviceLinkClient', () => {
     expect(h.sockets.length).toBe(0);
   });
 
+  it('waitUntilOnline:waitUntilOnlineAllowed 返回 false 且未上线时立即 NOT_CONNECTED，且已上线与退避重连循环不受抑制', async () => {
+    vi.useFakeTimers();
+    let allowed = false;
+    let blockSocket = true;
+    const warn = vi.fn();
+    const debug = vi.fn();
+    const h = makeHarness({
+      waitUntilOnlineAllowed: () => allowed,
+      logger: { debug, info: vi.fn(), warn, error: vi.fn() },
+      beforeSocket: () => {
+        if (blockSocket) throw Object.assign(new Error('LOCAL_PARKED'), { retryAt: Date.now() + 60_000, quietBackoff: true });
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(h.sockets.length).toBe(0);
+      expect(warn).not.toHaveBeenCalled();
+
+      allowed = true;
+      blockSocket = false;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(h.sockets.length).toBe(1);
+      h.current().ack();
+      expect(h.client.getStatus()).toBe('online');
+
+      allowed = false;
+      await expect(h.client.waitUntilOnline(50)).resolves.toBeUndefined();
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('transportAllowed 初始为 false 且仅在 createWebSocket 内置为 true 时仍可达 socket 工厂并上线', async () => {
+    let encrypted = false;
+    const h = makeHarness({
+      transportAllowed: () => encrypted,
+      beforeSocket: () => { encrypted = true; },
+    });
+    h.client.start();
+    const waiting = h.client.waitUntilOnline(1_000);
+    await tick();
+    expect(h.sockets.length).toBe(1);
+    h.current().ack();
+    await expect(waiting).resolves.toBeUndefined();
+    expect(h.client.getStatus()).toBe('online');
+    h.client.stop();
+  });
+
   it('默认行为(桌面)不受影响:不调用 connectNow/waitUntilOnline 时,断线仍按退避不提前重连', async () => {
     const h = makeHarness({ timing: { reconnectBaseMs: 50, reconnectMaxMs: 200 } });
     h.client.start();
@@ -14275,6 +14419,39 @@ describe('mobile control handshakes on one relay', () => {
     } finally {
       phone.stop();
       host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('checks beforeDispatch before sending, keeps sharing the handshake and ignores later changes', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const phone = makeRelayClient(relay, 'phone', undefined, { coalesceControllerOpens: true });
+    const host = makeRelayClient(relay, 'host');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const opens = () => relay.deliveredTo.get('host')?.filter(e => e.kind === 'link-open') ?? [];
+    let allowed = true;
+    const beforeDispatch = vi.fn(() => { if (!allowed) throw new DeviceLinkError('LINK_NOT_OPEN', 'refused locally'); });
+    try {
+      for (const target of [phone, host]) target.start();
+      await pump();
+      phone.closeLink('host', 'user');
+      allowed = false;
+      await expect(phone.openLink('host', offer, undefined, { beforeDispatch })).rejects.toThrow('refused locally');
+      await pump();
+      expect(opens()).toHaveLength(0);
+      allowed = true;
+      beforeDispatch.mockClear();
+      const pending = [phone.openLink('host', offer, undefined, { beforeDispatch }), phone.openLink('host', offer, undefined, { beforeDispatch })];
+      await pump();
+      expect(opens()).toHaveLength(1);
+      allowed = false;
+      host.sendLinkAccept('phone', opens()[0]!.id!, { appVersion: '1', allowlistHash: 'hash' });
+      await pump();
+      await expect(Promise.all(pending)).resolves.toMatchObject([{ appVersion: '1' }, { appVersion: '1' }]);
+      expect(beforeDispatch).toHaveBeenCalledTimes(2);
+    } finally {
+      for (const target of [phone, host]) target.stop();
       vi.useRealTimers();
     }
   });
