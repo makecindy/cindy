@@ -104,7 +104,10 @@ async function fixture(context: TestContext) {
   const outcomes: unknown[] = [];
   const observed = { ...lifecycle, async createWorktree(...args: Parameters<typeof lifecycle.createWorktree>) {
     const result = await lifecycle.createWorktree(...args);
-    outcomes.push(result.ok ? { ok: true } : { ok: false, error: result.error, recoverable: result.recoverable === true, receipt: result.meta?.path });
+    outcomes.push(result.ok ? { ok: true, at: Date.now() } : {
+      ok: false, at: Date.now(), error: result.error, recoverable: result.recoverable === true, receipt: result.meta?.path,
+      cleanupUnconfirmed: /cleanup unconfirmed/.test(String(result.error.rawStderr ?? '')),
+    });
     await hooks.created?.(args[1]!);
     return result;
   } };
@@ -327,6 +330,7 @@ for (const failure of ['a missing branch', 'a refused row', 'a page closed after
     const page = window(), id = randomUUID();
     const body = { id, ...ENGINE, workingDir: f.repo, localPluginWorktree: { name: 'plugin-tree', sourceBranch: 'main' } };
     const trees: number[] = [];
+    let closedAt = 0;
     f.hooks.created = async options => {
       trees.push(f.residue(id).trees);
       if (failure !== 'a page closed after checkout') return;
@@ -340,12 +344,13 @@ for (const failure of ['a missing branch', 'a refused row', 'a page closed after
     const refused = assert.rejects(page.create(body));
     if (failure === 'a page closed during checkout') {
       await context.waitFor(() => assert.ok(fs.existsSync(marker)), { timeout: 15_000 });
+      closedAt = Date.now();
       page.close();
     }
     await refused;
     assert.equal(f.attempts.length, 1);
     await assert.rejects(f.attempts[0]);
-    const left = { outcomes: f.outcomes, ...f.residue(id), list: f.git('worktree', 'list', '--porcelain') };
+    const left = { closedAt, outcomes: f.outcomes, ...f.residue(id), list: f.git('worktree', 'list', '--porcelain') };
     assert.deepEqual(trees, [failure === 'a refused row' || failure === 'a page closed after checkout' ? 1 : 0], JSON.stringify(left));
     assert.deepEqual(f.residue(id), CLEAN);
     assert.deepEqual(f.published, []);
