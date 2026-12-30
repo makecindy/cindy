@@ -274,6 +274,7 @@ const MAX_QUEUED_XLSX_TASKS = 4;
 let queuedXlsxTasks = 0;
 let activeWorker: Worker | null = null;
 let workerIdleTimer: NodeJS.Timeout | undefined;
+let nextTerminationWarningAt = 0;
 let nextTaskId = 0;
 let workerQueue: Promise<unknown> = Promise.resolve();
 
@@ -297,11 +298,20 @@ function releaseWorker(worker: Worker): void {
   }
 }
 
-function terminateActiveWorker(): void {
+function terminateActiveWorker(logger?: DocsMcpDeps['logger']): void {
   const worker = activeWorker;
   if (!worker) return;
   releaseWorker(worker);
-  void Promise.resolve().then(() => worker.terminate()).catch(() => {});
+  void Promise.resolve().then(() => worker.terminate()).catch(() => {
+    const now = Date.now();
+    if (!logger || now < nextTerminationWarningAt) return;
+    nextTerminationWarningAt = now + 60_000;
+    try {
+      logger.warn('read_sheet', { stage: 'terminate_worker', code: 'XLSX_WORKER_TERMINATION_FAILED' });
+    } catch {
+      return;
+    }
+  });
 }
 
 function getActiveWorker(): Worker {
@@ -331,6 +341,7 @@ function executeXlsxInWorker(
   startColumn: number,
   maxColumns: number,
   timeoutMs: number,
+  logger?: DocsMcpDeps['logger'],
 ): Promise<SheetRead> {
   const archiveBuffer = archive.buffer as ArrayBuffer;
   const archiveView = new Uint8Array(
@@ -362,10 +373,10 @@ function executeXlsxInWorker(
       cleanup();
       fn();
       if (terminate) {
-        terminateActiveWorker();
+        terminateActiveWorker(logger);
       } else if (activeWorker === worker) {
         workerIdleTimer = setTimeout(() => {
-          terminateActiveWorker();
+          terminateActiveWorker(logger);
         }, 15_000);
         workerIdleTimer.unref?.();
       }
@@ -441,6 +452,7 @@ async function readXlsx(
   startColumn: number,
   maxColumns: number,
   readOptions?: ReturnType<typeof docsReadOptions>,
+  logger?: DocsMcpDeps['logger'],
 ): Promise<SheetRead> {
   if (queuedXlsxTasks >= MAX_QUEUED_XLSX_TASKS) {
     throw new DocsPathError(
@@ -509,6 +521,7 @@ async function readXlsx(
       startColumn,
       maxColumns,
       remainingAfterReadMs,
+      logger,
     );
   };
 
@@ -636,6 +649,7 @@ export function registerReadSheetTool(
           result = await readXlsx(
             root, abs, sheet, startRow, maxRows, startColumn, maxColumns,
             docsReadOptions(prepared),
+            logger,
           );
         } else if (ext === '.csv' || ext === '.tsv' || ext === '.tab' || ext === '.txt') {
           result = await readTextTable(

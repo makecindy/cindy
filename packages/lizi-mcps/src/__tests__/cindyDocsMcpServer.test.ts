@@ -948,7 +948,10 @@ describe('read_sheet', () => {
       terminateCalls: 1,
     },
   ])('returns an error and recovers after $name', async ({ trigger, errorCode, message, terminateCalls }) => {
-    const client = await connect();
+    const warn = vi.fn();
+    const client = await connect({
+      logger: { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+    });
     const input = { path: 'worker-recovery.xlsx' };
     await callTool(client, 'make_xlsx', {
       sheets: [{ name: 'Recovery', header: ['id'], rows: [[123]] }],
@@ -972,6 +975,11 @@ describe('read_sheet', () => {
         data: { message: expect.stringContaining(message) },
       });
       expect(terminate).toHaveBeenCalledTimes(terminateCalls);
+      const terminationWarnings = warn.mock.calls.filter(([operation, context]) =>
+        operation === 'read_sheet' && context?.stage === 'terminate_worker');
+      expect(terminationWarnings).toEqual(terminateCalls ? [
+        ['read_sheet', { stage: 'terminate_worker', code: 'XLSX_WORKER_TERMINATION_FAILED' }],
+      ] : []);
       expect(_testHooks.getActiveWorker()).toBeNull();
       expect(_testHooks.getWorkerIdleTimer()).toBeUndefined();
       expect(await callTool(client, 'read_sheet', input)).toMatchObject({
