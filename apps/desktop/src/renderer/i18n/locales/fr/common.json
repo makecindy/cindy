@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "Connexion au service Cindy de cet ordinateur établie",
     "SERVICE_HISTORY": "Le bureau et les appareils distants partagent les mêmes tâches. Les tâches de fond continuent après la fermeture de l’application. Votre ancien historique reste à part. Pour le consulter, désactivez le service au démarrage et rouvrez Cindy.",
     "SERVICE_UPDATE": "Le bureau et le service en arrière-plan ont des versions différentes. Installez la même version pour la même région, puis rouvrez Cindy.",
-    "WRITER_RESTART_REQUIRED": "Le transfert a été enregistré. Redémarrez votre ordinateur une fois, puis lancez le service en arrière-plan de Cindy. Si vous avez déjà redémarré, envoyez le code ci-dessous au support.",
+    "WRITER_RESTART_REQUIRED": "Le passage a commencé. Redémarrez cet ordinateur une fois, puis ouvrez d’abord Cindy. La première ouverture peut prendre une à deux minutes sans qu’aucune fenêtre ne s’affiche ; n’ouvrez pas Cindy une deuxième fois. Si vous avez déjà redémarré, envoyez le code ci-dessous au support au lieu de redémarrer encore.",
+    "HOST_RESTART_REQUIRED": "Le service d’arrière-plan de Cindy n’a pas pu démarrer : il faut redémarrer l’ordinateur une fois. Rouvrez ensuite Cindy. Si vous avez déjà redémarré, envoyez le code ci-dessous au support au lieu de redémarrer encore.",
     "WRITER_UPGRADE_REQUIRED": "Mettez Cindy à jour, puis rouvrez-le pour utiliser ce profil.",
     "HOST_PROFILE_ADOPTED": "Ce profil utilise désormais le service d’arrière-plan de Cindy. Fermez l’ancienne application et ouvrez le client Cindy à jour.",
     "WRITER_STILL_RUNNING": "Une ancienne version ou une autre instance de Cindy utilise encore ce profil. Quittez-la complètement, y compris dans la zone de notification, puis réessayez.",
@@ -6105,6 +6106,16 @@
         "disabled": "LSP désactivé : prend effet dans les nouvelles sessions Agent",
         "toggleFailed": "Impossible de basculer LSP"
       }
+    },
+    "hostSwitch": {
+      "title": "Passer au service d’arrière-plan de Cindy",
+      "description": "Les tâches s’exécutent dans le service d’arrière-plan et continuent après la fermeture de Cindy. Le passage commence à la prochaine ouverture de Cindy. Il ne sera plus possible de revenir à une ancienne version.",
+      "confirmTitle": "Passer au service d’arrière-plan de Cindy ?",
+      "confirmDescription": "Cindy redémarre et commence le passage, puis vous demande de redémarrer l’ordinateur une fois. Ensuite, il n’est plus possible de revenir à une ancienne version de Cindy. Tous les comptes de cet ordinateur passent en même temps.",
+      "confirmAction": "Activer et redémarrer Cindy",
+      "notStarted": "Le changement n’a pas pu commencer la dernière fois ; ce réglage a donc été désactivé. Vous pouvez continuer à utiliser Cindy normalement ou réessayer.",
+      "disabled": "Désactivé. Cet ordinateur ne changera pas",
+      "failed": "Impossible d’enregistrer ce réglage. Réessayez"
     },
     "betaChannel": {
       "title": "Canal bêta",

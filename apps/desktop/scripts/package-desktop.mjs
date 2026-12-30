@@ -529,6 +529,7 @@ async function main() {
     runForgeMake({
       managedHost: args.managedHost && JSON.stringify({
         root: args.managedHost, publicKey: args.managedHostKey, commit: meta.commitSha, sha256: args.managedHostSha256,
+        handover: args.managedHostSwitch,
       }),
       platform,
       arch,
@@ -602,6 +603,7 @@ async function main() {
         mcpAppsManual,
         vendors,
         managedHost: Boolean(args.managedHost),
+        managedHostSwitch: args.managedHostSwitch,
         awaitingStartup: mustStart,
       });
       if (ciArtifact) buildInfo.purpose = 'ci-functional';

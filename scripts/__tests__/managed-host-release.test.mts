@@ -25,17 +25,19 @@ import { inspectTreeObserverExecutable } from '../../apps/host/src/agent/wave4/m
 const { join } = path;
 const commit = 'a'.repeat(40);
 const config = createRequire(import.meta.url)('../../apps/desktop/vite.main.config.ts').default;
-function compiledPin(selection?: string) {
+function compiled(name: '__CINDY_MANAGED_RELEASE__' | '__CINDY_PACKAGED_HANDOVER__', selection?: string) {
   const prior = process.env.CINDY_FORGE_HANDOVER;
   try {
     if (selection) process.env.CINDY_FORGE_HANDOVER = selection;
     else delete process.env.CINDY_FORGE_HANDOVER;
-    return JSON.parse(config({ mode: 'production' }).define.__CINDY_MANAGED_RELEASE__);
+    return JSON.parse(config({ mode: 'production' }).define[name]);
   } finally {
     if (prior === undefined) delete process.env.CINDY_FORGE_HANDOVER;
     else process.env.CINDY_FORGE_HANDOVER = prior;
   }
 }
+
+const compiledPin = (selection?: string) => compiled('__CINDY_MANAGED_RELEASE__', selection);
 
 async function compileEntry(pin: unknown, minify: boolean) {
   const entry = fileURLToPath(new URL('../../apps/desktop/src/main/index.ts', import.meta.url));
@@ -142,6 +144,25 @@ test('ordinary builds have no managed pin and release selection requires the Hos
   assert.throws(() => args([...base, ...pair]), /必须同时传 --managed-host-sha256/);
   for (const malformed of ['a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), 'g'.repeat(64), sha256 + '\n'])
     assert.throws(() => args([...base, ...pair, '--managed-host-sha256', malformed]), /64 位小写十六进制/, malformed);
+  assert.equal(compiled('__CINDY_PACKAGED_HANDOVER__'), null);
+  assert.equal('managedHostSwitch' in parsed, false);
+  for (const value of ['off', 'on', 'stop']) {
+    const chosen = args([...base, ...all, '--managed-host-switch', value]);
+    assert.equal('managedHostSwitch' in chosen && chosen.managedHostSwitch, value);
+  }
+  assert.throws(() => args([...base, ...all, '--managed-host-switch', 'yes']), /--managed-host-switch/);
+  assert.throws(() => args([...base, ...all, '--managed-host-switch']));
+  assert.throws(() => args([...base, ...all, '--managed-host-switch', 'on', '--managed-host-switch', 'on']), /只能传一次/);
+  assert.throws(() => args([...base, '--managed-host-switch', 'on']), /--managed-host /);
+});
+
+test('the packaged switch default is compiled into the app and is off unless the build says otherwise', async t => {
+  const f = await fixture(t);
+  const selection = (handover?: unknown) => JSON.stringify({ ...JSON.parse(f.selection()), handover });
+  assert.equal(compiled('__CINDY_PACKAGED_HANDOVER__', selection()), 'off');
+  for (const value of ['off', 'on', 'stop']) assert.equal(compiled('__CINDY_PACKAGED_HANDOVER__', selection(value)), value);
+  for (const value of ['yes', '', null, true]) assert.throws(() => managedHostBuild(selection(value)), /Unknown managed Host switch/);
+  assert.deepEqual(compiledPin(selection('on')), compiledPin(selection()));
 });
 
 for (const platform of ['darwin', 'win32', 'linux'] as const) {

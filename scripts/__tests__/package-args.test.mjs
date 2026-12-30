@@ -164,6 +164,9 @@ test('有版本打包缺省用已评审的 pin,并写进 build-info', () => {
   const vendors = { mode: 'latest', changes: [], gate: [], components: { claude: { version: '2.1.321' } } };
   assert.deepEqual(buildBuildInfo({ ...base, vendors }).vendors, vendors);
   assert.equal(buildBuildInfo(base).vendors, null);
+  assert.equal(buildBuildInfo({ ...base, managedHost: true }).managedHostSwitch, 'off');
+  assert.equal(buildBuildInfo({ ...base, managedHost: true, managedHostSwitch: 'stop' }).managedHostSwitch, 'stop');
+  assert.equal(buildBuildInfo(base).managedHostSwitch, null);
 });
 
 test('--stage build 只用于 macOS 有版本打包,签名机按 pending build-info 改写', () => {
