@@ -116,26 +116,198 @@ function writeSseEvent(res: ServerResponse, ev: AnthropicSseEvent): void {
 
 const MAX_NON_STREAM_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_SSE_EVENT_CHARS = 16 * 1024 * 1024;
+const TERMINAL_EOF_GRACE_MS = 1_000;
 
-async function readBodyWithLimit(response: Response, limitBytes: number): Promise<string> {
+function isTerminalUpstreamEvent(ev: unknown): boolean {
+  if (!isPlainObject(ev)) return false;
+  const type = typeof ev.type === 'string' ? ev.type : '';
+  if (
+    type === 'response.completed'
+    || type === 'response.incomplete'
+    || type === 'response.failed'
+    || type === 'error'
+  ) {
+    return true;
+  }
+  return !type && Boolean(ev.error && typeof ev.error === 'object');
+}
+
+async function readBefore<T>(
+  read: Promise<T>,
+  deadline: number,
+  signal: AbortSignal,
+): Promise<T | null> {
+  if (signal.aborted) {
+    read.catch(() => undefined);
+    return null;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  read.catch(() => undefined);
+  try {
+    return await Promise.race([
+      read,
+      new Promise<null>((resolve) => {
+        const finish = (): void => resolve(null);
+        onAbort = finish;
+        signal.addEventListener('abort', finish, { once: true });
+        timer = setTimeout(finish, Math.max(0, deadline - Date.now()));
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+function createTerminalSseDetector(): { push(chunk: string): boolean } {
+  let pendingCR = false;
+  let lineParts: string[] = [];
+  let lineChars = 0;
+  let linePrefix = '';
+  let collectLine = true;
+  let dataLines: string[] = [];
+  let found = false;
+
+  const finishLine = (): void => {
+    if (lineChars === 0) {
+      if (dataLines.length > 0) {
+        const payload = (dataLines.length === 1 ? dataLines[0] : dataLines.join('\n')).trim();
+        dataLines = [];
+        if (payload && payload !== '[DONE]') {
+          try {
+            if (isTerminalUpstreamEvent(JSON.parse(payload))) found = true;
+          } catch {
+          }
+        }
+      }
+    } else if (collectLine && linePrefix.startsWith('data:')) {
+      const full = lineParts.length === 1 ? lineParts[0] : lineParts.join('');
+      dataLines.push(full.slice(5).trimStart());
+    }
+    lineParts = [];
+    lineChars = 0;
+    linePrefix = '';
+    collectLine = true;
+  };
+
+  const appendSegment = (segment: string): void => {
+    if (segment.length === 0) return;
+    if (linePrefix.length < 5) {
+      linePrefix += segment.slice(0, 5 - linePrefix.length);
+      if (linePrefix.length === 5 && !linePrefix.startsWith('data:')) {
+        collectLine = false;
+        lineParts = [];
+      }
+    }
+    lineChars += segment.length;
+    if (collectLine) lineParts.push(segment);
+  };
+
+  return {
+    push(chunk: string): boolean {
+      if (found || chunk.length === 0) return found;
+      let pos = 0;
+      if (pendingCR) {
+        pendingCR = false;
+        if (chunk.charCodeAt(0) === 0x0a) pos = 1;
+      }
+      while (pos < chunk.length) {
+        const nl = chunk.indexOf('\n', pos);
+        const cr = chunk.indexOf('\r', pos);
+        if (nl < 0 && cr < 0) {
+          appendSegment(pos === 0 ? chunk : chunk.slice(pos));
+          break;
+        }
+        if (cr >= 0 && (nl < 0 || cr < nl)) {
+          appendSegment(chunk.slice(pos, cr));
+          finishLine();
+          if (found) return true;
+          if (cr + 1 < chunk.length) {
+            pos = chunk.charCodeAt(cr + 1) === 0x0a ? cr + 2 : cr + 1;
+          } else {
+            pendingCR = true;
+            pos = chunk.length;
+          }
+        } else {
+          appendSegment(chunk.slice(pos, nl));
+          finishLine();
+          if (found) return true;
+          pos = nl + 1;
+        }
+      }
+      return found;
+    },
+  };
+}
+
+async function readBodyWithLimit(
+  response: Response,
+  limitBytes: number,
+  sseMode: 'sse' | 'sniff' | 'none',
+  signal: AbortSignal,
+): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let body = '';
+  const chunks: string[] = [];
   let bytesRead = 0;
+  let deadline: number | null = null;
+  let sseState: 'sse' | 'sniff' | 'none' = sseMode;
+  let sniffPrefix = '';
+  const detector = sseMode === 'none' ? null : createTerminalSseDetector();
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const next: ReadableStreamReadResult<Uint8Array> | null = deadline === null
+        ? await reader.read()
+        : await readBefore(reader.read(), deadline, signal).catch(() => null);
+      if (next === null) {
+        if (signal.aborted) {
+          void reader.cancel().catch(() => undefined);
+          throw new Error('aborted');
+        }
+        void reader.cancel().catch(() => undefined);
+        const tail = decoder.decode();
+        if (tail) chunks.push(tail);
+        return chunks.join('');
+      }
+      const { done, value } = next;
       if (done) break;
       bytesRead += value.byteLength;
       if (bytesRead > limitBytes) {
         await reader.cancel();
         throw new Error(`upstream response exceeds ${limitBytes} bytes`);
       }
-      body += decoder.decode(value, { stream: true });
+      const chunkText = decoder.decode(value, { stream: true });
+      chunks.push(chunkText);
+      if (deadline === null && detector && sseState !== 'none') {
+        if (sseState === 'sniff') {
+          if (sniffPrefix.length === 0) {
+            const trimmed = chunkText.trimStart();
+            if (trimmed.length > 0) sniffPrefix = trimmed.slice(0, 16);
+          } else if (sniffPrefix.length < 16) {
+            sniffPrefix += chunkText.slice(0, 16 - sniffPrefix.length);
+          }
+          if (sniffPrefix.length > 0) {
+            if (looksLikeSse(sniffPrefix)) {
+              sseState = 'sse';
+            } else if (
+              sniffPrefix.length >= 6
+              || /[\r\n]/.test(sniffPrefix)
+              || !'edir:'.includes(sniffPrefix[0]!)
+            ) {
+              sseState = 'none';
+            }
+          }
+        }
+        if (sseState !== 'none' && detector.push(chunkText) && sseState === 'sse') {
+          deadline = Date.now() + TERMINAL_EOF_GRACE_MS;
+        }
+      }
     }
-    body += decoder.decode();
-    return body;
+    const tail = decoder.decode();
+    if (tail) chunks.push(tail);
+    return chunks.join('');
   } finally {
     reader.releaseLock();
   }
@@ -443,7 +615,8 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
           collector.push(event);
         };
         try {
-          const body = await readBodyWithLimit(upstream, MAX_NON_STREAM_BODY_BYTES);
+          const sseMode = upstreamIsSse ? 'sse' : !upstreamContentType ? 'sniff' : 'none';
+          const body = await readBodyWithLimit(upstream, MAX_NON_STREAM_BODY_BYTES, sseMode, abort.signal);
           if (!body.trim()) throw new Error('provider returned an empty response body');
           if (upstreamIsSse || (!upstreamContentType && looksLikeSse(body))) {
             for (const event of parseSsePayloads(body)) {
@@ -511,10 +684,12 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
         throw new Error(`upstream SSE event exceeds ${MAX_SSE_EVENT_CHARS} characters`);
       };
       let eventsWritten = 0;
+      let terminalAt: number | null = null;
       let rawPrefix = '';
       const RAW_PREFIX_LIMIT = 500;
       const writeOut = (ev: AnthropicSseEvent): void => {
         eventsWritten += 1;
+        if (ev.event === 'message_stop' || ev.event === 'error') terminalAt ??= Date.now();
         if (ev.event === 'error') opts.onDiagnostic?.({ event: 'upstream-stream-failed' });
         diagnostics?.recordDownstreamEvent(ev);
         writeSseEvent(res, ev);
@@ -545,11 +720,16 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
       };
       try {
         for (;;) {
-          const { done, value } = await reader.read();
+          const next: ReadableStreamReadResult<Uint8Array> | null = terminalAt === null
+            ? await reader.read()
+            : await readBefore(reader.read(), terminalAt + TERMINAL_EOF_GRACE_MS, abort.signal).catch(() => null);
+          if (next === null) break;
+          const { done, value } = next;
           if (done) {
             readerDone = true;
             break;
           }
+          if (terminalAt !== null) continue;
           const chunkText = decoder.decode(value, { stream: true });
           if (rawPrefix.length < RAW_PREFIX_LIMIT) {
             rawPrefix = (rawPrefix + chunkText).slice(0, RAW_PREFIX_LIMIT);
@@ -605,10 +785,16 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
                   }
                   diagnostics?.recordUpstreamEvent(ev);
                   for (const outEv of translator.push(ev)) writeOut(outEv);
+                  if (terminalAt !== null) break;
                 }
               }
             }
             nl = buf.indexOf('\n', start);
+          }
+          if (terminalAt !== null) {
+            pendingLineChunks.length = 0;
+            pendingLineChars = 0;
+            continue;
           }
           if (start < buf.length) {
             const remainder = buf.slice(start);
