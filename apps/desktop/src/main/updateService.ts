@@ -1677,18 +1677,32 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
   if (typeof start !== 'function') return handleApplyFailure(start);
   incrementApplyAttempts();
   const child = start();
+  let settled = false;
+  const terminateUpdater = (): void => {
+    try { child.kill?.(); } catch { }
+  };
   const spawnTimeout = setTimeout(() => {
+    if (settled) return;
+    settled = true;
     log.error('updater spawn timed out after 5 s');
+    terminateUpdater();
     handleApplyFailure('spawn_timeout');
   }, 5_000);
 
   child.on('spawn', () => {
+    if (settled) {
+      terminateUpdater();
+      return;
+    }
+    settled = true;
     clearTimeout(spawnTimeout);
     child.unref();
     forceQuit();
   });
 
   child.on('error', (err: NodeJS.ErrnoException) => {
+    if (settled) return;
+    settled = true;
     clearTimeout(spawnTimeout);
     log.error('updater spawn failed: %s (code=%s)', err.message, err.code);
     handleApplyFailure(err.code ?? 'unknown');

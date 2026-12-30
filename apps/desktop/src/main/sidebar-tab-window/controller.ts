@@ -48,7 +48,7 @@ const MAX_SPARE_RECOVERY_ATTEMPTS = 1;
 export interface WindowSlot {
   win: BrowserWindow;
   assignment: SidebarTabWindowAssignment | null;
-  handoff: RsbWindowTabSnapshot | null;
+  handoffSnapshots: Map<string, SidebarTabReturnSnapshot>;
   assignmentDelivered: boolean;
   rendererReady: boolean;
   presentationReady: boolean;
@@ -70,6 +70,30 @@ function snapshotBoundTo(
 ): SidebarTabReturnSnapshot | null {
   if (!snapshot || sessionId === null) return null;
   return snapshot.tab.id === tabId && snapshot.sessionId === sessionId ? snapshot : null;
+}
+
+function rememberTransfer(slot: WindowSlot, { tabId, sessionId, handoff }: SidebarTabWindowOpenRequest): void {
+  if (!handoff || handoff.persistable || handoff.sessionId !== sessionId) return;
+  const tab = handoff.tabs.find((item) => item.id === tabId);
+  if (tab) slot.handoffSnapshots.set(tabId, { sessionId, tab });
+}
+
+function reloadHandoff(slot: WindowSlot, includeAdopted = false): RsbWindowTabSnapshot | null {
+  const assignment = slot.assignment;
+  if (!assignment?.sessionId) return null;
+  const tabs: RsbWindowTabSnapshot['tabs'] = [];
+  for (const { tabId, sessionId } of assignment.tabs) {
+    if (sessionId !== assignment.sessionId) continue;
+    const snapshot = slot.handoffSnapshots.get(tabId) ?? (includeAdopted ? slot.adoptedSnapshots.get(tabId) : undefined);
+    if (snapshot?.sessionId === sessionId) tabs.push(snapshot.tab);
+  }
+  if (!tabs.length) return null;
+  return {
+    sessionId: assignment.sessionId,
+    tabs,
+    activeTabId: tabs[tabs.length - 1].id,
+    persistable: false,
+  };
 }
 
 export class SidebarTabWindowsController {
@@ -149,7 +173,7 @@ export class SidebarTabWindowsController {
       tabs: [{ tabId: request.tabId, sessionId: request.sessionId }],
       context: request.context,
     };
-    slot.handoff = request.handoff ?? null;
+    rememberTransfer(slot, request);
     slot.assignmentDelivered = false;
     slot.presentationReady = false;
     slot.pendingOpen = true;
@@ -189,7 +213,7 @@ export class SidebarTabWindowsController {
         context: request.context,
       };
     }
-    if (request.handoff) slot.handoff = request.handoff;
+    rememberTransfer(slot, request);
     slot.assignment.tabs = [
       ...slot.assignment.tabs,
       { tabId: request.tabId, sessionId: request.sessionId },
@@ -206,6 +230,7 @@ export class SidebarTabWindowsController {
     if (this.tabToWindow.get(tabId)?.windowId === slot.assignment.windowId) this.tabToWindow.delete(tabId);
     this.tabTopicKeys.delete(tabId);
     slot.adoptedSnapshots.delete(tabId);
+    slot.handoffSnapshots.delete(tabId);
     slot.pendingReveals.delete(tabId);
     if (slot.pendingReveals.get(null)?.tabId === tabId) slot.pendingReveals.delete(null);
     if (!slot.assignment.tabs.some((tab) => tab.sessionId !== null)) {
@@ -374,7 +399,7 @@ export class SidebarTabWindowsController {
     slot.assignmentDelivered = true;
     return {
       ...slot.assignment,
-      handoff: slot.handoff,
+      handoff: reloadHandoff(slot, true),
     };
   }
 
@@ -521,7 +546,7 @@ export class SidebarTabWindowsController {
     const slot: WindowSlot = {
       win,
       assignment: null,
-      handoff: null,
+      handoffSnapshots: new Map(),
       assignmentDelivered: false,
       rendererReady: false,
       presentationReady: false,
@@ -572,7 +597,7 @@ export class SidebarTabWindowsController {
     slot.assignmentDelivered = true;
     const payload: SidebarTabWindowAssignmentPayload = {
       ...slot.assignment,
-      handoff: slot.handoff,
+      handoff: reloadHandoff(slot),
       ...(revealTabId ? { revealTabId } : {}),
       ...(revealStatePatch ? { revealStatePatch } : {}),
     };
@@ -743,6 +768,7 @@ export class SidebarTabWindowsController {
       this.disposeSlot(slot);
       return;
     }
+    for (const [id, snapshot] of slot.adoptedSnapshots) slot.handoffSnapshots.set(id, snapshot);
     slot.rendererReady = false;
     slot.presentationReady = false;
     slot.assignmentDelivered = false;

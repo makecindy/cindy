@@ -1,5 +1,6 @@
 import {
   sanitizeLogicalBrowserTab,
+  type RsbBrowserAutomationFeedbackEvent,
   type RsbBrowserBridgePinPayload,
   type RsbBrowserBridgeResourceEvent,
   type RsbBrowserBridgeTabOpRequest,
@@ -9,6 +10,12 @@ import {
 import { createLogger } from '@/lib/logger';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 
+import {
+  applyBrowserAutomationFeedback,
+  clearBrowserAutomationFeedback,
+  resetBrowserAutomationFeedback,
+  syncControlledBrowserTabs,
+} from './browserAutomationFeedback';
 import { browserWebviewPool } from './browserWebviewPool';
 import {
   addTab,
@@ -35,6 +42,7 @@ interface RsbBrowserBridgeIpcSubset {
     dropped: string[];
     kept: number;
     pinnedTabIds: string[];
+    controlledTabIds?: string[];
   }>;
   onPin(cb: (payload: RsbBrowserBridgePinPayload) => void): () => void;
   onUnpin(cb: (payload: RsbBrowserBridgePinPayload) => void): () => void;
@@ -43,6 +51,7 @@ interface RsbBrowserBridgeIpcSubset {
   setForeground(input: { tabId: string | null }): Promise<unknown>;
   forceKill(input: { tabId: string; webContentsId?: number }): Promise<unknown>;
   onResourceEvent(cb: (event: RsbBrowserBridgeResourceEvent) => void): () => void;
+  onAutomationFeedback?(cb: (event: RsbBrowserAutomationFeedbackEvent) => void): () => void;
 }
 
 function ipc(): RsbBrowserBridgeIpcSubset | undefined {
@@ -144,6 +153,7 @@ export function initRsbBrowserBridge(): () => void {
   initialized = true;
 
   const unsubRelease = browserWebviewPool.onRelease((tabId) => {
+    clearBrowserAutomationFeedback(tabId);
     const reported = lastReportedWebContentsId.get(tabId);
     lastReportedWebContentsId.delete(tabId);
     void api
@@ -217,6 +227,13 @@ export function initRsbBrowserBridge(): () => void {
     }
   });
 
+  const unsubAutomationFeedback =
+    typeof api.onAutomationFeedback === 'function'
+      ? api.onAutomationFeedback((event) => {
+          applyBrowserAutomationFeedback(event);
+        })
+      : () => undefined;
+
   const dispose = () => {
     if (teardown !== dispose) return;
     unsubRelease();
@@ -225,6 +242,8 @@ export function initRsbBrowserBridge(): () => void {
     unsubUnpin();
     unsubTabOp();
     unsubResource();
+    unsubAutomationFeedback();
+    resetBrowserAutomationFeedback();
     initialized = false;
     teardown = null;
   };
@@ -267,9 +286,14 @@ export function snapshotRsbBrowserTabs(liveTabIds: string[]): Promise<void> {
   if (!api) return Promise.resolve();
   return api.snapshot({ liveTabIds }).then(
     (res) => {
-      if (!res || !Array.isArray(res.pinnedTabIds)) return;
-      for (const tabId of res.pinnedTabIds) {
-        browserWebviewPool.pinForAutomation(tabId);
+      if (!res) return;
+      if (Array.isArray(res.pinnedTabIds)) {
+        for (const tabId of res.pinnedTabIds) {
+          browserWebviewPool.pinForAutomation(tabId);
+        }
+      }
+      if (Array.isArray(res.controlledTabIds)) {
+        syncControlledBrowserTabs(res.controlledTabIds);
       }
     },
     () => undefined,
@@ -285,6 +309,17 @@ async function handleTabOpRequest(
   try {
     if (req.op === 'probe') {
       result = { reqId, ok: true };
+      await api.tabOpResult(result);
+      return;
+    }
+    if (req.op === 'confirm-pin') {
+      const entry = browserWebviewPool.peek(req.tabId);
+      const ready = entry?.webview.getWebContentsId() === req.webContentsId
+        && browserWebviewPool.isPinnedForAutomation(req.tabId)
+        && getComputedStyle(entry.webview).visibility === 'visible';
+      result = ready
+        ? { reqId, ok: true }
+        : { reqId, ok: false, error: 'browser guest has not resumed for automation' };
       await api.tabOpResult(result);
       return;
     }
@@ -343,6 +378,7 @@ async function handleTabOpRequest(
         result = { reqId, ok: true, tabId: tab.id };
       }
     } else if (req.op === 'close') {
+      clearBrowserAutomationFeedback(req.tabId);
       const beforeCount = getBucket(req.sessionId).tabs.length;
       await storeCloseTab(req.sessionId, req.tabId);
       const afterBucket = getBucket(req.sessionId);
@@ -431,4 +467,5 @@ export function _resetRsbBrowserBridgeForTests(): void {
   resourceEventListeners.clear();
   guestCloseQueues.clear();
   currentForegroundTabId = null;
+  resetBrowserAutomationFeedback();
 }

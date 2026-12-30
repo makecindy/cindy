@@ -15,7 +15,6 @@ import {
 } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -30,6 +29,7 @@ import {
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
   normalizePiBalanceRejection,
 } from '../cindy-bridge-source.js';
+import { loadRejectedRequestHooks } from './cindyBridgeHooks.fixture.js';
 import { CONTROL_MARKER_KEY_FILENAME } from '../control-request-marker.js';
 import { limitSkillPromptDescriptions } from '../skill-prompt-budget.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
@@ -702,68 +702,6 @@ function expectRejectedToolCallRecovery(value: unknown, toolName = 'codemode'): 
   expect(text).not.toContain('Validation failed for tool "');
 }
 
-let compiledBridgeModuleCode: string | undefined;
-function compiledBridgeModule(): string {
-  compiledBridgeModuleCode ??= ts.transpileModule(CINDY_BRIDGE_EXTENSION_SOURCE, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-  }).outputText;
-  return compiledBridgeModuleCode;
-}
-
-async function loadRejectedRequestHooks(env: Record<string, string> = {}): Promise<{
-  tools: Map<string, { description: string; parameters: unknown }>;
-  hooks: Map<string, Array<(event: any, ctx: any) => unknown>>;
-  fire: (name: string, event: any, ctx: any) => Promise<any>;
-  commands: Map<string, (args: string, ctx: any) => unknown>;
-}> {
-  const hooks = new Map<string, Array<(event: any, ctx: any) => unknown>>();
-  const commands = new Map<string, (args: string, ctx: any) => unknown>();
-  const module = { exports: {} as { default?: (pi: unknown) => Promise<unknown> } };
-  const nodeRequire = createRequire(import.meta.url);
-  runInNewContext(compiledBridgeModule(), {
-    module,
-    exports: module.exports,
-    require: (id: string) => {
-      if (id === '@earendil-works/pi-coding-agent') {
-        return {
-          VERSION: 'test',
-          createBashTool: () => ({ parameters: {} }),
-          createFindTool: () => ({ parameters: {} }),
-          createGrepTool: () => ({ parameters: {} }),
-          createLsTool: () => ({ parameters: {} }),
-        };
-      }
-      return nodeRequire(id);
-    },
-    process: {
-      env: { PI_CODING_AGENT_DIR: '/cindy-bridge-test-no-such-home', ...env },
-      cwd: () => '/work', platform: process.platform, version: process.version,
-    },
-    performance,
-  });
-  const tools = new Map<string, { description: string; parameters: unknown }>();
-  const pi = {
-    on: (name: string, handler: (event: any, ctx: any) => unknown) => {
-      const list = hooks.get(name) ?? [];
-      list.push(handler);
-      hooks.set(name, list);
-    },
-    registerCommand: (name: string, definition: { handler: (args: string, ctx: any) => unknown }) => {
-      commands.set(name, definition.handler);
-    },
-    registerTool: (tool: { name: string; description: string; parameters: unknown }) => tools.set(tool.name, tool),
-    appendEntry: () => undefined,
-    getSettings: () => undefined,
-  };
-  await module.exports.default?.(pi);
-  const fire = async (name: string, event: any, ctx: any) => {
-    let result: unknown;
-    for (const handler of hooks.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
-    return result;
-  };
-  return { hooks, fire, commands, tools };
-}
-
 it('explains desktop actions in the snapshot worktree tool and blocked calls without adding a purpose', async () => {
   const { fire, tools } = await loadRejectedRequestHooks({
     CINDY_PI_REVIEW_ONLY: '1', CINDY_PI_IM_PROJECT_QUERY: '1',
@@ -790,6 +728,13 @@ it('inspects input item limits in the registered Pi retry command', async () => 
     ['400: ' + JSON.stringify({ code: 'InvalidParameter', message: limit }), true],
     ['400 InvalidParameter: ' + limit, true],
     [limit, true],
+    ['Upstream rejected this request as too large.', true],
+    ['Request body too large', true],
+    ['Payload Too Large', true],
+    ['Request text exceeds the local 32 MiB request budget after image recovery.', true],
+    ['upload failed: Payload Too Large', false],
+    ['request body too large: >73166403 bytes exceeds proxy limit of 33554432 bytes', true],
+    ['upload failed: request body too large: 73166403 bytes exceeds proxy limit of 33554432 bytes', false],
     ['OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
     ['Azure OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
     ['API Error: 400 Invalid input: maximum of 256 items allowed in input.', true],
@@ -2606,7 +2551,7 @@ describe('cindy-bridge extension source', () => {
     const calls = Array.from({ length: 4 }, (_, i) => ({
       id: 'read_' + i, type: 'function', function: { name: 'read', arguments: '{}' },
     }));
-    const results = calls.map(call => ({ role: 'tool', tool_call_id: call.id, content: '界'.repeat(8000) }));
+    const results = calls.map(call => ({ role: 'tool', tool_call_id: call.id, content: '界'.repeat(16000) }));
     const payload = {
       messages: [{ role: 'system', content: 's'.repeat(4000) }, { role: 'assistant', tool_calls: calls }, ...results],
       tools: [{ type: 'function', function: { name: 'read', description: 'x'.repeat(8000) } }],
@@ -2620,7 +2565,7 @@ describe('cindy-bridge extension source', () => {
     expect(next.tools).toBe(payload.tools);
     for (const row of next.messages.slice(2)) expect(row.content).toMatch(/^界+.*\n\[Tool output shortened/);
     const wire = JSON.stringify([next.messages, next.tools]);
-    const units = Array.from(wire).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 2 : 0.25), 0);
+    const units = Array.from(wire).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 1 : 0.25), 0);
     expect(units + next.max_tokens).toBeLessThanOrEqual(model.contextWindow);
     expect(next.max_tokens).toBeGreaterThanOrEqual(4096);
     expect(await prepare(JSON.parse(saved))).toEqual(next);
@@ -2631,6 +2576,379 @@ describe('cindy-bridge extension source', () => {
     model.contextWindow = 0;
     expect(await prepare(payload)).toBe(payload);
     expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('uses the last measured usage instead of re-estimating sealed history before a small tool continuation', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'gpt-6.3-astra', contextWindow: 272_000 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const base = {
+      instructions: 'i'.repeat(100_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: '检查日志' }],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 91_024;
+    const results = Array.from({ length: 4 }, (_, index) => ({
+      type: 'function_call_output', call_id: 'call_' + index, output: 'a'.repeat(index < 2 ? 1442 : 1441),
+    }));
+    const payload = {
+      ...base,
+      input: [
+        ...base.input,
+        { role: 'assistant', content: '读取完成', encrypted_content: 'x'.repeat(1_000_000) },
+        ...results,
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBe(payload);
+    expect(next.input.at(-1).output).toBe('a'.repeat(1441));
+    expect(ctx.abort).not.toHaveBeenCalled();
+    expect(ctx.ui.setStatus).not.toHaveBeenCalled();
+  });
+
+  it('uses high measured usage plus a tiny tool result instead of full-payload estimation', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'gpt-6.3-astra', contextWindow: 272_000 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const base = {
+      instructions: 'i'.repeat(100_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: '继续' }],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 222_386;
+    const payload = {
+      ...base,
+      input: [
+        ...base.input,
+        { role: 'assistant', content: '处理中', encrypted_content: 'x'.repeat(1_000_000) },
+        { type: 'function_call_output', call_id: 'call', output: 'a'.repeat(40) },
+      ],
+    };
+    expect(await fire('before_provider_request', { payload }, ctx)).toBe(payload);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('falls back to full estimation when usage is unknown or history changed and still shortens huge new tool output', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'model-a', contextWindow: 272_000 };
+    const makeCtx = (tokens?: () => number | undefined) => ({
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      ...(tokens ? { getContextUsage: () => {
+        const value = tokens();
+        return value === undefined ? undefined : { tokens: value, contextWindow: model.contextWindow };
+      } } : {}),
+    });
+    const base = {
+      instructions: 'i'.repeat(1_100_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: '检查日志' }],
+    };
+    const payload = {
+      ...base,
+      input: [
+        ...base.input,
+        { role: 'assistant', content: 'done' },
+        { type: 'function_call_output', call_id: 'call', output: 'a'.repeat(40) },
+      ],
+    };
+
+    let changedTokens: number | undefined = 1000;
+    const changedSystemCtx = makeCtx(() => changedTokens);
+    await fire('before_provider_request', { payload: base }, changedSystemCtx);
+    changedTokens = 91_024;
+    await fire('before_provider_request', { payload: { ...payload, instructions: base.instructions + 'x' } }, changedSystemCtx);
+    expect(changedSystemCtx.abort).toHaveBeenCalledOnce();
+    expect(changedSystemCtx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+
+    const unknownCtx = makeCtx();
+    await fire('before_provider_request', { payload: base }, unknownCtx);
+    await fire('before_provider_request', { payload }, unknownCtx);
+    expect(unknownCtx.abort).toHaveBeenCalledOnce();
+
+    let editedTokens: number | undefined = 1000;
+    const editedCtx = makeCtx(() => editedTokens);
+    await fire('before_provider_request', { payload: base }, editedCtx);
+    editedTokens = 91_024;
+    const edited = { ...payload, input: [{ role: 'user', content: '改过' }, ...payload.input.slice(1)] };
+    await fire('before_provider_request', { payload: edited }, editedCtx);
+    expect(editedCtx.abort).toHaveBeenCalledOnce();
+
+    let shortenedTokens: number | undefined = 1000;
+    const shortenedCtx = makeCtx(() => shortenedTokens);
+    const shortBase = { ...base, instructions: 'i'.repeat(100_000) };
+    await fire('before_provider_request', { payload: shortBase }, shortenedCtx);
+    shortenedTokens = 91_024;
+    const hugePayload = {
+      ...shortBase,
+      input: [
+        ...shortBase.input,
+        { role: 'assistant', content: 'done' },
+        ...Array.from({ length: 4 }, (_, index) => ({
+          type: 'function_call_output', call_id: 'call_' + index, output: 'a'.repeat(200_000),
+        })),
+      ],
+    };
+    const shortened = await fire('before_provider_request', { payload: hugePayload }, shortenedCtx);
+    expect(shortened.input.at(-1).output).toContain('[Tool output shortened');
+    expect(shortenedCtx.abort).not.toHaveBeenCalled();
+  });
+
+  it('subtracts projected savings from measured history before aborting', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 65_536 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const base = {
+      messages: [
+        { role: 'user', content: 'read' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'call', content: 'a'.repeat(140_000) },
+      ],
+      max_tokens: 4096,
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 63_000;
+    const payload = {
+      ...base,
+      messages: [
+        ...base.messages,
+        { role: 'assistant', content: 'done' },
+        { role: 'tool', tool_call_id: 'call2', content: 'a'.repeat(40) },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next.messages[2].content).toContain('[Tool output shortened');
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('does not overestimate Chinese history at 2 tokens per character or falsely abort below the window', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', id: 'qwen3.8-max', contextWindow: 65_536 };
+    const ctx = { model, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const toolRow = { role: 'tool', tool_call_id: 'call_1', content: '汇'.repeat(2000) };
+    const fittingPayload = {
+      messages: [
+        { role: 'user', content: '报'.repeat(36_000) },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'schedule_list', arguments: '{}' } }] },
+        toolRow,
+      ],
+      max_tokens: 4096,
+    };
+    const next = await fire('before_provider_request', { payload: fittingPayload }, ctx);
+    expect(next).toBe(fittingPayload);
+    expect(next.messages[2].content).toBe(toolRow.content);
+    expect(ctx.abort).not.toHaveBeenCalled();
+    expect(ctx.ui.setStatus).not.toHaveBeenCalled();
+
+    const overflowingPayload = {
+      messages: [
+        { role: 'user', content: '报'.repeat(64_000) },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'schedule_list', arguments: '{}' } }] },
+        toolRow,
+      ],
+      max_tokens: 4096,
+    };
+    expect(await fire('before_provider_request', { payload: overflowingPayload }, ctx)).toBeUndefined();
+    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+    expect(ctx.abort).toHaveBeenCalledOnce();
+  });
+
+  it('shortens new tail tool outputs before mutating a trusted measured prefix', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'gpt-6.3-astra', contextWindow: 272_000 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const historicalOutput = 'a'.repeat(160_000);
+    const base = {
+      instructions: 'i'.repeat(40_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [
+        { role: 'user', content: '继续汇总' },
+        { type: 'function_call_output', call_id: 'call_old', output: historicalOutput },
+      ],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 200_000;
+    const payload = {
+      ...base,
+      input: [
+        ...base.input,
+        { role: 'assistant', content: '处理中', encrypted_content: 'x'.repeat(1_200_000) },
+        { type: 'function_call_output', call_id: 'call_new', output: '界'.repeat(90_000) },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBeDefined();
+    expect(next.input[1].output).toBe(historicalOutput);
+    expect(next.input[3].output).toContain('[Tool output shortened');
+    expect(ctx.abort).not.toHaveBeenCalled();
+    expect(ctx.ui.setStatus).not.toHaveBeenCalled();
+  });
+
+  it('does not trust stale usage on retry without a new response', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 8192 };
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => ({ tokens: 5000, contextWindow: model.contextWindow }),
+    };
+    const payload = {
+      system: 's'.repeat(8000),
+      messages: [
+        { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'a', content: 'b'.repeat(100) },
+      ],
+      max_tokens: 7168,
+    };
+    const first = await fire('before_provider_request', { payload }, ctx);
+    const second = await fire('before_provider_request', { payload }, ctx);
+    expect(second.max_tokens).toBe(first.max_tokens);
+    expect(first.max_tokens).toBeGreaterThan(4000);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('falls back to full estimation when the assistant response differs from the raw payload', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 8192 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const tools = [{ type: 'function', function: { name: 'read' } }];
+    const base = { system: 's'.repeat(30_000), tools, messages: [{ role: 'user', content: 'go' }] };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 2000;
+    const payload = {
+      ...base,
+      messages: [
+        ...base.messages,
+        { role: 'assistant', content: 'working', tool_calls: [
+          { id: 'call_ok', type: 'function', function: { name: 'read', arguments: '{}' } },
+          { id: 'call_bad', type: 'function', function: { name: '', arguments: '{}' } },
+        ] },
+        { role: 'tool', tool_call_id: 'call_ok', content: 'ok' },
+        { role: 'tool', tool_call_id: 'call_bad', content: 'done' },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBeUndefined();
+    expect(ctx.abort).toHaveBeenCalledOnce();
+    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+  });
+
+  it('rejects trust when the wire model changes between requests', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'runtime-model', contextWindow: 8192 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const base = {
+      model: 'wire-a',
+      instructions: 'i'.repeat(30_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: 'go' }],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 2000;
+    const payload = {
+      ...base,
+      model: 'wire-b',
+      input: [
+        ...base.input,
+        { role: 'assistant', content: 'done' },
+        { type: 'function_call_output', call_id: 'call', output: 'ok' },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBeUndefined();
+    expect(ctx.abort).toHaveBeenCalledOnce();
+  });
+
+  it('rejects trust when the provider endpoint changes between requests', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'runtime-model', baseUrl: 'https://a.example/v1', contextWindow: 8192 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const base = {
+      instructions: 'i'.repeat(30_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: 'go' }],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 2000;
+    model.baseUrl = 'https://b.example/v1';
+    const payload = {
+      ...base,
+      input: [
+        ...base.input,
+        { role: 'assistant', content: 'done' },
+        { type: 'function_call_output', call_id: 'call', output: 'ok' },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBeUndefined();
+    expect(ctx.abort).toHaveBeenCalledOnce();
+  });
+
+  it('rejects trust when a historical image identity changes', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'runtime-model', contextWindow: 8192 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const image = (detail: string) => ({
+      type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail,
+    });
+    const base = {
+      instructions: 'i'.repeat(30_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: [{ type: 'input_text', text: 'go' }, image('low')] }],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 2000;
+    const payload = {
+      ...base,
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'go' }, image('high')] },
+        { role: 'assistant', content: 'done' },
+        { type: 'function_call_output', call_id: 'call', output: 'ok' },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBeUndefined();
+    expect(ctx.abort).toHaveBeenCalledOnce();
   });
 
   it('reserves answer room for fixed thinking budgets after a tool continuation shrinks the output limit', async () => {
@@ -2658,7 +2976,7 @@ describe('cindy-bridge extension source', () => {
     const ctx = { model: { api: 'openai-completions', contextWindow: 65536 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
     const messages = [
       { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
-      { role: 'tool', tool_call_id: 'a', content: '界'.repeat(5000) },
+      { role: 'tool', tool_call_id: 'a', content: '界'.repeat(10000) },
     ];
     const tools = Array.from({ length: 80 }, (_, i) => ({
       type: 'function', function: { name: 'read' + i, parameters: { type: 'object', properties: {} } },
@@ -2666,7 +2984,7 @@ describe('cindy-bridge extension source', () => {
     const payload = { messages, tools, max_completion_tokens: 55000 };
     const next = await fire('before_provider_request', { payload }, ctx);
     const spaced = JSON.stringify([messages, tools]).replace(/[:,]/g, '$& ');
-    const input = Math.ceil((spaced.length - 5000) / 4) + 10000;
+    const input = Math.ceil((spaced.length - 10000) / 4) + 10000;
     expect(next.max_completion_tokens + input).toBeLessThanOrEqual(ctx.model.contextWindow);
     expect(next.max_completion_tokens).toBeGreaterThan(4096);
     expect(next.messages).toBe(messages);
@@ -2679,22 +2997,22 @@ describe('cindy-bridge extension source', () => {
     const { fire } = await loadRejectedRequestHooks();
     const ctx = { model: { api: 'anthropic-messages', contextWindow: 65536 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
     const thinking = { type: 'enabled', budget_tokens: 16384 };
-    const result = { type: 'tool_result', tool_use_id: 'a', content: '界'.repeat(8000) };
+    const result = { type: 'tool_result', tool_use_id: 'a', content: '界'.repeat(16000) };
     const messages = [{ role: 'user', content: [result] }];
-    const payload = { system: '界'.repeat(19000), messages, max_tokens: 32000, thinking };
+    const payload = { system: '界'.repeat(38000), messages, max_tokens: 32000, thinking };
     const prepare = (request: object) => fire('before_provider_request', { payload: request }, ctx);
     const next = await prepare(payload);
     expect(next.thinking).toBe(thinking);
     expect(next.max_tokens).toBeGreaterThan(thinking.budget_tokens);
-    expect(next.max_tokens).toBeLessThanOrEqual(ctx.model.contextWindow - payload.system.length * 2);
+    expect(next.max_tokens).toBeLessThanOrEqual(ctx.model.contextWindow - payload.system.length);
     expect(next.messages[0].content[0].content).toContain('Tool output shortened');
-    expect(result.content).toBe('界'.repeat(8000));
+    expect(result.content).toBe('界'.repeat(16000));
     expect(await prepare(next)).toBe(next);
     const adaptive = await prepare({ ...payload, thinking: { type: 'adaptive' } });
     expect(adaptive.messages).toBe(messages);
     expect(adaptive.max_tokens).toBeLessThan(thinking.budget_tokens);
     expect(ctx.abort).not.toHaveBeenCalled();
-    await prepare({ ...payload, system: '界'.repeat(25000) });
+    await prepare({ ...payload, system: '界'.repeat(50000) });
     expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
     expect(ctx.abort).toHaveBeenCalledTimes(1);
   });
@@ -2702,7 +3020,7 @@ describe('cindy-bridge extension source', () => {
   it('counts instructions, schemas, images and output while retaining structured result parts', async () => {
     const { fire } = await loadRejectedRequestHooks();
     const image = { type: 'input_image', image_url: 'data:image/png;base64,' + 'a'.repeat(100000) };
-    const text = '😀'.repeat(1000);
+    const text = '😀'.repeat(2000);
     const ctx = { model: { api: 'openai-responses', contextWindow: 8192 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
     const payload = {
       input: [{ type: 'function_call_output', call_id: 'a', output: [{ type: 'input_text', text }, image] }],
@@ -2722,7 +3040,7 @@ describe('cindy-bridge extension source', () => {
 
   it('shortens only tool text in Anthropic and Google requests', async () => {
     const { fire } = await loadRejectedRequestHooks();
-    const text = '界'.repeat(5000);
+    const text = '界'.repeat(8000);
     const ctx = { model: { api: 'anthropic-messages', contextWindow: 8192 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
     const messages = [{ role: 'user', content: [
       { type: 'tool_result', tool_use_id: 'a', content: [{ type: 'text', text }] }, { type: 'text', text: 'continue' },
