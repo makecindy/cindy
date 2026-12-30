@@ -14,10 +14,13 @@ export function registerOrcaPeerCollabIpc(
   },
 ): void {
   const core = createOrcaPeerCollabIpcCore(options);
-  const assertWriteBoundary = () => {
-    if (isAppSessionBoundaryPending()) {
-      throwIpcError('PRECONDITION_FAILED', 'App session is switching; retry after the owner boundary settles.');
-    }
+  const createWriteBoundaryGuard = () => {
+    const capturedHub = options.getHub();
+    return () => {
+      if (isAppSessionBoundaryPending() || options.getHub() !== capturedHub) {
+        throwIpcError('PRECONDITION_FAILED', 'App session is switching; retry after the owner boundary settles.');
+      }
+    };
   };
   ipcMain.handle('maker:orca-peer-collab:get-settings', (event) => {
     assertTrustedAppRendererEvent(event);
@@ -25,7 +28,7 @@ export function registerOrcaPeerCollabIpc(
   });
   ipcMain.handle('maker:orca-peer-collab:set-settings', (event, raw) => {
     assertTrustedAppRendererEvent(event);
-    return core.setSettings(raw, assertWriteBoundary);
+    return core.setSettings(raw, createWriteBoundaryGuard());
   });
   ipcMain.handle('maker:orca-peer-collab:get-board-snapshot', (event, raw) => {
     assertTrustedAppRendererEvent(event);
@@ -49,6 +52,6 @@ export function registerOrcaPeerCollabIpc(
   });
   ipcMain.handle('maker:orca-peer-collab:set-team-links', (event, raw) => {
     assertTrustedAppRendererEvent(event);
-    return core.setTeamLinks(raw, assertWriteBoundary);
+    return core.setTeamLinks(raw, createWriteBoundaryGuard());
   });
 }

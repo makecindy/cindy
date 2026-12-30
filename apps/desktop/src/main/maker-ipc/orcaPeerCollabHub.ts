@@ -254,6 +254,7 @@ export interface OrcaPeerCollabHub {
       expectedVoidableMessageIds?: string[];
       expectedUncertainMessageIds?: string[];
     }>;
+    assertWrite?: () => void;
   }): Promise<
     | {
         ok: true;
@@ -467,10 +468,12 @@ export interface OrcaPeerCollabHub {
   }): Promise<Record<string, OrcaLeadAssignmentReportCoverage>>;
   recoverPeerCollabOnStartup(params?: {
     teamId?: string;
+    assertWrite?: () => void;
   }): Promise<OrcaPeerCollabStartupRecoveryResult>;
   reconcileMissedDisableOnTakeover(params?: {
     teamId?: string;
     strict?: boolean;
+    assertWrite?: () => void;
   }): Promise<{ reconciledTeams: string[]; voidedMessageIds: string[] }>;
   reconcileDiscardedPeerMessage(params: {
     sessionId: string;
@@ -485,6 +488,7 @@ export interface OrcaPeerCollabHub {
   handlePeerCollabHotDisabled(params: {
     teamId: string;
     advanceDisableEpoch?: number;
+    assertWrite?: () => void;
   }): Promise<OrcaPeerHotOffResult>;
   authorizeSessionQueueRead(targetSessionId: string, callerSessionId?: string): Promise<OrcaPeerAuthVerdict>;
   authorizeOrdinarySessionSend(targetSessionId: string, callerSessionId?: string): Promise<OrcaPeerAuthVerdict>;
@@ -3821,23 +3825,46 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       expectedVoidableMessageIds?: string[];
       expectedUncertainMessageIds?: string[];
     }>;
+    assertWrite?: () => void;
   }) {
+    let writeAdmissionRejected = false;
+    const checkWriteAdmission = params.assertWrite
+      ? () => {
+          try {
+            params.assertWrite!();
+          } catch (err) {
+            writeAdmissionRejected = true;
+            throw err;
+          }
+        }
+      : undefined;
+    checkWriteAdmission?.();
     if (!checkEnabled()) {
       return { ok: false as const, errorCode: 'PEER_COLLAB_DISABLED', message: 'Orca peer collaboration is disabled' };
     }
     const roster = await deps.resolveTeamById(params.teamId);
+    checkWriteAdmission?.();
     if (!roster || roster.status !== 'active') {
       return { ok: false as const, errorCode: 'TEAM_NOT_ACTIVE', message: 'Orca team is not active' };
     }
     try {
-      await reconcileMissedDisableOnTakeover({ teamId: params.teamId, strict: true });
-    } catch {
+      await reconcileMissedDisableOnTakeover({
+        teamId: params.teamId,
+        strict: true,
+        ...(checkWriteAdmission ? { assertWrite: checkWriteAdmission } : {}),
+      });
+    } catch (err) {
+      if (writeAdmissionRejected) {
+        throw err;
+      }
+      checkWriteAdmission?.();
       return {
         ok: false as const,
         errorCode: 'DISABLE_CLEANUP_PENDING',
         message: 'Pending peer collaboration disable cleanup could not be completed; retry later',
       };
     }
+    checkWriteAdmission?.();
     if (!checkEnabled()) {
       return { ok: false as const, errorCode: 'PEER_COLLAB_DISABLED', message: 'Orca peer collaboration is disabled' };
     }
@@ -3874,6 +3901,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       }
     }
     await flushPendingDeliveryConfirmations();
+    checkWriteAdmission?.();
     const hasPreconditions = params.changes.some(
       (change) =>
         change.expectedLink !== undefined
@@ -3898,6 +3926,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
           strict: hasPreconditions,
         });
       } catch (err) {
+        checkWriteAdmission?.();
         return {
           ok: false as const,
           errorCode: 'QUEUE_EVIDENCE_UNAVAILABLE',
@@ -3913,6 +3942,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         confirmedQueuedMessageIds: [],
       };
     }
+    checkWriteAdmission?.();
     const res = await deps.store.setLinksBatch({
       teamId: params.teamId,
       actor: params.actor,
@@ -6121,11 +6151,14 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
   async function reconcileMissedDisableOnTakeover(params?: {
     teamId?: string;
     strict?: boolean;
+    assertWrite?: () => void;
   }): Promise<{ reconciledTeams: string[]; voidedMessageIds: string[] }> {
+    params?.assertWrite?.();
     if (disposed || checkEnvMode() !== 'on' || deps.isActiveContext?.() === false) {
       return { reconciledTeams: [], voidedMessageIds: [] };
     }
     const run = async (): Promise<{ reconciledTeams: string[]; voidedMessageIds: string[] }> => {
+      params?.assertWrite?.();
       if (disposed || checkEnvMode() !== 'on' || deps.isActiveContext?.() === false) {
         return { reconciledTeams: [], voidedMessageIds: [] };
       }
@@ -6141,16 +6174,19 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         includeAllActive: settingsState.userDisabled,
         ...(params?.teamId ? { teamId: params.teamId } : {}),
       });
+      params?.assertWrite?.();
       if (pendingTeams.length === 0) {
         return { reconciledTeams: [], voidedMessageIds: [] };
       }
       const reconciledTeams: string[] = [];
       const voidedMessageIds: string[] = [];
       for (const teamId of pendingTeams) {
+        params?.assertWrite?.();
         if (disposed || deps.isActiveContext?.() === false) break;
         const hotOff = await handlePeerCollabHotDisabled({
           teamId,
           ...(settingsState.disableEpoch > 0 ? { advanceDisableEpoch: settingsState.disableEpoch } : {}),
+          ...(params?.assertWrite ? { assertWrite: params.assertWrite } : {}),
         });
         reconciledTeams.push(teamId);
         for (const msg of hotOff.voidedMessages) {
@@ -6159,13 +6195,31 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       }
       return { reconciledTeams, voidedMessageIds };
     };
-    const promise = !params?.teamId
-      ? (activeDisableReconcile ??= run().finally(() => {
-          if (activeDisableReconcile === promise) {
+    let promise: Promise<{ reconciledTeams: string[]; voidedMessageIds: string[] }>;
+    if (params?.assertWrite) {
+      const inflight = activeDisableReconcile;
+      promise = (async () => {
+        if (inflight) {
+          await inflight.catch(() => undefined);
+        }
+        params.assertWrite?.();
+        return run();
+      })();
+    } else if (!params?.teamId) {
+      if (activeDisableReconcile) {
+        promise = activeDisableReconcile;
+      } else {
+        const created = run().finally(() => {
+          if (activeDisableReconcile === created) {
             activeDisableReconcile = null;
           }
-        }))
-      : run();
+        });
+        activeDisableReconcile = created;
+        promise = created;
+      }
+    } else {
+      promise = run();
+    }
     if (params?.strict) {
       return promise;
     }
@@ -6174,6 +6228,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
 
   async function recoverPeerCollabOnStartup(params?: {
     teamId?: string;
+    assertWrite?: () => void;
   }): Promise<OrcaPeerCollabStartupRecoveryResult> {
     const emptyResult: OrcaPeerCollabStartupRecoveryResult = {
       enabled: false,
@@ -6186,24 +6241,47 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       notifiedWaitKeys: [],
       notifiedMutualWaitKeys: [],
     };
+    let writeAdmissionRejected = false;
+    const checkWriteAdmission = params?.assertWrite
+      ? () => {
+          try {
+            params.assertWrite!();
+          } catch (err) {
+            writeAdmissionRejected = true;
+            throw err;
+          }
+        }
+      : undefined;
+    checkWriteAdmission?.();
     const settingsState = readDisableEpochState();
     if (!settingsState.ok) {
       return emptyResult;
     }
     if (settingsState.envMode === 'on') {
       try {
-        await reconcileMissedDisableOnTakeover({ ...params, strict: true });
-      } catch {
+        await reconcileMissedDisableOnTakeover({
+          ...(params?.teamId ? { teamId: params.teamId } : {}),
+          strict: true,
+          ...(checkWriteAdmission ? { assertWrite: checkWriteAdmission } : {}),
+        });
+      } catch (err) {
+        if (writeAdmissionRejected) {
+          throw err;
+        }
+        checkWriteAdmission?.();
         return emptyResult;
       }
     }
+    checkWriteAdmission?.();
     if (!checkEnabled()) {
       return emptyResult;
     }
     await flushPendingDeliveryConfirmations();
+    checkWriteAdmission?.();
     const teamIds = params?.teamId
       ? [params.teamId]
       : await deps.store.listActivePeerCollabTeams();
+    checkWriteAdmission?.();
     const coordinator = deps.getCoordinator();
     const restoredSessions: string[] = [];
     const resumedSessions: string[] = [];
@@ -6214,13 +6292,16 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     const notifiedMutualWaitKeys: string[] = [];
 
     for (const teamId of teamIds) {
+      checkWriteAdmission?.();
       const roster = await deps.resolveTeamById(teamId).catch(() => null);
+      checkWriteAdmission?.();
       if (!roster || roster.status !== 'active') continue;
       const localWorkers = roster.workers.filter((w) => isWorkerActiveStatus(w.status, w.archived) && !w.isRemote);
       const sessionIds = [roster.leadSessionId, ...localWorkers.map((w) => w.sessionId)];
 
       if (coordinator) {
         for (const sid of sessionIds) {
+          checkWriteAdmission?.();
           try {
             await coordinator.ensureQueueRestored(sid);
             restoredSessions.push(sid);
@@ -6228,6 +6309,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
           }
         }
       }
+      checkWriteAdmission?.();
 
       const excludeClientIds = new Set<string>();
       if (coordinator) {
@@ -6241,6 +6323,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
           }
         }
       }
+      checkWriteAdmission?.();
       await deps.store
         .reconcileConfirmedPendingPeerMessages({
           teamId,
@@ -6248,8 +6331,10 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
           now: now(),
         })
         .catch(() => []);
+      checkWriteAdmission?.();
 
       const tombEvidence = await collectDisconnectQueueEvidence(sessionIds, { isolateSessionErrors: true });
+      checkWriteAdmission?.();
       const tombExclude = new Set<string>([...excludeClientIds, ...tombEvidence.excludeMessageIds]);
       await deps.store
         .reconcileTombstonedPeerMessages({
@@ -6265,18 +6350,22 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
           now: now(),
         })
         .catch(() => ({ ok: false as const, errorCode: 'STORAGE_UNAVAILABLE', message: 'unavailable' }));
+      checkWriteAdmission?.();
 
       const voidRes = await flushPendingVoidNotices({ teamId }).catch(() => ({ notifiedMessageIds: [] }));
       notifiedVoidMessageIds.push(...voidRes.notifiedMessageIds);
+      checkWriteAdmission?.();
 
       const removedRes = await flushPendingRemovedNotices({ teamId }).catch(() => ({
         notifiedMessageIds: [],
         hadRetryableFailure: true,
       }));
       notifiedWaitKeys.push(...removedRes.notifiedMessageIds);
+      checkWriteAdmission?.();
 
       if (coordinator) {
         for (const worker of localWorkers) {
+          checkWriteAdmission?.();
           const sid = worker.sessionId;
           const hasRunnableItems = coordinator.hasQueuedItemWhere(
             sid,
@@ -6292,6 +6381,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       }
 
       const graphData = await deps.store.listTeamPeerGraph({ teamId, mode: 'wait' });
+      checkWriteAdmission?.();
       const graph = analyzeTeamPeerGraph(
         graphData.links,
         graphData.messages,
@@ -6301,6 +6391,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       const cycles = graph.detectIdleMutualWaitCycles(roster);
       const mutualKeys = await emitMutualWaitNotices(roster, cycles).catch(() => []);
       notifiedMutualWaitKeys.push(...mutualKeys);
+      checkWriteAdmission?.();
       const mutualQIds = new Set<string>(cycles.flatMap((c) => c.questions.map((q) => q.id)));
       const activeReachable = graph.computeActiveReachableNodes(roster);
 
@@ -6327,6 +6418,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
             !recipientGoneOrDisconnected
             && !activeReachable.has(msg.recipientSessionId);
           if (!recipientGoneOrDisconnected && !recipientIdleNoFollowUp) continue;
+          checkWriteAdmission?.();
           const kind = recipientGoneOrDisconnected ? 'peer_unavailable_unanswered' : 'peer_missing_reply';
           const clientId = recipientGoneOrDisconnected
             ? `orca-peer-archived:${msg.id}`
@@ -6349,6 +6441,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         }
       }
 
+      checkWriteAdmission?.();
       let reviewOutcome: { notifiedKeys: string[]; receipts: OrcaPendingReviewNoticeResult[] } = {
         notifiedKeys: [],
         receipts: [],
@@ -6357,6 +6450,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       try {
         reviewOutcome = await emitPendingReviewNoticesForTeam(teamId);
       } catch {
+        checkWriteAdmission?.();
         reviewEmitFailed = true;
       }
       if (reviewEmitFailed || hasRetryableReviewNoticeFailure(reviewOutcome.receipts)) {
@@ -6383,11 +6477,16 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
   async function handlePeerCollabHotDisabled(params: {
     teamId: string;
     advanceDisableEpoch?: number;
+    assertWrite?: () => void;
   }): Promise<OrcaPeerHotOffResult> {
+    params.assertWrite?.();
     await flushPendingDeliveryConfirmations();
+    params.assertWrite?.();
     const roster = await deps.resolveTeamById(params.teamId).catch(() => null);
+    params.assertWrite?.();
     const affectedSessions = new Set<string>((roster?.workers ?? []).map((w) => w.sessionId));
     const evidence = await collectDisconnectQueueEvidence(affectedSessions);
+    params.assertWrite?.();
     const voidedMessages = await deps.store.voidPendingForTeam({
       teamId: params.teamId,
       reasonCode: 'PEER_COLLAB_DISABLED',
@@ -6425,6 +6524,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
             continue;
           }
           if (graph.classifyOutgoingWait(msg) !== 'awaiting_reply') continue;
+          params.assertWrite?.();
           const rawContent = `Orca peer collaboration was disabled while waiting for reply to ${msg.id}.`;
           const agentText =
             `[Orca Host Notice (kind: peer_collab_disabled, message_id: ${msg.id}, recipient: ${msg.recipientSessionId}` +
@@ -7234,7 +7334,18 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       recoveredTeams: string[];
       disabledTeams: string[];
     }> => {
-      assertWrite?.();
+      let writeAdmissionRejected = false;
+      const checkWriteAdmission = assertWrite
+        ? () => {
+            try {
+              assertWrite();
+            } catch (err) {
+              writeAdmissionRejected = true;
+              throw err;
+            }
+          }
+        : undefined;
+      checkWriteAdmission?.();
       if (disposed || deps.isActiveContext?.() === false) {
         return { enabled: false, syncEpoch, recoveredTeams: [], disabledTeams: [] };
       }
@@ -7252,14 +7363,19 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
           let firstError: unknown = null;
           for (const teamId of teamIds) {
             if (disposed || deps.isActiveContext?.() === false) break;
-            assertWrite?.();
+            checkWriteAdmission?.();
             try {
               await handlePeerCollabHotDisabled({
                 teamId,
                 ...(settingsState.disableEpoch > 0 ? { advanceDisableEpoch: settingsState.disableEpoch } : {}),
+                ...(checkWriteAdmission ? { assertWrite: checkWriteAdmission } : {}),
               });
               disabledTeams.push(teamId);
             } catch (err) {
+              if (writeAdmissionRejected) {
+                throw err;
+              }
+              checkWriteAdmission?.();
               if (firstError === null) firstError = err;
             }
           }
@@ -7267,7 +7383,9 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
             throw firstError;
           }
         } catch (err) {
-          emitBoardChanged({ kind: 'disabled', teamId: null });
+          if (!writeAdmissionRejected && !disposed && deps.isActiveContext?.() !== false) {
+            emitBoardChanged({ kind: 'disabled', teamId: null });
+          }
           throw err;
         }
         if (!disposed && deps.isActiveContext?.() !== false) {
@@ -7275,11 +7393,18 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         }
         return { enabled: false, syncEpoch: currentEpoch, recoveredTeams: [], disabledTeams };
       }
-      await reconcileMissedDisableOnTakeover({ strict: true });
+      await reconcileMissedDisableOnTakeover({
+        strict: true,
+        ...(checkWriteAdmission ? { assertWrite: checkWriteAdmission } : {}),
+      });
+      checkWriteAdmission?.();
       if (!checkEnabled()) {
         return { enabled: false, syncEpoch: currentEpoch, recoveredTeams: [], disabledTeams: [] };
       }
-      const recovery = await recoverPeerCollabOnStartup();
+      const recovery = await recoverPeerCollabOnStartup(
+        checkWriteAdmission ? { assertWrite: checkWriteAdmission } : undefined,
+      );
+      checkWriteAdmission?.();
       if (!disposed && deps.isActiveContext?.() !== false && checkEnabled()) {
         emitBoardChanged({ kind: 'enabled', teamId: null });
       }

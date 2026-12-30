@@ -188,9 +188,13 @@ export function createOrcaPeerCollabIpcCore(deps: OrcaPeerCollabIpcCoreDeps) {
         if (enabled) {
           const epochState = service.getDisableEpochState();
           if (hub && epochState.envMode === 'on' && epochState.ok) {
-            await hub.reconcileMissedDisableOnTakeover({ strict: true });
+            await hub.reconcileMissedDisableOnTakeover({
+              strict: true,
+              ...(assertWrite ? { assertWrite } : {}),
+            });
           }
         }
+        assertWrite?.();
         const previousEffective = service.isEffectiveEnabled();
         const nextView = service.setEnabled(enabled);
         if (hub && (nextView.effectiveEnabled !== previousEffective || (!nextView.effectiveEnabled && nextView.envMode === 'on'))) {
@@ -406,6 +410,7 @@ export function createOrcaPeerCollabIpcCore(deps: OrcaPeerCollabIpcCoreDeps) {
         teamId: obj.teamId,
         actor,
         changes,
+        ...(assertWrite ? { assertWrite } : {}),
       });
       if (!result.ok) {
         return {

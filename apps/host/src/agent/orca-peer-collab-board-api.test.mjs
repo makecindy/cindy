@@ -3061,3 +3061,206 @@ test('PR 5 Host board API versions link-only mutations so out-of-order deltas ne
     else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
   }
 });
+
+test('PR 5 Host assembly rechecks write admission across async awaits before committing set-team-links or set-settings mutations', async () => {
+  const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  const env = await openHostBoardEnv({ ownerId: 'owner-host-adm' });
+  try {
+    const teamId = 'team-host-adm';
+    const leadId = 'lead-host-adm';
+    seedTeam(env.rawDb, teamId, leadId, [
+      { workerId: 'wha-1', sessionId: 'sha-a', label: 'A' },
+      { workerId: 'wha-2', sessionId: 'sha-b', label: 'B' },
+      { workerId: 'wha-3', sessionId: 'sha-c', label: 'C' },
+    ]);
+
+    await env.invoke('maker:orca-peer-collab:set-settings', [{ enabled: true }]);
+    const connected = await env.invoke('maker:orca-peer-collab:set-team-links', [{
+      teamId,
+      actor: 'user',
+      changes: [{ memberASessionId: 'sha-a', memberBSessionId: 'sha-b', action: 'connect' }],
+    }]);
+    assert.equal(connected.ok, true);
+
+    await env.setBusy('sha-b', true);
+    const sent = await env.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'sha-a',
+      recipientSessionId: 'sha-b',
+      requestId: 'host-adm-msg-1',
+      body: 'HOST_MUST_NOT_VOID_AFTER_REVOKE',
+    });
+    assert.equal(sent.ok, true);
+
+    const coordinator = env.inputQueue.orcaCoordinator();
+    const origAwaitLatestSnapshotPersistence = coordinator.awaitLatestSnapshotPersistence.bind(coordinator);
+    let onAwaitSnapshotPersistence = null;
+    let hookCalls = 0;
+    coordinator.awaitLatestSnapshotPersistence = async (sid) => {
+      const res = await origAwaitLatestSnapshotPersistence(sid);
+      if (onAwaitSnapshotPersistence) {
+        hookCalls += 1;
+        onAwaitSnapshotPersistence(sid);
+      }
+      return res;
+    };
+
+    try {
+      const eventsBeforeProfileHeld = env.publishedEvents.length;
+      hookCalls = 0;
+      onAwaitSnapshotPersistence = () => {
+        env.setWritable(false);
+      };
+      await assert.rejects(
+        () => env.invoke('maker:orca-peer-collab:set-team-links', [{
+          teamId,
+          actor: 'user',
+          changes: [{ memberASessionId: 'sha-a', memberBSessionId: 'sha-b', action: 'disconnect' }],
+        }]),
+        /profile held/,
+      );
+      assert.ok(hookCalls > 0);
+      onAwaitSnapshotPersistence = null;
+      env.setWritable(true);
+
+      assert.deepEqual(
+        env.rawDb.prepare(`SELECT status, link_epoch FROM orca_team_links WHERE team_id = ?`).get(teamId),
+        { status: 'active', link_epoch: 1 },
+      );
+      assert.equal(
+        env.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(sent.message.id).delivery_status,
+        'queued',
+      );
+      assert.equal(
+        coordinator.getProjection('sha-b').pendingQueue.some((i) => i.clientId === sent.message.id),
+        true,
+      );
+      assert.equal(
+        env.publishedEvents
+          .slice(eventsBeforeProfileHeld)
+          .filter((ev) => ev.channel === ORCA_PEER_BOARD_CHANGED && (ev.payload?.kind === 'links_changed' || ev.payload?.kind === 'message_changed'))
+          .length,
+        0,
+      );
+
+      const abortController = new AbortController();
+      hookCalls = 0;
+      onAwaitSnapshotPersistence = () => {
+        abortController.abort(new Error('REQUEST_ABORTED_IN_FLIGHT'));
+      };
+      await assert.rejects(
+        () => env.invoke(
+          'maker:orca-peer-collab:set-team-links',
+          [{
+            teamId,
+            actor: 'user',
+            changes: [{ memberASessionId: 'sha-a', memberBSessionId: 'sha-b', action: 'disconnect' }],
+          }],
+          { signal: abortController.signal },
+        ),
+        /REQUEST_ABORTED_IN_FLIGHT/,
+      );
+      assert.ok(hookCalls > 0);
+      onAwaitSnapshotPersistence = null;
+      assert.deepEqual(
+        env.rawDb.prepare(`SELECT status, link_epoch FROM orca_team_links WHERE team_id = ?`).get(teamId),
+        { status: 'active', link_epoch: 1 },
+      );
+      assert.equal(
+        env.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(sent.message.id).delivery_status,
+        'queued',
+      );
+
+      const settingsPath = path.join(env.profileDir, 'orca-peer-collab-settings.json');
+      fs.writeFileSync(settingsPath, `${JSON.stringify({ enabled: true, disableEpoch: 1 })}\n`, 'utf8');
+      hookCalls = 0;
+      onAwaitSnapshotPersistence = () => {
+        env.setOwnerStamp({ dataOwnerId: 'owner-other', ownerGeneration: 2 });
+      };
+      await assert.rejects(
+        () => env.invoke(
+          'maker:orca-peer-collab:set-team-links',
+          [{
+            teamId,
+            actor: 'user',
+            changes: [{ memberASessionId: 'sha-a', memberBSessionId: 'sha-c', action: 'connect' }],
+          }],
+          { owner: { dataOwnerId: 'owner-host-adm', ownerGeneration: 1 } },
+        ),
+        /Active account changed|Team owner changed/,
+      );
+      assert.ok(hookCalls > 0);
+      onAwaitSnapshotPersistence = null;
+      env.setOwnerStamp({ dataOwnerId: 'owner-host-adm', ownerGeneration: 1 });
+      assert.equal(
+        env.rawDb.prepare(`SELECT COUNT(*) AS c FROM orca_team_links WHERE team_id = ?`).get(teamId).c,
+        1,
+      );
+      assert.equal(
+        env.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(sent.message.id).delivery_status,
+        'queued',
+      );
+
+      fs.writeFileSync(settingsPath, `${JSON.stringify({ enabled: false, disableEpoch: 1 })}\n`, 'utf8');
+      hookCalls = 0;
+      onAwaitSnapshotPersistence = () => {
+        env.setWritable(false);
+      };
+      await assert.rejects(
+        () => env.invoke('maker:orca-peer-collab:set-settings', [{ enabled: true }]),
+        /profile held/,
+      );
+      assert.ok(hookCalls > 0);
+      onAwaitSnapshotPersistence = null;
+      env.setWritable(true);
+      assert.deepEqual(
+        JSON.parse(fs.readFileSync(settingsPath, 'utf8')),
+        { enabled: false, disableEpoch: 1 },
+      );
+      assert.equal(
+        env.rawDb.prepare(`SELECT peer_collab_disable_epoch FROM orca_teams WHERE id = ?`).get(teamId).peer_collab_disable_epoch,
+        0,
+      );
+      assert.equal(
+        env.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(sent.message.id).delivery_status,
+        'queued',
+      );
+
+      fs.writeFileSync(settingsPath, `${JSON.stringify({ enabled: true })}\n`, 'utf8');
+      hookCalls = 0;
+      onAwaitSnapshotPersistence = () => {
+        env.setWritable(false);
+      };
+      await assert.rejects(
+        () => env.invoke('maker:orca-peer-collab:set-settings', [{ enabled: false }]),
+        /profile held/,
+      );
+      assert.ok(hookCalls > 0);
+      onAwaitSnapshotPersistence = null;
+      env.setWritable(true);
+      assert.equal(
+        env.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(sent.message.id).delivery_status,
+        'queued',
+      );
+
+      fs.writeFileSync(settingsPath, `${JSON.stringify({ enabled: true })}\n`, 'utf8');
+      const allowedDisconnect = await env.invoke('maker:orca-peer-collab:set-team-links', [{
+        teamId,
+        actor: 'user',
+        changes: [{ memberASessionId: 'sha-a', memberBSessionId: 'sha-b', action: 'disconnect' }],
+      }]);
+      assert.equal(allowedDisconnect.ok, true);
+      assert.ok(allowedDisconnect.voidedMessageIds.includes(sent.message.id));
+      assert.deepEqual(
+        env.rawDb.prepare(`SELECT status, link_epoch FROM orca_team_links WHERE team_id = ?`).get(teamId),
+        { status: 'disconnected', link_epoch: 2 },
+      );
+    } finally {
+      coordinator.awaitLatestSnapshotPersistence = origAwaitLatestSnapshotPersistence;
+    }
+  } finally {
+    await env.close();
+    if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+  }
+});

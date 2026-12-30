@@ -5823,6 +5823,165 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
       else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
     }
   });
+
+  it('rechecks write admission across async boundaries in setTeamLinks and setSettings before committing link, void, or settings mutations', async () => {
+    let onQueuePersistence: ((sid: string) => void) | null = null;
+    const h = createDesktopBoardApiHarness({
+      accountScopeId: 'owner-adm-recheck',
+      envValue: () => '1',
+      awaitQueuePersistence: async (sid) => {
+        onQueuePersistence?.(sid);
+      },
+    });
+    disposers.push(() => h.dispose());
+
+    const teamId = 'team-adm-recheck';
+    seedTeam(h.rawDb, teamId, 'lead-adm', [
+      { workerId: 'wadm-1', sessionId: 'sadm-a', label: 'A' },
+      { workerId: 'wadm-2', sessionId: 'sadm-b', label: 'B' },
+      { workerId: 'wadm-3', sessionId: 'sadm-c', label: 'C' },
+    ]);
+
+    const connected = await h.ipc.setTeamLinks({
+      teamId,
+      actor: 'user',
+      changes: [{ memberASessionId: 'sadm-a', memberBSessionId: 'sadm-b', action: 'connect' }],
+    });
+    expect(connected.ok).toBe(true);
+
+    h.busySessions.add('sadm-b');
+    const queued = await h.hub.sendPeerMessage({
+      senderSessionId: 'sadm-a',
+      recipientSessionId: 'sadm-b',
+      requestId: 'adm-msg-1',
+      body: 'MUST_SURVIVE_REVOKED_WRITE',
+    });
+    expect(queued.ok).toBe(true);
+    if (!queued.ok) throw new Error('expected queued peer message');
+
+    let revoked = false;
+    const assertWrite = () => {
+      if (revoked) {
+        throw Object.assign(new Error('OWNER_CHANGED'), { code: 'OWNER_CHANGED' });
+      }
+    };
+    const eventsBeforeRevokedDisconnect = h.boardEvents.length;
+    onQueuePersistence = () => {
+      revoked = true;
+    };
+    try {
+      await expect(
+        h.ipc.setTeamLinks(
+          {
+            teamId,
+            actor: 'user',
+            changes: [{ memberASessionId: 'sadm-a', memberBSessionId: 'sadm-b', action: 'disconnect' }],
+          },
+          assertWrite,
+        ),
+      ).rejects.toThrow('OWNER_CHANGED');
+    } finally {
+      onQueuePersistence = null;
+    }
+
+    const linkAfterRevokedDisconnect = h.rawDb
+      .prepare(`SELECT status, link_epoch FROM orca_team_links WHERE team_id = ?`)
+      .get(teamId) as { status: string; link_epoch: number };
+    expect(linkAfterRevokedDisconnect).toEqual({ status: 'active', link_epoch: 1 });
+    const msgAfterRevokedDisconnect = h.rawDb
+      .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+      .get(queued.message.id) as { delivery_status: string };
+    expect(msgAfterRevokedDisconnect.delivery_status).toBe('queued');
+    expect(h.coordinator.getProjection('sadm-b').pendingQueue.some((i) => i.clientId === queued.message.id)).toBe(true);
+    expect(
+      h.boardEvents
+        .slice(eventsBeforeRevokedDisconnect)
+        .filter((ev) => ev.kind === 'links_changed' || ev.kind === 'message_changed'),
+    ).toHaveLength(0);
+
+    const settingsFile = path.join(h.settingsDir, 'orca-peer-collab-settings.json');
+    fs.writeFileSync(settingsFile, `${JSON.stringify({ enabled: true, disableEpoch: 1 })}\n`, 'utf8');
+    revoked = false;
+    onQueuePersistence = () => {
+      revoked = true;
+    };
+    try {
+      await expect(
+        h.ipc.setTeamLinks(
+          {
+            teamId,
+            actor: 'user',
+            changes: [{ memberASessionId: 'sadm-a', memberBSessionId: 'sadm-c', action: 'connect' }],
+          },
+          assertWrite,
+        ),
+      ).rejects.toThrow('OWNER_CHANGED');
+    } finally {
+      onQueuePersistence = null;
+    }
+    expect(
+      h.rawDb.prepare(`SELECT COUNT(*) AS c FROM orca_team_links WHERE team_id = ?`).get(teamId),
+    ).toEqual({ c: 1 });
+    expect(
+      (h.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(queued.message.id) as { delivery_status: string }).delivery_status,
+    ).toBe('queued');
+    expect(
+      (h.rawDb.prepare(`SELECT peer_collab_disable_epoch FROM orca_teams WHERE id = ?`).get(teamId) as { peer_collab_disable_epoch: number }).peer_collab_disable_epoch,
+    ).toBe(0);
+
+    fs.writeFileSync(settingsFile, `${JSON.stringify({ enabled: false, disableEpoch: 1 })}\n`, 'utf8');
+    revoked = false;
+    onQueuePersistence = () => {
+      revoked = true;
+    };
+    try {
+      await expect(h.ipc.setSettings({ enabled: true }, assertWrite)).rejects.toThrow('OWNER_CHANGED');
+    } finally {
+      onQueuePersistence = null;
+    }
+    expect(JSON.parse(fs.readFileSync(settingsFile, 'utf8'))).toEqual({ enabled: false, disableEpoch: 1 });
+    expect(
+      (h.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(queued.message.id) as { delivery_status: string }).delivery_status,
+    ).toBe('queued');
+    expect(
+      (h.rawDb.prepare(`SELECT peer_collab_disable_epoch FROM orca_teams WHERE id = ?`).get(teamId) as { peer_collab_disable_epoch: number }).peer_collab_disable_epoch,
+    ).toBe(0);
+
+    fs.writeFileSync(settingsFile, `${JSON.stringify({ enabled: true })}\n`, 'utf8');
+    revoked = false;
+    const eventsBeforeRevokedDisable = h.boardEvents.length;
+    onQueuePersistence = () => {
+      revoked = true;
+    };
+    try {
+      await expect(h.ipc.setSettings({ enabled: false }, assertWrite)).rejects.toThrow('OWNER_CHANGED');
+    } finally {
+      onQueuePersistence = null;
+    }
+    expect(
+      (h.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(queued.message.id) as { delivery_status: string }).delivery_status,
+    ).toBe('queued');
+    expect(
+      h.boardEvents.slice(eventsBeforeRevokedDisable).filter((ev) => ev.kind === 'disabled'),
+    ).toHaveLength(0);
+
+    fs.writeFileSync(settingsFile, `${JSON.stringify({ enabled: true })}\n`, 'utf8');
+    revoked = false;
+    const disconnectedAllowed = await h.ipc.setTeamLinks(
+      {
+        teamId,
+        actor: 'user',
+        changes: [{ memberASessionId: 'sadm-a', memberBSessionId: 'sadm-b', action: 'disconnect' }],
+      },
+      assertWrite,
+    );
+    expect(disconnectedAllowed.ok).toBe(true);
+    if (!disconnectedAllowed.ok) throw new Error('expected disconnect ok');
+    expect(disconnectedAllowed.voidedMessageIds).toContain(queued.message.id);
+    expect(
+      (h.rawDb.prepare(`SELECT status, link_epoch FROM orca_team_links WHERE team_id = ?`).get(teamId) as { status: string; link_epoch: number }),
+    ).toEqual({ status: 'disconnected', link_epoch: 2 });
+  });
 });
 
 function insertRowDirect(
