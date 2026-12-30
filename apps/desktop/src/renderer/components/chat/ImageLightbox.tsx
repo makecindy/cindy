@@ -115,6 +115,8 @@ import {
   type GalleryOccurrence,
 } from './ImageGalleryContext';
 import { containImageSize } from './imageDisplaySize';
+import { LargeImageDetail, orientedSize, usePreviewDimensions } from './LargeImageDetail';
+import { composerImagePreviewUrl, isLargeImage, LARGE_IMAGE_THUMB_EDGE } from '../../../shared/composerImagePreview';
 import { useWorkspaceMediaPath } from './useWorkspaceMediaPath';
 import {
   ActivePreviewCollection,
@@ -198,6 +200,7 @@ function isMacPlatform(): boolean {
 interface ImageLightboxProps {
   trackPresence?: boolean;
   openingId?: string;
+  composerThumbnailSize?: ImageSize;
   src: string;
   resolveOpeningSource?: () => Promise<string>;
   filename?: string;
@@ -335,6 +338,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
 
 function ImageLightboxContent({
   src,
+  composerThumbnailSize,
   resolveOpeningSource,
   filename,
   caption,
@@ -436,10 +440,14 @@ function ImageLightboxContent({
       ? recoveredImage.src
       : baseSrc;
   const currentLoad = `${itemImage.revision}:${currentSrc}`;
-  const previewImgSrc =
-    manualRetry?.load === currentLoad && isRemoteMediaUrl(currentSrc)
-      ? toRemoteMediaManualRetryUrl(currentSrc, manualRetry.token)
-      : currentSrc;
+  const ordinaryThumbnail = currentSrc === src && composerThumbnailSize && !isLargeImage(composerThumbnailSize) &&
+    Math.max(composerThumbnailSize.width, composerThumbnailSize.height) !== LARGE_IMAGE_THUMB_EDGE;
+  const dimensions = usePreviewDimensions(ordinaryThumbnail ? undefined : currentSrc, retryVersion);
+  const largeSize = dimensions && dimensions !== 'failed' && isLargeImage(dimensions) ? dimensions : null;
+  const displaySrc = largeSize || dimensions === 'failed' ? composerImagePreviewUrl(currentSrc, 'fit') : currentSrc;
+  const previewImgSrc = manualRetry?.load === currentLoad && isRemoteMediaUrl(currentSrc)
+    ? toRemoteMediaManualRetryUrl(currentSrc, manualRetry.token)
+    : dimensions === undefined ? undefined : displaySrc;
   const previewRetryRef = useRef<symbol | null>(null);
   useLayoutEffect(() => () => { previewRetryRef.current = null; }, [index, baseLoad]);
   const isClosingRef = useRef(false);
@@ -1160,7 +1168,8 @@ function ImageLightboxContent({
 
   const canAnnotate =
     (annotationEdit ? true : canSendToChat) &&
-    naturalSize !== null &&
+    currentNaturalSize !== null &&
+    dimensions !== 'failed' &&
     isImageBytesReachable(currentSrc);
 
   async function handleRevealInFolder(): Promise<void> {
@@ -1464,7 +1473,8 @@ function ImageLightboxContent({
             className="absolute z-[2] flex flex-col items-center gap-3 rounded-xl bg-[var(--surface)] p-6 text-[var(--text-secondary)]"
             role="status"
           >
-            <p>{t('chat.media.imageMissing')}</p>
+            <p>{largeSize || dimensions === 'failed'
+              ? t('ccAgent.workdirBrowse.imagePreview.loadFailed') : t('chat.media.imageMissing')}</p>
             <button
               type="button"
               className="rounded-full border border-[var(--border-default)] px-4 py-2 text-sm"
@@ -1506,8 +1516,8 @@ function ImageLightboxContent({
         onDoubleClick={isAnnotating ? handleAnnotateDoubleClick : handleImageDoubleClick}
       >
         <img
-            key={`${retryVersion}:${itemImage.revision}`}
-            ref={imgRef}
+          key={`${retryVersion}:${itemImage.revision}:${previewImgSrc === undefined}`}
+          ref={imgRef}
           src={previewImgSrc}
           alt=""
           draggable={false}
@@ -1521,12 +1531,10 @@ function ImageLightboxContent({
             userSelect: 'none',
           }}
           onLoad={(e) => {
-              setLoadFailed(null);
-              setNaturalSize({
-              src: currentSrc,
-              w: e.currentTarget.naturalWidth,
-              h: e.currentTarget.naturalHeight,
-            });
+            const natural = { width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight };
+            const size = largeSize ? orientedSize(largeSize, natural) : natural;
+            setLoadFailed(null);
+            setNaturalSize({ src: currentSrc, w: size.width, h: size.height });
           }}
           onContextMenu={(e) => {
             if (!hasAnyAction || isAnnotating) return;
@@ -1546,6 +1554,19 @@ function ImageLightboxContent({
               setLoadFailed(currentLoad);
           }}
         />
+        {largeSize && imageSize && fittedImageSize ? (
+          <LargeImageDetail
+            key={currentSrc}
+            source={currentSrc}
+            size={imageSize}
+            image={imgRef}
+            overlay={overlayRef}
+            scale={scale}
+            translate={translate}
+            viewport={viewportSize}
+            dragging={isDragging}
+          />
+        ) : null}
         {imageSize && fittedImageSize && (hasMarks || isAnnotating) ? (
           <AnnotationLayer
             editor={editor}

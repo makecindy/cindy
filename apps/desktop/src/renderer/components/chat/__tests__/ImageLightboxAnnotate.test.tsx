@@ -7,6 +7,7 @@ import { i18n } from '@/i18n';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { AttachmentCollectionPreview } from '@/components/chat/AttachmentCollection';
 import { galleryImagePreviewItem } from '@/components/chat/ImageGalleryContext';
+import { LargeImageDetail, visibleDetail } from '@/components/chat/LargeImageDetail';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
@@ -98,10 +99,96 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
 describe('ImageLightbox annotate mode', () => {
+  it('opens a loaded ordinary thumbnail directly without a size request or detail preview', () => {
+    const readImagePreviewSize = vi.fn();
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, readImagePreviewSize });
+    const src = 'cindy-media://blobs/' + 'c'.repeat(64) + '.png';
+    render(<ImageLightbox src={src} composerThumbnailSize={{ width: 200, height: 100 }} onClose={vi.fn()} />);
+    expect(lightboxImage().getAttribute('src')).toBe(src);
+    loadImage(lightboxImage());
+    expect(readImagePreviewSize).not.toHaveBeenCalled();
+    expect(lightboxImage().style.width).toBe('200px');
+  });
+
+  it.each([
+    [4096, 4095, ''],
+    [4096, 4096, '?composer-preview=fit'],
+    [4096, 4097, '?composer-preview=fit'],
+    [4000, 7500, '?composer-preview=fit'],
+  ] as const)('opens the correct source for a %ix%i image after probing its dimensions', async (width, height, query) => {
+    const readImagePreviewSize = vi.fn(async () => ({ width, height }));
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, readImagePreviewSize });
+    const src = 'cindy-media://blobs/' + 'b'.repeat(64) + '.jpg';
+    render(<ImageLightbox src={src} onClose={vi.fn()} />);
+    await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(src + query));
+  });
+
+  it('never mounts the original while probing a huge image and saves marks in original coordinates', async () => {
+    const read = Promise.withResolvers<{ width: number; height: number }>();
+    const readImagePreviewSize = vi.fn(() => read.promise);
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, readImagePreviewSize });
+    const src = 'cindy-media://blobs/' + 'd'.repeat(64) + '.jpg';
+    const onSave = vi.fn();
+    render(<ImageLightbox src={src} annotationEdit={{ onSave }} onClose={vi.fn()} />);
+    expect(lightboxImage().getAttribute('src')).toBeNull();
+    const imageSize = { width: 16000, height: 8000 };
+    await act(async () => read.resolve(imageSize));
+    expect(lightboxImage().getAttribute('src')).toBe(src + '?composer-preview=fit');
+    loadImage(lightboxImage());
+    openAnnotate();
+    drawStroke({ x: 20, y: 20 }, { x: 100, y: 50 });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateSave') }));
+    });
+    expect(onSave).toHaveBeenCalledWith({
+      imageSize,
+      strokes: [{ points: [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.5 }] }],
+    });
+  });
+
+  it('waits until zoom settles and drops pending work when dragging or closing', () => {
+    vi.useFakeTimers();
+    const image = document.createElement('img');
+    const overlay = document.createElement('div');
+    const size = { width: 12884, height: 23635 };
+    const viewport = { width: 1280, height: 800 };
+    const source = 'cindy-media://blobs/' + 'e'.repeat(64) + '.jpg';
+    const read = vi.spyOn(image, 'getBoundingClientRect').mockReturnValue({ ...size, left: -1024, top: -4096 } as DOMRect);
+    vi.spyOn(overlay, 'getBoundingClientRect').mockReturnValue({ ...viewport, left: 0, top: 0 } as DOMRect);
+    const props = {
+      source, size, viewport, image: { current: image }, overlay: { current: overlay },
+      scale: 4, translate: { x: 0, y: 0 }, dragging: false,
+    };
+    const view = render(<LargeImageDetail {...props} />);
+    act(() => vi.advanceTimersByTime(120));
+    view.rerender(<LargeImageDetail {...props} scale={6} />);
+    act(() => vi.advanceTimersByTime(149));
+    expect(read).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(source + '?composer-preview=detail-0-2-8-3-2');
+    view.rerender(<LargeImageDetail {...props} dragging />);
+    expect(view.container.querySelector('img')).toBeNull();
+    view.rerender(<LargeImageDetail {...props} />);
+    view.unmount();
+    act(() => vi.advanceTimersByTime(200));
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('only requests higher resolution for the on-screen area and bounds the tile count', () => {
+    const size = { width: 12884, height: 23635 };
+    const viewport = { left: 0, top: 0, width: 1280, height: 800 };
+    const image = { ...size, left: -1024, top: -4096 };
+    expect(visibleDetail(size, image, viewport, 1)).toEqual({ level: 0, x: 2, y: 8, columns: 3, rows: 2 });
+    expect(visibleDetail(size, viewport, viewport, 1)).toBeNull();
+    expect(visibleDetail(size, { ...image, top: 850 }, viewport, 2)).toBeNull();
+    expect(visibleDetail(size, image, { ...viewport, width: 4500 }, 2)?.columns).toBeLessThanOrEqual(4);
+  });
+
   it('keeps image clicks open and closes once for repeated background clicks', () => {
     vi.useFakeTimers();
     const onClose = vi.fn();

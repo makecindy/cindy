@@ -45,6 +45,46 @@ function hdrFixture(name: string) {
   return fs.readFileSync(new URL(`../../__tests__/fixtures/hdr-avatar/${name}`, import.meta.url));
 }
 
+it.each([
+  [4096, 4096],
+  [4000, 7500],
+  [12884, 23635],
+])('keeps the original on its own route when a %ix%i preview fails', async (width, height) => {
+  const { buffer } = await fixture(12, 8);
+  vi.spyOn(os, 'freemem').mockReturnValue(16 * 1024 ** 3);
+  const huge = Buffer.from(buffer);
+  huge.writeUInt32BE(width, 16);
+  huge.writeUInt32BE(height, 20);
+  const { url } = await store.writeBlob({ buffer: huge, mimeType: 'image/png' });
+  const large = vi.fn(async () => null);
+  const ordinary = vi.fn(async () => null);
+  registerCindyMediaProtocolHandler(ordinary, large);
+  const serve = h.handle.mock.calls.at(-1)![1] as typeof handler;
+  for (const kind of ['1', 'fit', 'thumb'] as const) {
+    const response = await serve(new Request(composerImagePreviewUrl(url, kind)));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.text()).toBe('');
+  }
+  expect(ordinary).not.toHaveBeenCalled();
+  expect(large).toHaveBeenCalledTimes(1);
+  expect(Buffer.from(await (await serve(new Request(url))).arrayBuffer())).toEqual(huge);
+});
+
+it('preserves exact small image bytes and avoids both renderers for a small fit request', async () => {
+  const { url, buffer } = await fixture(128, 80);
+  const large = vi.fn(async () => null);
+  const ordinary = vi.fn(async () => null);
+  registerCindyMediaProtocolHandler(ordinary, large);
+  const serve = h.handle.mock.calls.at(-1)![1] as typeof handler;
+  for (const kind of ['1', 'fit', 'thumb'] as const) {
+    const response = await serve(new Request(composerImagePreviewUrl(url, kind)));
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(buffer);
+  }
+  expect(large).not.toHaveBeenCalled();
+  expect(ordinary).not.toHaveBeenCalled();
+});
+
 it('serves a bounded transparent composer preview and keeps the original bytes and identity', async () => {
   const { url, hash, preview, buffer } = await fixture();
   expect(store.parseBlobUrl(preview)).toBeNull();
