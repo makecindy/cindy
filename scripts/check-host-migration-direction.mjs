@@ -1,22 +1,22 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
 import { historicalDebt, readInventoryAt } from './host-channel-shards.mjs';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { GUI_EXPORTS, GUI_MEMBERS } from './host-channel-coverage.mjs';
+import { isMainSource, isTestPath, MAIN_PREFIX as MAIN, SOURCE_RE } from './lib/host-main-source.mjs';
+
+export { isMainSource, isTestPath, MAIN as MAIN_PREFIX };
 
 const scriptRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ts = createRequire(path.join(scriptRoot, 'apps/desktop/package.json'))('typescript');
 
 export const CONFIG_REL_PATH = 'docs/host/migration-direction-baseline.json';
-const MAIN = 'apps/desktop/src/main/';
-const SOURCE_RE = /\.(ts|tsx|mts|cts)$/;
 const JS_RE = /\.(js|mjs|cjs)$/;
-const TEST_RE = /(^|\/)(__tests__|__mocks__|__fixtures__)\/|\.(test|spec)\.[cm]?[jt]sx?$|\.d\.ts$|(^|\/)test-utils?\//;
 const PREFETCH_ROOTS = ['apps/host/src', 'apps/desktop/src', 'packages'];
 const FS_WRITES = new Set([
   'writeFile', 'writeFileSync', 'appendFile', 'appendFileSync', 'rename', 'renameSync', 'rm', 'rmSync', 'rmdir', 'rmdirSync',
@@ -31,8 +31,6 @@ const WINDOW_API = new RegExp([
 ].join('|'));
 const DB_RECEIVER = /(^|[.\s])(db|drizzle|tx|trx|database|sqlite)$/i;
 
-export const isTestPath = (rel) => TEST_RE.test(rel);
-export const isMainSource = (rel) => rel.startsWith(MAIN) && SOURCE_RE.test(rel) && !isTestPath(rel);
 const listable = (rel) => !/\/(node_modules|opencli-vendor)\//.test(rel)
   && (SOURCE_RE.test(rel) || (JS_RE.test(rel) && (rel.startsWith('apps/host/src/') || /^packages\/[^/]+\/src\//.test(rel))));
 const splitZ = (buf) => {
@@ -567,10 +565,16 @@ function changedFiles(repo, base, head) {
   return { changes, unreadable };
 }
 
-function readConfig(repo, head, root) {
-  const text = head ? gitShow(repo, head, CONFIG_REL_PATH) : fsSource(root).read(CONFIG_REL_PATH);
+const configOf = (text) => {
   const config = text ? JSON.parse(text) : {};
   return { allowanceLines: config.allowanceLines ?? 0, exemptions: config.exemptions ?? [], adoptable: config.adoptable ?? [], pending: config.pending ?? [] };
+};
+
+function readConfig(repo, base, head, root) {
+  const policy = configOf(gitShow(repo, base, CONFIG_REL_PATH));
+  const proposed = configOf(head ? gitShow(repo, head, CONFIG_REL_PATH) : fsSource(root).read(CONFIG_REL_PATH));
+  const known = new Set(policy.exemptions.map((entry) => `${entry.file}\u0000${entry.check}`));
+  return { ...policy, proposedExemptions: proposed.exemptions.filter((entry) => !known.has(`${entry.file}\u0000${entry.check}`)) };
 }
 
 const exempt = (config, file, check) => config.exemptions.find((entry) => entry.file === file && (entry.check === check || entry.check === '*'));
@@ -590,25 +594,32 @@ function sharedWritersOf(table, source, reachable) {
   return out;
 }
 
-export function analyze({ repo, base, head, root, coverage, coverageError }) {
-  parsed.clear();
+export function touchedMainSources(repo, base, head) {
+  const { changes, unreadable } = changedFiles(repo, base, head);
+  return { changes, unreadable, touched: changes.filter((change) => change.to && isMainSource(change.to)) };
+}
+
+export function prepare({ repo, base, head, root, keepParsed = false }) {
+  if (!keepParsed || parsed.size > 20000) parsed.clear();
   windowExports.clear();
   const headSource = head ? gitSource(repo, head) : fsSource(root);
-  const config = readConfig(repo, head, root ?? repo);
-  const { changes, unreadable } = changedFiles(repo, base, head);
-  const touched = changes.filter((change) => change.to && isMainSource(change.to));
-  const result = { base, head: head ?? 'WORKTREE', triggered: false, incomplete: [], allowanceLines: config.allowanceLines, aImpl: { net: 0, files: [], channels: [], unresolved: [] }, adoptable: [], pending: [], writes: [], violations: [], notices: [] };
+  const config = readConfig(repo, base, head, root ?? repo);
+  const diff = touchedMainSources(repo, base, head);
+  if (!diff.touched.length) return { headSource, config, ...diff };
+  return { headSource, config, ...diff, reachable: hostSharedModules(headSource), helpers: profilePathHelpers(headSource), baseSource: gitSource(repo, base) };
+}
+
+export function analyze({ repo, base, head, root, coverage, coverageError, prepared }) {
+  const { headSource, config, changes, unreadable, touched, reachable, helpers, baseSource } = prepared ?? prepare({ repo, base, head, root });
+  const result = { base, head: head ?? 'WORKTREE', triggered: false, incomplete: [], allowanceLines: config.allowanceLines, aImpl: { net: 0, files: [], channels: [], unresolved: [] }, adoptable: [], pending: [], writes: [], violations: [], notices: [], proposedExemptions: [] };
   if (coverageError) result.incomplete.push(coverageError);
   for (const name of unreadable) if (name.startsWith(MAIN)) result.incomplete.push(`路径不是合法 UTF-8，无法分析：${name}`);
   if (!touched.length) { result.triggered = result.incomplete.length > 0; return result; }
   result.triggered = true;
-  const reachable = hostSharedModules(headSource);
-  const helpers = profilePathHelpers(headSource);
   const touchedSet = new Set(touched.map((change) => change.to));
   const deletedSet = new Set(changes.filter((change) => !change.to && isMainSource(change.from)).map((change) => change.from));
   const measured = new Set([...touchedSet, ...deletedSet]);
   const baseOf = new Map(touched.map((change) => [change.to, change.from]));
-  const baseSource = gitSource(repo, base);
   const readBase = (rel) => baseSource.read(rel);
   const desktopOnly = (rel) => isDesktopOnly(rel, reachable);
   let baseReachable = null;
@@ -748,6 +759,13 @@ export function analyze({ repo, base, head, root, coverage, coverageError }) {
       else result.violations.push(entry);
     }
   }
+  const proposed = (file, check) => config.proposedExemptions.find((entry) => entry.file === file && (entry.check === check || entry.check === '*'));
+  for (const violation of result.violations) {
+    for (const file of violation.check === 'a-impl' ? violation.files.map((item) => item.file) : [violation.file]) {
+      const entry = proposed(file, violation.check);
+      if (entry && !result.proposedExemptions.includes(entry)) result.proposedExemptions.push(entry);
+    }
+  }
   return result;
 }
 
@@ -784,6 +802,10 @@ export function renderReport(result) {
     }
   }
   for (const notice of result.notices) lines.push('', `· 已豁免：${notice.file} 的 ${notice.check} 新增 ${notice.delta} 处。`);
+  for (const entry of result.proposedExemptions ?? []) {
+    lines.push('', `· 本 PR 在 ${CONFIG_REL_PATH} 新增了 ${entry.file} 的 ${entry.check} 豁免。豁免只按合入前的主干生效，`,
+      '  这次需要 MagicLizi 或 zqchris（不能是作者本人）按下方「急修放行」确认一次；合入后，之后的 PR 自动适用这条豁免。');
+  }
   for (const entry of result.adoptable) {
     lines.push('', `· 绿灯：${entry.channel} 可以整条迁到 Host（${entry.access === 'read' ? '只读' : '有写入，先过设计评审'}）。${entry.conditions ? `准入：${entry.conditions}` : ''}做法见 docs/dev-rules/architecture-invariants.md「改到旧路径时往共用核心挪」。`);
   }
@@ -793,36 +815,52 @@ export function renderReport(result) {
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+function runCoverage(repo, coveragePath) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--max-old-space-size=8192', path.join(repo, 'scripts/host-channel-coverage.mjs'), '--stdout', '--json', coveragePath], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+    child.on('error', (error) => resolve(`覆盖清单脚本没能启动（${error.message}）`));
+    child.on('exit', (code, signal) => resolve(signal ? `覆盖清单脚本被信号 ${signal} 终止` : code === 0 ? undefined : `覆盖清单脚本退出码 ${code}`));
+  });
+}
+
 if (isMain) {
   const args = process.argv.slice(2);
   const option = (name) => { const at = args.indexOf(name); return at >= 0 ? args[at + 1] : undefined; };
   const repo = option('--repo') ?? scriptRoot;
   const head = option('--head');
   const base = option('--base') ?? execFileSync('git', ['-C', repo, 'merge-base', 'origin/main', head ?? 'HEAD'], { encoding: 'utf8' }).trim();
-  let coveragePath = option('--coverage-json');
-  let tempDir = null;
-  let coverageError;
-  try {
-    if (!coveragePath) {
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-migration-direction-'));
-      coveragePath = path.join(tempDir, 'coverage.json');
-      const run = spawnSync(process.execPath, [path.join(repo, 'scripts/host-channel-coverage.mjs'), '--check', '--base', base, '--json', coveragePath], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
-      if (run.error || run.signal || run.status !== 0) {
-        coverageError = `覆盖清单脚本${run.error ? `没能启动（${run.error.message}）` : run.signal ? `被信号 ${run.signal} 终止` : `退出码 ${run.status}`}，先修 pnpm check:host-channels 报出的问题`;
+  const root = option('--root') ?? repo;
+  const jsonPath = option('--json');
+  const finish = (result) => {
+    if (jsonPath) fs.writeFileSync(jsonPath, `${JSON.stringify(result, null, 2)}\n`);
+    console.log(renderReport(result));
+    if (result.incomplete.length) process.exitCode = 2;
+    else if (result.violations.length && !args.includes('--report-only')) process.exitCode = 1;
+  };
+  const quick = touchedMainSources(repo, base, head);
+  if (!quick.touched.length && !quick.unreadable.some((name) => name.startsWith(MAIN))) {
+    finish({ base, head: head ?? 'WORKTREE', triggered: false, incomplete: [], violations: [] });
+  } else {
+    let coveragePath = option('--coverage-json');
+    let tempDir = null;
+    try {
+      let pending = Promise.resolve(undefined);
+      if (!coveragePath) {
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-migration-direction-'));
+        coveragePath = path.join(tempDir, 'coverage.json');
+        pending = runCoverage(repo, coveragePath);
       }
+      const prepared = prepare({ repo, base, head, root });
+      const coverageError = await pending;
+      if (!fs.existsSync(coveragePath)) {
+        console.log(`[host-migration-direction] ⚠ 分析未完成：${coverageError ? `${coverageError}，先修 pnpm check:host-channels 报出的问题` : '找不到覆盖清单'}。`);
+        process.exitCode = 2;
+      } else {
+        finish(analyze({ repo, base, head, root, prepared, coverage: JSON.parse(fs.readFileSync(coveragePath, 'utf8')), coverageError: coverageError && `${coverageError}，先修 pnpm check:host-channels 报出的问题` }));
+      }
+    } finally {
+      if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
     }
-    if (!fs.existsSync(coveragePath)) {
-      console.log(`[host-migration-direction] ⚠ 分析未完成：${coverageError ?? '找不到覆盖清单'}。`);
-      process.exitCode = 2;
-    } else {
-      const result = analyze({ repo, base, head, root: option('--root') ?? repo, coverage: JSON.parse(fs.readFileSync(coveragePath, 'utf8')), coverageError });
-      const jsonPath = option('--json');
-      if (jsonPath) fs.writeFileSync(jsonPath, `${JSON.stringify(result, null, 2)}\n`);
-      console.log(renderReport(result));
-      if (result.incomplete.length) process.exitCode = 2;
-      else if (result.violations.length && !args.includes('--report-only')) process.exitCode = 1;
-    }
-  } finally {
-    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
