@@ -352,7 +352,9 @@ try {
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
     ...forwardedEntries.map(entry => {
-      const channel = upgradedV2Channels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
+      const channel = entry.channel === 'maker:mcp:custom:list'
+        ? `${entry.channel}:v3`
+        : upgradedV2Channels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
       return { path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)) };
     }),
   ]);
@@ -380,8 +382,10 @@ try {
       const manifest = await response.json();
       return Response.json({
         ...manifest,
-        entries: manifest.entries.filter(entry => !upgradedV2Channels.has(entry.channel.replace(/:v2$/, ''))
-          || !entry.channel.endsWith(':v2')),
+        entries: manifest.entries.filter(entry => !(
+          (entry.channel.endsWith(':v2') && upgradedV2Channels.has(entry.channel.slice(0, -3)))
+          || entry.channel === 'maker:mcp:custom:list:v3'
+        )),
       });
     },
   });

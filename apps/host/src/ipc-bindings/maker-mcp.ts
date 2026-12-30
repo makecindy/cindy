@@ -144,12 +144,22 @@ const CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS = {
   httpStatus: 'optional',
 } as const satisfies ResultFields<CustomMcpInitializeIssue>;
 
-interface CustomMcpListEntryV2 extends CustomMcpListEntry {
+interface CustomMcpListEntryV2 extends Omit<CustomMcpListEntry, 'stdio' | 'readError'> {
+  oauthState?: CustomMcpOAuthState;
+}
+
+interface CustomMcpListEntryV3 extends CustomMcpListEntry {
   oauthState?: CustomMcpOAuthState;
 }
 
 interface CustomMcpListResultV2 {
   servers: CustomMcpListEntryV2[];
+  agentKind?: AgentKind;
+  engineKind?: EngineKind;
+}
+
+interface CustomMcpListResultV3 {
+  servers: CustomMcpListEntryV3[];
   agentKind?: AgentKind;
   engineKind?: EngineKind;
 }
@@ -186,7 +196,7 @@ const CUSTOM_MCP_LIST_ENTRY_V3_FIELDS = {
   ...CUSTOM_MCP_LIST_ENTRY_V2_FIELDS,
   stdio: 'optional',
   readError: 'optional',
-} as const satisfies ResultFields<CustomMcpListEntryV2>;
+} as const satisfies ResultFields<CustomMcpListEntryV3>;
 
 const CUSTOM_MCP_LIST_RESULT_FIELDS = {
   servers: 'required',
@@ -465,7 +475,7 @@ export function makerMcpIpcBindings(
     }
   };
 
-  const listServers = async (rawContext: unknown, includeOAuthState: boolean): Promise<CustomMcpListResultV2> => {
+  const listServers = async (rawContext: unknown, includeOAuthState: boolean): Promise<CustomMcpListResultV3> => {
     const customMcp = requireCustomMcp();
     const context = parseListContext(rawContext);
     const runtime = context?.botSessionId
@@ -583,7 +593,7 @@ export function makerMcpIpcBindings(
       };
     },
 
-    'maker:mcp:custom:list:v3': async ([rawContext]): Promise<CustomMcpListResultV2> => listServers(rawContext, true),
+    'maker:mcp:custom:list:v3': async ([rawContext]): Promise<CustomMcpListResultV3> => listServers(rawContext, true),
 
     'maker:mcp:custom:refresh': async (_args, ctx) => {
       deps.assertWritable();
