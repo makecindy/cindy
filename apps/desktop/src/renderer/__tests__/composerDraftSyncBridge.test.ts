@@ -12511,6 +12511,8 @@ describe('composerDraftSyncBridge', () => {
   );
 
   it.each([
+    'direct-text',
+    'direct-clear',
     'deferred-get-then-flush',
     'deferred-get-then-offline-restart',
   ] as const)(
@@ -12592,6 +12594,17 @@ describe('composerDraftSyncBridge', () => {
       await firstBridge.syncRemoteDraft(deviceId, sessionKey);
 
       resolvedRemote = deviceId;
+      if (mode === 'direct-text' || mode === 'direct-clear') {
+        if (mode === 'direct-text') {
+          await firstBridge.pushText(sessionKey, plainTextToComposerDocument('direct edit'));
+        } else {
+          await firstBridge.pushClear(sessionKey, 'manual');
+        }
+        expect(remoteInvoke).toHaveBeenLastCalledWith(deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [
+          expect.objectContaining({ op: mode === 'direct-text' ? 'setText' : 'clear', baseRevision: 0 }),
+        ]);
+        return;
+      }
       firstBridge.resumeLegacyDrafts();
 
       let activeBridge = firstBridge;
@@ -15135,6 +15148,7 @@ describe('composerDraftSyncBridge', () => {
   );
 
   it.each([
+    ['live-before-list', true, true, false],
     ['newer-peer-live-update', false, true, false],
     ['newer-peer-after-clock-rollback', true, true, false],
     ['control-older-peer-live-update', false, false, false],
@@ -15215,8 +15229,21 @@ describe('composerDraftSyncBridge', () => {
       });
 
       const bridge = createBridge({ isKnownLocalSession: () => true });
-      await bridge.hydrateOwner(ownerId, ownerPrefix);
-      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('untouched recovered body');
+      const listStarted = Promise.withResolvers<void>();
+      const releaseList = Promise.withResolvers<void>();
+      if (mode === 'live-before-list') {
+        localList.mockImplementationOnce(async () => {
+          listStarted.resolve();
+          await releaseList.promise;
+          return { drafts: [], revision: 0, clearedBySessionKey: {} };
+        });
+      }
+      const hydrating = bridge.hydrateOwner(ownerId, ownerPrefix);
+      if (mode === 'live-before-list') await listStarted.promise;
+      else {
+        await hydrating;
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('untouched recovered body');
+      }
       expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toHaveLength(1);
       expect(localPushCb).not.toBeNull();
 
@@ -15239,6 +15266,8 @@ describe('composerDraftSyncBridge', () => {
         { dataOwnerId: ownerId, ownerGeneration: 1 },
       );
 
+      releaseList.resolve();
+      await hydrating;
       const remainingReplays = readMissingHostDrafts(ownerPrefix).filter(
         (draft) => draft.sessionId === sessionKey,
       );
@@ -15849,6 +15878,7 @@ describe('composerDraftSyncBridge', () => {
   );
 
   it.each([
+    'locally-queued-edit',
     'marked-replay-applied',
     'marked-replay-rejected-draft',
     'marked-replay-cleared',
@@ -15970,6 +16000,23 @@ describe('composerDraftSyncBridge', () => {
 
       const hydrating = bridge.hydrateOwner(ownerId, ownerPrefix);
       await setTextStarted.promise;
+      if (mode === 'locally-queued-edit') {
+        const editAt = now + 300;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(editAt);
+        try {
+          const edited = plainTextToComposerDocument('queued edit');
+          activeText.set(sessionKey, edited);
+          await bridge.pushText(sessionKey, edited);
+          resolvedRemoteDevice = 'mac-mini';
+          clock.mockReturnValue(now + 500);
+          releaseSetText.resolve();
+          await hydrating;
+          expect(remoteHostState.draft).toMatchObject({ text: 'queued edit', updatedAt: editAt });
+        } finally {
+          clock.mockRestore();
+        }
+        return;
+      }
       resolvedRemoteDevice = 'mac-mini';
       releaseSetText.resolve();
       await hydrating;

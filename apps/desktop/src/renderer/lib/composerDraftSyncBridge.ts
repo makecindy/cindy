@@ -556,7 +556,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     done: Promise<void>;
     finish: () => void;
   }>();
-  const queuedLocalTextByKey = new Map<string, { textDoc: JSONContent | null; allowDuringIme: boolean; clearEpoch: number; localOwner?: DataOwnerGeneration }>();
+  const queuedLocalTextByKey = new Map<string, Pick<DraftTextWrite, 'textDoc' | 'updatedAt' | 'gestureAt'> & {
+    allowDuringIme: boolean;
+    clearEpoch: number;
+    localOwner?: DataOwnerGeneration;
+  }>();
   const consumedHostClearByRevKey = new Map<string, { revision: number; clearedAt: number }>();
   const liveHostDraftFloorByRevKey = new Map<string, number>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
@@ -1458,7 +1462,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     ) {
       return;
     }
-    void pushText(localKey, nextLocal.textDoc, { allowDuringIme: nextLocal.allowDuringIme });
+    void pushText(localKey, nextLocal.textDoc, {
+      allowDuringIme: nextLocal.allowDuringIme,
+      minUpdatedAt: nextLocal.updatedAt,
+      gestureAt: nextLocal.gestureAt ?? nextLocal.updatedAt,
+    });
   }
 
   function getPendingLocalClearUpdates(revKey: string) {
@@ -3907,7 +3915,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const supersededBySynced = Boolean(
         !pending && synced?.fromHost && !synced.retained &&
         synced.updatedAt !== undefined && synced.updatedAt >= itemTime &&
-        ((legacyOnly && syncedHasText) || (synced.plain === plain && synced.richKey === richKey)),
+        ((syncedHasText && (legacyOnly || synced.updatedAt > itemTime)) ||
+          (synced.plain === plain && synced.richKey === richKey)),
       );
       const superseded = supersededByRecord || supersededBySynced;
       if ((clearedAt !== undefined && clearedAt >= itemTime) || superseded ||
@@ -4819,7 +4828,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           const snapshotPendingClear = matchingSnapshot?.snapshotPendingClear;
           const baseRevisionFromSnapshot = matchingSnapshot
             ? pendingSnapshotTextBaseRevision(matchingSnapshot)
-            : undefined;
+            : pendingReplay || pendingLegacy ? 0 : undefined;
           const handoffClear =
             localPendingClear && (!snapshotPendingClear || localPendingClear.clearedAt >= snapshotPendingClear.clearedAt)
               ? {
@@ -4943,7 +4952,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     } else {
       if (unchangedRetained && retained?.richKey === richKey) return;
       if (inFlightTextByKey.has(key) || inFlightLocalClearsByKey.has(revKey)) {
-        queuedLocalTextByKey.set(key, { textDoc, allowDuringIme, clearEpoch: clearEpochByKey.get(key) ?? 0, ...(localOwner ? { localOwner } : {}) });
+        queuedLocalTextByKey.set(key, {
+          textDoc,
+          updatedAt: edit.updatedAt,
+          gestureAt: edit.gestureAt,
+          allowDuringIme,
+          clearEpoch: clearEpochByKey.get(key) ?? 0,
+          ...(localOwner ? { localOwner } : {}),
+        });
         return;
       }
       if (
@@ -5837,7 +5853,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             )
           : undefined;
       const clearBaseRevision =
-        snapshotRevision !== undefined || deferredClear !== undefined
+        snapshotRevision !== undefined || deferredClear !== undefined || pendingLegacy || pendingReplay
           ? Math.max(baseRevision ?? 0, snapshotRevision ?? 0, deferredClear?.revision ?? 0)
           : baseRevision;
       if (clearBaseRevision !== undefined && clearBaseRevision > 0) {
