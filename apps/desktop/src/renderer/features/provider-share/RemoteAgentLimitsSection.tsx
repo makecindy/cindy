@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 
@@ -31,26 +31,32 @@ interface LimitsDraft {
   guestHomeRetentionDays?: string;
 }
 
-export type RemoteAgentLimitsDrafts = Map<string, LimitsDraft>;
+export type RemoteAgentLimitsDrafts = Readonly<Record<string, LimitsDraft | undefined>>;
+export type RemoteAgentLimitsDraftsState = [RemoteAgentLimitsDrafts, Dispatch<SetStateAction<RemoteAgentLimitsDrafts>>];
+
+function withoutSubmitted(current: LimitsDraft | undefined, submitted: LimitsDraft): LimitsDraft | undefined {
+  const left = Object.entries(current ?? {}).filter(([key, value]) => submitted[key as keyof LimitsDraft] !== value);
+  return left.length > 0 ? Object.fromEntries(left) : undefined;
+}
 
 export function RemoteAgentLimitsSection({
   deviceId,
-  drafts,
+  drafts: sharedDrafts,
   remoteInvocationEnabled = true,
 }: {
   deviceId?: string;
-  drafts?: RemoteAgentLimitsDrafts;
+  drafts?: RemoteAgentLimitsDraftsState;
   remoteInvocationEnabled?: boolean;
 }) {
   const { t } = useTranslation();
   const retentionCheckboxId = useId();
   const [view, setView] = useState<RemoteAgentLimitsView | null>(null);
   const draftKey = deviceId ?? '';
-  const [draft, setDraft] = useState<LimitsDraft | null>(() => drafts?.get(draftKey) ?? null);
-  useEffect(() => {
-    if (draft) drafts?.set(draftKey, draft);
-    else drafts?.delete(draftKey);
-  }, [draft, draftKey, drafts]);
+  const ownDrafts = useState<RemoteAgentLimitsDrafts>({});
+  const [drafts, setDrafts] = sharedDrafts ?? ownDrafts;
+  const draft = drafts[draftKey];
+  const setDraft = (update: (previous: LimitsDraft | undefined) => LimitsDraft | undefined) =>
+    setDrafts(current => ({ ...current, [draftKey]: update(current[draftKey]) }));
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -123,6 +129,7 @@ export function RemoteAgentLimitsSection({
     setBusy(true);
     const seq = ++sequence.current;
     const owner = getDataOwnerGeneration();
+    const submitted = draft ?? {};
     try {
       const patch: Partial<RemoteAgentLimits> = {};
       if (!reset) {
@@ -136,9 +143,10 @@ export function RemoteAgentLimitsSection({
       }
       const next = await providerShareManagementCommand(reset
         ? { action: 'reset-run-limits' } : { action: 'set-run-limits', limits: patch }, deviceId);
-      if (seq !== sequence.current || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      setDraft(current => withoutSubmitted(current, submitted));
+      if (seq !== sequence.current) return;
       setView(next);
-      setDraft(null);
       setErrorKey(null);
       toast.success(t('providerShare.runLimits.saved'));
     } catch (error) {

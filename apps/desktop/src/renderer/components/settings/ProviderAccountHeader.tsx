@@ -16,6 +16,7 @@ export function ProviderAccountHeader({
   status,
   badges,
   actions,
+  wrapActions = false,
   menu,
   usageStatus,
   overflowMenu,
@@ -30,6 +31,7 @@ export function ProviderAccountHeader({
   status?: ReactNode;
   badges?: ReactNode;
   actions?: ReactNode;
+  wrapActions?: boolean;
   menu?: ReactNode;
   usageStatus?: ReactNode;
   overflowMenu?: (collapsed: boolean) => ReactNode;
@@ -112,9 +114,9 @@ export function ProviderAccountHeader({
           </div>
         </div>
 
-        <div ref={actionGroupRef} className="relative flex shrink-0 items-center gap-2.5">
+        <div ref={actionGroupRef} className={`relative flex items-center gap-2.5 ${wrapActions ? 'min-w-0 max-w-full' : 'shrink-0'}`}>
           {usageStatus && <div ref={pillRef} inert={collapsed || undefined} aria-hidden={collapsed || undefined} className={`flex items-center [&>[data-provider-tasks-pill]]:flex [&>[data-provider-tasks-pill]]:items-center ${collapsed ? 'invisible absolute w-max pointer-events-none' : 'shrink-0'}`}>{usageStatus}</div>}
-          <div data-testid="provider-detail-actions" className="flex shrink-0 items-center gap-2.5">
+          <div data-testid="provider-detail-actions" className={`flex items-center gap-2.5 ${wrapActions ? 'min-w-0 flex-wrap' : 'shrink-0'}`}>
             {actions}
           </div>
           {overflowMenu ? overflowMenu(Boolean(usageStatus) && collapsed) : menu}

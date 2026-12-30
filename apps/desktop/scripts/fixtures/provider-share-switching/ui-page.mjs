@@ -11,6 +11,7 @@ export default {
   cases: {
     default: { about: 'Sharing opens beside the provider list, keeps its header fixed, and stays open while switching providers' },
     narrow: { about: 'The provider list folds into one row and the sharing header stays fixed', viewport: { width: 460, height: 760 } },
+    tight: { about: 'Just wide enough for the list beside sharing: header buttons wrap instead of being cut off', viewport: { width: 566, height: 760 } },
   },
   async ready(page) {
     await page.getByTestId('provider-share-entry').waitFor();
@@ -32,7 +33,15 @@ export default {
     assert.equal(await list.isVisible(), !narrow);
     await page.getByTestId('remote-agent-limit-perDevice').waitFor();
     await page.getByTestId('provider-usage-row').first().waitFor();
+    const actions = page.getByTestId('provider-detail-actions').filter({ visible: true }).getByRole('button');
+    assert.equal(await actions.count(), 2);
+    const pane = await sharing.boundingBox();
+    for (const action of await actions.all()) {
+      const box = await action.boundingBox();
+      assert.ok(box.x >= pane.x && box.x + box.width <= pane.x + pane.width, 'header buttons stay inside the sharing pane');
+    }
     await ui.capture('sharing-top');
+    if (ui.case === 'tight') return;
 
     const before = await back.boundingBox();
     await page.getByTestId('remote-agent-limits').evaluate(node => node.scrollIntoView({ block: 'start' }));

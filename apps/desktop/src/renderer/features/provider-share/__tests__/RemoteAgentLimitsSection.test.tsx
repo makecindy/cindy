@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { RemoteAgentLimitsSection, type RemoteAgentLimitsDrafts } from '../RemoteAgentLimitsSection';
@@ -19,6 +20,11 @@ const view = (perDevice = 16, total = 64, isCustomized = false) => ({
 });
 const input = (key: 'perDevice' | 'total') => screen.getByTestId(`remote-agent-limit-${key}`) as HTMLInputElement;
 const button = (key: 'save' | 'reset') => screen.getByRole('button', { name: `providerShare.runLimits.${key}` }) as HTMLButtonElement;
+
+function SwitchingLimits({ provider, deviceId }: { provider: string; deviceId?: string }) {
+  const drafts = useState<RemoteAgentLimitsDrafts>({});
+  return <RemoteAgentLimitsSection key={provider} deviceId={deviceId} drafts={drafts} />;
+}
 
 beforeEach(() => {
   setDataOwnerGeneration('owner-a');
@@ -72,8 +78,7 @@ describe('RemoteAgentLimitsSection', () => {
   });
 
   it('keeps an unsaved edit per computer while switching providers, until it is saved', async () => {
-    const drafts: RemoteAgentLimitsDrafts = new Map();
-    const open = (provider: string, deviceId?: string) => <RemoteAgentLimitsSection key={provider} deviceId={deviceId} drafts={drafts} />;
+    const open = (provider: string, deviceId?: string) => <SwitchingLimits provider={provider} deviceId={deviceId} />;
     const page = render(open('a'));
     await waitFor(() => expect(input('perDevice').value).toBe('16'));
     fireEvent.change(input('perDevice'), { target: { value: '32' } });
@@ -83,7 +88,45 @@ describe('RemoteAgentLimitsSection', () => {
     await waitFor(() => expect(input('perDevice').value).toBe('32'));
     command.mockResolvedValueOnce(view(32, 64, true));
     fireEvent.click(button('save'));
-    await waitFor(() => expect(drafts.size).toBe(0));
+    await waitFor(() => expect(button('reset').disabled).toBe(false));
+    expect(button('save').disabled).toBe(true);
+    command.mockResolvedValue(view(48, 64, true));
+    page.rerender(open('d'));
+    await waitFor(() => expect(input('perDevice').value).toBe('48'));
+  });
+
+  it.each(['reset', 'save'] as const)('drops the submitted edit when %s finishes after switching providers, keeping newer edits', async (action) => {
+    command.mockResolvedValue(view(20, 64, true));
+    const page = render(<SwitchingLimits provider="a" />);
+    await waitFor(() => expect(input('perDevice').value).toBe('20'));
+    fireEvent.change(input('perDevice'), { target: { value: '32' } });
+    let finish!: (value: ReturnType<typeof view>) => void;
+    command.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(button(action));
+    const saved = view(action === 'reset' ? 16 : 32, 64, action === 'save');
+    command.mockResolvedValue(saved);
+    page.rerender(<SwitchingLimits provider="b" />);
+    await waitFor(() => expect(input('perDevice').value).toBe('32'));
+    fireEvent.change(input('total'), { target: { value: '80' } });
+    await act(async () => finish(saved));
+    expect(input('perDevice').value).toBe(String(saved.value.perDevice));
+    expect(input('total').value).toBe('80');
+    fireEvent.click(button('save'));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'set-run-limits', limits: { total: 80 } }, undefined));
+  });
+
+  it('keeps the edit when a save fails after switching providers', async () => {
+    const page = render(<SwitchingLimits provider="a" />);
+    await waitFor(() => expect(input('perDevice').value).toBe('16'));
+    fireEvent.change(input('perDevice'), { target: { value: '32' } });
+    let fail!: (error: Error) => void;
+    command.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    fireEvent.click(button('save'));
+    page.rerender(<SwitchingLimits provider="b" />);
+    await waitFor(() => expect(input('perDevice').value).toBe('32'));
+    await act(async () => fail(new Error('offline')));
+    expect(input('perDevice').value).toBe('32');
+    expect(button('save').disabled).toBe(false);
   });
 
   it('refreshes usage without overwriting an unsaved edit', async () => {

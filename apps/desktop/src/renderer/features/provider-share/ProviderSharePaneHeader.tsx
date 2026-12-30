@@ -34,6 +34,7 @@ export function ProviderSharePaneHeader({ icon, name, deviceName, backLabel, onB
         titleAs="h2"
         subtitle={deviceName ? `${label} · ${deviceName}` : label}
         actions={actions}
+        wrapActions
       />
     </div>
   );

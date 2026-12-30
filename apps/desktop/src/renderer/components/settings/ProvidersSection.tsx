@@ -2609,7 +2609,9 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
   );
   const [shareTarget, setShareTarget] = useState<ShareManageTarget | null>(null);
   const sharing = shareTarget !== null;
-  const shareLimitsDrafts = useMemo<RemoteAgentLimitsDrafts>(() => new Map(), [dataOwnerId, sharing]);
+  const shareLimitsDrafts = useState<RemoteAgentLimitsDrafts>({});
+  const [, setShareLimitsDrafts] = shareLimitsDrafts;
+  useEffect(() => setShareLimitsDrafts({}), [dataOwnerId, setShareLimitsDrafts, sharing]);
   const railId = useId();
   const [railOpen, setRailOpen] = useState(false);
   const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();

@@ -3,7 +3,7 @@ import { ProviderShareCustodySection } from './ProviderShareCustodySection';
 import { ProviderShareVisibilitySection } from './ProviderShareVisibilitySection';
 import { SubscriptionFastSetting } from './SubscriptionFastSetting';
 import { RemoteModelAccessSection, RemoteModelAccessDialog } from './RemoteModelAccessSection';
-import { RemoteAgentLimitsSection, type RemoteAgentLimitsDrafts } from './RemoteAgentLimitsSection';
+import { RemoteAgentLimitsSection, type RemoteAgentLimitsDraftsState } from './RemoteAgentLimitsSection';
 import { ProviderSharePaneHeader } from './ProviderSharePaneHeader';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -78,7 +78,7 @@ export function ProviderShareManagePage({
   deviceName?: string;
   initialGroup?: ProviderGroupConfig;
   remoteProvider?: ProviderView;
-  limitsDrafts?: RemoteAgentLimitsDrafts;
+  limitsDrafts?: RemoteAgentLimitsDraftsState;
   onBack: () => void;
 }) {
   const { t } = useTranslation();
