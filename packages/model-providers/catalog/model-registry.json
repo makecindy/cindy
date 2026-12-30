@@ -27319,31 +27319,6 @@
       "defaultFor": [
         "pi"
       ]
-    },
-    {
-      "id": "modelscope-openai-completions",
-      "providerId": "modelscope",
-      "api": "openai-completions",
-      "baseUrl": "https://api-inference.modelscope.cn/v1",
-      "inputBaseUrls": [
-        "https://api-inference.modelscope.cn",
-        "https://api-inference.modelscope.cn/v1"
-      ],
-      "defaultFor": [
-        "codex"
-      ],
-      "compatibility": [
-        "chat-image-v1"
-      ],
-      "modelIds": [
-        "Qwen/Qwen3.8-27B",
-        "Qwen/Qwen3.8-Flash-Next",
-        "Qwen/Qwen4-35B-A3B",
-        "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-      ],
-      "defaults": {
-        "supportsImageInput": true
-      }
     }
   ],
   "recommendedAgents": [

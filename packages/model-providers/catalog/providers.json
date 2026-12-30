@@ -1804,6 +1804,9 @@
                 "xhigh"
               ],
               "reasoningDefaultEffort": "medium"
+            },
+            "codex": {
+              "supportsImageInput": false
             }
           }
         },
@@ -1822,6 +1825,9 @@
                 "xhigh"
               ],
               "reasoningDefaultEffort": "medium"
+            },
+            "codex": {
+              "supportsImageInput": false
             }
           }
         },
@@ -1840,6 +1846,9 @@
                 "xhigh"
               ],
               "reasoningDefaultEffort": "high"
+            },
+            "codex": {
+              "supportsImageInput": false
             }
           }
         },
@@ -1858,6 +1867,9 @@
                 "max"
               ],
               "reasoningDefaultEffort": "high"
+            },
+            "codex": {
+              "supportsImageInput": false
             }
           }
         }
