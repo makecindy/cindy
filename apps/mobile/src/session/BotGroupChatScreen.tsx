@@ -2778,6 +2778,8 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
       : <BotGroupTimelineCell id={info.item.value.id} itemKey={keyExtractor(info.item, info.index)} bottomSpacing={bottomSpacing}>{renderItem(info)}</BotGroupTimelineCell>}</>;
   }, [bottomSpacingFor, keyExtractor, renderItem]);
   const reduceMotion = useReduceMotionEnabled();
+  const reduceMotionRef = useRef(reduceMotion);
+  reduceMotionRef.current = reduceMotion;
   const entryMessageId = scroll?.entryMessageId;
   const entryIndex = useMemo(() => entryMessageId
     ? data.findIndex(item => item.kind === 'message' && item.value.id === entryMessageId) : -1, [data, entryMessageId]);
@@ -2798,7 +2800,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
     if (initialRevealDoneRef.current) return;
     initialRevealDoneRef.current = true;
     cancelRevealFrame();
-    if (reduceMotion !== false) {
+    if (reduceMotionRef.current !== false) {
       revealOpacity.setValue(1);
       return;
     }
@@ -2809,10 +2811,12 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
       useNativeDriver: true,
     });
     revealAnimRef.current = anim;
-    anim.start(() => {
-      if (revealAnimRef.current === anim) revealAnimRef.current = null;
+    anim.start((result) => {
+      if (revealAnimRef.current !== anim) return;
+      revealAnimRef.current = null;
+      if (!result?.finished) revealOpacity.setValue(1);
     });
-  }, [cancelRevealFrame, reduceMotion, revealOpacity]);
+  }, [cancelRevealFrame, revealOpacity]);
   const scheduleRevealAfterLoad = useCallback(() => {
     if (initialRevealDoneRef.current || revealFrameRef.current !== null) return;
     revealFrameRef.current = requestAnimationFrame(() => {
@@ -2829,10 +2833,14 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
     const timer = setTimeout(commitReveal, GROUP_ENTRY_REVEAL_MAX_MS);
     return () => {
       clearTimeout(timer);
-      cancelRevealFrame();
-      revealAnimRef.current?.stop();
     };
-  }, [cancelRevealFrame, commitReveal, data.length]);
+  }, [commitReveal, data.length]);
+  useEffect(() => () => {
+    cancelRevealFrame();
+    const anim = revealAnimRef.current;
+    revealAnimRef.current = null;
+    anim?.stop();
+  }, [cancelRevealFrame]);
   const listHeader = useMemo(() => <View style={LIST_EDGE_STYLE}>{scroll?.header}{header}</View>, [scroll?.header, header]);
   const listFooter = useMemo(() => <View style={LIST_EDGE_STYLE}>{footer}{scroll?.footer}</View>, [footer, scroll?.footer]);
   const listContentStyle = useMemo(() => [contentStyle, { gap: 0, justifyContent: 'flex-start' as const }], [contentStyle]);

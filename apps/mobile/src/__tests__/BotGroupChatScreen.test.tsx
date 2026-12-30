@@ -11540,4 +11540,45 @@ describe('group entry and send motion stability', () => {
     expect(h.inputFocus).not.toHaveBeenCalled();
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('false');
   });
+
+  it('keeps the entry fade running when rows arrive mid-fade after onLoad', async () => {
+    vi.useFakeTimers();
+    const { Animated } = await import('react-native');
+    const stop = vi.fn();
+    let finishFade: ((result: { finished: boolean }) => void) | undefined;
+    const timing = vi.spyOn(Animated, 'timing').mockImplementationOnce((_value, _config) => ({
+      start: (cb?: (result: { finished: boolean }) => void) => {
+        finishFade = cb;
+      },
+      stop,
+      reset: vi.fn(),
+    }));
+    try {
+      h.reduceMotion = false;
+      h.chat = { ...h.chat, server: true, verified: true, threadMeta: { shares: {}, readSeq: '7' } };
+      const initial = group({ serverBacked: true });
+      await render(initial, 'ready', undefined, '');
+
+      await act(async () => {
+        h.scroll.onLoad();
+        vi.advanceTimersByTime(20);
+      });
+      expect(timing).toHaveBeenCalledTimes(1);
+      expect(stop).not.toHaveBeenCalled();
+
+      await render({
+        ...initial,
+        messages: [
+          ...initial.messages,
+          message('m-new', 8, { authorKind: 'user', isSelf: false, content: 'arrived mid-fade', serverSequence: '8' }),
+        ],
+      }, 'ready', undefined, '');
+      expect(stop).not.toHaveBeenCalled();
+      expect(byId('botGroup.row.m-new')).not.toBeNull();
+
+      finishFade?.({ finished: true });
+    } finally {
+      timing.mockRestore();
+    }
+  });
 });
