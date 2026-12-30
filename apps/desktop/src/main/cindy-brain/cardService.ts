@@ -72,6 +72,7 @@ export interface GhostCardPush {
   animatedHtml: string | null;
   height: number;
   state: 'working' | 'done' | null;
+  updatedAt?: number;
 }
 
 export interface GhostCardServiceDeps {
@@ -395,6 +396,7 @@ export class GhostCardService {
       animatedHtml: supersededBy ? null : sanitized.animatedHtml ?? null,
       height,
       state: activityState,
+      updatedAt: now,
     });
     if (entry.reopenedAt !== null || activityState !== null) {
       this.deps.onActivity?.({

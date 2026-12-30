@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import { SSH_ACCESS_CHANNEL, SSH_TUNNEL_CHANNEL, type SshAccessRequest } from '@cindy/device-link';
 import { generateOpenSshEd25519KeyPair } from '@cindy/maker-remote-ssh';
+import { probePinnedSshHost } from '@cindy/maker-remote-ssh/host-keys';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
@@ -63,7 +64,9 @@ export function createDesktopSshAccessController(link: DesktopSshAccessControlle
     peer: (deviceId) => link.peer(deviceId),
     controlDisabled: (deviceId) => readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
     invoke: (deviceId, request: SshAccessRequest) => link.backgroundInvoke(deviceId, SSH_ACCESS_CHANNEL, [request]),
-    probeAddress: (host, port) => probeSshBanner(port, { host }),
+    probeAddress: (host, port, fingerprint) => fingerprint
+      ? probePinnedSshHost(host, port, fingerprint)
+      : probeSshBanner(port, { host }),
     hostAliases: () => listRemoteSshHostAliases(),
     hostIdentityFile: (alias) => readPinnedDeviceHostIdentityFile(alias),
     keyFileExists: (file) => fs.access(file).then(() => true, () => false),

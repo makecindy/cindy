@@ -104,6 +104,7 @@ import { createMoveSession } from './moveSession.js';
 import { createTaskWorktreeHost } from './createTaskWorktree.js';
 import { createHibernateTaskWorktreeHost } from './hibernateTaskWorktree.js';
 import { createDedicatedScheduleSessionProvisioner } from '../maker-ipc/dedicatedScheduleSession.js';
+import { readRecycleRecord } from '../worktree/recycleJournal.js';
 import { WorktreeManager } from '../worktree/index.js';
 import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { broadcastSessionCreated } from '../im/shared/sessionBroadcast.js';
@@ -1047,6 +1048,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           };
         },
         assertActionCurrent: () => assertTaskActionCurrent(),
+        readRecycleRecord: (worktreePath, sessionId) => readRecycleRecord(worktreePath, sessionId),
         worktree: {
           getForSession: WorktreeManager.getForSession,
           listAll: WorktreeManager.listAll,
