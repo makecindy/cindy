@@ -1763,6 +1763,13 @@ it('keeps a retained source settled unavailable when a locations read omits it',
     })) as unknown as RemoteInvoke;
     await loadControlledPluginEngineLocations(host, locationsInvoke, true);
     expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+    const emptyHost = 'settled-empty-host';
+    const emptySource = 'share:settled-empty';
+    const emptyInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines(emptyHost, emptySource, emptyInvoke, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue(emptyHost, emptySource)).toBe(true);
+    await loadControlledPluginEngineLocations(emptyHost, locationsInvoke, true);
+    expect(hasSettledControlledPluginEngineCatalogue(emptyHost, emptySource)).toBe(true);
   } finally {
     setMobileAuthOwner(null);
   }
