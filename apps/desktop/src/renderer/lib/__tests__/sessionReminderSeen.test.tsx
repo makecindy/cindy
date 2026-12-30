@@ -6,8 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   local: new Map<string, { isRunning: boolean; turnStartedAt: number; pendingRequestKeys: string[] }>(),
   remotePhase: null as string | null,
+  failedRuns: [] as string[],
+  workers: [] as { sessionId: string }[],
   listeners: new Set<() => void>(),
+  patchListeners: new Set<(id: string, patch: object) => void>(),
 }));
+
+function notify() {
+  for (const listener of mocks.listeners) listener();
+}
 
 function subscribe(listener: () => void) {
   mocks.listeners.add(listener);
@@ -22,6 +29,31 @@ vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({
   getRemoteSessionActivity: () => (mocks.remotePhase ? { phase: mocks.remotePhase } : undefined),
 }));
 
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  remoteProjectsStore: {
+    subscribe,
+    subscribePatches: () => () => {},
+    getSessionScheduleInfo: () => undefined,
+  },
+}));
+vi.mock('@/features/cc-agent/hooks/useAutomationScheduleSessionIndex', () => ({
+  subscribePublishedAutomationScheduleSessionIndex: subscribe,
+  getPublishedAutomationScheduleSessionIndex: () =>
+    new Map([['task', { unreadFailedRunIds: mocks.failedRuns }]]),
+}));
+vi.mock('@/features/cc-agent/hooks/workerProjectionStore', () => ({
+  listRetainedWorkerProjections: () => [['task', { workers: mocks.workers }]],
+}));
+vi.mock('../sessionsStore', () => ({
+  sessionsStore: {
+    subscribePatches: (listener: (id: string, patch: object) => void) => {
+      mocks.patchListeners.add(listener);
+      return () => mocks.patchListeners.delete(listener);
+    },
+  },
+}));
+
+import { useSessionRowHighlight } from '@/features/cc-agent/sidebar/useSessionRowHighlight';
 import {
   forgetReminderSeen,
   markReminderSeen,
@@ -56,6 +88,11 @@ function Probe({ kind, focusedPane }: { kind: string; focusedPane: boolean }) {
   return <output>{useSessionReminderTone(task, kind, focusedPane) ?? 'none'}</output>;
 }
 
+function RowProbe({ kind }: { kind: 'awaiting' | 'error' }) {
+  const props = useSessionRowHighlight('task', kind, false, [task]);
+  return <output>{props['data-session-reminder'] ?? 'none'}</output>;
+}
+
 function SeenProbe({ kind, sessions }: { kind: string; sessions: { id: string }[] }) {
   return <output>{String(useRemindersSeen(sessions, kind))}</output>;
 }
@@ -66,6 +103,8 @@ beforeEach(() => {
   localStorage.clear();
   mocks.local.clear();
   mocks.remotePhase = null;
+  mocks.failedRuns = [];
+  mocks.workers = [];
   setStrongReminderEnabled(true);
 });
 
@@ -140,6 +179,43 @@ describe('useRemindersSeen', () => {
     setLocalActivity(2, []);
     expect(view.container.textContent).toBe('false');
     expect(mocks.listeners.size).toBe(0);
+  });
+
+  it.each([
+    ['a new question from a worker', () => {
+      mocks.workers = [{ sessionId: 'worker' }];
+      mocks.local.set('worker', { isRunning: true, turnStartedAt: 1, pendingRequestKeys: ['ask:9'] });
+      notify();
+    }],
+    ['another scheduled run that failed before starting', () => {
+      mocks.failedRuns = ['run-2'];
+      notify();
+    }],
+    ['a plugin page that runs again', () => {
+      for (const listener of mocks.patchListeners) listener('task', { pluginPageActivityPhase: 'running' });
+    }],
+  ])('flashes the row again for %s', (_name, happen) => {
+    mocks.failedRuns = ['run-1'];
+    act(() => markReminderSeen(task, 'error'));
+    const view = render(<RowProbe kind="error" />);
+    expect(view.container.textContent).toBe('none');
+    act(() => {
+      mocks.failedRuns = [];
+      notify();
+    });
+    expect(view.container.textContent).toBe('none');
+    act(happen);
+    expect(view.container.textContent).toBe('flash');
+  });
+
+  it('flashes again for the next queued request but not when one of two requests is answered', () => {
+    setLocalActivity(1, ['ask:1', 'plugin:1']);
+    act(() => markReminderSeen(task, 'awaiting'));
+    const view = render(<RowProbe kind="awaiting" />);
+    setLocalActivity(1, ['plugin:1']);
+    expect(view.container.textContent).toBe('none');
+    setLocalActivity(1, ['plugin:2']);
+    expect(view.container.textContent).toBe('flash');
   });
 
   it('separates remote tasks and drops them when the remote task runs again', () => {

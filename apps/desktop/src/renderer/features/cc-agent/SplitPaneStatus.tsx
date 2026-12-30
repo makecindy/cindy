@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 
 import {
@@ -19,8 +19,9 @@ import {
   useReminderFlash,
   useStrongReminderEnabled,
 } from '@/lib/strongReminder';
-import { useAgentIslandActivity } from '@/state/agentIslandActivity';
-import { useSessionAttentionUrgency } from './contexts/SessionAttentionUrgencyContext';
+import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
+import { useAgentIslandActivity, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
+import { useAutomationScheduleSessionInfo } from './hooks/useAutomationScheduleSessionIndex';
 import {
   mergeOrcaLeadAttentionKind,
   useOrcaLeadWorkerAttentionKind,
@@ -33,6 +34,7 @@ import {
   resolveSessionRowRightStatus,
   type SidebarRightStatusKind,
 } from './sidebar/sidebarRightStatus';
+import { useCindyMakeActivity } from './sidebar/useCindyMakeActivity';
 import { useSidebarIssueConfirm } from './sidebar/useSidebarIssueConfirm';
 import { sessionReminderProps } from './sidebar/useSessionRowHighlight';
 
@@ -41,7 +43,11 @@ function useSessionPaneStatus(session: Session): SidebarRightStatusKind {
   const ownAttentionKind = useSessionAttentionKind(session.id, deviceId);
   const workerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, workerAttentionKind);
-  const isUrgentFromContext = useSessionAttentionUrgency(session.id);
+  const hasUnreadFailedRun =
+    useAutomationScheduleSessionInfo(session.id)?.hasUnreadFailedRun === true;
+  const worktreeCreation = useWorktreeCreation(deviceId ? undefined : session.id);
+  const cindyMakeActivity = useCindyMakeActivity(session);
+  const hasUnreadPluginPage = useUnreadPluginPageIds(useMemo(() => [session], [session])).length > 0;
   const islandActivity = useAgentIslandActivity(session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, deviceId);
   const remoteWorkerRunning = useRemoteLeadWorkerRunning(
@@ -66,11 +72,11 @@ function useSessionPaneStatus(session: Session): SidebarRightStatusKind {
     recordStatus: session.status,
     liveActivity: resolvePluginPageListActivity(session, deviceId ? remoteActivity : islandActivity),
     attentionKind,
-    isUrgentFromContext,
+    isUrgentFromContext: hasUnreadFailedRun || worktreeCreation?.status === 'failed',
     isRunning: deviceId
       ? remoteActivity?.phase === 'running' || remoteWorkerRunning
-      : localRunning,
-    hasAttentionNotification: attentionKind !== undefined,
+      : localRunning || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
+    hasAttentionNotification: attentionKind !== undefined || hasUnreadPluginPage,
   });
   return resolveSessionRowRightStatus(
     activity,

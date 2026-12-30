@@ -29,8 +29,8 @@ export function useSessionRowHighlight(
   sessions: readonly ReminderSession[],
 ): SessionHighlightProps {
   const strong = useStrongReminderEnabled();
-  const flashElapsedMs = useReminderFlash(`row:${rowKey}`, kind, suppressed);
   const seen = useRemindersSeen(sessions, kind);
+  const flashElapsedMs = useReminderFlash(`row:${rowKey}`, seen ? null : kind, suppressed);
   const reminding = strong && !seen;
   if (suppressed) return {};
   if (kind === 'running') return { 'data-session-tint': kind };

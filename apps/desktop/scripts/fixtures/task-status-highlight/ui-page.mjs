@@ -13,6 +13,23 @@ const subscribe = (listener) => { listeners.add(listener); return () => listener
 export const useAgentIslandActivity = (id) => useSyncExternalStore(subscribe, () => phases.get(id) ?? null);
 `;
 
+const schedules = `
+import { useSyncExternalStore } from 'react';
+let index = new Map();
+const listeners = new Set();
+window.__setFixtureFailedRun = (id, runId) => {
+  index = new Map(runId ? [[id, { hasUnreadFailedRun: true, unreadFailedRunIds: [runId] }]] : []);
+  for (const listener of listeners) listener();
+};
+export const subscribePublishedAutomationScheduleSessionIndex = (listener) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+export const getPublishedAutomationScheduleSessionIndex = () => index;
+export const useAutomationScheduleSessionInfo = (id) =>
+  useSyncExternalStore(subscribePublishedAutomationScheduleSessionIndex, () => index.get(id));
+`;
+
 export default {
   name: 'task-status-highlight',
   entry: './fixture.tsx',
@@ -24,6 +41,7 @@ export default {
       partial: 'export const useAuth = () => ({ dataOwnerId: "fixture", isAuthenticated: false });',
     },
     'src/renderer/state/agentIslandActivity': { partial: statuses },
+    'src/renderer/features/cc-agent/hooks/useAutomationScheduleSessionIndex': { partial: schedules },
     'src/renderer/hooks/useCCSessions': {
       partial: 'export const useCCSessions = () => ({ sessions: window.__fixtureSessions, isLoading: false, error: null });',
     },
@@ -91,19 +109,31 @@ export default {
     await ui.capture('finished');
     if (ui.case === 'viewed') {
       await page.bringToFront();
-      for (const id of ['review', 'export', 'selected', null, 'selected']) {
+      const open = async (id) => {
         await page.evaluate((next) => window.__openFixtureTask(next), id);
         await page.waitForFunction((next) => {
           const active = document.querySelector('aside [aria-current="page"]');
           return (active?.getAttribute('data-session-id') ?? null) === next;
         }, id);
-      }
+      };
+      for (const id of ['review', 'export', 'selected', null, 'selected']) await open(id);
       for (const [id, kind] of [['review', 'awaiting'], ['export', 'error']]) {
         assert.equal(await tint(id), kind, 'A viewed task keeps its status tint');
         assert.equal(await reminder(id), null, 'A viewed reminder stays dismissed');
       }
       assert.notEqual(await reminder('report'), null, 'Other reminders are untouched');
       assert.equal(await frames.count(), 1, 'Only the pane that was not viewed is outlined');
+      const failedFrame = page.locator('.session-reminder-frame[data-session-tint="error"]');
+      const failRun = (runId) => page.evaluate((next) => window.__setFixtureFailedRun('report', next), runId);
+      await failRun('run-1');
+      await failedFrame.waitFor();
+      await open('report');
+      await failRun(null);
+      await open('selected');
+      assert.equal(await failedFrame.count(), 0, 'A viewed scheduled failure stays dismissed');
+      await failRun('run-2');
+      await failedFrame.waitFor();
+      assert.equal(await failedFrame.getAttribute('data-session-reminder'), 'flash', 'The next failed run flashes again');
     }
   },
 };
