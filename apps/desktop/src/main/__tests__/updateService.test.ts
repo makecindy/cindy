@@ -561,6 +561,7 @@ describe('explicit Beta recovery to the official release', () => {
       const pending = service.prepareBetaRelease();
       await expect(service.prepareBetaRelease()).rejects.toThrow('update_busy');
       expect(await service.checkForUpdate(updateManifest('0.0.66'))).toBe('idle');
+      expect(await ipcHandlers.get('update-check-now')?.()).toEqual({ result: 'ready' });
       expect(await ipcHandlers.get('update-check-startup')?.()).toMatchObject({ hasUpdate: false });
       finishRequest(Response.json(manifest()));
       await pending;
@@ -6063,6 +6064,120 @@ describe('scheduled forced relaunch', () => {
       expect(set?.(event, { scheduledRelaunch: { hour: 4, weekdays: [5, 1] } }))
         .toMatchObject({ scheduledRelaunch: { hour: 4, weekdays: [1, 5] } });
       expect(writeAutoUpdateSettings).toHaveBeenCalledWith({ scheduledRelaunch: { hour: 4, weekdays: [1, 5] } });
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+});
+
+describe('update-check-now when an update is already ready', () => {
+  it('checks the manifest and supersedes the staged update when a newer version is available', async () => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    const service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    let finishSecond: (() => void) | undefined;
+    let secondStartedResolve: (() => void) | undefined;
+    const secondStarted = new Promise<void>((resolve) => {
+      secondStartedResolve = resolve;
+    });
+    try {
+      download.mockImplementationOnce(async ({ targetPath }: { targetPath: string }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'patch-65');
+        return { path: targetPath, size: 123 };
+      });
+      await expect(service.checkForUpdate(updateManifest('0.0.65'))).resolves.toBe('ready');
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.65',
+      });
+
+      fetchManifest.mockResolvedValueOnce(
+        updateManifest('0.0.66', 'app/darwin-arm64/xdt-maker-0.0.66-arm64.zip'),
+      );
+      download.mockImplementationOnce(async ({ targetPath }: { targetPath: string }) => {
+        secondStartedResolve?.();
+        await new Promise<void>((resolve) => {
+          finishSecond = resolve;
+        });
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'patch-66');
+        return { path: targetPath, size: 456 };
+      });
+
+      const checkNow = ipcHandlers.get('update-check-now');
+      expect(checkNow).toBeTypeOf('function');
+      const pending = checkNow?.();
+      await secondStarted;
+
+      expect(service.getUpdateStatus()).toBe('superseding');
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'superseding',
+        version: '0.0.65',
+        downloadingVersion: '0.0.66',
+      });
+      await expect(checkNow?.()).resolves.toEqual({ result: 'downloading' });
+
+      finishSecond?.();
+      await expect(pending).resolves.toEqual({ result: 'ready' });
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.66',
+      });
+    } finally {
+      finishSecond?.();
+      service.stopUpdateService();
+    }
+  });
+
+  it('returns ready without re-downloading when the staged update still matches the manifest', async () => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    const service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    try {
+      download.mockImplementationOnce(async ({ targetPath }: { targetPath: string }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'patch-65');
+        return { path: targetPath, size: 123 };
+      });
+      await expect(service.checkForUpdate(updateManifest('0.0.65'))).resolves.toBe('ready');
+      download.mockClear();
+
+      fetchManifest.mockResolvedValueOnce(updateManifest('0.0.65'));
+      await expect(ipcHandlers.get('update-check-now')?.()).resolves.toEqual({ result: 'ready' });
+      expect(fetchManifest).toHaveBeenCalledTimes(1);
+      expect(download).not.toHaveBeenCalled();
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.65',
+      });
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('keeps the previous ready update when superseding download fails during update-check-now', async () => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    const service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    try {
+      download.mockImplementationOnce(async ({ targetPath }: { targetPath: string }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'patch-65');
+        return { path: targetPath, size: 123 };
+      });
+      await expect(service.checkForUpdate(updateManifest('0.0.65'))).resolves.toBe('ready');
+
+      fetchManifest.mockResolvedValueOnce(
+        updateManifest('0.0.66', 'app/darwin-arm64/xdt-maker-0.0.66-arm64.zip'),
+      );
+      download.mockRejectedValueOnce(new Error('network_reset'));
+
+      await expect(ipcHandlers.get('update-check-now')?.()).resolves.toEqual({ result: 'ready' });
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.65',
+      });
     } finally {
       service.stopUpdateService();
     }

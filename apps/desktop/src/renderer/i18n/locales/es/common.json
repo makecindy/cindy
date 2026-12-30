@@ -19892,6 +19892,15 @@
       "progressCheckout": "Extrayendo archivos",
       "progressRefreshingIndex": "Actualizando índice"
     },
+    "repositoryTrust": {
+      "title": "¿Confiar en este repositorio de git?",
+      "description": "Esta carpeta está en un repositorio de git que pertenece a otra cuenta del sistema. Es habitual en carpetas creadas por un administrador y en unidades externas o de red.",
+      "effect": "La configuración de un repositorio de confianza puede ejecutar programas en este ordenador. Tu elección se guarda en la configuración global de git, así que los terminales y otras herramientas también confiarán en él. Confía solo si sabes de dónde procede.",
+      "declineHint": "Si no confías en él, puedes usarlo como una carpeta normal, sin funciones de git.",
+      "confirm": "Confiar en el repositorio",
+      "decline": "No confiar",
+      "failed": "No se pudo guardar tu elección. Se abrirá como una carpeta normal."
+    },
     "worktree": {
       "detecting": "Detectando entorno…",
       "detectFailed": "Falló la detección del entorno; worktree no disponible por ahora",
@@ -20128,6 +20137,7 @@
       "credentialSwitchDeferred": "Se cambió el proveedor de modelos; el cambio se aplicará cuando termine la tarea actual.",
       "effortRuntimeDirty": "La intensidad de razonamiento aún se está actualizando. Espera un momento y vuelve a enviar.",
       "steerNotSent": "Mensaje no enviado. La incorporación a la tarea no está disponible temporalmente; se conservó tu borrador.",
+      "clearNotDelivered": "No se vació la conversación. Vuelve a ejecutar /clear.",
       "credentialSwitchApplied": "El cambio de proveedor de modelo ya está en vigor.",
       "credentialSwitchFailed": "No se pudo cambiar el proveedor de modelos. Vuelve a elegir el modelo.",
       "credentialSwitchKeptSettings": "No se completó el cambio. La tarea seguirá usando la configuración anterior.",
@@ -21535,6 +21545,7 @@
       "openModelFailed": "No se pudo abrir el modelo",
       "modelLoading": "Cargando modelo 3D…",
       "modelLoadFailed": "No se pudo cargar el modelo 3D",
+      "modelRemoteOnly": "Por ahora, los modelos 3D solo se pueden girar en la computadora de la tarea.",
       "videoCopied": "Video copiado",
       "copyVideo": "Copiar video",
       "revealVideo": "Mostrar video en la carpeta",
@@ -21544,6 +21555,11 @@
       "audioDescriptionCopied": "Descripción copiada",
       "revealAudio": "Mostrar audio en la carpeta",
       "audioUnavailable": "Audio no disponible",
+      "audioLoading": "Cargando audio. Haz clic para cancelar",
+      "audioSlow": "La red va lenta. Sigue cargando…",
+      "audioUnreachable": "No se puede conectar con la computadora de la tarea. Inténtalo de nuevo cuando esté en línea.",
+      "audioMissing": "Este archivo de audio ya no está en la computadora de la tarea.",
+      "audioLoadFailed": "No se pudo cargar el audio.",
       "audioUntitled": "Sin título",
       "soundEffectUntitled": "Efecto de sonido sin título",
       "revealSoundEffect": "Mostrar efecto de sonido en la carpeta"
@@ -27046,7 +27062,7 @@
       "title": {
         "permissionDenied": "No se puede acceder al directorio del worktree",
         "gitCryptLocked": "El repositorio de git-crypt no está desbloqueado",
-        "dubiousOwnership": "Propiedad dudosa del repositorio de git",
+        "dubiousOwnership": "Este repositorio de git pertenece a otra cuenta del sistema",
         "lfsError": "Error de sincronización de git-lfs",
         "notAGitRepo": "El directorio actual no es un repositorio de git",
         "gitNotInstalled": "No se detectó git",
@@ -27055,7 +27071,7 @@
       "hint": {
         "permissionDenied": "Revisa los permisos del directorio o elige otro directorio de trabajo e inténtalo de nuevo.",
         "gitCryptLocked": "Ejecuta `git-crypt unlock` en una terminal e inténtalo de nuevo.",
-        "dubiousOwnership": "La adición automática de safe.directory también falló; revisa manualmente tu configuración global de git.",
+        "dubiousOwnership": "Abre Cindy en el ordenador donde está el repositorio, vuelve a elegir la carpeta y confirma que confías en él.",
         "lfsError": "Asegúrate de que git-lfs esté instalado y pueda acceder al remoto, o ejecuta `git lfs pull`.",
         "notAGitRepo": "Cambia el directorio de trabajo a la raíz de un repositorio de git.",
         "gitNotInstalled": "Instala git y asegúrate de que esté en el PATH del sistema.",

@@ -341,6 +341,7 @@ import { createSessionPreferenceWriter } from './sessionModelPreferenceCore.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { createSessionPreferenceWindow } from '../host-platform/session-model-preference.desktop.js';
 import { registerModelFavoritesSync } from './modelFavoritesSync.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { advanceRuntimeRecoveryNotice } from '../im/shared/runtimeRecoveryNotice.js';
 import { removeBotImConnectionsForBot } from '../im/shared/botImConnectionRuntime.js';
 import { clearPersonalChannelsForCompanion } from '../im/shared/personalChannelIpc.js';
@@ -1044,6 +1045,7 @@ import { showDesktopChatMessage, getDesktopNotificationsEnabled, dismissSessionI
 import { companionHomes, isCompanionShadowed } from '../companion-cloud/homes.js';
 import { createCompanionCloudHost } from '../companion-cloud/host.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
+import { deferCompanionRetirement } from '../companion-cloud/state.js';
 import { companionCloudView } from '../companion-cloud/view.js';
 import { companionProfileUiMock } from '../companion-cloud/uiMock.js';
 import type { CompanionCloudActionResult, CompanionHomeChoices, CompanionSwitchOptions } from '../../shared/companionCloud.js';
@@ -9096,7 +9098,7 @@ export function applyNewMakerDraftRoute(route: BotModelRoute): void {
 
 export function registerModelVisibilitySyncIpc(): void {
   registerPreferenceControlIpc();
-  registerModelFavoritesSync(broadcastToAllWindows);
+  if (!isHostClientMode()) registerModelFavoritesSync(broadcastToAllWindows);
   configureAppDefaultModelLocations({
     listLocations: listWorkerAgentLocations,
     getSelfDeviceId,
@@ -18282,7 +18284,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     defaultFolder: async () => ensureDialogueWorkspaceDir(randomUUID(), Date.now()),
     detectRepo: async (dir) => {
       const detected = await worktreeManager.detectCwd(dir);
-      return { gitInstalled: detected.gitInstalled, isGitRepo: detected.isGitRepo };
+      return { gitInstalled: detected.gitInstalled, isGitRepo: detected.isGitRepo, dubiousOwnership: detected.dubiousOwnership };
     },
     prepareWorktree: async (projectDir) => {
       const prepared = await prepareHandoffWorktree({
@@ -18802,10 +18804,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       settleCompanionOwner();
       const keepLocalProject = context?.keepLocalProject === true;
       if (!context?.skipCloudRetire) {
-        void activeCompanionCloud()?.retire(botId, {
+        const retirement = {
           keepLocalProject,
           ...(context?.expectedActorId ? { expectedActorId: context.expectedActorId } : {}),
-        }).catch((error: unknown) => {
+        };
+        const cloud = activeCompanionCloud();
+        void (async () => cloud ? cloud.retire(botId, retirement) : deferCompanionRetirement(botId, retirement))().catch((error: unknown) => {
           log.warn('companion cloud retire failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' });
         });
       }

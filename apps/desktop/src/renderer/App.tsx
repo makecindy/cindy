@@ -2,7 +2,7 @@ import { HostConnectionNotice } from '@/components/HostConnectionNotice';
 import { AppPreferenceControl } from './components/AppPreferenceControl';
 import { AppWindowSync } from './components/layout/AppWindowSync';
 import { readLocalWorkerCreationSelection } from './state/workerCreationPrefs';
-import { useModelFavoritesHost } from './state/useModelFavoritesHost';
+import { syncHostModelFavoritesForActiveOwner, useModelFavoritesHost } from './state/useModelFavoritesHost';
 import { useComposerDraftHost } from './state/useComposerDraftHost';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from './contexts/dataOwnerGeneration';
 import { RouterProvider } from 'react-router-dom';
@@ -42,6 +42,7 @@ import { installGithubStarPrompt } from '@/lib/githubStarPrompt';
 import { createGithubStarPromptEnvironment } from '@/lib/githubStarPromptHost';
 import { ToastContainer } from '@/components/ui/toast';
 import { Tooltip } from '@/components/ui/tooltip';
+import { RepositoryTrustHost } from '@/components/new-chat/RepositoryTrustHost';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { FindInPageBar } from '@/components/find-in-page/FindInPageBar';
 import { useVimModeEnabled } from '@/lib/vimModePreference';
@@ -232,6 +233,7 @@ function MakerBootstrap() {
     if (window.electronAPI?.hostClientMode !== true) return;
     syncHostDefaultsRecordingForOwner();
     void hydrateHostNewMakerDefaults(true);
+    void syncHostModelFavoritesForActiveOwner(true);
   }, [dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration]);
   return null;
 }
@@ -555,6 +557,7 @@ export function App() {
                               <PluginModelPickerHost />
                               <LocalAgentConfirmationHost />
                               <MainConfirmationHost />
+                              <RepositoryTrustHost />
                               <RemoteControlConsentHost />
                               <ForgeOidcInstallConfirmHost />
                               <GhostInstallConsentHost />

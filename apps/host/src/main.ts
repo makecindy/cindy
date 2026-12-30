@@ -102,6 +102,7 @@ import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { assembleHostCompanionImCleanup } from './assembly/companion-im-cleanup.js';
+import { publishRemovedTasks } from './agent/companion-removal.js';
 import { companionMcpProviders, createHostCompanionRecovery } from './assembly/companion-imports.js';
 import type { CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
 import { restoreServicePath } from './service-path.js';
@@ -4682,6 +4683,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   llamaCppOwner: localModels.current,
   registerWave4OwnerPorts: wave4.registerOwnerPorts,
   registerWave4Window: wave4.registerSessionWindow, bindWave4SignedOutRequest: wave4.bindSignedOutRequest,
+  hostCompanionImCleanup, servicePath,
   captureOfficialIm, importedImBot: wave4.importedImBot, resumeCompanionImports: () => resumeCompanionInvitations(),
   captureWave4: wave4.capture, registerWave4Media: wave4.registerMedia,
   captureMaintenance: wiredMaintenance.capture,
@@ -4929,8 +4931,9 @@ const ipcRoute = createSkillhubHostIpcRoute({
       return agentGraph.applyCodexSpawnConfigChangeWithRestart(persist, stillValid);
     },
     broadcastModelFavoritesChanged: () => {
-      eventHub.publish({ type: 'plugin_push', channel: MODEL_FAVORITES_CHANGED, payload: {} });
-      tapWindowBroadcast(MODEL_FAVORITES_CHANGED, {}, getActiveDataOwnerPushStamp());
+      const ownerStamp = getActiveDataOwnerPushStamp();
+      eventHub.publish({ type: 'plugin_push', channel: MODEL_FAVORITES_CHANGED, payload: {}, ownerStamp });
+      tapWindowBroadcast(MODEL_FAVORITES_CHANGED, {}, ownerStamp);
     },
     getUsageService: () => hostUsageService,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -6968,10 +6971,7 @@ function startDeviceLink(): void {
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
       deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
       migrateProjectSchedules: hostScheduler.migrateCompanionProjectSchedules,
-      onRetiredTasksChanged: (states) => {
-        for (const { id, status, source } of states) eventHub.publish({ type: 'session_changed', action: 'update',
-          sessionId: id, status, patch: { status, source } });
-      },
+      onRetiredTasksChanged: publishRemovedTasks(eventHub.publish),
       cleanupIm: hostCompanionImCleanup.cleanupForBot,
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
       insertHistory: (id, body, fence, expectedClearBoundaryMs) =>

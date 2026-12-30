@@ -36,6 +36,7 @@ import {
   type InputDeliveryProjection,
   REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_LIST_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL,
+  MODEL_FAVORITES_CHANGED,
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, isSharedTaskPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   PLUGIN_SYNC_CHANNEL,
@@ -220,6 +221,7 @@ import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
 import { DEVICE_LINK_PUSH, type DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
+import { detectCwdReply } from '../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import type { HostSessionAbort } from './agent/session-stop.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -1097,7 +1099,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     try {
       const result = await worktrees.detect(requireString(body.cwd, 'cwd'));
       assertCurrent();
-      return result;
+      return detectCwdReply(result);
     } catch {
       throwIpcError('INTERNAL', 'Worktree directory probe failed');
     }
@@ -2645,6 +2647,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     subscriptionAccounts: deps.subscriptionAccounts,
     modelCatalog: deps.modelCatalog,
     modelFavorites: deps.modelFavorites,
+    onModelFavoritesChanged: () => {
+      deps.publish?.({
+        type: 'plugin_push',
+        channel: MODEL_FAVORITES_CHANGED,
+        payload: {},
+        ownerStamp: getActiveDataOwnerPushStamp(),
+      });
+    },
     composerPlugins: deps.composerPlugins,
     pluginList: deps.pluginList,
     answerPluginCall: deps.mcpApps?.answerPluginCall,
