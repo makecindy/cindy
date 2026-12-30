@@ -16,7 +16,6 @@ import {
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
-import { toast } from '@/lib/toast';
 import { basename } from '@/lib/utils';
 import {
   getWorkerProjectionSnapshot,
@@ -24,7 +23,20 @@ import {
   revalidateWorkersProjection,
   subscribeWorkerProjection,
 } from '../hooks/workerProjectionStore';
-import { dispatchTaskMove, pendingTaskMoves, taskMoveKey } from './taskMoveDispatch';
+import {
+  clearPendingLocalTaskMoveNotice,
+  dispatchTaskMove,
+  pendingTaskMoves,
+  setPendingLocalTaskMoveNotice,
+  taskMoveKey,
+  type PendingLocalTaskMoveNotice,
+} from './taskMoveDispatch';
+
+export {
+  getPendingLocalTaskMoveNotice,
+  subscribePendingLocalTaskMoveNotice,
+  type PendingLocalTaskMoveNotice,
+} from './taskMoveDispatch';
 
 export type RunningTaskMoveChoice = 'wait' | 'stop';
 
@@ -85,7 +97,6 @@ export function moveTaskAfterTurn({
   localTask,
   choice,
   name,
-  t,
   move,
   onFailed,
 }: {
@@ -95,7 +106,6 @@ export function moveTaskAfterTurn({
   localTask?: Pick<Session, 'id' | 'orcaRole'>;
   choice: RunningTaskMoveChoice;
   name: string;
-  t: TFunction;
   move(): Promise<void>;
   onFailed(error: unknown): void;
 }): void {
@@ -111,12 +121,12 @@ export function moveTaskAfterTurn({
   const stopRequested = new Set<string>();
   let retries = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let notice: string | undefined;
+  let notice: PendingLocalTaskMoveNotice | undefined;
   const unsubscribe: Array<() => void> = [];
   const hideNotice = () => {
-    const id = notice;
+    const current = notice;
     notice = undefined;
-    if (id) toast.dismiss(id);
+    if (current) clearPendingLocalTaskMoveNotice(key, current);
   };
   const dispose = () => {
     if (disposed) return;
@@ -128,12 +138,14 @@ export function moveTaskAfterTurn({
   };
   const showNotice = () => {
     if (notice) return;
-    const id = toast.info(t('taskMove.banner.waiting', { name }), {
-      duration: 0,
-      action: { label: t('taskMove.banner.cancel'), onClick: () => { if (notice === id) dispose(); } },
-      onClose: () => { if (notice === id) dispose(); },
-    });
-    notice = id;
+    const entry: PendingLocalTaskMoveNotice = {
+      name,
+      cancel: () => {
+        if (notice === entry) dispose();
+      },
+    };
+    notice = entry;
+    setPendingLocalTaskMoveNotice(key, entry);
   };
   const schedule = (ms: number) => {
     clearTimeout(timer);

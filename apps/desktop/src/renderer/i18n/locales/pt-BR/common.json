@@ -412,6 +412,9 @@
       "moved": "Movida de {{from}} para {{to}}",
       "modelChanged": "{{from}} não está disponível aqui, então continua com {{to}}",
       "anotherComputer": "outro computador"
+    },
+    "headerChip": {
+      "waiting": "Indo para {{name}}"
     }
   },
   "taskMigration": {
@@ -1822,6 +1825,8 @@
     "PRECONDITION_FAILED": "Esta ação está indisponível no estado atual. Tente novamente.",
     "PROVIDER_GROUP_CHANGED": "O grupo de computadores foi alterado em outro lugar, então esta ação não foi aplicada. Revise as configurações mais recentes e tente novamente.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo não alterado. A Cindy não consegue medir o contexto usado e, por isso, não pode confirmar se ele cabe no modelo de destino. Mantenha o modelo atual ou inicie uma nova tarefa.",
+    "MODEL_CONTEXT_LIMIT_SMALLER_WINDOW": "Não foi possível salvar. Uma tarefa com este modelo está perto do novo limite de contexto ou já o ultrapassou. Compacte o contexto dessa tarefa e tente de novo.",
+    "MODEL_CONTEXT_LIMIT_HIGH_USAGE": "Não foi possível salvar. Uma tarefa com este modelo já usa quase toda a janela de contexto. Compacte o contexto dessa tarefa e tente de novo.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo atual. Verifique a configuração da janela de um modelo personalizado. Se não for possível alterá-la, mantenha o modelo atual ou inicie uma nova tarefa.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo de destino. Se for um modelo personalizado, no computador onde a conexão está configurada, acesse “Configurações → Provedores”, selecione a conexão, abra “Configurações avançadas” do modelo e informe a janela real em “Limite de contexto”. Depois, selecione o modelo novamente. Se não for possível alterá-la, escolha outro modelo ou inicie uma nova tarefa.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo não alterado: esta tarefa remota não consegue preparar seu contexto com segurança para a janela menor. Mantenha o modelo atual ou escolha o modelo de destino em uma nova tarefa.",
@@ -5185,6 +5190,7 @@
         "errors": {
           "nameRequired": "O nome de exibição é obrigatório",
           "runtimeRequired": "Configure pelo menos um ambiente de execução (URL base e modelos)",
+          "noAuthLoopbackOnly": "Sem autenticação, só são permitidos endereços de loopback. Para um serviço na rede local, configure o encaminhamento de porta local e insira o endereço local (por exemplo, http://127.0.0.1:11434).",
           "baseUrlInvalid": "A URL base deve ser um endereço http(s) válido",
           "contextWindowInvalid": "A janela de contexto deve ser um número inteiro positivo válido (separadores entre grupos de dígitos são permitidos)",
           "requestPathInvalid": "Comece o caminho exato da requisição com uma única /. Não use fragmentos nem segmentos de caminho . e ..; codifique espaços e caracteres inseguros com codificação percentual.",
@@ -5248,7 +5254,7 @@
           "apiKey": "Chave de API",
           "oauth": "Conta de assinatura",
           "none": "Sem autenticação",
-          "noneHelp": "Para proxies locais ou próprios confiáveis. A Cindy remove as credenciais de assinatura e os cabeçalhos de conta da CLI antes de encaminhar as requisições.",
+          "noneHelp": "Sem autenticação, só são permitidos endereços de loopback. A Cindy remove as credenciais de assinatura e os cabeçalhos de conta da CLI antes de encaminhar as requisições.",
           "oauthHelp": "Para provedores que permitem entrar com OAuth. Escolha um fluxo pelo navegador ou por código de dispositivo e, após salvar, entre pela lista de provedores. As credenciais ficam neste dispositivo.",
           "flowLabel": "Fluxo OAuth",
           "flow": {
@@ -10841,7 +10847,7 @@
         },
         "emptyFiltered": "Nenhum plugin correspondente",
         "useAria": "Usar {{name}}",
-        "usePanelAction": "Usar",
+        "usePanelAction": "Abrir painel",
         "chatAction": "Conversar",
         "chatAria": "Conversar com {{name}}",
         "manageAction": "Gerenciar",
@@ -11668,6 +11674,8 @@
         "readmeTitle": "Sobre",
         "useAction": "Usar plugin",
         "chatAction": "Conversa",
+        "openPanelAction": "Abrir painel",
+        "closePanelAction": "Fechar painel",
         "enabledLabel": "Ativado",
         "disabledLabel": "Desativado",
         "useDisabled": "Ative este plugin antes de usá-lo",
@@ -12306,6 +12314,7 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Outra versão está em análise. Visualize ou cancele essa análise primeiro.",
           "PLUGIN_PENDING_DELIST_EXISTS": "Há uma solicitação de remoção em análise para este plugin. Aguarde a conclusão antes de enviar uma nova versão.",
           "CONTRIBUTION_PACKAGE_CHANGED": "O plugin instalado mudou após a exibição do resumo. Atualize e confira novamente.",
+          "CONTRIBUTION_UPLOAD_UNCONFIRMED": "Não foi possível confirmar o envio do pacote do plugin. Envie o plugin novamente para repetir o upload.",
           "CONTRIBUTION_RESULT_UNCONFIRMED": "O resultado deste envio ainda não foi confirmado. Verifique nos seus envios se ele já entrou em análise ou tente novamente mais tarde.",
           "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Outra versão deste plugin ainda tem um envio não confirmado. Aguarde a conclusão ou verifique o status desse envio antes de enviar uma nova versão.",
           "PLUGIN_DISABLED_BY_ADMIN": "Retirado por um administrador. Só um administrador pode publicá-lo novamente.",
@@ -12440,6 +12449,9 @@
         "keepCurrent": "Manter a visibilidade atual",
         "requireOne": "Escolha pelo menos um departamento ou membro",
         "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
+        "payloadTooLarge": "A lista de visibilidade ultrapassa 512 KiB. Remova alguns itens e tente novamente.",
+        "previousPage": "Página anterior",
+        "nextPage": "Próxima página",
         "notFound": "Não encontrado",
         "ambiguous": "Várias pessoas têm esse nome. Escolha no seletor.",
         "unresolvedLabel": "Nomes não encontrados",
@@ -13338,6 +13350,9 @@
           "line": "Desconecta toda hora",
           "title": "A conexão cai toda hora",
           "body": "Verifique a rede primeiro. Se continuar assim, reinicie o Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Não foi possível verificar o registro no Agent-Net"
         },
         "relay-down": {
           "state": "Este computador, só direto",
@@ -15514,6 +15529,51 @@
   "bots": {
     "rosterLoadFailed": "Não foi possível carregar os amigos",
     "rosterReload": "Recarregar amigos",
+    "decisions": {
+      "waiting_one": "{{count}} decisão espera por você",
+      "waiting_other": "{{count}} decisões esperam por você",
+      "waiting_many": "{{count}} decisões esperam por você",
+      "allDone": "Tudo decidido",
+      "mainChat": "Chat principal",
+      "thisComputer": "este computador",
+      "runsOn": "Executa em {{device}}",
+      "recommended": "Recomendado",
+      "condition": "Adicionar uma condição (opcional)",
+      "reply": "Escreva sua resposta",
+      "send": "Enviar",
+      "deny": "Não permitir",
+      "allowOnce": "Permitir uma vez",
+      "visual": "Você precisa ver as imagens para escolher.",
+      "failed_one": "{{count}} falhou",
+      "failed_other": "{{count}} falharam",
+      "failed_many": "{{count}} falharam",
+      "openTask": "Abrir tarefa",
+      "openMain": "Abrir chat principal",
+      "recovered": "Recuperado ou já resolvido",
+      "problem": {
+        "interrupted": "Parou no meio do caminho.",
+        "attention": "Algo precisa de você.",
+        "blocked": "Está travado e precisa de você.",
+        "config": "A configuração está incompleta.",
+        "signIn": "A conta do modelo saiu ou não tem acesso.",
+        "quota": "A cota do modelo acabou."
+      },
+      "openTopic": "Abrir tópico",
+      "openToChoose": "Ver imagens e escolher",
+      "offline": "Esse computador está offline. Resolva quando ele se reconectar.",
+      "elsewhere": "Resolvido em outro lugar",
+      "ended": "Já havia terminado e sua resposta não foi usada",
+      "allowed": "Permitido uma vez",
+      "denied": "Não permitido",
+      "answered": "Respondido: {{answer}}",
+      "unconfirmed": "Entrega ainda não confirmada. Veja o resultado no tópico.",
+      "retry": "Não foi entregue. Você pode tentar de novo.",
+      "open": {
+        "complex": "Isso precisa ser resolvido no tópico original.",
+        "long": "O conteúdo é longo. Leia tudo no tópico antes de decidir.",
+        "unavailable": "Não foi possível carregar o conteúdo agora. Veja no tópico."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Precisa da sua confirmação",
       "error": "Precisa de atenção",
@@ -21187,6 +21247,7 @@
       "contextOverflow": "Esta solicitação excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os em partes.",
       "piContextWindowEstimate": "A estimativa local indica que incluir os resultados das ferramentas pode exceder o limite de contexto do modelo. Por isso, esta solicitação não foi enviada ao modelo. Compacte o contexto e tente novamente ou inicie uma nova tarefa com menos conteúdo.",
       "piContextWindowBudget": "Após reduzir os resultados das ferramentas, a verificação local estima que esta solicitação precisa de {{estimatedInput, number}} tokens. A entrada pode usar até {{availableInput, number}} tokens ({{contextWindow, number}} no total, com {{outputReserve, number}} reservados para a saída). A solicitação não foi enviada ao modelo. Compacte o contexto e tente novamente ou inicie uma nova tarefa com menos conteúdo.",
+      "piOllamaContextNearLimit": "O contexto pode estar perto do limite de execução do modelo e o modelo local retornou um erro de modelo. Compacte o contexto e tente novamente, reduza o tamanho de um resultado de ferramenta ou crie uma nova tarefa com as informações necessárias para continuar.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo original; a mensagem não foi enviada.",
       "attachmentSourceUnavailableNamed": "O anexo “{{name}}” não está mais disponível",
       "attachmentSourceUnavailable": "Um anexo não está mais disponível",
@@ -22243,6 +22304,7 @@
       "REMOTE_AGENT_EXPIRED": "Esta tarefa já foi encerrada no computador que executa o Agent. Envie sua mensagem novamente.",
       "REMOTE_AGENT_NOT_FOUND": "Esta tarefa já foi encerrada no computador que executa o Agent. Envie sua mensagem novamente.",
       "REMOTE_AGENT_BUSY": "Há tarefas demais em execução no outro computador. Encerre algumas e tente novamente.",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "Muitas tarefas compartilhadas foram iniciadas em pouco tempo. Tente novamente mais tarde. Você pode continuar usando as tarefas existentes.",
       "REMOTE_AGENT_UNSUPPORTED": "Este Agent não está disponível no outro computador. Instale-o ou entre na conta dele lá, ou escolha outro Agent.",
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "Este computador não consegue restaurar o estado anterior da tarefa. Selecione um modelo de outro computador ou provedor para continuar com uma transferência de contexto. As mensagens existentes são mantidas.",
       "REMOTE_AGENT_INVALID": "Ocorreu um erro na comunicação com o computador que executa o Agent. Tente novamente; se o problema persistir, atualize o Cindy nos dois computadores.",
@@ -24425,6 +24487,17 @@
     "max": "Máximo",
     "ultra": "Ultra",
     "persistent": "Persistente"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Respostas rápidas com raciocínio leve",
+      "medium": "Equilíbrio entre velocidade e profundidade",
+      "high": "Raciocínio mais profundo para tarefas difíceis",
+      "xhigh": "Raciocínio estendido para problemas complexos",
+      "max": "Raciocínio máximo em um único Agent; não cria Subagents automaticamente",
+      "ultra": "Cria Subagents em paralelo automaticamente para tarefas complexas",
+      "persistent": "Trabalho autônomo prolongado; não cria Subagents automaticamente"
+    }
   },
   "scheduler": {
     "piModelSelection": {

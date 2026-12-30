@@ -52,6 +52,15 @@
       "max": "Maximum",
       "ultra": "Ultra",
       "persistent": "Persistent"
+    },
+    "codexEffortDescriptions": {
+      "low": "Fast responses with light reasoning",
+      "medium": "Balanced speed and reasoning depth",
+      "high": "Deeper reasoning for harder work",
+      "xhigh": "Extended reasoning for complex problems",
+      "max": "Deepest single-Agent reasoning; does not proactively spawn Subagents",
+      "ultra": "Automatically spawns parallel Subagents for complex multi-step work",
+      "persistent": "Long-running autonomous work; does not proactively spawn Subagents"
     }
   },
   "contextWindowSwitch": {

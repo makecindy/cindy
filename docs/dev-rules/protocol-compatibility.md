@@ -420,6 +420,9 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 - 同账号 Device Link 与本机 Host IPC 新增只读通道 `worktree:list-sparse-profiles`（入参 `{ baseRepo }`，返回 `{ profiles: Array<{ id, label?, summary?, pathCount }>, defaultProfile? }`），用于读取仓库根目录 `.cindy/worktree-profiles.json`（支持内联 `profiles` 或仓内相对路径 `profiles_file` 委托，严格校验路径不出仓）声明的 cone 模式稀疏检出档位；仓库无配置文件时返回空数组。
 - `worktree:create` 请求追加可选字段 `sparseProfile?: string`（匹配 `/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/`），`WorktreeMeta` 追加可选字段 `sparseProfile?: string`。选中档位时，被控端跳过 Multibox 整仓克隆，改用 `git worktree add --no-checkout` 加工作树级 `config.worktree`（`lfs.fetchinclude`、`lfs.fetchexclude` 与 `git sparse-checkout set --cone`）完成轻量检出，不影响主仓库与其他工作树。
+- Agent 查询沿用同账号 Device Link 的 `worktree:list-sparse-profiles`。仅传 `includeDetails: true` 时，Desktop 和 Node Host 按创建规则定位基础仓库，返回的档位追加规范化目录 `sparsePaths` 和跳过 LFS smudge 的标志 `skipLfsSmudge`。旧端可只回摘要，缺少详情代表未知。原 UI 请求及本机 Host IPC 合同不变。工具 `list_worktree_sparse_profiles` 将详情映射为 `sparse_paths` 和 `skip_lfs_smudge`，跨电脑必须传目标仓库的 `repo_dir`。
+- `send_to_session` 仅在新建且 `use_worktree=true` 时接受 `sparse_profile`。远程创建先探测 `task-action-capability`，只有 `ordinaryCreateSparseProfile: 1` 才发送 `create.sparseProfile` 并将其纳入创建授权回执，否则在写入前返回 `REMOTE_UNSUPPORTED`。目标端校验 ID 和仓库配置，找不到档位返回 `WORKTREE_UNAVAILABLE`。回包 `worktreeSparseProfile` 对应工具的 `worktree_sparse_profile`，准备中表示已选定，完成时来自工作树元数据。创建后回执不匹配时按结果未知处理，禁止自动重发。
+- `create_task_worktree` 与 `send_to_session` 省略档位时，新建工作树仍完整检出。仓库的 `default_profile` 仅作推荐，不保留特殊 ID。前者已绑定工作树时返回实际 `sparse_profile`，显式选择与已有工作树不符则拒绝复用。
 - 旧被控端未注册 `worktree:list-sparse-profiles` 时，新控制端静默降级为空列表、不展示档位选择器、也不在 `worktree:create` 上附带 `sparseProfile`；旧控制端不发送 `sparseProfile` 时，新宿主照旧执行完整检出。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
 
 ## 超大群消息已读名单（关键相关人）

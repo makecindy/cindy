@@ -614,6 +614,7 @@ impl Connection {
         if self.dead || data.is_empty() {
             return 0;
         }
+        let was_runnable = self.has_runnable_payload();
         if !self.has_unacked_data() {
             self.last_heard = now_us;
         }
@@ -634,7 +635,36 @@ impl Connection {
         }
         state.pending.extend(&data[..accepted]);
         self.send_buffered += accepted;
+        if accepted > 0 {
+            self.reset_stall_clock_on_runnable_transition(now_us, was_runnable);
+        }
         accepted
+    }
+
+    fn capped_packet_size(&self) -> usize {
+        (self.max_segment + self.overhead + wire::PACKET_HEADER_LEN + wire::PARITY_HEADER_LEN).min(self.send_packet_size)
+    }
+
+    fn has_capped_in_flight(&self) -> bool {
+        if self.in_flight == 0 {
+            return false;
+        }
+        if self.capped_packet_size() == self.send_packet_size {
+            return true;
+        }
+        self.segments.iter().any(|segment| segment.in_flight && segment.data.len() <= self.max_segment)
+    }
+
+    fn reset_stall_clock_when_work_starts(&mut self, now_us: u64) {
+        if !self.has_capped_in_flight() {
+            self.progress_at = now_us;
+        }
+    }
+
+    fn reset_stall_clock_on_runnable_transition(&mut self, now_us: u64, was_runnable: bool) {
+        if !was_runnable && self.has_runnable_payload() {
+            self.reset_stall_clock_when_work_starts(now_us);
+        }
     }
 
     pub fn stream_buffered(&self, stream: u32) -> usize {
@@ -656,7 +686,8 @@ impl Connection {
         for state in self.send_streams.values() {
             queued[state.priority.value() as usize] += state.pending.len() + state.unacked;
         }
-        let stalled_us = if self.bytes_waiting() { now_us.saturating_sub(self.progress_at) } else { 0 };
+        let transport_waiting = self.has_capped_in_flight() || self.has_runnable_payload();
+        let stalled_us = if transport_waiting { now_us.saturating_sub(self.progress_at) } else { 0 };
         SendProgress { queued, stalled_us }
     }
 
@@ -1002,6 +1033,12 @@ impl Connection {
 
     pub(crate) fn on_path_change(&mut self, now_us: u64) {
         self.requeue_in_flight();
+        self.progress_at = now_us;
+        for state in self.send_streams.values_mut() {
+            if state.waiting() {
+                state.progress_at = now_us;
+            }
+        }
         self.lost.clear();
         self.rtt = RttEstimator::new(self.config.initial_rto_us, self.config.min_rto_us, self.config.max_rto_us, self.config.ack_delay_us);
         self.congestion.restart();
@@ -1117,9 +1154,17 @@ impl Connection {
                     self.grant_all = true;
                 }
                 Frame::Credit { stream, end } => {
+                    let was_runnable = self.has_runnable_payload();
+                    let mut runnable = false;
                     if let Some(state) = self.send_streams.get_mut(&stream) {
-                        state.credit_end = state.credit_end.max(wire::expand(end, state.credit_end, wire::SEQUENCE_BITS));
+                        let credit_end = state.credit_end.max(wire::expand(end, state.credit_end, wire::SEQUENCE_BITS));
+                        if credit_end > state.credit_end {
+                            state.credit_end = credit_end;
+                            runnable = state.has_data();
+                            if runnable { state.progress_at = now_us; }
+                        }
                     }
+                    if runnable { self.reset_stall_clock_on_runnable_transition(now_us, was_runnable); }
                 }
                 Frame::Parity { first, count, index, length, payload } => {
                     ack_eliciting = true;
@@ -1209,10 +1254,14 @@ impl Connection {
         let min_limit = self.overhead + wire::PACKET_HEADER_LEN + wire::PARITY_HEADER_LEN + 64;
         let target = size.clamp(min_limit, self.config.send_limit());
         if target == self.send_packet_size {
+            self.max_segment = target - self.overhead - wire::PACKET_HEADER_LEN - wire::PARITY_HEADER_LEN;
             return true;
         }
         let new_max_segment = target - self.overhead - wire::PACKET_HEADER_LEN - wire::PARITY_HEADER_LEN;
         if target < self.send_packet_size && self.segments.iter().any(|segment| segment.data.len() > new_max_segment) {
+            self.max_segment = new_max_segment;
+            self.parity_pending = 0;
+            self.parity_target = 0;
             return false;
         }
         if target < self.send_packet_size && self.parity_pending > 0 {
@@ -1286,8 +1335,13 @@ impl Connection {
 
         let una = wire::expand(ack.una, self.snd_una, wire::ACK_NUMBER_BITS);
         self.advance_una(una);
+        let window_increased = ack.window > self.peer_window;
         self.peer_una = self.peer_una.max(una);
         self.peer_window = ack.window;
+        if window_increased && self.send_streams.get(&DEFAULT_STREAM).is_some_and(SendStream::has_data) {
+            self.progress_at = now_us;
+            if let Some(state) = self.send_streams.get_mut(&DEFAULT_STREAM) { state.progress_at = now_us; }
+        }
         self.retire_repaired_idle_packets(now_us);
         self.detect_losses(now_us);
 
@@ -1668,13 +1722,21 @@ impl Connection {
         self.send_streams.iter().any(|(&id, stream)| stream.has_data() && !self.peer_allows(id, stream))
     }
 
+    fn has_runnable_payload(&self) -> bool {
+        self.pick_stream(|stream| !stream.pending.is_empty()).is_some()
+    }
+
     fn next_stream(&self) -> Option<u32> {
+        self.pick_stream(SendStream::has_data)
+    }
+
+    fn pick_stream(&self, has_work: impl Fn(&SendStream) -> bool) -> Option<u32> {
         let window = self.send_window_now() as u64;
         let room = (self.snd_una + window).saturating_sub(self.snd_sent);
         let reserve = if self.mixed_traffic { (window / INTERACTIVE_WINDOW_RESERVE).max(1) } else { 0 };
         self.scheduler.pick(&self.send_streams, |id, stream| {
             let allowed = if stream.priority.is_urgent() { room > 0 } else { room > reserve };
-            allowed && stream.has_data() && self.peer_allows(id, stream)
+            allowed && has_work(stream) && self.peer_allows(id, stream)
         })
     }
 
@@ -1697,8 +1759,8 @@ impl Connection {
         if size > room {
             return None;
         }
-        if count == 0 && !self.bytes_waiting() {
-            self.progress_at = now_us;
+        if count == 0 && fin && !self.has_runnable_payload() {
+            self.reset_stall_clock_when_work_starts(now_us);
         }
         let mut data = self.take_buffer();
         let state = self.send_streams.get_mut(&id)?;
@@ -1856,7 +1918,7 @@ impl Connection {
 
     fn parity_due_at(&self) -> Option<u64> {
         let (first, end) = self.parity_range();
-        if self.parity_pending == 0 || end - first < 2 {
+        if self.parity_pending == 0 || end - first < 2 || !self.parity_fits_current_send_limit() {
             return None;
         }
         if self.parity_pending >= self.parity_target {
@@ -1867,6 +1929,10 @@ impl Connection {
 
     fn parity_due(&self, now_us: u64) -> bool {
         self.parity_due_at().is_some_and(|at| at <= now_us)
+    }
+
+    fn parity_fits_current_send_limit(&self) -> bool {
+        self.parity_frame_len() <= self.capped_packet_size().saturating_sub(self.overhead + wire::PACKET_HEADER_LEN)
     }
 
     fn parity_interval(&self) -> Option<u32> {
@@ -2059,9 +2125,22 @@ impl Connection {
         if !self.has_data_to_send() {
             self.congestion.stop_pacing_catch_up();
         }
-        let out = &mut out[..self.send_packet_size - self.overhead];
+        let max_segment = self.max_segment;
+        let capped_packet_size = self.capped_packet_size();
+        let oversized_duplicate = capped_packet_size < self.send_packet_size
+            && self.next_duplicate().is_some_and(|sn| self.segment_mut(sn).is_some_and(|segment| segment.data.len() > max_segment));
+        let oversized_retransmit = !oversized_duplicate
+            && capped_packet_size < self.send_packet_size
+            && self.next_retransmit().is_some_and(|(routine, sn)| {
+                (!routine || self.next_interactive_stream().is_none())
+                    && self.segment_mut(sn).is_some_and(|segment| segment.data.len() > max_segment)
+            });
+        let packet_size = if oversized_duplicate || oversized_retransmit { self.send_packet_size } else { capped_packet_size };
+        let out = &mut out[..packet_size - self.overhead];
         let mut bundled = [0u64; MAX_BUNDLED_SEGMENTS];
         let mut bundled_count = 0;
+        let duplicate_limit = if oversized_duplicate { 1 } else { MAX_BUNDLED_SEGMENTS };
+        let segment_limit = if oversized_retransmit { 1 } else { MAX_SEGMENTS_PER_PACKET };
         let can_send_data =
             self.may_send(now_us) && (self.parity_due(now_us) || self.next_duplicate().is_some() || self.next_retransmit().is_some() || self.next_stream().is_some());
         let ack_due = self.ack_pending && self.ack_deadline <= now_us;
@@ -2086,13 +2165,13 @@ impl Connection {
             used = self.write_grants(out, used);
         }
 
-        let mut parity_sent = false;
-        if self.parity_due(now_us) && self.may_send(now_us) && used + self.parity_frame_len() <= out.len() {
+        let capped_payload_size = capped_packet_size.saturating_sub(self.overhead);
+        let parity_sent = !oversized_duplicate && self.parity_due(now_us) && self.may_send(now_us) && used + self.parity_frame_len() <= capped_payload_size;
+        if parity_sent {
             used = self.write_parity(out, used, now_us);
-            parity_sent = true;
         }
 
-        while !parity_sent && bundled_count < MAX_BUNDLED_SEGMENTS && self.may_send(now_us) {
+        while !oversized_retransmit && !parity_sent && bundled_count < duplicate_limit && self.may_send(now_us) {
             let Some(sn) = self.next_duplicate() else { break };
             if bundled[..bundled_count].contains(&sn) {
                 break;
@@ -2112,7 +2191,7 @@ impl Connection {
         let mut count = 0usize;
         let mut small_copied = false;
         let mut protected_by = 0;
-        while !parity_sent && !self.parity_due(now_us) && count < MAX_SEGMENTS_PER_PACKET && self.may_send(now_us) {
+        while !oversized_duplicate && !parity_sent && !self.parity_due(now_us) && count < segment_limit && self.may_send(now_us) {
             let Some(sn) = self.next_segment_to_send(now_us, (out.len() - used).saturating_sub(wire::DATA_HEADER_LEN)) else { break };
             let Some(segment) = self.segment_mut(sn) else { break };
             used = wire::write_data(out, used, sn, &segment.data, segment.headed);
@@ -2163,7 +2242,14 @@ impl Connection {
         let warmup = self.loss_samples < warmup_packets;
         let bundling = self.loss_ppm >= BUNDLE_LOSS_PPM || now_us < self.bundle_until || warmup;
         let burst_losses = self.lost_run_ppm >= PARITY_LOST_RUN_PPM;
-        if self.config.recovery_policy != RecoveryPolicy::Lean && count > 0 && bundling && (!small_copied || burst_losses) {
+        if !oversized_duplicate
+            && !oversized_retransmit
+            && self.config.recovery_policy != RecoveryPolicy::Lean
+            && count > 0
+            && !parity_sent
+            && bundling
+            && (!small_copied || burst_losses)
+        {
             (used, bundled_count) = self.bundle_unacked(out, used, &segments[..count], &mut bundled, bundled_count);
         }
 
@@ -2293,5 +2379,230 @@ impl Connection {
             self.stats.bundled_segments += 1;
         }
         (used, added)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+
+    #[test]
+    fn connection_stall_clock_restarts_when_another_stream_becomes_runnable() {
+        let mut connection = Connection::new(Config::default(), 0);
+        let blocked = connection.open_stream(Priority::Normal).expect("blocked stream");
+        connection.send_streams.get_mut(&blocked).expect("blocked stream state").credit_end = 0;
+        assert_eq!(connection.send_stream(0, blocked, b"flow controlled"), 15);
+        assert_eq!(connection.send_progress(8_910_000).stalled_us, 0);
+
+        let fin = connection.open_stream(Priority::Normal).expect("fin-only stream");
+        assert!(connection.finish_stream(fin));
+        assert_eq!(connection.send_progress(8_910_000).stalled_us, 0);
+        let runnable = connection.open_stream(Priority::Interactive).expect("runnable stream");
+        assert_eq!(connection.send_stream(8_910_000, runnable, b"fresh data"), 10);
+        assert_eq!(connection.next_stream(), Some(runnable));
+        assert_eq!(connection.send_progress(8_910_000).stalled_us, 0);
+        assert!(connection.poll_transmit(8_920_000, &mut [0; 1500]).is_some());
+        assert!(connection.send_streams[&fin].fin_sent);
+        assert_eq!(connection.send_progress(8_920_000).stalled_us, 10_000);
+
+        let mut stalled = Connection::new(Config::default(), 0);
+        let blocked = stalled.open_stream(Priority::Normal).expect("blocked stream");
+        stalled.send_streams.get_mut(&blocked).expect("blocked stream state").credit_end = 0;
+        assert_eq!(stalled.send_stream(0, blocked, b"flow controlled"), 15);
+        stalled.in_flight = 1;
+        stalled.progress_at = 0;
+        let runnable = stalled.open_stream(Priority::Normal).expect("runnable stream");
+        assert_eq!(stalled.send_stream(8_910_000, runnable, b"new work"), 8);
+        assert_eq!(stalled.send_progress(8_910_000).stalled_us, 8_910_000);
+    }
+
+    #[test]
+    fn connection_stall_clock_starts_for_fin_only_work_after_flow_control() {
+        const NOW: u64 = 8_910_000;
+        for abandon in [false, true] {
+            let mut connection = Connection::new(Config::default(), 0);
+            let blocked = connection.open_stream(Priority::Normal).expect("blocked stream");
+            connection.send_streams.get_mut(&blocked).expect("blocked stream state").credit_end = 0;
+            assert_eq!(connection.send_stream(0, blocked, b"flow controlled"), 15);
+            assert_eq!(connection.send_progress(NOW).stalled_us, 0);
+
+            let fin = connection.open_stream(Priority::Normal).expect("fin-only stream");
+            if abandon {
+                assert_eq!(connection.abandon_stream(fin), Some(0));
+            } else {
+                assert!(connection.finish_stream(fin));
+            }
+            assert_eq!(connection.next_stream(), Some(fin));
+            assert!(connection.cut_segment(NOW, fin, usize::MAX).is_some());
+            assert!(connection.send_streams.get(&fin).expect("fin stream state").fin_sent);
+            connection.in_flight = 1;
+            assert_eq!(connection.send_progress(NOW).stalled_us, 0);
+            assert_eq!(connection.send_progress(NOW + 10_000).stalled_us, 10_000);
+        }
+
+        let mut stalled = Connection::new(Config::default(), 0);
+        let blocked = stalled.open_stream(Priority::Normal).expect("blocked stream");
+        stalled.send_streams.get_mut(&blocked).expect("blocked stream state").credit_end = 0;
+        assert_eq!(stalled.send_stream(0, blocked, b"flow controlled"), 15);
+        stalled.in_flight = 1;
+        let fin = stalled.open_stream(Priority::Normal).expect("fin-only stream");
+        assert!(stalled.finish_stream(fin));
+        assert!(stalled.cut_segment(NOW, fin, usize::MAX).is_some());
+        assert_eq!(stalled.send_progress(NOW).stalled_us, NOW);
+    }
+
+    #[test]
+    fn fast_warmup_bundles_previous_data_when_parity_becomes_due() {
+        let config = Config::for_policy(RecoveryPolicy::Fast);
+        let mut sender = Connection::new(config.clone(), 0);
+        let mut receiver = Connection::new(config, 0);
+        let mut out = vec![0; sender.config.max_packet_size];
+        let first = sender.open_stream(Priority::Normal).unwrap();
+        let second = sender.open_stream(Priority::Normal).unwrap();
+        assert_eq!(sender.send_stream(0, first, b"a"), 1);
+        sender.poll_transmit(0, &mut out).expect("first data packet");
+        assert_eq!(sender.send_stream(1_000, second, b"b"), 1);
+        let size = sender.poll_transmit(1_000, &mut out).expect("second data packet");
+        receiver.on_packet(1_000, &out[..size]).unwrap();
+        assert!(sender.parity_due(1_000));
+        sender.poll_transmit(2_000, &mut out).expect("independent repair packet");
+        assert_eq!(sender.stats().parity_packets, 1);
+        assert_eq!(sender.stats().retransmitted_segments, 0);
+        for (stream, expected) in [(first, b'a'), (second, b'b')] {
+            let mut data = [0];
+            assert_eq!(receiver.recv_stream(2_000, stream, &mut data), 1);
+            assert_eq!(data, [expected]);
+        }
+    }
+
+    #[test]
+    fn fast_parity_repairs_tail_data_from_an_independent_packet() {
+        let config = Config::for_policy(RecoveryPolicy::Fast);
+        let mut sender = Connection::new(config, 0);
+        sender.jitter_parity_ppm = 200_000;
+
+        let mut packets: Vec<Vec<u8>> = Vec::new();
+        let mut out = vec![0; sender.config.max_packet_size];
+        let mut streams = Vec::new();
+        let mut now_us = 0;
+        for index in 0..4 {
+            let stream = sender.open_stream(Priority::Normal).expect("stream");
+            assert_eq!(sender.send_stream(now_us, stream, &[index]), 1);
+            streams.push((stream, index));
+            let packet_start = packets.len();
+            while !packets[packet_start..].iter().any(|packet| {
+                let mut pos = wire::PACKET_HEADER_LEN;
+                let mut has_data = false;
+                while pos < packet.len() {
+                    if matches!(wire::parse_frame(packet, &mut pos), Some(Frame::Data { .. })) {
+                        has_data = true;
+                    }
+                }
+                has_data
+            }) {
+                if let Some(size) = sender.poll_transmit(now_us, &mut out) {
+                    packets.push(out[..size].to_vec());
+                    break;
+                }
+                now_us += 1_000;
+            }
+            now_us += 1_000;
+        }
+        for _ in 0..100 {
+            if let Some(size) = sender.poll_transmit(now_us, &mut out) {
+                packets.push(out[..size].to_vec());
+            } else if sender.parity_pending == 0 {
+                break;
+            }
+            now_us += 1_000;
+        }
+        let packet_frames = packets
+            .iter()
+            .map(|packet| {
+                let mut pos = wire::PACKET_HEADER_LEN;
+                let mut data = Vec::new();
+                let mut parity = Vec::new();
+                while pos < packet.len() {
+                    match wire::parse_frame(packet, &mut pos).expect("valid frame") {
+                        Frame::Data { sn, .. } => data.push(sn),
+                        Frame::Parity { first, count, .. } => parity.push((first, count)),
+                        _ => {}
+                    }
+                }
+                (data, parity)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(streams.len(), 4);
+        let tail_packet = packet_frames.iter().rposition(|(data, _)| !data.is_empty()).expect("tail data packet");
+        let tail_sn = *packet_frames[tail_packet].0.last().expect("tail segment number");
+        assert!(packet_frames.iter().any(|(_, parity)| !parity.is_empty()), "parity must be emitted");
+        assert!(packet_frames.iter().all(|(data, parity)| data.is_empty() || parity.is_empty()), "parity must not share a datagram with data");
+        assert!(packet_frames[tail_packet + 1..].iter().any(|(_, parity)| {
+            parity.iter().any(|&(first, count)| (first..first + count as u32).contains(&tail_sn))
+        }), "tail data must have a later independent repair packet");
+    }
+
+    #[test]
+    fn fitting_parity_is_sent_before_an_oversized_retransmission() {
+        let config = Config::for_policy(RecoveryPolicy::Fast);
+        let mut sender = Connection::new(config, 0);
+        let old_stream = sender.open_stream(Priority::Normal).expect("old stream");
+        assert_eq!(sender.send_stream(0, old_stream, &vec![7; sender.max_segment]), sender.max_segment);
+        let mut out = vec![0; sender.config.max_packet_size];
+        let old_size = sender.poll_transmit(0, &mut out).expect("pre-cap packet");
+        assert!(old_size > 1100);
+        assert!(!sender.try_set_send_packet_size(1100));
+
+        sender.segments[0].in_flight = false;
+        sender.retransmit.insert((false, 0));
+        sender.segments.extend((1..65).map(|_| Segment {
+            data: vec![3; 32],
+            stream: old_stream,
+            headed: false,
+            urgent: false,
+            acked: false,
+            in_flight: true,
+            sent_before: true,
+        }));
+        sender.snd_sent = 65;
+        sender.in_flight = 64;
+        sender.parity_pending = 2;
+        sender.parity_target = 2;
+        sender.parity_flush_at = 0;
+
+        let size = sender.poll_transmit(1, &mut out).expect("fitting parity should be emitted");
+        assert!(size <= 1100, "parity packet exceeded the deferred cap: {size}");
+        let mut pos = wire::PACKET_HEADER_LEN;
+        assert!(matches!(wire::parse_frame(&out[..size], &mut pos), Some(Frame::Parity { .. })));
+        assert_eq!(pos, size, "the oversized retransmission must remain queued for its own packet");
+        assert_eq!(sender.next_retransmit(), Some((false, 0)));
+    }
+
+    #[test]
+    fn oversized_legacy_in_flight_does_not_stall_deferred_mtu_shrink() {
+        let mut sender = Connection::new(Config::default(), 0);
+        let legacy_stream = sender.open_stream(Priority::Normal).expect("legacy stream");
+        let legacy_payload_len = sender.max_segment - STREAM_HEADER_LEN;
+        assert_eq!(sender.send_stream(0, legacy_stream, &vec![7; legacy_payload_len]), legacy_payload_len);
+        let mut out = vec![0; sender.config.max_packet_size];
+        let legacy_size = sender.poll_transmit(0, &mut out).expect("pre-cap packet");
+        assert!(legacy_size > 1100);
+        assert!(sender.next_stream().is_none());
+        assert!(!sender.try_set_send_packet_size(1100));
+
+        assert_eq!(sender.in_flight, 1);
+        assert_eq!(sender.send_progress(3_000_000).stalled_us, 0);
+        let retransmit_size = sender.poll_transmit(3_000_000, &mut out).expect("oversized retransmit");
+        assert!(retransmit_size > 1100);
+        assert_eq!(sender.send_progress(3_000_000).stalled_us, 0);
+
+        let fresh_stream = sender.open_stream(Priority::Normal).expect("fresh stream");
+        assert_eq!(sender.send_stream(3_000_000, fresh_stream, b"fresh"), 5);
+        assert_eq!(sender.send_progress(3_000_000).stalled_us, 0);
+        let fresh_size = sender.poll_transmit(3_000_000, &mut out).expect("capped packet");
+        assert!(fresh_size <= 1100);
+        assert_eq!(sender.send_progress(6_000_000).stalled_us, 3_000_000);
     }
 }

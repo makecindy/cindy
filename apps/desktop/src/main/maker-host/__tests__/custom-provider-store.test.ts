@@ -149,7 +149,9 @@ describe('custom provider updates through the runtime database proxy', () => {
       for (const model of saved) {
         const hasImage = imageIds.includes(model.id);
         expect(model.discoveredCost?.input).toBe(price);
-        expect(model.discoveredMetadata?.mode).toBe(hasImage ? 'image_generation' : undefined);
+        expect(model.discoveredMetadata?.mode).toBe(hasImage ? 'image_generation' : 'chat');
+        expect(provider.models.pi!.find(candidate => candidate.id === model.id)?.mode)
+          .toBe(hasImage ? 'image_generation' : 'chat');
         expect(model.discoveredMetadata?.modalities?.output).toEqual(hasImage ? ['text', 'image'] : ['text']);
       }
       return { complete: catalog.complete, imageIds };

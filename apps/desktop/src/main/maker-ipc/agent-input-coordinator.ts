@@ -205,6 +205,7 @@ import {
   isUncertainPeerDeliveryItem,
   isUncertainPeerSteerItem,
   normalizeAgentInputClearBoundaryMs,
+  resolveOrcaPeerHostNoticeClientId,
   stripUncertainPeerSteerState,
   parseAgentInputToolLoopDetails,
   projectionRetryText,
@@ -778,6 +779,7 @@ interface ActiveTurn {
   pendingSteerAcceptance?: Promise<boolean>;
   replyInputClientIds?: string[];
   deliveredInputs?: DeliveredTurnInput[];
+  completeSilentHandoffOnAcceptance?: (items: readonly AgentInputQueuedMessage[]) => void;
   provenanceComplete?: boolean;
   item: AgentInputQueuedMessage | null;
   bypassQueuePause?: boolean;
@@ -1872,6 +1874,30 @@ export class AgentInputCoordinator {
     return null;
   }
 
+  capturePendingSilentHandoff(
+    sessionId: string,
+    meta: { sessionTurnGeneration?: number; sessionInstanceId?: string },
+  ): ((persist: (clientId: string) => void) => void) | undefined {
+    const active = this.states.get(sessionId)?.activeTurn;
+    if (!active?.persisted || active.dispatchLifecycle !== 'sending' || active.stopped ||
+        this.isFencedStaleTerminal(sessionId, meta) ||
+        this.shouldIgnoreUnownedTerminal(active, meta, this.readObservedCurrentTurnTerminal(sessionId))) return;
+    const generation = active.vendorTurnGeneration ?? this.deps.getTurnGeneration?.(sessionId);
+    if (typeof generation === 'number' && typeof meta.sessionTurnGeneration === 'number' &&
+        meta.sessionTurnGeneration !== generation) return;
+    const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
+    const instanceId = readSessionInstanceId(runtime);
+    if (meta.sessionInstanceId && instanceId && meta.sessionInstanceId !== instanceId) return;
+    return persist => {
+      active.completeSilentHandoffOnAcceptance ??= items => {
+        if (runtime && this.deps.getTurnSessionIdentity?.(sessionId) !== runtime) return;
+        for (const item of items) {
+          if (classifyDeliveredTurnInputSource(item) === 'session') persist(item.clientId);
+        }
+      };
+    };
+  }
+
   getActiveTurnDeliveredInputs(
     sessionId: string,
     opts?: { vendorTurnGeneration?: number; sessionInstanceId?: string },
@@ -2216,7 +2242,7 @@ export class AgentInputCoordinator {
   }
 
   private isIsolatableUncertainItem(item: AgentInputQueuedMessage | null | undefined): boolean {
-    return isOrcaPeerDeliveryItem(item);
+    return isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null;
   }
 
   private collectIsolatableUncertainClientIds(
@@ -2224,6 +2250,12 @@ export class AgentInputCoordinator {
     out: Set<string>,
   ): void {
     this.collectPeerItemClientIds(item, out);
+    if (!item) return;
+    const reviewClientId = resolveOrcaPeerHostNoticeClientId(item);
+    if (reviewClientId) {
+      out.add(item.clientId);
+      out.add(reviewClientId);
+    }
   }
 
   private async finishSteerRetraction(sessionId: string, item: AgentInputQueuedMessage): Promise<void> {
@@ -2236,7 +2268,10 @@ export class AgentInputCoordinator {
     });
   }
 
-  private isUncertainPeerDeliveryRecovery(state: SessionInputState, recovery: NonNullable<AgentInputRecovery>): boolean {
+  private isUncertainPeerDeliveryRecovery(
+    state: SessionInputState,
+    recovery: NonNullable<AgentInputRecovery>,
+  ): boolean {
     if (recovery.kind === 'active-turn') {
       if (!this.deliveryUncertainRecoveries.has(recovery)) return false;
       const batch = this.persistedBatchFollowers.get(recovery.item);
@@ -10014,6 +10049,13 @@ export class AgentInputCoordinator {
       const result = await withRemoteSendDiagnosticScope(sendDiagnostic, () =>
         runCodexAccountReadRetry(codexReadRetryIdentity, send));
       if (isSendDispatched(result)) this.codexSharedLinkErrorSessions.delete(state);
+      const completeSilentHandoff = active.completeSilentHandoffOnAcceptance;
+      delete active.completeSilentHandoffOnAcceptance;
+      if (completeSilentHandoff && isSendDispatched(result) && !active.stopped &&
+          this.states.get(sessionId) === state && state.generation === active.generation &&
+          active.pendingTerminalEvent?.type !== 'error' && !this.boundObservedTerminalError(sessionId, active)) {
+        completeSilentHandoff(items);
+      }
       active.liveQuotaSendPending = false;
       clearAttachedStartupRemainingMs();
       const stoppedBeforePersist =
@@ -10332,7 +10374,9 @@ export class AgentInputCoordinator {
         }
         if (!active.stoppedByUser) this.recoverOrcaReportPreparation(sessionId, latest, head, err);
         this.emit(sessionId);
-        const uncertainPeerHead = deliveryUncertain && items.some((member) => isOrcaPeerDeliveryItem(member));
+        const uncertainPeerHead =
+          deliveryUncertain
+          && items.some((member) => isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null);
         if (
           !uncertainPeerHead &&
           !stopRequested &&
@@ -10360,7 +10404,7 @@ export class AgentInputCoordinator {
           }
         } else {
           for (const member of items) {
-            if (isOrcaPeerDeliveryItem(member)) {
+            if (isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null) {
               await Promise.resolve(this.deps.onPeerDeliveryUncertain?.(sessionId, member)).catch(() => undefined);
             }
           }
@@ -10415,7 +10459,9 @@ export class AgentInputCoordinator {
         this.notifyPersistedSendRejected(sessionId, errorMessage(err), head, recovering || switchingProvider);
       }
       this.emit(sessionId);
-      const uncertainPeerTurn = deliveryUncertain && items.some((member) => isOrcaPeerDeliveryItem(member));
+      const uncertainPeerTurn =
+        deliveryUncertain
+        && items.some((member) => isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null);
       if (switchingProvider) {
         this.notifyUsageLimitedTurnError(sessionId, head, errorMessage(err), { waitForSharedProvider: true });
       }
@@ -10444,7 +10490,7 @@ export class AgentInputCoordinator {
       }
       if (uncertainPeerTurn) {
         for (const member of items) {
-          if (isOrcaPeerDeliveryItem(member)) {
+          if (isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null) {
             await Promise.resolve(this.deps.onPeerDeliveryUncertain?.(sessionId, member)).catch(() => undefined);
           }
         }

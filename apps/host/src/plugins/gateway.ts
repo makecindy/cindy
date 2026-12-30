@@ -40,7 +40,10 @@ import { createMcpAppRevisionKeyStore } from '../../../desktop/src/main/secrets/
 import { MCP_APP_REVISION_KEY_STORAGE_KEY, customMcpSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
 import { createCustomMcpStore } from '../../../desktop/src/main/maker-host/custom-mcp-store.js';
 import { createCustomMcpRegistry } from '../../../desktop/src/main/mcp-integrations/custom-mcp-registry.js';
+import { appServerRevision } from '../../../desktop/src/main/mcp-apps/host.js';
 import { createAppServerProxyFactory } from '../../../desktop/src/main/mcp-apps/serverProxy.js';
+import type { CustomMcpConfig, CustomMcpInitializeIssue } from '../../../desktop/src/shared/customMcp.js';
+import { createHostCustomMcpOAuth } from './custom-mcp-oauth.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionFsSnapshot.js';
 import { getBotAuthorizationService } from '../../../desktop/src/main/maker-ipc/botAuthorizationService.js';
@@ -66,7 +69,16 @@ interface GatewayOptions {
   profileDir: string;
   ownerId: string;
   version: string;
-  credentials: { encrypt(value: string): string; decrypt(value: string): string; read(key: string): string | null };
+  credentials: {
+    encrypt(value: string): string;
+    decrypt(value: string): string;
+    read(key: string): string | null;
+    write?(key: string, value: string, assertCommit?: () => void): void;
+    remove?(key: string, assertCommit?: () => void): void;
+  };
+  openExternal?(url: string): Promise<void>;
+  onProfileHold?(listener: () => void): () => void;
+  onCustomMcpChanged?(): void;
   getSession(id: string): Session | undefined;
   restoreSession(id: string, assertCurrent: () => Promise<void>): Promise<Session>;
   fileConfirmation: GhostGrantConfirmBridge;
@@ -206,13 +218,59 @@ export function createHostPluginGateway(options: GatewayOptions) {
     runtime.assertCurrent();
     return options.credentials.read(`owner_${dataOwnerStorageKey(options.ownerId)}_${customMcpSecretStorageKey(id)}`);
   };
+  const assertWritable = () => {
+    runtime.assertCurrent();
+    options.assertWritable?.();
+  };
+  const assertOwnerDbCurrent = () => {
+    runtime.assertCurrent();
+    if (!database || database !== getCurrentDbClientSnapshot()) throw new Error('MCP_APP_OWNER_CHANGED');
+  };
+  const initializeIssues = new WeakMap<object, { owner: object; revision: string; issue: CustomMcpInitializeIssue }>();
+  const readInitializeIssue = (id: string): CustomMcpInitializeIssue | undefined => {
+    if (!runtime.current() || !database || database !== getCurrentDbClientSnapshot()) return undefined;
+    const registration = apps.appServerRegistration(id);
+    const entry = registration && initializeIssues.get(registration);
+    if (!entry || entry.owner !== database) return undefined;
+    const config = apps.readAppServer(id);
+    if (config && appServerRevision(config) === entry.revision) return entry.issue;
+    initializeIssues.delete(registration);
+    return undefined;
+  };
+  const customOAuth = createHostCustomMcpOAuth({
+    ownerId: options.ownerId,
+    credentials: options.credentials,
+    readCustomMcpToken,
+    getCustomMcpServer: (id) => customStore.getCustomMcpServer(id),
+    openExternal: options.openExternal,
+    isCurrent: () => runtime.current() && Boolean(database && database === getCurrentDbClientSnapshot()),
+    assertCurrent: assertOwnerDbCurrent,
+    isProfileHeld: () => options.isProfileHeld?.() === true,
+    profileHoldGeneration: () => options.profileHoldGeneration?.() ?? 0,
+    assertWritable,
+    onProfileHold: options.onProfileHold,
+    onRelogin: options.onCustomMcpChanged,
+  });
   const custom = createCustomMcpRegistry({
     ...apps,
     listCustomMcpServers: async () => {
       const configs = await customStore.listCustomMcpServers(); runtime.assertCurrent(); return configs;
     },
+    oauth: customOAuth.oauthFor,
     readCustomMcpToken,
-    createAppServerProxy: createAppServerProxyFactory(apps),
+    createAppServerProxy: createAppServerProxyFactory({
+      ...apps,
+      reportInitialize(owner, registration, id, revision, issue) {
+        if (!registration || apps.appServerRegistration(id) !== registration) return;
+        const previous = initializeIssues.get(registration);
+        if (issue) {
+          if (previous?.owner === owner && previous.revision === revision
+              && previous.issue.category === issue.category && previous.issue.httpStatus === issue.httpStatus) return;
+          initializeIssues.set(registration, { owner, revision, issue });
+        } else if (!initializeIssues.delete(registration)) return;
+        if (runtime.current()) options.onCustomMcpChanged?.();
+      },
+    }),
   });
   const registry = createPluginAppRegistry(apps.replacePluginAppServers);
   const key = `owner_${dataOwnerStorageKey(options.ownerId)}_${MCP_APP_REVISION_KEY_STORAGE_KEY}`;
@@ -225,10 +283,6 @@ export function createHostPluginGateway(options: GatewayOptions) {
   const onPluginInteraction = (id: string) => runtime.recordPluginCall(id, 'interaction');
   const currentOwner = () => runtime.current() ? getCurrentDbClientSnapshot() ?? undefined : undefined;
   const readHostUi: HostPluginWindowAppsPorts['readHostUi'] = id => registry.readPluginHostUi(id) ?? undefined;
-  const assertWritable = () => {
-    runtime.assertCurrent();
-    options.assertWritable?.();
-  };
   const windowApps = createHostPluginWindowApps({
     onPluginInteraction,
     service: () => service,
@@ -282,7 +336,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
     createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
       (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId));
   const enterpriseMedia = createHostEnterpriseMediaGate({
-    invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
+    invoke: (request, context, sessionId, resolveOptions) =>
+      callCindyMedia(request, context, sessionId, undefined, undefined, resolveOptions),
     readBinding: (invocationId, context) => readMediaInvocationBinding(invocationId, context),
     enterprise: hostEnterpriseMedia,
     captureWriter: () => captureHostMediaWriter(() => options.profileHoldGeneration?.() ?? 0),
@@ -432,6 +487,16 @@ export function createHostPluginGateway(options: GatewayOptions) {
       },
       refreshCustomMcpProviders: () => trackGatewayOp(() => custom.refreshCustomMcpProviders()),
       readCustomMcpToken,
+      oauthState: (config: CustomMcpConfig) => customOAuth.oauthState(config),
+      readInitializeIssue,
+      authorizeMcp: (request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal) => {
+        options.maintenance?.assertAccepting();
+        return trackGatewayOp(() => customOAuth.authorizeMcp(request, signal));
+      },
+      forgetMcpOAuth: (id: string, next?: CustomMcpConfig) => {
+        options.maintenance?.assertAccepting();
+        customOAuth.forgetMcpOAuth(id, next);
+      },
     },
     async prepareMcpProviders(providers: McpProvider[]) {
       return trackGatewayOp(async () => {
@@ -477,6 +542,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
       unbindPageViews();
       let ok = false;
       try {
+        customOAuth.close();
         await host.reset();
         custom.resetCustomMcpRegistry();
         revisionKey.clear();
