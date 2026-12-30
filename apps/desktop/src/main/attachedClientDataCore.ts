@@ -156,7 +156,11 @@ function ensureIsolatedChildDir(
     throw recoveryFailure('DIRECTORY');
   }
   if (!existing) {
-    mkdirSync(target, { mode: 0o700 });
+    try {
+      mkdirSync(target, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw error;
+    }
   }
   const verified = verifyOwnedRealDirectory(target, true);
   if (
