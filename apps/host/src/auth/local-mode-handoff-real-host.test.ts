@@ -95,8 +95,10 @@ async function launchRealHost(
 ): Promise<SpawnedRealHost> {
   const homeDir = path.join(profileDir, 'home');
   const appDataDir = path.dirname(path.dirname(profileDir));
+  const importSource = path.join(appDataDir, 'legacy-import');
   const endpointsDir = path.join(profileDir, 'endpoints');
   fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(importSource, { recursive: true, mode: 0o700 });
   fs.mkdirSync(endpointsDir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(
     path.join(endpointsDir, 'endpoint.global.json'),
@@ -120,6 +122,7 @@ async function launchRealHost(
     CINDY_HOST_DATA_DIR: profileDir,
     CINDY_HOST_APP_DATA_DIR: appDataDir,
     CINDY_HOST_ENDPOINT_DIR: endpointsDir,
+    CINDY_TEST_MAINT_IMPORT_SOURCE: importSource,
     CINDY_HOST_KEYRING_APPLICATION: `cindy-local-handoff-${randomUUID()}`,
     CINDY_HOST_PORT: '0',
     CINDY_HOST_REGION: 'global',
@@ -170,8 +173,8 @@ async function launchRealHost(
           if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
         }),
         exited,
-        // real-wait: bounded grace period for HTTP stop before sending SIGTERM
         new Promise<void>((resolve) => {
+          // real-wait: bounded grace period for HTTP stop before sending SIGTERM
           const tmr = setTimeout(() => {
             if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
             resolve();
@@ -182,8 +185,8 @@ async function launchRealHost(
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
       await Promise.race([
         exited,
-        // real-wait: bounded wait for child exit after SIGTERM/SIGKILL
         new Promise<void>((resolve) => {
+          // real-wait: bounded wait for child exit after SIGTERM/SIGKILL
           const tmr = setTimeout(() => {
             if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
             resolve();

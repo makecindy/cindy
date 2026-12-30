@@ -6,7 +6,12 @@ import {
   copyGuestOwnerFiles,
   discardGuestOwnerFileCopies,
   forgetGuestOwnerFileCopies,
+  type GuestAdoptionFileSelection,
 } from '../../../desktop/src/main/guestAdoptionFiles.js';
+import {
+  isGuestAdoptionTargetDbEmpty,
+  type GuestAdoptionDbSelection,
+} from '../../../desktop/src/main/localDb/guestAdoptionSnapshot.js';
 import {
   adoptLocalProfileDatabase,
   createProductionLocalProfileDataMigrationDeps,
@@ -22,7 +27,7 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/p
 import { readAtomicFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 
 const GUEST_ADOPTION_RECORD_FILE = 'guest-adoption.json';
-const FULL_OWNER_FILE_SELECTION = { projects: true, memory: true, partners: true } as const;
+const FULL_OWNER_FILE_SELECTION: GuestAdoptionFileSelection = { projects: true, memory: true, partners: true };
 
 export type HostLocalProfileAdoptionResult =
   | LocalProfileDataMigrationResult
@@ -35,6 +40,7 @@ export interface AdoptHostLocalProfileOptions {
   readonly assertWritable: () => void;
   readonly adoptProviderKeys?: boolean;
   readonly migrationFs?: LocalProfileDataMigrationFs;
+  readonly isDbEmpty?: (targetDb: string) => boolean;
   readonly copyOwnerFiles?: typeof copyGuestOwnerFiles;
   readonly discardOwnerFiles?: typeof discardGuestOwnerFileCopies;
   readonly forgetOwnerFiles?: typeof forgetGuestOwnerFileCopies;
@@ -115,6 +121,7 @@ export async function adoptHostLocalProfileForCloudOwner(
   const copyFiles = options.copyOwnerFiles ?? copyGuestOwnerFiles;
   const discardFiles = options.discardOwnerFiles ?? discardGuestOwnerFileCopies;
   const forgetFiles = options.forgetOwnerFiles ?? forgetGuestOwnerFileCopies;
+  const checkDbEmpty = options.isDbEmpty ?? isGuestAdoptionTargetDbEmpty;
 
   assertWritable();
 
@@ -123,6 +130,27 @@ export async function adoptHostLocalProfileForCloudOwner(
   if (existingRecord?.status === 'declined' || existingRecord?.status === 'skipped') {
     return { status: 'skipped-by-record' };
   }
+
+  const recordedSelection =
+    existingRecord?.status === 'adopting' && existingRecord.selection ? existingRecord.selection : undefined;
+  const fileSelection: GuestAdoptionFileSelection = recordedSelection
+    ? {
+        projects: recordedSelection.projects,
+        memory: recordedSelection.memory,
+        partners: recordedSelection.partners,
+      }
+    : FULL_OWNER_FILE_SELECTION;
+  const dbSelection: GuestAdoptionDbSelection | undefined = recordedSelection
+    ? {
+        tasks: recordedSelection.tasks,
+        projects: recordedSelection.projects,
+        schedules: recordedSelection.schedules,
+        partners: recordedSelection.partners,
+        customProviders: recordedSelection.customProviders,
+      }
+    : undefined;
+  const adoptProviderKeys =
+    options.adoptProviderKeys !== false && (recordedSelection ? recordedSelection.customProviders : true);
 
   const claim = readLocalProfileDataOwner({ userDataDir, dbFilePrefix });
   if (claim.status === 'claimed' && claim.ownerId !== normalizedOwnerId) {
@@ -159,21 +187,24 @@ export async function adoptHostLocalProfileForCloudOwner(
     return { status: 'no-local-db' };
   }
 
+  let replaceEmptyTarget = false;
   if (targetExists && !pendingPublication) {
-    assertWritable();
-    const result = await adoptLocalProfileDatabase(normalizedOwnerId, guardedDeps);
-    if (
-      result.status === 'target-exists' &&
-      claim.status === 'claimed' &&
-      claim.ownerId === normalizedOwnerId &&
-      isWritable(assertWritable)
-    ) {
-      await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);
+    if (!sourceExists && !sourceSidecarExists) {
+      if (claim.status === 'claimed' && claim.ownerId === normalizedOwnerId && isWritable(assertWritable)) {
+        await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);
+      }
+      return { status: 'no-local-db' };
     }
-    return result;
+    replaceEmptyTarget = sourceExists && checkDbEmpty(targetDb);
+    if (!replaceEmptyTarget) {
+      if (claim.status === 'claimed' && claim.ownerId === normalizedOwnerId && isWritable(assertWritable)) {
+        await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);
+      }
+      return { status: 'target-exists' };
+    }
   }
 
-  if (sourceExists && claim.status === 'unclaimed' && options.adoptProviderKeys !== false) {
+  if (sourceExists && claim.status === 'unclaimed' && adoptProviderKeys) {
     assertWritable();
     const reservation = reserveLocalProfileDataOwnerDetailed(
       normalizedOwnerId,
@@ -190,13 +221,17 @@ export async function adoptHostLocalProfileForCloudOwner(
   }
 
   let copiedOwnerFiles = false;
-  if (sourceExists && fs.existsSync(ownerScopedPath(userDataDir, LOCAL_PROFILE_DATA_OWNER_ID))) {
+  if (
+    sourceExists &&
+    (fileSelection.projects || fileSelection.memory || fileSelection.partners) &&
+    fs.existsSync(ownerScopedPath(userDataDir, LOCAL_PROFILE_DATA_OWNER_ID))
+  ) {
     assertWritable();
     await copyFiles(
       userDataDir,
       LOCAL_PROFILE_DATA_OWNER_ID,
       normalizedOwnerId,
-      FULL_OWNER_FILE_SELECTION,
+      fileSelection,
       assertWritable,
     );
     copiedOwnerFiles = true;
@@ -204,7 +239,10 @@ export async function adoptHostLocalProfileForCloudOwner(
   }
 
   assertWritable();
-  const result = await adoptLocalProfileDatabase(normalizedOwnerId, guardedDeps);
+  const result = await adoptLocalProfileDatabase(normalizedOwnerId, guardedDeps, {
+    ...(dbSelection ? { selection: dbSelection } : {}),
+    ...(replaceEmptyTarget ? { replaceEmptyTarget: (candidate) => checkDbEmpty(candidate) } : {}),
+  });
   if (result.status === 'adopted' || result.status === 'target-exists') {
     if (copiedOwnerFiles && isWritable(assertWritable)) {
       await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);

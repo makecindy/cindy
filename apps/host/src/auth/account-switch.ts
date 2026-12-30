@@ -512,7 +512,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
           commitOwner,
         });
       });
-      await deps.persistCloudSessionMode?.();
     };
 
     const restoreSessionRecordToPrevious = async (): Promise<void> => {
@@ -643,6 +642,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         deps.publishAuthChanged();
         throw new HostAccountError(reason, 409);
       }
+      await deps.persistCloudSessionMode?.();
       deps.clearUnavailable();
       deps.resumeOwnerRequests?.();
       deps.clearEvents();
@@ -693,6 +693,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       if (commitPhase?.kind === 'committed-next') {
         try {
           await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
+          await deps.persistCloudSessionMode?.();
           deps.clearUnavailable();
           outcome = { kind: 'success' };
         } catch (openError) {

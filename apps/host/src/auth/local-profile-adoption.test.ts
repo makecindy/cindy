@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createBetterSqliteDatabase } from '../../../desktop/src/main/localDb/betterSqliteFactory.js';
 import { dataOwnerStorageKey, ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import {
@@ -366,7 +366,7 @@ test('slow-fs: mid-adoption hold stops writes and retry completes cleanly under 
   `;
   const { stderr } = await execFileAsync(
     process.execPath,
-    ['--import', 'tsx', '--import', slowFsLoader, '--input-type=module', '-e', script],
+    ['--import', 'tsx', '--import', pathToFileURL(slowFsLoader).href, '--input-type=module', '-e', script],
     {
       cwd: hostDir,
       env: {
@@ -382,4 +382,183 @@ test('slow-fs: mid-adoption hold stops writes and retry completes cleanly under 
   const trace = JSON.parse(fs.readFileSync(traceFile, 'utf8')) as { first?: number[]; seed?: number };
   assert.ok(Array.isArray(trace.first) && trace.first.some((ms) => ms > 0), 'expected positive slow-fs delay');
   t.diagnostic(`slow-fs local-profile-adoption seed=${trace.seed} ops=${trace.first.length}`);
+});
+
+test('existing non-empty cloud DB skips adoption without claiming local-v1 for other accounts', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-no-claim-');
+  const existingTarget = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-existing');
+  const db = createBetterSqliteDatabase(existingTarget);
+  try {
+    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL); INSERT INTO sessions (id, title) VALUES ('cloud-1', 'Existing Cloud');`);
+  } finally {
+    db.close();
+  }
+
+  const first = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-existing',
+    assertWritable: () => {},
+  });
+  assert.equal(first.status, 'no-local-db');
+
+  seedLocalProfileData(profileDir);
+  const second = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-existing',
+    assertWritable: () => {},
+  });
+  assert.equal(second.status, 'target-exists');
+
+  const markerPath = `${localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, LOCAL_PROFILE_DATA_OWNER_ID)}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`;
+  assert.equal(fs.existsSync(markerPath), false);
+
+  const other = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-new-owner',
+    assertWritable: () => {},
+  });
+  assert.equal(other.status, 'adopted');
+  const newDb = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-new-owner');
+  assert.deepEqual(readSessions(newDb), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
+});
+
+test('schema-only empty cloud DB adopts local DB and owner files instead of skipping', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-empty-target-');
+  seedLocalProfileData(profileDir);
+  const emptyTarget = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-empty');
+  const db = createBetterSqliteDatabase(emptyTarget);
+  try {
+    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);`);
+  } finally {
+    db.close();
+  }
+
+  const result = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-empty',
+    assertWritable: () => {},
+  });
+  assert.equal(result.status, 'adopted');
+  assert.deepEqual(readSessions(emptyTarget), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
+  const cloudOwnerDir = ownerScopedPath(profileDir, 'cloud-empty');
+  assert.equal(fs.existsSync(path.join(cloudOwnerDir, 'user-memory', 'pref.md')), true);
+});
+
+test('resuming an interrupted adopting record honors its recorded partial selection', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-partial-resume-');
+  seedLocalProfileData(profileDir);
+  const cloudOwnerDir = ownerScopedPath(profileDir, 'cloud-partial');
+  fs.mkdirSync(cloudOwnerDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(cloudOwnerDir, 'guest-adoption.json'),
+    JSON.stringify({
+      status: 'adopting',
+      decidedAt: Date.now(),
+      selection: {
+        tasks: true,
+        projects: false,
+        schedules: false,
+        memory: false,
+        partners: false,
+        customProviders: false,
+        nativeSubscriptions: false,
+      },
+    }),
+    'utf8',
+  );
+
+  const result = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-partial',
+    assertWritable: () => {},
+  });
+  assert.equal(result.status, 'adopted');
+  const cloudDb = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-partial');
+  assert.deepEqual(readSessions(cloudDb), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
+  const db = createBetterSqliteDatabase(cloudDb, { readonly: true, fileMustExist: true });
+  try {
+    const providerRows = db.prepare('SELECT id FROM custom_providers').all();
+    assert.deepEqual(providerRows, []);
+  } finally {
+    db.close();
+  }
+  assert.equal(fs.existsSync(path.join(cloudOwnerDir, 'user-memory', 'pref.md')), false);
+  assert.equal(fs.existsSync(path.join(cloudOwnerDir, 'bots', 'bot-local-1', 'config.json')), false);
+});
+
+test('failed cloud activation from signed-out/local state does not overwrite app-session.json to cloud', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-rollback-mode-');
+  const sessionPath = path.join(profileDir, 'app-session.json');
+  fs.writeFileSync(sessionPath, JSON.stringify({ activeMode: 'local' }), 'utf8');
+  const records = new Map<string, string>();
+  let activateCalls = 0;
+  let persistCloudCalls = 0;
+  const switcher = createHostAccountSwitcher({
+    userDataDir: profileDir,
+    packageRegion: 'global',
+    getDeviceId: () => 'dev-1',
+    openStore: async () => ({
+      read: (key) => records.get(key) ?? null,
+      write: (key, value) => { records.set(key, value); },
+      remove: (key) => { records.delete(key); },
+    }),
+    withVaultLock: (task) => task(),
+    createAuthClient: () => { throw new Error('unexpected auth client'); },
+    isProfileHeld: () => false,
+    isLogoutInFlight: () => false,
+    isLoginCommitSealed: () => false,
+    hasActiveRuntime: () => false,
+    hasRunningTurns: () => false,
+    getCurrentAccount: () => null,
+    readProjectionBoundaryState: () => null,
+    runBoundary: async (steps) => {
+      await steps.beforeDispose?.();
+      await steps.dispose();
+      const result = await steps.afterDispose();
+      return { result, errors: [] };
+    },
+    beforeDispose: async () => {},
+    disposeRuntime: async () => {},
+    activateRuntime: async () => {
+      activateCalls += 1;
+      throw new Error('OPEN_CLOUD_DB_FAILED');
+    },
+    reopenPreviousRuntime: async () => {},
+    commitVolatileCloud: () => {},
+    persistCloudSessionMode: () => {
+      persistCloudCalls += 1;
+      persistHostSessionMode(profileDir, null, 'cloud', () => {});
+    },
+    enterErrorState: () => {},
+    clearUnavailable: () => {},
+    clearEvents: () => {},
+    publishAuthChanged: () => {},
+    commitOwner: async (fn) => fn(async (options) => options.commit()),
+    reconcileOwner: async () => ({ reconciled: true }),
+  });
+
+  await assert.rejects(() => switcher.adoptCompletedLogin({
+    realm: 'global',
+    accountRefreshToken: 'refresh-1',
+    outcome: {
+      status: 'ok',
+      accessToken: 'access-1',
+      refreshToken: 'refresh-1',
+      membership: {
+        id: 'cloud-owner-fail',
+        kind: 'personal',
+        role: 'owner',
+        displayName: 'Cloud User',
+        email: 'cloud@example.test',
+        avatarUrl: null,
+        orgId: null,
+        orgName: null,
+        orgLogoUrl: null,
+      },
+    },
+  }));
+
+  assert.equal(activateCalls, 1);
+  assert.equal(persistCloudCalls, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(sessionPath, 'utf8')), { activeMode: 'local' });
 });

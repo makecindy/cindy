@@ -7376,7 +7376,7 @@ server.listen(PORT, '127.0.0.1', async () => {
       throw new Error('Unable to adopt the signed-in Host account');
     }
     await ensureRuntime(owner);
-    if (resolved.mode === 'local') { authClosed = true; return; }
+    if (resolved.mode === 'local') return;
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
