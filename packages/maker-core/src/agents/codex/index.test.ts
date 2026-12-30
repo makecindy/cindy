@@ -36165,6 +36165,395 @@ describe('CodexAgent plan mode', () => {
 
     await session.close();
   });
+
+  it('clears execution plan mode when a plan turn receives a terminal error notification before turnCompleted(failed)', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-terminal-error-before-failed',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const session = new Session({
+      id: 'session-plan-terminal-error-before-failed',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+    await session.send('make a plan', { planMode: true });
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'upstream 500' },
+    });
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'failed', error: { message: 'upstream 500' } },
+    });
+    await Promise.resolve();
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    await session.send('normal work', { planMode: false });
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    const [, normalParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+    expect(normalParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await Promise.resolve();
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+
+    await session.send('follow-up without explicit plan flag');
+    const [, followUpParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+    expect(followUpParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await session.close();
+  });
+
+  it('clears execution plan mode when a plan turn is stopped while turn/start is in flight', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? firstTurnStart.promise : { turn: { id: `turn-${turnSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-stop-during-turn-start',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    const ac = new AbortController();
+    const sendPromise = handle.send(
+      { type: 'user', content: 'make a plan' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    ac.abort();
+    await handle.abort();
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(sendPromise).rejects.toThrow(/Codex send cancelled before acceptance/i);
+
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'interrupted' },
+    });
+    await Promise.resolve();
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.send({ type: 'user', content: 'normal message after stop' });
+    const [, nextParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+    expect(nextParams.collaborationMode?.mode).not.toBe('plan');
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.close();
+  });
+
+  it('clears execution plan mode on upstream idle timeout and transport disconnect during a plan turn', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('XDT_CODEX_IDLE_TIMEOUT_MS', '60000');
+    try {
+      const timeoutAgent = new CodexAgent(createDeps());
+      const timeoutHost = installFakeHost(timeoutAgent, (method) => {
+        if (method === Method.TurnStart) return { turn: { id: 'turn-1' } };
+        if (method === Method.TurnInterrupt) return {};
+        return undefined;
+      });
+      const timeoutHandle = await startPlanSession(timeoutAgent, timeoutHost, 'session-plan-idle-timeout');
+      const timeoutHandlers = timeoutHost.getThreadHandlers();
+      if (!timeoutHandlers) throw new Error('expected thread handlers');
+
+      await timeoutHandle.send({ type: 'user', content: 'make a plan' });
+      timeoutHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      expect(timeoutHandle.getExecutionPlanMode?.()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(timeoutHandle.getPlanMode?.()).toBe(false);
+      expect(timeoutHandle.getExecutionPlanMode?.()).toBe(false);
+
+      await timeoutHandle.close();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+
+    const transportAgent = new CodexAgent(createDeps());
+    const transportHost = installTurnHost(transportAgent);
+    const transportHandle = await startPlanSession(transportAgent, transportHost, 'session-plan-transport-error');
+    const transportHandlers = transportHost.getThreadHandlers();
+    if (!transportHandlers) throw new Error('expected thread handlers');
+
+    await transportHandle.send({ type: 'user', content: 'make a plan' });
+    transportHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    expect(transportHandle.getExecutionPlanMode?.()).toBe(true);
+
+    transportHandlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: '',
+      willRetry: false,
+      scope: 'transport',
+      error: { message: 'transport disconnected' },
+    });
+    expect(transportHandle.getPlanMode?.()).toBe(false);
+    expect(transportHandle.getExecutionPlanMode?.()).toBe(false);
+
+    await transportHandle.close();
+  });
+
+  it('keeps execution plan mode active across retrying errors, pending plan review, and plan revisions', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-retrying-and-review');
+    const firstReview = deferred<InteractionDecision>();
+    const secondReview = deferred<InteractionDecision>();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return reviewCount === 1 ? firstReview.promise : secondReview.promise;
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    await handle.send({ type: 'user', content: 'make a plan' });
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: true,
+      error: { message: 'Reconnecting... 1/5' },
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      item: { type: 'plan', id: 'turn-1-plan', text: '1. draft plan' },
+    } as never);
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    firstReview.resolve({ kind: 'plan_review', behavior: 'deny', reason: 'Add rollback steps' });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+    const [, revisionParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+    expect(revisionParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    runPlanTurn(host, 'turn-2', '1. revised plan\n2. rollback');
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(2);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    secondReview.resolve({ kind: 'plan_review', behavior: 'allow' });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(3);
+    });
+    const [, implParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+    expect(implParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.close();
+  });
+
+  it('keeps execution plan mode during scheduled overload replay retry and clears it when stopped', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps());
+      const host = installTurnHost(agent);
+      const handle = await startPlanSession(agent, host, 'session-plan-overload-retry');
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      await handle.send({ type: 'user', content: 'make a plan' });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: {
+          message: 'The server is overloaded',
+          codexErrorInfo: 'serverOverloaded',
+        },
+      });
+      handlers.turnCompleted?.({
+        threadId: 'start-thread-id',
+        turn: { id: 'turn-1', status: 'failed' },
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+      await handle.abort();
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears execution plan mode when stopping during a pending plan review', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-abort-during-review');
+    const pendingDecision = deferred<InteractionDecision>();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return pendingDecision.promise;
+    });
+
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. draft plan');
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    await handle.abort();
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    pendingDecision.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+
+    await handle.close();
+  });
+
+  it('preserves armed plan selection under preservePlanMode when a plan turn fails or is cancelled before acceptance', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-preserve-on-failure');
+    const seen: AgentEvent[] = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'upstream 500' },
+    });
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'failed', error: { message: 'upstream 500' } },
+    });
+    await Promise.resolve();
+
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    await handle.send(
+      { type: 'user', content: 'normal send while composer plan stays armed' },
+      { planMode: false, preservePlanMode: true },
+    );
+    const [, normalParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+    expect(normalParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    const [, composerPlanParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+    expect(composerPlanParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+
+    await handle.close();
+
+    const cancelTurnStart = deferred<{ turn: { id: string } }>();
+    let cancelTurnSeq = 0;
+    const cancelAgent = new CodexAgent(createDeps());
+    const cancelHost = installFakeHost(cancelAgent, (method) => {
+      if (method === Method.TurnStart) {
+        cancelTurnSeq += 1;
+        return cancelTurnSeq === 1 ? cancelTurnStart.promise : { turn: { id: `turn-${cancelTurnSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const cancelHandle = await startPlanSession(cancelAgent, cancelHost, 'session-plan-preserve-cancel-start');
+    const ac = new AbortController();
+    const pendingSend = cancelHandle.send(
+      { type: 'user', content: 'retried plan cancelled before acceptance' },
+      { planMode: true, preservePlanMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(cancelHost)).toHaveLength(1);
+    });
+    ac.abort();
+    cancelTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(pendingSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+
+    expect(cancelHandle.getPlanMode?.()).toBe(true);
+    expect(cancelHandle.getExecutionPlanMode?.()).toBe(false);
+
+    await cancelHandle.send({ type: 'user', content: 'resent plan message' });
+    const [, resendParams] = turnStartCalls(cancelHost)[1] as [string, { collaborationMode?: { mode?: string } }];
+    expect(resendParams.collaborationMode?.mode).toBe('plan');
+    expect(cancelHandle.getPlanMode?.()).toBe(false);
+
+    await cancelHandle.close();
+  });
 });
 
 describe('CodexAgent upstream-response-idle watchdog', () => {

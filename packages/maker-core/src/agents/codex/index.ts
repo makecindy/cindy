@@ -4455,6 +4455,7 @@ assertRouteCurrent();
           data: { requestId, reason, resolvedAs: 'deny' }, source: 'codex' });
       }
       claim.requestIds.clear();
+      if (!overloadRetryPending()) clearPlanCycleState();
       return claim;
     };
     const interactionCanFinish = (claim: InteractionContinuationClaim): boolean =>
@@ -5428,13 +5429,16 @@ assertRouteCurrent();
     let threadTouchedPlanMode = false;
     let planModeDefaultMarkerNeeded = false;
     let proposedPlanText: string | null = null;
-    const endPlanCycleAfterPreStartFailure = (reason: string): void => {
-      if (!planCycleActive) return;
+    function clearPlanCycleState(clearPendingTurnStart = false): void {
+      proposedPlanText = null;
       planCycleActive = false;
       planCyclePreserveArmed = false;
-      proposedPlanText = null;
       currentTurnPlanModeActive = false;
-      pendingTurnStartPlanMode = null;
+      if (clearPendingTurnStart) pendingTurnStartPlanMode = null;
+    }
+    const endPlanCycleAfterPreStartFailure = (reason: string): void => {
+      if (!planCycleActive) return;
+      clearPlanCycleState(true);
       log.debug(`${reason} during plan cycle — plan cycle ends`);
     };
     let planReviewSeq = 0;
@@ -6813,6 +6817,7 @@ assertRouteCurrent();
       mcpRecoveryAbort?.abort();
       finishManualCompact(new Error(reason));
       cancelInteractionContinuation(reason);
+      clearPlanCycleState(true);
       translatorRt.samplingSegments.clear();
       resetCodexGenerationTiming(translatorRt);
       clearReconnectStall();
@@ -8787,6 +8792,7 @@ assertRouteCurrent();
       if (closed || continuationClaim.settled) return;
       if (decision.kind !== 'plan_review') {
         log.warn('plan review got mismatched decision', { decKind: decision.kind });
+        clearPlanCycleState();
         finishInteractionWithoutFollowUp(requestId);
         return;
       }
@@ -9874,6 +9880,7 @@ assertRouteCurrent();
         terminalErroredTurnIds.add(pendingTurnId);
         markInFlightStartsTerminallySettled();
         quarantineAllInFlightStarts();
+        clearPlanCycleState(true);
         resetUpstreamIdleForTurnEnd();
         eventQueue.push({
           type: 'status',
@@ -11675,6 +11682,7 @@ assertRouteCurrent();
           ownsSession: sendGeneration === state.sendGen,
         });
         discardOverloadRetry('HTTP recovery retry failed');
+        clearPlanCycleState();
         eventQueue.push({
           type: 'error',
           data: {
@@ -12064,6 +12072,9 @@ assertRouteCurrent();
       });
 
       if (suppressTerminalUi) {
+        if (!overloadRetryPending()) {
+          clearPlanCycleState();
+        }
         if (unsettledBeforeEndTurn.length > 0) {
           emitCodexUsageReceipt(
             unsettledBeforeEndTurn,
@@ -12106,10 +12117,7 @@ assertRouteCurrent();
       );
 
       if (turn.status === 'failed' || turn.status === 'interrupted') {
-        proposedPlanText = null;
-        planCycleActive = false;
-        planCyclePreserveArmed = false;
-        currentTurnPlanModeActive = false;
+        clearPlanCycleState();
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
@@ -12427,6 +12435,7 @@ assertRouteCurrent();
       if (closed || overloadRetry !== state) return false;
       discardOverloadRetry(`settle:${opts.reason}`);
       teardownActiveTurnForCancellation(opts.reason);
+      clearPlanCycleState(true);
       markInFlightStartsTerminallySettled();
       quarantineAllInFlightStarts();
       log.info(opts.logMessage, {
@@ -12481,6 +12490,7 @@ assertRouteCurrent();
       if (input?.origin.kind !== 'desktop' || !input.rawChannelText?.trim()) return;
       if (sendOpts?.[ASYNC_QUESTION_ANSWER] || !isAutoReviewNewUserInput(sendOpts)) return;
       discardOverloadRetry('desktop steer during capacity backoff');
+      clearPlanCycleState();
       emitCancelledProductDone();
     };
 
@@ -12607,6 +12617,7 @@ assertRouteCurrent();
           quarantineTurnsAfterStartFailure('overload retry turn/start failed', {
             ownsSession: sendGeneration === state.sendGen,
           });
+          clearPlanCycleState();
           eventQueue.push({
             type: 'error',
             data: { message: `turn/start retry failed: ${String(error)}`, isTerminal: true },
@@ -12693,6 +12704,7 @@ assertRouteCurrent();
         attempt: state.attempt,
         threadId,
       });
+      clearPlanCycleState();
       eventQueue.push({
         type: 'error',
         data: {
@@ -12783,6 +12795,7 @@ assertRouteCurrent();
           terminalDescendantTurnIds.clear();
           descendantUsageStateByThread.clear();
           subagentLiveCards.clear();
+          clearPlanCycleState(true);
           stopActiveRolloutPlanFallback();
           resetUpstreamIdleForTurnEnd();
           log.info('idle Codex session invalidated by forced host retirement', { threadId });
@@ -12814,8 +12827,7 @@ assertRouteCurrent();
         currentTurnId = null;
         isTurnInFlight = false;
         isTurnStartPending = false;
-        currentTurnPlanModeActive = false;
-        pendingTurnStartPlanMode = null;
+        clearPlanCycleState(true);
         const retiredUnsettledUsage = takeUnsettledTurnUsage(retiredTurnId);
 
         eventQueue.push({
@@ -13819,6 +13831,7 @@ assertRouteCurrent();
         isTurnInFlight = false;
         currentTurnId = null;
         if (!wasTurnRunning) return;
+        clearPlanCycleState(targetsPendingTurn);
         revokeOverloadRetryOnTerminalSettle('terminal error notification');
         cancelActiveYieldContinuation('terminal error');
         eventQueue.push({
@@ -13866,6 +13879,7 @@ assertRouteCurrent();
       mcpRecoveryAbort?.abort();
       finishManualCompact(new Error('Codex session closed during compaction'));
       cancelInteractionContinuation('session_closed', true);
+      clearPlanCycleState(true);
       translatorRt.samplingSegments.clear();
       resetCodexGenerationTiming(translatorRt);
       clearReconnectStall();
@@ -14577,6 +14591,9 @@ assertRouteCurrent();
           if (reviewGeneration === mySendGen) reviewGeneration = undefined;
           if ((!initialStartSettledOk || !receiptTurn) && reviewEvent === observeReview) reviewEvent = undefined;
           endTurnStart(initialStartSeq);
+          if (!initialStartSettledOk && turnStartsInPlanMode) {
+            endPlanCycleAfterPreStartFailure('turn/start did not settle');
+          }
           pendingTurnStartPlanMode = null;
           flushDeferredTerminalTurnCompletionsIfIdle();
           const armedState = overloadRetry;
