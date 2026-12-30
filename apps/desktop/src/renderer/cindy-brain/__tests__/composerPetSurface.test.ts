@@ -80,6 +80,35 @@ it('only sends relative coordinates and coalesces pointer moves without exposing
   disconnect();
 });
 
+it('treats the group pane and detached pet hit area as one pointer region', () => {
+  const { pet, surface, send, pointer, disconnect } = fixture({ requireAnchor: true });
+  const pane = document.createElement('main');
+  pane.dataset.petBounds = '';
+  const thread = document.createElement('aside');
+  pet.closest('[data-pet-bounds]')!.append(pane, thread);
+  surface.anchor(pane);
+  const leave = (from: Element, to: Element | null) => {
+    from.dispatchEvent(new MouseEvent('pointerleave', { relatedTarget: to }));
+  };
+  send.mockClear();
+
+  pointer('move', 300, 400);
+  leave(pet, pane);
+  leave(pane, pet);
+  vi.advanceTimersByTime(20);
+  expect(send.mock.calls.map(([event]) => event.kind)).toEqual(['exit', 'pointer']);
+
+  for (const target of [thread, null]) {
+    send.mockClear();
+    pointer('enter', 300, 400);
+    pointer('move', 310, 405);
+    leave(pet, target);
+    vi.advanceTimersByTime(20);
+    expect(send.mock.calls.map(([event]) => event.kind)).toEqual(['enter', 'exit', 'leave']);
+  }
+  disconnect();
+});
+
 it('uses the current group pane for drag bounds when the pet lives outside the keyed chat', () => {
   const { pet, surface, send, disconnect, observers, pointer } = fixture();
   const pane = document.createElement('main');

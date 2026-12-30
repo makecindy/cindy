@@ -90,7 +90,6 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       const emit = (kind: string, data?: Record<string, unknown>) => {
         if (live()) send({ kind, ...data });
       };
-      // The field can detach before reset, while the retained pet still needs to end its interaction.
       const emitCleanup = (kind: 'typingend' | 'cancel' | 'land' | 'leave', data?: { left: number }) => {
         if (canSend()) send({ kind, ...data });
       };
@@ -236,8 +235,10 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         emit('contextmenu', point(e));
         options.onMenu?.({ x: e.clientX, y: e.clientY });
       };
-      const leave = () => {
+      const leave = (e: PointerEvent) => {
         if (press) return;
+        const next = e.relatedTarget;
+        if (next instanceof Node && (boundsArea.contains(next) || hit.contains(next))) return;
         clearPointer();
         emit('leave');
       };
@@ -258,7 +259,11 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       observeLayout();
       hit.addEventListener('pointermove', e => { if (!boundsArea.contains(hit)) track(e); }, { passive: true, signal });
       hit.addEventListener('pointerenter', e => emit('enter', point(e)), { signal });
-      hit.addEventListener('pointerleave', () => { if (!press) emit('exit'); }, { signal });
+      hit.addEventListener('pointerleave', e => {
+        if (press) return;
+        emit('exit');
+        if (!boundsArea.contains(hit)) leave(e);
+      }, { signal });
       hit.addEventListener('pointerdown', down, { signal });
       hit.addEventListener('pointerup', up, { signal });
       hit.addEventListener('pointercancel', reset, { signal });
