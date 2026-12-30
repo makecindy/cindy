@@ -726,10 +726,14 @@ test('the provider group host admission reads production storage and clears bind
     },
   }) as unknown as HostProviderGroupHostServices;
 
-  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
-  t.after(() => handle.close());
-  t.after(() => clearCurrentDbClient(client));
-  t.after(async () => { await closeHostOwners(services); });
+  t.after(async () => {
+    try { await closeHostOwners(services); }
+    finally {
+      clearCurrentDbClient(client);
+      handle.close();
+      fs.rmSync(profileDir, { recursive: true, force: true });
+    }
+  });
 
   const host = createHostProviderGroupHost();
   const built = host.wire(services, {
