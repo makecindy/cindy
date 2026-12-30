@@ -7,7 +7,7 @@ import { isMobilePlatform } from '../device-link/controllerPlatform.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog.js';
 import { PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINES_PUSH, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import type { ProviderGroupBinding } from './bindings.js';
-import type { ProviderGroupPersistedCooling } from './cooling.js';
+import type { ProviderGroupCoolingRecovery, ProviderGroupPersistedCooling } from './cooling.js';
 import { createProviderGroupDirectory, type ProviderGroupDirectory, type ProviderGroupDirectoryDeps } from './directory.js';
 import { createProviderGroupExternalLoad, type ProviderGroupExternalLoad } from './externalLoad.js';
 import { createProviderGroupRemoteClient, type ProviderGroupRemoteClient } from './remoteClient.js';
@@ -51,7 +51,7 @@ export interface ProviderGroupRuntimePorts {
   readGroup(providerId: string): ProviderGroupConfig | null;
   listBindings(): Record<string, ProviderGroupBinding>;
   readCooling(): ProviderGroupPersistedCooling;
-  writeCooling(value: ProviderGroupPersistedCooling): void;
+  writeCooling(value: ProviderGroupPersistedCooling, recovered?: ProviderGroupCoolingRecovery): void;
   captureShareRecovery?(): (agentDeviceIds: readonly string[]) => Promise<void>;
 }
 
@@ -355,7 +355,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
         return current() ? mergeCodexUsage(account, limits) : null;
       },
       peekCodexUsage: (member) => mergeCodexUsage(codexUsage.peek(member), codexLimits.peek(member)),
-      readShareQuota: (member) => shareQuota.read(member),
+      readShareQuota: shareQuota.read,
       invalidateUsage: (scope) => {
         if (!scope?.preservePending) router.invalidatePreviewSchedules(scope);
         if (!scope?.preservePending) for (const key of poolScheduling.keys())
@@ -433,8 +433,8 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       externalResident: (providerId, memberKey) => externalLoad.idleRelays(providerId, memberKey),
       coolingStore: {
         read: () => ports.readCooling(),
-        write: (value) => {
-          if (ports.ownerKey() === owner) ports.writeCooling(value);
+        write: (value, recovered) => {
+          if (ports.ownerKey() === owner) ports.writeCooling(value, recovered);
         },
       },
       now: () => Date.now(),
@@ -481,7 +481,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       }]));
     },
     running: (providerId, memberKey) => runtimeForActiveOwner().router.running(providerId, memberKey),
-    markCooling: (providerId, memberKey, until, model) => runtimeForActiveOwner().router.markCooling(providerId, memberKey, until, model),
+    markCooling: (...args) => runtimeForActiveOwner().router.markCooling(...args),
     coolingUntil: (...args) => runtimeForActiveOwner().router.coolingUntil(...args),
     markTried: (sessionId, memberKey) => runtimeForActiveOwner().router.markTried(sessionId, memberKey),
     triedThisTurn: (sessionId) => runtimeForActiveOwner().router.triedThisTurn(sessionId),

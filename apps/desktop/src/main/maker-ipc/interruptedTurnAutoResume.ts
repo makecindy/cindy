@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 
 import { isGatewayBudgetRejection } from '../../shared/usageLimitRecovery.js';
@@ -39,6 +39,7 @@ export interface InterruptedTurnErrorSignals {
   codexErrorInfo?: string;
   providerId?: string | null;
   hasRecoverableSessionContext?: boolean;
+  waitForSharedProvider?: true;
 }
 
 export function codexReconnectRecoveryNote(signals: Pick<InterruptedTurnErrorSignals, 'pendingToolCount' | 'errorStatus'>): string {
@@ -329,7 +330,7 @@ export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
 }
 
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
-  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON || signals.reason === ACP_POLICY_REFUSAL_REASON) return false;
   if (isAcpUnreadableMediaError(signals)) return false;
   if (isOAuthAccountPoolUnavailableError(signals) || isGatewayBudgetRejection(signals)) return false;
   const reason = typeof signals.reason === 'string' ? signals.reason : '';

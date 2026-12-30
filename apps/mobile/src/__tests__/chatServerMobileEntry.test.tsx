@@ -35,7 +35,8 @@ vi.mock('@/session/mobileDurableOutbox', async () => {
   return { mobileDurableOutbox: createDurableOutbox(storage) };
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-operation-id' }));
-vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: 'foregroundActive' }) } : null }));
 vi.mock('expo-file-system', () => ({ Directory: class {} }));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///fixtures/',
@@ -61,6 +62,7 @@ vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: String }));
 import { useBotGroupChat } from '@/session/useBotGroupChat';
 import { ApiError, apiFetchRaw } from '@/api/client';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
+import { reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
@@ -130,6 +132,35 @@ beforeEach(async () => {
     throw new Error('Unexpected request');
   });
 });
+it.each(['roster', 'group'])('loads the %s when iOS confirms foreground after a background launch', async entry => {
+  h.appState = 'background';
+  showChat = entry === 'group';
+  const close = vi.fn();
+  const opened = vi.fn();
+  vi.stubGlobal('WebSocket', class { constructor() { opened(); } close = close; });
+  try {
+    await render();
+    expect(h.auth.apiFetch).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
+    await act(async () => {
+      expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+    });
+    expect(h.appState).toBe('background');
+    if (showChat) {
+      expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'Fixture message' }] } });
+    } else {
+      expect(roster.items.map(row => row.item.ref.id)).toEqual([id]);
+      expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.startsWith('/v1/conversations?'))).toHaveLength(1);
+    }
+    expect(opened).toHaveBeenCalledTimes(1);
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally {
+    h.appState = 'active';
+    resetAppForegroundStateForTests();
+  }
+});
+
 it('keeps an unchanged direct group timeline stable across refresh and thread hydration', async () => {
   showChat = true; await render();
   const first = chat.state;
@@ -846,6 +877,7 @@ it('keeps an older page when thread summary hydration finishes while it is loadi
   let loading!: Promise<void>;
   await act(async () => { loading = chat.loadOlder!(); });
   expect(chat.loadingOlder).toBe(true);
+  expect(chat.loadOlder!()).toBe(loading);
   await act(async () => { finishPreview([{ ...initial[0], id: '00000000-0000-4000-8000-000000000301', seq: '301', threadRootId: initial[0].id }]); });
   await act(async () => { finishOlder([older]); await loading; });
   expect(chat.state).toMatchObject({ kind: 'ready', group: { hasMoreBefore: false } });
@@ -2164,6 +2196,65 @@ it.each([
   expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, chat: { input: { attachments } } });
   await enqueue('later'); await deliver();
   expect(posted).toEqual(['head', 'next', 'later']);
+});
+
+it.each([false, true])('keeps a conflicted attachment head blocking the room after a later content rejection (reload: %s)', async reload => {
+  showChat = true; await render();
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const posts: { operationId: string }[] = [];
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && options?.method === 'POST') {
+      posts.push(options.body);
+      if (posts.length === 1) throw new ApiError('OPERATION_CONFLICT', 409, 'conflict');
+      if (options.body.operationId === 'head') throw new ApiError('INVALID_PARAMS', 400, 'refused');
+    }
+    return original(path, options);
+  });
+  const account = getMobileAuthOwner().accountKey;
+  const attachments = [{ id, name: 'report.pdf', path: '', ext: 'pdf', size: 42, mimeType: 'application/pdf', category: 'file' as const }];
+  const enqueue = (clientId: string, withAttachment = false) => enqueueChatMessage(mobileDurableOutbox, account, id,
+    { clientId, text: clientId, mentions: { all: false, botIds: [] }, ...(withAttachment ? { attachments } : {}) }, 0);
+  const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, baseUrl: 'https://chat.example.invalid', assertCurrent() {} }));
+  const deliver = () => createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages }).send(false);
+  await act(async () => { await enqueue('head', true); await enqueue('next'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head']);
+  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false });
+  if (reload) await act(async () => { await mobileDurableOutbox.activate(''); await mobileDurableOutbox.activate(account); });
+  await act(async () => { await chat.pendingAction!('head', 'retry'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head', 'head']);
+  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, chat: { operationConflict: true } });
+  expect(mobileDurableOutbox.getSnapshot()[0]?.chat?.attachmentRejected).toBeUndefined();
+  await act(async () => { await chat.pendingAction!('head', 'cancel'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head', 'head', 'next']);
+});
+
+it('cancels a conflicted attachment head and sends the next message once', async () => {
+  showChat = true; await render();
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const posts: { operationId: string }[] = [];
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && options?.method === 'POST') {
+      posts.push(options.body);
+      if (posts.length === 1) throw new ApiError('OPERATION_CONFLICT', 409, 'conflict');
+    }
+    return original(path, options);
+  });
+  const account = getMobileAuthOwner().accountKey;
+  const attachments = [{ id, name: 'report.pdf', path: '', ext: 'pdf', size: 42, mimeType: 'application/pdf', category: 'file' as const }];
+  const enqueue = (clientId: string, withAttachment = false) => enqueueChatMessage(mobileDurableOutbox, account, id,
+    { clientId, text: clientId, mentions: { all: false, botIds: [] }, ...(withAttachment ? { attachments } : {}) }, 0);
+  const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, baseUrl: 'https://chat.example.invalid', assertCurrent() {} }));
+  const deliver = () => createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages }).send(false);
+  await act(async () => { await enqueue('head', true); await enqueue('next'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head']);
+  await act(async () => { await chat.pendingAction!('head', 'cancel'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head', 'next']);
+  expect(mobileDurableOutbox.getSnapshot().some(row => row.item.clientId === 'head')).toBe(false);
 });
 
 it.each([false, true])('cancels a queued chat image during upload persistence without posting or restoring it (unmount: %s)', async unmount => {
@@ -4317,5 +4408,85 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     expect(peekChatMessages(idleRoomId)).toBeNull();
     expect(clientApi.client.peekSnapshot(idleRoomId)).toBeUndefined();
     expect(chat.state.kind).toBe('ready');
+  });
+
+  it('shows other members reactions on snapshot-covered topic replies when opening a group topic', async () => {
+    const otherMemberId = '00000000-0000-4000-8000-000000000801';
+    const rootId = '00000000-0000-4000-8000-000000000802';
+    const replyId = '00000000-0000-4000-8000-000000000803';
+    const members = [
+      { id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null },
+      { id: otherMemberId, kind: 'human', state: 'joined', name: 'Alex', ownerActorId: otherMemberId, ownerName: '', role: 'member', avatar: null },
+    ];
+    const rootMsg = {
+      id: rootId,
+      seq: '1',
+      authorId: self,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'Topic root' }],
+      createdAt: '2026-12-20T01:00:00Z',
+      deleted: false,
+      threadRootId: null,
+    };
+    const replyMsg = {
+      id: replyId,
+      seq: '2',
+      authorId: otherMemberId,
+      author: { kind: 'human', name: 'Alex' },
+      content: [{ type: 'text', text: 'Reply inside topic' }],
+      createdAt: '2026-12-20T01:01:00Z',
+      deleted: false,
+      threadRootId: rootId,
+    };
+    const threadPageRequests: string[] = [];
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path === '/v1/actors') return [];
+      if (path.endsWith('/snapshot')) {
+        return {
+          room,
+          members,
+          messages: [replyMsg, rootMsg],
+          reactions: [{ message_id: replyId, emoji: '👍', count: 1, me: false }],
+          cursor: '2',
+        };
+      }
+      if (path === `/v1/conversations/${id}/messages?limit=100`) {
+        return [{ ...rootMsg, replyCount: 1, reactions: [] }];
+      }
+      if (path === `/v1/conversations/${id}/messages/${rootId}`) {
+        return { ...rootMsg, replyCount: 1, reactions: [] };
+      }
+      if (path.includes('/messages?') && path.includes(`threadRootId=${rootId}`)) {
+        threadPageRequests.push(path);
+        return [{ ...replyMsg, reactions: [{ emoji: '👍', count: 1, me: false }] }];
+      }
+      if (path.includes('/changes?')) return { cursor: '2', changes: [] };
+      if (path.endsWith('/plans') || path.includes('/execution-failures?') || path.endsWith('/executions')) return [];
+      return [];
+    });
+
+    showChat = true;
+    threadRootId = undefined;
+    await render();
+    await vi.waitFor(() => {
+      expect(chat.state.kind).toBe('ready');
+      expect(chat.state.kind === 'ready' && chat.state.group.messages.some(message => message.id === rootId)).toBe(true);
+    });
+
+    threadRootId = rootId;
+    await render();
+    await vi.waitFor(() => {
+      expect(chat.state.kind).toBe('ready');
+      expect(chat.state.kind === 'ready' && chat.state.group.messages.some(message => message.id === replyId)).toBe(true);
+    });
+
+    expect(threadPageRequests).toEqual([]);
+    expect(chat.state.kind).toBe('ready');
+    if (chat.state.kind === 'ready') {
+      const renderedReply = chat.state.group.messages.find(message => message.id === replyId);
+      expect(renderedReply?.reactions).toEqual([{ emoji: '👍', count: 1, me: false }]);
+    }
   });
 });

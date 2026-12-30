@@ -374,6 +374,10 @@
         "title": "Utilisation du contexte",
         "unavailable": "Aucune donnée de contexte",
         "estimate": {
+          "acpNote": "Estimation du texte fourni par Cindy et visible. Elle exclut les instructions et outils du moteur, son historique interne compressé et la tokenisation réelle. Elle apparaît séparément de la saisie et du contexte rapportés.",
+          "engineUsageUnavailable": "Utilisation du contexte du moteur indisponible",
+          "mcpTrimmed": "≈ {{tokens}} jetons (limite de 12 Ko appliquée)",
+          "mcpUntrimmed": "≈ {{tokens}} jetons (déclarations complètes)",
           "title": "Estimations du texte",
           "delivery": "Présentation des réponses",
           "host": "Instructions Cindy",
@@ -869,7 +873,8 @@
     "providerRateLimited": "Le fournisseur limite le débit des requêtes. Patientez un instant, puis réessayez.",
     "providerQuotaExhausted": "Quota ou solde insuffisant sur votre compte de fournisseur de modèles. Vérifiez votre compte.",
     "providerQuotaExhaustedWithProvider": "Votre compte {{provider}} n’a plus assez de quota ou de solde. Vérifiez l’état de votre compte.",
-    "usageLimitReachedWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation"
+    "usageLimitReachedWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation",
+    "acpPolicyRefusal": "Le moteur a refusé ce tour selon sa politique d’accès."
   },
   "row": {
     "markRead": "Marquer comme lu",

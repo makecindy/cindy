@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import { createLogger } from '../logger';
 import { gitExec, type GitExecOpts, type GitExecResult } from './gitExec';
 import { runWithLowPriorityGit } from './gitPriority';
@@ -266,19 +267,18 @@ const MIN_COOLDOWN_RESUME_DELAY_MS = 1_000;
 
 interface SchedulerHandle {
   options: StartMultiboxAutoUpdateOptions;
-  timer: ReturnType<typeof setTimeout> | null;
+  cancelTimer: (() => void) | null;
 }
 
 let activeScheduler: SchedulerHandle | null = null;
 
 function scheduleNext(handle: SchedulerHandle, delayMs: number): void {
   if (activeScheduler !== handle) return;
-  if (handle.timer !== null) clearTimeout(handle.timer);
-  handle.timer = setTimeout(() => {
-    handle.timer = null;
+  handle.cancelTimer?.();
+  handle.cancelTimer = scheduleUnrefTimeout(() => {
+    handle.cancelTimer = null;
     void runScheduledPass(handle);
   }, Math.max(0, delayMs));
-  handle.timer.unref?.();
 }
 
 async function computeNextDelayMs(
@@ -345,7 +345,7 @@ export function startMultiboxAutoUpdate(options: StartMultiboxAutoUpdateOptions)
   const startupDelayMs = options.startupDelayMs ?? DEFAULT_MULTIBOX_UPDATE_STARTUP_DELAY_MS;
   const handle: SchedulerHandle = {
     options,
-    timer: null,
+    cancelTimer: null,
   };
   activeScheduler = handle;
   scheduleNext(handle, Math.max(0, startupDelayMs));
@@ -353,7 +353,7 @@ export function startMultiboxAutoUpdate(options: StartMultiboxAutoUpdateOptions)
 
 export function stopMultiboxAutoUpdate(): void {
   if (!activeScheduler) return;
-  if (activeScheduler.timer !== null) clearTimeout(activeScheduler.timer);
+  activeScheduler.cancelTimer?.();
   activeScheduler = null;
 }
 

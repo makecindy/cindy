@@ -383,7 +383,7 @@ export function isAcpSignInRequiredStartupError(message: string): boolean {
 }
 
 export function isProviderSafetyRefusalError(message: string, reason?: unknown): boolean {
-  if (reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return false;
   if (reason === PROVIDER_SAFETY_REFUSAL_REASON || message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return true;
   if (!message) return false;
   const sample = message.length > 64_000 ? message.slice(0, 64_000) : message;
@@ -420,6 +420,7 @@ export function redactSensitiveText(input: string): string {
 }
 
 export const ACP_ACTION_REQUIRED_REASON = 'acp-action-required';
+export const ACP_POLICY_REFUSAL_REASON = 'acp-policy-refusal';
 
 export interface AcpActionRequiredDetails {
   userMessages?: Record<string, string>;

@@ -190,6 +190,7 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
       <Stack.Screen name="automations/index" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="automations/[deviceId]" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="plugins" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="settings/wallpaper" options={{ fullScreenGestureEnabled: false }} />
       <Stack.Screen name="sessions/new" options={({ route }) => ({
         animation: readComposerEntry((route.params as { composerMorph?: string } | undefined)?.composerMorph) ? 'none' : 'default',
       })} />

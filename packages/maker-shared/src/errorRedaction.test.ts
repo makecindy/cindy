@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  ACP_POLICY_REFUSAL_REASON,
   canOfferCodexHistoryRecovery,
   classifyProviderLimitMessage,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
@@ -784,6 +785,11 @@ describe('isProviderSafetyRefusalError', () => {
     'HTTP 429 Too Many Requests: rate_limit_exceeded',
   ])('does not misclassify ordinary chat quotes, plugin/tool errors, or quota errors: %s', (message) => {
     expect(isProviderSafetyRefusalError(message)).toBe(false);
+  });
+
+  it('never classifies ACP_POLICY_REFUSAL_REASON as a provider safety refusal even when message mentions policy', () => {
+    expect(isProviderSafetyRefusalError('Output blocked by content filtering policy', ACP_POLICY_REFUSAL_REASON)).toBe(false);
+    expect(isProviderSafetyRefusalError('Guest turn declined', ACP_POLICY_REFUSAL_REASON)).toBe(false);
   });
 
   it('recognizes normalized stop reasons across mainstream harnesses and providers', () => {

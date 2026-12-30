@@ -573,7 +573,7 @@ export interface MobileMakerTransport {
     model: string,
     providerId?: string,
     selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; taskChoice?: true },
-  ): Promise<{ deferred?: boolean; superseded?: boolean } | undefined>;
+  ): Promise<{ deferred?: boolean; superseded?: boolean; effectiveEffort?: string } | undefined>;
   switchSessionAgent(
     sessionId: string,
     targetAgentKind: MobileAgentKind | "acp",
@@ -1523,7 +1523,7 @@ export function createMobileMakerTransport({
           ? [sessionId, model, providerId]
           : [sessionId, model];
       const result = await call<
-        { deferred?: boolean; superseded?: boolean } | undefined
+        { deferred?: boolean; superseded?: boolean; effectiveEffort?: string } | undefined
       >("maker:set-model", wireArgs);
       if (
         result !== null &&

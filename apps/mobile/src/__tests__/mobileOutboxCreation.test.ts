@@ -21,6 +21,7 @@ import { OutboxCreationError } from '@/device-link/remoteStatus';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { createMobileOutboxCreationHandlers } from '@/session/mobileOutboxCreation';
+import { parseHostModelGroupResult } from '@/session/hostModelGroups';
 import { buildNewSessionProjectOptions } from '@/session/newSession';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -72,7 +73,7 @@ function makeRecord(
   };
 }
 
-function makeMockHarness(initial: DurableOutboxRecord) {
+function makeMockHarness(initial: DurableOutboxRecord, isCurrent = () => true) {
   let stored: DurableOutboxRecord = initial;
   const sessionStore = {
     getSessions: vi.fn<() => RemoteSession[]>(() => []),
@@ -188,7 +189,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
 
   const handlers = createMobileOutboxCreationHandlers({
     ownerAccountKey: 'official:user-1',
-    isCurrent: () => true,
+    isCurrent,
     canRun: () => true,
     hidden: () => false,
     getRecords: () => [stored],
@@ -264,6 +265,38 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(atomic).toHaveBeenCalledTimes(shouldTry ? 1 : 0);
     if (!shouldTry) expect(harness.updateRecord).not.toHaveBeenCalled();
   });
+
+  it.each(['account switch', 'cancellation'] as const)(
+    'does not restore an accepted task after %s during worktree cleanup',
+    async (change) => {
+      const record = makeRecord({
+        worktree: {
+          workingDir: '/repo/app', recoveryKey: 'recovery-key-1234567890', worktreeAccountId: 'official:user-1',
+        },
+      });
+      let current = true;
+      const harness = makeMockHarness(record, () => current);
+      Object.assign(harness.host, {
+        createSessionAndEnqueue: async () => ({
+          status: 'accepted', sessionId: 'sess-1',
+          session: { id: 'sess-1', status: 'active', workingDir: '/repo/app' },
+        }),
+      });
+      harness.forgetPrecreatedWorktree.mockImplementationOnce(async () => {
+        if (change === 'account switch') current = false;
+        else harness.stored = { ...harness.stored, cancelRequested: true };
+        return undefined;
+      });
+
+      const result = await harness.handlers.createSessionAndEnqueue(record,
+        { clientId: record.item.clientId, text: 'hello' } as QueuedRemoteMessage, harness.updateRecord);
+
+      expect(harness.forgetPrecreatedWorktree).toHaveBeenCalledOnce();
+      expect(harness.sessionStore.upsertDeviceSession).not.toHaveBeenCalled();
+      expect(harness.sessionStore.applySessionPatch).not.toHaveBeenCalled();
+      expect(result.kind).toBe('paused');
+    },
+  );
 
   describe('accepted task times', () => {
     const optimisticAt = '2026-01-01T00:00:00.000Z';
@@ -532,6 +565,30 @@ describe('createMobileOutboxCreationHandlers', () => {
       harness.handlers.createMissingSession(harness.stored, harness.updateRecord),
     ).rejects.toSatisfy((error: unknown) => error instanceof OutboxCreationError && error.failureKind === 'auth');
     expect(harness.host.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['openai', 'openai'], ['other', 'openai'], [undefined, 'openai'],
+    ['openai', null], ['other', null],
+  ] as const)('checks blocked fallback providers before creation (%s, draft %s)', async (provider, providerId) => {
+    const harness = makeMockHarness(makeRecord({
+      draft: makeDraft({ providerId }),
+      modelRoute: { routeId: 'route-1', isSourceRoute: true, keptModelName: 'gpt-5', resolved: false },
+    }));
+    harness.resolveModelGroup.mockResolvedValueOnce(parseHostModelGroupResult({
+      outcome: 'unavailable', groupName: 'Daily',
+      ...(provider ? { blockedFallbackProviderIds: [provider] } : {}),
+      trace: [{ state: 'skipped', why: 'limited', providerId: 'openai', model: 'gpt-5' }],
+    }));
+    const creation = harness.handlers.createMissingSession(harness.stored, harness.updateRecord);
+    if (provider === 'openai') {
+      await expect(creation).rejects.toMatchObject({ failureKind: 'model' });
+      expect(harness.host.createSession).not.toHaveBeenCalled();
+      expect(harness.stored.creation?.modelRoute?.resolved).toBe(false);
+    } else {
+      await expect(creation).resolves.toBe(true);
+      expect(harness.host.createSession).toHaveBeenCalledOnce();
+    }
   });
 
   it.each([
