@@ -407,6 +407,9 @@
       "moved": "已自 {{from}} 移至 {{to}}",
       "modelChanged": "此处无 {{from}}，改以 {{to}} 续之",
       "anotherComputer": "他机"
+    },
+    "headerChip": {
+      "waiting": "待移至 {{name}}"
     }
   },
   "taskMigration": {
@@ -12269,6 +12272,9 @@
         "keepCurrent": "仍旧域",
         "requireOne": "请至少择一部或一人",
         "tooMany": "{{kind}}至多 {{max}} 项，今有 {{count}} 项，请先删之。",
+        "payloadTooLarge": "所选逾 512 KiB，请删减再试。",
+        "previousPage": "前页",
+        "nextPage": "后页",
         "notFound": "未寻得",
         "ambiguous": "同名者众，请于择器中择之",
         "unresolvedLabel": "未合之名",
@@ -12341,6 +12347,7 @@
         "server": "服务器有误，稍后再试。",
         "network": "连接未成，请核网络与地址。"
       },
+      "headersUnreadable": "所存请求头于此机不可读。请修而重填，或删此服务器。",
       "editAria": "修",
       "deleteAria": "删",
       "addCustom": {
@@ -12366,6 +12373,7 @@
         "tokenSaved": "已存",
         "tokenHelp": "用于鉴权：Claude 以 Authorization: Bearer 头遣之；Codex 仅支持 Bearer 型鉴权。",
         "headers": "请求头(可略)",
+        "headersUnreadableHelp": "所存请求头于此机不可读。填新请求头存之可覆而复；留空存之则保原密文。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "增请求头",
@@ -13151,6 +13159,9 @@
           "line": "连接屡断",
           "title": "连接屡断屡续",
           "body": "请先察网络。若久而不愈，则重启 Cindy。"
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 注册未验讫"
         },
         "relay-down": {
           "state": "此机，唯余直连",
@@ -15257,6 +15268,47 @@
   "bots": {
     "rosterLoadFailed": "未能读取同伴名册",
     "rosterReload": "重读同伴名册",
+    "decisions": {
+      "waiting_other": "{{count}} 事待君决",
+      "allDone": "诸事已决",
+      "mainChat": "正谈",
+      "thisComputer": "此机",
+      "runsOn": "行于{{device}}",
+      "recommended": "荐",
+      "condition": "可附一约",
+      "reply": "书君之答",
+      "send": "发",
+      "deny": "不许",
+      "allowOnce": "许此一次",
+      "visual": "须观图而后择。",
+      "failed_other": "{{count}} 事有误",
+      "openTask": "启其任务",
+      "openMain": "启主对话",
+      "recovered": "已复原，或已处之",
+      "problem": {
+        "interrupted": "中道而断。",
+        "attention": "有事待君处之。",
+        "blocked": "事有所阻，待君处之。",
+        "config": "配置未全，暂不能行。",
+        "signIn": "模型之账登录已失，或无其权。",
+        "quota": "模型之额已尽。"
+      },
+      "openTopic": "观原题",
+      "openToChoose": "观图而择",
+      "offline": "彼机已离线，复连而后处之。",
+      "elsewhere": "已决于他处",
+      "ended": "此事已毕，此答未用",
+      "allowed": "已许此一次",
+      "denied": "已拒",
+      "answered": "已答：{{answer}}",
+      "unconfirmed": "未知达否，往原题观之。",
+      "retry": "未达，可再点。",
+      "open": {
+        "complex": "此事须往原题处之。",
+        "long": "文长，往原题尽览而后决。",
+        "unavailable": "其文暂不可得，往原题观之。"
+      }
+    },
     "avatarStatus": {
       "awaiting": "待君确认",
       "error": "须留意",
@@ -23946,6 +23998,17 @@
     "max": "至深",
     "ultra": "穷极",
     "persistent": "恒久"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "疾应浅思",
+      "medium": "速与思兼顾",
+      "high": "深思熟虑，宜于繁务",
+      "xhigh": "极意深研，宜于难题",
+      "max": "单 Agent 至深筹思，不自遣 Subagent 并作",
+      "ultra": "自遣 Subagent 并行分治，宜于繁复重务",
+      "persistent": "长时自进重务，不自遣 Subagent"
+    }
   },
   "scheduler": {
     "piModelSelection": {

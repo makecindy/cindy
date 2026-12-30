@@ -407,6 +407,9 @@
       "moved": "Moved from {{from}} to {{to}}",
       "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
       "anotherComputer": "another computer"
+    },
+    "headerChip": {
+      "waiting": "Moving to {{name}}"
     }
   },
   "taskMigration": {
@@ -12332,6 +12335,9 @@
         "keepCurrent": "Keep current visibility",
         "requireOne": "Choose at least one department or member",
         "tooMany": "{{kind}}: up to {{max}}, {{count}} selected. Remove some first.",
+        "payloadTooLarge": "The visibility list exceeds 512 KiB. Remove some entries and try again.",
+        "previousPage": "Previous page",
+        "nextPage": "Next page",
         "notFound": "Not found",
         "ambiguous": "Several people share this name. Choose in the picker.",
         "unresolvedLabel": "Unmatched names",
@@ -12404,6 +12410,7 @@
         "server": "Server error. Try again later.",
         "network": "Connection failed. Check the network and URL."
       },
+      "headersUnreadable": "Saved headers are unreadable on this device. Edit to re-enter headers, or delete this server.",
       "editAria": "Edit",
       "deleteAria": "Delete",
       "addCustom": {
@@ -12429,6 +12436,7 @@
         "tokenSaved": "Saved",
         "tokenHelp": "Used for auth: Claude sends it as an Authorization: Bearer header; Codex only supports Bearer auth.",
         "headers": "Headers (optional)",
+        "headersUnreadableHelp": "Saved headers cannot be read on this device. Enter new headers and save to replace them, or leave blank to keep the existing encrypted data.",
         "headerNamePlaceholder": "Header name",
         "headerValuePlaceholder": "Value",
         "addHeader": "Add header",
@@ -13222,6 +13230,9 @@
           "line": "Keeps disconnecting",
           "title": "The connection keeps dropping",
           "body": "Check your network first. If it keeps happening, restart Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net enrollment could not be verified"
         },
         "relay-down": {
           "state": "This computer, direct only",
@@ -15357,6 +15368,49 @@
   "bots": {
     "rosterLoadFailed": "Could not load buddies",
     "rosterReload": "Reload buddies",
+    "decisions": {
+      "waiting_one": "{{count}} waiting for you",
+      "waiting_other": "{{count}} waiting for you",
+      "allDone": "All decided",
+      "mainChat": "Main chat",
+      "thisComputer": "this computer",
+      "runsOn": "Runs on {{device}}",
+      "recommended": "Recommended",
+      "condition": "Add a condition (optional)",
+      "reply": "Write your answer",
+      "send": "Send",
+      "deny": "Don't allow",
+      "allowOnce": "Allow once",
+      "visual": "You need to see the images to choose.",
+      "failed_one": "{{count}} failed",
+      "failed_other": "{{count}} failed",
+      "openTask": "Open session",
+      "openMain": "Open main chat",
+      "recovered": "Recovered or already handled",
+      "problem": {
+        "interrupted": "It stopped partway.",
+        "attention": "Something needs you.",
+        "blocked": "It is stuck and needs you.",
+        "config": "Setup is incomplete, so it cannot work yet.",
+        "signIn": "The model account is signed out or has no access.",
+        "quota": "The model quota is used up."
+      },
+      "openTopic": "Open topic",
+      "openToChoose": "View images to choose",
+      "offline": "That computer is offline. Handle this once it reconnects.",
+      "elsewhere": "Handled elsewhere",
+      "ended": "This has already ended, so your answer wasn't used",
+      "allowed": "Allowed once",
+      "denied": "Not allowed",
+      "answered": "Answered: {{answer}}",
+      "unconfirmed": "Not confirmed as delivered yet. Check the result in the topic.",
+      "retry": "It wasn't delivered. You can try again.",
+      "open": {
+        "complex": "This one needs to be handled in its topic.",
+        "long": "This is long. Read it in full in its topic before deciding.",
+        "unavailable": "The details can't be loaded right now. Open the topic to see them."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Needs your confirmation",
       "error": "Needs attention",
@@ -24122,6 +24176,17 @@
     "max": "Maximum",
     "ultra": "Ultra",
     "persistent": "Persistent"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Fast responses with light reasoning",
+      "medium": "Balanced speed and reasoning depth",
+      "high": "Deeper reasoning for harder work",
+      "xhigh": "Extended reasoning for complex problems",
+      "max": "Deepest single-Agent reasoning; does not proactively spawn Subagents",
+      "ultra": "Automatically spawns parallel Subagents for complex multi-step work",
+      "persistent": "Long-running autonomous work; does not proactively spawn Subagents"
+    }
   },
   "scheduler": {
     "piModelSelection": {

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
+import { AudienceEmailRows } from './ImportAudienceEmails';
 
 import type { AuthorDepartment } from '../../../../shared/pluginAuthor';
 import {
@@ -63,7 +64,12 @@ export function AudienceSelectionSummary({
         () => onChange(toggleMember(draft, member, false)),
         memberDetail(member),
       ))}
-      {draft.emails.map((email) => chip(`e:${email}`, icon(Mail), email, () => onChange(toggleEmail(draft, email, false))))}
+      {draft.emails.length > 100 && <li className="w-full text-12 text-[var(--text-secondary)]">
+        {t(`${copy}.picker.selected`, { count: draftItemCount(draft) })}
+      </li>}
+      <AudienceEmailRows emails={draft.emails}>
+        {email => chip(`e:${email}`, icon(Mail), email, () => onChange(toggleEmail(draft, email, false)))}
+      </AudienceEmailRows>
       {draft.roles.map((role) => chip(
         `r:${role}`,
         icon(User),

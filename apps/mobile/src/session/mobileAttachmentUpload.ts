@@ -39,6 +39,7 @@ import { deviceLinkMediaApiBaseUrl, getSelfHostedRelayRouteGeneration } from '@/
 import { i18n } from '@/i18n';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import type { AttachmentUploadTiming } from './mobileLocalAttachmentUpload';
+import { noteAccountRequestFailure } from '@/device-link/remoteAccessTargets';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { isAttachmentOssRef, parseAttachmentOssRef } from '@/session/attachmentOssRef';
 import { AttachmentCopyError } from '@/session/attachmentUploadFailure';
@@ -149,6 +150,9 @@ export async function presignMobileAttachmentUpload(
           ext: uploadExtForName(candidate.name),
           ...(options.sharedTaskId ? { sharedTaskId: options.sharedTaskId } : {}),
         },
+      }).catch((error: unknown) => {
+        noteAccountRequestFailure(error, options.sharedTaskId);
+        throw error;
       });
     },
     { maxAttempts: PRESIGN_MAX_ATTEMPTS },

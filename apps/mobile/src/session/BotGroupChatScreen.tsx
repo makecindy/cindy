@@ -1627,6 +1627,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       noteLocalSend(input.clientId);
       await chat.act('send', {
         text: input.text,
+        ...(input.pluginCard ? { pluginCard: input.pluginCard } : {}),
         ...(!threadRootId && input.title ? { title: input.title } : {}),
         mentions: input.mentions,
         clientId: input.clientId,
@@ -2372,6 +2373,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         stopPending={stopping || group.round.status === 'running' && group.round.speakers.length > 0 && group.round.speakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping')}
         canStop={group.round.canStop !== false && (!group.serverBacked || group.supportsOwnedStop === true && (chat.server ? group.round.canStop === true
           : chat.state.kind === 'ready' && chat.state.group.round.speakers.some(speaker => canStopBotGroupSpeaker(group, speaker))))} running={!threadRootId && group.round.status === 'running'} planState={threadRootId || group.independentReplies || chat.server ? null : botGroupComposerPlanState(openBotGroupPlan(group), group.replyMode)}
+        pluginCardsSupported={!deviceId || group.supportsPluginCards === true}
         attachmentsSupported={group.supportsAttachments === true} supportsOutboxUploadHandoff={chat.server === true} uploadAttachment={chat.uploadAttachment} onSend={send} onStop={stop} />
       </PaneLiveWidth>) : <Text style={styles.offline} testID="botGroup.executionUnavailable">{t('groupChat.server.cloudReadOnly')}</Text>}
       {Platform.OS === 'ios' ? <DockKeyboardBottomSpacer active={focused} restingBottom={insets.bottom}
@@ -3627,8 +3629,8 @@ const BotGroupTimelineItem = memo(function BotGroupTimelineItem({
   const pluginSource = authoredShareForHooks ?? message;
   const preview = useGroupPluginPreview(pluginSource.content, !!pluginShares && message.kind === 'message'
     && (pluginSource.authorKind === 'user' || pluginSource.authorKind === 'bot')
-    && (!message.threadShare || !!authoredShareForHooks) && !message.deleted, richContentActive);
-  const pluginCard = preview ? <GroupPluginCard {...preview} active={richContentActive} interactive={interactive} /> : null;
+    && (!message.threadShare || !!authoredShareForHooks) && !message.deleted, pluginSource.pluginCard, richContentActive, deviceId);
+  const pluginCard = preview ? <GroupPluginCard {...preview} deviceId={deviceId} active={richContentActive} interactive={interactive} /> : null;
   const inlineAttachmentIds = useMemo(() => {
     const items = authoredShareForHooks?.attachments ?? message.attachments ?? [];
     return items.length ? new Set(items.map(item => item.id)) : undefined;
@@ -3987,7 +3989,7 @@ const BotGroupTimelineItem = memo(function BotGroupTimelineItem({
           <View style={styles.botMessageContent}>
             {messageTitle ? <Text style={styles.messageTitle} testID="botGroup.message.title">{messageTitle}</Text> : null}
             {renderAttachments('left')}
-            {message.threadShare && !authoredShare ? <BotGroupThreadShare pluginShares={pluginShares} groupId={groupId} historyRevision={historyRevision} selectable={false} messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.threadShare.messageId}`} active={richContentActive} interactive={interactive} onOpenDiagram={onOpenDiagram} onRetry={onRetrySource} share={message.threadShare} mentionContext={contentMentionContext} resolveMedia={resolveMedia} resolveServerMedia={resolveServerMedia} />
+            {message.threadShare && !authoredShare ? <BotGroupThreadShare pluginShares={pluginShares} deviceId={deviceId} groupId={groupId} historyRevision={historyRevision} selectable={false} messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.threadShare.messageId}`} active={richContentActive} interactive={interactive} onOpenDiagram={onOpenDiagram} onRetry={onRetrySource} share={message.threadShare} mentionContext={contentMentionContext} resolveMedia={resolveMedia} resolveServerMedia={resolveServerMedia} />
               : content.trim() ? <BotGroupMarkdownText readOnly={!!message.threadShare} selectable={false} onRichSend={onRichSend} messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.id}`} richContent active={richContentActive} interactive={interactive} inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={inlineAttachmentIds ? openInlineAttachment : undefined} onOpenDiagram={onOpenDiagram} content={content} authorKind={message.authorKind} mentionContext={contentMentionContext} /> : null}
                 {pluginCard}
           </View>
