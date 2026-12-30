@@ -83,6 +83,32 @@ describe('cindy_make completion tracker', () => {
     expect(warn).toHaveBeenCalled();
   });
 
+  it('logs structured git error fields when collecting completion facts fails', async () => {
+    const { session } = fakeSession(false);
+    const persist = vi.fn(async () => undefined);
+    const warn = vi.fn();
+    const tracker = createCindyMakeCompletionTracker({
+      getSession: () => session,
+      collectFacts: async () => {
+        throw Object.assign(new Error('Git source operation failed'), {
+          code: 'gitFailed',
+          exitCode: 2,
+        });
+      },
+      persist,
+      logger: { warn },
+      now: () => 123,
+    });
+    await tracker.report('make-2b');
+    expect(persist).toHaveBeenCalledWith('make-2b', { reportedAt: 123 });
+    expect(warn).toHaveBeenCalledWith('cindy_make completion facts unavailable', {
+      sessionId: 'make-2b',
+      error: 'Git source operation failed',
+      code: 'gitFailed',
+      exitCode: 2,
+    });
+  });
+
   it('does not commit or publish completion when the turn ends with an error after reporting', async () => {
     const { session, emit } = fakeSession();
     const persist = vi.fn(async () => undefined);
