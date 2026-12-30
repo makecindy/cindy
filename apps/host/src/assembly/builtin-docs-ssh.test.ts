@@ -7,6 +7,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createRequire } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
+import { generateOpenSshEd25519KeyPair } from '@cindy/maker-remote-ssh';
 import { setSessionPathAuthorizer } from '@cindy/mcps';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -29,8 +30,10 @@ const { InMemoryTransport } = mcpsRequire('@modelcontextprotocol/sdk/inMemory.js
 const sshRequire = createRequire(new URL('../../../packages/maker-remote-ssh/package.json', import.meta.url));
 const ssh2 = sshRequire('ssh2');
 
-const HOST_KEY = ssh2.utils.generateKeyPairSync('ed25519');
-const CLIENT_KEY = ssh2.utils.generateKeyPairSync('ed25519');
+const [HOST_KEY, CLIENT_KEY] = await Promise.all([
+  generateOpenSshEd25519KeyPair('builtin-docs-ssh-host'),
+  generateOpenSshEd25519KeyPair('builtin-docs-ssh-client'),
+]);
 
 function parseToolText(result: { content: Array<{ type: string; text?: string }> }): Record<string, any> {
   const text = result.content.find((part) => part.type === 'text')?.text ?? '{}';
@@ -350,14 +353,14 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
   await fs.mkdir(profileDir, { recursive: true });
   await fs.mkdir(sshDir, { recursive: true, mode: 0o700 });
   const keyPath = path.join(sshDir, 'id_fixture');
-  await fs.writeFile(keyPath, CLIENT_KEY.private, { mode: 0o600 });
+  await fs.writeFile(keyPath, CLIENT_KEY.privateKey, { mode: 0o600 });
 
   let execCount = 0;
   let holdExecChannel: any = null;
   let holdExecStarted: (() => void) | null = null;
   let holdExecSignalled = false;
-  const clientPub = ssh2.utils.parseKey(CLIENT_KEY.public);
-  const sshServer = new ssh2.Server({ hostKeys: [HOST_KEY.private] }, (sshClient: any) => {
+  const clientPub = ssh2.utils.parseKey(CLIENT_KEY.publicKey);
+  const sshServer = new ssh2.Server({ hostKeys: [HOST_KEY.privateKey] }, (sshClient: any) => {
     sshClient.on('error', () => {});
     sshClient.on('authentication', (ctx: any) => {
       if (
@@ -394,7 +397,7 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
   sshServer.listen(0, '127.0.0.1');
   await once(sshServer, 'listening');
   const port = (sshServer.address() as { port: number }).port;
-  const fingerprint = `SHA256:${createHash('sha256').update(ssh2.utils.parseKey(HOST_KEY.public).getPublicSSH()).digest('base64').replace(/=+$/, '')}`;
+  const fingerprint = `SHA256:${createHash('sha256').update(ssh2.utils.parseKey(HOST_KEY.publicKey).getPublicSSH()).digest('base64').replace(/=+$/, '')}`;
 
   const userConfig = path.join(sshDir, 'config');
   const managedConfig = path.join(sshDir, 'cindy.conf');
