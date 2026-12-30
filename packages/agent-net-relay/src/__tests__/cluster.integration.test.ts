@@ -762,3 +762,102 @@ describe('replicated official relay: write contention', () => {
     newer.close(); older.close();
   });
 });
+
+describe('replicated official relay: sweep ownership', () => {
+  it('broadcasts offline and writes lastSeenAt only from the owning replica on sweep disconnect, and skips 1012 handoff', async () => {
+    const start = Date.now();
+    let clock = start;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const set = await replicaSet({ now: () => clock });
+      await set.start('replica-a');
+      await set.start('replica-b');
+      const { home, entry, homeId } = set.roles();
+      const nonOwnerId = set.backend.members().find(m => m.id !== homeId)!.id;
+      await set.enroll(entry, 'owner');
+      await set.enroll(entry, 'member');
+
+      const ownerClient = set.client(home, 'owner');
+      const memberClient = set.client(home, 'member');
+      const memberLink = await memberClient.connect();
+      set.uplinks.push(memberLink);
+      const memberAnnounced = once(memberLink, 'directory');
+      memberLink.presence(true, ['files']);
+      await memberAnnounced;
+
+      clock += 5_000;
+      const ownerLink = await ownerClient.connect();
+      set.uplinks.push(ownerLink);
+      const ownerAnnounced = once(ownerLink, 'directory');
+      ownerLink.presence(true, ['files']);
+      await ownerAnnounced;
+      await vi.waitFor(() => expect(ownerLink.devices.find(d => d.certificate.deviceId === 'member')?.online).toBe(true));
+
+      const commits: Array<{ origin: string; keys: string[] }> = [];
+      const origCommit = set.backend.commit.bind(set.backend);
+      vi.spyOn(set.backend, 'commit').mockImplementation(async (input) => {
+        if (input.writes.length > 0) {
+          commits.push({ origin: input.origin, keys: input.writes.map(w => w.key) });
+        }
+        return origCommit(input);
+      });
+
+      const offlineViews: boolean[] = [];
+      ownerLink.on('directory', () => {
+        const m = ownerLink.devices.find(d => d.certificate.deviceId === 'member');
+        if (m) offlineViews.push(m.online);
+      });
+
+      const closed = once(memberLink, 'close');
+      clock = start + 90_001;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await closed)[0]).toBe(1001);
+      await vi.waitFor(() => expect(offlineViews).toEqual([false]));
+      await vi.waitFor(async () => {
+        const list = await ownerClient.directory();
+        expect(list.find(d => d.certificate.deviceId === 'member')?.lastSeenAt).toBe(start + 90_001);
+      });
+      expect(commits.some(c => c.origin.includes(nonOwnerId))).toBe(false);
+      expect(commits.filter(c => c.origin.includes(homeId) && c.keys.includes('network:' + NETWORK))).toHaveLength(1);
+
+      const commitsBeforeMove = commits.length;
+      const movedClose = once(ownerLink, 'close');
+      const takeoverId = set.joinerTakingOver('replica-takeover-');
+      await set.start(takeoverId);
+      expect((await movedClose)[0]).toBe(1012);
+      clock += 10_000;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(commits.length).toBe(commitsBeforeMove);
+      expect(offlineViews).toEqual([false]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('logs the last-seen stage and code when the owning replica cannot commit a sweep disconnect', async () => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const set = await replicaSet({ now: () => clock, logger: { info: record, warn: record, error: record } });
+      await set.start('replica-a');
+      await set.start('replica-b');
+      const { home } = set.roles();
+      await set.enroll(home, 'member');
+      const link = await set.client(home, 'member').connect();
+      set.uplinks.push(link);
+      const published = once(link, 'directory');
+      link.presence(true, ['files']);
+      await published;
+
+      vi.spyOn(set.backend, 'commit').mockImplementationOnce(async () => { throw new Error('/private/relay-secret'); });
+      const closed = once(link, 'close');
+      clock += 90_001;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await closed)[0]).toBe(1001);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net state cleanup failed'))
+        .toEqual([{ fields: { stage: 'last-seen', code: 'STATE_UNAVAILABLE' }, message: 'agent-net state cleanup failed' }]));
+      expect(JSON.stringify(logged)).not.toContain('relay-secret');
+    } finally { vi.useRealTimers(); }
+  });
+});

@@ -22,14 +22,16 @@ import {
   readOwnedShares,
   readShareGroupView,
   readShareQuota,
+  revokeShareLink,
+  setShareMemberStatus,
   type ShareGroupView,
   type ShareManagementErrorCode,
   type ShareManagementLink,
+  type ShareManagementMember,
   type ShareManagementRequest,
   type ShareManagementShare,
   type ShareQuotaAccount,
 } from './providerShareManagement';
-import { SHARE_LINK_WATCH_MS } from './providerShareManagementPresentation';
 import { invalidateProviderShareOverviewCache } from './useProviderShareOverview';
 
 const STATUS_POLL_MS = 15_000;
@@ -151,7 +153,8 @@ export type ShareLinkState =
   | { status: 'error'; code: ShareManagementErrorCode };
 
 export type ShareDecisionNotice =
-  | { kind: 'approved' | 'rejected'; name: string }
+  | { kind: 'approved' | 'rejected' | 'paused' | 'resumed' | 'removed'; name: string }
+  | { kind: 'link-revoked' }
   | { kind: 'gone' }
   | { kind: 'uncertain' }
   | { kind: 'needs-update' }
@@ -165,11 +168,14 @@ export interface ProviderShareDetail {
   groupError: ShareManagementErrorCode | null;
   quotas: Readonly<Record<string, ShareQuotaReading>>;
   link: ShareLinkState;
-  watching: boolean;
   deciding: { requestId: string; decision: 'approve' | 'reject' } | null;
+  revokingLinkId: string | null;
+  updatingMemberId: string | null;
   notice: ShareDecisionNotice | null;
   now: number;
   createLink(): void;
+  revokeLink(linkId: string): void;
+  setMember(member: ShareManagementMember, status: 'pause' | 'resume' | 'remove'): void;
   decide(request: ShareManagementRequest, decision: 'approve' | 'reject'): void;
   refresh(): Promise<void>;
 }
@@ -191,8 +197,9 @@ export function useProviderShareDetail(input: {
     initialCached ? { ...initialCached.quotas } : {},
   );
   const [link, setLink] = useState<ShareLinkState>({ status: 'idle' });
-  const [watchUntil, setWatchUntil] = useState(0);
   const [deciding, setDeciding] = useState<ProviderShareDetail['deciding']>(null);
+  const [revokingLinkId, setRevokingLinkId] = useState<string | null>(null);
+  const [updatingMemberId, setUpdatingMemberId] = useState<string | null>(null);
   const [notice, setNotice] = useState<ShareDecisionNotice | null>(null);
   const [now, setNow] = useState(Date.now);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
@@ -204,8 +211,9 @@ export function useProviderShareDetail(input: {
     relayKey: coldStartRelayKey(getActiveSelfHostedRelay()),
     relayGeneration: getSelfHostedRelayRouteGeneration(),
   });
-  const watchUntilRef = useRef(0);
+  const hasPendingRequestsRef = useRef((initialCached?.share?.requests.length ?? 0) > 0);
   const linkIdRef = useRef<string | null>(null);
+  const linkSeenInListRef = useRef(false);
   const groupRef = useRef<ShareGroupView | null>(initialCached?.group ?? null);
   const busy = useRef({ shares: false, group: false, quota: false, write: false });
   const lastAt = useRef({ group: 0, quota: 0 });
@@ -238,11 +246,18 @@ export function useProviderShareDetail(input: {
       if (!current()) return;
       const found = shares.find((entry) => entry.providerId === providerId) ?? null;
       const shownLinkId = linkIdRef.current;
-      if (shownLinkId && found?.requests.some((request) => request.linkId === shownLinkId)) {
-        linkIdRef.current = null;
-        setLink({ status: 'idle' });
+      if (shownLinkId) {
+        const presentInLinks = found?.links?.some((entry) => entry.linkId === shownLinkId) ?? false;
+        if (presentInLinks) linkSeenInListRef.current = true;
+        if (found?.requests.some((request) => request.linkId === shownLinkId)
+          || (linkSeenInListRef.current && found?.links !== undefined && !presentInLinks)) {
+          linkIdRef.current = null;
+          linkSeenInListRef.current = false;
+          setLink({ status: 'idle' });
+        }
       }
       const nextShare = found && { ...found, requests: found.requests.filter((request) => !settled.current.has(request.requestId)) };
+      hasPendingRequestsRef.current = (nextShare?.requests.length ?? 0) > 0;
       setShare(nextShare);
       setSharesLoaded(true);
       setSharesError(null);
@@ -350,9 +365,7 @@ export function useProviderShareDetail(input: {
         return;
       }
       quotasIfDue();
-      const watching = watchUntilRef.current > Date.now();
-      if (!watching) setWatchUntil(0);
-      timer = setTimeout(() => { void tick(); }, watching ? REQUEST_POLL_MS : STATUS_POLL_MS);
+      timer = setTimeout(() => { void tick(); }, hasPendingRequestsRef.current ? REQUEST_POLL_MS : STATUS_POLL_MS);
     };
     kick.current = () => { if (!stopped) void tick(); };
     void tick();
@@ -367,40 +380,126 @@ export function useProviderShareDetail(input: {
   useEffect(() => () => { scope.current.epoch++; }, []);
 
   const linkExpiresAt = link.status === 'ready' ? link.link.expiresAtMs : 0;
+  const hasUnusedLinks = (share?.links?.length ?? 0) > 0;
+  const remainingLinkMs = linkExpiresAt > now ? linkExpiresAt - now : 0;
+  const countdownIntervalMs = linkExpiresAt > now && remainingLinkMs < 60 * 60_000 ? 1000 : 30_000;
   useEffect(() => {
     if (!active) return;
     const started = Date.now();
     setNow(started);
-    if (linkExpiresAt <= started) return;
+    if (linkExpiresAt <= started && !hasUnusedLinks) return;
     const timer = setInterval(() => {
       const next = Date.now();
       setNow(next);
-      if (next >= linkExpiresAt) clearInterval(timer);
-    }, 1000);
+      if (next >= linkExpiresAt && !hasUnusedLinks) clearInterval(timer);
+    }, countdownIntervalMs);
     return () => clearInterval(timer);
-  }, [active, linkExpiresAt]);
+  }, [active, countdownIntervalMs, hasUnusedLinks, linkExpiresAt]);
 
   const createLink = useCallback(() => {
     if (busy.current.write) return;
     busy.current.write = true;
     const current = fence();
     linkIdRef.current = null;
+    linkSeenInListRef.current = false;
     setLink({ status: 'creating' });
     void createShareLink(invoke, deviceId, providerId, () => {
       if (!current()) throw new Error('provider share scope changed');
     }).then((created) => {
       if (!current()) return;
-      const until = Date.now() + SHARE_LINK_WATCH_MS;
-      watchUntilRef.current = until;
       linkIdRef.current = created.linkId;
-      setWatchUntil(until);
+      linkSeenInListRef.current = false;
       setNow(Date.now());
       setLink({ status: 'ready', link: created });
+      invalidateProviderShareOverviewCache(deviceId);
       kick.current();
     }, (error: unknown) => {
       if (current()) setLink({ status: 'error', code: classifyShareManagementError(error) });
     }).finally(() => {
       busy.current.write = false;
+    });
+  }, [deviceId, fence, invoke, providerId]);
+
+  const revokeLink = useCallback((linkId: string) => {
+    if (busy.current.write) return;
+    busy.current.write = true;
+    const current = fence();
+    const cacheScope = captureDetailScope();
+    setNotice(null);
+    setRevokingLinkId(linkId);
+    void revokeShareLink(invoke, deviceId, linkId, () => {
+      if (!current()) throw new Error('provider share scope changed');
+    }).then(() => {
+      if (!current()) return;
+      if (linkIdRef.current === linkId) {
+        linkIdRef.current = null;
+        linkSeenInListRef.current = false;
+        setLink({ status: 'idle' });
+      }
+      setShare((value) => {
+        const next = value && value.links
+          ? { ...value, links: value.links.filter((entry) => entry.linkId !== linkId) }
+          : value;
+        if (next) patchCachedDetail(cacheScope, deviceId, providerId, { share: next });
+        return next;
+      });
+      invalidateProviderShareOverviewCache(deviceId);
+      setNotice({ kind: 'link-revoked' });
+    }, (error: unknown) => {
+      if (!current()) return;
+      const code = classifyShareManagementError(error);
+      setNotice(code === 'not-found' ? { kind: 'gone' }
+        : code === 'offline' ? { kind: 'uncertain' }
+        : code === 'needs-update' ? { kind: 'needs-update' }
+        : { kind: 'failed' });
+    }).finally(() => {
+      busy.current.write = false;
+      if (!current()) return;
+      setRevokingLinkId(null);
+      kick.current();
+    });
+  }, [deviceId, fence, invoke, providerId]);
+
+  const setMember = useCallback((member: ShareManagementMember, status: 'pause' | 'resume' | 'remove') => {
+    if (busy.current.write) return;
+    busy.current.write = true;
+    const current = fence();
+    const cacheScope = captureDetailScope();
+    const memberName = member.note || member.displayName;
+    setNotice(null);
+    setUpdatingMemberId(member.memberId);
+    void setShareMemberStatus(invoke, deviceId, member.memberId, status, () => {
+      if (!current()) throw new Error('provider share scope changed');
+    }).then(() => {
+      if (!current()) return;
+      setShare((value) => {
+        if (!value) return value;
+        const members = status === 'remove'
+          ? value.members.filter((entry) => entry.memberId !== member.memberId)
+          : value.members.map((entry) => entry.memberId === member.memberId
+            ? { ...entry, status: status === 'pause' ? 'paused' as const : 'active' as const }
+            : entry);
+        const next = { ...value, members };
+        patchCachedDetail(cacheScope, deviceId, providerId, { share: next });
+        return next;
+      });
+      invalidateProviderShareOverviewCache(deviceId);
+      setNotice({
+        kind: status === 'pause' ? 'paused' : status === 'resume' ? 'resumed' : 'removed',
+        name: memberName,
+      });
+    }, (error: unknown) => {
+      if (!current()) return;
+      const code = classifyShareManagementError(error);
+      setNotice(code === 'not-found' ? { kind: 'gone' }
+        : code === 'offline' ? { kind: 'uncertain' }
+        : code === 'needs-update' ? { kind: 'needs-update' }
+        : { kind: 'failed' });
+    }).finally(() => {
+      busy.current.write = false;
+      if (!current()) return;
+      setUpdatingMemberId(null);
+      kick.current();
     });
   }, [deviceId, fence, invoke, providerId]);
 
@@ -460,11 +559,14 @@ export function useProviderShareDetail(input: {
     groupError,
     quotas,
     link,
-    watching: watchUntil > now,
     deciding,
+    revokingLinkId,
+    updatingMemberId,
     notice,
     now,
     createLink,
+    revokeLink,
+    setMember,
     decide,
     refresh,
   };

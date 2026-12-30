@@ -23,6 +23,7 @@ import { hasReadyDeviceSshAlias, onSshDeviceHostsChanged, readyDeviceSshAlias } 
 import type { PtySpawnFn } from '../terminal/ptyFactory.js';
 import { PtyManager } from '../terminal/ptyManager.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { openHostTerminal, type TerminalHost } from './deviceTerminalBridgeCore.js';
 import { markDeviceTerminalWindow } from './registry.js';
 import { resolveTerminalTarget, startDeviceTerminal, writeDeviceTerminal, resizeDeviceTerminal } from './deviceTerminalCommandsCore.js';
 import { resolveSshProgram, type SshProgram } from './sshCommand.js';
@@ -37,9 +38,11 @@ type Entry = {
   target: BoundTarget | null;
   generation: number;
   ptyId: string | null;
+  remote?: Awaited<ReturnType<typeof openHostTerminal>>;
 };
 
 export interface DeviceTerminalWindowsOptions {
+  host?: TerminalHost;
   spawn?: PtySpawnFn;
   program?: (alias: string) => SshProgram | null;
   platform?: NodeJS.Platform;
@@ -49,6 +52,8 @@ export interface DeviceTerminalWindowsOptions {
 const available = (): boolean => getAppCapabilities().canUseDeviceLink && !isAppSessionBoundaryPending();
 
 export class DeviceTerminalWindows {
+  private readonly host?: TerminalHost;
+  private readonly opening = new Map<string, Promise<void>>();
   private readonly entries = new Set<Entry>();
   private readonly ptys: PtyManager<WebContents>;
   private readonly program: (alias: string) => SshProgram | null;
@@ -63,6 +68,7 @@ export class DeviceTerminalWindows {
     private readonly isOpenSender: (sender: WebContents) => boolean,
     options: DeviceTerminalWindowsOptions = {},
   ) {
+    this.host = options.host;
     this.program = options.program ?? ((alias) => resolveSshProgram(alias));
     this.platform = options.platform ?? process.platform;
     this.enableSpareReplenish = options.enableSpareReplenish ?? true;
@@ -105,7 +111,7 @@ export class DeviceTerminalWindows {
     }
   }
 
-  async open(sender: WebContents, raw: unknown): Promise<void> {
+  async open(sender: WebContents, raw: unknown, event?: IpcMainInvokeEvent): Promise<void> {
     if (!this.isOpenSender(sender) || !available()) throwIpcError('PERMISSION_DENIED', 'Device terminal unavailable');
     const frame = sender.mainFrame;
     const epoch = this.epoch;
@@ -113,6 +119,40 @@ export class DeviceTerminalWindows {
       if (epoch !== this.epoch || !available() || sender.isDestroyed() || sender.mainFrame !== frame || !this.isOpenSender(sender))
         throwIpcError('PERMISSION_DENIED', 'Device terminal unavailable');
     };
+    if (this.host) {
+      if (!event || event.sender !== sender) throwIpcError('PERMISSION_DENIED', 'Original window required');
+      if (!raw || typeof raw !== 'object' || !('deviceId' in raw) || typeof raw.deviceId !== 'string' ||
+          !('name' in raw) || typeof raw.name !== 'string' || !raw.deviceId.trim() ||
+          raw.deviceId.length > 256 || raw.name.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid device terminal target');
+      const { deviceId, name } = raw;
+      const pending = this.opening.get(deviceId);
+      if (pending) {
+        await pending;
+        check();
+      }
+      const existing = [...this.entries].find(e => e.target?.deviceId === deviceId);
+      if (existing?.remote && !existing.remote.signal.aborted) {
+        existing.controller.open(sender);
+        return;
+      }
+      const opening = openHostTerminal(this.host, event, { deviceId, name }).then(remote => {
+        check();
+        if (existing) {
+          this.entries.delete(existing);
+          this.endSession(existing);
+          existing.controller.dispose();
+        }
+        const entry = this.create();
+        this.bind(entry, { ...remote.target, alias: '' });
+        entry.remote = remote;
+        entry.controller.open(sender);
+      });
+      this.opening.set(deviceId, opening);
+      try { await opening; } finally {
+        if (this.opening.get(deviceId) === opening) this.opening.delete(deviceId);
+      }
+      return;
+    }
     const target = await resolveTerminalTarget(raw, getSelfDeviceId(), readyDeviceSshAlias, check);
     check();
     let entry = [...this.entries].find((e) => e.target?.deviceId === target.deviceId);
@@ -134,6 +174,7 @@ export class DeviceTerminalWindows {
 
   reset(): void {
     this.epoch += 1;
+    this.opening.clear();
     for (const entry of this.entries) {
       this.endSession(entry);
       entry.target = null;
@@ -146,7 +187,7 @@ export class DeviceTerminalWindows {
     onSshDeviceHostsChanged(() => void this.syncSpare());
     ipcMain.handle(DEVICE_TERMINAL.OPEN, (event, target) => {
       assertTrustedAppRendererEvent(event);
-      return this.open(event.sender, target);
+      return this.open(event.sender, target, event);
     });
     ipcMain.handle(DEVICE_TERMINAL.STATE, (event) => this.snapshot(this.entry(event)));
     ipcMain.handle(DEVICE_TERMINAL.READY, (event) => {
@@ -160,10 +201,12 @@ export class DeviceTerminalWindows {
     );
     ipcMain.on(DEVICE_TERMINAL.WRITE, (event, generation, data) => {
       const entry = this.entryOrNull(event);
+      if (this.host) return entry?.remote?.inputs?.write(event.sender, generation, data);
       writeDeviceTerminal(entry, generation, data, (id, input) => this.ptys.write(id, input));
     });
     ipcMain.on(DEVICE_TERMINAL.RESIZE, (event, generation, cols, rows) => {
       const entry = this.entryOrNull(event);
+      if (this.host) return entry?.remote?.inputs?.resize(event.sender, generation, cols, rows);
       resizeDeviceTerminal(entry, generation, cols, rows, (id, width, height) => this.ptys.resize(id, width, height));
     });
   }
@@ -175,6 +218,15 @@ export class DeviceTerminalWindows {
           sender.mainFrame !== frame || !this.entries.has(entry) || entry.window?.webContents !== sender)
         throwIpcError('PRECONDITION_FAILED', 'DEVICE_TERMINAL_STALE');
     };
+    if (this.host) {
+      check();
+      const remote = entry.remote;
+      if (!remote) throwIpcError('PRECONDITION_FAILED', 'Terminal retired');
+      return remote.start(sender, entry.generation, cols, rows, check, output => {
+        if ('chunk' in output) this.send(sender, DEVICE_TERMINAL.DATA, { generation, chunk: output.chunk });
+        else this.send(sender, DEVICE_TERMINAL.EXIT, { generation, exit: output.exit });
+      });
+    }
     await startDeviceTerminal(cols, rows, check, () => readyDeviceSshAlias(entry.target!.deviceId), alias => {
       entry.target = { ...entry.target!, alias };
       return this.program(alias);
@@ -222,7 +274,7 @@ export class DeviceTerminalWindows {
         });
         const retire = () => this.endSession(entry);
         win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-          if (isMainFrame && !isInPlace) retire();
+          if (isMainFrame && !isInPlace && (!this.host || entry.remote?.bound)) retire();
         });
         win.webContents.on('render-process-gone', retire);
         win.on('closed', () => {
@@ -260,6 +312,8 @@ export class DeviceTerminalWindows {
   }
 
   private endSession(entry: Entry): void {
+    entry.remote?.close();
+    entry.remote = undefined;
     const id = entry.ptyId;
     entry.ptyId = null;
     if (id) this.ptys.dispose(id);

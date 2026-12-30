@@ -117,6 +117,50 @@ describe('LiteLlmTextModelClient', () => {
     });
   });
 
+  it('finishes at a split [DONE] without waiting for EOF or cancellation', async () => {
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const onUsage = vi.fn();
+    const stream = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        for (const chunk of [
+          chatCompletionSseChunk('{"text":"完成"}'),
+          'data: {"model":"served",\r',
+          '\ndata: "usage":{"prompt_tokens":12,"completion_tokens":2}}\r\n\r\ndata: [DO',
+          'NE]\r\n\r\ndata: {"error":{"message":"after done"}}\n\n',
+        ]) controller.enqueue(encoder.encode(chunk));
+      },
+      cancel,
+    });
+    undiciFetchMock.mockResolvedValueOnce(new Response(stream));
+    const client = new LiteLlmTextModelClient({
+      proxyApiKey: 'proxy-key',
+      baseUrl: 'https://llm-proxy.example.com',
+      onUsage,
+    });
+    const request = client.requestJson({ model: 'm', schemaName: 's', system: 'sys', user: {} });
+    await expect(Promise.race([request, new Promise(resolve => setImmediate(() => resolve('pending')))]))
+      .resolves.toEqual({ text: '完成' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(stream.locked).toBe(false);
+    expect(onUsage).toHaveBeenCalledWith(expect.objectContaining({
+      servedModel: 'served', promptTokens: 12, completionTokens: 2,
+    }));
+    expect(accounting.record).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['', '\n\ndata: [DONE]\n\n'])('propagates a stream error before EOF or [DONE] (%j)', async (end) => {
+    undiciFetchMock.mockResolvedValueOnce(new Response(
+      chatCompletionSseChunk('{"text":"partial"}') + 'data: {"error":{"message":"stream failed"}}' + end,
+    ));
+    const client = new LiteLlmTextModelClient({
+      proxyApiKey: 'proxy-key',
+      baseUrl: 'https://llm-proxy.example.com',
+    });
+    await expect(client.requestJson({ model: 'm', schemaName: 's', system: 'sys', user: {} }))
+      .rejects.toThrow('stream failed');
+  });
+
   it('parses CRLF-delimited SSE frames from LiteLLM gateways', async () => {
     undiciFetchMock.mockImplementation(async () => makeChatCompletionSseResponse([
       { choices: [{ delta: { content: '{"text":"CRLF' } }] },

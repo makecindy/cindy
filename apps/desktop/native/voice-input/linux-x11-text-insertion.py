@@ -127,6 +127,10 @@ TERMINAL_WM_CLASSES: frozenset[str] = frozenset(
 )
 
 
+class XModifierKeymap(Structure):
+    _fields_ = [("max_keypermod", c_int), ("modifiermap", POINTER(c_ubyte))]
+
+
 class XErrorEvent(Structure):
     _fields_ = [
         ("type", c_int),
@@ -382,6 +386,14 @@ class X11Backend:
 
         x11.XSendEvent.argtypes = [c_void_p, c_ulong, c_int, c_long, POINTER(XEvent)]
         x11.XSendEvent.restype = c_int
+        x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        x11.XStringToKeysym.restype = c_ulong
+        x11.XGetModifierMapping.argtypes = [c_void_p]
+        x11.XGetModifierMapping.restype = POINTER(XModifierKeymap)
+        x11.XFreeModifiermap.argtypes = [POINTER(XModifierKeymap)]
+        x11.XFreeModifiermap.restype = c_int
+        x11.XQueryKeymap.argtypes = [c_void_p, POINTER(c_ubyte)]
+        x11.XQueryKeymap.restype = c_int
         x11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
         x11.XKeysymToKeycode.restype = c_ubyte
 
@@ -738,6 +750,42 @@ class X11Backend:
             "currentPid": cur_pid,
         }
 
+    def shortcut_state(self, accelerator: str) -> dict[str, Any]:
+        *modifiers, key = accelerator.split("+")
+        names = {"Space": "space", "Esc": "Escape", "Backspace": "BackSpace", "Enter": "Return"}
+        symbol = names.get(key, key.lower() if len(key) == 1 else key)
+        keysym = self._x11.XStringToKeysym(symbol.encode("ascii"))
+        code = int(self._x11.XKeysymToKeycode(self.display, keysym)) if keysym else 0
+        if not code:
+            return {"ok": False, "reason": "shortcut_key_unmapped"}
+        keymap = (c_ubyte * 32)()
+        self._x11.XQueryKeymap(self.display, keymap)
+        held = {keycode for keycode in range(8, 256) if keymap[keycode // 8] & (1 << (keycode % 8))}
+        target_down = code in held
+        held.discard(code)
+        modifier_slots = {"Shift": 0, "Ctrl": 2, "Alt": 3, "Super": 6}
+        mapping = self._x11.XGetModifierMapping(self.display)
+        if not mapping:
+            return {"ok": False, "reason": "modifier_map_unavailable"}
+        try:
+            width = mapping.contents.max_keypermod
+            complete = True
+            for name in modifiers:
+                offset = modifier_slots[name] * width
+                matching = held.intersection(mapping.contents.modifiermap[offset:offset + width])
+                if matching:
+                    held.difference_update(matching)
+                else:
+                    complete = False
+        finally:
+            self._x11.XFreeModifiermap(mapping)
+        return {
+            "ok": True,
+            "pressed": target_down and complete and not held,
+            "targetDown": target_down,
+            "extraKeyDown": bool(held),
+        }
+
     def get_modifier_mask(self) -> int:
         root_ret = c_ulong(0)
         child_ret = c_ulong(0)
@@ -959,6 +1007,8 @@ def main() -> int:
                 cmd = req.get("command")
                 if cmd == "capture-target":
                     resp = backend.capture_target(bool(req.get("withFocusedFrame")))
+                elif cmd == "shortcut-state":
+                    resp = backend.shortcut_state(req["accelerator"])
                 elif cmd == "paste-verified":
                     resp = backend.paste_verified(
                         _parse_xid(req.get("xid")),

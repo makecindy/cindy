@@ -13,7 +13,7 @@ const h = vi.hoisted(() => ({
   entry: null as unknown as PreparedEntry,
   upload: vi.fn(), prepare: vi.fn(), verify: vi.fn(),
 }));
-vi.mock('electron', () => ({ app: {}, ipcMain: { handle: (key: string, fn: never) => h.handlers.set(key, fn) } }));
+vi.mock('electron', () => ({ app: { getPath: () => '/nonexistent/cindy-x3-profile' }, ipcMain: { handle: (key: string, fn: never) => h.handlers.set(key, fn) } }));
 vi.mock('../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent() {} }));
 vi.mock('../../i18n.desktop', () => ({ getResolvedMainLocale: () => 'en' }));
 vi.mock('../../appSessionState', () => ({ activeOwnerScopeKey: () => 'A', isAppSessionBoundaryPending: () => false }));

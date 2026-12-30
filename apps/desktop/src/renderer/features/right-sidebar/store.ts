@@ -5,6 +5,7 @@ import { createIpcError } from '../../../shared/ipc-errors';
 import { MAX_STATE_JSON_BYTES } from '../../../shared/rightSidebarTabState';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { getTabKind } from './registry';
+import { clearAllBrowserTabNavigations, clearBrowserTabNavigation } from './lib/browserTabNavigation';
 import { browserWebviewPool } from './lib/browserWebviewPool';
 import { unmarkPopupSpawnedTab } from './lib/popupTabs';
 import { closeNativePopupForTab } from './lib/nativePopupTabs';
@@ -40,7 +41,11 @@ const closingTabIds = new Set<string>();
 const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const REFRESH_DEBOUNCE_MS = 120;
 let tabsChangeSubscribed = false;
-const pendingTabCreates = new Map<string, Promise<boolean>>();
+interface PendingTabCreate {
+  persisted: Promise<boolean>;
+  activationSkipped: boolean;
+}
+const pendingTabCreates = new Map<string, PendingTabCreate>();
 const closeMutationQueues = new Map<string, Promise<void>>();
 
 function enqueueCloseMutation(sessionId: string, task: () => Promise<void>): Promise<void> {
@@ -283,29 +288,15 @@ function enqueueTabStateWrite(
   return promise;
 }
 
-async function settleTabStateWrites(sessionId: string, tabId: string): Promise<void> {
-  const key = tabStateWriteKey(sessionId, tabId);
+export async function settleTabStateWrites(sessionId?: string, tabId?: string): Promise<void> {
   while (true) {
-    const writes = [
-      activeStateWrites.get(key)?.promise,
-      pendingStateWrites.get(key)?.promise,
-    ].filter((promise): promise is Promise<void> => promise != null);
+    const writes = [...activeStateWrites.values(), ...pendingStateWrites.values()]
+      .filter(({ input }) => (sessionId === undefined || sessionId === input.sessionId) &&
+        (tabId === undefined || tabId === input.id))
+      .map(({ promise }) => promise);
     if (writes.length === 0) return;
     await Promise.allSettled(writes);
   }
-}
-
-async function settleCurrentSessionStateWrites(sessionId: string): Promise<void> {
-  const prefix = `${sessionId}\0`;
-  const writes = [
-    ...[...activeStateWrites.entries()]
-      .filter(([key]) => key.startsWith(prefix))
-      .map(([, item]) => item.promise),
-    ...[...pendingStateWrites.entries()]
-      .filter(([key]) => key.startsWith(prefix))
-      .map(([, item]) => item.promise),
-  ];
-  await Promise.allSettled(writes);
 }
 
 function setBucket(sessionId: string, next: Partial<TabBucket>): TabBucket {
@@ -355,10 +346,9 @@ function validateTabStateSize(state: unknown): void {
 function sanitizeHydratedTabState(kind: string, raw: unknown): unknown {
   if (kind !== 'web-browser' || !raw || typeof raw !== 'object') return raw;
   const state = raw as Record<string, unknown>;
-  if (typeof state.favicon !== 'string') return raw;
-  const normalized = normalizePersistableFavicon(state.favicon);
-  if (normalized === state.favicon) return raw;
-  return { ...state, favicon: normalized };
+  const favicon = typeof state.favicon === 'string' ? normalizePersistableFavicon(state.favicon) : state.favicon;
+  if (favicon === state.favicon && state.isAudible !== true) return raw;
+  return { ...state, favicon, ...(state.isAudible === true ? { isAudible: false } : {}) };
 }
 
 export function getBucket(sessionId: string | null | undefined): TabBucket {
@@ -477,7 +467,7 @@ function tabsEqual(a: readonly TabState[], b: readonly TabState[]): boolean {
 
 export async function refreshSessionFromDb(
   sessionId: string,
-  opts: { forceTabIds?: readonly string[] } = {},
+  opts: { forceTabIds?: readonly string[] | (() => readonly string[]) } = {},
 ): Promise<void> {
   const ipc = ipcApi();
   if (!ipc || !shouldPersist(sessionId)) return;
@@ -498,7 +488,7 @@ export async function refreshSessionFromDb(
     markMemoryOnlySession(sessionId);
     return;
   }
-  const force = new Set(opts.forceTabIds ?? []);
+  const force = new Set(typeof opts.forceTabIds === 'function' ? opts.forceTabIds() : opts.forceTabIds);
   const keepLocal = (tabId: string) => !force.has(tabId) && isTabHostedHere(tabId);
   const localById = new Map(current.tabs.map((tab) => [tab.id, tab]));
   const dbTabs: TabState[] = result.tabs.map((row) => ({
@@ -661,14 +651,28 @@ export async function ensureHydrated(sessionId: string): Promise<void> {
   return promise;
 }
 
+function existingTabId(tabs: readonly TabState[], tabId: string | null): string | null {
+  return tabs.some((tab) => tab.id === tabId) ? tabId : null;
+}
+
+async function persistRestoredActivation(sessionId: string, id: string | null, create?: PendingTabCreate): Promise<void> {
+  if (!create?.activationSkipped || !id || getBucket(sessionId).activeTabId !== id || !shouldPersist(sessionId)) return;
+  try {
+    await ipcApi()?.setActive({ sessionId, id });
+  } catch (err) {
+    log.warn('Failed to persist restored tab selection', { sessionId, id, err });
+  }
+}
+
 export async function addTab(
   sessionId: string,
   kind: TabKindId,
   initialState: unknown = null,
-  opts?: { onOptimisticAdd?: (tabId: string) => void; activate?: boolean; groupId?: TabGroupId; memoryOnlyTabId?: string },
+  opts?: { onOptimisticAdd?: (tabId: string) => void; onActivationRollback?: () => void; activate?: boolean; groupId?: TabGroupId; memoryOnlyTabId?: string },
 ): Promise<TabState> {
   const activate = opts?.activate !== false;
   const prev = getBucket(sessionId);
+  const previousCreate = prev.activeTabId ? pendingTabCreates.get(prev.activeTabId) : undefined;
   if (prev.tabs.length >= MAX_TABS_PER_SESSION) {
     throw createIpcError(
       'RIGHT_SIDEBAR_TOO_MANY_TABS',
@@ -695,15 +699,21 @@ export async function addTab(
       const create = (async () => {
         await ipc.upsert({ id, sessionId, kind, position, state: initialState });
         rowCommitted = true;
-        if (activate) await ipc.setActive({ sessionId, id });
+        const activeNow = getBucket(sessionId).activeTabId;
+        if (activate && (activeNow === id || activeNow === null)) {
+          await ipc.setActive({ sessionId, id });
+        } else if (activate) {
+          const pending = pendingTabCreates.get(id);
+          if (pending) pending.activationSkipped = true;
+        }
       })();
       const persisted = create.then(
         () => true,
         () => rowCommitted,
       );
-      pendingTabCreates.set(id, persisted);
+      pendingTabCreates.set(id, { persisted, activationSkipped: false });
       void persisted.then(() => {
-        if (pendingTabCreates.get(id) === persisted) pendingTabCreates.delete(id);
+        if (pendingTabCreates.get(id)?.persisted === persisted) pendingTabCreates.delete(id);
       });
       await create;
     }
@@ -714,7 +724,12 @@ export async function addTab(
       return newTab;
     }
     log.error('addTab IPC failed; rolling back cache', { sessionId, kind, err });
-    setBucket(sessionId, { tabs: prev.tabs, activeTabId: prev.activeTabId });
+    const now = getBucket(sessionId);
+    setBucket(sessionId, {
+      tabs: now.tabs.filter((tab) => tab.id !== id),
+      activeTabId: now.activeTabId === id ? existingTabId(now.tabs, prev.activeTabId) : now.activeTabId,
+    });
+    if (now.activeTabId === id) opts?.onActivationRollback?.();
     forgetClosedTab(sessionId, id, kind);
     if (rowCommitted) {
       try {
@@ -723,6 +738,7 @@ export async function addTab(
       } catch {
       }
     }
+    if (now.activeTabId === id) await persistRestoredActivation(sessionId, prev.activeTabId, previousCreate);
     throw err;
   }
 }
@@ -832,6 +848,7 @@ function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): voi
   persistedStateBaselines.delete(key);
   clearTabGroup(tabId);
   if (kind === 'web-browser' || kind === 'file-browser') browserWebviewPool.release(tabId);
+  clearBrowserTabNavigation(tabId);
   unmarkPopupSpawnedTab(tabId);
   closeNativePopupForTab(tabId);
   if (!isSidebarTabWindow() && isTabPoppedOut(tabId)) {
@@ -894,7 +911,7 @@ export async function closeTab(
     }
 
     setBucket(sessionId, { tabs: nextTabs, activeTabId: nextActiveId });
-    const pendingCreate = pendingTabCreates.get(tabId);
+    const pendingCreate = pendingTabCreates.get(tabId)?.persisted;
     if (pendingCreate && !(await pendingCreate)) {
       await settleTabStateWrites(sessionId, tabId);
       await cleanupOrphanTabRow(sessionId, tabId, 'closeTab');
@@ -912,7 +929,7 @@ export async function closeTab(
           if (afterClose.hydrated) {
             let activeNow = afterClose.activeTabId;
             if (activeNow !== prev.activeTabId) {
-              const pendingActive = activeNow ? pendingTabCreates.get(activeNow) : undefined;
+              const pendingActive = activeNow ? pendingTabCreates.get(activeNow)?.persisted : undefined;
               let cacheStillOwned = true;
               if (pendingActive) {
                 await pendingActive.catch(() => undefined);
@@ -976,7 +993,12 @@ export async function closeAllTabs(sessionId: string): Promise<void> {
   }
 }
 
-export async function setActiveTab(sessionId: string, tabId: string | null, options?: { userInitiated?: boolean }): Promise<void> {
+export async function setActiveTab(
+  sessionId: string,
+  tabId: string | null,
+  options?: { userInitiated?: boolean },
+  onRollback?: () => void,
+): Promise<void> {
   const prev = getBucket(sessionId);
   if (tabId !== null && !isSidebarTabWindow() && isTabPoppedOut(tabId)) {
     const focus = window.electronAPI?.sidebarTabWindow?.focus;
@@ -986,6 +1008,7 @@ export async function setActiveTab(sessionId: string, tabId: string | null, opti
   }
   if (tabId === prev.activeTabId) return;
   if (tabId !== null && !prev.tabs.some((t) => t.id === tabId)) return;
+  const previousCreate = prev.activeTabId ? pendingTabCreates.get(prev.activeTabId) : undefined;
   setBucket(sessionId, { activeTabId: tabId });
   try {
     const ipc = ipcApi();
@@ -996,7 +1019,12 @@ export async function setActiveTab(sessionId: string, tabId: string | null, opti
       return;
     }
     log.error('setActiveTab IPC failed; rolling back cache', { sessionId, tabId, err });
-    setBucket(sessionId, { activeTabId: prev.activeTabId });
+    const now = getBucket(sessionId);
+    if (now.activeTabId === tabId) {
+      setBucket(sessionId, { activeTabId: existingTabId(now.tabs, prev.activeTabId) });
+      onRollback?.();
+      await persistRestoredActivation(sessionId, prev.activeTabId, previousCreate);
+    }
     throw err;
   }
 }
@@ -1051,7 +1079,7 @@ export async function reorderTabs(sessionId: string, orderedIds: string[]): Prom
   }
   setBucket(sessionId, { tabs: nextTabs });
   try {
-    await settleCurrentSessionStateWrites(sessionId);
+    await settleTabStateWrites(sessionId);
     const ipc = ipcApi();
     if (ipc && shouldPersist(sessionId)) await ipc.reorder({ sessionId, orderedIds });
   } catch (err) {
@@ -1066,6 +1094,7 @@ export async function reorderTabs(sessionId: string, orderedIds: string[]): Prom
 }
 
 export function invalidateSessionCaches(): void {
+  clearAllBrowserTabNavigations();
   const sessionIds = [...cache.keys()];
   cacheGeneration += 1;
   cache.clear();
@@ -1082,10 +1111,8 @@ export function subscribe(listener: Listener): () => void {
 }
 
 export function _resetStore(): void {
-  cacheGeneration += 1;
-  cache.clear();
-  inflight.clear();
-  singletonInflight.clear();
+  listeners.clear();
+  invalidateSessionCaches();
   memoryOnlySessions.clear();
   pendingHandoffBuckets.clear();
   closeInterceptors.clear();
@@ -1096,5 +1123,4 @@ export function _resetStore(): void {
   refreshTimers.clear();
   tabsChangeSubscribed = false;
   resetStateWriteQueue();
-  listeners.clear();
 }

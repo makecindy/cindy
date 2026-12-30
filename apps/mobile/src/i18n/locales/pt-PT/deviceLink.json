@@ -15,6 +15,10 @@
     "recovered": "Restaurado",
     "syncingHint": "A atualizar o conteúdo a partir do computador."
   },
+  "slow": {
+    "title": "Ligação lenta, a tentar novamente",
+    "hint": "A rede está lenta. O conteúdo será sincronizado automaticamente quando houver ligação."
+  },
   "syncFailed": "Falha na sincronização",
   "resync": "Voltar a sincronizar",
   "resyncing": "A sincronizar novamente",

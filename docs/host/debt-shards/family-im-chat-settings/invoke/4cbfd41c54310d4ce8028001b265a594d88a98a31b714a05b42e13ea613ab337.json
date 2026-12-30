@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:im-chat-settings:list",
+  "row": "| `maker:im-chat-settings:list` | invoke | contract | — | 0 | `im/shared/chatSettingsIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

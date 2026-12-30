@@ -10,7 +10,9 @@ import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { Session } from '@/lib/ccAgent.types';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { SessionTaskMenu } from '../SessionTaskMenu';
+import { TaskTagMenuSection } from '@/features/task-tags/TaskTags';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { excludeClosedOwnedShares, subscribeOwnedShareClosure } from '@/features/device-link/sharedTaskVisibility';
 import {
   addSessionAttention,
   clearSessionAttention,
@@ -36,6 +38,9 @@ const state = vi.hoisted(() => ({
   closeLink: vi.fn(),
   openLink: vi.fn(),
   invoke: vi.fn(),
+  getCreationPreview: vi.fn(),
+  getDeviceSessions: vi.fn(),
+  remoteListeners: new Set<() => void>(),
   removeDevice: vi.fn(),
   writeClipboard: vi.fn(),
   setMuted: vi.fn(),
@@ -48,10 +53,18 @@ const state = vi.hoisted(() => ({
   publishGhosts: null as null | ((value: { ghosts: InstalledGhost[] }) => void),
   runtimePlugins: vi.fn(),
   candidates: vi.fn(),
+  openSideChatTab: vi.fn(async () => true),
+  sidebarWindow: false,
 }));
 const projectInfo = vi.hoisted(() => ({
   local: undefined as HostProjectAliasesSnapshot | undefined,
   remote: new Map<string, HostProjectAliasesSnapshot>(),
+}));
+vi.mock('@/features/right-sidebar/lib/openSideChatTab', () => ({
+  openSideChatTab: state.openSideChatTab,
+}));
+vi.mock('@/lib/sidebarWindow', () => ({
+  isSidebarWindow: () => state.sidebarWindow,
 }));
 vi.mock('../../hooks/useProjectInfo', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../hooks/useProjectInfo')>()),
@@ -66,10 +79,19 @@ vi.mock('../SessionProjectMenuButton', () => ({
 }));
 vi.mock('../sessionNotificationMute', () => ({ setSessionNotificationsMuted: state.setMuted }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, values?: { title: string; link: string }) => key === 'sharedTask.invitationMessage' ? `Join ${values?.title}\n${values?.link}\nOpen Cindy on mobile.` : key === 'runtimePlugins.title' ? 'taskPlugins' : key === 'projectSettings.title' ? 'projectSettings' : key.startsWith('taskMigration.') ? key : key.split('.').at(-1) }),
+  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, values?: { title: string; link: string }) => key === 'sharedTask.invitationMessage' ? `Join ${values?.title}\n${values?.link}\nOpen Cindy on mobile.` : key === 'runtimePlugins.title' ? 'taskPlugins' : key === 'projectSettings.title' ? 'projectSettings' : key === 'chat.sideChat.title' ? 'sideChat' : key.startsWith('taskMigration.') ? key : key.split('.').at(-1) }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  remoteProjectsStore: { removeDevice: state.removeDevice, getDeviceName: () => undefined },
+  remoteProjectsStore: {
+    removeDevice: state.removeDevice,
+    getDeviceName: () => undefined,
+    getCreationPreview: state.getCreationPreview,
+    getDeviceSessions: state.getDeviceSessions,
+    subscribe(listener: () => void) {
+      state.remoteListeners.add(listener);
+      return () => { state.remoteListeners.delete(listener); };
+    },
+  },
   isRemoteDeviceMarkedDisconnected: () => false,
   getSessionDeviceId: () => undefined,
 }));
@@ -89,6 +111,7 @@ vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
 const session = { id: 'task', title: 'Task', status: 'active' } as Session;
 function Harness({
   target = session,
+  loadTags = false,
   blocked = false,
   snooze = false,
   contextMenu = false,
@@ -99,6 +122,7 @@ function Harness({
   hasUnreadOrBusyState = false,
 }: {
   target?: Session;
+  loadTags?: boolean;
   blocked?: boolean;
   snooze?: boolean;
   contextMenu?: boolean;
@@ -140,7 +164,7 @@ function Harness({
           onDelete={vi.fn()}
           onOpenInNewWindow={vi.fn()}
           move={target.status === 'active' ? slot('move') : null}
-          tags={slot('tags')}
+          tags={loadTags ? <TaskTagMenuSection session={target} onMore={() => {}} /> : slot('tags')}
           copy={slot('copy')}
           exportShare={slot('export')}
         />
@@ -162,7 +186,12 @@ async function openSharingSubmenu() {
 beforeEach(() => {
   __resetInstalledGhostsStoreForTest();
   vi.clearAllMocks();
+  state.invoke.mockReset();
+  state.getCreationPreview.mockReturnValue(undefined);
+  state.getDeviceSessions.mockReturnValue([]);
   state.runningSnapshot = new Map();
+  state.sidebarWindow = false;
+  state.openSideChatTab.mockResolvedValue(true);
   projectInfo.local = undefined;
   projectInfo.remote.clear();
   state.installed = [{ manifest: { id: 'runtime', subscribe: { hooks: ['will-start-turn'] } } } as InstalledGhost];
@@ -249,7 +278,7 @@ it('hides runtime plugins when no installed plugin declares a runtime control', 
   openMenu();
   expect(screen.queryByRole('menuitem', { name: 'taskPlugins' })).toBeNull();
   expect(labels()).toEqual(['pin', 'markAsUnread', 'rename', 'muteNotifications', 'tags', 'copy', 'title',
-    'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
+    'moveToProject', 'export', 'sideChat', 'openInNewWindow', 'archived', 'delete']);
 });
 
 it('shows runtime plugins for a declared static fragment without runtime hooks', () => {
@@ -313,6 +342,7 @@ it('loads only on open and groups task organization, sharing, viewing and remova
     'title',
     'moveToProject',
     'export',
+    'sideChat',
     'openInNewWindow',
     'archived',
     'delete',
@@ -383,6 +413,41 @@ it('reports a failed mute instead of leaving the row showing a state that never 
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith('muteNotificationsFailed'));
 });
 
+it.each(['pending', 'failed'])('skips remote menu metadata for a %s preview until the session arrives', async (phase) => {
+  const target = { ...session, deviceLinkDeviceId: 'device-b' };
+  state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:task-tags:execute'
+    ? { tags: [], sessions: [] }
+    : { available: false, detail: null });
+  state.getCreationPreview.mockReturnValue({ row: target, editAfterFailure: phase === 'failed' ? vi.fn() : undefined });
+  const view = render(<Harness target={target} loadTags />);
+  expect(state.remoteListeners.size).toBe(0);
+  await act(async () => openMenu());
+  expect(state.invoke).not.toHaveBeenCalled();
+  expect(labels()).not.toContain('title');
+  expect(state.getCreationPreview).toHaveBeenCalledWith(target.id);
+  expect(state.getDeviceSessions).toHaveBeenCalledWith('device-b');
+
+  state.getDeviceSessions.mockReturnValue([{ ...target }]);
+  await act(async () => state.remoteListeners.forEach(listener => listener()));
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+  expect(state.invoke).toHaveBeenCalledWith('device-b', 'local-db:task-tags:execute', [{ action: 'get', sessionIds: [target.id] }]);
+  expect(state.invoke).toHaveBeenCalledWith('device-b', 'maker:shared-task', [{ action: 'state', sessionId: target.id }]);
+  view.unmount();
+  expect(state.remoteListeners.size).toBe(0);
+});
+
+it.each(['handed-off', 'other-device'])('keeps metadata available for %s previews', async (kind) => {
+  const target = { ...session, deviceLinkDeviceId: 'device-b' };
+  state.getCreationPreview.mockReturnValue({
+    row: kind === 'other-device' ? { ...target, deviceLinkDeviceId: 'device-a' } : target,
+    handedOff: kind === 'handed-off',
+  });
+  render(<Harness target={target} />);
+  await act(async () => openMenu());
+  expect(labels()).toContain('tags');
+  expect(state.invoke).toHaveBeenCalledWith('device-b', 'maker:shared-task', [{ action: 'state', sessionId: target.id }]);
+});
+
 it('hides the mute entry for a task whose notifications another device sends', () => {
   render(<Harness target={{ ...session, deviceLinkDeviceId: 'device-b' } as Session} />);
   openMenu();
@@ -407,6 +472,7 @@ it('shows unpin without a branch entry even for a forked Pi task', () => {
     'title',
     'moveToProject',
     'export',
+    'sideChat',
     'openInNewWindow',
     'archived',
     'delete',
@@ -495,7 +561,7 @@ it('shows stop sharing for an active host and closes only after confirmation', a
   state.host.mockResolvedValue({ available: true, detail: { sharedTaskId: 'share', status: 'active' } });
   render(<Harness />); openMenu();
   await screen.findByRole('menuitem', { name: 'manageSharing' });
-  expect(labels()).toEqual(['pin', 'markAsUnread', 'rename', 'muteNotifications', 'tags', 'taskPlugins', 'copy', 'manageSharing', 'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
+  expect(labels()).toEqual(['pin', 'markAsUnread', 'rename', 'muteNotifications', 'tags', 'taskPlugins', 'copy', 'manageSharing', 'moveToProject', 'export', 'sideChat', 'openInNewWindow', 'archived', 'delete']);
   expect(screen.queryByRole('menuitem', { name: 'cancelSharing' })).toBeNull();
   await openSharingSubmenu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
@@ -901,4 +967,153 @@ it('hides markAsUnread when an active local task is waiting for user interaction
     expect(hasSessionAttention(session.id)).toBe(false);
     cleanup();
   }
+});
+
+it.each([false, true])('keeps a share cancelled from the task menu out of stale owned lists (remote=%s)', async remote => {
+  const share = {
+    sharedTaskId: remote ? 'remote-share-menu' : 'local-share-menu',
+    sessionId: session.id,
+    ownerAccountId: 'owner',
+    hostDeviceId: remote ? 'own-computer' : 'local-pc',
+    title: 'Task',
+    revision: 1,
+    status: 'active' as const,
+    guests: [],
+    memberLabels: [],
+    local: !remote,
+  };
+  const target = remote ? { ...session, deviceLinkDeviceId: 'own-computer' } : session;
+  state.host.mockResolvedValue({ available: true, detail: share });
+  state.invoke.mockImplementation(async (_device, _channel, [command]) =>
+    command.action === 'close' ? { ok: true } : { available: true, detail: share });
+  state.account.mockImplementation(async ({ action, sharedTaskId }) =>
+    action === 'close' ? { closed: [sharedTaskId], failed: [] } : []);
+  const notified = vi.fn();
+  const off = subscribeOwnedShareClosure(notified);
+  try {
+    render(<Harness target={target} />);
+    openMenu();
+    await openSharingSubmenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'cancelSharing' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(notified).toHaveBeenCalledTimes(1);
+    expect(excludeClosedOwnedShares([share])).toEqual([]);
+    expect(excludeClosedOwnedShares([{ ...share, sharedTaskId: 'reopened' }])).toHaveLength(1);
+  } finally {
+    off();
+  }
+});
+
+it('does not record a cancelled share from the task menu when close fails or the snapshot identity mismatches', async () => {
+  const share = {
+    sharedTaskId: 'share-guard',
+    sessionId: session.id,
+    ownerAccountId: 'owner',
+    hostDeviceId: 'local-pc',
+    title: 'Task',
+    revision: 1,
+    status: 'active' as const,
+    guests: [],
+    memberLabels: [],
+    local: true,
+  };
+  state.host.mockResolvedValue({ available: true, detail: share });
+  state.account.mockResolvedValue({ closed: [], failed: [{ sharedTaskId: share.sharedTaskId }] });
+  const notified = vi.fn();
+  const off = subscribeOwnedShareClosure(notified);
+  try {
+    render(<Harness />);
+    openMenu();
+    await openSharingSubmenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'cancelSharing' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('closeFailedToast'));
+    expect(notified).not.toHaveBeenCalled();
+    expect(excludeClosedOwnedShares([share])).toEqual([share]);
+    cleanup();
+
+    const mismatched = { ...share, sharedTaskId: 'share-mismatch', sessionId: 'other-session' };
+    state.host.mockResolvedValue({ available: true, detail: mismatched });
+    state.account.mockImplementation(async ({ action, sharedTaskId }) =>
+      action === 'close' ? { closed: [sharedTaskId], failed: [] } : []);
+    render(<Harness />);
+    openMenu();
+    await openSharingSubmenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'cancelSharing' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(notified).not.toHaveBeenCalled();
+    expect(excludeClosedOwnedShares([mismatched])).toEqual([mismatched]);
+  } finally {
+    off();
+  }
+});
+
+it('opens a new side chat for local and remote tasks and suppresses duplicate clicks while opening', async () => {
+  let resolveLocal!: (value: boolean) => void;
+  state.openSideChatTab.mockReturnValueOnce(new Promise<boolean>((resolve) => { resolveLocal = resolve; }));
+
+  render(<Harness />);
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'sideChat' }));
+  await waitFor(() => expect(state.openSideChatTab).toHaveBeenCalledWith(session.id, {
+    deviceId: null,
+    parentSession: session,
+    activateTargetSession: true,
+  }));
+
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'sideChat' }));
+  expect(state.openSideChatTab).toHaveBeenCalledTimes(1);
+
+  resolveLocal(true);
+  await waitFor(() => {
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'sideChat' }));
+    expect(state.openSideChatTab).toHaveBeenCalledTimes(2);
+  });
+  cleanup();
+
+  const remoteTask = { ...session, id: 'remote-task', deviceLinkDeviceId: 'device-b' } as Session;
+  render(<Harness target={remoteTask} />);
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'sideChat' }));
+  await waitFor(() => expect(state.openSideChatTab).toHaveBeenCalledWith('remote-task', {
+    deviceId: 'device-b',
+    parentSession: remoteTask,
+    activateTargetSession: true,
+  }));
+});
+
+it('hides sideChat when unsupported and disables it when writes are blocked', () => {
+  for (const target of [
+    { ...session, status: 'archived' as const },
+    { ...session, title: DEFAULT_DRAFT_SESSION_TITLE, _count: { messages: 0 } } as Session,
+    { ...session, source: 'side-chat' as const },
+    { ...session, source: 'side-chat' as const, sideChatPromoted: true as const },
+    { ...session, source: 'review' as const },
+    { ...session, source: 'plugin-page' as const },
+    { ...session, remoteHostId: 'ssh-host' },
+    { ...session, deviceLinkDeviceId: sharedTaskHostPeer('share', 'device') },
+  ]) {
+    render(<Harness target={target} />);
+    openMenu();
+    expect(screen.queryByRole('menuitem', { name: 'sideChat' })).toBeNull();
+    cleanup();
+  }
+
+  state.sidebarWindow = true;
+  render(<Harness />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'sideChat' })).toBeNull();
+  cleanup();
+
+  state.sidebarWindow = false;
+  render(<Harness blocked />);
+  openMenu();
+  const entry = screen.getByRole('menuitem', { name: 'sideChat' });
+  expect(entry.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(entry);
+  expect(state.openSideChatTab).not.toHaveBeenCalled();
 });

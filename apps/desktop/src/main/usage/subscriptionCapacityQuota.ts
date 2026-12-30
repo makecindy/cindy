@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -247,20 +248,24 @@ export function settleLocalCapacityTurn(sessionId: string, generation?: number):
   if (turn) boundCapacityTurnSettlement(sessionId, turn);
 }
 
-export function beginLocalCapacityBooking(sessionId: string, final: boolean, generation?: number): (() => void) | undefined {
+export const capacityBookingSpan = new AsyncLocalStorage<{ sessionId: string; startMs: number }>();
+
+export function beginLocalCapacityBooking(sessionId: string, final: boolean, generation?: number) {
   if (generation === undefined) return;
   const turns = currentInFlightTurns()?.get(sessionId);
   const turn = capacityTurnForEvent(turns, generation);
   if (!turns || !turn) return;
-  if (turn.pendingBookings === 0) turn.bookingSpanStartMs = turn.bookedThroughMs ?? turn.startedAtMs;
+  const startMs = turn.bookedThroughMs ?? turn.startedAtMs;
+  if (turn.pendingBookings === 0) turn.bookingSpanStartMs = startMs;
   turn.bookedThroughMs = Date.now();
   turn.pendingBookings += 1;
   turn.finalReceived ||= final;
-  return () => {
+  const finish = () => {
     if (currentInFlightTurns()?.get(sessionId) !== turns || !turns.held.has(turn)) return;
     turn.pendingBookings -= 1;
     if (!turn.pendingBookings && turn.finalReceived) removeCapacityTurn(turns, turn);
   };
+  return Object.assign(finish, { span: { sessionId, startMs } });
 }
 
 export function clearLocalCapacityTurnInFlight(sessionId: string | null | undefined): void {
@@ -275,6 +280,8 @@ function capacityTurnUnbookedSinceMs(turn: InFlightCapacityTurn): number {
 }
 
 export function localCapacityBookingSpanStartMs(sessionId: string): number | undefined {
+  const span = capacityBookingSpan.getStore();
+  if (span?.sessionId === sessionId) return span.startMs;
   let spanStartMs: number | undefined;
   for (const turn of currentInFlightTurns()?.get(sessionId)?.held ?? []) {
     if (turn.pendingBookings <= 0 || turn.bookingSpanStartMs === undefined) continue;
@@ -858,7 +865,7 @@ export function observePluginEngineCapacityQuota(
   store: SubscriptionCapacityStore = defaultStore,
   observedPlan?: GoogleCapacityPlan,
 ): void {
-  if (isAppSessionBoundaryPending() || !usage) return;
+  if (isAppSessionBoundaryPending() || !usage || usage.windowsTruncated) return;
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
   if (isAntigravityProviderId(`acp-plugin:${baseEngineKey}`)) {
     const plan = store.googlePlan(scopeKey);

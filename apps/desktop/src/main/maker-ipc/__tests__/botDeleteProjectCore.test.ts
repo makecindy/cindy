@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths.js';
@@ -60,7 +60,7 @@ describe('botDeleteProjectCore', () => {
     expect(await detachTeammateModelFromProjectAutomations(dir)).toBe(false);
   });
 
-  it('moves an owned workspace into projectCreationRoot with collision numbering and detaches teammate model', async () => {
+  it.each(['rename', 'EXDEV'])('moves an owned workspace with collision numbering and detaches teammate model via %s', async (mode) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-promote-workspace-'));
     onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
     const ownerRoot = path.join(root, 'owners', 'owner-1');
@@ -82,6 +82,10 @@ describe('botDeleteProjectCore', () => {
       projectCreationRoot: async () => projectsRoot,
     });
 
+    if (mode === 'EXDEV') {
+      const move = vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('cross-device'), { code: 'EXDEV' }));
+      onTestFinished(() => { move.mockRestore(); });
+    }
     const promoted = await promote();
     expect(promoted.oldProjectDir).toBe(workspace);
     expect(promoted.retainedProjectDir).toBe(normalizeWorkingDirForStorage(path.join(projectsRoot, 'Aria-2')));
@@ -92,6 +96,50 @@ describe('botDeleteProjectCore', () => {
     );
     expect(schedules.schedules[0].followTeammateModel).toBeUndefined();
     await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each([
+    ['owner changed', { message: 'owner changed' }],
+    ['target occupied', { message: 'RETAINED_PROJECT_DIR_UNAVAILABLE' }],
+    ['source replaced', { code: 'TRANSIENT_RETRY_ABORTED', sourceChanged: true }],
+    ['parent replaced', { code: 'TRANSIENT_RETRY_ABORTED' }],
+    ['non-Windows', { code: 'EPERM' }],
+  ] as const)('stops the workspace move without overwriting data on %s', async (scenario, expected) => {
+    const ownerRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-promote-guard-'));
+    onTestFinished(() => fs.rm(ownerRoot, { recursive: true, force: true }));
+    const workspace = teammateWorkspaceDir(ownerRoot, 'bot-1');
+    const projects = path.join(ownerRoot, 'projects');
+    const target = path.join(projects, 'Aria');
+    const original = path.join(ownerRoot, 'original');
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.writeFile(path.join(workspace, 'notes.txt'), 'keep');
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue(scenario === 'non-Windows' ? 'linux' : 'win32');
+    onTestFinished(() => { platform.mockRestore(); });
+    let current = true;
+    const rename = fs.rename;
+    const move = vi.spyOn(fs, 'rename').mockImplementationOnce(async () => {
+      if (scenario === 'owner changed') current = false;
+      if (scenario === 'target occupied') await fs.mkdir(target);
+      if (scenario === 'source replaced' || scenario === 'parent replaced') {
+        const replaced = scenario === 'source replaced' ? workspace : projects;
+        await rename(replaced, original);
+        await fs.mkdir(replaced);
+      }
+      throw Object.assign(new Error('workspace busy'), { code: 'EPERM' });
+    });
+    onTestFinished(() => { move.mockRestore(); });
+
+    await expect(promoteBotWorkspaceToProject({
+      ownerRoot, botId: 'bot-1', displayName: 'Aria',
+      projectCreationRoot: async () => projects,
+      assertCurrent: () => {
+        if (!current) throw new Error('owner changed');
+      },
+    })).rejects.toMatchObject(expected);
+    expect(move).toHaveBeenCalledOnce();
+    expect(await fs.readdir(projects)).toEqual(scenario === 'target occupied' ? ['Aria'] : []);
+    const kept = scenario === 'source replaced' ? original : workspace;
+    expect(await fs.readFile(path.join(kept, 'notes.txt'), 'utf8')).toBe('keep');
   });
 
   it('keeps an already-decoupled symlinked workspace in place outside the owners tree', async () => {

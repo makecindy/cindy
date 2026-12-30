@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -26,6 +26,7 @@ import {
 } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
 
 import { useBotProfiles, useBotUnreadCounts } from '@/features/bots/botStore';
+import { withTopicUnreadCounts } from '@/features/bots/botTopicUnread';
 import { useBotGroupList } from '@/features/bots/botGroupStore';
 import { isBotGroupUnread, subscribeBotReadState, getBotLastReadAtMap } from '@/features/bots/botReadState';
 import { useCompanionIslandChats } from '@/features/bots/useCompanionIslandChats';
@@ -65,7 +66,8 @@ export function AppBadgeAttentionSync() {
   const remoteBots = useMemo(() => cloudRemoteBots(cloud, rosterRemoteBots), [cloud, rosterRemoteBots]);
   useCompanionIslandChats(allBots, bots, unread, remoteBots);
   const groupReadRevision = useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
-  const unreadLocalBots = bots.filter(bot => bot.status !== 'archived' && bot.status !== 'deleting' && !bot.hiddenAt && (unread[bot.id] ?? 0) > 0).length;
+  const unreadWithTopics = useMemo(() => withTopicUnreadCounts(bots, unread), [bots, unread]);
+  const unreadLocalBots = bots.filter(bot => bot.status !== 'archived' && bot.status !== 'deleting' && !bot.hiddenAt && (unreadWithTopics[bot.id] ?? 0) > 0).length;
   const unreadAttentionGroups = useMemo(
     () => groups.filter(group => !group.archived && isBotGroupUnread(group) && isGroupAttentionEligible(group)),
     [groups, groupReadRevision],
@@ -84,6 +86,17 @@ export function AppBadgeAttentionSync() {
     allTaskAttentionStatuses: Map<string, AppAttentionStatus>;
     visibleTaskAttentionStatuses: Map<string, AppAttentionStatus>;
   } | null>(null);
+  const lastSentBadge = useRef<typeof previousBadge.current>(null);
+  const resendOnFocus = useRef(false);
+  const [resendRevision, setResendRevision] = useState(0);
+  useEffect(() => {
+    const onFocus = () => {
+      if (!resendOnFocus.current) return;
+      setResendRevision(revision => revision + 1);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
   const { sessions, isLoading, error } = useCCSessions({ includeArchived: 'active' });
   const history = useCCSessions({ includeArchived: 'archived' });
   const remoteSessions = useSyncExternalStore(remoteProjectsStore.subscribe, remoteProjectsStore.getMergedRemoteSessions);
@@ -217,7 +230,9 @@ export function AppBadgeAttentionSync() {
       visibleTaskAttentionStatuses,
     };
     previousBadge.current = next;
-    if (previous?.count === badgeCount && previous.sessionIds === catalogSessionIds && !windowsHasNewAttention) return;
+    if (!resendOnFocus.current && previous?.count === badgeCount && previous.sessionIds === catalogSessionIds && !windowsHasNewAttention) return;
+    lastSentBadge.current = next;
+    resendOnFocus.current = false;
     void window.electronAPI
       .notificationSetAppAttentionCount({
         count: badgeCount,
@@ -227,9 +242,12 @@ export function AppBadgeAttentionSync() {
         ...(windowsHasNewAttention !== undefined ? { windowsHasNewAttention } : {}),
       })
       .catch((err: unknown) => {
-        if (previousBadge.current === next) previousBadge.current = previous;
+        if (lastSentBadge.current === next) {
+          previousBadge.current = previous;
+          resendOnFocus.current = true;
+        }
         log.warn('failed to update app attention count', err);
       });
-  }, [count, unreadLocalBots, groups, unreadAttentionGroups, usesTaskbarAttention, isLoading, error, catalogSessionIds, owner, allTaskAttentionStatuses, visibleTaskAttentionStatuses]);
+  }, [count, unreadLocalBots, groups, unreadAttentionGroups, usesTaskbarAttention, isLoading, error, catalogSessionIds, owner, allTaskAttentionStatuses, visibleTaskAttentionStatuses, resendRevision]);
   return null;
 }

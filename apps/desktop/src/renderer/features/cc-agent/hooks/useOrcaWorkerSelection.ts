@@ -1,6 +1,6 @@
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useSearchParams } from 'react-router-dom';
 
@@ -19,6 +19,14 @@ import type { EditWorkerForm } from '../EditWorkerPopover';
 import { useWorkers } from './useWorkers';
 import { clearWorkerAttention } from '../lib/workerAttentionStore';
 import { switchOrcaWorkerFocus } from '../lib/workerSelectionActions';
+import { getWorkerDisplayIdentity } from '../workerLabel';
+
+export interface WorkerFocusSync {
+  workerId: string;
+  status: 'pending' | 'failed';
+}
+
+type FocusSelection = WorkerFocusSync & { scope: string };
 
 const log = createLogger('OrcaWorkerSelection');
 
@@ -60,6 +68,45 @@ export function useOrcaWorkerSelection({
     refresh,
     refreshCreationState,
   } = useWorkers(leadSessionId);
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const readLeadRoute = useCallback(() => getSessionDeviceId(leadSessionId) ?? null, [leadSessionId]);
+  const leadRoute = useSyncExternalStore(remoteProjectsStore.subscribe, readLeadRoute);
+  const focusScope = JSON.stringify([leadSessionId, deviceId ?? null, leadRoute, owner.dataOwnerId, owner.generation]);
+  const [focusSelection, setFocusSelection] = useState<FocusSelection | null>(null);
+  const focusIntent = useRef<FocusSelection | null>(null);
+  const focusErrorToastIdRef = useRef<string | null>(null);
+  const lastFocusedWorkerId = useRef(focusedWorker?.workerId);
+  const dismissFocusErrorToast = useCallback(() => {
+    const id = focusErrorToastIdRef.current;
+    focusErrorToastIdRef.current = null;
+    if (id !== null) toast.dismiss(id);
+  }, []);
+  const clearFocusSelection = useCallback(() => {
+    focusIntent.current = null;
+    setFocusSelection(null);
+    dismissFocusErrorToast();
+  }, [dismissFocusErrorToast]);
+  const focusSync: WorkerFocusSync | null = focusSelection?.scope === focusScope && workers.some(
+    worker => worker.workerId === focusSelection.workerId,
+  ) ? { workerId: focusSelection.workerId, status: focusSelection.status } : null;
+  const optimisticWorkerId = focusSync?.workerId;
+  const focusedWorkerId = focusedWorker?.workerId;
+
+  useLayoutEffect(() => () => {
+    focusIntent.current = null;
+    dismissFocusErrorToast();
+  }, [dismissFocusErrorToast, focusScope]);
+
+  useLayoutEffect(() => {
+    if (focusSelection && !optimisticWorkerId) clearFocusSelection();
+  }, [clearFocusSelection, focusSelection, optimisticWorkerId]);
+
+  useLayoutEffect(() => {
+    const changed = lastFocusedWorkerId.current !== focusedWorkerId;
+    lastFocusedWorkerId.current = focusedWorkerId;
+    if (changed && focusedWorkerId && focusIntent.current?.status === 'failed') clearFocusSelection();
+  }, [clearFocusSelection, focusedWorkerId]);
+
   const [createOpen, setCreateOpen] = useState(false);
   const editIntent = useRef<{
     leadId: string;
@@ -234,6 +281,10 @@ export function useOrcaWorkerSelection({
         pendingFocusWorkerSessionId === focusWorkerHintSessionId;
       if (shouldWaitForPendingFocusWorker) return null;
     }
+    if (optimisticWorkerId) {
+      const optimisticWorker = workers.find(worker => worker.workerId === optimisticWorkerId);
+      if (optimisticWorker) return optimisticWorker;
+    }
     if (focusedWorker) return focusedWorker;
     if (urlWorkerSessionId) {
       const explicitWorkerRecord = workers.find((w) => w.sessionId === urlWorkerSessionId);
@@ -244,6 +295,7 @@ export function useOrcaWorkerSelection({
     effectiveSearchJumpWorkerSessionId,
     focusWorkerHintSessionId,
     focusedWorker,
+    optimisticWorkerId,
     pendingFocusWorkerSessionId,
     urlWorkerSessionId,
     workers,
@@ -269,11 +321,11 @@ export function useOrcaWorkerSelection({
 
   const acknowledgeDoneWorker = useCallback(
     async (workerId: string): Promise<boolean> => {
-      if (acknowledgingDoneWorkerIdsRef.current.has(workerId)) return false;
-      acknowledgingDoneWorkerIdsRef.current.add(workerId);
+      const key = JSON.stringify([focusScope, workerId]);
+      if (acknowledgingDoneWorkerIdsRef.current.has(key)) return false;
+      acknowledgingDoneWorkerIdsRef.current.add(key);
       try {
         await orcaWorkflowsFor(leadSessionId).idleWorker(leadSessionId, workerId, 'done');
-        clearWorkerAttention(workerId);
         return true;
       } catch (err) {
         const errorCode = extractIpcError(err)?.code;
@@ -283,27 +335,32 @@ export function useOrcaWorkerSelection({
         }
         throw err;
       } finally {
-        acknowledgingDoneWorkerIdsRef.current.delete(workerId);
+        acknowledgingDoneWorkerIdsRef.current.delete(key);
       }
     },
-    [leadSessionId],
+    [focusScope, leadSessionId],
   );
 
   const visibleDoneWorkerId =
-    viewVisible && selectedWorkerRecord?.status === 'done' ? selectedWorkerRecord.workerId : null;
+    viewVisible && !focusSync && selectedWorkerRecord?.status === 'done' ? selectedWorkerRecord.workerId : null;
 
   useEffect(() => {
     if (!visibleDoneWorkerId) return;
+    let current = true;
+    const stillVisible = () => current && !focusIntent.current && isDataOwnerGenerationCurrent(owner) && readLeadRoute() === leadRoute;
     void acknowledgeDoneWorker(visibleDoneWorkerId)
       .then((acknowledged) => {
-        if (acknowledged) return refresh();
+        if (acknowledged && stillVisible()) {
+          clearWorkerAttention(visibleDoneWorkerId);
+          return refresh();
+        }
         return undefined;
       })
       .catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        toast.error(msg);
+        if (stillVisible()) toast.error(err instanceof Error ? err.message : String(err));
       });
-  }, [acknowledgeDoneWorker, refresh, visibleDoneWorkerId]);
+    return () => { current = false; };
+  }, [acknowledgeDoneWorker, leadRoute, owner, readLeadRoute, refresh, visibleDoneWorkerId]);
 
   const handleCreateWorker = useCallback(async (form: CreateWorkerForm) => {
     if (!await createSingleOrcaWorker({ leadSessionId, deviceId, form, workers, t })) return;
@@ -311,18 +368,60 @@ export function useOrcaWorkerSelection({
     void refresh().catch(() => undefined);
   }, [deviceId, leadSessionId, refresh, t, workers]);
 
-  const handleSwitchFocus = useCallback(
-    (workerId: string) => {
-      clearSelectionHints();
-      const worker = workersRef.current.find((item) => item.workerId === workerId);
-      void switchOrcaWorkerFocus(leadSessionId, workerId, {
-        isDone: worker?.status === 'done',
-        acknowledgeDone: viewVisible ? acknowledgeDoneWorker : undefined,
-        refresh,
-      }).catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
-    },
-    [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, viewVisible],
-  );
+  const handleSwitchFocus = useCallback((workerId: string) => {
+    clearSelectionHints();
+    if (!isDataOwnerGenerationCurrent(owner) || readLeadRoute() !== leadRoute) return;
+    const worker = workersRef.current.find(item => item.workerId === workerId);
+    if (!worker) return;
+    const previous = focusIntent.current;
+    if (previous?.status === 'pending' && previous.workerId === workerId) return;
+    const retry = previous?.workerId === workerId && previous.status === 'failed';
+    const pendingOther = previous?.status === 'pending' && previous.workerId !== workerId;
+    if (!retry && !pendingOther && workerId === focusedWorkerId) {
+      clearFocusSelection();
+      return;
+    }
+
+    dismissFocusErrorToast();
+    const intent: FocusSelection = { scope: focusScope, workerId, status: 'pending' };
+    focusIntent.current = intent;
+    setFocusSelection(intent);
+    const current = (selection: FocusSelection) => focusIntent.current === selection
+      && isDataOwnerGenerationCurrent(owner) && readLeadRoute() === leadRoute
+      && workersRef.current.some(item => item.workerId === workerId);
+    void switchOrcaWorkerFocus(leadSessionId, workerId, {
+      isCurrent: () => current(intent),
+      isDone: worker.status === 'done',
+      acknowledgeDone: viewVisible ? acknowledgeDoneWorker : undefined,
+      refresh: async () => {
+        const result = await refresh();
+        if (result?.status === 'failed') throw new Error('focus-refresh-failed');
+      },
+    }).then(() => {
+      if (current(intent)) clearFocusSelection();
+    }).catch(() => {
+      if (!current(intent)) return;
+      const failed = { ...intent, status: 'failed' as const };
+      focusIntent.current = failed;
+      setFocusSelection(failed);
+      const { name } = getWorkerDisplayIdentity(worker, workersRef.current, t);
+      dismissFocusErrorToast();
+      const id = toast.error(t('orca.rolePill.focusSyncFailed', { name }), {
+        action: { label: t('commonUi.retry'), onClick: () => {
+          if (current(failed)) handleSwitchFocusRef.current(workerId);
+        } },
+        onClose: () => {
+          if (focusErrorToastIdRef.current === id) focusErrorToastIdRef.current = null;
+        },
+      });
+      focusErrorToastIdRef.current = id;
+    });
+  }, [
+    acknowledgeDoneWorker, clearFocusSelection, clearSelectionHints, dismissFocusErrorToast, focusedWorkerId, focusScope,
+    leadRoute, leadSessionId, owner, readLeadRoute, refresh, t, viewVisible,
+  ]);
+  const handleSwitchFocusRef = useRef(handleSwitchFocus);
+  handleSwitchFocusRef.current = handleSwitchFocus;
 
   const handleArchiveWorker = useCallback(
     (workerId: string) => {
@@ -407,6 +506,7 @@ export function useOrcaWorkerSelection({
     refreshCreationState,
     selectedWorkerRecord,
     selectedWorkerId,
+    focusSync,
     workerSessionId,
     createOpen,
     setCreateOpen,

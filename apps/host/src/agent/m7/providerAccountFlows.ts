@@ -29,9 +29,7 @@ type Session = { scope: LoginOperation; controller: AbortController; done?: Prom
 type Fence = { loginGeneration: string; controller: AbortController; done?: Promise<unknown> };
 type Connection = Parameters<ReturnType<typeof createProviderPartition>['connection']>[2];
 
-export function createProviderQuotaFlows(ports: Pick<Ports, 'current' | 'quota'>) {
-  const quota = createProviderPartition(ports.quota);
-
+export function createProviderQuotaCapture(ports: Pick<Ports, 'current'>) {
   const partitions = new WeakMap<object, string>();
 
   function capture(caller: ProviderCaller): ProviderOperation {
@@ -70,6 +68,12 @@ export function createProviderQuotaFlows(ports: Pick<Ports, 'current' | 'quota'>
       ownerScope: Object.freeze({ dataOwnerId: owner, ownerGeneration }), assertCurrent, assertDelivery });
   }
 
+  return capture;
+}
+
+export function createProviderQuotaFlows(ports: Pick<Ports, 'current' | 'quota'>) {
+  const quota = createProviderPartition(ports.quota);
+  const capture = createProviderQuotaCapture(ports);
   const handlers = {
     'maker:provider:account-usage': (c: ProviderCaller, input: ProviderAccountUsageRequest) => quota.usage(capture(c), input),
     'maker:provider:bailian-quota-connection': (c: ProviderCaller, input: Connection) => quota.connection(capture(c), 'bailian', input),

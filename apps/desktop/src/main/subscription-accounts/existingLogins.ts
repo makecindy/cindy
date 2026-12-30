@@ -1,3 +1,4 @@
+import { withDesktopSubscriptionWriter } from './quotaWriterCore.js';
 import { randomUUID } from 'node:crypto';
 import { opendir, realpath, stat } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
@@ -82,7 +83,8 @@ export function existingLoginSession(provider: SubscriptionProvider) {
       if (!result) throw new Error('No verified subscription');
       return [{ ...review(result), connected: alreadyUsesLogin(provider, result.login) }];
     },
-    async attach(receipt: string) {
+    attach: (receipt: string) => withDesktopSubscriptionWriter(async () => {
+      assertCurrent();
       const reviewed = reviews.get(receipt);
       if (!reviewed || reviewed.provider !== provider || reviewed.owner !== owner || reviewed.until <= Date.now())
         throw new Error('Invalid review');
@@ -98,7 +100,7 @@ export function existingLoginSession(provider: SubscriptionProvider) {
         await attachExternalLogin(provider, result.login, assertCurrent);
       }
       assertCurrent();
-    },
+    }),
   };
 
   function review(result: NonNullable<Awaited<ReturnType<typeof inspect>>>): ExistingLogin {

@@ -120,6 +120,26 @@ describe('sent message atoms', () => {
     );
   });
 
+  it('keeps sent ranges on repeated body text after a mixed-ending quote', () => {
+    const body = '/help payload';
+    const quoteText = [body, '', body].join('\n');
+    const quote = formatQuoteForSend({ text: quoteText }).replace('\n', '\r\n');
+    const separator = '\r\n\n';
+    const content = [quote, body, quote, body].join(separator);
+    const bodyStarts = [quote.length + separator.length, content.length - body.length];
+    const pastes = bodyStarts.map(start => ({ start: start + 6, end: start + body.length, display: 'Pasted text' }));
+    const commands = bodyStarts.map(start => ({ start, end: start + 5 }));
+
+    const tokens = [
+      { kind: 'quote', quote: { text: quoteText } },
+      { kind: 'slash', text: '/help' },
+      { kind: 'text', text: ' ' },
+      { kind: 'pasted', text: 'payload', display: 'Pasted text' },
+    ];
+    expect(buildVisibleSentInlineTokens(content, parseChatQuoteSegments(content), pastes, commands))
+      .toEqual([...tokens, ...tokens]);
+  });
+
   it('projects pasted payloads to the same visible chip labels used by the message stream', () => {
     const text = 'before private payload after';
     const start = text.indexOf('private payload');

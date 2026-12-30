@@ -19,6 +19,7 @@ import { MAKER_WORKER_PERMISSION_IPC } from '../hostIpcEntries/makerWorkerPermis
 import { ORCA_MEMBERS_IPC } from '../hostIpcEntries/orcaMembers.js';
 import { ORCA_SAVED_TEAMS_IPC } from '../hostIpcEntries/orcaSavedTeams.js';
 import { ORCA_WORKER_INDEX_IPC } from '../hostIpcEntries/orcaWorkerIndex.js';
+import { PEER_INBOX_IPC } from '../hostIpcEntries/peerInbox.js';
 import { SESSION_ACTIONS_IPC } from '../hostIpcEntries/sessionActions.js';
 import { SESSION_MODEL_PREFERENCE_IPC } from '../hostIpcEntries/sessionModelPreference.js';
 import { SESSION_READS_IPC } from '../hostIpcEntries/sessionReads.js';
@@ -47,6 +48,7 @@ export const families = {
   'orca-members': ORCA_MEMBERS_IPC,
   'orca-saved-teams': ORCA_SAVED_TEAMS_IPC,
   'orca-worker-index': ORCA_WORKER_INDEX_IPC,
+  'peer-inbox': PEER_INBOX_IPC,
   'session-actions': SESSION_ACTIONS_IPC,
   'session-model-preference': SESSION_MODEL_PREFERENCE_IPC,
   'session-reads': SESSION_READS_IPC,

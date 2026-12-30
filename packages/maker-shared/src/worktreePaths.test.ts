@@ -25,4 +25,11 @@ describe('remoteWorktreeProjectKey', () => {
     expect(remoteWorktreeProjectKey('d', '  ')).toBeNull();
     expect(remoteWorktreeProjectKey('d', null)).toBeNull();
   });
+
+  it('keeps trailing spaces distinct for POSIX remote repositories', () => {
+    const plain = remoteWorktreeProjectKey('d', '/srv/project');
+    const spaced = remoteWorktreeProjectKey('d', '/srv/project ');
+    expect(spaced).not.toBe(plain);
+    expect(spaced).toBe('remote-worktree:d/%2Fsrv%2Fproject%20');
+  });
 });

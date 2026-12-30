@@ -41,7 +41,7 @@ export async function runSourceGit(
   return new Promise((resolve, reject) => {
     const child = spawn('git', args, {
       cwd,
-      env: { ...env, LC_ALL: 'C', LANG: 'C', GIT_TERMINAL_PROMPT: '0' },
+      env: { ...env, LC_ALL: 'C', LANG: 'C', GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' },
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       signal,

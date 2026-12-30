@@ -27,6 +27,7 @@ export default {
       await ui.capture('video-settlement');
       return;
     }
+    await page.getByText(/Mission Bay/).hover();
     if (ui.data.noPrice) {
       const tokens = page.getByRole('button').filter({ hasText: /5\.7k/ });
       await tokens.click();
@@ -49,6 +50,8 @@ export default {
     if (!ui.data.legacy) {
       await panel.getByText('seedance-2.0', { exact: true }).waitFor();
       assert.equal(await panel.getByText('gpt-6.1', { exact: true }).count(), 2);
+      assert.equal(await panel.getByText('gpt-6.1[1m]', { exact: true }).count(), 0);
+      assert.equal(await panel.getByText('$1.11', { exact: true }).count(), 1);
       const charged = await ui.t('usageCost.charged');
       const estimate = await ui.t('usageCost.estimate');
       for (const subtotal of [

@@ -11,6 +11,7 @@ import { trackMessagePrRefs } from '../../desktop/src/main/localDb/messagePrRefs
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { messageToCamel } from "../../desktop/src/main/localDb/mapper.js";
 import {
+  readVisibleMessage,
   writeMessageRow,
   type MessageWriteOptions,
 } from "../../desktop/src/main/localDb/messageWrite.js";
@@ -31,11 +32,14 @@ export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzl
   const store = {
     claim(id: string, clientId: string) {
       const receipt = createId();
-      withoutLockWait(() => db.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
-        VALUES (${receipt}, ${id}, ${prefix + clientId}, 'message_tombstone', '{}', ${Date.now()}, 1)`));
+      withoutLockWait(() => db.transaction(tx => {
+        tx.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
+          VALUES (${receipt}, ${id}, ${prefix + clientId}, 'message_tombstone', '{}', ${Date.now()}, 1)`);
+        tx.run(sql`UPDATE sessions SET list_message_count = NULL WHERE id = ${id}`);
+      }));
       return (startedAt?: number) => withoutLockWait(() => db.transaction(tx => {
         if (!startedAt || !tx.run(sql`DELETE FROM messages WHERE id = ${receipt} AND ${claimed}`).changes) throw new Error('SESSION_CLOSED');
-        tx.run(sql`UPDATE sessions SET active_turn_started_at = ${startedAt} WHERE id = ${id}`);
+        tx.run(sql`UPDATE sessions SET active_turn_started_at = ${startedAt}, list_message_count = NULL WHERE id = ${id}`);
       }));
     },
     rejected: (id: string, clientId: string) => pending.has(key(id, clientId)) || !!db.get(sql`SELECT 1 FROM messages
@@ -46,6 +50,7 @@ export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzl
         tx.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
           SELECT ${createId()}, id, ${clientId}, 'message_tombstone', '{}', ${now}, ${now} FROM sessions WHERE id = ${id}
           ON CONFLICT(session_id, client_id) DO UPDATE SET role = 'message_tombstone', rewind_at = excluded.rewind_at`);
+        tx.run(sql`UPDATE sessions SET list_message_count = NULL WHERE id = ${id}`);
         const update = tx.update(messages).set({ role: 'error', content: JSON.stringify({ ...failure, isTerminal: true }), rewindAt: null })
           .where(sql`session_id = ${id} AND client_id = ${prefix + clientId} AND ${claimed}`);
         if (notify) return update.returning().get();
@@ -71,6 +76,8 @@ export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzl
   return store;
 }
 
+type MessageRow = Awaited<ReturnType<typeof writeMessageRow>>['row'];
+
 export function createHostMessageStore(deps: {
   getOwner: () => CurrentDbClientSnapshot | null;
   publish: (event: unknown) => void;
@@ -87,7 +94,7 @@ export function createHostMessageStore(deps: {
       shouldBroadcast?: () => boolean;
       deferMediaRefs?: boolean;
     },
-    committedRow?: Awaited<ReturnType<typeof writeMessageRow>>['row'],
+    committedRow?: MessageRow,
   ) => {
     const owner = deps.getOwner();
     if (!owner) throw new Error("DbClient not ready");
@@ -114,7 +121,51 @@ export function createHostMessageStore(deps: {
         : input.createdAt;
     const agentKind =
       input.agentKind === "claude-code" ? "cc" : input.agentKind;
-    const { row, created } = committedRow ? { row: committedRow, created: true } : await writeMessageRow(
+    const finish = async (row: MessageRow, created: boolean) => {
+      let pending = pendingPublication.get(owner.client);
+      if (!pending) pendingPublication.set(owner.client, (pending = new Set()));
+      const resuming = !created && pending.has(row.id);
+      if (created) pending.add(row.id);
+      const assertOwner = () => {
+        if (deps.getOwner() !== owner) throw new Error("message owner changed");
+      };
+      const dropIfHidden = async () => {
+        const visible = await readVisibleMessage(owner.client, row.id);
+        if (!visible) pending.delete(row.id);
+      };
+      assertOwner();
+      if (resuming) {
+        await dropIfHidden();
+        assertOwner();
+        if (!pending.has(row.id)) return messageToCamel(row);
+      }
+      if (!options?.deferMediaRefs) {
+        await (deps.commitMediaRefs ?? hostChatAttachments.commitMessageMediaRefs)(
+          { sessionId, role: row.role, content: row.content },
+          owner.client.drizzle,
+        );
+        assertOwner();
+        if (resuming) {
+          await dropIfHidden();
+          assertOwner();
+        }
+      }
+      const message = messageToCamel(row);
+      const publishing = pending.has(row.id);
+      if (publishing && options?.shouldBroadcast?.() !== false) {
+        deps.publish({
+          type: "message_created",
+          sessionId,
+          messageId: message.id,
+          message,
+        });
+      }
+      if (publishing) trackMessagePrRefs(owner.client, message);
+      pending.delete(row.id);
+      return message;
+    };
+    if (committedRow) return finish(committedRow, true);
+    const { row, created } = await writeMessageRow(
       owner.client,
       sessionId,
       {
@@ -132,32 +183,9 @@ export function createHostMessageStore(deps: {
           ? { createdAt }
           : {}),
       },
-      options,
+      { ...options, onLateCommit: lateRow => finish(lateRow, true) },
     );
-    let pending = pendingPublication.get(owner.client);
-    if (!pending) pendingPublication.set(owner.client, (pending = new Set()));
-    if (created) pending.add(row.id);
-    if (deps.getOwner() !== owner) throw new Error("message owner changed");
-    if (!options?.deferMediaRefs) {
-      await (deps.commitMediaRefs ?? hostChatAttachments.commitMessageMediaRefs)(
-        { sessionId, role: row.role, content: row.content },
-        owner.client.drizzle,
-      );
-      if (deps.getOwner() !== owner) throw new Error("message owner changed");
-    }
-    const message = messageToCamel(row);
-    const publishing = pending.has(row.id);
-    if (publishing && options?.shouldBroadcast?.() !== false) {
-      deps.publish({
-        type: "message_created",
-        sessionId,
-        messageId: message.id,
-        message,
-      });
-    }
-    if (publishing) trackMessagePrRefs(owner.client, message);
-    pending.delete(row.id);
-    return message;
+    return finish(row, created);
   };
 }
 

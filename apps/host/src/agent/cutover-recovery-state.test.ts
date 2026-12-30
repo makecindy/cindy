@@ -166,7 +166,7 @@ test('H2: finishHostShutdown + finishCleanShutdown only record clean exit after 
   try {
     const boundary = createOwnerBoundaryStop({ beginStop() {} });
     await assert.rejects(finishHostShutdown(boundary, {
-      stopAccepting: async h => { await h; },
+      stopAccepting: async h => { await h; return { drained: true }; },
       closeAllConnections() {},
     }, {
       handoff: async () => {},
@@ -212,7 +212,7 @@ test('H2: finishHostShutdown + finishCleanShutdown only record clean exit after 
   try {
     const boundary = createOwnerBoundaryStop({ beginStop() {} });
     await finishHostShutdown(boundary, {
-      stopAccepting: async h => { await h; },
+      stopAccepting: async h => { await h; return { drained: true }; },
       closeAllConnections() {},
     }, {
       handoff: async () => {},

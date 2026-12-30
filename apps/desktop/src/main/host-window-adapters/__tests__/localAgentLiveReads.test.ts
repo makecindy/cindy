@@ -10,7 +10,7 @@ import { acquireHostAdmission, AdmissionError, WRITER_ADMISSION_LEDGER_FILE } fr
 import { beginAppSessionBoundary, commitVolatileAppSession, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import { markAppContentWindow } from '../../windowFocusClassifier.js';
-import { disposeLocalAgentHost, installLocalAgentHost } from '../../local-agent/service.js';
+import { disposeLocalAgentHost, installLocalAgentHost, localAgentServiceStamp } from '../../local-agent/service.js';
 import { formatLocalAgentConnectionCode } from '../../../shared/localAgent.js';
 import { createLocalAgentLiveReads, type LocalAgentReadCaller } from '../localAgentLiveReads.js';
 
@@ -87,7 +87,7 @@ async function fixture(splitDelivery = true) {
     windows.set(sender, win);
     markAppContentWindow(win);
     const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
-    const live = { sender, document: {}, owner, ownerGeneration: generation, lease, developerWindow, serviceGeneration: 1 };
+    const live = { sender, document: {}, owner, ownerGeneration: generation, lease, developerWindow, ...localAgentServiceStamp() };
     const checks: Array<() => boolean> = [];
     const controller = new AbortController();
     let authorized = true;
@@ -113,6 +113,10 @@ async function fixture(splitDelivery = true) {
       version: 2, grants: [stored, { ...stored, id: 'two', scope: 'another-owner' }],
     }));
     installLocalAgentHost({} as Maker);
+    for (const window of [dev, ordinary]) {
+      Object.assign(window.live, localAgentServiceStamp());
+      Object.assign(window.caller.original, window.live);
+    }
   }
   async function ready() {
     start();
@@ -260,7 +264,7 @@ it('keeps the strict fallback for a lease without separate delivery authority', 
 
 const retirements = [
   'release', 'ledger', 'cutover', 'lease', 'owner', 'generation', 'session', 'boundary', 'profile',
-  'document', 'frame', 'window', 'permission', 'developer', 'build', 'abort', 'service',
+  'document', 'frame', 'window', 'permission', 'developer', 'build', 'abort', 'service', 'instance',
 ] as const;
 
 it.each(retirements)('blocks a ready code before delivery on %s', async change => {
@@ -295,6 +299,7 @@ it.each(retirements)('blocks a ready code before delivery on %s', async change =
     case 'build': build.isPackaged = true; break;
     case 'abort': dev.controller.abort(); break;
     case 'service': live.serviceGeneration++; break;
+    case 'instance': live.serviceInstance = crypto.randomUUID(); break;
   }
   await rejected(result);
   expect(dev.checks[0]()).toBe(false);
@@ -312,4 +317,16 @@ it('revalidates both replies when transport dispatch follows a successful read',
   gate.release();
   expect(dev.checks[0]()).toBe(false);
   expect(ordinary.checks[0]()).toBe(false);
+});
+
+it('rejects the old read lease after actual disposal even if the original window remains registered', async () => {
+  const { ready, list, code, dev, ordinary } = await fixture();
+  await ready();
+  await list();
+  await code();
+  await disposeLocalAgentHost();
+  expect(dev.checks[0]()).toBe(false);
+  expect(ordinary.checks[0]()).toBe(false);
+  await rejected(list());
+  await rejected(code());
 });

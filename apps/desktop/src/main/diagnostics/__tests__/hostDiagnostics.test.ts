@@ -1,7 +1,8 @@
+import { writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 
@@ -27,9 +28,52 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   setRemoteBotSessionLookup(null);
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
+
+const MIB = 1024 * 1024;
+
+async function writeLargeMainLog(
+  logDir: string,
+  date: string,
+  options: { bodyBytes?: number; violationAt?: number; continuationBytes?: number } = {},
+): Promise<void> {
+  const record = `[${date}T10:00:01.000+13:00] [INFO ] [lifecycle] ${'x'.repeat(4000)}\n continuation\n`;
+  const body = record.repeat(Math.ceil((options.bodyBytes ?? 10 * MIB) / record.length));
+  const violationAt = options.violationAt === undefined
+    ? body.length
+    : body.indexOf('\n[', options.violationAt) + 1;
+  if (options.violationAt !== undefined) expect(violationAt).toBeGreaterThan(options.violationAt);
+  await fs.writeFile(
+    path.join(logDir, `main-${date}.log`),
+    [
+      `[${date}T10:00:00.000+13:00] [INFO ] [logger] #cindy-log-format:2\n`,
+      body.slice(0, violationAt),
+      options.violationAt === undefined ? '' : 'unescaped line\n',
+      body.slice(violationAt),
+      options.continuationBytes ? ` ${'y'.repeat(options.continuationBytes)}\n` : '',
+      record.repeat(200),
+      `[${date}T10:00:02.000+13:00] [INFO ] [lifecycle] last record\n`,
+    ].join(''),
+    'utf8',
+  );
+}
+
+async function afterEachHandleRead(file: string, onRead: (completedReads: number) => void): Promise<void> {
+  const probe = await fs.open(file, 'r');
+  const handlePrototype = Object.getPrototypeOf(probe) as typeof probe;
+  await probe.close();
+  const originalRead = handlePrototype.read;
+  let completedReads = 0;
+  vi.spyOn(handlePrototype, 'read').mockImplementation(async function (this: typeof probe, ...args: unknown[]) {
+    const result = await Reflect.apply(originalRead, this, args);
+    completedReads += 1;
+    onRead(completedReads);
+    return result;
+  } as typeof probe.read);
+}
 
 function makeGhost(overrides: Partial<InstalledGhost> = {}): InstalledGhost {
   return {
@@ -235,6 +279,90 @@ describe('hostDiagnosticsCore', () => {
     expect(result.entries.map((entry) => entry.msg)).toEqual(valid ? ['recent record'] : []);
   });
 
+  it.each([
+    { name: 'a fully escaped prefix', violationAt: undefined },
+    { name: 'a violation near the start', violationAt: 4096 },
+    { name: 'a violation past the first 8 MiB', violationAt: 9 * MIB },
+  ])('reads the tail of a log over 8 MiB only behind $name', async ({ violationAt }) => {
+    const logDir = await makeTempDir();
+    const date = '2026-11-27';
+    await writeLargeMainLog(logDir, date, { violationAt });
+
+    const result = await readHostMainLogTail({ getLogDir: () => logDir }, { date, lines: 1 });
+
+    expect(result).toMatchObject({ ok: true, truncated: true });
+    if (!result.ok) throw new Error('expected ok');
+    expect(result.entries.map((entry) => entry.msg)).toEqual(violationAt === undefined ? ['last record'] : []);
+  });
+
+  it('withholds the tail when the only validation read finishes past the time budget', async () => {
+    const logDir = await makeTempDir();
+    const date = '2026-11-26';
+    await writeLargeMainLog(logDir, date, { bodyBytes: MIB / 4 });
+
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    await afterEachHandleRead(path.join(logDir, `main-${date}.log`), () => {
+      clock += 25_000;
+    });
+
+    const slow = await readHostMainLogTail({ getLogDir: () => logDir }, { date });
+    expect(slow).toMatchObject({ ok: false, errorCode: 'LOG_UNAVAILABLE', message: expect.stringContaining('时限') });
+  });
+
+  it.each(['long', 'short'])('returns nothing when a %s log loses its format sentinel right after the header read', async (size) => {
+    const logDir = await makeTempDir();
+    const date = '2026-11-23';
+    const file = path.join(logDir, `main-${date}.log`);
+    if (size === 'long') {
+      await writeLargeMainLog(logDir, date);
+    } else {
+      await fs.writeFile(file, [
+        `[${date}T10:00:00.000+13:00] [INFO ] [logger] #cindy-log-format:2`,
+        `[${date}T10:00:02.000+13:00] [INFO ] [lifecycle] last record`,
+        '',
+      ].join('\n'), 'utf8');
+    }
+    const original = await fs.readFile(file, 'utf8');
+    const replacement = original.replace('#cindy-log-format:2', 'no-format-sentinel!').replace('last record', 'next record');
+    expect(replacement).toHaveLength(original.length);
+    await afterEachHandleRead(file, (completedReads) => {
+      if (completedReads === 1) writeFileSync(file, replacement);
+    });
+
+    expect(await readHostMainLogTail({ getLogDir: () => logDir }, { date })).toMatchObject({ ok: true, entries: [] });
+    expect(await fs.readFile(file, 'utf8')).toBe(replacement);
+  });
+
+  it('withholds the tail when a skipped line exceeds the line-length bound', async () => {
+    const logDir = await makeTempDir();
+    await writeLargeMainLog(logDir, '2026-11-25', { continuationBytes: 8 * MIB + 1024 });
+
+    const longLine = await readHostMainLogTail({ getLogDir: () => logDir }, { date: '2026-11-25' });
+    expect(longLine).toMatchObject({ ok: false, errorCode: 'LOG_UNAVAILABLE', message: expect.stringContaining('单行') });
+  });
+
+  it.each(['rewritten', 'truncated'])('withholds the tail when the log is %s in place during validation', async (change) => {
+    const logDir = await makeTempDir();
+    const date = '2026-11-24';
+    const file = path.join(logDir, `main-${date}.log`);
+    await writeLargeMainLog(logDir, date, { violationAt: 9 * MIB });
+    const original = await fs.readFile(file, 'utf8');
+    const replacement = change === 'truncated'
+      ? original.slice(0, MIB)
+      : original.replace('\nunescaped', '\n nescaped').replace('last record', 'next record');
+
+    vi.spyOn(performance, 'now').mockImplementationOnce(() => {
+      writeFileSync(file, replacement);
+      return 0;
+    }).mockReturnValue(0);
+    expect(await readHostMainLogTail({ getLogDir: () => logDir }, { date })).toMatchObject({
+      ok: false,
+      errorCode: 'LOG_UNAVAILABLE',
+      message: expect.stringContaining('发生变化'),
+    });
+  });
+
   it('reads retained dates beyond the 14-day availableDates display cap, enforces the 32 KiB response cap, and handles constructor plugin IDs', async () => {
     const logDir = await makeTempDir();
     for (let day = 1; day <= 16; day += 1) {
@@ -388,6 +516,13 @@ describe('cross-machine host diagnostics over session handoff channel', () => {
 
     const logsRes = await client.readHostLogs('dev-remote', { scope: 'device-link' });
     expect(logsRes).toMatchObject({ ok: true, scope: 'remote', deviceId: 'dev-remote', returnedCount: 1 });
+
+    await writeLargeMainLog(logDir, '2026-11-30');
+    expect(await client.readHostLogs('dev-remote', { date: '2026-11-30', lines: 1 })).toMatchObject({
+      ok: true,
+      scope: 'remote',
+      entries: [{ msg: 'last record' }],
+    });
 
     const guestClient = invokeOn(true);
     const guestRes = await guestClient.getPluginRuntimeStatus('dev-remote');

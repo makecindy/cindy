@@ -1,9 +1,9 @@
 import type { RefObject } from 'react';
-import { winterReducedMotion } from '@/components/xmas/winterReducedMotion';
-import { watchWinterWindowShown } from '@/components/xmas/winterWindowShown';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { ComposerPetSurface } from '@/components/chat/McpAppCard';
 import type { PetActivity } from './ComposerPetSlot';
+import { watchReducedMotion } from './reducedMotion';
+import { watchWindowShown } from './windowShown';
 
 interface PetSurface extends ComposerPetSurface {
   anchor(next: HTMLElement | null): void;
@@ -59,7 +59,6 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       const owner = getDataOwnerGeneration();
       const abort = new AbortController();
       const { signal } = abort;
-      const reduced = winterReducedMotion(window);
       let left = 0, lift = 0, maxLeft = 0, maxLift = 0;
       let minDragLeft = 0, maxDragLeft = 0, minLift = 0;
       let ratio = .28, moving = false, frame = 0, positionFrame = 0;
@@ -70,9 +69,13 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       let settle: number | undefined;
       let lastTap: { x: number; y: number; at: number; type: string } | undefined;
       let typingTimer: number | undefined;
-      const shown = watchWinterWindowShown(() => {
+      const shown = watchWindowShown(() => {
         if (!shown.shown()) reset();
         else layout();
+      });
+      const motion = watchReducedMotion(() => {
+        if (motion.reduced() && moving) land();
+        layout();
       });
       const live = () => visible && !signal.aborted && shown.shown() && element.isConnected && isDataOwnerGenerationCurrent(owner);
       const emit = (kind: string, data?: Record<string, unknown>) => {
@@ -125,7 +128,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         move(moving || press?.dragging ? left : ratio * maxLeft, lift);
         syncStatus(box);
         emit('layout', { width, height, overhang, composerHeight: box.height, maxLeft, minDragLeft, maxDragLeft,
-          minLift, maxLift, left, lift, reducedMotion: reduced.matches, activity, status });
+          minLift, maxLift, left, lift, reducedMotion: motion.reduced(), activity, status });
       };
       const land = () => {
         window.clearTimeout(settle);
@@ -196,7 +199,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         moving = true;
         move(left, lift);
         emit('drop', point(e));
-        if (reduced.matches) land();
+        if (motion.reduced()) land();
         else settle = window.setTimeout(land, 1800);
       };
       const track = (e: PointerEvent) => {
@@ -218,7 +221,6 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       const size = new ResizeObserver(layout);
       size.observe(stack); size.observe(area);
       if (anchor !== stack) size.observe(anchor);
-      reduced.addEventListener('change', () => { if (reduced.matches && moving) land(); layout(); }, { signal });
       area.addEventListener('pointermove', track, { passive: true, signal });
       area.addEventListener('pointerleave', () => { if (!press) { pointer = undefined; emit('leave'); } }, { signal });
       hit.addEventListener('pointerenter', e => emit('enter', point(e)), { signal });
@@ -265,7 +267,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
           positionFrame ||= requestAnimationFrame(() => {
             positionFrame = 0;
             if (!requested || !live() || press) return;
-            move(requested.left, moving && !reduced.matches ? requested.lift : 0);
+            move(requested.left, moving && !motion.reduced() ? requested.lift : 0);
             if (moving && requested.settled) land();
           });
         },
@@ -275,7 +277,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         abort.abort(); reset(); connection = undefined;
         changes.disconnect(); statusSize.disconnect();
         cancelAnimationFrame(frame); cancelAnimationFrame(positionFrame);
-        size.disconnect(); shown.dispose();
+        size.disconnect(); shown.dispose(); motion.dispose();
         hit.style.pointerEvents = 'none';
       };
     },

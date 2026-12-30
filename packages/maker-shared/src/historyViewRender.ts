@@ -1,5 +1,6 @@
-import { historyViewLeaves, historyWorkSummaries, type HistoryFileArtifact, type HistoryMessageSource, type HistoryWorkSummary, type DeferredHistoryWork } from './historyView.js';
+import { historyDetailRevision, historyViewLeaves, historyWorkSummaries, type HistoryFileArtifact, type HistoryMessageSource, type HistoryWorkSummary, type DeferredHistoryWork } from './historyView.js';
 import type { HistoryViewController, HistoryViewSnapshot } from './historyViewController.js';
+import { latestWorkFoldImages } from './toolProcessMedia.js';
 import { liveContentWithHistoryOrder } from './historyViewHandoff.js';
 
 const historyArtifactsByItems = new WeakMap<object, readonly HistoryFileArtifact[]>();
@@ -18,7 +19,12 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   view: HistoryViewController<T>;
   snapshot: HistoryViewSnapshot<T>;
   liveMessages: readonly T[];
-  build(messages: readonly T[], streaming: boolean, artifacts?: readonly HistoryFileArtifact[]): TItem[];
+  build(
+    messages: readonly T[],
+    streaming: boolean,
+    artifacts: readonly HistoryFileArtifact[],
+    partialWorkBySourceId: ReadonlyMap<string, HistoryWorkSummary>,
+  ): TItem[];
   streaming: boolean;
   isLive?(message: T): boolean;
   pendingHandoff?: ReadonlySet<string>;
@@ -44,12 +50,13 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     if (current.expanded.has(preview.key)) return true;
     const cached = current.details.get(preview.key);
     return (summary.isStreaming || summary.hasRunningTools === true) && !hasAuthoritativeLines(summary)
-      && cached?.complete === true && cached.revision === preview.revision;
+      && cached?.complete === true && cached.revision === historyDetailRevision(preview);
   };
   const rows: T[] = [];
   const seen = new Set<string>();
   const placeholders = new Set<string>();
   const references = new Map<string, HistoryWorkSummary>();
+  const partialWorkBySourceId = new Map<string, HistoryWorkSummary>();
   const isPendingHandoff = (row: T) => row.role === 'assistant' && options.pendingHandoff?.has(row.clientId) === true;
   const isEphemeral = (row: T) => options.isLocalMessage?.(row) === true;
   const isLocal = (row: T) => (row.role === 'user' && options.isLocalUser?.(row) === true)
@@ -87,7 +94,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     }
     const summary = item.summary;
     const full = snapshot.details.get(summary.key);
-    const preview = !(full?.complete && full.revision === summary.revision)
+    const preview = !(full?.complete && full.revision === historyDetailRevision(summary))
       && readsPreview(summary, snapshot);
     const range = preview ? summary.preview! : summary;
     const state = snapshot.details.get(range.key);
@@ -105,9 +112,12 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       placeholders.add(placeholder.clientId);
     }
     references.set(placeholder.clientId, summary);
+    const partial = !summary.isStreaming && last < first
+      && !(state?.complete && state.revision === historyDetailRevision(range));
     for (const row of body) {
       rows.push(row);
       references.set(row.clientId, summary);
+      if (partial) partialWorkBySourceId.set(row.clientId, summary);
       seen.add(row.clientId);
     }
     endMs = Math.max(endMs, summary.endedAtMs);
@@ -158,13 +168,13 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       beforeClientId = row.clientId;
     }
   }
-  if (options.placeBeforeLaterWork && placeholders.size > 0) {
+  if (options.placeBeforeLaterWork && references.size > 0) {
     for (const row of orderedLiveMessages) {
       if (!isLocal(row) || !options.placeBeforeLaterWork(row)) continue;
       const current = rows.findIndex(item => item.clientId === row.clientId);
       const time = Date.parse(row.createdAt);
       const beforeWork = rows.findIndex((item, index) => {
-        if (index >= current || !placeholders.has(item.clientId)) return false;
+        if (index >= current || sourceIds.has(item.clientId)) return false;
         const summary = references.get(item.clientId);
         return summary && !snapshot.expanded.has(summary.key) && time < summary.endedAtMs;
       });
@@ -191,12 +201,13 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       if (summary) refs.set(summary.key, summary);
     }
     const next: TItem[] = [];
+    const summarizedIds = new Set<string>();
     for (const child of children) {
       if (structure.children(child)) { next.push(bind(child)); continue; }
       const ids = structure.sourceIds(child);
       for (const id of ids) {
         const summary = references.get(id);
-        if (summary && !summary.parentToolUseId) refs.set(summary.key, summary);
+        if (summary && !summary.parentToolUseId) { refs.set(summary.key, summary); summarizedIds.add(id); }
       }
       if (!ids.some((id) => placeholders.has(id))) next.push(child);
     }
@@ -209,6 +220,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     const hasRunningTools = summaries.some((summary) => summary.hasRunningTools === true);
     const livePreview = !lines
       && summaries.some((summary) => (summary.isStreaming || summary.hasRunningTools === true) && summary.preview);
+    const images = latestWorkFoldImages(summaries.flatMap((summary) => summary.images ?? []));
     const setVisible = (full: boolean, preview: boolean) => view.retainExpanded(summaries.flatMap((summary) =>
       full ? [summary.key]
         : preview && livePreview && (summary.isStreaming || summary.hasRunningTools === true) && summary.preview
@@ -216,10 +228,11 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
           : []));
     return structure.rebuild(item, next, {
       owner: view, key: summaries.map((summary) => summary.key).join('|'), expanded,
-      revision: summaries.map((summary) => summary.revision).join('|'),
+      revision: summaries.map(historyDetailRevision).join('|'),
       timelineBoundaries: summaries,
       previewComplete: summaries.every((summary) => summary.preview?.firstMessageId === summary.firstMessageId),
       ...(lines ? { lines } : {}),
+      ...(images.length ? { images, imageCallIds: summarizedIds } : {}),
       ...(hasRunningTools ? { hasRunningTools: true } : {}),
       livePreview,
       awaitingDetails: states.some((state) => !state?.complete && !state?.messages.length),
@@ -230,5 +243,5 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
         readsPreview(summary, view.getSnapshot()) ? summary.preview! : summary); },
     });
   };
-  return options.build(rows, options.streaming, historyArtifactsFor(snapshot)).map(bind);
+  return options.build(rows, options.streaming, historyArtifactsFor(snapshot), partialWorkBySourceId).map(bind);
 }

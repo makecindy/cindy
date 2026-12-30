@@ -2,18 +2,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { normalizeWorkingDirForGrouping } from '../../shared/workingDir.js';
+import { normalizeWorkingDirForGrouping, normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import type { HiddenCategory } from './types.js';
 
 export interface ClassifyEnv {
   homeDir: string;
   appDataDir: string | null;
   dialogueRoots: string[];
+  peerEditionDirs: string[];
+  ownEditionDir: string | null;
   tempRoots: string[];
   platform: NodeJS.Platform;
 }
 
-export function defaultClassifyEnv(params: { appDataDir: string | null; dialogueRoots: string[] }): ClassifyEnv {
+export function defaultClassifyEnv(params: {
+  appDataDir: string | null;
+  dialogueRoots: string[];
+  peerEditionDirs?: readonly string[];
+  ownEditionDir?: string | null;
+}): ClassifyEnv {
   const tmp = safeRealpath(os.tmpdir());
   const tempRoots = [os.tmpdir(), tmp, '/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
     .filter((v): v is string => !!v);
@@ -21,6 +28,8 @@ export function defaultClassifyEnv(params: { appDataDir: string | null; dialogue
     homeDir: os.homedir(),
     appDataDir: params.appDataDir,
     dialogueRoots: params.dialogueRoots,
+    peerEditionDirs: [...(params.peerEditionDirs ?? [])],
+    ownEditionDir: params.ownEditionDir ?? null,
     tempRoots: [...new Set(tempRoots)],
     platform: process.platform,
   };
@@ -54,12 +63,46 @@ export function isCindyAppDataPath(cwd: string, env: ClassifyEnv): boolean {
   return top.startsWith('cindy') || top.startsWith('xdt');
 }
 
+function physicalKey(p: string, platform: NodeJS.Platform): string {
+  const n = (normalizeWorkingDirForStorage(p) ?? p).replace(/\\/g, '/');
+  return platform === 'win32' || platform === 'darwin' ? n.toLowerCase() : n;
+}
+
+const EDITION_DIALOGUE = /^(?:owners\/[^/]+\/)?dialogues\/[^/]/;
+const MANAGED_DIALOGUE_REL = /^(?:\d{4}-\d{2}-\d{2}\/(?!\.{1,2}$)[^/]+|dialogue-recovery\/[a-f0-9]{64})$/;
+
+function isDialoguePathOfEdition(cwd: string, editionDir: string, env: ClassifyEnv): boolean {
+  if (!isInside(cwd, editionDir, env.platform)) return false;
+  const root = key(editionDir, env.platform).replace(/\/+$/, '');
+  return EDITION_DIALOGUE.test(key(cwd, env.platform).slice(root.length + 1));
+}
+
+export function isPeerEditionDialoguePath(cwd: string, env: ClassifyEnv): boolean {
+  return env.peerEditionDirs.some((dir) => isDialoguePathOfEdition(cwd, dir, env));
+}
+
+export function isOwnEditionDialoguePath(cwd: string, env: ClassifyEnv): boolean {
+  return !!env.ownEditionDir && isDialoguePathOfEdition(cwd, env.ownEditionDir, env);
+}
+
+export function isManagedDialogueRootPath(cwd: string, env: ClassifyEnv): boolean {
+  const normCwd = physicalKey(cwd, env.platform);
+  return env.dialogueRoots.some((root) => {
+    const normRoot = physicalKey(root, env.platform).replace(/\/+$/, '');
+    if (!normRoot || !normCwd.startsWith(`${normRoot}/`)) return false;
+    const rel = normCwd.slice(normRoot.length + 1);
+    return MANAGED_DIALOGUE_REL.test(rel);
+  });
+}
+
 export function isTempPath(cwd: string, env: ClassifyEnv): boolean {
   return env.tempRoots.some((root) => isInside(cwd, root, env.platform));
 }
 
 export function hiddenCategoryFor(cwd: string | null, env: ClassifyEnv): HiddenCategory | null {
   if (!cwd) return null;
+  if (isPeerEditionDialoguePath(cwd, env)) return null;
+  if (env.peerEditionDirs.some((dir) => isInside(cwd, dir, env.platform))) return 'cindy';
   if (isCindyAppDataPath(cwd, env)) return 'cindy';
   if (isTempPath(cwd, env)) return 'temp';
   return null;

@@ -3,6 +3,7 @@ import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
+import { requestOrgImConnect } from '@/components/settings/orgImConnectIntent';
 import { useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
@@ -19,6 +20,7 @@ import { matchPath, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { setPendingGiftCardCode } from '@/features/billing/giftCardIntent';
 import { useRememberMainEntry } from './MainEntryRedirect';
 import { useTranslation } from 'react-i18next';
+import { RendererOomRecoveryNotice } from './RendererOomRecoveryNotice';
 
 import { BrowserWebviewPool } from '@/components/layout/BrowserWebviewPool';
 import { ChromeActions } from '@/components/layout/ChromeActions';
@@ -34,6 +36,7 @@ import {
   isBotGroupSidebarSessionId,
   topicKeyForTab,
 } from '@/features/bots/botGroupSidebarSession';
+import { supersedeDmThreadOpen } from '@/features/right-sidebar/lib/dmThreadOpenIntent';
 import {
   RightSidebarHostProvider,
   type RightSidebarHostBridge,
@@ -62,8 +65,12 @@ import {
   openDeviceStatusModal,
   useDeviceStatusModalState,
 } from '@/features/remote-device/deviceStatusModalStore';
+import { useUpdateQueue } from '@/features/remote-connection-v2/updateAll/updateQueueStore';
 import { DeviceIdentityConflictNotice } from '@/features/device-link/DeviceIdentityConflict';
 import { TaskRemoteDesktopButton } from '@/features/remote-desktop/TaskRemoteDesktopButton';
+import { TaskShortcutButton } from '@/cindy-brain/TaskShortcutButton';
+import { useLocalTaskShortcuts } from '@/cindy-brain/useLocalTaskShortcuts';
+import { useRemoteTaskShortcuts } from '@/cindy-brain/useRemoteTaskShortcuts';
 import {
   TASK_LIVE_SCREEN_LIMIT,
   TaskLiveScreenButtons,
@@ -78,6 +85,7 @@ import { useAgentIslandRemoteSessionsSync } from '@/features/device-link/agentIs
 import { pluginScheduleNavigationState } from '@/features/scheduler/lib/pluginScheduleCreateIntent';
 import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/ScheduleSessionIndexOwner';
 import { usePendingAlertAttention } from '@/hooks/usePendingAlertAttention';
+import { SessionNotificationProvider } from '@/features/cc-agent/SessionNotificationProvider';
 import { OwnedSharedTasksProvider } from '@/features/device-link/OwnedSharedTasksProvider';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
@@ -103,13 +111,20 @@ import {
   refreshSessionFromDb,
   resetCachesForHostTransition,
   setActiveTab,
+  settleTabStateWrites,
 } from '@/features/right-sidebar/store';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import {
+  closeDisplayedSidebarTab,
+  type DisplayedSidebarTab,
+} from '@/features/right-sidebar/lib/closeDisplayedSidebarTab';
+import { releaseBrowserTabHost, trackTabHandoff } from '@/features/right-sidebar/lib/tabHosting';
+import {
   findGlobalTab,
   rememberPluginWindowPlacement,
   setActiveGlobalTabId,
+  setActiveSidebarSessionId,
   type PluginViewTabState,
 } from '@/features/right-sidebar/globalTabs';
 import { TabGroupHostProvider, type TabGroupHostValue } from '@/features/right-sidebar/tabGroupHost';
@@ -122,6 +137,7 @@ import {
 import {
   bootstrapRsbWindowState,
   getRsbWindowUiState,
+  subscribeRsbWindowUiState,
   useRightSidebarWindowState,
 } from '@/lib/rightSidebarWindowState';
 import {
@@ -133,7 +149,8 @@ import {
 import { routeSidebarCommand } from '@/features/right-sidebar/lib/detachedSidebarRouting';
 import { openTerminalFromShortcut } from '@/features/right-sidebar/lib/openTerminalShortcut';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
-import { openUrlInSidebarBrowser } from '@/features/right-sidebar/lib/openInSidebarBrowser';
+import { settleSidebarCommand } from '@/features/right-sidebar/lib/sidebarTabLimit';
+import { openUrlInSidebarBrowser, updatePluginPreviewBrowserTab } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { useSidebarResize } from '@/hooks/useSidebarResize';
 import { useSidebarCardMode } from '@/hooks/useSidebarCardMode';
 import { useSidebarPeek } from '@/hooks/useSidebarPeek';
@@ -242,6 +259,11 @@ const DeviceStatusModal = lazy(() =>
     default: module.DeviceStatusModal,
   })),
 );
+const UpdateQueueMount = lazy(() =>
+  import('@/features/remote-connection-v2/updateAll/UpdateQueueMount').then((module) => ({
+    default: module.UpdateQueueMount,
+  })),
+);
 const CommandPaletteDialog = lazy(() =>
   import('@/components/shortcuts/CommandPaletteDialog').then((module) => ({
     default: module.CommandPaletteDialog,
@@ -263,12 +285,22 @@ function FirstRunGuideHost() {
   );
 }
 
-function DeviceStatusModalHost() {
+function DeviceStatusModalHost({ onOpenReleaseNotes }: { onOpenReleaseNotes: (version: string) => void }) {
   const { open } = useDeviceStatusModalState();
   if (!open) return null;
   return (
     <Suspense fallback={null}>
-      <DeviceStatusModal />
+      <DeviceStatusModal onOpenReleaseNotes={onOpenReleaseNotes} />
+    </Suspense>
+  );
+}
+
+function DeviceUpdateQueueHost() {
+  const queue = useUpdateQueue();
+  if (!queue) return null;
+  return (
+    <Suspense fallback={null}>
+      <UpdateQueueMount />
     </Suspense>
   );
 }
@@ -462,7 +494,13 @@ function DeviceLinkRemoteProjectsOwner({
 }
 
 export function MainLayout() {
-  return <OwnedSharedTasksProvider><MainLayoutContent /></OwnedSharedTasksProvider>;
+  return (
+    <OwnedSharedTasksProvider>
+      <SessionNotificationProvider>
+        <MainLayoutContent />
+      </SessionNotificationProvider>
+    </OwnedSharedTasksProvider>
+  );
 }
 
 function MainLayoutContent() {
@@ -512,6 +550,7 @@ function MainLayoutContent() {
   const rsbWindow = useRightSidebarWindowState();
   const rsbDetached = !isSecondaryWindow() && rsbWindow.loaded && rsbWindow.detached;
   const [rightSidebarAvailable, setRightSidebarAvailable] = useState(false);
+  const [companionVerificationPending, setCompanionVerificationPending] = useState(false);
   const [rightSidebarSessionId, setRightSidebarSessionId] = useState<string | null>(null);
   const [rightSidebarPartnerScope, setRightSidebarPartnerScope] = useState<boolean | undefined>(
     undefined,
@@ -579,6 +618,7 @@ function MainLayoutContent() {
   const declareRightSidebarSessionId = useStableCallback(
     (sessionId: string | null, opts: RightSidebarSessionDeclarationOptions = {}) => {
       rightSidebarSessionIdRef.current = sessionId;
+      setActiveSidebarSessionId(sessionId);
       detachedHostSessionIdRef.current = nextDetachedHostAfterFocus(
         detachedHostSessionIdRef.current,
         sessionId,
@@ -591,6 +631,10 @@ function MainLayoutContent() {
       applyDeclaredRightSidebarState(sessionId, opts);
     },
   );
+  useLayoutEffect(() => {
+    setActiveSidebarSessionId(rightSidebarSessionIdRef.current);
+    return () => setActiveSidebarSessionId(undefined);
+  }, []);
   const [rightSidebarWorkdirInfo, setRightSidebarWorkdirInfo] = useState<{
     workdir: string;
     remoteHostId: string | null;
@@ -623,16 +667,28 @@ function MainLayoutContent() {
   );
   const taskLiveScreenEntries =
     remoteDesktopDeviceId && rightSidebarSessionId ? liveScreenEntries : [];
-  const remoteTaskEntriesWidth = remoteDesktopDeviceId
-    ? (1 + Math.min(taskLiveScreenEntries.length, TASK_LIVE_SCREEN_LIMIT)) * 32
-    : 0;
+  const isMac = window.electronAPI?.platform === 'darwin';
+  const remoteShortcuts = useRemoteTaskShortcuts(remoteDesktopDeviceId, taskRightSidebarSessionId);
+  const localShortcuts = useLocalTaskShortcuts(
+    rightSidebarWorkdirInfo.deviceLinkDeviceId ? null : taskRightSidebarSessionId,
+  );
+  const taskShortcuts = remoteShortcuts ?? localShortcuts;
+  const taskShortcutButton = taskShortcuts && (
+    <TaskShortcutButton
+      key={JSON.stringify([remoteDesktopDeviceId, taskRightSidebarSessionId])}
+      shortcuts={taskShortcuts}
+      className={isMac ? (remoteDesktopDeviceId || rightSidebarAvailable ? 'mr-1' : 'mr-2') : undefined}
+    />
+  );
+  const taskEntriesWidth =
+    ((taskShortcuts ? 1 : 0) +
+      (remoteDesktopDeviceId ? 1 + Math.min(taskLiveScreenEntries.length, TASK_LIVE_SCREEN_LIMIT) : 0)) * 32;
   const rowRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const sidebarBlockRef = useRef<HTMLDivElement>(null);
   const { width: rightSidebarWidth, resizeEdge: rightResizeEdge } = useRightSidebarResize();
   const rightSidebarSide: 'left' | 'right' = rightResizeEdge === 'left' ? 'right' : 'left';
 
-  const isMac = window.electronAPI?.platform === 'darwin';
   const { isFullscreen } = useMacFullscreen();
   const {
     open: noticeOpen,
@@ -766,11 +822,12 @@ function MainLayoutContent() {
         remoteProjectsStore.getVisibleMergedRemoteSessions().find((s) =>
           s.id === sessionId && (!deviceId || s.deviceLinkDeviceId === deviceId)) ?? null;
       const route = deviceId === 'local'
-        ? Promise.resolve(standardSessionRoute(sessionId))
+        ? resolveBotRouteForSessionEntry(sessionId, { readProfiles: getBotProfiles, loadProfiles: ensureBotProfilesLoaded })
+          .then(entry => entry?.dmThread ? entry.route : standardSessionRoute(sessionId))
         : deviceId
         ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId, true)?.route
           ?? `/cc-agent/${encodeURIComponent(sessionId)}`)
-        : resolveSessionRoute(sessionId, remoteSession);
+        : resolveSessionRoute(sessionId, remoteSession, { messageClientId });
       void route.then((target) => {
         if (!isLatest()) return;
         if (deviceId && target !== '/cc-agent') {
@@ -805,12 +862,12 @@ function MainLayoutContent() {
       return () => isDataOwnerGenerationCurrent(owner);
     },
     isRemoteDevice: async (deviceId) => deviceId !== await window.electronAPI.getDeviceId(),
-    readKnownBotRoute: (sessionId) => botRouteForOwnedSession(getBotProfiles(), sessionId)
+    readKnownBotRoute: (sessionId, messageClientId) => botRouteForOwnedSession(getBotProfiles(), sessionId, messageClientId)
       ?? remoteBotRouteForSession(cloudRemoteBots(getCompanionCloudSnapshot(), readRemoteBots()), sessionId, true),
-    resolveBotRoute: (sessionId) => resolveBotRouteForSessionEntry(sessionId, {
+    resolveBotRoute: (sessionId, messageClientId) => resolveBotRouteForSessionEntry(sessionId, {
       readProfiles: getBotProfiles,
       loadProfiles: ensureBotProfilesLoaded,
-    }),
+    }, messageClientId),
     openBotRoute: (route, islandEntryId, messageClientId, sessionId) => {
       if (messageClientId && sessionId) {
         sessionEntryDepsRef.current.navigate(route, { state: {
@@ -898,7 +955,7 @@ function MainLayoutContent() {
         | { type: 'installed-plugin'; ghostId?: string }
         | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
-        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
+        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
@@ -1003,6 +1060,9 @@ function MainLayoutContent() {
         return;
       }
       if (payload.type === 'settings-navigation') {
+        if (payload.orgImConnect === 'wecom' || payload.orgImConnect === 'dingtalk') {
+          requestOrgImConnect(payload.orgImConnect);
+        }
         void openSettingsNavigation(payload.target, navigate).catch(() => toast.error(t('settings.navigation.unavailable')));
         return;
       }
@@ -1131,6 +1191,7 @@ function MainLayoutContent() {
 
   const handleCloseRightSidebar = useStableCallback(() => {
     if (rsbDetached || isRightSidebarCollapsed) return;
+    supersedeDmThreadOpen();
     onUserCollapseRightSidebar();
     rightSidebarRef.current?.requestAnimateNextChange();
     writeCollapsedFor(
@@ -1254,11 +1315,25 @@ function MainLayoutContent() {
     sessionId: rightSidebarSessionId,
     enabled: rsbWindow.loaded && !rsbDetached && !isSettingsRoute,
     onChatRoute: rightSidebarAvailable,
+    companionVerificationPending,
     remoteHostId: rightSidebarWorkdirInfo.remoteHostId,
     deviceLinkDeviceId: rightSidebarWorkdirInfo.deviceLinkDeviceId,
     subagentsAvailable: rightSidebarSubagentsAvailable,
   });
   const rightSidebarPaneAvailable = rightSidebarAvailable || globalRightViewAvailable;
+  const liveRightTabsWidthScope = resolveRightTabsWidthScope({
+    isGroupSession: isBotGroupSidebarSessionId(rightSidebarSessionId),
+    isPartnerSession:
+      rightSidebarPartnerScope ?? isCanonicalPartnerSession(rightSidebarSessionId),
+  });
+  const retainedRightTabsWidthScopeRef = useRef(liveRightTabsWidthScope);
+  if (rightSidebarSessionId !== null) {
+    retainedRightTabsWidthScopeRef.current = liveRightTabsWidthScope;
+  }
+  const rightTabsWidthScope =
+    companionVerificationPending && rightSidebarSessionId === null && rightSidebarPaneAvailable
+      ? retainedRightTabsWidthScopeRef.current
+      : liveRightTabsWidthScope;
   const showWindowsRightSidebarTrigger = rightSidebarPaneAvailable && rsbWindow.loaded;
   const rightSidebarOwnsRailChromeActions = resolveRightSidebarRailChromeActionsOwner({
     hasRailChromeActions,
@@ -1363,29 +1438,31 @@ function MainLayoutContent() {
   useEffect(() => {
     if (isSecondaryWindow()) return;
     return window.electronAPI.rightSidebarWindow.onCommand((command) => {
-      if (command.type !== 'open-plugin-view' && command.sessionId !== rightSidebarSessionIdRef.current) return;
-      void executeSidebarCommand(command, {
+      const pluginPreview = command.type === 'open-web-browser' && command.pluginPreview;
+      if (!pluginPreview && command.type !== 'open-plugin-view' && command.sessionId !== rightSidebarSessionIdRef.current) return;
+      void settleSidebarCommand(command, executeSidebarCommand(command, {
         sessionId: rightSidebarSessionIdRef.current,
         deviceLinkDeviceId: rightSidebarWorkdirInfoRef.current.deviceLinkDeviceId,
-      }).catch((err) => {
+      }, (sessionId) => rightSidebarSessionIdRef.current === sessionId)).catch((err) => {
         applicationMenuLog.warn('execute attached sidebar command failed', err);
       });
     });
   }, []);
 
   const prevRsbDetachedRef = useRef(rsbDetached);
-  useEffect(() => {
-    const prev = prevRsbDetachedRef.current;
-    prevRsbDetachedRef.current = rsbDetached;
-    if (prev === rsbDetached) return;
-    if (rsbDetached) {
-      setIsRightSidebarMaximized(false);
-      browserWebviewPool.releaseAll();
+  useLayoutEffect(() => {
+    if (isSecondaryWindow()) return;
+    const syncHost = () => {
+      const { detached } = getRsbWindowUiState();
+      if (prevRsbDetachedRef.current === detached) return;
+      prevRsbDetachedRef.current = detached;
       markAllPtyDetached();
       resetCachesForHostTransition();
-    } else {
-      markAllPtyDetached();
-      resetCachesForHostTransition();
+      if (detached) {
+        setIsRightSidebarMaximized(false);
+        browserWebviewPool.releaseAll();
+        return;
+      }
       const sessionId = rightSidebarSessionIdRef.current;
       if (sessionId) {
         void ensureHydrated(sessionId).catch((err) => {
@@ -1397,8 +1474,10 @@ function MainLayoutContent() {
         writeCollapsedFor(sessionId, false);
         setIsRightSidebarCollapsed(false);
       }
-    }
-  }, [rsbDetached]);
+    };
+    syncHost();
+    return subscribeRsbWindowUiState(syncHost);
+  }, []);
 
   const rsbWindowBootstrappedRef = useRef(false);
   useEffect(() => {
@@ -1414,8 +1493,8 @@ function MainLayoutContent() {
     position?: { x: number; y: number },
   ) => {
     if (isSecondaryWindow()) return;
-    const api = window.electronAPI.sidebarTabWindow;
-    if (!api?.open) return;
+    const openWindow = window.electronAPI.sidebarTabWindow?.open;
+    if (!openWindow) return;
     const target = {
       ...(targetWindowId ? { targetWindowId } : {}),
       ...(position ? { position } : {}),
@@ -1431,8 +1510,7 @@ function MainLayoutContent() {
     if (globalTab) {
       if (!isTabKindDetachable(globalTab.kind)) return;
       const instanceId = (globalTab.state as PluginViewTabState | null)?.instanceId;
-      void api
-        .open({ tabId, sessionId: null, context, handoff: null, ...target })
+      void openWindow({ tabId, sessionId: null, context, handoff: null, ...target })
         .then(() => {
           if (instanceId) rememberPluginWindowPlacement(instanceId, true);
         })
@@ -1445,23 +1523,28 @@ function MainLayoutContent() {
     if (!sessionId) return;
     const tab = getBucket(sessionId).tabs.find((candidate) => candidate.id === tabId);
     if (!tab || !isTabKindDetachable(tab.kind)) return;
-    const topicKey = topicKeyForTab(tab, sessionId);
-    void api
-      .open({
+    const owner = getDataOwnerGeneration();
+    const popout = async () => {
+      if (tab.kind === 'web-browser') {
+        await settleTabStateWrites(sessionId, tabId);
+        if (!isDataOwnerGenerationCurrent(owner) || !getBucket(sessionId).tabs.some((item) => item.id === tabId)) return;
+      }
+      const topicKey = topicKeyForTab(tab, sessionId);
+      await openWindow({
         tabId,
         sessionId,
         context,
         handoff: getTabSnapshot(sessionId),
         ...(topicKey ? { topicKey } : {}),
         ...target,
-      })
-      .then(() => {
-        if (tab.kind === 'web-browser') browserWebviewPool.release(tabId);
-        if (tab.kind === 'terminal') markPtyDetached(tabId);
-      })
-      .catch((err) => {
-        applicationMenuLog.warn('pop out sidebar tab failed', { sessionId, tabId, err });
       });
+      if (tab.kind === 'web-browser') releaseBrowserTabHost(tabId);
+      if (tab.kind === 'terminal') markPtyDetached(tabId);
+    };
+    const opened = tab.kind === 'web-browser' ? trackTabHandoff(tabId, popout) : popout();
+    void opened.catch((err) => {
+      applicationMenuLog.warn('pop out sidebar tab failed', { sessionId, tabId, err });
+    });
   });
 
   const tabGroupHost = useMemo<TabGroupHostValue>(
@@ -1473,6 +1556,7 @@ function MainLayoutContent() {
       subagentsAvailable: rightSidebarSubagentsAvailable,
       isMac,
       onDetachTab: isSecondaryWindow() ? undefined : handleDetachRightSidebarTab,
+      setCompanionVerificationPending,
       sidebarCollapsed: isSidebarCollapsed,
       hasRailChromeActions,
     }),
@@ -1491,7 +1575,7 @@ function MainLayoutContent() {
     if (isSecondaryWindow()) return;
     const api = window.electronAPI.sidebarTabWindow;
     if (!api?.onTabReturned) return;
-    return api.onTabReturned(({ sessionId, tabId, snapshot, reason }) => {
+    return api.onTabReturned(({ sessionId, tabId, snapshot, reason, preview }) => {
       if (reason === 'closed') {
         if (sessionId !== null) removeTabLocally(sessionId, tabId);
         return;
@@ -1510,15 +1594,27 @@ function MainLayoutContent() {
         return;
       }
       markPtyDetached(tabId);
-      const refreshed = snapshot
-        ? Promise.resolve(importReturnedTabState(snapshot))
-        : refreshSessionFromDb(sessionId, { forceTabIds: [tabId] });
+      const owner = getDataOwnerGeneration();
+      const refreshed = trackTabHandoff(tabId, async () => {
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (snapshot) {
+          importReturnedTabState(snapshot);
+        } else {
+          await refreshSessionFromDb(sessionId, { forceTabIds: [tabId] });
+        }
+        if (!preview || preview.sessionId !== sessionId) return;
+        if (getRsbWindowUiState().detached && (await routeSidebarCommand({
+          type: 'open-web-browser', sessionId, url: preview.url, pluginPreview: preview.pluginPreview,
+        }, { userInitiated: false })) !== 'attached') return;
+        await ensureHydrated(sessionId);
+        await updatePluginPreviewBrowserTab(tabId, preview, () => !getRsbWindowUiState().detached);
+      });
       void refreshed
         .catch((err) => {
           applicationMenuLog.warn('refresh returned sidebar tab failed', { sessionId, tabId, err });
         })
         .then(() => {
-          if (rightSidebarSessionIdRef.current !== sessionId) return;
+          if (!isDataOwnerGenerationCurrent(owner) || rightSidebarSessionIdRef.current !== sessionId) return;
           void setActiveTab(sessionId, tabId).catch((err) => {
             applicationMenuLog.warn('activate returned sidebar tab failed', {
               sessionId,
@@ -2017,6 +2113,7 @@ function MainLayoutContent() {
     });
   }, [handleToggleRightSidebar, handleToggleSidebar, navigate, openTerminalForCurrentTask]);
 
+  const rightSidebarActiveTabRef = useRef<DisplayedSidebarTab | null>(null);
   const lastInteractionInRsbRef = useRef(false);
   useEffect(() => {
     const handler = (e: Event) => {
@@ -2038,14 +2135,17 @@ function MainLayoutContent() {
       activeEl && activeEl !== document.body
         ? Boolean(activeEl.closest(RSB_TERRITORY_SELECTOR))
         : lastInteractionInRsbRef.current;
-    if (sessionId && !rsbDetached && !isRightSidebarCollapsed && userInRsb) {
-      const bucket = getBucket(sessionId);
-      if (bucket.activeTabId) {
-        void closeTab(sessionId, bucket.activeTabId).catch((err) => {
-          applicationMenuLog.warn('close sidebar tab via shortcut failed', err);
-        });
-        return true;
-      }
+    if (
+      rightSidebarMounted &&
+      !rsbDetached &&
+      !isRightSidebarCollapsed &&
+      !rightSidebarForceCollapsed &&
+      userInRsb &&
+      closeDisplayedSidebarTab(rightSidebarActiveTabRef.current, sessionId, (err) => {
+        applicationMenuLog.warn('close sidebar tab via shortcut failed', err);
+      })
+    ) {
+      return true;
     }
     if (!isMac) return false;
     window.electronAPI.windowCloseSelf();
@@ -2084,7 +2184,6 @@ function MainLayoutContent() {
   const { settings: pluginSettings, sidebarSections: pluginSidebarSections,
     titlebarEntries: pluginTitlebarEntries, onGhostsChanged: handleInstalledGhostsChange } = usePluginUiWindowCandidates();
   const rightSidebarCollapsedListenersRef = useRef(new Set<() => void>());
-  const rightSidebarActiveTabRef = useRef<{ sessionId: string | null; tabId: string | null }>(null);
   const rightSidebarActiveTabListeners = useRef(new Set<() => void>());
   const handleRightSidebarActiveTabChange = useStableCallback((tabId: string | null) => {
     const sessionId = rightSidebarSessionId;
@@ -2195,7 +2294,6 @@ function MainLayoutContent() {
               isRail={sidebarPeek.isPeekVisible ? false : isRailMode}
               width={sidebarWidth}
               isDragging={isDragging}
-              forceMountFeatureContent={location.pathname === '/cc-agent/new'}
               onDragStart={handleDragStart}
               onResetWidth={resetWidth}
               onOpenUpdateNotice={openNotice}
@@ -2231,11 +2329,11 @@ function MainLayoutContent() {
                 style={{
                   ['--content-top-left-actions-inset' as string]:
                     !isMac && rightSidebarSide === 'left'
-                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth}px`
+                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + taskEntriesWidth}px`
                       : '0px',
                   ['--content-top-right-actions-inset' as string]:
                     !isMac && rightSidebarSide === 'right'
-                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth}px`
+                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + taskEntriesWidth}px`
                       : '0px',
                 }}
               >
@@ -2247,7 +2345,7 @@ function MainLayoutContent() {
                   rightSidebarAvailable={rightSidebarAvailable}
                   trailing={
                     pluginTitlebarEntries.length > 0 ||
-                    (isMac && remoteDesktopDeviceId) ||
+                    (isMac && (remoteDesktopDeviceId || taskShortcutButton)) ||
                     (!isSettingsRoute && isSidebarCollapsed) ? (
                       <>
                         {pluginTitlebarEntries.length > 0 && (
@@ -2260,6 +2358,7 @@ function MainLayoutContent() {
                         {!isSettingsRoute && isSidebarCollapsed && (
                           <DeviceConnectionIndicator variant="header" className="mr-1" />
                         )}
+                        {isMac && taskShortcutButton}
                         {isMac && remoteDesktopDeviceId && (
                           <>
                             {rightSidebarSessionId && (
@@ -2288,7 +2387,7 @@ function MainLayoutContent() {
                       <Outlet context={outletContext} />
                     </FadeSwitcher>
                   </RightSidebarHostProvider>
-                  {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId) && (
+                  {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId || taskShortcutButton) && (
                     <div
                       data-task-corner-actions=""
                       data-testid="right-sidebar-fixed-trigger"
@@ -2303,6 +2402,7 @@ function MainLayoutContent() {
                         } as React.CSSProperties
                       }
                     >
+                      {taskShortcutButton}
                       {remoteDesktopDeviceId && (
                         <>
                           {rightSidebarSessionId && (
@@ -2383,11 +2483,8 @@ function MainLayoutContent() {
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
               }
-              rightTabsWidthScope={resolveRightTabsWidthScope({
-                isGroupSession: isBotGroupSidebarSessionId(rightSidebarSessionId),
-                isPartnerSession:
-                  rightSidebarPartnerScope ?? isCanonicalPartnerSession(rightSidebarSessionId),
-              })}
+              rightTabsMaximized={rightSidebarMounted && isRightSidebarMaximized}
+              rightTabsWidthScope={rightTabsWidthScope}
               onRightTabsAutoCollapse={handleAutoCollapseRightSidebar}
             />
           </TabGroupHostProvider>
@@ -2423,6 +2520,7 @@ function MainLayoutContent() {
         ownsPrerequisiteDialogs={isSettingsRoute}
         onOpenVersionNotice={openVersionNotice}
       />
+      {!isSecondaryWindow() && <RendererOomRecoveryNotice />}
       <VoiceCallFloatingSlot />
       {releaseNotes && (
         <Suspense fallback={null}>
@@ -2468,7 +2566,8 @@ function MainLayoutContent() {
         </Suspense>
       )}
       <BrowserWebviewPool />
-      <DeviceStatusModalHost />
+      <DeviceStatusModalHost onOpenReleaseNotes={openVersionNotice} />
+      <DeviceUpdateQueueHost />
       <NewDeviceArrivalNotice sidebarVisible={!isSettingsRoute && !isSidebarCollapsed && !isRailMode} />
       <DeviceIdentityConflictNotice />
       <LegalTermsUpdateGate />

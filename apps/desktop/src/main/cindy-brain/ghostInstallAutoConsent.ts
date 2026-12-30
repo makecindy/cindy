@@ -134,6 +134,13 @@ export function createForgeInstallAutoConsentStore(filePath: () => string) {
       if (!Object.hasOwn(current, storagePart)) return;
       await store.commitAtomic({ clear: [storagePart] }, { assertCurrent });
     },
+    async revokeForUninstall(instance: string, logicalPart: string, assertCurrent: () => void): Promise<void> {
+      const keys = [...new Set([instance, logicalPart])].filter(key => key && !FORBIDDEN_KEYS.has(key));
+      await store.commitAtomic(
+        (_, overrides) => ({ clear: keys.filter(key => Object.hasOwn(overrides, key)) }),
+        { assertCurrent },
+      );
+    },
     async revokeIfDifferentSourceDir(
       storagePart: string,
       sourceDir: string,
@@ -174,6 +181,7 @@ export const {
   has: hasForgeInstallAutoConsent,
   grant: grantForgeInstallAutoConsent,
   revoke: revokeForgeInstallAutoConsent,
+  revokeForUninstall: revokeForgeInstallAutoConsentForUninstall,
   revokeIfDifferentSourceDir: revokeForgeInstallAutoConsentIfDifferentSourceDir,
   subscribeGrant: subscribeForgeInstallAutoConsentGrant,
 } = forgeInstallAutoConsent;

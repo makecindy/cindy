@@ -44,7 +44,7 @@ vi.mock('@cindy/device-link', async () => {
 import { invokeProviderMetadataContinuity as read, invalidateProviderMetadataContinuity as invalidate,
   invalidateProviderDirectoryContinuity, isTemporaryProviderMetadataFailure,
   readProviderDirectoryContinuity, captureProviderMetadataContinuityScope, onProviderDirectoryDenied, onProviderMetadataDenied,
-  providerDirectoryGeneration, handleProviderMetadataSourcePush } from '../providerMetadataContinuity.js';
+  providerDirectoryGeneration, handleProviderMetadataSourcePush, expireProviderMetadataFreshness } from '../providerMetadataContinuity.js';
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
@@ -115,6 +115,411 @@ describe('shared catalog fresh window', () => {
     await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS);
     await read('S', 'maker:provider:list', [], request);
     expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    { target: 'S', refreshed: ['S', 'S on host'] },
+    { target: 'host', refreshed: ['S on host'] },
+    { target: undefined, refreshed: ['S', 'S on host', 'other'] },
+  ])('rereads inside the fresh window after a reconnect of $target', async ({ target, refreshed }) => {
+    const reads: string[] = [];
+    const routed = [{ op: 'read', agentDeviceId: 'S', channel: 'maker:provider:list', args: [] }];
+    const readAll = async () => {
+      await read('S', 'maker:provider:list', [], () => { reads.push('S'); return catalog(); });
+      await read('host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed, () => { reads.push('S on host'); return catalog(); });
+      await read('other', 'maker:provider:list', [], () => { reads.push('other'); return catalog(); });
+    };
+    await readAll();
+    await readAll();
+    expect(reads).toEqual(['S', 'S on host', 'other']);
+    reads.length = 0;
+    expireProviderMetadataFreshness(target);
+    await readAll();
+    expect(reads).toEqual(refreshed);
+  });
+
+  it('replaces a read that was pending across a reconnect', async () => {
+    let finish!: (value: InvokeResultPayload) => void;
+    const request = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockImplementationOnce(emptyCatalog);
+    const pending = read('S', 'maker:provider:list', [], request);
+    expireProviderMetadataFreshness('S');
+    finish(await catalog());
+    await expect(pending).resolves.toMatchObject({ ok: true, result: { providers: [] } });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps replacing a pending read while the connection flaps', async () => {
+    const finish: Array<(value: InvokeResultPayload) => void> = [];
+    const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish.push(resolve); }));
+    const pending = read('S', 'maker:provider:list', [], request);
+    for (let i = 0; i < 4; i++) {
+      expireProviderMetadataFreshness('S');
+      finish[i]!(await catalog());
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    finish[4]!(await emptyCatalog());
+    await expect(pending).resolves.toMatchObject({ ok: true, result: { providers: [] } });
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it('does not disturb reads whose task computer stays on a direct path', async () => {
+    let finish!: (value: InvokeResultPayload) => void;
+    const routed = [{ op: 'read', agentDeviceId: 'S', channel: 'maker:provider:list', args: [] }];
+    const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish = resolve; }));
+    for (const [target, channel, args] of [
+      ['host', 'maker:provider:list', []], ['host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed],
+    ] as const) {
+      request.mockClear();
+      const pending = read(target, channel, [...args], request);
+      expireProviderMetadataFreshness(undefined, ['host']);
+      expireProviderMetadataFreshness(undefined, ['host']);
+      finish(await catalog());
+      await expect(pending).resolves.toMatchObject({ ok: true, result: { providers: [{ id: 'a' }] } });
+      expect(request).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each(['maker:provider:list', 'maker:agent:status'])(
+    'falls back to the unexpired %s when the read after a reconnect fails temporarily', async channel => {
+      await read('S', channel, [], catalog);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expireProviderMetadataFreshness('S');
+      const failed = vi.fn(async () => { throw failure(); });
+      const kept = { ok: true, result: { providers: [{ id: 'a' }],
+        providerContinuity: { stale: true, remainingMs: 30 * 60_000 - 1_000 } } };
+      await expect(read('S', channel, [], failed)).resolves.toMatchObject(kept);
+      await expect(read('S', channel, [], failed)).resolves.toMatchObject(kept);
+      expect(failed).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await expect(read('S', channel, [], failed)).rejects.toThrow('unavailable');
+    });
+
+  describe('an older success that arrives after a reconnect and before the new check', () => {
+    const list = 'maker:provider:list';
+    const routed = [{ op: 'read', agentDeviceId: 'S', channel: list, args: [] }];
+    const answer = (id: string, remainingMs = 30 * 60_000) => ({ ok: true as const, result: {
+      providers: [{ id }], providerContinuity: { stale: false, remainingMs } } });
+    const offline = async () => { throw failure(); };
+    const start = async (next: () => Promise<InvokeResultPayload>, target = 'S', channel: string = list,
+      args: readonly unknown[] = [], allowed: () => boolean = () => true) => {
+      await read(target, channel, [...args], async () => answer('kept'), allowed);
+      await pastFreshWindow();
+      let finish!: (value: InvokeResultPayload) => void;
+      const request = vi.fn(next).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const outcome = read(target, channel, [...args], request, allowed).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      return { request, settle: (value: InvokeResultPayload) => { finish(value); return outcome; } };
+    };
+
+    it.each([
+      ['S', 'S', list, []], ['host', 'host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed],
+      ['S', 'host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed],
+    ] as const)('keeps the unexpired catalog when %s reconnects and the check of %s %s fails', async (reconnected, target, channel, args) => {
+      const { request, settle } = await start(offline, target, channel, args);
+      expireProviderMetadataFreshness(reconnected);
+      const kept = { ok: true, result: { providers: [{ id: 'kept' }],
+        providerContinuity: { stale: true, remainingMs: 30 * 60_000 - REMOTE_CATALOG_FRESH_MS } } };
+      expect(await settle(answer('late'))).toMatchObject(kept);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(await read(target, channel, [...args], offline)).toMatchObject(kept);
+      await vi.advanceTimersByTimeAsync(30 * 60_000 - REMOTE_CATALOG_FRESH_MS - 1);
+      expect(await read(target, channel, [...args], offline)).toMatchObject({ ok: true, result: { providerContinuity: { remainingMs: 1 } } });
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(read(target, channel, [...args], offline)).rejects.toThrow('unavailable');
+    });
+
+    it('still checks again when every retained slot is busy', async () => {
+      for (let i = 0; i < 256; i++) void read('N', list, [{ slot: i }], () => new Promise(() => undefined));
+      let finish!: (value: InvokeResultPayload) => void;
+      const request = vi.fn(async (): Promise<InvokeResultPayload> => answer('renewed'))
+        .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const pending = read('S', list, [], request);
+      await vi.advanceTimersByTimeAsync(0);
+      expireProviderMetadataFreshness('S');
+      finish(answer('late'));
+      await expect(pending).resolves.toMatchObject({ ok: true, result: { providers: [{ id: 'renewed' }] } });
+      expect(request).toHaveBeenCalledTimes(2);
+    });
+
+    it('replaces the kept catalog once the new check succeeds', async () => {
+      const { request, settle } = await start(async () => answer('renewed'));
+      expireProviderMetadataFreshness('S');
+      const renewed = { ok: true, result: { providers: [{ id: 'renewed' }] } };
+      expect(await settle(answer('late'))).toMatchObject(renewed);
+      expect(request).toHaveBeenCalledTimes(2);
+      await pastFreshWindow();
+      expect(await read('S', list, [], offline)).toMatchObject(renewed);
+    });
+
+    it('drops the kept catalog when the new check is refused', async () => {
+      const { settle } = await start(async () => { throw failure('ACCESS_REVOKED'); });
+      expireProviderMetadataFreshness('S');
+      expect(await settle(answer('late'))).toMatchObject({ code: 'ACCESS_REVOKED' });
+      await expect(read('S', list, [], offline)).rejects.toThrow('unavailable');
+    });
+
+    it.each(['refused', 'expired', 'unstamped'] as const)('drops the catalog when the late answer is %s', async kind => {
+      const { settle } = await start(offline);
+      expireProviderMetadataFreshness('S');
+      await settle(kind === 'refused' ? { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } }
+        : kind === 'expired' ? answer('late', 0) : await oldHostCatalog());
+      await expect(read('S', list, [], offline)).rejects.toThrow('unavailable');
+    });
+
+    it.each(['permission', 'session', 'account', 'endpoint', 'grant', 'source', 'retirement'] as const)(
+      'does not bring the catalog back when the %s changed as well, even if it is restored', async change => {
+        let permitted = true;
+        const allowed = () => permitted;
+        const { settle } = await start(offline, 'S', list, [], allowed);
+        expireProviderMetadataFreshness('S');
+        if (change === 'permission') permitted = false;
+        if (change === 'session') identity.pending = true;
+        if (change === 'account') identity.owner = 'owner-b:2';
+        if (change === 'endpoint') identity.endpoint = 'https://b.invalid';
+        if (change === 'grant') invalidate('S');
+        if (change === 'source' || change === 'retirement') handleProviderMetadataSourcePush({ v: 1, kind: 'push', src: 'S',
+          payload: { channel: 'maker:provider:changed',
+            ...(change === 'retirement' ? { payload: { providerContinuity: { stale: true, remainingMs: 0 } } } : {}) } });
+        expect(await settle(answer('late'))).toBeInstanceOf(Error);
+        permitted = true;
+        identity.pending = false; identity.owner = 'owner-a:1'; identity.endpoint = 'https://a.invalid';
+        await expect(read('S', list, [], offline, allowed)).rejects.toThrow('unavailable');
+      });
+  });
+
+  it('waits for a slow catalog after a reconnect instead of presenting the old one as checked', async () => {
+    await read('S', 'maker:provider:list', [], catalog);
+    expireProviderMetadataFreshness('S');
+    let finish!: (value: InvokeResultPayload) => void;
+    const settled = vi.fn();
+    const pending = read('S', 'maker:provider:list', [], () => new Promise(resolve => { finish = resolve; }));
+    void pending.then(settled);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(settled).not.toHaveBeenCalled();
+    finish(await emptyCatalog());
+    await expect(pending).resolves.toMatchObject({ ok: true, result: { providers: [], providerContinuity: { stale: false } } });
+  });
+
+  it.each(['notice', 'denial', 'retirement', 'account'] as const)(
+    'never falls back to a catalog withdrawn by a %s before a reconnect', async withdrawal => {
+      await read('S', 'maker:provider:list', [], catalog);
+      const push = (payload?: unknown) => handleProviderMetadataSourcePush({ v: 1, kind: 'push', src: 'S',
+        payload: { channel: 'maker:provider:changed', payload } });
+      if (withdrawal === 'notice') push();
+      if (withdrawal === 'retirement') push({ providerContinuity: { stale: true, remainingMs: 0 } });
+      if (withdrawal === 'account') identity.owner = 'owner-b:1';
+      if (withdrawal === 'denial') {
+        await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS);
+        await expect(read('S', 'maker:provider:list', [], async () => { throw failure('ACCESS_REVOKED'); })).rejects.toThrow();
+      }
+      expireProviderMetadataFreshness();
+      await expect(read('S', 'maker:provider:list', [], async () => { throw failure(); })).rejects.toThrow('unavailable');
+    });
+
+  it('drops the unexpired catalog when the read after a reconnect is refused', async () => {
+    await read('S', 'maker:provider:list', [], catalog);
+    expireProviderMetadataFreshness('S');
+    await expect(read('S', 'maker:provider:list', [], async () => { throw failure('ACCESS_REVOKED'); })).rejects.toThrow();
+    await expect(read('S', 'maker:provider:list', [], async () => { throw failure(); })).rejects.toThrow('unavailable');
+  });
+
+  describe('a refusal that arrives after a reconnect', () => {
+    const list = 'maker:provider:list';
+    const renewed = () => Promise.resolve({ ok: true as const, result: {
+      providers: [{ id: 'renewed' }], providerContinuity: { stale: false, remainingMs: 30 * 60_000 },
+    } });
+    const offline = async () => { throw failure(); };
+    const routed = [{ op: 'read', agentDeviceId: 'S', channel: list, args: [] }];
+    const targetKey = (target: string) => target === 'host' ? modelCatalogKey('S', 'host') : target;
+    let notified: ReturnType<typeof vi.fn<(target: string) => void>>;
+    let off: () => void;
+    beforeEach(() => { notified = vi.fn(); off = onProviderMetadataDenied(notified); });
+    afterEach(() => off());
+
+    const hold = async (target = 'S', channel: string = list, args: unknown[] = []) => {
+      let refuse!: (form?: 'envelope' | 'rejection') => void;
+      const outcome = read(target, channel, args, () => new Promise((resolve, reject) => {
+        refuse = form => form === 'rejection' ? reject(failure('ACCESS_REVOKED'))
+          : resolve({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } });
+      })).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      return async (form?: 'envelope' | 'rejection') => {
+        refuse(form);
+        await vi.advanceTimersByTimeAsync(0);
+        return outcome;
+      };
+    };
+
+    it.each(['envelope', 'rejection'] as const)('retires the old catalog on a late %s while the new check is still waiting', async form => {
+      await read('S', list, [], catalog);
+      await read('S', 'maker:get-capabilities', [], catalog);
+      await read('N', list, [], catalog);
+      await pastFreshWindow();
+      const refuse = await hold();
+      expireProviderMetadataFreshness();
+      let fail!: (error: Error) => void;
+      const check = read('S', list, [], () => new Promise((_resolve, reject) => { fail = reject; }));
+      void check.catch(() => undefined);
+      await refuse(form);
+      expect(notified).toHaveBeenCalledExactlyOnceWith('S');
+      fail(failure());
+      await expect(check).rejects.toThrow();
+      for (const channel of [list, 'maker:get-capabilities']) await expect(read('S', channel, [], offline)).rejects.toThrow('unavailable');
+      expect(await read('N', list, [], offline)).toMatchObject({ ok: true, result: { providers: [{ id: 'a' }] } });
+      expect(await read('S', list, [], renewed)).toMatchObject({ ok: true, result: { providers: [{ id: 'renewed' }] } });
+    });
+
+    it.each([
+      ['S', list, []], ['host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed],
+    ] as const)('retires the old catalog of %s even after the new check already fell back to it', async (target, channel, args) => {
+      await read(target, channel, [...args], catalog);
+      await pastFreshWindow();
+      const refuse = await hold(target, channel, [...args]);
+      expireProviderMetadataFreshness(target);
+      expect(await read(target, channel, [...args], offline)).toMatchObject({ ok: true, result: { providerContinuity: { stale: true } } });
+      await refuse();
+      expect(notified).toHaveBeenCalledTimes(1);
+      await expect(read(target, channel, [...args], offline)).rejects.toThrow('unavailable');
+    });
+
+    it('retires only the refused route when the task computer reconnected', async () => {
+      await read('host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed, catalog);
+      await read('host', list, [], catalog);
+      await pastFreshWindow();
+      const refuse = await hold('host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed);
+      expireProviderMetadataFreshness('host');
+      await refuse();
+      expect(notified).toHaveBeenCalledExactlyOnceWith(modelCatalogKey('S', 'host'));
+      await expect(read('host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed, offline)).rejects.toThrow('unavailable');
+      expect(await read('host', list, [], offline)).toMatchObject({ ok: true });
+    });
+
+    it.each([
+      ['S', list, []], ['host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed],
+    ] as const)('retires a catalog that %s returned before the refusal arrived, until it is read again', async (target, channel, args) => {
+      await read(target, channel, [...args], catalog);
+      await pastFreshWindow();
+      const refuse = await hold(target, channel, [...args]);
+      expireProviderMetadataFreshness(target);
+      const request = vi.fn(renewed);
+      await read(target, channel, [...args], request);
+      await refuse();
+      expect(notified).toHaveBeenCalledExactlyOnceWith(targetKey(target));
+      await expect(read(target, channel, [...args], offline)).rejects.toThrow('unavailable');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(await read(target, channel, [...args], request)).toMatchObject({ ok: true, result: { providers: [{ id: 'renewed' }] } });
+      await pastFreshWindow();
+      expect(await read(target, channel, [...args], offline))
+        .toMatchObject({ ok: true, result: { providers: [{ id: 'renewed' }], providerContinuity: { stale: true } } });
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(notified).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['S', list, []], ['host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed],
+    ] as const)('announces a repeated refusal of %s again when it crossed a reconnect', async (target, channel, args) => {
+      const denial = async () => ({ ok: false as const, error: { code: 'ACCESS_REVOKED' as const, message: 'revoked' } });
+      await read(target, channel, [...args], denial);
+      await read(target, channel, [...args], async () => ({ ok: true, result: {
+        providers: [{ id: 'a' }], providerContinuity: { stale: true, remainingMs: 60_000 } } }));
+      await pastFreshWindow();
+      const refuse = await hold(target, channel, [...args]);
+      const refuseOther = await hold(target, 'maker:get-capabilities');
+      const refuseSibling = await hold(target, channel, args.length ? [{ ...routed[0], channel: 'maker:get-capabilities' }] : [{ other: true }]);
+      expireProviderMetadataFreshness(target);
+      expect(await read(target, channel, [...args], offline)).toMatchObject({ ok: true, result: { providerContinuity: { stale: true } } });
+      notified.mockClear();
+      await refuse();
+      expect(notified).toHaveBeenCalledExactlyOnceWith(targetKey(target));
+      await expect(read(target, channel, [...args], offline)).rejects.toThrow('unavailable');
+      await refuseSibling();
+      if (target === 'S') await refuseOther();
+      for (let i = 0; i < 3; i++) await read(target, channel, [...args], denial);
+      expect(notified).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['S', list, []], ['host', CONTROLLED_MODEL_CATALOG_CHANNEL, routed],
+    ] as const)('does not revive or reread %s when an older success follows the refusal', async (target, channel, args) => {
+      await read(target, channel, [...args], catalog);
+      await pastFreshWindow();
+      let finish!: (value: InvokeResultPayload) => void;
+      const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish = resolve; }));
+      const older = read(target, channel, [...args], request).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expireProviderMetadataFreshness(target);
+      const refuse = await hold(target, channel, [...args]);
+      expireProviderMetadataFreshness(target);
+      await read(target, channel, [...args], renewed);
+      await refuse();
+      finish(await catalog());
+      expect(await older).toMatchObject({ message: 'Metadata scope changed' });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(notified).toHaveBeenCalledTimes(1);
+      await expect(read(target, channel, [...args], offline)).rejects.toThrow('unavailable');
+    });
+
+    it.each(['account', 'grant'] as const)('keeps a repeated refusal away from the catalog read after the %s changed', async change => {
+      await expect(read('S', list, [], async () => { throw failure('ACCESS_REVOKED'); })).rejects.toThrow();
+      const refuse = await hold();
+      expireProviderMetadataFreshness('S');
+      if (change === 'account') identity.owner = 'owner-b:2';
+      else invalidate('S');
+      await read('S', list, [], renewed);
+      notified.mockClear();
+      await refuse();
+      expect(notified).not.toHaveBeenCalled();
+      expect(await read('S', list, [], offline)).toMatchObject({ ok: true, result: { providers: [{ id: 'renewed' }] } });
+    });
+
+    it.each(['remembered catalog', 'capabilities'] as const)('does not take a new %s as proof that access returned', async kind => {
+      await read('S', list, [], catalog);
+      await pastFreshWindow();
+      const refuse = await hold();
+      expireProviderMetadataFreshness('S');
+      if (kind === 'capabilities') await read('S', 'maker:get-capabilities', [], renewed);
+      else await read('S', list, [], async () => ({ ok: true, result: {
+        providers: [{ id: 'a' }], providerContinuity: { stale: true, remainingMs: 60_000 } } }));
+      await refuse();
+      expect(notified).toHaveBeenCalledExactlyOnceWith('S');
+      await expect(read('S', list, [], offline)).rejects.toThrow('unavailable');
+    });
+
+    it('retires a catalog confirmed after one reconnect when a later request is refused across the next one', async () => {
+      await read('S', list, [], catalog);
+      expireProviderMetadataFreshness('S');
+      await read('S', list, [], renewed);
+      await pastFreshWindow();
+      const refuse = await hold();
+      expireProviderMetadataFreshness('S');
+      await refuse();
+      expect(notified).toHaveBeenCalledExactlyOnceWith('S');
+      await expect(read('S', list, [], offline)).rejects.toThrow('unavailable');
+    });
+
+    it.each(['account', 'grant', 'source'] as const)('ignores the refusal once the %s changed', async change => {
+      await read('S', list, [], catalog);
+      await pastFreshWindow();
+      const refuse = await hold();
+      if (change === 'account') identity.owner = 'owner-b:2';
+      if (change === 'grant') invalidate('S');
+      if (change === 'source') handleProviderMetadataSourcePush({ v: 1, kind: 'push', src: 'S', payload: { channel: 'maker:provider:changed' } });
+      await read('S', list, [], renewed);
+      expireProviderMetadataFreshness();
+      await refuse();
+      expect(notified).not.toHaveBeenCalled();
+      expect(await read('S', list, [], offline)).toMatchObject({ ok: true, result: { providers: [{ id: 'renewed' }] } });
+    });
+  });
+
+  it('keeps captured group continuity across a reconnect but not across a source change', async () => {
+    const current = captureProviderMetadataContinuityScope('S');
+    expireProviderMetadataFreshness();
+    expect(current()).toBe(true);
+    handleProviderMetadataSourcePush({ v: 1, kind: 'push', src: 'S', payload: { channel: 'maker:provider:changed' } });
+    expect(current()).toBe(false);
   });
 
   it.each(['available', 'removed', 'offline', 'revoked', 'invalidated'] as const)(
@@ -1054,5 +1459,166 @@ describe('controlled routed catalog continuity', () => {
     finish(await catalog());
     await expect(pending).resolves.toMatchObject({ ok: true, result: { providers: [] } });
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not fence a concurrent sibling read into Metadata scope changed after a non-denial PRECONDITION_FAILED', async () => {
+    const notified = vi.fn();
+    const off = onProviderMetadataDenied(notified);
+    try {
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), catalog);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:get-capabilities', ['codex']), catalog);
+      await pastFreshWindow();
+
+      let resolveSibling!: (value: InvokeResultPayload) => void;
+      const sibling = read(
+        'B',
+        CONTROLLED_MODEL_CATALOG_CHANNEL,
+        routedRead('share:a', 'maker:get-capabilities', ['codex']),
+        () => new Promise<InvokeResultPayload>(resolve => { resolveSibling = resolve; }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      const precondition: InvokeResultPayload = {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] Model source is unavailable on the task computer' },
+      };
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), async () => precondition))
+        .resolves.toBe(precondition);
+      expect(notified).not.toHaveBeenCalled();
+
+      resolveSibling({ ok: true, result: { availableModels: [{ id: 'fresh' }], providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
+      await expect(sibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'fresh' }] } });
+
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), async () => { throw failure(); }))
+        .rejects.toThrow('NOT_CONNECTED');
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:get-capabilities', ['codex']), async () => { throw failure(); }))
+        .rejects.toThrow('NOT_CONNECTED');
+    } finally {
+      off();
+    }
+  });
+
+  it('keeps sibling reads and cached sibling resources intact on remote MODEL_VISIBILITY_NOT_READY without serving stale cache', async () => {
+    const notified = vi.fn();
+    const off = onProviderMetadataDenied(notified);
+    try {
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), catalog);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:get-capabilities', ['codex']), catalog);
+      await pastFreshWindow();
+
+      let resolveSibling!: (value: InvokeResultPayload) => void;
+      const sibling = read(
+        'B',
+        CONTROLLED_MODEL_CATALOG_CHANNEL,
+        routedRead('share:a', 'maker:get-capabilities', ['codex']),
+        () => new Promise<InvokeResultPayload>(resolve => { resolveSibling = resolve; }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      const notReady: InvokeResultPayload = {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: '[MODEL_VISIBILITY_NOT_READY] Model source directory is temporarily unavailable' },
+      };
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), async () => notReady))
+        .resolves.toBe(notReady);
+      expect(notified).not.toHaveBeenCalled();
+
+      resolveSibling({ ok: true, result: { availableModels: [{ id: 'live' }], providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
+      await expect(sibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'live' }] } });
+
+      await pastFreshWindow();
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:get-capabilities', ['codex']), async () => { throw failure(); }))
+        .resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'live' }], providerContinuity: { stale: true } } });
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a', 'maker:provider:list'), async () => { throw failure(); }))
+        .rejects.toThrow('NOT_CONNECTED');
+    } finally {
+      off();
+    }
+  });
+
+  it('returns the failure envelope symmetrically to coalesced callers and still fences concurrent siblings on true denial', async () => {
+    const notified = vi.fn();
+    const off = onProviderMetadataDenied(notified);
+    try {
+      let finishCoalesced!: (value: InvokeResultPayload) => void;
+      const coalescedRequest = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finishCoalesced = resolve; }));
+      const first = read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:coalesce', 'maker:provider:list'), coalescedRequest);
+      const follower = read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:coalesce', 'maker:provider:list'), coalescedRequest);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(coalescedRequest).toHaveBeenCalledTimes(1);
+      const refused: InvokeResultPayload = {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] Model source is unavailable on the task computer' },
+      };
+      finishCoalesced(refused);
+      await expect(first).resolves.toEqual(refused);
+      await expect(follower).resolves.toEqual(refused);
+
+      let resolveLate!: (value: InvokeResultPayload) => void;
+      const late = read(
+        'B',
+        CONTROLLED_MODEL_CATALOG_CHANNEL,
+        routedRead('share:revoked', 'maker:get-capabilities', ['codex']),
+        () => new Promise<InvokeResultPayload>(resolve => { resolveLate = resolve; }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const denied: InvokeResultPayload = {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: '[REMOTE_AGENT_SHARE_REMOVED] removed' },
+      };
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:revoked', 'maker:provider:list'), async () => denied))
+        .resolves.toBe(denied);
+      expect(notified).toHaveBeenCalledWith(modelCatalogKey('share:revoked', 'B'));
+      resolveLate({ ok: true, result: { availableModels: [{ id: 'stale' }], providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
+      await expect(late).rejects.toThrow('Metadata scope changed');
+    } finally {
+      off();
+    }
+  });
+
+  it('drops stale cache on forwarded snapshot-expired without fencing a live sibling and keeps liveOnly PRECONDITION_FAILED non-fencing', async () => {
+    await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:exp', 'maker:provider:list'), catalog);
+    await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:exp', 'maker:get-capabilities', ['codex']), catalog);
+    await pastFreshWindow();
+
+    let resolveSibling!: (value: InvokeResultPayload) => void;
+    const sibling = read(
+      'B',
+      CONTROLLED_MODEL_CATALOG_CHANNEL,
+      routedRead('share:exp', 'maker:get-capabilities', ['codex']),
+      () => new Promise<InvokeResultPayload>(resolve => { resolveSibling = resolve; }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const forwardedExpired: InvokeResultPayload = {
+      ok: false,
+      error: { code: 'IPC_ERROR', message: '[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired' },
+    };
+    await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:exp', 'maker:provider:list'), async () => forwardedExpired))
+      .resolves.toBe(forwardedExpired);
+
+    resolveSibling({ ok: true, result: { availableModels: [{ id: 'ok' }], providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
+    await expect(sibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'ok' }] } });
+
+    await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:exp', 'maker:get-capabilities', ['codex']), async () => { throw failure(); }))
+      .rejects.toThrow('NOT_CONNECTED');
+
+    for (let i = 0; i < 1024; i++) captureProviderMetadataContinuityScope(`cap-fill-${i}`);
+    let resolveLiveSibling!: (value: InvokeResultPayload) => void;
+    const liveSibling = read(
+      'live-precondition-target',
+      'maker:get-capabilities',
+      ['codex'],
+      () => new Promise<InvokeResultPayload>(resolve => { resolveLiveSibling = resolve; }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const livePrecondition: InvokeResultPayload = {
+      ok: false,
+      error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] Model source is unavailable on the task computer' },
+    };
+    await expect(read('live-precondition-target', 'maker:provider:list', [], async () => livePrecondition))
+      .resolves.toBe(livePrecondition);
+    resolveLiveSibling({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
+    await expect(liveSibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
   });
 });

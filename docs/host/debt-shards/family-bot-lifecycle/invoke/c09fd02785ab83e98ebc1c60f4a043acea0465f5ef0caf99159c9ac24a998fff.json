@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:bot-lifecycle:action",
+  "row": "| `maker:bot-lifecycle:action` | invoke | contract | — | 0 | `maker-ipc/botLifecycleService.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

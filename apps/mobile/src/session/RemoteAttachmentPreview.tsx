@@ -1,7 +1,8 @@
 import { NativePreviewModal } from "./NativePreviewModal";
 import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
-import { ImageLightbox } from "./ImageLightbox";
+import type { MobileMessageGalleryImage } from "./messageGallery";
+import { ImageLightbox, type ImageLightboxProps, type LightboxEntry } from "./ImageLightbox";
 import { buildMediaPayload, type AudioAttachmentPhase } from "./messagePayload";
 import {
   BotGroupTextAttachmentPreview,
@@ -36,6 +37,7 @@ import {
 import { PdfDocumentPreview } from "./PdfDocumentPreview";
 import { ModelDocumentPreview } from "./ModelDocumentPreview";
 import { NativeVideoPlayer } from "./NativeVideoPlayer";
+import { useVideoPreviewChrome } from "./useVideoPreviewChrome";
 import { AudioAttachmentPlayer } from "./AudioAttachmentPlayer";
 import { RemoteMediaPlayerWebView } from "./mediaPlayerWebView";
 import type { MobileMediaPlayerStatus } from "./mediaPlayerWebViewHtml";
@@ -48,17 +50,101 @@ export interface ResolvedPreviewFile {
   url: string;
   mimeType?: string;
   size?: number;
+  isAvailable?(): boolean;
+  closeUnusedStream?(): void;
   protectLocalFile?(): () => void;
 }
 
-export function RemoteAttachmentPreview(props: {
+interface RemoteAttachmentProps {
+  embedded?: boolean;
   name: string;
   mediaKind?: 'audio' | 'video';
-  resolve(signal: AbortSignal, forceRefresh?: boolean): Promise<ResolvedPreviewFile>;
+  resolve(signal: AbortSignal, forceRefresh?: boolean, videoCompat?: import('@cindy/device-link').FilePeerVideoCompat): Promise<ResolvedPreviewFile>;
   resolveForShare?(signal: AbortSignal): Promise<ResolvedPreviewFile>;
   onAudioPhaseChange?: (phase: AudioAttachmentPhase) => void;
   onClose(): void;
+}
+
+export function attachmentDocumentPage(key: string, props: RemoteAttachmentProps): LightboxEntry {
+  const kind = props.mediaKind ?? attachmentPreviewKind(props.name);
+  return {
+    key, title: props.name, url: 'document:' + key,
+    video: kind === 'video',
+    ownsHorizontalPan: kind === 'model' || kind === 'diagram' || kind === 'pdf' || kind === 'html',
+    renderDocument: () => <RemoteAttachmentPreview {...props} embedded />,
+  };
+}
+
+export interface GalleryAttachment extends Omit<RemoteAttachmentProps, 'onClose' | 'embedded' | 'mediaKind'> {
+  id: string;
+  mediaKind?: 'audio' | 'video' | 'image';
+  mimeType?: string;
+  image?: MobileMessageGalleryImage;
+}
+
+async function shareItem(uri: string, name: string, mimeType?: string) {
+  const copy = await downloadRemoteMediaShareTemp(uri, mimeType ?? 'application/octet-stream', name);
+  if (!copy) throw new Error('PREVIEW_DOWNLOAD_FAILED');
+  try {
+    await Sharing.shareAsync(copy, { mimeType });
+  } finally {
+    remove(copy);
+  }
+}
+
+export function RemoteAttachmentGallery({ items, selectedId, annotation, imageOpen, onClose }: {
+  items: readonly GalleryAttachment[];
+  selectedId: string;
+  annotation?: ImageLightboxProps['annotation'];
+  imageOpen?: ImageLightboxProps['imageOpen'];
+  onClose(): void;
 }) {
+  const only = items.length === 1 ? items[0] : undefined;
+  if (only && only.id === selectedId) {
+    const kind = only.mediaKind ?? attachmentPreviewKind(only.name, only.mimeType);
+    if (kind !== 'image' && kind !== 'video')
+      return <RemoteAttachmentPreview {...only} mediaKind={kind === 'audio' ? 'audio' : undefined} onClose={onClose} />;
+  }
+  const byUrl = new Map<string, GalleryAttachment>();
+  const pages = items.map((item): LightboxEntry => {
+    if (item.image) return item.image;
+    const kind = item.mediaKind ?? attachmentPreviewKind(item.name, item.mimeType);
+    if (kind !== 'image' && kind !== 'video') {
+      return attachmentDocumentPage(item.id, { ...item, mediaKind: kind === 'audio' ? 'audio' : undefined, onClose });
+    }
+    const url = 'attachment:' + item.id;
+    byUrl.set(url, item);
+    return { key: item.id, title: item.name, url, payload: buildMediaPayload({
+      kind, url, previewable: false, title: item.name, mimeType: item.mimeType,
+    }, item.name) };
+  });
+  const initial = pages.find(page => page.key === selectedId);
+  if (!initial) return null;
+  return <ImageLightbox
+    images={pages}
+    annotation={annotation}
+    imageOpen={imageOpen}
+    initialImageKey={initial.key}
+    initialUrl={initial.url}
+    resolveOpaqueSource
+    onResolveRemoteMedia={async (media, options) => {
+      const item = byUrl.get(media.url);
+      if (!item) throw new Error('MEDIA_SOURCE_MISSING');
+      const result = await item.resolve(options?.signal ?? new AbortController().signal, options?.forceRefresh, media.videoCompat);
+      return {
+        ossKey: '', expiresAt: '', previewable: true, ...result,
+        mimeType: result.mimeType ?? item.mimeType ?? 'application/octet-stream', size: result.size ?? 0,
+      };
+    }}
+    onShareImage={async (media, uri, mimeType) => {
+      const item = byUrl.get(media.url);
+      await shareItem(uri, item?.name ?? media.title ?? initial.title, mimeType);
+    }}
+    onClose={onClose}
+  />;
+}
+
+export function RemoteAttachmentPreview(props: RemoteAttachmentProps) {
   const resolver = useRef(props.resolve);
   resolver.current = props.resolve;
   const requests = useRef(new Set<AbortController>());
@@ -77,7 +163,10 @@ export function RemoteAttachmentPreview(props: {
     try {
       if (signal?.aborted) throw new Error("ABORTED");
       const result = await resolver.current(controller.signal, forceRefresh);
-      if (controller.signal.aborted) throw new Error("ABORTED");
+      if (controller.signal.aborted) {
+        result.closeUnusedStream?.();
+        throw new Error("ABORTED");
+      }
       return result;
     } finally {
       requests.current.delete(controller);
@@ -88,6 +177,7 @@ export function RemoteAttachmentPreview(props: {
   if (textKind)
     return (
       <BotGroupTextAttachmentPreview
+        embedded={props.embedded}
         attachmentId={props.name}
         fileName={props.name}
         kind={textKind}
@@ -103,7 +193,7 @@ export function RemoteAttachmentPreview(props: {
         onClose={props.onClose}
       />
     );
-  if (!props.mediaKind && attachmentPreviewKind(props.name) === "image")
+  if (!props.embedded && !props.mediaKind && attachmentPreviewKind(props.name) === "image")
     return (
       <ImageLightbox
         resolveOpaqueSource
@@ -128,21 +218,12 @@ export function RemoteAttachmentPreview(props: {
           ...(await resolve(options?.signal, options?.forceRefresh)),
         })}
         onShareImage={async (_image, uri, mimeType) => {
-          const copy = await downloadRemoteMediaShareTemp(
-            uri,
-            mimeType ?? "application/octet-stream",
-            props.name,
-          );
-          if (!copy) throw new Error("PREVIEW_DOWNLOAD_FAILED");
-          try {
-            await Sharing.shareAsync(copy, { mimeType });
-          } finally {
-            remove(copy);
-          }
+          await shareItem(uri, props.name, mimeType);
         }}
         onClose={props.onClose}
       />
     );
+  if (props.embedded) return <RemoteAttachmentBody {...props} resolve={resolve} />;
   return (
     <NativePreviewModal
       visible
@@ -168,7 +249,7 @@ function RemoteAttachmentBody({
 }: {
   name: string;
   mediaKind?: 'audio' | 'video';
-  resolve(signal: AbortSignal, forceRefresh?: boolean): Promise<ResolvedPreviewFile>;
+  resolve(signal: AbortSignal, forceRefresh?: boolean, videoCompat?: import('@cindy/device-link').FilePeerVideoCompat): Promise<ResolvedPreviewFile>;
   resolveForShare?(signal: AbortSignal): Promise<ResolvedPreviewFile>;
   onAudioPhaseChange?: (phase: AudioAttachmentPhase) => void;
   onClose(): void;
@@ -185,6 +266,7 @@ function RemoteAttachmentBody({
   const [file, setFile] = useState<ResolvedPreviewFile | null>(null);
   const [local, setLocal] = useState<string | null>(null);
   const [failure, setFailure] = useState<ReturnType<typeof attachmentFailureKey> | null>(null);
+  const videoChrome = useVideoPreviewChrome();
   const [nativeFailed, setNativeFailed] = useState(false);
   const [webFailed, setWebFailed] = useState(false);
   const lastAudioPhase = useRef<AudioAttachmentPhase>('idle');
@@ -232,7 +314,10 @@ function RemoteAttachmentBody({
     void resolver
       .current(abort.signal, refreshOnRetry.current)
       .then(async (value) => {
-        if (abort.signal.aborted) return;
+        if (abort.signal.aborted) {
+          value.closeUnusedStream?.();
+          return;
+        }
         releaseSource = value.protectLocalFile?.();
         setFile(value);
         if (mediaKind === 'audio') mobileDebugLog('debug', 'files', 'audio attachment source resolved', {
@@ -244,6 +329,8 @@ function RemoteAttachmentBody({
           value.mimeType ?? "application/octet-stream",
           name,
           abort.signal,
+          undefined,
+          { preview: true },
         );
         if (!owned) throw new Error("PREVIEW_DOWNLOAD_FAILED");
         if (abort.signal.aborted) {
@@ -406,10 +493,11 @@ function RemoteAttachmentBody({
         ) : kind === "video" && !nativeFailed ? (
           <NativeVideoPlayer
             key={file.url}
+            preview={videoChrome.preview}
             url={file.url}
             visible
             onError={() => setNativeFailed(true)}
-            style={styles.root}
+            style={StyleSheet.absoluteFill}
           />
         ) : kind === "video" ? (
           <RemoteMediaPlayerWebView
@@ -442,7 +530,8 @@ function RemoteAttachmentBody({
         )}
       </View>
       <PreviewFooter />
-      <PreviewHeader
+      {videoChrome.visible || sharing ? <PreviewHeader quickShare
+        onMenuOpenChange={videoChrome.onMenuOpenChange}
         name={name}
         showTitle={kind !== "audio"}
         detail={file?.mimeType}
@@ -455,7 +544,7 @@ function RemoteAttachmentBody({
             disabled: !file || sharing,
           },
         ]}
-      />
+      /> : null}
     </View>
   );
 }

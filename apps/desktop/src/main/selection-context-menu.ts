@@ -2,12 +2,14 @@ import {
   app,
   Menu,
   shell,
-  type BrowserWindow,
+  BrowserWindow,
   type ContextMenuParams,
   type MenuItemConstructorOptions,
+  type WebContents,
   type WebFrameMain,
 } from 'electron';
 
+import { pickGhostPanelMediaUri } from '../shared/ghostPanelMedia.js';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionContextMenu.js';
 import {
   resolvePreferredSystemLocale,
@@ -150,33 +152,45 @@ export function buildSelectionContextMenuTemplate(
   ];
 }
 
+type EditCommand = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'pasteAndMatchStyle' | 'selectAll';
+
+function buildEditItems(
+  locale: string,
+  editFlags: ContextMenuParams['editFlags'],
+  editable: boolean,
+  run?: (command: EditCommand) => void,
+): MenuItemConstructorOptions[] {
+  const labels = editableMenuLabels(locale);
+  const item = (command: EditCommand, enabled: boolean): MenuItemConstructorOptions => ({
+    label: command === 'pasteAndMatchStyle' ? labels.pasteAsPlainText : labels[command],
+    enabled,
+    ...(run ? { click: () => { if (enabled) run(command); } } : { role: command }),
+  });
+  const copy = item('copy', editFlags.canCopy);
+  const selectAll = item('selectAll', editFlags.canSelectAll);
+  if (!editable) return [copy, selectAll];
+  const template: MenuItemConstructorOptions[] = [
+    item('undo', editFlags.canUndo),
+    item('redo', editFlags.canRedo),
+    { type: 'separator' },
+    item('cut', editFlags.canCut),
+    copy,
+    item('paste', editFlags.canPaste),
+  ];
+  if (editFlags.canEditRichly) {
+    template.push(item('pasteAndMatchStyle', editFlags.canPaste));
+  }
+  template.push({ type: 'separator' }, selectAll);
+  return template;
+}
+
 export function buildEditableContextMenuTemplate(
   platform: SupportedPlatform,
   locale: string,
   params: Pick<ContextMenuParams, 'editFlags' | 'selectionText'>,
   actions: Pick<SelectionMenuActions, 'lookUp' | 'searchWeb'>,
 ): MenuItemConstructorOptions[] {
-  const labels = editableMenuLabels(locale);
-  const { editFlags } = params;
-  const template: MenuItemConstructorOptions[] = [
-    { role: 'undo', label: labels.undo, enabled: editFlags.canUndo },
-    { role: 'redo', label: labels.redo, enabled: editFlags.canRedo },
-    { type: 'separator' },
-    { role: 'cut', label: labels.cut, enabled: editFlags.canCut },
-    { role: 'copy', label: labels.copy, enabled: editFlags.canCopy },
-    { role: 'paste', label: labels.paste, enabled: editFlags.canPaste },
-  ];
-  if (editFlags.canEditRichly) {
-    template.push({
-      role: 'pasteAndMatchStyle',
-      label: labels.pasteAsPlainText,
-      enabled: editFlags.canPaste,
-    });
-  }
-  template.push(
-    { type: 'separator' },
-    { role: 'selectAll', label: labels.selectAll, enabled: editFlags.canSelectAll },
-  );
+  const template = buildEditItems(locale, params.editFlags, true);
   const selectionText = params.selectionText.trim();
   if (selectionText) {
     template.push({ type: 'separator' });
@@ -219,6 +233,29 @@ export async function frameSelectionSupportsAddToChat(
 export function installSelectionContextMenu(win: BrowserWindow): void {
   win.webContents.on('context-menu', (_event, params) => {
     void showSelectionContextMenu(win, params);
+  });
+}
+
+export function installGhostContextMenu(
+  host: WebContents,
+  guest: WebContents,
+  ghostId: string,
+  isCurrent: () => boolean,
+): void {
+  guest.on('context-menu', (_event, params) => {
+    if (!params.isEditable && !params.selectionText.trim()) return;
+    if (pickGhostPanelMediaUri(params, ghostId)) return;
+    const frame = params.frame;
+    const canEdit = () => !host.isDestroyed() && !guest.isDestroyed() && guest.hostWebContents === host
+      && frame && !frame.isDestroyed() && !frame.detached && guest.focusedFrame === frame
+      && guest.isFocused() && isCurrent();
+    if (!canEdit()) return;
+    const win = BrowserWindow.fromWebContents(host);
+    if (!win || win.isDestroyed()) return;
+    const template = buildEditItems(getSelectionContextMenuLocale(), params.editFlags, params.isEditable, command => {
+      if (canEdit()) guest[command]();
+    });
+    Menu.buildFromTemplate(template).popup({ window: win });
   });
 }
 

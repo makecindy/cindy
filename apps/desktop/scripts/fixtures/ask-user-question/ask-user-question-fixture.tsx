@@ -114,6 +114,65 @@ function Fixture({ question, voice, multi, form = false, speakerFiltered = false
   </main>;
 }
 
+function BlockingMultiComposeFixture() {
+  const [viewerState, setViewerState] = useState<AskUserViewerState>('expanded');
+  const [draft, setDraft] = useState<AskUserDraft | null>(null);
+  const [receipt, setReceipt] = useState<Record<string, string> | null>(null);
+  const questions = [
+    {
+      id: 'send',
+      header: '发送确认',
+      question: '是否按调整后的草稿发送评论和消息？',
+      options: [
+        { label: '同时发送：先发评论再私聊通知 (Recommended)' },
+        { label: '只发评论，先不私聊' },
+      ],
+    },
+    {
+      id: 'quota',
+      header: '顺手修复',
+      question: '过期状态判断这块，要不要顺手一起修？',
+      options: [
+        { label: '顺手现在就修 (Recommended)' },
+        { label: '先记成跟进项，以后再处理' },
+      ],
+    },
+  ];
+  return (
+    <main className="mx-auto flex w-full max-w-[740px] min-w-0 flex-col gap-4 p-4">
+      {!receipt ? (
+        <AskUserQuestionPrompt
+          sessionId="question-evidence"
+          workingDir="/project"
+          allowImageAttachments
+          pending={{ requestId: 'blocking-multi-compose', questions }}
+          onAnswer={(_id, answers) => setReceipt(answers)}
+          draft={draft}
+          onDraftChange={setDraft}
+          viewerState={viewerState}
+          onViewerStateChange={setViewerState}
+        />
+      ) : (
+        <>
+          <AskUserQuestionBubble
+            sessionId="question-evidence"
+            message={{
+              clientId: 'blocking-multi-answered',
+              role: 'ask_user',
+              content: '',
+              isStreaming: false,
+              askUserStatus: 'answered',
+              askUserQuestions: questions,
+              askUserAnswers: receipt,
+            }}
+          />
+          <output data-testid="mcp-form-receipt" className="sr-only">{JSON.stringify(receipt)}</output>
+        </>
+      )}
+    </main>
+  );
+}
+
 function MultiStepUnlabeledFixture() {
   const [viewerState, setViewerState] = useState<AskUserViewerState>('expanded');
   const [draft, setDraft] = useState<AskUserDraft | null>({
@@ -287,7 +346,7 @@ void mountPage({
         : { status: 'unique', candidates: [href.startsWith('/') ? href : '/project/' + href], kind: 'file' },
     ])),
   },
-  render: (ctx) => ctx.case === 'multi-step-unlabeled' ? <MultiStepUnlabeledFixture /> : ctx.case.startsWith('async-queue-') ? <AsyncQueueMultiFixture narrow={ctx.case === 'async-queue-narrow'} /> : ctx.case === 'history-followup' ? <HistoryFollowUpFixture /> : ctx.case === 'input-plan' ? <main className="w-full p-4"><PlanActionCard requestId="plan" onRespond={forbid('respond plan')} /></main> : ctx.case === 'unanswered' ? <main className="p-4"><AskUserQuestionBubble message={{
+  render: (ctx) => ctx.case === 'blocking-multi-compose' || ctx.case === 'blocking-back-supplement' ? <BlockingMultiComposeFixture /> : ctx.case === 'multi-step-unlabeled' ? <MultiStepUnlabeledFixture /> : ctx.case.startsWith('async-queue-') ? <AsyncQueueMultiFixture narrow={ctx.case === 'async-queue-narrow'} /> : ctx.case === 'history-followup' ? <HistoryFollowUpFixture /> : ctx.case === 'input-plan' ? <main className="w-full p-4"><PlanActionCard requestId="plan" onRespond={forbid('respond plan')} /></main> : ctx.case === 'unanswered' ? <main className="p-4"><AskUserQuestionBubble message={{
     clientId: 'question-history', role: 'ask_user', content: '', timestamp: Date.now(),
     askUserStatus: 'expired', askUserQuestions: [{ question: String(ctx.data.question) }],
   } as ChatMessage} /></main> : ctx.case === 'answered-images' ? <main className="mx-auto flex w-full max-w-[720px] flex-col gap-3 p-4">

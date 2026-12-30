@@ -3,7 +3,7 @@ import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { normalizeAgentInputClearBoundaryMs, type AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerEngineKind, isDbEngineKind, isMakerEngineKind } from '../../shared/agentKindConversion.js';
 import type { SharedTaskCallerAccess } from './sharedTaskTools.js';
 import { parseSharedTaskTarget } from './sharedTaskTarget.js';
 import { classifyRemoteHistoryError, parseEncodedIpcError } from './remoteChatHistory.js';
@@ -66,7 +66,8 @@ export function createSharedTaskDelivery(deps: SharedTaskCallerAccess & {
         return fail('NOT_FOUND', '该共享任务当前不可访问。');
       }
       if (session.status === 'archived') return fail('ARCHIVED', '该共享任务已归档，消息未发送。');
-      if (!['cc', 'claude-code', 'codex', 'pi'].includes(String(session.agentKind))) {
+      const agentKind = isDbEngineKind(session.agentKind) ? dbToMakerEngineKind(session.agentKind) : session.agentKind;
+      if (!isMakerEngineKind(agentKind)) {
         return fail('UNSUPPORTED_CAPABILITY', '该共享任务的执行引擎不支持此发送入口。');
       }
       const projection = () => invoke('maker:input:get-projection', [sessionId, { deliveryClientIds: [deliveryId] }]);
@@ -91,7 +92,7 @@ export function createSharedTaskDelivery(deps: SharedTaskCallerAccess & {
       const item: AgentInputQueuedMessage = {
         clientId: deliveryId, durableDelivery: true, text: message, persistedContent: message,
         model: '', effort: '', permissionMode: 'ask', workingDir: '',
-        createOpts: { agentKind: dbToMakerAgentKind(String(session.agentKind)), workingDir: '', model: '' },
+        createOpts: { agentKind, workingDir: '', model: '' },
         chatMessage: { clientId: deliveryId, role: 'user', content: message },
       };
       await group?.refresh();

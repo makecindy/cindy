@@ -238,7 +238,7 @@ function SwitchSteps({ entry }: { entry: Extract<RemoteSwitchEntry, { kind: 'run
 const CHECKING: PeerProbe = { kind: 'checking' };
 const selectProbes = () => remoteSwitchStore.getSnapshot().probes;
 
-function useSwitchArea(
+export function useSwitchArea(
   node: TopologyNode,
   entry: RemoteSwitchEntry | null,
   onSwitch: ((node: TopologyNode, target: RemoteSwitchTarget) => void) | undefined,

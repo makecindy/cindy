@@ -38,6 +38,7 @@ import {
   type PluginResourceCacheMeta,
   type PluginResourceSnapshot,
 } from '@/session/pluginResultCardCache';
+import { peekSpawnCallIds, rememberSpawnCallIds } from '@/session/pluginSpawnCardCache';
 
 function isSupersededCardBlocks(blocks: readonly RemoteResourceBlock[] | undefined): boolean {
   return blocks?.some(block => block.primitive === 'plugin-card-actions' &&
@@ -207,6 +208,7 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
         const ids = await pending.promise;
         if (valid() && expected === generation) {
           setSnapshot({ binding, ids });
+          rememberSpawnCallIds(binding, connectionEpoch, ids);
           setFailure({ binding, error: false });
         }
       } catch {
@@ -243,8 +245,9 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
     void load();
     return () => { disposed = true; generation += 1; off(); stop(); app.remove(); if (timer) clearTimeout(timer); };
   }, [binding, scope, enabled, deviceId, sessionId, rootCallId, focused, status, invoke, onRemoteResourceChanged, subscribe, unsubscribe, owner, attempt]);
+  const settledIds = snapshot?.binding === binding ? snapshot.ids : enabled ? peekSpawnCallIds(binding, connectionEpoch) : undefined;
   return {
-    callIds: snapshot?.binding === binding ? snapshot.ids : [],
+    callIds: settledIds ?? [],
     error: enabled && failure?.binding === binding && failure.error,
     retry,
   };
@@ -299,6 +302,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
     let generation = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let statusTimer: ReturnType<typeof setTimeout> | undefined;
+    let missed = AppState.currentState !== 'active';
     const id = JSON.stringify([sessionId, callId]);
     const initialCached = peekPluginResourceCache(binding);
     let pollsPrStatus = initialCached?.pollsPrStatus ?? false;
@@ -343,7 +347,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
         : undefined;
     };
     const load = async (force: boolean) => {
-      if (AppState.currentState !== 'active') return;
+      if (AppState.currentState !== 'active') { missed = true; return; }
       const expected = ++generation;
       const inFlightPushes = new Map<string, PrStatusResult>();
       activeInFlightPushes = inFlightPushes;
@@ -459,6 +463,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
       if (source !== deviceId || payload.collectionId !== collectionId) return;
       if (payload.resourceRefs?.length && !payload.resourceRefs.some((ref) => ref.kind === kind && (ref.id === id || ref.id === resolvedId))) return;
       invalidatePluginResourceCache(source, payload);
+      if (AppState.currentState !== 'active') missed = true;
       if (!timer) timer = setTimeout(() => { timer = undefined; void loadAndSchedule({ force: false }); }, 200);
     });
     const offPrStatus = collectionId === 'plugin-results' && kind === 'card'
@@ -471,8 +476,14 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
       : () => undefined;
     const offTopic = startFocusedTopicSubscription({ deviceId, owner: `${collectionId}:${id}:${subscriberId}`, topic: 'sessions', subscribe, unsubscribe });
     const listener = AppState.addEventListener('change', (next) => {
+      if (next === 'active' && !missed) return;
       generation += 1;
-      if (next === 'active') void loadAndSchedule({ force: collectionId !== 'plugin-identities' });
+      if (next !== 'active') {
+        if (next !== 'inactive' || activeInFlightPushes) missed = true;
+        return;
+      }
+      if (missed) void loadAndSchedule({ force: collectionId !== 'plugin-identities' });
+      missed = false;
     });
     const ageMs = initialCached ? Math.max(0, Date.now() - initialCached.fetchedAt) : Infinity;
     const outdatedOnMount =
@@ -524,5 +535,6 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
     !deviceId ||
     status !== 'online' ||
     (localError?.binding === binding ? localError.error : resolved?.error === true);
-  return { callId: resolved?.callId, title: resolved?.title, blocks: resolved?.blocks, error, retry };
+  const offline = !deviceId || status !== 'online';
+  return { callId: resolved?.callId, title: resolved?.title, blocks: resolved?.blocks, error, offline, retry };
 }

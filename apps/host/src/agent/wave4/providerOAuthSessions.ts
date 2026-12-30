@@ -41,6 +41,23 @@ function deny(): never {
   throwIpcError('PERMISSION_DENIED', 'Original provider authorization required');
 }
 
+export function captureOAuthDocument(ctx: HostIpcHandlerContext, document: RequestDocumentScope) {
+  const { registration } = document;
+  const life = getHostDocumentLifetime(ctx);
+  const db = getCurrentDbClientSnapshot();
+  if (!db || !ctx.owner.dataOwnerId || db.userId !== ctx.owner.dataOwnerId ||
+      !ctx.assertCallerAuthorized || !ctx.registerReplyCheck || !ctx.onReplyFinished) deny();
+  const check = () => {
+    if (ctx.caller !== 'local' || isDeviceLinkInvoke() || life.aborted || ctx.callerDocument !== registration.document ||
+        registration.signal.aborted || db !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending() ||
+        [getActiveDataOwnerPushStamp(), registration.owner].some(stamp => stamp.dataOwnerId !== ctx.owner.dataOwnerId ||
+          stamp.ownerGeneration !== ctx.owner.ownerGeneration)) deny();
+    document.assertCurrent();
+  };
+  check();
+  return { registration, check, life };
+}
+
 function checkRoute(route: Route) {
   route.assertCurrent();
   if (route.managed) throwIpcError('PERMISSION_DENIED', 'Organization-managed provider');
@@ -108,7 +125,8 @@ export function createProviderOAuthSessions(ports: ProviderOAuthPorts) {
   });
 
   function forCall(ctx: HostIpcHandlerContext, document: RequestDocumentScope) {
-    const { registration } = document;
+    const originalScope = captureOAuthDocument(ctx, document);
+    const { registration } = originalScope;
     const sender = ports.sender(registration);
     const original = ports.current(sender);
     const db = getCurrentDbClientSnapshot();
@@ -130,7 +148,7 @@ export function createProviderOAuthSessions(ports: ProviderOAuthPorts) {
             db !== getCurrentDbClientSnapshot() || original.profile !== realpathSync.native(getUserDataDir()) ||
             [now, registration.owner, ctx.owner].some(s => s.dataOwnerId !== owner || s.ownerGeneration !== ownerGeneration)) deny();
         ctx.assertCallerAuthorized!();
-        document.assertCurrent();
+        originalScope.check();
       },
     };
     const captured = flows.capture(caller);

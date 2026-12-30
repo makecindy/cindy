@@ -13,7 +13,15 @@ import { sessions } from './schema.js';
 export type SessionModelChoice =
   | { kind: 'manual'; intent: PendingAgentSwitchIntent }
   | { kind: 'route'; selection: ModelGroupSelection; options: ModelGroupDeferredChoice }
-  | { kind: 'applied'; binding: AppliedModelGroupBinding | null };
+  | { kind: 'applied'; binding: AppliedModelGroupBinding | null; codexSourceReselection?: StoredCodexSourceReselection };
+
+export interface StoredCodexSourceReselection {
+  dataOwnerId: string;
+  model: string;
+  accountId: string;
+  accountProvider: string;
+  nativeSessionId: string | null;
+}
 
 export interface StoredSessionModelChoice {
   raw: string;
@@ -26,10 +34,22 @@ export interface SessionModelChoiceCommit {
   binding: AppliedModelGroupBinding | null;
   scheduledBaseline?: string | null;
   permissionMode?: ScheduledBaselinePermissionMode;
+  codexSourceReselection?: StoredCodexSourceReselection;
 }
 
 function encode(choice: SessionModelChoice, revision: string = randomUUID()): string {
   return JSON.stringify({ schema: 1, revision, ...choice });
+}
+
+const validId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256;
+
+function parseCodexSourceReselection(value: unknown): StoredCodexSourceReselection | undefined {
+  if (!value || typeof value !== 'object') return;
+  const { dataOwnerId, model, accountId, accountProvider, nativeSessionId } = value as Record<string, unknown>;
+  if (validId(dataOwnerId) && validId(model) && validId(accountId) && validId(accountProvider) && accountProvider !== 'openai'
+    && (nativeSessionId === null || validId(nativeSessionId))) {
+    return { dataOwnerId, model, accountId, accountProvider, nativeSessionId };
+  }
 }
 
 export function parseSessionModelChoice(raw: string | null): StoredSessionModelChoice | null {
@@ -48,7 +68,10 @@ export function parseSessionModelChoice(raw: string | null): StoredSessionModelC
       return selection && options ? { raw, revision, choice: { kind, selection, options } } : null;
     }
     if (kind === 'applied') {
-      if (data.binding === null) return { raw, revision, choice: { kind, binding: null } };
+      if (data.binding === null) {
+        const codexSourceReselection = parseCodexSourceReselection(data.codexSourceReselection);
+        return { raw, revision, choice: { kind, binding: null, ...(codexSourceReselection ? { codexSourceReselection } : {}) } };
+      }
       const selection = sanitizeModelGroupSelection(data.binding?.selection);
       const pickedKey = data.binding?.pickedKey;
       if (!selection || typeof pickedKey !== 'string' || !pickedKey) return null;
@@ -82,7 +105,12 @@ function stagedSessionChoicePredicate(sessionId: string, expected?: string | nul
 export function landedModelChoice(commit: SessionModelChoiceCommit): string {
   const current = parseSessionModelChoice(commit.expected);
   assertModelChoiceCurrent(current !== null && current.choice.kind !== 'applied');
-  return encode({ kind: 'applied', binding: commit.binding }, current.revision);
+  const reselection = parseCodexSourceReselection(commit.codexSourceReselection);
+  if (commit.codexSourceReselection) {
+    assertModelChoiceCurrent(commit.binding === null && current.choice.kind === 'manual'
+      && current.choice.intent.reselectBuiltinCodexSource === true && reselection?.model === current.choice.intent.model);
+  }
+  return encode({ kind: 'applied', binding: commit.binding, ...(reselection ? { codexSourceReselection: reselection } : {}) }, current.revision);
 }
 
 export function landedModelChoiceFields(commit: SessionModelChoiceCommit) {
@@ -112,6 +140,7 @@ export async function finalizeAppliedSessionModelChoice(
   const record = knownChoice ?? await store.read(sessionId);
   if (record?.choice.kind !== 'applied') return;
   applyBinding(record.choice.binding);
+  if (record.choice.codexSourceReselection) return;
   assertModelChoiceCurrent(await store.clear(sessionId, record.raw));
 }
 

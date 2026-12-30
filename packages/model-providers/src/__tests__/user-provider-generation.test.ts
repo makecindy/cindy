@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as providerCatalog from '../providerModelCatalog.js';
 import * as interfaceRoutes from '../providerInterfaceRoutes.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 import { parseModelsListResponse } from '../modelDiscovery.js';
@@ -74,6 +75,27 @@ describe('generation capabilities follow the effective protocol', () => {
     for (const agent of agents) expect(provider.models[agent]![1]).toMatchObject({
       contextWindow: 77777, supportsImageInput: false, efforts: ['high'],
     });
+  });
+
+  it('looks up each local generation at most once for inheritance', () => {
+    const lookup = vi.spyOn(providerCatalog, 'providerModelRecord');
+    try {
+      const count = 96;
+      const models = Array.from({ length: count }, (_, index) => ({
+        id: 'fixture-chat-' + (count - index),
+        name: 'Fixture ' + (count - index),
+        ...(index === count - 1 ? { contextWindow: 77777 } : {}),
+      }));
+      const provider = buildUserProvider({ id: 'fixture-connection', name: 'Fixture', runtimes: {
+        pi: { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-chat', models },
+      } });
+
+      expect(provider.models.pi).toHaveLength(count);
+      expect(provider.models.pi![0]).toMatchObject({ id: 'fixture-chat-96', contextWindow: 77777 });
+      expect(lookup.mock.calls.length).toBeLessThanOrEqual(2 * count);
+    } finally {
+      lookup.mockRestore();
+    }
   });
 
   it('resolves only configured models and relevant preset predecessors', () => {
@@ -155,6 +177,72 @@ describe('generation capabilities follow the effective protocol', () => {
     const provider = project(runtime(models));
     for (const agent of agents) expect(provider.models[agent]![0]).toMatchObject({
       api: 'anthropic-messages', contextWindow: DEFAULT_CUSTOM_CONTEXT_WINDOW, efforts: [],
+    });
+  });
+});
+
+describe.each(['codex', 'claude-code'] as const)('GLM efforts on automatic preset interfaces for %s', agent => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'aliyun-bailian-token-plan-cn')!;
+  const runtime = preset.runtimes[agent]!;
+  const source = { id: 'glm-5.3', name: 'GLM-5.3' };
+  const target = { id: 'glm-5.4', name: 'GLM-5.4' };
+  const api = agent === 'codex' ? 'openai-responses' : 'anthropic-messages';
+  function projectGlm(models: Runtime['models'], modelRegistry = BUNDLED_CATALOG.modelRegistry) {
+    return buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+      [agent]: { ...runtime, catalogPresetId: preset.id, models },
+    } }, { ...BUNDLED_CATALOG, modelRegistry }).models[agent]!;
+  }
+
+  it('inherits catalog efforts on the same interface for ID-only and saved automatic models', () => {
+    const [previous, current] = projectGlm([source, target]);
+    expect(previous).toMatchObject({ api, efforts: ['low', 'high', 'max'], defaultEffort: 'high', supportsImageInput: false });
+    const saved = runtime.models.find(model => model.id === target.id)!;
+    for (const model of [current, projectGlm([saved])[0]]) {
+      expect(model).toMatchObject({ api, efforts: previous!.efforts, defaultEffort: previous!.defaultEffort, supportsImageInput: true });
+      expect(model!.effortsUnknown).toBeUndefined();
+    }
+  });
+
+  it('leaves efforts unknown without an unambiguous GLM-5.3 catalog entry', () => {
+    const registry = BUNDLED_CATALOG.modelRegistry!;
+    const baseModels = registry.baseModels!.filter(model => !model.aliases.includes(source.id));
+    expect(projectGlm([source, target], { ...registry, baseModels })[1])
+      .toMatchObject({ api, efforts: [], effortsUnknown: true });
+  });
+
+  it('keeps pinned interfaces and explicit protocols isolated even when they match the automatic API', () => {
+    const interfaceId = runtime.models.find(model => model.id === target.id)!.selectedInterface!.profileId;
+    expect(projectGlm([source, { ...target, interfaceId }])[1]).toMatchObject({ api, efforts: [], effortsUnknown: true });
+    expect(projectGlm([{ ...source, api }, target])[1]).toMatchObject({ api, efforts: [], effortsUnknown: true });
+  });
+
+  it('preserves explicit empty discovery and local overrides ahead of inherited efforts', () => {
+    expect(projectGlm([{ ...target, discoveredMetadata: { efforts: [] } }])[0])
+      .toMatchObject({ efforts: [], defaultEffort: null });
+    expect(projectGlm([{ ...target, reasoning: true, reasoningEfforts: ['low'], reasoningDefaultEffort: 'low' }])[0])
+      .toMatchObject({ efforts: ['low'], defaultEffort: 'low' });
+  });
+
+  it('respects discovery that disables reasoning without listing efforts', () => {
+    const models = mergeDiscoveredRuntimeModels([], parseModelsListResponse({ data: [
+      source, { ...target, supportsReasoning: false },
+    ] }, 'https://relay.example/v1/models')!);
+    const config = { id: 'fixture', name: 'Fixture', runtimes: {
+      [agent]: { ...runtime, catalogPresetId: preset.id, models },
+    } };
+    const provider = buildUserProvider(config, BUNDLED_CATALOG);
+    const choices = deriveModelList({ providers: [{ ...provider, connected: true } as ProviderView], agent, providerScope: 'as-given' });
+    expect(choices.find(model => model.id === source.id)).toMatchObject({ efforts: ['low', 'high', 'max'], defaultEffort: 'high' });
+    expect(choices.find(model => model.id === target.id)).toMatchObject({ supportsReasoning: false, efforts: [], defaultEffort: null });
+  });
+
+  it.each([false, true])('uses the latest reasoning declaration (%s) over saved discovery', supportsReasoning => {
+    const models = [source, { ...target, discoveredMetadata: { supportsReasoning: !supportsReasoning } }];
+    const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+      [agent]: { ...runtime, catalogPresetId: preset.id, models },
+    } }, { ...BUNDLED_CATALOG, getDiscoveredModelMetadata: (_, model) => model.id === target.id ? { supportsReasoning } : undefined });
+    expect(provider.models[agent]![1]).toMatchObject({
+      supportsReasoning, efforts: supportsReasoning ? ['low', 'high', 'max'] : [], defaultEffort: supportsReasoning ? 'high' : null,
     });
   });
 });

@@ -62,6 +62,7 @@ const codex = (primary: number, secondary: number): SubscriptionAccountUsage => 
   },
 });
 
+const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
 const PLUGIN_PROVIDER = 'acp-plugin:zcode-plugin:zcode';
 const pluginUsage = (fiveHour: number, weekly: number): SubscriptionAccountUsage => ({
   plugin: { updatedAt: now, windows: [
@@ -171,6 +172,60 @@ void mountPage({
             status: 'limited', running: 0, limit: 2, limitSet: true, weight: 1, paused: false, usage: pluginUsage(0, 44) },
         ],
       };
+    if (ctx.case === 'plugin-engine-mismatch') {
+      view.providerId = AGY_PROVIDER;
+      view.pluginEngine = {
+        engineKey: '_root__cindy-antigravity-acp:agy',
+        methods: [{ id: 'oauth-personal', label: 'Google', kind: 'browser' }],
+      };
+      view.accounts = [{ ...view.accounts[0], identity: 'work@example.test', plan: undefined, usage: undefined,
+        status: 'signed-out', authIssue: 'account-mismatch', signedInIdentity: 'studio@example.test', running: 0 }];
+    }
+    if (ctx.case.startsWith('plugin-engine-shared-quota')) {
+      view.providerId = AGY_PROVIDER;
+      view.pluginEngine = {
+        engineKey: '_root__cindy-antigravity-acp:agy',
+        methods: [{ id: 'oauth-personal', label: 'Google', kind: 'browser' }],
+        canRefreshUsage: true,
+      };
+      const agyUsage: SubscriptionAccountUsage = {
+        plugin: {
+          updatedAt: now,
+          windows: [
+            { label: 'Gemini Models · weekly', remainingPercent: 100, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+            { label: 'Claude and GPT models · weekly', remainingPercent: 100, resetsAt: now + 2 * 86_400_000, windowMinutes: 10_080, models: ['claude-opus-5-5'] },
+          ],
+        },
+      };
+      view.accounts = [
+        {
+          id: 'default',
+          identity: 'studio@example.test',
+          accountKey: 'plugin:synthetic-verified-same',
+          plan: 'Google AI Pro',
+          directory: '',
+          status: 'ready',
+          running: 0,
+          limit: 4,
+          weight: 1,
+          paused: false,
+          usage: agyUsage,
+        },
+        {
+          id: 'cindy-0123456789ab-00000000-0000-4000-8000-000000000009',
+          identity: 'studio@example.test',
+          accountKey: 'plugin:synthetic-verified-same',
+          plan: 'Google AI Pro',
+          directory: '',
+          status: 'ready',
+          running: 0,
+          limit: 4,
+          weight: 1,
+          paused: false,
+          usage: agyUsage,
+        },
+      ];
+    }
     let retryCount = 0;
     if (ctx.case.startsWith('plugin-engine-capacity')) {
       view.accounts = [{
@@ -245,6 +300,10 @@ void mountPage({
         existingLogins: async () => ({ computer: 'Mac mini', candidates: ctx.case.startsWith('existing-login')
           ? [{ identity: 'studio@example.com', plan: 'Pro', directory: '~/.claude-person', receipt: 'fixture' }] : [] }),
         command: async (command: SubscriptionAccountCommand) => {
+          if (command.action === 'add' && command.methodId === 'zai-browser') {
+            if (ctx.case === 'plugin-engine-login-failed') throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] plugin_login_failed');
+            if (ctx.case === 'plugin-engine-login-unconfirmed') throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] plugin_login_unconfirmed');
+          }
           if (ctx.case === 'plugin-engine-invalid-key' && command.action === 'add')
             throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] login_invalid_secret');
           if (ctx.case === 'plugin-engine-retry' && command.action === 'read' && command.retryStatus === 'default') {
@@ -309,6 +368,8 @@ void mountPage({
           onConnect={() => undefined}
           onCancel={() => undefined}
         />
+      ) : ctx.case === 'plugin-engine-mismatch' || ctx.case.startsWith('plugin-engine-shared-quota') ? (
+        <SubscriptionAccountsSection providerId={AGY_PROVIDER} providerName="Antigravity" />
       ) : (
         <Section
           codexPool={ctx.case.startsWith('codex') || ctx.case === 'narrow-weight' || ctx.case === 'provider-auth'}

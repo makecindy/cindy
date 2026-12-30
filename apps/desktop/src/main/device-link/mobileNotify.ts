@@ -115,6 +115,7 @@ export function buildSessionNotifyPayload(opts: {
   teammateBotId?: string;
   teammateAvatar?: NotifySender['avatar'];
   linkToTeammate?: boolean;
+  threadRoot?: { rootSessionId: string; rootClientId: string };
   permission?: PermissionAlert;
   question?: QuestionAlert;
   reply?: boolean;
@@ -128,7 +129,8 @@ export function buildSessionNotifyPayload(opts: {
     category: CATEGORY_BY_KIND[opts.kind],
     title: safeTitle,
     body: permission?.body ?? question?.body ?? (detail || truncateNotificationText(opts.fallbackBody, NOTIFY_BODY_MAX_LENGTH)),
-    deepLink: sessionDeepLink(opts.sessionId, targetDeviceId, opts.linkToTeammate === false ? undefined : opts.teammateBotId),
+    deepLink: sessionDeepLink(opts.sessionId, targetDeviceId,
+      opts.linkToTeammate === false && !opts.threadRoot ? undefined : opts.teammateBotId, opts.threadRoot),
     ...(permission ? { action: { kind: 'permission' as const, requestId: permission.requestId } }
       : question ? { action: {
         kind: 'question' as const,
@@ -181,10 +183,16 @@ export function buildBotGroupNotifyPayload(opts: {
   };
 }
 
-function sessionDeepLink(sessionId: string, deviceId: string, teammateBotId?: string): string {
+function sessionDeepLink(
+  sessionId: string,
+  deviceId: string,
+  teammateBotId?: string,
+  threadRoot?: { rootSessionId: string; rootClientId: string },
+): string {
   const base = `/sessions/${encodeURIComponent(sessionId)}?deviceId=${encodeURIComponent(deviceId)}`;
   if (!teammateBotId) return base;
-  const teammate = `${base}&resourceCollectionId=teammates&resourceId=${encodeURIComponent(teammateBotId)}&resourceKind=bot`;
+  const teammate = `${base}&resourceCollectionId=teammates&resourceId=${encodeURIComponent(teammateBotId)}&resourceKind=bot${threadRoot
+    ? `&resourceThreadRootSessionId=${encodeURIComponent(threadRoot.rootSessionId)}&resourceThreadRootClientId=${encodeURIComponent(threadRoot.rootClientId)}` : ''}`;
   return teammate.length <= NOTIFY_DEEP_LINK_MAX_LENGTH ? teammate : base;
 }
 

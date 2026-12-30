@@ -5,7 +5,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 /**
  * @param {'cn' | 'global'} region
  * @param {string} [overrideDir]
- * @returns {{ authApiBaseUrl: string, websiteUrl?: string, authDesktopCallbackUrl?: string, cloudInstanceApiBaseUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, shareBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string, wecomHookWsUrl?: string }}
+ * @returns {{ authApiBaseUrl: string, websiteUrl?: string, cloudInstanceApiBaseUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, shareBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string, wecomHookWsUrl?: string, dingtalkHookWsUrl?: string }}
  */
 export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_ENDPOINT_DIR) {
   const dir = overrideDir?.trim() || hostRuntimeLayout().configDir;
@@ -20,7 +20,6 @@ function parseAuthEndpoints(text, file) {
     throw new Error(`endpoint manifest has no usable authApiBaseUrl: ${file}`);
   }
   const websiteUrl = trustedServiceUrl(manifest.websiteUrl);
-  const callback = manifest.authDesktopCallbackUrl;
   const readHookUrl = value => {
     if (typeof value !== 'string' || !value) return undefined;
     try {
@@ -35,6 +34,7 @@ function parseAuthEndpoints(text, file) {
   const feishuHookWsUrl = readHookUrl(manifest.feishuHookWsUrl);
   const discordHookWsUrl = readHookUrl(manifest.discordHookWsUrl);
   const wecomHookWsUrl = readHookUrl(manifest.wecomHookWsUrl);
+  const dingtalkHookWsUrl = readHookUrl(manifest.dingtalkHookWsUrl);
   return {
     authApiBaseUrl: base,
     ...(websiteUrl ? { websiteUrl } : {}),
@@ -44,6 +44,7 @@ function parseAuthEndpoints(text, file) {
     ...(feishuHookWsUrl ? { feishuHookWsUrl } : {}),
     ...(discordHookWsUrl ? { discordHookWsUrl } : {}),
     ...(wecomHookWsUrl ? { wecomHookWsUrl } : {}),
+    ...(dingtalkHookWsUrl ? { dingtalkHookWsUrl } : {}),
     ...(typeof manifest.cindySkillHubApiBaseUrl === 'string' && /^https:\/\//.test(manifest.cindySkillHubApiBaseUrl)
       ? { cindySkillHubApiBaseUrl: manifest.cindySkillHubApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.pluginApiBaseUrl === 'string' && /^https:\/\//.test(manifest.pluginApiBaseUrl)
@@ -66,7 +67,6 @@ function parseAuthEndpoints(text, file) {
       ? { shareBaseUrl: manifest.shareBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.agentNetApiBaseUrl === 'string' && /^https:\/\//.test(manifest.agentNetApiBaseUrl)
       ? { agentNetApiBaseUrl: manifest.agentNetApiBaseUrl.replace(/\/+$/, '') } : {}),
-    ...(typeof callback === 'string' && callback ? { authDesktopCallbackUrl: callback } : {}),
   };
 }
 

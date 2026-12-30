@@ -4,14 +4,18 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, values?: { files: number; max: number }) =>
+      key === 'ccAgent.workdirBrowse.searchPanel.truncated' ? `${values?.files} files, ${values?.max}+` : key,
+    i18n: { language: 'en' },
+  }),
 }));
 
 import { SearchPanel } from '../SearchPanel';
 import { registerProjectSearchEscape } from '../projectSearchEscape';
 
-function Harness() {
-  const [query, setQuery] = useState('');
+function Harness({ truncatedCount = 0 }: { truncatedCount?: number }) {
+  const [query, setQuery] = useState(truncatedCount ? 'needle' : '');
   const [caseSensitive, setCaseSensitive] = useState(false);
   return (
     <SearchPanel
@@ -20,11 +24,10 @@ function Harness() {
       caseSensitive={caseSensitive}
       onCaseSensitiveChange={setCaseSensitive}
       results={[]}
-      totalMatches={0}
-      totalFiles={0}
-      status="idle"
+      totalMatches={truncatedCount}
+      totalFiles={truncatedCount ? 4 : 0}
+      status={truncatedCount ? 'truncated' : 'idle'}
       errorMessage={null}
-      maxMatches={1000}
       onOpenMatch={() => {}}
     />
   );
@@ -32,6 +35,11 @@ function Harness() {
 
 describe('SearchPanel content search box', () => {
   afterEach(cleanup);
+
+  it.each([500, 1000])('shows the returned count when search stops at %i matches', (count) => {
+    render(<Harness truncatedCount={count} />);
+    expect(screen.getByText(`4 files, ${count}+`)).toBeTruthy();
+  });
 
   it('lets the input clear before exiting search and leaves composition to the input method', () => {
     render(<Harness />);

@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 
-import { handleIncomingDeepLink, openMainWindowDeviceManagement, openMainWindowPluginEngineSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink } from '../../main/deepLink';
+import { handleIncomingDeepLink, openMainWindowDeviceManagement, openMainWindowPluginEngineSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink, takePendingDeepLinkFromRenderer } from '../../main/deepLink';
+import { commitVolatileAppSession } from '../../main/appSessionState';
 
 vi.mock('electron', () => ({ app: { focus: vi.fn() }, BrowserWindow: class {} }));
 vi.mock('../../main/logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn() }) }));
@@ -39,13 +40,29 @@ function connect() {
     moveTop: vi.fn(),
     focus: vi.fn(),
     show: vi.fn(),
-    webContents: { isLoading: () => false, send: (_channel: string, payload: unknown) => listener?.(payload) },
+    webContents: { mainFrame: {}, isLoading: () => false, send: (_channel: string, payload: unknown) => listener?.(payload) },
   } as unknown as BrowserWindow;
+  commitVolatileAppSession('cloud', 'fixture-owner');
   setDeepLinkMainWindow(win);
+  takePendingDeepLinkFromRenderer({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
   return { received, deliver: (payload: unknown) => listener?.(payload) };
 }
 
 afterEach(() => setDeepLinkMainWindow(null));
+
+it('keeps the same device target for a running instance and a cold start', () => {
+  const { received, deliver } = connect();
+  const target = { type: 'settings', tab: 'remote-control', focusDeviceId: 'guest-42' };
+  const url = 'cindy://devices/guest-42';
+  handleIncomingDeepLink(url, 'second-instance');
+  deliver({ ...target, focusDeviceId: 'guest&tab=other' });
+  deliver({ ...target, tab: 'providers' });
+  expect(received).toEqual([target]);
+  setDeepLinkMainWindow(null);
+  handleIncomingDeepLink(url, 'cold-start-argv');
+  expect(takePendingDeepLink()).toEqual(target);
+  expect(takePendingDeepLink()).toBeNull();
+});
 
 it('delivers the device management dialog through the live bridge and cold-start buffer', () => {
   const { received, deliver } = connect();

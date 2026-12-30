@@ -1,5 +1,6 @@
 import { GithubAppCard } from '@/features/cc-agent/GithubAppCard';
 import { schedulePrTriggers, isGithubPrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
+import { showsExpiredScheduleRetention } from '@cindy/maker-shared/schedule-model';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../../shared/openPathResult';
 
@@ -36,7 +37,7 @@ import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
 
 import { useRuns } from '../hooks/useRuns';
 import { useSessionReferences } from '../hooks/useSessionReferences';
-import { cronToConfig, formatIntervalDuration, summarizeConfig } from '../lib/cronCodexPreset';
+import { formatIntervalDuration, summarizeCron } from '../lib/cronCodexPreset';
 import {
   describeDestination,
   formatDuration,
@@ -447,7 +448,7 @@ export function RunHistoryPane({
   const isProjectSchedule = s.source === 'project';
   const timingText = s.manual
     ? t('scheduler.detail.manualTrigger')
-    : s.intervalMs ? formatIntervalDuration(s.intervalMs, appI18n.language) : summarizeConfig(cronToConfig(s.cronExpr), t);
+    : s.intervalMs ? formatIntervalDuration(s.intervalMs, appI18n.language) : summarizeCron(s.cronExpr, t);
   const rules = schedulePrTriggers(s);
   const prText = rules.map(rule => `${rule.url.replace(/^https:\/\/github\.com\//, '').replace('/pull/', '#')
     .replace(/^https:\/\/[^/]+\//, '').replace('/-/merge_requests/', '!')} · ${t(`scheduler.prTrigger.${rule.change}`)}`).join(', ');
@@ -549,8 +550,10 @@ export function RunHistoryPane({
             {s.expireAt != null && (
               <p className="text-xs text-[var(--text-secondary)]">
                 {t('scheduler.deadline.label')} · {new Date(s.expireAt).toLocaleString(appI18n.language)} · {Intl.DateTimeFormat().resolvedOptions().timeZone}
-                {isExpired && s.expireAt <= Date.now() && <> · {t('scheduler.deadline.expired')}</>}
               </p>
+            )}
+            {showsExpiredScheduleRetention(s) && (
+              <p className="text-xs text-[var(--text-secondary)]">{t('scheduler.deadline.retention')}</p>
             )}
             <p className="flex items-center gap-1 truncate text-xs text-[var(--cmd-palette-item-meta)]" title={titleText}>
               {showDeviceInSubtitle && isRemote && (

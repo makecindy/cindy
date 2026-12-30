@@ -35,9 +35,33 @@ const scan = {
   },
 } as const;
 
+const originalFailure = { issue: nullableText } as const;
+
+const outboxWrite = { ...local, awaitsAcceptedWork: 'write' } as const;
+const outboxSession = { ...text, nonBlank: true, maxLength: 160 } as const;
+const outboxRemoval = { type: 'object', properties: {
+  sessionId: outboxSession, clientId: { ...text, nonBlank: true, maxLength: 128 },
+  kind: { ...text, enum: ['message', 'creation'], optional: true },
+} } as const;
+
 export const WAVE4_SESSION_RECORDS_IPC = [
+  { ...local, channel: 'desktop:remote-outbox:list', params: [], result: { type: 'array', items: { type: 'json' } } },
+  { ...outboxWrite, channel: 'desktop:remote-outbox:remove', params: [outboxRemoval], result: bool },
+  { ...outboxWrite, channel: 'desktop:remote-outbox:remove-session', params: [outboxSession], result: { ...number, integer: true } },
+  { ...outboxWrite, channel: 'desktop:remote-outbox:upsert', params: [{ type: 'json' }], result: { type: 'json' } },
   { ...local, channel: 'local-db:session-import:cancel',
     params: [{ type: 'object', properties: { requestId: id } }], result: bool },
+  { ...local, channel: 'local-db:session-import:list-original', timeoutMs: 150_000,
+    params: [{ type: 'object', properties: { providerId: id, cwd: { ...id, optional: true } } }],
+    result: { type: 'object', properties: {
+      listable: bool, canContinue: bool, truncated: bool, ...originalFailure,
+      sessions: { type: 'array', items: { type: 'object', properties: {
+        id: text, title: nullableText, cwd: text, updatedAt: { ...number, nullable: true }, taskId: nullableText, copied: bool,
+      } } },
+    } } },
+  { ...local, channel: 'local-db:session-import:open-original', awaitsAcceptedWork: true, timeoutMs: 240_000,
+    params: [{ type: 'object', properties: { providerId: id, id } }],
+    result: { type: 'object', properties: { taskId: nullableText, history: nullableText, ...originalFailure } } },
   { ...local, channel: 'local-db:session-import:relocate',
     params: [{ type: 'object', properties: { sessionId: id, workingDir: id } }],
     result: { type: 'object', properties: { ok: { ...bool, literal: true } } } },

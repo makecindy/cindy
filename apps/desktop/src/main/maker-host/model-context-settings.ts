@@ -5,7 +5,12 @@ import { isCodexGatewayWireModel, type AgentKind, type Catalog, type Effort } fr
 
 import { desktopMakerLogger } from './logger-adapter.js';
 import { readSessionContextWindowBudget } from './session-context-budget-store.js';
-import { createSessionContextBudget, type SessionContextBudgetOpts } from './sessionContextBudgetCore.js';
+import {
+  createSessionContextBudget,
+  resolveProviderShareClientBudget,
+  type SessionContextBudgetOpts,
+} from './sessionContextBudgetCore.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { desktopCodexAuthAdapter, readClaudeApiKey } from './auth-adapters.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
 import { gatewayDefaultRouteDecision } from './provider-route.js';
@@ -14,6 +19,7 @@ import { readModelContextLimit } from './model-context-limit-store.js';
 import { resolveRouteModelEfforts } from './routeModelEfforts.js';
 import { resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
+import { isSubscriptionAccountPoolProvider } from '../subscription-accounts/placement.js';
 
 export const resolveDesktopModelContextProviderId = createModelContextProviderResolver({
   readGatewayKey: readClaudeApiKey, hasClaudeNativeLogin,
@@ -24,6 +30,7 @@ const desktopContextBudget = createSessionContextBudget({
   resolveContextProviderId: (catalog, agent, providerId, modelId) =>
     resolveDesktopModelContextProviderId(catalog, agent, providerId, modelId),
   readSessionContextWindowBudget: (sessionId) => readSessionContextWindowBudget(sessionId),
+  isSubscriptionAccountPoolProvider,
   logger: { warn: (message, fields) => desktopMakerLogger.warn(message, fields) },
 });
 
@@ -46,8 +53,11 @@ export function resolveConfiguredContextWindow(
   modelId: string,
   sessionBudget?: number | null,
   verification?: 'required',
+  options?: { ignoreHostModelLimit?: boolean },
 ): number | null {
-  return desktopContextBudget.resolveConfiguredContextWindow(catalog, agent, providerId, modelId, sessionBudget, verification);
+  return desktopContextBudget.resolveConfiguredContextWindow(
+    catalog, agent, providerId, modelId, sessionBudget, verification, options,
+  );
 }
 
 export async function resolveDesktopHandoffWindow(
@@ -70,6 +80,17 @@ export async function resolveDesktopHandoffWindow(
   }
   try {
     const remote = await readRemoteProviderRoute({ agentDeviceId, agentKind, model, providerId });
+    if (isProviderShareAgentDeviceId(agentDeviceId)) {
+      const shareBudget = resolveProviderShareClientBudget({
+        agentDeviceId,
+        agentKind,
+        providerId: remote.provider.id,
+        model,
+        workingBudget,
+        sessionBudget: readSessionContextWindowBudget(sessionId),
+      });
+      return remote.resolveHandoffWindow(shareBudget);
+    }
     const verified = remote.verifiedContextWindow;
     return verified !== null && typeof workingBudget === 'number' && Number.isFinite(workingBudget) && workingBudget > 0
       ? Math.min(verified, workingBudget) : verified;

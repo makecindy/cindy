@@ -13,6 +13,7 @@ import {
 import {
   hashMigrationFile,
   listPendingMigrations,
+  loadMigrationScriptWithRequire,
   readMigrationStartVersion,
   runMigrationReplay,
 } from './migrationRunner';
@@ -25,7 +26,8 @@ import {
   hasDbMigrationStartupProgressListeners,
 } from './dbMigrationStartupState';
 import { getMigrationRuntimeConfig } from './migrationRuntime';
-import { pinFirstBetaBackup } from './betaBackupPin';
+import { needsBetaBackupPin, pinFirstBetaBackup } from './betaBackupPin';
+import { decideMigrationBackupRequirement } from './migrationBackupPolicy';
 
 const log = createLogger('migrate');
 
@@ -92,54 +94,88 @@ export async function runMigrations(
     );
   }
 
+  const backupDecision = decideMigrationBackupRequirement({
+    currentVersion,
+    pending,
+    betaPinRequired: needsBetaBackupPin(dbFilePath),
+  });
+  if (backupDecision.reason === 'unreadable-migration') {
+    log.warn(
+      JSON.stringify({
+        event: 'localDb.migrate.backup.classificationReadFailed',
+        triggerFileName: backupDecision.triggerFileName,
+        code: backupDecision.readErrorCode ?? 'UNKNOWN',
+      }),
+    );
+  }
   const dbSizeBytes = estimateDbSizeBytes(dbFilePath);
   const progressJob = beginDbMigrationStartupProgress({
     totalBytes: dbSizeBytes,
     totalMigrations: pending.length,
+    initialPhase: backupDecision.requiresBackup ? 'backing-up' : 'migrating',
   });
 
   try {
-    const diskHint = prepareBackupDiskSpace(dbFilePath);
+    let backupPath: string | null = null;
+    if (backupDecision.requiresBackup) {
+      const diskHint = prepareBackupDiskSpace(dbFilePath);
 
-    let backupError: unknown;
-    const backupResult = await backupDb(db, dbFilePath, {
-      onFailure: error => { backupError = error; },
-      onProgress: ({ totalPages, remainingPages }) => {
-        if (totalPages <= 0) return;
-        const completedPages = Math.max(0, totalPages - remainingPages);
-        const fraction = Math.min(1, completedPages / totalPages);
-        progressJob.update({
-          phase: 'backing-up',
-          progress: Math.round(fraction * 85),
-          copiedBytes: Math.round(fraction * dbSizeBytes),
-        });
-      },
-    });
-    assertConnectionAvailable?.();
-    if (backupResult === null) {
-      const failure = new Error(`schema migration 前的备份失败，阻断启动${diskHint}`, { cause: backupError });
-      if (backupError instanceof Error && 'code' in backupError) {
-        Object.assign(failure, { code: backupError.code });
+      let backupError: unknown;
+      const backupResult = await backupDb(db, dbFilePath, {
+        onFailure: error => { backupError = error; },
+        onProgress: ({ totalPages, remainingPages }) => {
+          if (totalPages <= 0) return;
+          const completedPages = Math.max(0, totalPages - remainingPages);
+          const fraction = Math.min(1, completedPages / totalPages);
+          progressJob.update({
+            phase: 'backing-up',
+            progress: Math.round(fraction * 85),
+            copiedBytes: Math.round(fraction * dbSizeBytes),
+          });
+        },
+      });
+      assertConnectionAvailable?.();
+      if (backupResult === null) {
+        const failure = new Error(`schema migration 前的备份失败，阻断启动${diskHint}`, { cause: backupError });
+        if (backupError instanceof Error && 'code' in backupError) {
+          Object.assign(failure, { code: backupError.code });
+        }
+        throw failure;
       }
-      throw failure;
-    }
-    const backupPath = typeof backupResult === 'string' ? backupResult : null;
-    if (currentVersion >= 0 && backupPath && backupPath !== 'NO_DB_TO_BACKUP') {
-      pinFirstBetaBackup(dbFilePath, backupPath);
-    }
-    log.info(
-      JSON.stringify({
-        event: 'localDb.migrate.backup',
-        backupPath: backupPath ?? '<no-db-to-backup>',
-      }),
-    );
+      backupPath = typeof backupResult === 'string' ? backupResult : null;
+      if (currentVersion >= 0 && backupPath && backupPath !== 'NO_DB_TO_BACKUP') {
+        pinFirstBetaBackup(dbFilePath, backupPath);
+      }
+      log.info(
+        JSON.stringify({
+          event: 'localDb.migrate.backup',
+          backupPath: backupPath ?? '<no-db-to-backup>',
+          reason: backupDecision.reason,
+          triggerFileName: backupDecision.triggerFileName,
+        }),
+      );
 
-    progressJob.update({
-      phase: 'migrating',
-      progress: 86,
-      copiedBytes: dbSizeBytes,
-      completedMigrations: 0,
-    });
+      progressJob.update({
+        phase: 'migrating',
+        progress: 86,
+        copiedBytes: dbSizeBytes,
+        completedMigrations: 0,
+      });
+    } else {
+      assertConnectionAvailable?.();
+      log.info(
+        JSON.stringify({
+          event: 'localDb.migrate.backup.skipped',
+          reason: backupDecision.reason,
+          pendingCount: pending.length,
+        }),
+      );
+      progressJob.update({
+        phase: 'migrating',
+        progress: 0,
+        completedMigrations: 0,
+      });
+    }
     if (hasDbMigrationStartupProgressListeners()) {
       await new Promise<void>((resolve) => setImmediate(resolve));
       assertConnectionAvailable?.();
@@ -157,10 +193,47 @@ export async function runMigrations(
           m.fileName !== pending[i].fileName || m.tsScriptPath !== pending[i].tsScriptPath)) {
           throw new Error('pending migrations changed before migration; restart to replan');
         }
+        if (!backupDecision.requiresBackup) {
+          const expectedHashes = backupDecision.classifiedHashes;
+          if (!expectedHashes || expectedHashes.length !== lockedPending.length) {
+            throw new Error('pending migration content changed before migration; restart to replan');
+          }
+          for (let i = 0; i < lockedPending.length; i += 1) {
+            const migration = lockedPending[i];
+            const expected = expectedHashes[i];
+            if (hashMigrationFile(migration.sqlPath) !== expected.sqlHash) {
+              throw new Error('pending migration content changed before migration; restart to replan');
+            }
+            const currentScriptHash = migration.tsScriptPath
+              ? hashMigrationFile(migration.tsScriptPath)
+              : null;
+            if (currentScriptHash !== expected.scriptHash) {
+              throw new Error('pending migration content changed before migration; restart to replan');
+            }
+          }
+        }
         runMigrationReplay(db, {
           drizzleDir,
           currentVersion: lockedVersion,
           pending: lockedPending,
+          sqlByFileName: backupDecision.requiresBackup ? undefined : backupDecision.sqlByFileName,
+          scriptLoader: backupDecision.requiresBackup
+            ? undefined
+            : (scriptPath) => {
+                const expectedHash = backupDecision.scriptHashByPath?.get(scriptPath);
+                if (!expectedHash || hashMigrationFile(scriptPath) !== expectedHash) {
+                  throw new Error(
+                    'pending migration content changed before migration; restart to replan',
+                  );
+                }
+                const loaded = loadMigrationScriptWithRequire(scriptPath, { bypassCache: true });
+                if (hashMigrationFile(scriptPath) !== expectedHash) {
+                  throw new Error(
+                    'pending migration content changed before migration; restart to replan',
+                  );
+                }
+                return loaded;
+              },
           onMigrationStart: (m) => {
             log.info(
               JSON.stringify({
@@ -173,10 +246,13 @@ export async function runMigrations(
           },
           onMigrationApplied: (m, durationMs) => {
             appliedCount += 1;
+            const progress = backupDecision.requiresBackup
+              ? 86 + Math.round((appliedCount / pending.length) * 11)
+              : Math.round((appliedCount / pending.length) * 95);
             progressJob.update({
               phase: 'migrating',
               completedMigrations: appliedCount,
-              progress: 86 + Math.round((appliedCount / pending.length) * 11),
+              progress,
             });
             log.info(
               JSON.stringify({
@@ -222,7 +298,9 @@ export async function runMigrations(
     if (hasDbMigrationStartupProgressListeners()) {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
-    pruneMigrationBackupsToBudget(dbFilePath);
+    if (backupDecision.requiresBackup) {
+      pruneMigrationBackupsToBudget(dbFilePath);
+    }
     log.info(
       JSON.stringify({
         event: 'localDb.migrate.done',

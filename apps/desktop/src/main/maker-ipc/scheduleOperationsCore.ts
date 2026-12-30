@@ -50,12 +50,27 @@ export function pauseSchedule(withScheduler: WithScheduler, events: ScheduleOper
   return withScheduler(async ({ scheduler, storage, broadcast = events.broadcast }) => {
     const result = await scheduler.pause(scheduleId);
     try {
-      const updated = await storage.markAllRunsRead(scheduleId);
-      if (updated > 0) {
-        broadcast({ type: 'read', scheduleId });
-      }
+      await storage.markAllRunsRead(scheduleId, () => broadcast({ type: 'read', scheduleId }));
     } catch (readErr) {
       events.warn(`[pause] mark-all-runs-read failed (non-fatal): ${String(readErr)}`);
+    }
+    return result;
+  });
+}
+
+export function settleMovedSchedule(
+  withScheduler: WithScheduler, events: ScheduleOperationEvents, scheduleId: string,
+  decide: (current: Schedule | null) => 'delete' | 'pause' | 'keep',
+): Promise<'deleted' | 'paused' | 'kept'> {
+  return withScheduler(async ({ scheduler, storage, broadcast = events.broadcast }) => {
+    const result = await scheduler.settleMovedSchedule(scheduleId, decide);
+    if (result === 'kept') return result;
+    try {
+      const refresh = () => broadcast({ type: 'read', scheduleId });
+      if (result === 'deleted') refresh();
+      else await storage.markAllRunsRead(scheduleId, refresh);
+    } catch (readErr) {
+      events.warn(`[task-move] unread refresh failed (non-fatal): ${String(readErr)}`);
     }
     return result;
   });
@@ -299,13 +314,8 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
       withScheduler(({ storage }) => storage.getUnreadRunCount()),
 
     [MAKER_INVOKE.SCHEDULE_MARK_ALL_RUNS_READ]: async () =>
-      withScheduler(async ({ storage, broadcast = events.broadcast }) => {
-        const updated = await storage.markAllUnreadRuns();
-        if (updated > 0) {
-          broadcast({ type: 'all-read' });
-        }
-        return updated;
-      }),
+      withScheduler(({ storage, broadcast = events.broadcast }) =>
+        storage.markAllUnreadRuns(() => broadcast({ type: 'all-read' }))),
 
     [MAKER_INVOKE.SCHEDULE_MARK_RUN_READ]: async (runId: unknown) => {
       const id = requireString(runId, 'runId');
@@ -319,13 +329,8 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
 
     [MAKER_INVOKE.SCHEDULE_MARK_SCHEDULE_RUNS_READ]: async (scheduleId: unknown) => {
       const id = requireString(scheduleId, 'scheduleId');
-      return withScheduler(async ({ storage, broadcast = events.broadcast }) => {
-        const updated = await storage.markAllRunsRead(id);
-        if (updated > 0) {
-          broadcast({ type: 'read', scheduleId: id });
-        }
-        return updated;
-      });
+      return withScheduler(({ storage, broadcast = events.broadcast }) =>
+        storage.markAllRunsRead(id, () => broadcast({ type: 'read', scheduleId: id })));
     },
 
     [MAKER_INVOKE.SCHEDULE_DELETE_RUN]: async (runId: unknown) => {

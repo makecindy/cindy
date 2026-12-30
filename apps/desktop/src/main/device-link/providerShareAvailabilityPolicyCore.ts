@@ -6,12 +6,18 @@ import { captureProviderManagementScope } from '../provider-group/managementScop
 import { ownerScopedUserDataPath, activeOwnerScopeKey } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { createLogger } from '../logger.js';
+import { isShareAvailabilityNotFoundError } from './providerShareAvailabilityErrorsCore.js';
 
+export { isShareAvailabilityNotFoundError };
+
+const POOL_PREFIX = '!agent-net:';
 
 export function createAvailabilityPolicy(
   disableShareAvailability: (shareId: string) => Promise<void>,
-  options?: { assertWritable?: () => void },
+  options?: { assertWritable?: () => void; disableAgentNetPool?: (shareId: string) => Promise<void> },
 ) {
+
+const log = createLogger('provider-share-availability');
 const registry = createOverrideSettingsFile<{ shares: Record<string, string> | null }>({
   filePath: () => ownerScopedUserDataPath('provider-share-availability.json'), scopeKey: activeOwnerScopeKey,
   defaults: () => {
@@ -22,7 +28,7 @@ const registry = createOverrideSettingsFile<{ shares: Record<string, string> | n
     if (!shares || typeof shares !== 'object' || Array.isArray(shares)) return { shares: null };
     if (Object.entries(shares).some(([id, provider]) => !id || id.length > 512 || typeof provider !== 'string' || !provider)) return { shares: null };
     return { shares: { ...shares } as Record<string, string> };
-  }, log: createLogger('provider-share-availability'), label: 'provider-share-availability',
+  }, log, label: 'provider-share-availability',
   maxBytes: 1024 * 1024, preserveUnreadableFile: true, logLoadedValue: false,
 });
 const mutation = new AsyncLocalStorage<{ active: boolean }>();
@@ -42,10 +48,17 @@ function withAvailabilityPolicyLock<T>(work: () => Promise<T>): Promise<T> {
   tail = result.catch(() => undefined);
   return result;
 }
-async function rememberAvailabilityShare(shareId: string, providerId: string): Promise<void> {
+function hasAgentNetPoolRegistration(shareId: string): boolean {
+  registry.invalidateIfChanged();
+  const shares = registry.read().shares;
+  if (!shares) throw new Error('Shared standby registrations could not be read');
+  return Object.hasOwn(shares, POOL_PREFIX + shareId);
+}
+async function rememberAvailabilityShare(shareId: string, providerId: string, transport?: 'agent-net'): Promise<void> {
+  const key = transport === 'agent-net' ? POOL_PREFIX + shareId : shareId;
   await registry.updateAtomic(({ value }) => {
     if (value.shares === null) throw new Error('Shared standby registrations could not be read');
-    return { shares: { ...value.shares, [shareId]: providerId } };
+    return { shares: { ...value.shares, [key]: providerId } };
   });
 }
 function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work: () => Promise<T>): Promise<T> {
@@ -60,7 +73,15 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
     if (shares.length) {
       for (const [id] of shares) {
         options?.assertWritable?.();
-        await disableShareAvailability(id);
+        try {
+          if (id.startsWith(POOL_PREFIX)) {
+            if (!options?.disableAgentNetPool) throw new Error('Native pool revocation is unavailable');
+            await options.disableAgentNetPool(id.slice(POOL_PREFIX.length));
+          } else await disableShareAvailability(id);
+        } catch (error) {
+          if (!isShareAvailabilityNotFoundError(error)) throw error;
+          log.debug('shared standby registration already absent on server; pruning stale entry');
+        }
       }
       if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
       options?.assertWritable?.();
@@ -83,5 +104,5 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
   });
 }
 
-return { withAvailabilityPolicyLock, rememberAvailabilityShare, withAvailabilityPolicyMutation };
+return { withAvailabilityPolicyLock, rememberAvailabilityShare, withAvailabilityPolicyMutation, hasAgentNetPoolRegistration };
 }

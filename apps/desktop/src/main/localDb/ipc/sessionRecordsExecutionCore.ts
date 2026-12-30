@@ -3,9 +3,11 @@ import { assertMemberFence, memberWriter } from '../../device-link/memberWriteFe
 import { tx as executeTransaction } from '../worker/opHandlers/tx.js';
 import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
+import { DEFAULT_DRAFT_SESSION_TITLE, titleRepeatsInput } from '@cindy/maker-shared/session-title';
+import { firstUserMessageWithClearedAt } from '../latestMessageText.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import type { DbClient } from '../client/DbClient.js';
-import type { SessionsSetTerminalStatusResult } from '../client/tx/types.js';
+import type { SessionsSetTerminalStatusArgs, SessionsSetTerminalStatusResult } from '../client/tx/types.js';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import type { AccountRecordPorts } from './accountRecordActionsCore.js';
 import { getDbClient } from '../client/current.js';
@@ -57,7 +59,7 @@ export interface SessionPatchEffects<Owner> {
     finalize(db: DbClient, prep: SharedTaskClosurePreparation | null): Promise<void>;
   };
   terminalEffects(row: Updated, status: Status, owner: Owner, db: DbClient, preserveFiles: boolean, check?: Check): void;
-  publish(id: string, patch: Record<string, unknown>, owner: Owner): void;
+  publish(id: string, patch: Record<string, unknown>, owner: Owner, titleRepeatsInput?: boolean): void;
   finish(id: string, status: Status, owner: Owner, db: DbClient, parent: boolean, summarize: boolean, children: Children | undefined, check?: Check): Promise<void>;
 }
 
@@ -192,7 +194,7 @@ export async function setTerminalSessionStatus(
   metadata?: ReturnType<typeof sessionPatchToRow>,
 ): Promise<SessionsSetTerminalStatusResult['deletedSideChats']> {
   try {
-    const args = { sessionId, status,
+    const args: SessionsSetTerminalStatusArgs = { sessionId, status,
       ...(idleArchiveCutoff !== undefined ? { idleArchiveCutoff } : {}),
       ...(archivedAt !== undefined ? { archivedAt } : {}),
       ...(projectGuard && { projectGuard }),
@@ -425,7 +427,22 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       snoozedUntil?: string | null;
       inboxHandled?: string | null | { reopen: string };
     },
-    options: { delivery?: Check; routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<boolean | void> } } = {},
+    options: {
+      delivery?: Check;
+      remoteTitle?: { repeatsInput?: boolean };
+      routeLockHeld?: boolean;
+      signal?: AbortSignal;
+      beforeWrite?: Check;
+      beforeCleanup?: Check;
+      isBusyForArchive?: (sessionId: string) => boolean;
+      idleArchiveCutoff?: number;
+      archivedAt?: number | null;
+      unusedOnly?: boolean;
+      projectGuard?: ProjectArchiveGuard;
+      markHandledSilent?: boolean;
+      preserveFiles?: boolean;
+      linkedArchive?: { parentId: string; finish: () => Promise<boolean | void> };
+    } = {},
   ): Promise<ReturnType<typeof sessionToCamel>> {
     const ownerScope = captureOwnerScope();
     const { discardWorktreeChanges: discardRequested, deleteTarget: deleteRequested, archiveSideChatParentId, ...patch } = rawPatch;
@@ -488,6 +505,13 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       if (patch.title !== undefined) {
         setObj.titleSource = 'user';
       }
+      if (
+        options.markHandledSilent === true &&
+        patch.inboxHandled !== undefined &&
+        !(patch.inboxHandled && typeof patch.inboxHandled === 'object')
+      ) {
+        setObj.lastTurnInboxPolicy = 'silent';
+      }
       checkArchiveNotBusy();
       const guardedTerminal = !!options.delivery && (patch.status === 'archived' || patch.status === 'deleted');
       const noteTitle = () => {
@@ -508,6 +532,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       if (options.delivery && !pinOnly && patch.pinnedAt !== undefined && setObj.pinnedAt == null)
         Object.assign(setObj, { summary: null });
       let pinChanged = false;
+      let suppressPluginTitle = options.remoteTitle?.repeatsInput === true;
       const assertPatchCurrent = () => {
         if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
         beforeWrite();
@@ -515,12 +540,24 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       const updated = await withStatusWriteLock(db, sessionId, patch.status, async () => {
         if (patch.status !== undefined) await assertGenericSessionLifecycleAllowed(db, sessionId);
         beforeWrite();
+        if (patch.title !== undefined && options.remoteTitle && options.remoteTitle.repeatsInput === undefined) {
+          const [previous] = await db.select({ title: sessions.title, clearedAt: sessions.clearedAt })
+            .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+          if (previous) {
+            const { text } = await firstUserMessageWithClearedAt(sessionId, previous.clearedAt, undefined, false, dbClient);
+            const legacyPlaceholder = text.replace(/\s+/g, ' ').trim().slice(0, 40).trimEnd();
+            suppressPluginTitle = Boolean(legacyPlaceholder)
+              && (!previous.title || previous.title === DEFAULT_DRAFT_SESSION_TITLE || previous.title === legacyPlaceholder)
+              && titleRepeatsInput(patch.title, text);
+          }
+          assertPatchCurrent();
+        }
         const terminal = patch.status === 'archived' || patch.status === 'deleted';
         if (terminal) {
           if (typeof dbClient.tx === 'function') {
-            const { status: _status, archivedAt: _archivedAt, ...nonTerminalPatch } = setObj;
+            const { status: _status, archivedAt: _archivedAt, snoozedAt: _snoozedAt, snoozedUntil: _snoozedUntil, ...nonTerminalPatch } = setObj;
             if (!guardedTerminal) await writeSessionPatch(db, sessionId, nonTerminalPatch, undefined);
-            const { snoozedAt: _snoozedAt, snoozedUntil: _snoozedUntil, ...metadata } = nonTerminalPatch;
+            const metadata = nonTerminalPatch;
             beforeWrite();
             deletedSideChats = await setTerminalSessionStatus(dbClient, sessionId, patch.status as 'archived' | 'deleted', {
               idleArchiveCutoff: options.idleArchiveCutoff,
@@ -602,18 +639,26 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       if (pinOnly && !pinChanged) return updated;
       const linkedClosed = options.linkedArchive && await options.linkedArchive.finish() !== false;
       options.delivery?.();
-      effects.terminalEffects(updated, patch.status, ownerScope, dbClient, !!options.preserveFiles, options.beforeWrite);
+      effects.terminalEffects(updated, patch.status, ownerScope, dbClient, !!options.preserveFiles, options.beforeCleanup ?? options.beforeWrite);
       const snoozePatch = patch.snoozedUntil !== undefined || patch.status !== undefined
         ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {};
-      const archivePatch = patch.status !== undefined ? { archivedAt: updated.archivedAt } : {};
+      const archivePatch = patch.status !== undefined ? {
+        archivedAt: updated.archivedAt,
+        ...(patch.status === 'active' && { lastTurnInboxPolicy: updated.lastTurnInboxPolicy }),
+      } : {};
       const { inboxHandled, ...fieldPatch } = patch;
-      const handledPatch = inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {};
+      const handledPatch = inboxHandled !== undefined
+        ? {
+            inboxHandledAt: updated.inboxHandledAt,
+            ...(setObj.lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy: updated.lastTurnInboxPolicy } : {}),
+          }
+        : {};
       const broadcastPatch =
         fieldPatch.pinnedAt === undefined ? fieldPatch : {
           ...fieldPatch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
         };
       if (isOwnerScopeCurrent(ownerScope)) {
-        effects.publish(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...handledPatch, ...(linkedClosed && { orcaRole: null }) }, ownerScope);
+        effects.publish(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...handledPatch, ...(linkedClosed && { orcaRole: null }) }, ownerScope, suppressPluginTitle || undefined);
       }
       await effects.finish(sessionId, patch.status, ownerScope, dbClient, updated.source !== 'side-chat', patch.pinnedAt !== undefined && updated.pinnedAt != null,
         deletedSideChats, options.beforeWrite);

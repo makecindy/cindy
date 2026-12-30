@@ -1,7 +1,7 @@
-import { appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin, textComposerDocument, buildQueueRowPresentation, queueItemVisibleText, detectComposerTrigger, detectComposerPluginTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources,
+import { appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin, textComposerDocument, buildQueueRowPresentation, queueItemVisibleText, queueMoveTargetIndex, queueMoveAnchor, detectComposerTrigger, detectComposerPluginTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources,
   insertSlashCommand, insertAtResource, composerSlashInvocationName, filterMobileDesktopCommands, parseMobileDesktopCommand,
   buildLearnStartRequest, parseGoalCommand, prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer, composerDocumentFromSerializedMessage, composerDocumentProjectedText,
-  reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord, requiresAgentErrorConfigurationChange } from './protocol.generated';
+  reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord, requiresAgentErrorConfigurationChange, dbToMakerAgentKind } from './protocol.generated';
 import { feedbackError } from './interfaceFeedback';
 
 const unavailable = () => feedbackError('action_unavailable');
@@ -16,7 +16,8 @@ export function buildTaskError(projection) {
   const reason = typeof projection.errorReason === 'string' && projection.errorReason.trim() ? projection.errorReason.trim() : undefined;
   const hasRetryText = typeof projection.errorRetryText === 'string' && projection.errorRetryText.trim().length > 0;
   const retryable = !requiresAgentErrorConfigurationChange(rawError);
-  return { rawError, ...(reason ? { reason } : {}), retryable, hasRetryText };
+  const waitingForComputer = projection.networkRecoveryWait?.reason === 'remote-device';
+  return { rawError, ...(reason ? { reason } : {}), ...(waitingForComputer ? { waitingForComputer } : {}), retryable, hasRetryText };
 }
 export function queueProjection(ws,projection) {
   if (!projection || typeof projection !== 'object') return;
@@ -77,7 +78,7 @@ export class TaskInputActions {
     }
     if (trigger.kind === 'at') {
       if (!dir) return [];
-      const scan = query => this.call('maker:scan-at-resources',[agent,{workingDir:dir,cap:2000,...(query ? {query} : {})}]);
+      const scan = query => this.call('maker:scan-at-resources',[dbToMakerAgentKind(agent),{workingDir:dir,cap:2000,...(query ? {query} : {})}]);
       let data = await read('at',() => scan(''));
       if (data?.truncated && trigger.query.trim()) data = await read('@'+trigger.query,() => scan(trigger.query));
       if (!Array.isArray(data?.items) || data.success === false) throw unavailable();
@@ -85,9 +86,9 @@ export class TaskInputActions {
     }
     const commands = await read('slash',async () => {
       const [builtin,skills,desktop] = await Promise.all([
-        this.call('maker:list-agent-commands',[agent,{sessionId:this.task}]),this.call('maker:list-agent-skills',[agent,{workingDir:dir,sessionId:this.task,forceReload:false}]),
+        agent === 'acp' ? Promise.resolve(undefined) : this.call('maker:list-agent-commands',[agent,{sessionId:this.task}]),this.call('maker:list-agent-skills',[agent,{workingDir:dir,sessionId:this.task,forceReload:false}]),
         this.call('maker:list-desktop-commands',[]).catch(() => undefined)]);
-      if (builtin?.success === false && skills?.success === false) throw unavailable();
+      if ((agent === 'acp' || builtin?.success === false) && skills?.success === false) throw unavailable();
       return mergeSlashCommands(list(builtin?.commands),list(skills?.skills),filterMobileDesktopCommands(list(desktop?.commands)));
     });
     this.ws.slashCommands = commands;
@@ -203,11 +204,17 @@ export class TaskInputActions {
   }
   async moveQueue(id,action) {
     this.queueAllowed(id,action);
-    const row = this.queued(id), order = this.ws.queuedItems.map(r => r.clientId);
+    const row = this.queued(id);
     if (action === 'up' || action === 'down') {
-      const target = order.indexOf(id)+(action === 'up' ? -1 : 1);
-      if (target<0 || target>=order.length) throw unavailable();
-      await this.call('maker:input:move',[this.task,id,target]);
+      const queue = this.ws.queuedItems;
+      const target = queueMoveTargetIndex(queue.indexOf(row),queue.length,action);
+      if (target === null) throw unavailable();
+      const anchor = queueMoveAnchor(queue,id,target);
+      try {
+        await this.call('maker:input:move',[this.task,id,target,...(anchor ? [anchor] : [])]);
+      } catch (error) {
+        if (!error.queueMoveAnchorStale) throw error;
+      }
     } else if (action === 'remove') await this.call('maker:input:remove',[this.task,id]);
     else if (action === 'steer') {
       if (!this.ws.state.running) throw unavailable();

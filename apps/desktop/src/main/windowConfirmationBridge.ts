@@ -75,6 +75,13 @@ export class WindowDecisionBridge<T, TResult> {
     return true;
   }
 
+  cancelRequest(requesterId: number, requestId: string): boolean {
+    const entry = this.pending.get(requestId);
+    if (!entry || entry.target.id !== requesterId) return false;
+    this.settle(requestId, this.cancelResult);
+    return true;
+  }
+
   cancelRequester(requesterId: number): void {
     for (const [id, entry] of [...this.pending])
       if (entry.target.id === requesterId) this.settle(id, this.cancelResult);

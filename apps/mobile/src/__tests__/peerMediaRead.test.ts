@@ -155,3 +155,95 @@ it('returns to ticketed reads once after reconnecting to an older host with the 
   expect(fetch).toHaveBeenCalledTimes(1);
   read.close();
 });
+
+it('prioritizes demand over lookahead and serves verified data again across a seek', async () => {
+  const { first, data, reply } = sample(12);
+  const uninstall = installPeerStreamTransport(() => true, () => 'relay');
+  const fetch = vi.fn(async ({ start, end }: FilePeerRange, _signal: AbortSignal, _background?: boolean) => reply(start, end));
+  const read = createPlaybackReader('mac', first, 1, () => true, fetch)!;
+  try {
+    await read(HEAD, HEAD + BLOCK - 1);
+    expect(fetch.mock.calls.map(row => row[2])).toEqual([false, true]);
+    await read(HEAD + BLOCK * 8, HEAD + BLOCK * 8 + 9);
+    expect(fetch.mock.calls[2]![2]).toBe(false);
+    expect((await read(HEAD, HEAD + 19))!).toEqual(new Uint8Array(data.subarray(HEAD, HEAD + 20)));
+    expect(fetch).toHaveBeenCalledTimes(3);
+  } finally { read.close(); uninstall(); }
+  await expect(read(HEAD, HEAD + 10)).rejects.toThrow('FILE_PEER_CANCELLED');
+});
+
+it('bounds replay and refuses to splice original bytes into a rendition', async () => {
+  const { first, fetch } = sample(17);
+  const read = createPlaybackReader('mac', first, 1, () => true, fetch)!;
+  try {
+    for (let i = 0; i < 15; i++) await read(HEAD + BLOCK * i, HEAD + BLOCK * i + 1);
+    await read(HEAD, HEAD + 1);
+    expect(fetch).toHaveBeenCalledTimes(15);
+    await read(HEAD + BLOCK * 2, HEAD + BLOCK * 2 + 1);
+    expect(fetch).toHaveBeenCalledTimes(16);
+  } finally { read.close(); }
+  const preview = createPlaybackReader('mac', { ...first, playbackPreview: 'mobile' }, 1, () => true, fetch)!;
+  try { await expect(preview(HEAD, HEAD + 1)).rejects.toThrow('FILE_PEER_CHANGED'); }
+  finally { preview.close(); }
+});
+
+it('allows the next seek request to share a short range once it has been sent', async () => {
+  const { first, reply } = sample();
+  const off = installPeerStreamTransport(() => true, () => 'relay');
+  const result = Promise.withResolvers<ReturnType<typeof reply>>();
+  const fetch = vi.fn((_range: FilePeerRange, _signal: AbortSignal, _background?: boolean, dispatched?: () => void) => {
+    dispatched?.();
+    return result.promise;
+  });
+  const read = createPlaybackReader('mac', first, 1, () => true, fetch)!;
+  try {
+    const controller = new AbortController();
+    const probe = read(HEAD + 2048, HEAD + 4095, controller.signal);
+    controller.abort();
+    const next = read(HEAD + 5120, HEAD + 5200);
+    expect(fetch).toHaveBeenCalledOnce();
+    result.resolve(reply(HEAD, HEAD + BLOCK - 1));
+    await expect(probe).rejects.toThrow('FILE_PEER_CANCELLED');
+    expect(await next).toHaveLength(81);
+  } finally { read.close(); off(); }
+});
+
+it('keeps download cache fills in the background without prefetching or cancelling playback reads', async () => {
+  const { first, reply } = sample(10);
+  const off = installPeerStreamTransport(() => true, () => 'relay');
+  const fetch = vi.fn(async ({ start, end }: FilePeerRange, _signal: AbortSignal, _background?: boolean) => reply(start, end));
+  const read = createPlaybackReader('mac', first, 1, () => true, fetch)!;
+  try {
+    await read(HEAD, HEAD + BLOCK - 1);
+    await read(HEAD + 7 * BLOCK, HEAD + 8 * BLOCK - 1, undefined, undefined, true);
+    expect(fetch.mock.calls.map(([range, , background]) => [range.start, background])).toEqual([
+      [HEAD, false], [HEAD + BLOCK, true], [HEAD + 7 * BLOCK, true],
+    ]);
+    expect(fetch.mock.calls[1][1].aborted).toBe(false);
+  } finally { read.close(); off(); }
+});
+
+it.each(['ahead', 'download'])('promotes a queued %s block without a second fetch', async mode => {
+  const { first, reply } = sample();
+  const uninstall = installPeerStreamTransport(() => true, () => 'relay');
+  const offset = mode === 'ahead' ? HEAD + BLOCK : HEAD;
+  let deliver!: () => void;
+  const pending = new Promise<void>(done => { deliver = done; });
+  const fetch = vi.fn(async ({ start, end }: FilePeerRange, _signal: AbortSignal, _background?: boolean,
+    _dispatched?: () => void, _demand?: () => boolean) => {
+    if (start === offset) await pending;
+    return reply(start, end);
+  });
+  const read = createPlaybackReader('mac', first, 1, () => true, fetch)!;
+  const download = mode === 'download' ? read(offset, offset + BLOCK - 1, undefined, undefined, true) : undefined;
+  if (!download) await read(HEAD, HEAD + BLOCK - 1);
+  const called = fetch.mock.calls.find(([r]) => r.start === offset)!;
+  const before = called[4]?.();
+  const playback = read(offset, offset + 10);
+  const promoted = called[4]?.();
+  deliver();
+  await Promise.all([download, playback]);
+  read.close(); uninstall();
+  expect(fetch.mock.calls.filter(([r]) => r.start === offset)).toHaveLength(1);
+  expect([before, promoted]).toEqual([false, true]);
+});

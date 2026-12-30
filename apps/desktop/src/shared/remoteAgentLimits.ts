@@ -3,6 +3,8 @@ import { sharedTaskRecoveryReason } from './sharedTaskRecovery.js';
 export interface RemoteAgentLimits {
   perDevice: number;
   total: number;
+  ownerPerDevice?: number;
+  ownerTotal?: number;
   idleMinutes?: number;
   guestHomeRetentionEnabled?: boolean;
   guestHomeRetentionDays?: number;
@@ -42,6 +44,10 @@ export function effectiveGuestHomeRetentionDays(
 export function isRemoteAgentLimits(value: unknown): value is RemoteAgentLimits {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as RemoteAgentLimits;
+  if (v.ownerPerDevice !== undefined && (!Number.isInteger(v.ownerPerDevice) || v.ownerPerDevice < 1 || v.ownerPerDevice > REMOTE_AGENT_LIMIT_MAX)) return false;
+  if (v.ownerTotal !== undefined && (!Number.isInteger(v.ownerTotal) || v.ownerTotal < 1 || v.ownerTotal > REMOTE_AGENT_LIMIT_MAX)) return false;
+  if (v.ownerPerDevice !== undefined && v.ownerTotal !== undefined && v.ownerPerDevice > v.ownerTotal) return false;
+  if (v.ownerPerDevice !== undefined && v.ownerTotal === undefined && v.ownerPerDevice > v.total) return false;
   if (v.guestHomeRetentionEnabled !== undefined && typeof v.guestHomeRetentionEnabled !== 'boolean') return false;
   if (v.guestHomeRetentionDays !== undefined && !isGuestHomeRetentionDaysSetting(v.guestHomeRetentionDays)) return false;
   if (v.guestHomeRetentionEnabled === true && !isGuestHomeRetentionDays(v.guestHomeRetentionDays)) return false;
@@ -54,6 +60,7 @@ export function isRemoteAgentLimitsPatch(value: unknown): value is Partial<Remot
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const entries = Object.entries(value);
   return entries.length > 0 && entries.every(([key, limit]) => {
+    if (key === 'ownerPerDevice' || key === 'ownerTotal') return Number.isInteger(limit) && limit >= 1 && limit <= REMOTE_AGENT_LIMIT_MAX;
     if (key === 'idleMinutes') return isIdleMinutes(limit);
     if (key === 'guestHomeRetentionEnabled') return typeof limit === 'boolean';
     if (key === 'guestHomeRetentionDays') return isGuestHomeRetentionDaysSetting(limit);

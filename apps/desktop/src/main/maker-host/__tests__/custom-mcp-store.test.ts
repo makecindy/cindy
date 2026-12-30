@@ -227,6 +227,18 @@ describe('custom-mcp-store CRUD', () => {
     expect(await getCustomMcpServer('mytools')).toBeNull();
   });
 
+  it('create runs the caller admission again right before the insert and leaves no row when it fails', async () => {
+    mountDb();
+    let calls = 0;
+    const admit = () => {
+      calls++;
+      if (calls > 1) throw new Error('setup admission lost');
+    };
+    await expect(createCustomMcpServer(valid, undefined, admit)).rejects.toThrow('setup admission lost');
+    expect(calls).toBe(2);
+    expect(await listCustomMcpServers()).toEqual([]);
+  });
+
   it('update returns null when row absent', async () => {
     mountDb();
     expect(await updateCustomMcpServer('ghost', valid)).toBeNull();

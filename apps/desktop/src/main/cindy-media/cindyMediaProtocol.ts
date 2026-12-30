@@ -1,13 +1,71 @@
 import { protocol, type CustomScheme } from 'electron';
+import { planUploadImageResize } from '@cindy/maker-shared/upload-image-resize';
+import { USER_IMAGE_TILE_HEIGHTS, USER_IMAGE_TILE_MIN_RATIO } from '@cindy/maker-shared/user-image-strip';
 
+import { COMPOSER_IMAGE_PREVIEW_LONG_EDGE, composerImagePreviewSource, LONG_IMAGE_RATIO } from '../../shared/composerImagePreview';
+import { probeImageSize } from '../cindy-brain/imageProbe';
+import { createImagePreviewCache, THUMB_INPUT_MAX_BYTES, type ChatThumbnailRenderer } from '../device-link/chatThumbnail';
+import { createComposerPreviewRenderer } from './composerPreviewClient';
+import { hdrTransferOf, readPngHdrChunks } from '../hdrAvatarToSdr';
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
 import { buildRangedFileResponse, buildRangedMediaResponse } from './rangeResponse';
+import { restrictSvg } from './svgDocument';
 import { createLogger } from '../logger';
 
 const log = createLogger('cindyMediaProtocol');
 
 const SCHEME = 'cindy-media';
+const MAX_ACTIVE_PREVIEWS = 2;
+
+async function readComposerPreview(
+  source: string,
+  stale: () => boolean,
+  render: ChatThumbnailRenderer<Buffer>,
+  cache: ReturnType<typeof createImagePreviewCache>,
+  cacheKey: string,
+) {
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    const { file } = await blobStore.openBlobFile(source);
+    await file.close();
+    return { buffer: cached, mimeType: 'image/webp' };
+  }
+  const original = await blobStore.readFile(source);
+  if (stale()) return null;
+  const { buffer, mimeType } = original;
+  if (buffer.length > THUMB_INPUT_MAX_BYTES) return original;
+  const size = probeImageSize(buffer);
+  if (!size) return original;
+  const target = planUploadImageResize(size.width, size.height, {
+    maxLongEdge: COMPOSER_IMAGE_PREVIEW_LONG_EDGE,
+    minShortEdge: USER_IMAGE_TILE_HEIGHTS.one * 2,
+    maxPixels: 1024 * 1024,
+    hardMaxLongEdge: 8192,
+  });
+  if (!target) return original;
+  if (mimeType === 'image/png') {
+    const { animated, cicp } = readPngHdrChunks(buffer);
+    if (animated || hdrTransferOf(cicp)) return original;
+  }
+  const ratio = Math.min(size.width, size.height) / Math.max(size.width, size.height);
+  const previewRatio = Math.min(target.width, target.height) / target.longEdge;
+  const losesCrop = ratio < USER_IMAGE_TILE_MIN_RATIO && previewRatio >= USER_IMAGE_TILE_MIN_RATIO;
+  const losesHint = ratio < 1 / LONG_IMAGE_RATIO && previewRatio >= 1 / LONG_IMAGE_RATIO;
+  const maxEdge = losesCrop || losesHint ? target.longEdge + 1 : target.longEdge;
+  try {
+    const preview = await render(buffer, { maxEdge, mimeType, skipHdr: true });
+    if (stale()) return null;
+    if (preview) {
+      cache.set(cacheKey, preview);
+      return { buffer: preview, mimeType: 'image/webp' };
+    }
+  } catch {
+    log.warn('Composer image preview unavailable, using original image');
+  }
+  if (stale()) return null;
+  return buffer.byteLength ? original : blobStore.readFile(source);
+}
 
 export const cindyMediaSchemePrivilege: CustomScheme = {
   scheme: SCHEME,
@@ -21,9 +79,36 @@ export const cindyMediaSchemePrivilege: CustomScheme = {
   },
 };
 
-export function registerCindyMediaProtocolHandler(): void {
+export function registerCindyMediaProtocolHandler(render = createComposerPreviewRenderer()): void {
+  const cache = createImagePreviewCache();
+  let activePreviews = 0;
+  const waiting: Array<() => void> = [];
   protocol.handle(SCHEME, async (request) => {
     try {
+      const source = composerImagePreviewSource(request.url);
+      if (source) {
+        const blob = blobStore.parseBlobUrl(source);
+        if (!blob) return new Response(null, { status: 403 });
+        const root = blobStore.getBlobsRoot();
+        if (activePreviews < MAX_ACTIVE_PREVIEWS) activePreviews++;
+        else await new Promise<void>((resolve) => waiting.push(resolve));
+        try {
+          const stale = () => request.signal.aborted || blobStore.getBlobsRoot() !== root;
+          if (stale()) return new Response(null, { status: 403 });
+          const preview = await readComposerPreview(source, stale, render, cache, root + '\0' + source);
+          if (!preview || stale()) return new Response(null, { status: 403 });
+          void ledger.touchBlob(blob.hash);
+          return buildRangedMediaResponse({
+            ...preview,
+            rangeHeader: request.headers.get('range'),
+            cacheControl: 'public, max-age=31536000, immutable',
+          });
+        } finally {
+          const next = waiting.shift();
+          if (next) next();
+          else activePreviews--;
+        }
+      }
       if (blobStore.parseOrgSplashUrl(request.url)) {
         const { buffer, mimeType } = await blobStore.readOrgSplashFile(request.url);
         return buildRangedMediaResponse({
@@ -52,12 +137,12 @@ export function registerCindyMediaProtocolHandler(): void {
         ? await blobStore.readClientWallpaperFile(request.url)
         : await blobStore.readFile(request.url);
       if (parsed) void ledger.touchBlob(parsed.hash);
-      return buildRangedMediaResponse({
+      return restrictSvg(buildRangedMediaResponse({
         buffer,
         mimeType,
         rangeHeader: request.headers.get('range'),
         cacheControl: 'public, max-age=31536000, immutable',
-      });
+      }));
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       const msg = (err as Error)?.message ?? '';

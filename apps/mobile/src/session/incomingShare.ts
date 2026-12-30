@@ -790,8 +790,8 @@ export function selectIncomingShareUploadCandidates(
         name,
         size,
         mimeType: payload.contentMimeType?.trim() || payload.mimeType?.trim() || undefined,
-        resolve: async () => {
-          const resolved = await resolvePastedImageAsset(uri, index);
+        resolve: async (signal) => {
+          const resolved = await resolvePastedImageAsset(uri, index, { signal });
           return {
             uri: resolved.uri,
             name: replaceImageExtension(name),

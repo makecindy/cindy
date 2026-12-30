@@ -662,7 +662,7 @@ export function FeishuBotSettings({
       defaults={<ImBotDefaultsCard channel="feishu" appName={name} settingId={imBotSettings.feishu.id} />}
       chats={(
         <div id={imBotSettings.feishuGroups.targetId} className="scroll-mt-4">
-          <ImChatSettingsCard channel="feishu" />
+          <ImChatSettingsCard channel="feishu" companionId={replyTarget.companionBotId} />
         </div>
       )}
       more={(

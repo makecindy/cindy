@@ -1,4 +1,5 @@
-import * as Lark from '@larksuiteoapi/node-sdk';
+import type * as Lark from '@larksuiteoapi/node-sdk';
+import { getFeishuSdk, loadFeishuSdk } from './sdk.js';
 import { ConnectionRetry } from '../connectionRetry.js';
 
 import { ConflictDetector } from './conflictDetector.js';
@@ -18,6 +19,8 @@ import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
 
 const ws_SLOT = Symbol('feishu.ws');
+class DirectTopicUnavailableError extends Error {}
+
 function createWsState() {
   return {
     client: null as Lark.WSClient | null,
@@ -418,21 +421,37 @@ export async function start(
   opts: StartOptions = {},
 ): Promise<'connected' | 'conflict' | 'error'> {
   const scope = getScope();
-  scope.requestGuard?.assertCurrent();
+  const checkCurrent = () => {
+    scope.requestGuard?.assertCurrent();
+    opts.assertWritable?.();
+  };
+  checkCurrent();
   const log = getLog();
   log.info(
     `[feishu/wsClient] start requested reason=${opts.reason ?? 'unspecified'} announceLifecycle=${opts.announceLifecycle === false ? 'no' : 'yes'}`,
   );
   const pendingAccount = { appId: creds.appId, service: creds.service };
   S().pendingStartAccount = pendingAccount;
+  let sdk = getFeishuSdk();
   try {
+    if (!sdk) {
+      const generation = S().lifecycleGeneration;
+      sdk = await loadFeishuSdk();
+      if (S().pendingStartAccount !== pendingAccount) return 'error';
+      if (S().lifecycleGeneration !== generation) {
+        S().pendingStartAccount = null;
+        return 'error';
+      }
+      checkCurrent();
+    }
     if (S().client) {
       await stop({
         announceOffline: opts.announceLifecycle !== false,
         reason: `${opts.reason ?? 'start'}:replace-existing-client`,
       });
+      if (S().pendingStartAccount !== pendingAccount) return 'error';
     }
-    scope.requestGuard?.assertCurrent();
+    checkCurrent();
   } catch (err) {
     if (S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
     throw err;
@@ -455,16 +474,16 @@ export async function start(
   const sdkLogger = makeCapturingLogger(startDetector, startedGeneration, creds.appId);
   const httpInstance = scope.redactRestErrors || scope.requestGuard
     ? createFeishuRestHttp(
-        Lark.defaultHttpInstance as unknown as Lark.HttpInstance,
+        sdk.defaultHttpInstance as unknown as Lark.HttpInstance,
         { redactRestErrors: scope.redactRestErrors, requestGuard: scope.requestGuard },
       )
     : undefined;
-  const client = new Lark.WSClient({
+  const client = new sdk.WSClient({
     appId: creds.appId,
     appSecret: creds.appSecret,
-    domain: creds.service === 'lark' ? Lark.Domain.Lark : Lark.Domain.Feishu,
+    domain: creds.service === 'lark' ? sdk.Domain.Lark : sdk.Domain.Feishu,
     ...(httpInstance && { httpInstance }),
-    loggerLevel: Lark.LoggerLevel.info,
+    loggerLevel: sdk.LoggerLevel.info,
     autoReconnect: true,
     wsConfig: {
       pingTimeout: FEISHU_WS_PING_TIMEOUT_SECONDS,
@@ -494,7 +513,7 @@ export async function start(
 
   outbound.bindClient(creds);
 
-  const eventDispatcher = new Lark.EventDispatcher({}).register({
+  const eventDispatcher = new sdk.EventDispatcher({}).register({
     'im.message.receive_v1': async (data: unknown) => {
       await runInScope(scope, async () => {
         try {
@@ -505,6 +524,7 @@ export async function start(
             data as RawMessageEvent,
           );
         } catch (err) {
+          if (err instanceof DirectTopicUnavailableError) throw err;
           const msg = err instanceof Error ? err.message : String(err);
           log.error('[feishu/wsClient] handleIncomingMessage threw:', msg);
         }
@@ -568,6 +588,7 @@ export async function start(
 interface StartOptions {
   announceLifecycle?: boolean;
   reason?: string;
+  assertWritable?: () => void;
 }
 
 type ClosingSocket = { readyState: number };
@@ -1064,6 +1085,27 @@ async function processClaimedMessage(
     }
   }
 
+  const { root_id: root, thread_id: thread } = data.message ?? {};
+  let directScope: string | undefined;
+  const directTopics = getScope().directTopics;
+  if (!isGroup && senderIsOwner && directTopics && /^oc_[A-Za-z0-9_-]+$/.test(chatId)) {
+    const initial = !root && !thread && !parentMessageId;
+    const rootId = initial ? messageId : isFeishuTopicId(thread) ? root : undefined;
+    if (isFeishuMessageId(rootId) && (!initial || directTopics())) {
+      const key = 'feishu-root:' + rootId + ':' + chatId;
+      const lane = [botAppId, senderOpenId, key].join(':');
+      const route = storage.resolveDirectTopic(lane, rootId, initial);
+      if (route === 'unavailable') {
+        if (initial || directTopics() || storage.hasKnownDirectTopic(lane, rootId)) {
+          abandonInboundTurn(botAppId, messageId);
+          throw new DirectTopicUnavailableError('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
+        }
+      } else if (route === 'root') {
+        directScope = key;
+      }
+    }
+  }
+
   feishuEvents.emit('message', {
     channelName: 'feishu',
     invoked: isGroup,
@@ -1073,6 +1115,7 @@ async function processClaimedMessage(
           replyThread: { rootMessageId: data.message.root_id, threadId: data.message.thread_id,
           ...(data.message.parent_id ? { parentMessageId: data.message.parent_id } : {}) } }
       : {}),
+    ...(directScope ? { scopeKey: directScope } : {}),
     chatId,
     contextId: botAppId,
     messageId,
@@ -1082,6 +1125,8 @@ async function processClaimedMessage(
           speaker: { id: senderOpenId, name: '', isOwner: senderIsOwner },
         }
       : { verifiedOwnerRespondentId: senderOpenId }),
+    ...(incomingThreadId && isFeishuMessageId(parentMessageId) && parentMessageId !== messageId
+      ? { feishuTopicParentId: parentMessageId } : {}),
     ...(resolvedReply ? {
       replyContext: resolvedReply.replyContext,
       ...(resolvedReply.attachments?.length ? { feishuReplyAttachments: resolvedReply.attachments } : {}),
@@ -1111,13 +1156,17 @@ async function handleCardAction(data: unknown, generation: number, appId: string
     const event = parseCardAction({ raw: data });
     if (event) {
       const lane = outbound.resolveCardLane(event.messageId, event.chatId);
-      if (lane) {
+      if (lane?.startsWith('feishu-root:')) {
+        if (!event.actorIsOwner || !isActiveConnection(generation, appId)) return {};
+        event.scopeKey = lane;
+      } else if (lane) {
         event.senderId = lane;
         log.info(
           `[feishu/wsClient] card action sender normalized to lane ...${lane.slice(-8)}`,
         );
       }
       setImmediate(() => {
+        if (event.scopeKey && (!isActiveConnection(generation, appId) || !ownerGuard.check(event.senderId))) return;
         feishuEvents.emit('cardAction', event);
       });
       parsedOk = true;

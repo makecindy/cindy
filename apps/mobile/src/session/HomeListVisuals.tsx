@@ -1,10 +1,13 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Animated, Easing, Image, StyleSheet, View } from 'react-native';
 import { Archive, MessageSquare, UsersRound, RadioTower, Pencil, Puzzle } from 'lucide-react-native';
+import { LoopMotion } from '@/components/LoopMotion';
+import { breatheTrack, RUNNING_BREATH_CYCLE_MS, RUNNING_BREATH_TRACKS } from '@/components/loopMotionTracks';
 import { MobileVendorIcon } from '@/components/MobileVendorIcon';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { getCachedReduceMotionEnabled } from '@/hooks/useReduceMotion';
-import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useTheme, type ThemeColors } from '@/theme';
+import { useReadingThemedStyles, type ReadingLayout } from '@/theme/useReadingStyles';
 import { spacing, radius, typeScale, lineHeight, fontWeight, iconSize, iconStroke, motionDuration, motionEasing } from '@/theme/tokens';
 import { sessionAgentRunsOnOtherComputer } from './sessionAgentSwitch';
 import { useTranslation } from 'react-i18next';
@@ -18,6 +21,7 @@ import {
 import type { PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import type { RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { useRemoteResourceList } from './useRemoteResourceList';
+import { homeSessionRowMetrics, type HomeSessionRowMetrics } from './homeSessionRowMetrics';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 type PluginRoster = ReadonlyMap<string, { name: string; icon?: string }>;
@@ -68,8 +72,6 @@ function PluginSessionMark({ item, color }: { item: RemoteSessionListItem; color
         resizeMode="contain" source={{ uri: icon }} style={{ width: iconSize.lg, height: iconSize.lg }} />
     : <Puzzle accessibilityLabel={name} color={color} size={iconSize.lg} strokeWidth={iconStroke.thin} />;
 }
-export const HOME_SESSION_ROW_HEIGHT = 70;
-export const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;
 export { SESSION_ROW_LONG_PRESS_MS } from './sessionRowGestures';
 export function SessionStatusMark({
   identityIcon,
@@ -90,7 +92,7 @@ export function SessionStatusMark({
   running: boolean;
   showDraftIndicator: boolean;
 }) {
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { colors } = useTheme();
   const archived = item.session.status === 'archived';
   const showArchivedIcon = archived && !suppressArchivedIcon;
@@ -160,6 +162,7 @@ const PROJECT_RING_HALF_CYCLE_MS = 900;
 const PROJECT_RING_MIN_OPACITY = 0.22;
 const PROJECT_RING_MAX_OPACITY = 0.85;
 const PROJECT_RING_STATIC_OPACITY = 0.65;
+const PROJECT_RING_TRACKS = [breatheTrack(PROJECT_RING_MIN_OPACITY, PROJECT_RING_MAX_OPACITY)];
 
 const PROJECT_RING_ENTER_SCALE = 1.14;
 const projectRingEnterEasing = Easing.bezier(...motionEasing.out);
@@ -167,13 +170,10 @@ const projectRingExitEasing = Easing.bezier(...motionEasing.in);
 
 function ProjectIconRunningRing({ children, running }: { children: ReactNode; running: boolean }) {
   const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
-  const animate = useLoopingAnimation(running);
-  const opacity = useRef(
-    new Animated.Value(running ? (animate ? PROJECT_RING_MIN_OPACITY : PROJECT_RING_STATIC_OPACITY) : 0),
-  ).current;
+  const styles = useReadingThemedStyles(makeStyles);
   const presence = useRef(new Animated.Value(running ? 1 : 0)).current;
   const [ringMounted, setRingMounted] = useState(running);
+  const animate = useLoopingAnimation(running || ringMounted);
   const firstRun = useRef(true);
 
   useEffect(() => {
@@ -212,38 +212,6 @@ function ProjectIconRunningRing({ children, running }: { children: ReactNode; ru
     });
   }, [presence, running]);
 
-  useEffect(() => {
-    opacity.stopAnimation();
-    if (!running) {
-      return;
-    }
-    if (!animate) {
-      opacity.setValue(PROJECT_RING_STATIC_OPACITY);
-      return;
-    }
-    opacity.setValue(PROJECT_RING_MIN_OPACITY);
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, {
-          duration: PROJECT_RING_HALF_CYCLE_MS,
-          easing: Easing.inOut(Easing.ease),
-          toValue: PROJECT_RING_MAX_OPACITY,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacity, {
-          duration: PROJECT_RING_HALF_CYCLE_MS,
-          easing: Easing.inOut(Easing.ease),
-          toValue: PROJECT_RING_MIN_OPACITY,
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => {
-      loop.stop();
-    };
-  }, [animate, opacity, running]);
-
   return (
     <View style={styles.projectRingContainer}>
       {running || ringMounted ? (
@@ -262,11 +230,12 @@ function ProjectIconRunningRing({ children, running }: { children: ReactNode; ru
             },
           ]}
         >
-          <Animated.View
-            style={[
-              styles.projectRingBorder,
-              { borderColor: colors.statusAccent, opacity },
-            ]}
+          <LoopMotion
+            duration={PROJECT_RING_HALF_CYCLE_MS * 2}
+            playing={animate}
+            restStyle={{ opacity: PROJECT_RING_STATIC_OPACITY }}
+            style={[styles.projectRingBorder, { borderColor: colors.statusAccent }]}
+            tracks={PROJECT_RING_TRACKS}
           />
         </Animated.View>
       ) : null}
@@ -275,42 +244,9 @@ function ProjectIconRunningRing({ children, running }: { children: ReactNode; ru
   );
 }
 
-const RUNNING_BREATH_HALF_CYCLE_MS = 750;
-const RUNNING_BREATH_MIN_OPACITY = 0.3;
-
 export function SessionStatusPulse({ children, running }: { children: ReactNode; running: boolean }) {
   const animate = useLoopingAnimation(running);
-  const opacity = useRef(new Animated.Value(animate ? RUNNING_BREATH_MIN_OPACITY : 1)).current;
-  useEffect(() => {
-    opacity.stopAnimation();
-    if (!animate) {
-      opacity.setValue(1);
-      return;
-    }
-    opacity.setValue(RUNNING_BREATH_MIN_OPACITY);
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, {
-          duration: RUNNING_BREATH_HALF_CYCLE_MS,
-          easing: Easing.inOut(Easing.ease),
-          toValue: 1,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacity, {
-          duration: RUNNING_BREATH_HALF_CYCLE_MS,
-          easing: Easing.inOut(Easing.ease),
-          toValue: RUNNING_BREATH_MIN_OPACITY,
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => {
-      loop.stop();
-    };
-  }, [animate, opacity]);
-
-  return <Animated.View style={{ opacity }}>{children}</Animated.View>;
+  return <LoopMotion duration={RUNNING_BREATH_CYCLE_MS} playing={animate} tracks={RUNNING_BREATH_TRACKS}>{children}</LoopMotion>;
 }
 
 
@@ -321,22 +257,30 @@ function isClaudeCodeAgentKind(agentKind: string): boolean {
   return agentKind === 'cc' || agentKind === 'claude-code';
 }
 
-export const homeListStyles = (colors: ThemeColors, listSurface: string = colors.surface) => StyleSheet.create({
+export const homeListStyles = (colors: ThemeColors, reading: ReadingLayout, listSurface: string = colors.surface) =>
+  makeHomeListStyles(colors, reading, homeSessionRowMetrics(reading), listSurface);
+
+const makeHomeListStyles = (
+  colors: ThemeColors,
+  reading: ReadingLayout,
+  row: HomeSessionRowMetrics,
+  listSurface: string,
+) => StyleSheet.create({
   sessionListRow: {
     alignItems: 'stretch',
     backgroundColor: listSurface,
     flexDirection: 'row',
     gap: spacing.md,
-    height: HOME_SESSION_ROW_HEIGHT,
+    height: row.height,
     paddingLeft: spacing.md,
   },
   sessionListRowSingleLine: {
-    height: HOME_SESSION_SINGLE_LINE_ROW_HEIGHT,
+    height: row.singleLineHeight,
   },
   sessionIconCell: {
     alignItems: 'center',
     justifyContent: 'flex-start',
-    paddingTop: 15,
+    paddingTop: row.iconTop,
     width: 24,
   },
   sessionIconCellSingleLine: {
@@ -369,9 +313,9 @@ export const homeListStyles = (colors: ThemeColors, listSurface: string = colors
     flex: 1,
     justifyContent: 'center',
     minWidth: 0,
-    paddingBottom: 6,
+    paddingBottom: row.verticalPadding,
     paddingRight: spacing.lg,
-    paddingTop: 6,
+    paddingTop: row.verticalPadding,
   },
   sessionListContentNoDivider: {
     borderBottomWidth: 0,
@@ -380,7 +324,7 @@ export const homeListStyles = (colors: ThemeColors, listSurface: string = colors
     alignItems: 'center',
     flexDirection: 'row',
     gap: spacing.sm,
-    minHeight: lineHeight.listTitle,
+    minHeight: reading.scale(lineHeight.listTitle),
   },
   sessionStatusMark: {
     alignItems: 'center',
@@ -421,7 +365,7 @@ export const homeListStyles = (colors: ThemeColors, listSurface: string = colors
     alignItems: 'center',
     flexDirection: 'row',
     gap: spacing.sm,
-    minHeight: lineHeight.bodySmall,
+    minHeight: reading.scale(lineHeight.bodySmall),
   },
   sessionPreview: {
     color: colors.textSecondary,
@@ -436,7 +380,7 @@ export const homeListStyles = (colors: ThemeColors, listSurface: string = colors
     flexDirection: 'row',
     gap: spacing.sm,
     justifyContent: 'flex-end',
-    minHeight: lineHeight.bodySmall,
+    minHeight: reading.scale(lineHeight.bodySmall),
   },
   sessionInlineIcons: {
     alignItems: 'center',

@@ -10,9 +10,9 @@ export type GuardedNavigationAction = (
   href: Href,
   navigation: ReturnType<typeof useActionNavigation>,
   onAccepted?: () => void,
-) => void;
+) => boolean | void;
 
-export function useGuardedPush(navigate?: GuardedNavigationAction): (href: Href, onAccepted?: () => void) => void {
+export function useGuardedPush(navigate?: GuardedNavigationAction): (href: Href, onAccepted?: () => void) => boolean | void {
   const router = useRouter();
   const navigation = useActionNavigation();
   useEffect(() => {
@@ -28,14 +28,17 @@ export function useGuardedPush(navigate?: GuardedNavigationAction): (href: Href,
     onFocus();
   }, [onFocus]));
   return useCallback((href: Href, onAccepted?: () => void) => {
-    if (navigation.isFocused() === false) return;
-    if (!forwardNavigationLock.shouldAllow(navigationTargetKey(href))) return;
-    if (navigate) navigate(href, navigation, onAccepted);
-    else {
-      router.push(href);
-      onAccepted?.();
-    }
+    if (navigation.isFocused() === false) return false;
+    if (!forwardNavigationLock.shouldAllow(navigationTargetKey(href))) return false;
+    if (navigate) return navigate(href, navigation, onAccepted);
+    router.push(href);
+    onAccepted?.();
   }, [navigation, router, navigate]);
+}
+
+export function useNavigationReady(): () => boolean {
+  const navigation = useActionNavigation();
+  return useCallback(() => navigation.isFocused() !== false && !forwardNavigationLock.held(), [navigation]);
 }
 
 function useActionNavigation() {

@@ -1,5 +1,7 @@
 import type { PerformanceTraceEvent } from '../../shared/performanceTrace';
 
+const wallClockAt = (startTime: number) => Date.now() - (performance.now() - startTime);
+
 export function installPerformanceTraceProbe(
   send: (events: PerformanceTraceEvent[]) => void,
 ): () => void {
@@ -27,7 +29,7 @@ export function installPerformanceTraceProbe(
   observe('longtask', (entries) => {
     for (const entry of entries)
       record({
-        at: performance.timeOrigin + entry.startTime,
+        at: wallClockAt(entry.startTime),
         kind: 'long-task',
         label: 'main-thread',
         durationMs: entry.duration,
@@ -38,7 +40,7 @@ export function installPerformanceTraceProbe(
       if (['click', 'pointerdown', 'keydown'].includes(entry.name)) {
         const timing = entry as PerformanceEventTiming;
         record({
-          at: performance.timeOrigin + entry.startTime,
+          at: wallClockAt(entry.startTime),
           kind: 'input',
           label: entry.name,
           durationMs: entry.duration,

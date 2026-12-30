@@ -346,6 +346,27 @@ describe('workspaceKind 在复活 / upsert 冲突时的归属', () => {
   });
 });
 
+describe('清空上下文时丢弃列表计数缓存', () => {
+  it('三条清空路径都让下一次列表读取按清空触发器删除后的真实条数重新计数', async () => {
+    const { clearContext, resetSessionToDefaults } = await import('../sessionRepo');
+    const created = await repo().createSession('bot1', 'u1');
+    const seed = () => db.update(sessions).set({ listPreview: 'old', listMessageCount: 4 }).where(eq(sessions.id, created.id));
+    const cached = async () => (await db.select().from(sessions).where(eq(sessions.id, created.id)))[0]!;
+
+    await seed();
+    await clearContext(created.id);
+    expect(await cached()).toMatchObject({ listPreview: null, listMessageCount: null });
+
+    await seed();
+    await switchSessionWorkingDir(created.id, PROJECT_DIR, 'project');
+    expect(await cached()).toMatchObject({ listPreview: null, listMessageCount: null });
+
+    await seed();
+    await resetSessionToDefaults(created.id, {} as ImOrchestratorConfig, undefined, 'telegram');
+    expect(await cached()).toMatchObject({ listPreview: null, listMessageCount: null });
+  });
+});
+
 describe('新任务写库前复核账号代次', () => {
   it('准入后等锁期间换了账号: 抛错且不写库', async () => {
     const { openSession } = await import('../../../localDb/sessionOpening');

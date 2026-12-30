@@ -42,7 +42,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
     terminal: { call: success },
     files: { call: success },
     storage: { call: success },
-    hostServices: { list: success },
+    hostServices: { list: success, listDevices: async () => ({ devices: [], crossDeviceAvailable: true }) },
     subscriptionUsage: { read: success, readSession: success },
     providerReads: { call: success },
     providerSharing: { call: success },

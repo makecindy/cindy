@@ -27,7 +27,7 @@ export interface GroupThreadWritePorts {
   publicMemberName(member: Member, members: Member[]): string;
   attachmentName(block: Message['content'][number]): string;
   changed(room: string): void;
-  resolveReply(room: string, mentions: BotGroupMention, root: string, snapshot: Room | undefined, quoteId?: string): Promise<{ recipients: string[]; quote?: BotGroupQuoteView }>;
+  resolveReply(room: string, mentions: BotGroupMention, root: string, snapshot: Room | undefined, quoteId?: string, skipRootAuthorInference?: boolean): Promise<{ recipients: string[]; quote?: BotGroupQuoteView }>;
   namedBroadcastMentions: ReturnType<typeof createChatGroupSend>['namedBroadcastMentions'];
   caps(): { supportsMemberMentionAll: boolean; supportsMentionAudiences: boolean; independentReplies: boolean };
   prepareAttachments?: BotGroupChatServiceDeps['prepareAttachments'];
@@ -114,6 +114,7 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
       mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()).max(100) }),
       quote: z.object({ messageId: id }).strict().optional(),
       attachments: z.array(z.unknown()).max(BOT_GROUP_ATTACHMENTS_MAX).optional(),
+      skipRootAuthorInference: z.boolean().optional(),
     }).refine(value => value.text.length > 0 || !!value.attachments?.length).parse(input);
     i.groupId = await resolveGroup(i.groupId);
     const key = JSON.stringify(i);
@@ -128,7 +129,7 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
       && (!deps.caps().supportsMentionAudiences || !(await recentSnapshot(i.groupId)).room.allow_mention_all_bots)) throw new Error('ALL_BOTS_MENTION_DISABLED');
     assertCurrent?.();
     const { recipients, quote } = post ? { recipients: post.body.mentions, quote: undefined }
-      : await resolveReply(i.groupId, i.mentions, i.rootId, snapshot?.room, i.quote?.messageId);
+      : await resolveReply(i.groupId, i.mentions, i.rootId, snapshot?.room, i.quote?.messageId, i.skipRootAuthorInference);
     assertCurrent?.();
     const prepared = !post && i.attachments?.length
       ? await deps.prepareAttachments?.({ groupId: i.groupId, attachments: i.attachments, ...(assertCurrent && { assertCurrent }) }) : undefined;

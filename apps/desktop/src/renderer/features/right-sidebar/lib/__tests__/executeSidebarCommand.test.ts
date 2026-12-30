@@ -12,6 +12,7 @@ vi.mock('../../store', () => ({
   })),
 }));
 vi.mock('../openInSidebarBrowser', () => ({
+  openPluginPreviewInSidebar: vi.fn(async () => 'opened'),
   openUrlInSidebarBrowser: vi.fn(async () => undefined),
 }));
 vi.mock('../openPluginTaskTab', () => ({
@@ -26,6 +27,7 @@ vi.mock('../openInSidebarFileBrowser', () => ({
 vi.mock('../openSubagentsTab', () => ({
   openSubagentsTab: vi.fn(async () => undefined),
 }));
+vi.mock('../openMediaPreview', () => ({ openMediaPreview: vi.fn(async () => true) }));
 vi.mock('../../plugins/orca-workers/actions', () => ({
   ensureOrcaWorkersTab: vi.fn(async () => undefined),
   closeOrcaWorkersTabAfterTeamEnd: vi.fn(async () => undefined),
@@ -44,8 +46,9 @@ import {
   openExternalFileInSidebarFileBrowser,
   openFileInSidebarFileBrowser,
 } from '../openInSidebarFileBrowser';
-import { openUrlInSidebarBrowser } from '../openInSidebarBrowser';
+import { openPluginPreviewInSidebar, openUrlInSidebarBrowser } from '../openInSidebarBrowser';
 import { openSubagentsTab } from '../openSubagentsTab';
+import { openMediaPreview } from '../openMediaPreview';
 
 describe('executeSidebarCommand', () => {
   const getContext = vi.fn();
@@ -59,6 +62,12 @@ describe('executeSidebarCommand', () => {
     await executeSidebarCommand({ type: 'open-plugin-view', instanceId: 'sim', resourceViewId: 'board', resourceInput: { selected: 'one' } });
     expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, { selected: 'one' });
     expect(ensureHydrated).not.toHaveBeenCalled();
+  });
+
+  it('hands the selected frame to the detached sidebar without routing it back', async () => {
+    const preview = { kind: 'video' as const, name: 'clip.mp4', src: 'cindy-media://blobs/clip.mp4', time: 2.5 };
+    await executeSidebarCommand({ type: 'open-media-preview', sessionId: 's1', preview });
+    expect(openMediaPreview).toHaveBeenCalledExactlyOnceWith('s1', preview, true);
   });
 
   it.each([true, false, undefined])('preserves plugin task intent, defaulting old commands to passive: %s', async (userInitiated) => {
@@ -76,9 +85,20 @@ describe('executeSidebarCommand', () => {
   it('passes plugin preview reuse through the detached command executor', async () => {
     const pluginPreview = { instanceId: 'sim', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, reuseExisting: true as const };
     await executeSidebarCommand({ type: 'open-web-browser', sessionId: 's1', url: 'https://example.com/', pluginPreview });
-    expect(openUrlInSidebarBrowser).toHaveBeenCalledWith('s1', 'https://example.com/', {
-      pluginPreview, userInitiated: false,
-    });
+    expect(openPluginPreviewInSidebar).toHaveBeenCalledWith('s1', 'https://example.com/', pluginPreview, { forwarded: true });
+  });
+
+  it('keeps the detached receiver context live through remote preview delivery', async () => {
+    const pluginPreview = { instanceId: 'sim', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, remoteCard: 'relay' as const };
+    let activeSession = 's1';
+    const deliver = vi.mocked(openPluginPreviewInSidebar);
+    await executeSidebarCommand({ type: 'open-web-browser', sessionId: 's1', url: 'http://127.0.0.1:5555/relay/', pluginPreview },
+      undefined, (sessionId) => sessionId === activeSession);
+    const delivery = deliver.mock.calls[0][3];
+    expect(delivery?.forwarded).toBe(true);
+    expect(delivery?.isCurrent?.()).toBe(true);
+    activeSession = 's2';
+    expect(delivery?.isCurrent?.()).toBe(false);
   });
 
   it('dispatches every command kind to the current renderer host implementation', async () => {

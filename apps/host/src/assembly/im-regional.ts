@@ -24,6 +24,7 @@ export interface ImRegionalStartupInput {
   current(): boolean;
   captureDocument: ImRegionalRuntimePorts['captureDocument'];
   sendToDocument: ImRegionalRuntimePorts['sendToDocument'];
+  canSendToDocument?: ImRegionalRuntimePorts['canSendToDocument'];
   offer?: ImRegionalAssemblyOffer;
 }
 
@@ -60,6 +61,7 @@ export function createImRegionalAssembly(ports: ImRegionalAssemblyPorts) {
           assertWritable: ports.assertWritable,
           captureDocument: input.captureDocument,
           sendToDocument: input.sendToDocument,
+          canSendToDocument: input.canSendToDocument,
           register: ports.register,
         }, offer);
         if (!center) {

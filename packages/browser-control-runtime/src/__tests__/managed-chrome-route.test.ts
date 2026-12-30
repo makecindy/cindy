@@ -11,10 +11,9 @@ import {
   isChromeReachable,
 } from '../_generated/extension/src/browser/chrome.js';
 import { startBrowserControlServiceFromConfig } from '../_generated/extension/src/browser/control-service.js';
-import { createWindowsChromeProxyGuard } from '../_generated/extension/src/browser/local-dispatch.runtime.js';
 import { refreshResolvedBrowserConfigFromDisk } from '../_generated/extension/src/browser/resolved-config-refresh.js';
 import { resolveProfile } from '../_generated/extension/src/browser/config.js';
-import { createBrowserControlRuntime } from '../runtime.js';
+import { createBrowserControlRuntime, createWindowsChromeProxyGuard } from '../index.js';
 import type { BrowserControlRequest } from '../types.js';
 import { setBrowserRuntimeConfig } from '../shim/runtime-config-snapshot.js';
 

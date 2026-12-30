@@ -1,0 +1,28 @@
+{
+  "base_resp": {
+    "status_code": 0,
+    "status_msg": "success"
+  },
+  "data": {
+    "audio": "https://speech-1300828900.cos.accelerate.myqcloud.com/speech/00000000-0000-4000-8000-000000000012.mp3",
+    "status": 2
+  },
+  "error": null,
+  "extra_info": {
+    "audio_length": 2700,
+    "audio_sample_rate": 32000,
+    "audio_size": 0,
+    "audio_format": "mp3",
+    "word_count": 10,
+    "usage_characters": 22
+  },
+  "id": "1000000001-minimax_speech_2_8_hd-0000000000000000000000000000000c-r00c00",
+  "request_id": "00000000-0000-4000-8000-000000000012",
+  "status": "completed",
+  "trace_id": "1000000001-minimax_speech_2_8_hd-0000000000000000000000000000000c-r00c00",
+  "usage": {
+    "chars": 22,
+    "total_tokens": 770,
+    "use_count": 0
+  }
+}

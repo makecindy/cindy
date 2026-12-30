@@ -8,6 +8,7 @@ export interface GroupHistoryAccessScope {
   lane: GroupHistorySearchLane | null;
   readImage?: (fileId: string) => Promise<Buffer | null>;
   readMessageImages?: (messageId: string) => Promise<import('@cindy/im').IMAttachment[]>;
+  readMessageFiles?: (messageId: string) => Promise<import('@cindy/im').FeishuDownloadResult>;
 }
 
 interface ActiveAccess {

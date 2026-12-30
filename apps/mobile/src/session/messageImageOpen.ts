@@ -19,8 +19,9 @@ export function startMessageMediaOpen(kind: 'image' | 'video', prefetch = false)
     resolveMs?: number;
   } = {};
   function record(stage: 'tap' | 'preview' | 'full' | 'left' | 'failed' | 'prefetch' | 'firstFrame') {
+    const abandoned = stage === 'left' && kind === 'video' && tap !== undefined && !played && !left;
     if (stage === 'left') left = true;
-    if (done || (stage === 'preview' && preview) || (stage === 'tap' && tap !== undefined)
+    if ((done && !abandoned) || (stage === 'preview' && preview) || (stage === 'tap' && tap !== undefined)
       || (stage === 'firstFrame' && firstFrame)) return;
     const elapsedMs = elapsed();
     if (stage === 'tap') tap = elapsedMs;

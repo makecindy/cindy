@@ -40,7 +40,7 @@ function isCoveredByGlobalOverlay(slot: HTMLElement, x: number, y: number): bool
   return false;
 }
 
-export interface UseNativePopupSurfaceResult extends UseBrowserWebviewResult {
+export interface UseNativePopupSurfaceResult extends Omit<UseBrowserWebviewResult, 'reuseNavigation'> {
   closed: boolean;
 }
 

@@ -13,9 +13,10 @@
 
 已接入的 Codex 子代理的 `will-model-request` 变换需要通过取回工具检查；旧插件未声明工具时，该子代理的变换不会生效，主线程保持原有行为。字段格式和回退条件见[控制节点说明](plugin-control-points.md)。
 
+**未声明 `command` 不会拒装**。排查「找不到入口」时，先区分插件页内面板、对话和其它入口，
+见[§2 桌面端首次使用](plugin-manifest.md)。仅靠面板或订阅工作的插件无需添加虚假工具来声明命令。
+
 - `id` 不合法(大写/下划线/超长)· 声明了 command 但没有 tools · command 与已装插件撞名
-  · **未声明 command**:不拒装,但插件页"使用"按钮禁用,用户无法通过插件页一键启用
-    或用 $command 点名;AI 工具调用不受影响(见 §2 说明)
 - `tools` 为空 · panel 详单缺少实际形态(既没有 html，也不是有效的 tab/停靠配置)
 - mainView.html 文件缺失/路径不安全、icon 不在系统图标白名单（可选 `preferredIcon` 供新版宿主识别，不认识时自动回退 `icon`）、open 不是 page / sidebar /
   window、side 不是四条边之一或在 open 非 sidebar 时声明、multiple 不是字面量 true
@@ -36,6 +37,7 @@
 - network 详单格式错(hosts 缺失/裸 TLD/纯数字 IP 且未写成合法 origin/通配不在最左；完整 origin 支持自定义端口，HTTP/WS 仅限字面量私网/回环与 localhost 且不注入凭证；secret 缺 inject、
   inject.format 没有 {value} 占位、inject.header 用了 Host/Cookie 等协议关键头、
   inject.hosts 不是 hosts 声明条目的子集、
+  inject 数组为空/超过 4 项/同一凭证内请求头重复、oidc-token 或 gh-cli 写成数组(旧版 Cindy 不认数组写法)、
   secret.source 不是 "user"/"login-email"/"oauth"/"gh-cli"/"oidc-token"、
   source:"login-email" 或 source:"oidc-token" 声明了 url 或 exchange、
   公共插件声明 source:"oidc-token" 却同时声明了 source:"login-email" 或使用共享托管子域作接收域名(personal 范围始终禁止 oidc-token)、

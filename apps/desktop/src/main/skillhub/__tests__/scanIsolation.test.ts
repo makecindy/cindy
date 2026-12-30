@@ -13,6 +13,18 @@ vi.mock('../registryReconciliation', () => ({ reconcileScannedInstall: () => { t
 import { scanAllSkills } from '../scanner';
 
 describe('Main scan isolation', () => {
+  it('does not project failed discovery or registry reads as an empty complete scan', async () => {
+    const maker = { listCustomizations: vi.fn()
+      .mockResolvedValueOnce({ items: [], errors: [{ message: 'partial' }] })
+      .mockResolvedValueOnce({ items: [], errors: [] }) };
+    const projectList = vi.fn();
+    await expect(scanAllSkills({ requireComplete: true }, maker, [], [], projectList)).rejects.toThrow('Incomplete Skill scan');
+    listAllInstalls.mockRejectedValueOnce(new Error('registry unavailable'));
+    await expect(scanAllSkills({ requireComplete: true }, maker, [], [], projectList)).rejects.toThrow('registry unavailable');
+    expect(projectList).not.toHaveBeenCalled();
+    listAllInstalls.mockClear();
+  });
+
   it('passes offline registry paths to the bounded projection without touching them on Main', async () => {
     const offline = path.join(os.tmpdir(), 'offline-volume', '.agents', 'skills', 'offline');
     const record = { skillName: 'offline', installPath: offline, entry: { version: '1' } };

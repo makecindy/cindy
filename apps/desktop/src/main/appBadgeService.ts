@@ -37,7 +37,10 @@ export {
 let getWindow: (() => BrowserWindow | null) | null = null;
 let onSessionAttentionMarked: ((sessionId: string) => void) | null = null;
 let onSessionManualUnreadMarked:
-  ((sessionId: string) => Promise<MarkSessionUnreadResult> | MarkSessionUnreadResult) | null = null;
+  ((
+    sessionId: string,
+    onMarked?: (result: MarkSessionUnreadResult) => void,
+  ) => Promise<MarkSessionUnreadResult> | MarkSessionUnreadResult) | null = null;
 let onListManualUnread: (() => string[]) | null = null;
 type SessionAttentionClearCallbackResult =
   | boolean
@@ -57,6 +60,7 @@ export interface AppBadgeServiceDeps {
   onSessionAttentionMarked?: (sessionId: string) => void;
   onSessionManualUnreadMarked?: (
     sessionId: string,
+    onMarked?: (result: MarkSessionUnreadResult) => void,
   ) => Promise<MarkSessionUnreadResult> | MarkSessionUnreadResult;
   onListManualUnread?: () => string[];
   onSessionAttentionCleared?: (
@@ -199,18 +203,31 @@ export function markSessionNeedsAttention(sessionId: string): void {
   }
 }
 
-export async function markSessionManualUnread(sessionId: string): Promise<MarkSessionUnreadResult> {
-  if (!sessionId || getActiveAppSession().dataOwnerId === null) return { marked: false };
-  const result = onSessionManualUnreadMarked
-    ? await onSessionManualUnreadMarked(sessionId)
-    : { marked: true };
-  if (!result.marked) return { marked: false };
+function applyManualUnreadBadgeAndBroadcast(
+  sessionId: string,
+  result: MarkSessionUnreadResult,
+): void {
   const before = attentionSessionIds.size;
   attentionSessionIds.add(sessionId);
   if (attentionSessionIds.size !== before) {
     if (projectedAttentionCount === null || !projectedSessionIds.has(sessionId)) applyBadge();
   }
   broadcastSessionAttentionMarked(sessionId, result.completionToken);
+}
+
+export async function markSessionManualUnread(sessionId: string): Promise<MarkSessionUnreadResult> {
+  if (!sessionId || getActiveAppSession().dataOwnerId === null) return { marked: false };
+  let notified = false;
+  const notifyMarked = (markedResult: MarkSessionUnreadResult) => {
+    if (notified || !markedResult.marked) return;
+    notified = true;
+    applyManualUnreadBadgeAndBroadcast(sessionId, markedResult);
+  };
+  const result = onSessionManualUnreadMarked
+    ? await onSessionManualUnreadMarked(sessionId, notifyMarked)
+    : { marked: true };
+  if (!result.marked) return { marked: false };
+  notifyMarked(result);
   return result;
 }
 

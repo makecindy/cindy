@@ -37,8 +37,17 @@ function media(label: string, audio = false) {
 function setup(options: { gpu: 'ok' | 'fail'; audio?: boolean }) {
   const gpuMedia = media('gpu');
   const gpuStop = vi.fn();
+  const gpuHold = vi.fn();
+  const gpuResume = vi.fn(async () => true);
+  const gpuRefresh = vi.fn();
   if (options.gpu === 'ok')
-    vi.mocked(gpuCaptureStream).mockResolvedValue({ stream: gpuMedia as any, stop: gpuStop, refresh: vi.fn() });
+    vi.mocked(gpuCaptureStream).mockResolvedValue({
+      stream: gpuMedia as any,
+      stop: gpuStop,
+      refresh: gpuRefresh,
+      hold: gpuHold,
+      resume: gpuResume,
+    });
   else vi.mocked(gpuCaptureStream).mockRejectedValue(new Error('DESKTOP_VIDEO_TIMEOUT'));
   const display = media('display', options.audio === true);
   const capture = vi.fn(async () => display);
@@ -117,6 +126,10 @@ function setup(options: { gpu: 'ok' | 'fail'; audio?: boolean }) {
     videoSender,
     gpuMedia,
     gpuStop,
+    gpuHold,
+    gpuResume,
+    gpuRefresh,
+    command,
     connection: (state: string) => {
       peer.connectionState = state;
       peer.onconnectionstatechange?.();
@@ -178,4 +191,25 @@ it('switches a live GPU stream to display capture on a fallback command', async 
   h.gpuFallback();
   await flush();
   expect(h.capture).toHaveBeenCalledTimes(1);
+});
+
+it('handles display-hold and display-swap on both GPU and getDisplayMedia capture paths', async () => {
+  const h = setup({ gpu: 'ok' });
+  await flush();
+  h.command({ id: 'hold-1', op: 'display-hold', lease: 'lease' });
+  expect(h.gpuHold).toHaveBeenCalledTimes(1);
+  h.command({ id: 'swap-gpu', op: 'display-swap', lease: 'lease', gpuCapture: true });
+  await flush();
+  expect(h.gpuResume).toHaveBeenCalledWith(120);
+  expect(h.gpuRefresh).toHaveBeenCalledTimes(1);
+  expect(h.api.reply).toHaveBeenCalledWith('swap-gpu', true);
+
+  h.gpuFallback();
+  await flush();
+  const nextMedia = media('display-2');
+  h.capture.mockResolvedValueOnce(nextMedia);
+  h.command({ id: 'swap-media', op: 'display-swap', lease: 'lease', sourceId: 'screen:2' });
+  await flush();
+  expect(h.videoSender.replaceTrack).toHaveBeenLastCalledWith(nextMedia.video);
+  expect(h.api.reply).toHaveBeenCalledWith('swap-media', true);
 });

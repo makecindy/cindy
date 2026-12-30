@@ -18,6 +18,7 @@ const auth = vi.hoisted(() => ({ apiFetch: null as unknown as ApiFetch, accountG
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), useMemo: (factory: () => unknown) => factory() }));
 vi.mock('@/device-link/agentNetSharing', () => ({ isMobileAgentNetPrivateOwnedTask: () => false, joinMobileAgentNetSharedTask: async () => null,
+  markMobileAgentNetOrdinaryOwnedTaskClosed: () => {},
   mobileAgentNetSharedTaskTransportBlocker: () => null, mobileAgentNetSharedTaskTransportPolicy: () => ({ relayEnforcesAgentNet: false, onlyEncrypted: false }),
   requestMobileAgentNetSharedTask: async () => null }));
 vi.mock('@/config/env', () => ({

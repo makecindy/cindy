@@ -8,7 +8,8 @@ import { GhostSetupCoordinator } from '../../../desktop/src/main/cindy-brain/gho
 import { GhostSetupInteractionBridge } from '../../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.js';
 import { withGhostOauthMutationLock } from '../../../desktop/src/main/cindy-brain/ghostOauthMutationLock.js';
 import { cancelActiveGhostOauthFlow } from '../../../desktop/src/main/cindy-brain/ghostOauthFlow.js';
-import { createGhostOauthBrokerClient } from '../../../desktop/src/main/cindy-brain/ghostOauthBroker.js';
+import { createGhostOauthBrokerClient, RELAYED_BROKER_ERROR_CODES } from '../../../desktop/src/main/cindy-brain/ghostOauthBroker.js';
+import { ghostOauthReconnectHintsFor } from '../../../desktop/src/main/cindy-brain/ghostOauthReconnectHints.js';
 import { parseOauthConnectSecretKey } from '../../../desktop/src/main/cindy-brain/ghostSetupStatus.js';
 import { mapGhostOauthConnectError } from '../../../desktop/src/main/cindy-brain/ghostOauthSetupError.js';
 import { executeGhostSetupInlineSubmission } from '../../../desktop/src/main/cindy-brain/ghostSetupInlineExecutorCore.js';
@@ -66,11 +67,17 @@ export function createHostPluginAuthorization(options: {
     const ghost = getGhost(id);
     return ghost ? installedGhostMutationTargetToken(ghost, owner) : null;
   };
+  let inFlightOps = 0;
+  async function trackOp<T>(work: () => Promise<T>): Promise<T> {
+    inFlightOps += 1;
+    try { return await work(); }
+    finally { inFlightOps -= 1; }
+  }
   function withMutationLock<T>(id: string, task: () => Promise<T> | T): Promise<T> {
     assertCurrent();
-    return withGhostOauthMutationLock(owner, id, root('ghost-install-state', '.oauth-locks', `${id}.lock`), () => {
+    return trackOp(() => withGhostOauthMutationLock(owner, id, root('ghost-install-state', '.oauth-locks', `${id}.lock`), () => {
       assertCurrent(); return task();
-    });
+    }));
   }
   const approvedSource = (id: string, ghost: InstalledGhost | null) => ghost?.enabled && ghost.approval?.state === 'approved'
     ? { instanceKey: id, name: ghost.manifest.name, manifest: ghost.manifest } : null;
@@ -96,7 +103,7 @@ export function createHostPluginAuthorization(options: {
       apiPost: (path, body) => {
         assertCurrent();
         if (held()) throw heldCredentialError(heldWhat);
-        return account.post('oauthBrokerApiBaseUrl', path, body);
+        return account.post('oauthBrokerApiBaseUrl', path, body, RELAYED_BROKER_ERROR_CODES);
       }, logger: log,
     }),
     resolveBrokerPublicUrl: brokerPublicUrl,
@@ -108,6 +115,7 @@ export function createHostPluginAuthorization(options: {
     },
     withMutationLock,
     isTokenBrokerAuthorized: identity.brokerAuthorized,
+    reconnectHints: () => current() ? ghostOauthReconnectHintsFor(root()) : null,
     onAccountConnected: ({ ghostId, secretKey }) => changed(ghostId, 'oauth', secretKey),
     onAccountStatusChanged: ({ ghostId, secretKey }) => changed(ghostId, 'oauth', secretKey), logger: log,
   });
@@ -134,7 +142,7 @@ export function createHostPluginAuthorization(options: {
     };
   };
   const connections = new GhostConnectionManager({ vault: {
-    read: secret.readGhostSecret, store: secret.storeGhostSecret, remove: secret.removeGhostSecret,
+    read: secret.readGhostSecret, readStrict: secret.readGhostSecretStrict, store: secret.storeGhostSecret, remove: secret.removeGhostSecret,
     revision: secret.revision,
     readTail: secret.readGhostSecretTail,
   } });
@@ -176,7 +184,7 @@ export function createHostPluginAuthorization(options: {
       return ghost ? { id: installedGhostStoragePart(ghost), name: ghost.manifest.name,
         ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}) } : null;
     },
-    executeAction: async args => {
+    executeAction: async args => trackOp(async () => {
       assertCurrent(); args.assertCurrent?.();
       const ghost = getGhost(args.ghostId);
       if (!ghost) return { ok: false, errorCode: 'TARGET_UNAVAILABLE' };
@@ -191,14 +199,14 @@ export function createHostPluginAuthorization(options: {
       });
       remote?.finish(result.ok);
       return result.ok ? { ok: true } : { ok: false, errorCode: mapGhostOauthConnectError(result.error) };
-    },
-    executeInlineAction: async args => {
+    }),
+    executeInlineAction: async args => trackOp(async () => {
       assertCurrent();
       return executeGhostSetupInlineSubmission({ translate: i18n.t, getAssessment: assess,
         getManifest: id => getGhost(id)?.manifest ?? null,
         storeSecret: (...secretArgs) => (held() ? false : secret.storeGhostSecret(...secretArgs)),
         emitChange: (id, key) => changed(id, 'secret', key), logger: log }, args);
-    },
+    }),
     timeoutMessage: () => i18n.t('newChat.pluginSetup.timeout'),
     cancelledMessage: () => i18n.t('newChat.pluginSetup.cancelled'), logger: log,
   });
@@ -213,51 +221,53 @@ export function createHostPluginAuthorization(options: {
   }
   return {
     oauth, oauthReadOnly, connections, connectionTokens, changes, target, assess, bridge, coordinator, withMutationLock, i18n,
-    async reuseCredential(id: string, payload: unknown, write: () => void, deliver: () => void) {
-      let committed = false;
-      function check() {
-        assertCurrent();
-        options.signal.throwIfAborted();
-        if (committed) return deliver();
-        write();
-        if (held()) throw new Error('PLUGIN_PROFILE_HELD');
-      }
-      check();
-      const ghost = getGhost(id);
-      if (!ghost || installedGhostStoragePart(ghost) !== id) throw new Error('PLUGIN_INSTANCE_CHANGED');
-      const reuse = createGhostReuseAccount({
-        find: getGhost, requireAvailable: check, withLock: withMutationLock,
-        saved: {
-          async reuse(...args) {
-            const result = await savedCredentialManager().reuse(...args);
-            committed = result.ok;
-            return result;
+    reuseCredential(id: string, payload: unknown, write: () => void, deliver: () => void) {
+      return trackOp(async () => {
+        let committed = false;
+        function check() {
+          assertCurrent();
+          options.signal.throwIfAborted();
+          if (committed) return deliver();
+          write();
+          if (held()) throw new Error('PLUGIN_PROFILE_HELD');
+        }
+        check();
+        const ghost = getGhost(id);
+        if (!ghost || installedGhostStoragePart(ghost) !== id) throw new Error('PLUGIN_INSTANCE_CHANGED');
+        const reuse = createGhostReuseAccount({
+          find: getGhost, requireAvailable: check, withLock: withMutationLock,
+          saved: {
+            async reuse(...args) {
+              const result = await savedCredentialManager().reuse(...args);
+              committed = result.ok;
+              return result;
+            },
+            disconnect(...args) {
+              check();
+              const result = savedCredentialManager().disconnect(...args);
+              committed = result.ok;
+              return result;
+            },
           },
-          disconnect(...args) {
-            check();
-            const result = savedCredentialManager().disconnect(...args);
-            committed = result.ok;
-            return result;
+          oauth: {
+            async reuseAccount(...args) {
+              const result = await oauth.reuseAccount(...args);
+              committed = result.ok;
+              return result;
+            },
+            listAccounts: oauth.listAccounts.bind(oauth),
+            disconnectAccount(...args) {
+              check();
+              committed = oauth.disconnectAccount(...args);
+              return committed;
+            },
           },
-        },
-        oauth: {
-          async reuseAccount(...args) {
-            const result = await oauth.reuseAccount(...args);
-            committed = result.ok;
-            return result;
-          },
-          listAccounts: oauth.listAccounts.bind(oauth),
-          disconnectAccount(...args) {
-            check();
-            committed = oauth.disconnectAccount(...args);
-            return committed;
-          },
-        },
-        notify(instance, change) { deliver(); changed(instance, change.source, change.ref); },
+          notify(instance, change) { deliver(); changed(instance, change.source, change.ref); },
+        });
+        const result = await reuse(id, payload, check);
+        deliver();
+        return result;
       });
-      const result = await reuse(id, payload, check);
-      deliver();
-      return result;
     },
     reuseViews(roster: Parameters<typeof oauthReadOnly>[0], ids: string[]) {
       const source = (id: string) => approvedSource(id, roster.lookup(id));
@@ -301,6 +311,7 @@ export function createHostPluginAuthorization(options: {
     cancelPending() {
       bridge.cleanupAll('session_closed'); cancelActiveGhostOauthFlow(); connectionTokens.clearAll();
     },
+    activeCount: () => inFlightOps + oauth.activeCount(),
     async close() {
       this.cancelPending();
       await coordinator.waitForActionsIdle();

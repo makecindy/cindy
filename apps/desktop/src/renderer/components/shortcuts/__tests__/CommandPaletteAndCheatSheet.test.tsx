@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as sidebarTime from '@/features/cc-agent/lib/formatSidebarTime';
 import type { AppShortcutId } from '../../../../shared/appShortcuts';
 
 const mocks = vi.hoisted(() => ({
@@ -280,6 +281,40 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
+  it('formats times only for listed matches and rebuilds the task list after exiting command mode', () => {
+    mocks.remoteSessions = Array.from({ length: 100 }, (_, index) => ({
+      ...REMOTE_ACTIVE_SESSION,
+      id: 'remote-' + index,
+      title: 'Retrospective ' + index,
+      updatedAt: new Date(Date.UTC(2026, 11, 4, 0, index)).toISOString(),
+    }));
+    const format = vi.spyOn(sidebarTime, 'formatSidebarTime');
+    try {
+      renderPalette();
+      expect(optionLabels().slice(0, 2)).toEqual(['Retrospective 99', 'Retrospective 98']);
+      expect(new Set(format.mock.calls.map(([time]) => time)).size).toBe(6);
+      const input = screen.getByRole('textbox');
+      format.mockClear();
+      fireEvent.change(input, { target: { value: '>help' } });
+      expect(format).not.toHaveBeenCalled();
+      fireEvent.change(input, { target: { value: 'Retrospective 17' } });
+      expect(optionLabels()).toContain('Retrospective 17');
+      expect(new Set(format.mock.calls.map(([time]) => time)).size).toBe(1);
+    } finally {
+      format.mockRestore();
+    }
+  });
+
+  it('preserves local-first deduplication and the original route when session ids overlap', async () => {
+    seedDeviceFilter();
+    mocks.remoteSessions = [{ ...REMOTE_ACTIVE_SESSION, id: 'sess-alpha' }];
+    renderPalette();
+    const local = screen.getByRole('option', { name: /Fix login redirect/ });
+    expect(screen.queryByRole('option', { name: /Login remote active/ })).toBeNull();
+    fireEvent.click(local);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/sess-alpha'));
+  });
+
   it('filters tasks and commands, respects > prefix, and reflects inbox complete vs archive wording', () => {
     const onClose = vi.fn();
     mocks.taskListMode = 'inbox';
@@ -440,8 +475,16 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     });
   });
 
-  it('defaults to the active tab, keeps archived tasks of every device out, and resets on reopen', () => {
-    mocks.remoteSessions = [REMOTE_ACTIVE_SESSION, REMOTE_ARCHIVED_SESSION];
+  it('defaults to the active tab, hides managed Workers in all tabs, and resets on reopen', () => {
+    const binding = { leadDeviceId: 'lead-computer', leadDeviceName: 'Lead computer', leadSessionId: 'lead',
+      leadTitle: 'Lead task', workerLabel: 'reviewer' };
+    const workers = [
+      { ...REMOTE_ACTIVE_SESSION, id: 'bound', title: 'Bound Worker', orcaRole: null, orcaRemoteLead: binding },
+      { ...REMOTE_ACTIVE_SESSION, id: 'released', title: 'Released Worker', orcaRole: null,
+        orcaRemoteLead: { ...binding, releasedAt: 1 } },
+      { ...REMOTE_ARCHIVED_SESSION, id: 'archived', title: 'Archived Worker', orcaRole: null, orcaRemoteLead: binding },
+    ];
+    mocks.remoteSessions = [REMOTE_ACTIVE_SESSION, REMOTE_ARCHIVED_SESSION, ...workers];
     const onClose = vi.fn();
     const tree = (open: boolean) => (
       <MemoryRouter>
@@ -458,9 +501,16 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(screen.queryByText('Deleted login task')).toBeNull();
     expect(screen.queryByText('Orca login archived worker')).toBeNull();
     expect(screen.getByRole('tablist').querySelector('.tabular-nums')).toBeNull();
+    for (const worker of workers) expect(screen.queryByText(worker.title)).toBeNull();
 
     fireEvent.click(statusTab(/filterStatus\.archived/));
     expect(screen.getByText('Login cleanup notes')).toBeTruthy();
+    for (const worker of workers) expect(screen.queryByText(worker.title)).toBeNull();
+
+    fireEvent.click(statusTab(/filterStatus\.all/));
+    expect(screen.getByText('Login remote active')).toBeTruthy();
+    expect(screen.getByText('Login remote archived')).toBeTruthy();
+    for (const worker of workers) expect(screen.queryByText(worker.title)).toBeNull();
 
     view.rerender(tree(false));
     view.rerender(tree(true));

@@ -185,6 +185,13 @@ function transferError(code: string): Error {
   return new Error(code);
 }
 
+const SETUP_TRANSFER_DECLINED_REPLY = '[SETUP_TRANSFER_DECLINED] setup transfer unavailable';
+const declinedTransfers = new WeakSet<Error>();
+
+export function isSetupTransferDeclined(error: unknown): boolean {
+  return error instanceof Error && declinedTransfers.has(error);
+}
+
 export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
   let pending = false;
   let activeGrant: ActiveSkillGrant | null = null;
@@ -445,6 +452,15 @@ export async function requestSetupTransfer(
       ...(sendSkills ? { skills: sendSkills } : {}),
     });
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error as { code?: unknown }).code === 'IPC_ERROR' &&
+      error.message === SETUP_TRANSFER_DECLINED_REPLY
+    ) {
+      const declined = transferError('SETUP_TRANSFER_DECLINED');
+      declinedTransfers.add(declined);
+      throw declined;
+    }
     failed(error, 'SETUP_SOURCE_UNAVAILABLE');
   }
   const transferReply = parseSetupTransferReply(raw);

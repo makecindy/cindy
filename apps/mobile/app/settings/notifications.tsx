@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppState, Linking, Platform, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { formatRemoteError } from '@/device-link/remoteStatus';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { useSelfHostedRelay } from '@/device-link/selfHostedRelay';
 import { CHAT_BACKGROUND_MODES, type ChatBackgroundMode, isChatBackgroundSupported, readChatBackgroundMode, writeChatBackgroundMode } from '@/notifications/chatBackground';
 import {
@@ -38,17 +39,32 @@ export default function NotificationSettingsScreen() {
   const [chatBackground, setChatBackground] = useState<ChatBackgroundMode>('auto');
   const [backgroundPickerOpen, setBackgroundPickerOpen] = useState(false);
   const [backgroundPickerSnap, setBackgroundPickerSnap] = useState<ContextSheetSnap>('half');
+  const pushEnabledSeqRef = useRef(0);
+  const pushPreviewSeqRef = useRef(0);
+  const chatBackgroundSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     let cancelled = false;
+    const enabledSeq = ++pushEnabledSeqRef.current;
     void readPushEnabled().then((enabled) => {
-      if (!cancelled) setPushEnabled(enabled);
+      if (!cancelled && pushEnabledSeqRef.current === enabledSeq) setPushEnabled(enabled);
     });
-    void readPushPreviewEnabled().then(value => { if (!cancelled) setPushPreview(value); });
-    const refreshBackground = () => { void readChatBackgroundMode().then(value => { if (!cancelled) setChatBackground(value); }); };
+    const previewSeq = ++pushPreviewSeqRef.current;
+    void readPushPreviewEnabled().then(value => {
+      if (!cancelled && pushPreviewSeqRef.current === previewSeq) setPushPreview(value);
+    });
+    const refreshBackground = () => {
+      const backgroundSeq = ++chatBackgroundSeqRef.current;
+      void readChatBackgroundMode().then(value => {
+        if (!cancelled && chatBackgroundSeqRef.current === backgroundSeq) setChatBackground(value);
+      });
+    };
     refreshBackground();
     const foreground = AppState.addEventListener('change', state => { if (state === 'active') refreshBackground(); });
     return () => {
+      mountedRef.current = false;
       cancelled = true;
       foreground.remove();
     };
@@ -62,6 +78,7 @@ export default function NotificationSettingsScreen() {
     try {
       if (!next) {
         await writePushEnabled(false);
+        pushEnabledSeqRef.current += 1;
         setPushEnabled(false);
         try {
           await syncPushRegistration({ enabled: false, apiFetch: auth.apiFetch });
@@ -71,7 +88,10 @@ export default function NotificationSettingsScreen() {
         return;
       }
       const result = await enablePushNotifications({ apiFetch: auth.apiFetch,
-        onEnabled: () => setPushEnabled(true) });
+        onEnabled: () => {
+          pushEnabledSeqRef.current += 1;
+          setPushEnabled(true);
+        } });
       if (result === 'permission-denied') {
         setPushMessage(t('settings.notifications.permissionDenied'));
         return;
@@ -116,8 +136,22 @@ export default function NotificationSettingsScreen() {
                   const mode = CHAT_BACKGROUND_MODES.find(mode => mode === value);
                   if (!mode) return;
                   setBackgroundPickerOpen(false);
-                  void writeChatBackgroundMode(mode).then(() => setChatBackground(mode))
-                    .catch(error => setPushMessage(formatRemoteError(error)));
+                  const writeSeq = ++chatBackgroundSeqRef.current;
+                  void writeChatBackgroundMode(mode).then(() => {
+                    if (mountedRef.current && chatBackgroundSeqRef.current === writeSeq) setChatBackground(mode);
+                  }).catch(error => {
+                    mobileDebugLog('warn', 'lifecycle', 'chat background write failed', error);
+                    if (!mountedRef.current || chatBackgroundSeqRef.current !== writeSeq) return;
+                    setPushMessage(formatRemoteError(error));
+                    void readChatBackgroundMode().then(
+                      actual => {
+                        if (mountedRef.current && chatBackgroundSeqRef.current === writeSeq) setChatBackground(actual);
+                      },
+                      readError => {
+                        mobileDebugLog('warn', 'lifecycle', 'chat background reconcile read failed', readError);
+                      },
+                    );
+                  });
                 }}
                 testID="settings.backgroundPicker.option"
               />
@@ -153,6 +187,7 @@ export default function NotificationSettingsScreen() {
               const next = !pushPreview;
               setPushBusy(true);
               void writePushPreviewEnabled(next).then(() => {
+                pushPreviewSeqRef.current += 1;
                 setPushPreview(next);
                 return syncPushRegistration({ enabled: pushEnabled, apiFetch: auth.apiFetch });
               }).catch(error => setPushMessage(formatRemoteError(error))).finally(() => setPushBusy(false));

@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
   parseAttachmentOssRef,
   type AttachmentIntegrity,
   type ComposerDraftChangedEvent,
@@ -11,7 +12,7 @@ import {
   type ComposerDraftListResult,
   type ComposerDraftMutateResult,
 } from '@cindy/device-link';
-import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import {
@@ -176,6 +177,12 @@ export function subscribeHostComposerDraftChanges(
   };
 }
 
+export function publishHostComposerDraftChanges(publish: (event: unknown) => void): () => void {
+  return subscribeHostComposerDraftChanges((event) => {
+    publish({ type: 'plugin_push', channel: COMPOSER_DRAFT_CHANGED_CHANNEL, payload: event, ownerStamp: getActiveDataOwnerPushStamp() });
+  });
+}
+
 export function getHostComposerDraft(sessionKey: unknown): Promise<ComposerDraftGetResult> {
   return store.get(sessionKey, true);
 }
@@ -208,6 +215,10 @@ export function clearHostComposerDraftForLifecycle(
 export function getHostProtectedDraftMediaUrlsSync(ownerId: string): string[] {
   if (activeDataOwnerId() !== ownerId) throwIpcError('OWNER_CHANGED', 'Draft media belongs to a different account');
   return store.getAllProtectedMediaUrlsSync({ requireOwner: true });
+}
+
+export function getHostProtectedComposerDraftSessionKeysSync(): string[] {
+  return store.getProtectedDraftSessionKeysSync({ requireOwner: true });
 }
 
 export function resetHostComposerDraftsCacheForTest(): void {

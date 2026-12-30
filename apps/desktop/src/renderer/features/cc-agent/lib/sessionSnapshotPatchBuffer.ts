@@ -9,31 +9,37 @@ export function createSessionSnapshotPatchBuffer<
   T extends object,
 >(): SessionSnapshotPatchBuffer<T> {
   let currentSessionId: string | null = null;
-  let pendingPatch: Partial<T> | null = null;
-  let revision = 0;
-  const mergedRevisions = new WeakMap<T, number>();
+  let pending: {
+    patch: Partial<T>;
+    mergedByBase: WeakMap<T, T>;
+    results: WeakSet<T>;
+  } | null = null;
 
   return {
     setSession(sessionId) {
       if (sessionId === currentSessionId) return;
       currentSessionId = sessionId;
-      pendingPatch = null;
-      revision += 1;
+      pending = null;
     },
     stage(sessionId, patch) {
       if (sessionId !== currentSessionId) return;
-      pendingPatch = { ...(pendingPatch ?? {}), ...patch };
-      revision += 1;
+      pending = {
+        patch: { ...pending?.patch, ...patch },
+        mergedByBase: new WeakMap(),
+        results: new WeakSet(),
+      };
     },
     merge(sessionId, snapshot) {
-      if (sessionId !== currentSessionId || !pendingPatch) return snapshot;
-      const merged = { ...snapshot, ...pendingPatch };
-      mergedRevisions.set(merged, revision);
+      if (sessionId !== currentSessionId || !pending || pending.results.has(snapshot)) return snapshot;
+      const cached = pending.mergedByBase.get(snapshot);
+      if (cached) return cached;
+      const merged = { ...snapshot, ...pending.patch };
+      pending.mergedByBase.set(snapshot, merged);
+      pending.results.add(merged);
       return merged;
     },
     acknowledgeCommitted(sessionId, snapshot) {
-      if (sessionId !== currentSessionId || !pendingPatch) return;
-      if (mergedRevisions.get(snapshot) === revision) pendingPatch = null;
+      if (sessionId === currentSessionId && pending?.results.has(snapshot)) pending = null;
     },
   };
 }

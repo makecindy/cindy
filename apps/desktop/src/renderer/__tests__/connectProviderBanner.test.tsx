@@ -26,6 +26,10 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ ...authState, exitLocalMode: exitLocalModeMock }),
 }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map() },
+}));
+
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
 import {
   dismissProviderOnboarding,

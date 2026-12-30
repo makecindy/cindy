@@ -15,6 +15,7 @@ import {
   useGitSafetyAutoSnapshotEnabledForDevice,
   useGitSafetySettings,
 } from '@/hooks/useGitSafetySettings';
+import type { AppPreferenceControlBridge } from '../../shared/appPreferenceControl';
 
 type GitSafetyWire = {
   mode?: 'off' | 'existing-git' | 'all-projects';
@@ -27,6 +28,7 @@ function installGitSafetyApi(overrides: {
   gitSafetyGet?: () => Promise<GitSafetyWire>;
   gitSafetySet?: (mode: boolean | 'off' | 'existing-git' | 'all-projects') => Promise<GitSafetyWire>;
   gitSafetyReset?: () => Promise<GitSafetyWire>;
+  onSettingsChanged?: AppPreferenceControlBridge['onSettingsChanged'];
   deviceLinkInvoke?: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
 }) {
   const api = {
@@ -39,6 +41,7 @@ function installGitSafetyApi(overrides: {
     configurable: true,
     value: {
       maker: api,
+      appPreferenceControl: { onSettingsChanged: overrides.onSettingsChanged ?? (() => () => {}) },
       deviceLink: { invoke: deviceLinkInvoke },
     } as unknown as Window['electronAPI'],
   });
@@ -280,24 +283,126 @@ describe('Git safety settings wiring', () => {
     expect(getGitSafetyAutoSnapshotEnabled()).toBe(false);
   });
 
-  it('refreshes customized state when another window re-selects the same mode', async () => {
+  it('publishes same-mode customization changes after a current-owner main notice', async () => {
+    let isCustomized = false;
+    let notify!: Parameters<AppPreferenceControlBridge['onSettingsChanged']>[0];
     const api = installGitSafetyApi({
       gitSafetyGet: async () => ({
         mode: 'existing-git',
         autoSnapshotEnabled: true,
-        isCustomized: true,
+        isCustomized,
+        defaultAutoSnapshotEnabled: true,
+      }),
+      onSettingsChanged: (listener) => {
+        notify = listener;
+        return () => {};
+      },
+    });
+    const { result } = renderHook(() => useGitSafetySettings());
+    await waitFor(() => expect(localStorage.getItem('gitSafety.mode')).toBe('existing-git'));
+
+    const notice = { section: 'git-safety', ownerStamp: { dataOwnerId: null, ownerGeneration: 0 } };
+    const readAfterNotice = () => act(async () => { notify(notice); });
+
+    act(() => notify({ ...notice, ownerStamp: { ...notice.ownerStamp, ownerGeneration: 1 } }));
+    expect(api.gitSafetyGet).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('gitSafety.sync')).toBeNull();
+
+    isCustomized = true;
+    await readAfterNotice();
+    expect(result.current.isCustomized).toBe(true);
+    const overrideSignal = localStorage.getItem('gitSafety.sync');
+    expect(overrideSignal).not.toBeNull();
+
+    await readAfterNotice();
+    expect(localStorage.getItem('gitSafety.sync')).toBe(overrideSignal);
+
+    isCustomized = false;
+    await readAfterNotice();
+    expect(result.current.isCustomized).toBe(false);
+    expect(localStorage.getItem('gitSafety.sync')).not.toBe(overrideSignal);
+    expect(api.gitSafetyGet).toHaveBeenCalledTimes(4);
+    expect(api.gitSafetySet).not.toHaveBeenCalled();
+    expect(api.gitSafetyReset).not.toHaveBeenCalled();
+  });
+
+  it('signals a second window once per customization change without echoing storage events', async () => {
+    let isCustomized = false;
+    let notifyMain!: Parameters<AppPreferenceControlBridge['onSettingsChanged']>[0];
+    const api = installGitSafetyApi({
+      gitSafetyGet: async () => ({
+        mode: 'existing-git',
+        autoSnapshotEnabled: true,
+        isCustomized,
+        defaultAutoSnapshotEnabled: true,
+      }),
+      onSettingsChanged: listener => {
+        notifyMain ??= listener;
+        return () => {};
+      },
+    });
+    const main = renderHook(() => useGitSafetySettings());
+    await waitFor(() => expect(localStorage.getItem('gitSafety.mode')).toBe('existing-git'));
+    const listeners = vi.spyOn(window, 'addEventListener');
+    const secondary = renderHook(() => useGitSafetySettings());
+    await waitFor(() => expect(api.gitSafetyGet).toHaveBeenCalledTimes(2));
+    const receivers = listeners.mock.calls.filter(([type]) => type === 'storage');
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const publish = () => act(async () => {
+      notifyMain({ section: 'git-safety', ownerStamp: { dataOwnerId: null, ownerGeneration: 0 } });
+    });
+
+    for (const next of [true, false]) {
+      isCustomized = next;
+      writes.mockClear();
+      await publish();
+      expect(main.result.current.isCustomized).toBe(next);
+      expect(secondary.result.current.isCustomized).toBe(!next);
+      expect(writes.mock.calls).toEqual([['gitSafety.sync', expect.any(String)]]);
+      writes.mockClear();
+      const event = new StorageEvent('storage', { key: 'gitSafety.sync', newValue: localStorage.getItem('gitSafety.sync') });
+      await act(async () => {
+        for (const [, receive] of receivers) {
+          if (typeof receive === 'function') receive.call(window, event);
+        }
+      });
+      expect(secondary.result.current.isCustomized).toBe(next);
+      expect(writes).not.toHaveBeenCalled();
+      await publish();
+      expect(writes).not.toHaveBeenCalled();
+    }
+    expect(api.gitSafetySet).not.toHaveBeenCalled();
+    expect(api.gitSafetyReset).not.toHaveBeenCalled();
+  });
+
+  it('reconciles same-mode storage notifications without publishing a reply', async () => {
+    let isCustomized = false;
+    const api = installGitSafetyApi({
+      gitSafetyGet: async () => ({
+        mode: 'existing-git',
+        autoSnapshotEnabled: true,
+        isCustomized,
         defaultAutoSnapshotEnabled: true,
       }),
     });
 
     const { result } = renderHook(() => useGitSafetySettings());
-    await waitFor(() => expect(api.gitSafetyGet).toHaveBeenCalledTimes(1));
-    expect(result.current.isCustomized).toBe(true);
+    await waitFor(() => expect(localStorage.getItem('gitSafety.mode')).toBe('existing-git'));
+    expect(result.current.isCustomized).toBe(false);
 
-    act(() => {
-      window.dispatchEvent(new StorageEvent('storage', { key: 'gitSafety.sync', newValue: '2' }));
-    });
+    for (const next of [true, false]) {
+      isCustomized = next;
+      const signal = String(next);
+      localStorage.setItem('gitSafety.sync', signal);
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'gitSafety.sync', newValue: signal }));
+      });
 
-    await waitFor(() => expect(api.gitSafetyGet).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(result.current.isCustomized).toBe(next));
+      expect(localStorage.getItem('gitSafety.sync')).toBe(signal);
+    }
+    expect(api.gitSafetyGet).toHaveBeenCalledTimes(3);
+    expect(api.gitSafetySet).not.toHaveBeenCalled();
+    expect(api.gitSafetyReset).not.toHaveBeenCalled();
   });
 });

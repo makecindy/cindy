@@ -190,15 +190,27 @@ export function assembleNativeGroupRooms(source: GroupRoomAuthoritySource, getEn
       });
       const receiptOwner = { ...authority, receiptLifetime, principal: JSON.stringify([writer.physicalProfile,
         writer.ownerId, writer.ownerGeneration, principal]) };
-      const digestInput = [command, input, scope, document, authority.revision];
+      const replyClientId = command === 'reply' && input && typeof input === 'object' && 'clientId' in input &&
+        typeof input.clientId === 'string' && input.clientId ? input.clientId : null;
+      const digestInput = replyClientId ? [command, input, scope, document]
+        : [command, input, scope, document, authority.revision];
       const byRequest = nativeReceipts.stages(receiptOwner, requestId, 'native-group', digestInput);
-      const stages = command === 'reply' && input && typeof input === 'object' && 'clientId' in input &&
-        typeof input.clientId === 'string' && input.clientId
-        ? nativeReceipts.stages(receiptOwner, input.clientId, 'native-thread-reply', digestInput) : byRequest;
+      const stages = replyClientId
+        ? nativeReceipts.stages(receiptOwner, replyClientId, 'native-thread-reply', digestInput) : byRequest;
+      const clearIfUndispatched = () => {
+        if (!commands.hasReceipt()) {
+          stages.delete('result');
+          if (replyClientId) nativeReceipts.deleteIfEmpty(receiptOwner, replyClientId, 'native-thread-reply', stages);
+          nativeReceipts.deleteIfEmpty(receiptOwner, requestId, 'native-group', byRequest);
+        }
+      };
       let stage = stages.get('result');
       if (!stage) {
-        const result = Promise.resolve().then(async () => commands[command](input, scope)).catch(error => {
-          if (!commands.hasReceipt()) stages.delete('result');
+        const result = Promise.resolve().then(async () => commands[command](input, scope)).then(value => {
+          if (value && typeof value === 'object' && 'ok' in value && value.ok === false) clearIfUndispatched();
+          return value;
+        }, error => {
+          if (!commands.hasReceipt()) clearIfUndispatched();
           else if (stage) stage.uncertain = true;
           throw error;
         });

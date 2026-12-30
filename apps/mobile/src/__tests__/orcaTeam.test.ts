@@ -236,6 +236,12 @@ describe('mobile Orca collaboration mutations', () => {
     expect(narrowOrcaWorkerProvider(elsewhere, [])).toBe(elsewhere);
   });
 
+  it('sends a remembered engine speed as a preference', () => {
+    const engine = { ...form, agent: 'acp' as const, model: { id: 'm', providerId: 'acp-plugin:example:engine', effort: null, fast: true } };
+    expect(buildOrcaEnableOptions(engine)).toMatchObject({ workerAgent: 'acp', carriedFast: true });
+    expect(buildOrcaEnableOptions(engine)).not.toHaveProperty('fast');
+  });
+
   it('explains an unreachable Agent computer or share with the remote Agent wording', () => {
     expect(describeOrcaError(new Error('IPC_ERROR [DEVICE_LINK_ACCESS_REVOKED] denied'), null))
       .toBe('远程设备已取消你的访问权限');

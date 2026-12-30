@@ -26,6 +26,7 @@ const host = object({
   agentProxyTunnel: { ...object({ phase: text, remotePort: { ...number, optional: true }, lastError: optionalText }), nullable: true },
   device: { ...object({ deviceId: text, available: boolean }), optional: true },
 });
+export const SSH_HOST_SNAPSHOT_SCHEMA = host;
 const list = object({ hosts: array(host), warningCount: number, diagnostic: { ...object({ kind: text }), nullable: true } });
 const probe = object({ probe: object({ agentKind: kind, nodeReady: boolean, nodeVersion: nullableText,
   installed: boolean, installedVersion: nullableText, installDir: text, binaryPath: nullableText, error: nullableText }) });

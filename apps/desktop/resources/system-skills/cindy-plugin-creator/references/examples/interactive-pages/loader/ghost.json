@@ -2,11 +2,12 @@
   "schemaVersion": 3,
   "id": "interactive-loader",
   "name": "动态页面示例",
+  "description": "在对话中浏览示例记录，切换表单和图表，试用动态页面。",
   "version": "1.0.0",
   "minCindyVersion": "0.1.123-beta",
   "entry": "main.js",
   "command": "interactive-loader",
-  "whenToUse": "需要查看和编辑记录、显示交互表单时使用",
+  "whenToUse": "用户想体验动态页面、查看示例列表和图表，或展示生成的交互页面时",
   "tools": [
     {
       "name": "open_view",

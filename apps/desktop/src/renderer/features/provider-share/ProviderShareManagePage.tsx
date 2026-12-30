@@ -1,4 +1,5 @@
 import { deviceDisplayName } from '@/lib/deviceName';
+import { ProviderShareCustodySection } from './ProviderShareCustodySection';
 import { ProviderShareVisibilitySection } from './ProviderShareVisibilitySection';
 import { SubscriptionFastSetting } from './SubscriptionFastSetting';
 import { RemoteModelAccessSection, RemoteModelAccessDialog } from './RemoteModelAccessSection';
@@ -38,7 +39,15 @@ import { ProviderShareLinkDialog } from './ProviderShareLinkDialog';
 import { ProviderShareMemberNoteDialog } from './ProviderShareMemberNoteDialog';
 import { ProviderShareMemberTokenLimitDialog } from './ProviderShareMemberTokenLimitDialog';
 import { providerShareMemberName } from '../../../shared/providerShareMemberNote';
-import { pendingResharesFromOwned, sharesClaudeLoginEmail, type ProviderShareGate, type ProviderSharePendingRequest } from './providerShareFormat';
+import {
+  formatShareExpiry,
+  pendingResharesFromOwned,
+  shareLinkRemainingMs,
+  sharesClaudeLoginEmail,
+  unusedLinksFromOwned,
+  type ProviderShareGate,
+  type ProviderSharePendingRequest,
+} from './providerShareFormat';
 import { ProviderUsageSection, type ProviderUsageStatus } from './ProviderUsageSection';
 import { presentProviderShareApproval, publishProviderShareOwnerState, removeProviderSharePendingRequest } from './providerShareStore';
 import { ShareAvatar } from './ShareAvatar';
@@ -89,8 +98,10 @@ export function ProviderShareManagePage({
   const [noteMemberId, setNoteMemberId] = useState<string | null>(null);
   const [modelMemberId, setModelMemberId] = useState<string | null>(null);
   const [tokenLimitMemberId, setTokenLimitMemberId] = useState<string | null>(null);
+  const [ownerLimitOpen, setOwnerLimitOpen] = useState(false);
   const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
   const tokenLimitTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const ownerLimitTriggerRef = useRef<HTMLButtonElement | null>(null);
   const noteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadErrorKey, setLoadErrorKey] = useState<string | null>(null);
@@ -101,10 +112,22 @@ export function ProviderShareManagePage({
   const [approvalRequestId, setApprovalRequestId] = useState<string | null>(null);
   const approvalTriggerRef = useRef<HTMLElement | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const [now, setNow] = useState(() => Date.now());
   const loadSeq = useRef(0);
   const remoteLoading = useRef(false);
   const historySeq = useRef(0);
   const historyLoading = useRef(false);
+  const removeConfirmSeq = useRef(0);
+  const removeConfirmAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    removeConfirmSeq.current += 1;
+    return () => {
+      removeConfirmSeq.current += 1;
+      removeConfirmAbortRef.current?.abort();
+      removeConfirmAbortRef.current = null;
+    };
+  }, [providerId, deviceId]);
 
   const load = useCallback(async () => {
     if (deviceId && remoteLoading.current) return;
@@ -188,7 +211,7 @@ export function ProviderShareManagePage({
     return () => window.clearInterval(timer);
   }, [loadHistory]);
 
-  const { members, requests, reshares } = useMemo(() => {
+  const { members, requests, reshares, unusedLinks, linksSupported } = useMemo(() => {
     const shares = state?.ready ? state.shares.filter((share) => share.providerId === providerId) : [];
     const pending: ProviderSharePendingRequest[] = [];
     for (const share of shares) {
@@ -201,12 +224,22 @@ export function ProviderShareManagePage({
       }
     }
     pending.sort((a, b) => Date.parse(a.request.createdAt) - Date.parse(b.request.createdAt));
+    const links = unusedLinksFromOwned(shares, now);
     return {
       members: shares.flatMap((share) => share.members),
       requests: pending,
       reshares: pendingResharesFromOwned(shares),
+      unusedLinks: links.links,
+      linksSupported: links.supported,
     };
-  }, [deviceId, providerId, state]);
+  }, [deviceId, now, providerId, state]);
+
+  useEffect(() => {
+    if (unusedLinks.length === 0) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [unusedLinks.length]);
 
   const approvalItem = requests.find((item) => item.request.requestId === approvalRequestId);
   const closeApproval = useCallback(() => {
@@ -276,6 +309,20 @@ export function ProviderShareManagePage({
     [load, deviceId, t, withBusy],
   );
 
+  const revokeLink = useCallback(
+    (linkId: string) =>
+      withBusy(linkId, async () => {
+        try {
+          await providerShareManagementCommand({ action: 'revoke-link', linkId }, deviceId);
+          toast.success(t('providerShare.toast.linkRevoked'));
+        } catch (error) {
+          toast.error(t(providerManagementErrorKey(error, Boolean(deviceId))));
+        }
+        void load();
+      }),
+    [deviceId, load, t, withBusy],
+  );
+
   const decideReshare = useCallback(
     (reshare: ProviderShareReshareView, owner: string, decision: 'approve' | 'reject') =>
       withBusy(reshare.id, async () => {
@@ -298,16 +345,39 @@ export function ProviderShareManagePage({
 
   const removeMember = useCallback(
     async (member: ProviderShareMemberView) => {
-      const ok = await confirm({
-        title: t('providerShare.manage.removeConfirm.title', { name: providerShareMemberName(member) }),
-        description: t('providerShare.manage.removeConfirm.description', {
-          name: providerShareMemberName(member),
-          provider: providerName,
-        }),
-        confirmText: t('providerShare.manage.removeConfirm.confirm'),
-        confirmVariant: 'destructive',
-      });
-      if (ok) await setMember(member, 'remove');
+      const ownerAtStart = getDataOwnerGeneration();
+      const seq = removeConfirmSeq.current;
+      removeConfirmAbortRef.current?.abort();
+      const controller = new AbortController();
+      removeConfirmAbortRef.current = controller;
+      let ok = false;
+      try {
+        ok = await confirm(
+          {
+            title: t('providerShare.manage.removeConfirm.title', { name: providerShareMemberName(member) }),
+            description: t('providerShare.manage.removeConfirm.description', {
+              name: providerShareMemberName(member),
+              provider: providerName,
+            }),
+            confirmText: t('providerShare.manage.removeConfirm.confirm'),
+            confirmVariant: 'destructive',
+          },
+          controller.signal,
+        );
+      } finally {
+        if (removeConfirmAbortRef.current === controller) {
+          removeConfirmAbortRef.current = null;
+        }
+      }
+      if (
+        !ok
+        || controller.signal.aborted
+        || seq !== removeConfirmSeq.current
+        || !isDataOwnerGenerationCurrent(ownerAtStart)
+      ) {
+        return;
+      }
+      await setMember(member, 'remove');
     },
     [confirm, providerName, setMember, t],
   );
@@ -329,13 +399,23 @@ export function ProviderShareManagePage({
   const memberActions = useMemo<ProviderShareMemberActions>(() => ({
     busy: (id) => loadFailed || busy.has(id),
     canApproveReshare: providerClassificationReady,
-    onTogglePause: (member) => void setMember(member, member.status === 'paused' ? 'resume' : 'pause'),
+    onTogglePause: (member) => {
+      if (member.pendingAcceptance) {
+        void setMember(member, member.ownerPaused ? 'resume' : 'pause');
+        return;
+      }
+      void setMember(member, member.status === 'paused' ? 'resume' : 'pause');
+    },
     onRemove: (member) => void removeMember(member),
     onEditNote: (member, trigger) => { noteTriggerRef.current = trigger; setNoteMemberId(member.memberId); },
     onModelAccess: (member, trigger) => { modelTriggerRef.current = trigger; setModelMemberId(member.memberId); },
     onTokenLimit: (member, trigger) => { tokenLimitTriggerRef.current = trigger; setTokenLimitMemberId(member.memberId); },
     onReshare: (member, reshare, decision) => void decideReshare(reshare, providerShareMemberName(member), decision),
   }), [busy, decideReshare, loadFailed, providerClassificationReady, removeMember, setMember]);
+  const ownerActions = useMemo(() => ({
+    disabled: loadFailed || busy.has('owner-token-limit'),
+    onOpen: (trigger: HTMLButtonElement | null) => { ownerLimitTriggerRef.current = trigger; setOwnerLimitOpen(true); },
+  }), [busy, loadFailed]);
   const noteMember = members.find((member) => member.memberId === noteMemberId);
   const modelMember = members.find((member) => member.memberId === modelMemberId);
   const tokenLimitMember = members.find((member) => member.memberId === tokenLimitMemberId);
@@ -522,6 +602,64 @@ export function ProviderShareManagePage({
         </SettingsSection>
       )}
 
+      {unusedLinks.length > 0 && (
+        <SettingsSection
+          className="mt-6 shrink-0"
+          aria-labelledby="provider-share-unused-links-title"
+          headingLevel={3}
+          titleId="provider-share-unused-links-title"
+          title={t('providerShare.manage.unusedLinks.title')}
+        >
+          <SettingsCard>
+            {unusedLinks.map((item, index) => (
+              <div
+                key={item.linkId}
+                data-testid="provider-share-unused-link-row"
+                className={cn(
+                  'flex flex-wrap items-center justify-between gap-3 px-4 py-3',
+                  index > 0 && 'border-t border-[var(--settings-theme-card-border)]',
+                )}
+              >
+                <div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
+                  <span className="text-13 font-medium text-[var(--text-primary)]">
+                    {t('providerShare.manage.unusedLinks.createdAt', { time: time.relative(Date.parse(item.createdAt)) })}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5 text-12 text-[var(--text-secondary)] [font-variant-numeric:tabular-nums]">
+                    <span>{t('providerShare.link.oneTime')}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatShareExpiry(shareLinkRemainingMs(item.expiresAt, now), t)}</span>
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  compact
+                  disabled={loadFailed || busy.has(item.linkId)}
+                  onClick={() => void revokeLink(item.linkId)}
+                >
+                  {t('providerShare.manage.unusedLinks.revoke')}
+                </Button>
+              </div>
+            ))}
+          </SettingsCard>
+        </SettingsSection>
+      )}
+
+      <ProviderShareCustodySection
+        key={`custody:${deviceId ?? 'local'}:${providerId}`}
+        providerId={providerId}
+        providerName={providerName}
+        gate={gate}
+        deviceId={deviceId}
+        selfDeviceName={selfDeviceName}
+        existingMembersCount={members.length}
+        onCustodyChanged={() => {
+          loadSeq.current += 1;
+          remoteLoading.current = false;
+          void load();
+        }}
+      />
+
       {!isPluginEngine && deviceId && providerForApproval?.subscriptionFastPolicy && (
         <div className="mt-6 shrink-0">
           <SubscriptionFastSetting provider={providerForApproval} deviceId={deviceId} />
@@ -554,6 +692,7 @@ export function ProviderShareManagePage({
         legacyOwn={legacyOwn}
         members={members}
         memberActions={memberActions}
+        ownerActions={ownerActions}
         selfDeviceName={selfDeviceName}
         ownerDeviceId={deviceId}
         groupConfig={deviceId ? remoteGroup : undefined}
@@ -565,6 +704,12 @@ export function ProviderShareManagePage({
           deviceId={deviceId}
           providerId={providerId}
           providerLabel={providerName}
+          unusedLinks={linksSupported ? unusedLinks : undefined}
+          onLinksChanged={() => {
+            loadSeq.current += 1;
+            remoteLoading.current = false;
+            void load();
+          }}
           onClose={() => setLinkOpen(false)}
         />
       )}
@@ -587,6 +732,17 @@ export function ProviderShareManagePage({
         providerId={providerId} deviceId={deviceId} memberId={modelMember.memberId}
         memberName={providerShareMemberName(modelMember)} returnFocusTo={modelTriggerRef.current}
         onClose={() => setModelMemberId(null)} />}
+      {ownerLimitOpen && <ProviderShareMemberTokenLimitDialog
+        key={`${deviceId ?? 'local'}:${providerId}:owner-limit`}
+        providerId={providerId} deviceId={deviceId} owner memberName={t('providerShare.insights.you')}
+        returnFocusTo={ownerLimitTriggerRef.current}
+        onClose={() => setOwnerLimitOpen(false)}
+        onSaved={() => {
+          setOwnerLimitOpen(false);
+          loadSeq.current += 1;
+          remoteLoading.current = false;
+          void load();
+        }} />}
       {tokenLimitMember && <ProviderShareMemberTokenLimitDialog key={`${deviceId ?? 'local'}:${tokenLimitMember.memberId}`}
         providerId={providerId} deviceId={deviceId} memberId={tokenLimitMember.memberId}
         memberName={providerShareMemberName(tokenLimitMember)} returnFocusTo={tokenLimitTriggerRef.current}

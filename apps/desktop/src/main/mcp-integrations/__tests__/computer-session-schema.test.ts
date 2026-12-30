@@ -18,6 +18,7 @@ const { nextClientTransport } = vi.hoisted(() => ({
 
 vi.mock('../../../shared/brandRegion.js', () => ({ CURRENT_CINDY_REGION: 'cn' }));
 vi.mock('../../linuxPasswordStore.js', () => ({ linuxDesktopIdentity: vi.fn(() => '') }));
+vi.mock('../computer-mcp-args.js', () => ({ resolveCuaMcpArgs: async () => ['mcp'] }));
 vi.mock('../../input-handoff/macDriver.js', () => ({ isSecureInputTarget: vi.fn(async () => false) }));
 vi.mock('../../maker-host/outbound-proxy-resolver.js', () => ({
   resolveDesktopOutboundProxy: vi.fn(async () => undefined),

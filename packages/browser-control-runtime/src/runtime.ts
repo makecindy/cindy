@@ -1,8 +1,5 @@
-import {
-  assertManagedChromeProfileOwnership,
-  createWindowsChromeProxyGuard,
-  dispatchBrowserControlRequest,
-} from './_generated/extension/src/browser/local-dispatch.runtime.js';
+import type { BrowserDispatchRequest } from './_generated/extension/src/browser/routes/dispatcher.js';
+import { assertManagedChromeProfileOwnership, captureRecipeOwnership } from './shim/windows-chrome-handoff.js';
 import { ManagedChromeOwnershipError } from './shim/managed-chrome-ownership.js';
 import { getRuntimeConfig, setBrowserRuntimeConfig } from './shim/runtime-config-snapshot.js';
 import { setBrowserRuntimeLogSink, type LogSink } from './shim/logging-core.js';
@@ -26,6 +23,16 @@ import {
   runWithManagedLaunchGuard,
 } from './shim/managed-launch-guard.js';
 import { resolveTargetIdFromTabs } from './_generated/extension/src/browser/target-id.js';
+
+const loadDispatch = () => import('./_generated/extension/src/browser/local-dispatch.runtime.js');
+let dispatchModule: ReturnType<typeof loadDispatch> | undefined;
+async function dispatchBrowserControlRequest(request: BrowserDispatchRequest) {
+  const dispatch = await (dispatchModule ??= loadDispatch().catch(error => {
+    dispatchModule = undefined;
+    throw error;
+  }));
+  return dispatch.dispatchBrowserControlRequest(request);
+}
 
 type Method = 'GET' | 'POST' | 'DELETE';
 interface DispatchPlan {
@@ -345,7 +352,7 @@ export function createBrowserControlRuntime(
             const data = await recipeSessions.call(scope, command.sessionId ?? '', command.method, command.params);
             return { ok: true, action: request.action, data };
           }
-          const handoff = createWindowsChromeProxyGuard(profile);
+          const capturedOwnership = captureRecipeOwnership(profile);
           const listed = await dispatchBrowserControlRequest({ method: 'GET', path: '/tabs', query: profile ? { profile } : undefined });
           if (listed.status >= 400) throw new Error('Cannot resolve browser recipe target');
           const tabs = (listed.body as { tabs?: Array<{ targetId: string; wsUrl?: string }> }).tabs ?? [];
@@ -353,7 +360,7 @@ export function createBrowserControlRuntime(
           if (!resolved.ok) throw new Error(`Selected browser recipe target is ${resolved.reason}`);
           const tab = tabs.find(item => item.targetId === resolved.targetId);
           if (!tab?.wsUrl) throw new Error('Selected browser recipe target is unavailable');
-          const guard = handoff ?? createWindowsChromeProxyGuard(profile);
+          const guard = capturedOwnership();
           const transport = guard ? await openRecipeSocket(tab.wsUrl, guard) : await openRecipeSocket(tab.wsUrl);
           const data = {
             targetId: tab.targetId,

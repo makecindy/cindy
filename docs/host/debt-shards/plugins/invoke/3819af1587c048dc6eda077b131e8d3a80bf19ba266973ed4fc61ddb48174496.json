@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ghosts:library-delete",
+  "row": "| `ghosts:library-delete` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

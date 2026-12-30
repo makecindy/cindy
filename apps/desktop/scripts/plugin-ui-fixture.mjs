@@ -5,7 +5,7 @@ export async function pluginUiFixture(raw = false, allowed, probes = false) {
   if (probes) names.push('file_probe');
   const manifest = { schemaVersion: 3, minCindyVersion: '0.1.122-beta', id: raw ? 'ui-planner-raw' : 'ui-planner-sdk',
     name: raw ? '原生协议交互页面' : 'SDK 交互页面', version: '1.0.0', kind: 'chip', entry: 'main.js',
-    whenToUse: '演示标准 MCP Apps 交互页面，打开表单或指标页面',
+    whenToUse: '演示插件交互视图，打开表单或指标页面',
     ...(allowed ? { network: { hosts: [new URL(allowed).hostname] } } : {}),
     tools: names.map(name => ({ name, description: name, parameters: { type: 'object', additionalProperties: true } })),
     mcpApps: { ui: { resources: [{

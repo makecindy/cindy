@@ -1,6 +1,7 @@
 import { NdjsonLineDecoder, encodeNdjsonFrame } from './codec.js';
 import {
   FILE_SERVICE_SCHEMA_VERSION,
+  SLACK_UPLOAD_TIMEOUT_MS,
   isFsRpcEvent,
   isFsRpcResponse,
   type FsRpcEvent,
@@ -108,7 +109,7 @@ export class FileServiceClient {
   ): Promise<FsRpcMethods[M]['result']> {
     if (this.dead) return Promise.reject(this.dead);
     const id = this.nextId++;
-    const timeoutMs = method === 'postSlackFile' ? Math.max(this.requestTimeoutMs, 125_000) : this.requestTimeoutMs;
+    const timeoutMs = method === 'postSlackFile' ? Math.max(this.requestTimeoutMs, SLACK_UPLOAD_TIMEOUT_MS + 5_000) : this.requestTimeoutMs;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);

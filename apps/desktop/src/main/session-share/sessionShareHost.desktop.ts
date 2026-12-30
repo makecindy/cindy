@@ -12,14 +12,12 @@ import { broadcastSessionPatched, captureSessionRecycleScope, requestSessionWork
 import { cleanupReplacedSessionMediaRefs, commitShareImport, createShareImportExecutors,
   type CommitShareImportInternalResult, type CommitShareImportOptions, type CommitShareImportResult,
   type CommitShareImportSubmission } from './sessionShareImport.js';
+import { sessionShareFileName } from './sessionShareFileName.pure.js';
 import { SHARE_FILE_EXT } from './xdtshareFormat.pure.js';
 
 export async function sessionShareExportFileName(sessionId: string): Promise<string> {
   const row = await getDbClient().queryOne<{ title: string | null }>('SELECT title FROM sessions WHERE id = ? LIMIT 1', [sessionId]);
-  const name = (row?.title || 'session')
-    // eslint-disable-next-line no-control-regex -- Windows filename characters.
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80).trim() || 'session';
-  return `${name}${SHARE_FILE_EXT}`;
+  return sessionShareFileName(row?.title);
 }
 
 export async function chooseSessionShareExportPath(sessionId: string): Promise<string | null> {

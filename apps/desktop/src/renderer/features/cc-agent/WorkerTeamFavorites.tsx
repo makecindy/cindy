@@ -80,7 +80,7 @@ export function useWorkerTeamFavorites({
 }) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const draftScope = context && owner.dataOwnerId !== null ? JSON.stringify([
-    context.leadSessionId, context.leadHostDeviceId, owner.generation, owner.dataOwnerId, memoryScope?.key,
+    context.leadSessionId, context.leadHostDeviceId, context.sshRemote === true, owner.generation, owner.dataOwnerId, memoryScope?.key,
   ]) : null;
   const enabled = isOrcaTeamModeEnabled();
   const scope = enabled && open && canUseWorkerTeamFavorites(context) ? draftScope : null;
@@ -135,8 +135,16 @@ export function useWorkerTeamFavorites({
   const baselineSignature = selection?.signature ?? baseline?.signature;
   const hasEdits = (draft: Members) => draft.length > 0 && draftSignature(draft) !== baselineSignature;
   const modified = !!matched && hasEdits(members) && signature !== activeFavorite?.justSavedSignature;
-  const saved = modified ? undefined : matched ?? entries.find((entry) => entry.id !== activeId
-    && draftSignature(entry.members.map((member, index) => ({ id: String(index), values: restoreWorkerTeamFavoriteMember(member) }))) === signature);
+  const matchSignature = !matched && entries.length > 0 && members.some(({ values }) => values.selectedBotKey)
+    ? draftSignature(members, { companionByKey }) : signature;
+  const favoriteSignature = (entry: OrcaTeamFavorite) => draftSignature(entry.members.map((member, index) => ({
+    id: String(index), values: restoreWorkerTeamFavoriteMember(member),
+  })));
+  const matchesSelection = matched && (matched.revision === activeFavorite?.revision
+    || favoriteSignature(matched) === (activeFavorite?.persistedSignature ?? baselineSignature));
+  const saved = modified ? undefined : matched
+    ? matchesSelection ? matched : undefined
+    : entries.find((entry) => entry.id !== activeId && favoriteSignature(entry) === matchSignature);
   const changed = !!scope && !matched && !activeId && baseline?.scope === scope && hasEdits(members);
 
   useEffect(() => {
@@ -205,6 +213,15 @@ export function useWorkerTeamFavorites({
     }));
   };
 
+  const parkUnsaved = (settledMembers: Members) => {
+    if (!canRestoreDraft) return;
+    updateMemory((memory) => {
+      if (!settledMembers.length
+        || draftSignature(settledMembers) === (memory.selection?.signature ?? baselineSignature)) return memory;
+      return { ...memory, unsavedDraft: settledMembers };
+    });
+  };
+
   const canRetryOnSave = ({ source }: WorkerFavoriteProjectIssue) => activeId === null || source === 'save';
   const getIssues = ({ values, favoriteProjectIssues }: WorkerMemberDraft, includeRetryable = true): FavoriteMemberField[] =>
     (favoriteProjectIssues ?? []).filter((issue) => (includeRetryable || !canRetryOnSave(issue))
@@ -267,6 +284,7 @@ export function useWorkerTeamFavorites({
           revision: base?.revision ?? favorite.revision,
           signature: base?.signature ?? draftSignature(originalMembers.map(({ member }) => member)),
           justSavedSignature: base?.justSavedSignature,
+          persistedSignature: base?.persistedSignature,
         },
       }));
       setMarked((previous) => {
@@ -352,8 +370,9 @@ export function useWorkerTeamFavorites({
         unsavedDraft: !matched && hasEdits(target) ? undefined : memory.unsavedDraft,
         favoriteDrafts: withoutFavoriteDraft(memory.favoriteDrafts, result.value.id),
         selection: latest.current.members.length ? {
-          favoriteId: result.value.id, revision: result.value.revision, signature: draftSignature(savedDraft, false),
+          favoriteId: result.value.id, revision: result.value.revision, signature: draftSignature(savedDraft, { withTasks: false }),
           justSavedSignature: draftSignature(savedDraft),
+          persistedSignature: favoriteSignature(result.value),
         } : undefined,
       }));
       setMarked((previous) => {
@@ -404,7 +423,7 @@ export function useWorkerTeamFavorites({
     enabled,
     available: !!scope,
     canRestoreDraft,
-    checkingAvailability: open && context?.leadIsOnCurrentComputer === true
+    checkingAvailability: open && context?.leadIsOnCurrentComputer === true && context.sshRemote !== true
       && context.capabilities?.supportsOrcaWorkerProject === undefined,
     entries,
     listReady: !!scope && list?.scope === scope,
@@ -429,6 +448,7 @@ export function useWorkerTeamFavorites({
     rename: (id: string, revision: number, name: string) => change(id, revision, name),
     remove: (id: string, revision: number) => change(id, revision),
     markTemplate,
+    parkUnsaved,
     clearSelection,
     restoreUnsaved,
   };

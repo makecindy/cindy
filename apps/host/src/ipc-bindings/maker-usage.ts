@@ -103,12 +103,23 @@ const CLAUDE_QUOTA_CLEAR_FIELDS = {
   quotaState: 'required',
 } as const satisfies ResultFields<ClaudeQuotaClear>;
 
+type HostClaudeUsageWindow = Omit<ClaudeUsageWindow, 'updatedAt'>;
+type HostClaudeScopedUsageWindow = Omit<ClaudeScopedUsageWindow, 'updatedAt'>;
+type HostClaudeSubscriptionUsageSnapshot = Omit<
+  ClaudeSubscriptionUsageSnapshot,
+  'fiveHour' | 'sevenDay' | 'scoped'
+> & {
+  fiveHour?: HostClaudeUsageWindow | null;
+  sevenDay?: HostClaudeUsageWindow | null;
+  scoped?: HostClaudeScopedUsageWindow[];
+};
+
 const CLAUDE_USAGE_WINDOW_FIELDS = {
   utilization: 'required',
   utilizationSource: 'optional',
   resetsAt: 'optional',
   severity: 'optional',
-} as const satisfies ResultFields<ClaudeUsageWindow>;
+} as const satisfies ResultFields<HostClaudeUsageWindow>;
 
 const CLAUDE_SCOPED_USAGE_WINDOW_FIELDS = {
   utilization: 'required',
@@ -117,7 +128,7 @@ const CLAUDE_SCOPED_USAGE_WINDOW_FIELDS = {
   severity: 'optional',
   modelDisplayName: 'required',
   modelId: 'optional',
-} as const satisfies ResultFields<ClaudeScopedUsageWindow>;
+} as const satisfies ResultFields<HostClaudeScopedUsageWindow>;
 
 const CLAUDE_EXTRA_USAGE_FIELDS = {
   isEnabled: 'required',
@@ -140,7 +151,7 @@ const CLAUDE_SUBSCRIPTION_FIELDS = {
   source: 'optional',
   updatedAt: 'optional',
   accountFingerprint: 'optional',
-} as const satisfies ResultFields<ClaudeSubscriptionUsageSnapshot>;
+} as const satisfies ResultFields<HostClaudeSubscriptionUsageSnapshot>;
 
 const XAI_PRODUCT_USAGE_FIELDS = {
   product: 'required',
@@ -277,6 +288,8 @@ const USAGE_HISTORY_MODEL_FIELDS = {
   engineName: 'optional',
   modelLabel: 'optional',
   acpMissingPrice: 'optional',
+  cacheUsageUnavailable: 'optional',
+  cacheRateBasis: 'optional',
   agentKind: 'required',
   model: 'required',
   money: 'required',
@@ -293,6 +306,8 @@ const USAGE_HISTORY_MODEL_DAY_FIELDS = {
   modelLabel: 'optional',
   acpHasEstimate: 'optional',
   acpMissingPrice: 'optional',
+  cacheUsageUnavailable: 'optional',
+  cacheRateBasis: 'optional',
   requestCount: 'optional',
   source: 'optional',
   day: 'required',
@@ -307,6 +322,11 @@ const USAGE_HISTORY_MODEL_DAY_FIELDS = {
   cacheReadTokens: 'required',
   cacheCreateTokens: 'required',
 } as const satisfies ResultFields<UsageHistoryModelDay>;
+
+const CACHE_RATE_BASIS_FIELDS = {
+  read: 'required',
+  prompt: 'required',
+} as const satisfies ResultFields<NonNullable<UsageHistoryModel['cacheRateBasis']>>;
 
 const USAGE_DEVICE_SUMMARY_FIELDS = {
   deviceId: 'required',
@@ -357,6 +377,11 @@ const USAGE_HISTORY_ANOMALY_FIELDS = {
   trailing7DayAvg: 'required',
 } as const satisfies ResultFields<UsageHistoryPayload['anomaly']>;
 
+const USAGE_PROVIDER_COUNT_FIELDS = {
+  count: 'required',
+  partial: 'required',
+} as const satisfies ResultFields<NonNullable<UsageHistoryPayload['providersByYear']>[string]>;
+
 const USAGE_HISTORY_PAYLOAD_FIELDS = {
   currencies: 'optional',
   generatedAt: 'required',
@@ -370,6 +395,8 @@ const USAGE_HISTORY_PAYLOAD_FIELDS = {
   totals: 'required',
   anomaly: 'required',
   devices: 'optional',
+  activeComputersByYear: 'optional',
+  providersByYear: 'optional',
   devicesSyncing: 'optional',
   peerVersion: 'optional',
   taskDaily: 'optional',
@@ -409,6 +436,37 @@ const AGENT_TODAY_USAGE_FIELDS = {
   cacheCreationTokens: 'optional',
 } as const satisfies ResultFields<AgentTodayUsage>;
 
+function withoutUsageCacheFields<T extends { cacheUsageUnavailable?: unknown; cacheRateBasis?: unknown }>(
+  { cacheUsageUnavailable: _cacheUsageUnavailable, cacheRateBasis: _cacheRateBasis, ...legacy }: T,
+) {
+  return legacy;
+}
+
+const usageHistoryFields = {
+  result: USAGE_HISTORY_PAYLOAD_FIELDS,
+  'result.days[]': USAGE_HISTORY_DAY_FIELDS,
+  'result.days[].money': REGIONAL_MONEY_FIELDS,
+  'result.modelDaily[]': USAGE_HISTORY_MODEL_DAY_FIELDS,
+  'result.modelDaily[].money': REGIONAL_MONEY_FIELDS,
+  'result.modelDaily[].apiMoney': REGIONAL_MONEY_FIELDS,
+  'result.modelDaily[].subscriptionEstimateMoney': REGIONAL_MONEY_FIELDS,
+  'result.models[]': USAGE_HISTORY_MODEL_FIELDS,
+  'result.models[].money': REGIONAL_MONEY_FIELDS,
+  'result.models[].estimatedMoney': REGIONAL_MONEY_FIELDS,
+  'result.streak': USAGE_HISTORY_STREAK_FIELDS,
+  'result.totals': USAGE_HISTORY_TOTALS_FIELDS,
+  'result.totals.today': REGIONAL_MONEY_FIELDS,
+  'result.totals.last30Days': REGIONAL_MONEY_FIELDS,
+  'result.totals.last30DaysWithEstimatedValue': REGIONAL_MONEY_FIELDS,
+  'result.totals.last30DaysEstimatedValue': REGIONAL_MONEY_FIELDS,
+  'result.anomaly': USAGE_HISTORY_ANOMALY_FIELDS,
+  'result.anomaly.trailing7DayAvg': REGIONAL_MONEY_FIELDS,
+  'result.devices[]': USAGE_DEVICE_SUMMARY_FIELDS,
+  'result.providersByYear[*]': USAGE_PROVIDER_COUNT_FIELDS,
+  'result.taskDaily[]': USAGE_HISTORY_TASK_DAY_FIELDS,
+  'result.tasks[]': USAGE_HISTORY_TASK_FIELDS,
+} as const;
+
 export const MAKER_USAGE_RESULT_FIELDS: HostIpcResultFields = {
   'maker:usage:account': {
     'result|0': CODEX_ACCOUNT_SNAPSHOT_FIELDS,
@@ -437,27 +495,14 @@ export const MAKER_USAGE_RESULT_FIELDS: HostIpcResultFields = {
     'result|1': DEVICE_ROWS_OVERSIZE_FIELDS,
   },
   'maker:usage:history': {
-    result: USAGE_HISTORY_PAYLOAD_FIELDS,
-    'result.days[]': USAGE_HISTORY_DAY_FIELDS,
-    'result.days[].money': REGIONAL_MONEY_FIELDS,
-    'result.modelDaily[]': USAGE_HISTORY_MODEL_DAY_FIELDS,
-    'result.modelDaily[].money': REGIONAL_MONEY_FIELDS,
-    'result.modelDaily[].apiMoney': REGIONAL_MONEY_FIELDS,
-    'result.modelDaily[].subscriptionEstimateMoney': REGIONAL_MONEY_FIELDS,
-    'result.models[]': USAGE_HISTORY_MODEL_FIELDS,
-    'result.models[].money': REGIONAL_MONEY_FIELDS,
-    'result.models[].estimatedMoney': REGIONAL_MONEY_FIELDS,
-    'result.streak': USAGE_HISTORY_STREAK_FIELDS,
-    'result.totals': USAGE_HISTORY_TOTALS_FIELDS,
-    'result.totals.today': REGIONAL_MONEY_FIELDS,
-    'result.totals.last30Days': REGIONAL_MONEY_FIELDS,
-    'result.totals.last30DaysWithEstimatedValue': REGIONAL_MONEY_FIELDS,
-    'result.totals.last30DaysEstimatedValue': REGIONAL_MONEY_FIELDS,
-    'result.anomaly': USAGE_HISTORY_ANOMALY_FIELDS,
-    'result.anomaly.trailing7DayAvg': REGIONAL_MONEY_FIELDS,
-    'result.devices[]': USAGE_DEVICE_SUMMARY_FIELDS,
-    'result.taskDaily[]': USAGE_HISTORY_TASK_DAY_FIELDS,
-    'result.tasks[]': USAGE_HISTORY_TASK_FIELDS,
+    ...usageHistoryFields,
+    'result.modelDaily[]': withoutUsageCacheFields(USAGE_HISTORY_MODEL_DAY_FIELDS),
+    'result.models[]': withoutUsageCacheFields(USAGE_HISTORY_MODEL_FIELDS),
+  },
+  'maker:usage:history:v2': {
+    ...usageHistoryFields,
+    'result.modelDaily[].cacheRateBasis': CACHE_RATE_BASIS_FIELDS,
+    'result.models[].cacheRateBasis': CACHE_RATE_BASIS_FIELDS,
   },
   'maker:usage:subscription-capacity': {
     'result[]': SUBSCRIPTION_CAPACITY_FIELDS,
@@ -478,12 +523,32 @@ function requireUsageService(deps: MakerUsageDeps): HostUsageService {
   return service;
 }
 
+function stripClaudeWindowUpdatedAt<T extends ClaudeUsageWindow>(
+  window: T | null | undefined,
+): Omit<T, 'updatedAt'> | null | undefined {
+  if (!window || !('updatedAt' in window)) return window;
+  const { updatedAt: _updatedAt, ...rest } = window;
+  return rest;
+}
+
+function toHostClaudeSubscriptionSnapshot(
+  snapshot: ClaudeSubscriptionUsageSnapshot | null,
+): HostClaudeSubscriptionUsageSnapshot | null {
+  if (!snapshot) return null;
+  return {
+    ...snapshot,
+    ...(snapshot.fiveHour !== undefined ? { fiveHour: stripClaudeWindowUpdatedAt(snapshot.fiveHour) } : {}),
+    ...(snapshot.sevenDay !== undefined ? { sevenDay: stripClaudeWindowUpdatedAt(snapshot.sevenDay) } : {}),
+    ...(snapshot.scoped !== undefined ? { scoped: snapshot.scoped.map(window => stripClaudeWindowUpdatedAt(window)!) } : {}),
+  };
+}
+
 export function makerUsageIpcBindings(deps: MakerUsageDeps): Record<string, HostIpcBinding> {
   return {
     'maker:usage:account': async ([agentKind, providerId]) =>
       requireUsageService(deps).readAccount(agentKind, providerId),
     'maker:usage:claude-subscription': async ([providerId]) =>
-      requireUsageService(deps).readClaudeSubscription(providerId),
+      toHostClaudeSubscriptionSnapshot(await requireUsageService(deps).readClaudeSubscription(providerId)),
     'maker:usage:codex-rate-limit-reset': async ([idempotencyKey, providerId]) => {
       deps.assertWritable();
       return requireUsageService(deps).consumeCodexRateLimitReset(idempotencyKey, providerId, () => {
@@ -498,7 +563,15 @@ export function makerUsageIpcBindings(deps: MakerUsageDeps): Record<string, Host
     },
     'maker:usage:device-rows': async ([request]) =>
       requireUsageService(deps).readDeviceRows(request),
-    'maker:usage:history': async ([opts]) =>
+    'maker:usage:history': async ([opts]) => {
+      const history = await requireUsageService(deps).readUsageHistory(opts);
+      return {
+        ...history,
+        modelDaily: history.modelDaily.map(row => withoutUsageCacheFields(row)),
+        models: history.models.map(row => withoutUsageCacheFields(row)),
+      };
+    },
+    'maker:usage:history:v2': async ([opts]) =>
       requireUsageService(deps).readUsageHistory(opts),
     'maker:usage:subscription-capacity': ([query]) =>
       requireUsageService(deps).readSubscriptionCapacity(query).map(

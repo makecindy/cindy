@@ -4,7 +4,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current.js';
-import { latestNonEmptyMessageText, regenerateTitleMaterial } from '../latestMessageText.js';
+import { latestMessage, latestNonEmptyMessageText, regenerateTitleMaterial } from '../latestMessageText.js';
 import * as schema from '../schema.js';
 
 interface Harness {
@@ -286,4 +286,34 @@ describe('latestNonEmptyMessageText', () => {
 
     await expect(latestNonEmptyMessageText('s1', 'assistant')).resolves.toBe('');
   });
+});
+
+it('uses the visible timeline index for role lookups past long tool tails', async () => {
+  const { sqlite, statements } = createHarness();
+  sqlite.exec(`
+    CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);
+    CREATE INDEX idx_messages_session_visible ON messages(session_id, created_at)
+      WHERE role IN ('user', 'assistant') AND rewind_at IS NULL;
+    INSERT INTO sessions VALUES ('s1', 1);
+    INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES
+      ('a', 'a', 's1', 'user', '{"text":"cleared"}', 1, NULL),
+      ('b', 'b', 's1', 'assistant', '"old"', 2, NULL),
+      ('c', 'c', 's1', 'assistant', '"latest"', 2, NULL),
+      ('d', 'd', 's1', 'assistant', '"hidden"', 3, 4);
+    WITH RECURSIVE tail(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM tail WHERE n<1000)
+    INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+      SELECT n, n, 's1', 'tool_result', '{}', n+4 FROM tail;
+    ANALYZE;
+  `);
+  statements.length = 0;
+  expect(await latestMessage('s1', 'user')).toEqual({ text: '', createdAt: null });
+  expect(await latestNonEmptyMessageText('s1', 'assistant')).toBe('latest');
+  const reads = statements.filter((query) => query.includes('from "messages"'));
+  expect(reads).toHaveLength(2);
+  for (const query of reads) {
+    const plan = sqlite.prepare('EXPLAIN QUERY PLAN ' + query).all();
+    expect(plan).toContainEqual(expect.objectContaining({
+      detail: expect.stringContaining('idx_messages_session_visible'),
+    }));
+  }
 });
