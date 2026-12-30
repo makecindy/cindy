@@ -11,14 +11,6 @@ import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGh
 import type { SessionPrRef } from '@/lib/gitContext.types';
 import type { PrStatusResult } from '@/lib/gitContext.types';
 
-const removals = new Map<string, () => void>();
-vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: {
-  subscribeToMessageRemovals: (id: string, cb: () => void) => {
-    removals.set(id, cb);
-    return () => removals.delete(id);
-  },
-} }));
-
 let status: PrStatusResult | undefined;
 
 vi.mock('react-i18next', () => ({
@@ -88,20 +80,21 @@ describe('SessionInfoMeta PR 徽标', () => {
           return disconnect;
         }),
       };
-      let created!: (payload: unknown) => void;
+      let changed!: (payload: unknown) => void;
+      const offReviews = vi.fn();
+      const gitContext = { onPrRefsChanged: (fn: typeof changed) => { changed = fn; return offReviews; } };
       let deleted!: (payload: unknown) => void;
       const localDb = { messages: {
-        onCreated: (fn: typeof created) => { created = fn; return () => {}; },
         onDeleted: (fn: typeof deleted) => { deleted = fn; return () => {}; },
       } };
-      vi.stubGlobal('electronAPI', { localDb, openExternal, hostClientMode: connected, hostConnection, ghosts: {
+      vi.stubGlobal('electronAPI', { localDb, gitContext, openExternal, hostClientMode: connected, hostConnection, ghosts: {
         listCardsBySession, listSync,
         onCardUpdated: (fn: typeof push) => { push = fn; return stop; },
         onChanged: (fn: typeof change) => { change = fn; return () => {}; },
       } });
       return {
         stop, openExternal, listCardsBySession, listSync, disconnect, hostConnection,
-        created: (message: unknown) => created({ sessionId: 'one', message }),
+        offReviews, changed: (pluginTaskPrOnly?: true) => changed({ sessionId: 'one', pluginTaskPrOnly }),
         deleted: () => deleted({ sessionId: 'one', clientId: 'a' }),
         recover: () => act(() => notify({ status: 'connected', recovery: 2, connection: 2, reason: 'history-lost' })),
         push: (html: string, overrides = {}) => act(() => push({ ...review, html, updatedAt: 12, ...overrides })),
@@ -169,7 +162,7 @@ describe('SessionInfoMeta PR 徽标', () => {
       await screen.findByText('#7');
       let resolve!: (value: unknown) => void;
       api.listCardsBySession.mockReturnValueOnce(new Promise(done => { resolve = done; })).mockResolvedValue({ taskPrs: [] });
-      await act(async () => { removals.get('one')?.(); });
+      await act(async () => api.changed(true));
       expect(screen.queryByRole('button')).toBeNull();
       await act(async () => emitPatch('one', { clearedAt: new Date().toISOString() }));
       await act(async () => resolve({ taskPrs: [review] }));
@@ -177,7 +170,7 @@ describe('SessionInfoMeta PR 徽标', () => {
       expect(screen.queryByRole('button')).toBeNull();
       expect(api.listCardsBySession).toHaveBeenCalledTimes(4);
       view.unmount();
-      expect(removals.size).toBe(0);
+      expect(api.offReviews).toHaveBeenCalledOnce();
     });
 
     it('requires fresh visibility after deletion and handles a tool result arriving after the card', async () => {
@@ -189,10 +182,10 @@ describe('SessionInfoMeta PR 徽标', () => {
       expect(screen.queryByRole('button')).toBeNull();
       await act(async () => api.push('<a data-ghost-task-pr="8:merged" data-ghost-link="https://reviews.example/8">Review</a>'));
       expect(screen.queryByRole('button')).toBeNull();
-      await act(async () => api.created({ role: 'user', content: { xdt_card_id: 'a' } }));
+      await act(async () => api.changed());
       expect(api.listCardsBySession).toHaveBeenCalledTimes(3);
       api.listCardsBySession.mockResolvedValueOnce({ taskPrs: [{ ...review, number: 8, updatedAt: 12 }] });
-      await act(async () => api.created({ role: 'tool_result', content: { xdt_card_id: 'a' } }));
+      await act(async () => api.changed(true));
       expect(screen.getByText('#8')).toBeTruthy();
     });
 

@@ -4,7 +4,6 @@ import {
   subscribeDataOwnerGeneration, type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { readTaskPr, TASK_PR_BATCH_SIZE, taskPrPlugins, type PluginTaskPr } from '../../shared/ghostCardTaskPr';
-import { makerChatStore } from '@/lib/makerChatStore';
 import { onPatch } from '@/lib/sessionsBus';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts } from './useInstalledGhosts';
@@ -61,15 +60,10 @@ function observeHistory() {
     if (patch.clearedAt) refreshHistory(sessionId, stamp);
   });
   const offDelete = db?.messages?.onDeleted?.(({ sessionId }, stamp) => refreshHistory(sessionId, stamp));
-  const offCreate = db?.messages?.onCreated?.(({ sessionId, message }, stamp) => {
-    const task = tasks.get(sessionId);
-    if (!task || !isDataOwnerPushCurrent(stamp)) return;
-    if (message.role === 'tool_result' && (typeof message.content === 'string'
-      ? message.content.includes('xdt_card_id') : message.content && typeof message.content === 'object' && 'xdt_card_id' in message.content)) {
-      enqueue(sessionId);
-    }
+  const offReviews = window.electronAPI?.gitContext?.onPrRefsChanged?.(({ sessionId, pluginTaskPrOnly }) => {
+    if (pluginTaskPrOnly) refreshHistory(sessionId);
   });
-  return () => { offPatch(); offClear?.(); offDelete?.(); offCreate?.(); };
+  return () => { offPatch(); offClear?.(); offDelete?.(); offReviews?.(); };
 }
 
 function observeRecovery() {
@@ -154,7 +148,6 @@ function subscribe(owner: DataOwnerGeneration, id: string, listener: () => void)
     enqueue(id);
   }
   task.listeners.add(listener);
-  const offRemoved = makerChatStore.subscribeToMessageRemovals?.(id, () => refreshHistory(id));
   offHistory ??= observeHistory();
   offConnection ??= observeRecovery();
   if (window.electronAPI?.hostClientMode) {
@@ -198,7 +191,6 @@ function subscribe(owner: DataOwnerGeneration, id: string, listener: () => void)
     publish(target, cards);
   });
   return () => {
-    offRemoved?.();
     task.listeners.delete(listener);
     if (!task.listeners.size && tasks.get(id)?.listeners === task.listeners) {
       tasks.delete(id);

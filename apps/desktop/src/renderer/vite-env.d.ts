@@ -5686,7 +5686,7 @@ interface ElectronAPI {
     onChanged: (
       cb: (data: import('@/lib/gitContext.types').GitContextSnapshot) => void,
     ) => () => void;
-    onPrRefsChanged: (cb: (data: { sessionId: string }) => void) => () => void;
+    onPrRefsChanged: (cb: (data: { sessionId: string; pluginTaskPrOnly?: true }) => void) => () => void;
     onPrStatusChanged: (
       cb: (
         data: import('@/lib/gitContext.types').PrStatusResult,

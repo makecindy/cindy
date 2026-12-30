@@ -3473,6 +3473,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
           emit(PROJECT_IMPORTS_CHANGED_CHANNEL, event.payload);
         }
+        if (event.channel === PR_REFS_CHANGED_CHANNEL && (event.payload as { pluginTaskPrOnly?: true } | null)?.pluginTaskPrOnly) break;
         if ((event.channel === PR_STATUS_CHANGED_CHANNEL || event.channel === PR_REFS_CHANGED_CHANNEL) && scope.ownerStamp
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
           emit(event.channel, event.payload);

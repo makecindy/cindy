@@ -6233,6 +6233,14 @@ test('standalone Host forwards goal status and credential switch pushes only to 
   await f.settle();
   assert.deepEqual(f.frames(from, 'push'), []);
 
+  const reviewChannel = 'git-context:pr-refs-changed';
+  const reviewFrom = f.wire().sent.length;
+  f.hub.publish({ type: 'plugin_push', channel: reviewChannel, payload: { sessionId: 's1', pluginTaskPrOnly: true }, ownerStamp });
+  f.hub.publish({ type: 'plugin_push', channel: reviewChannel, payload: { sessionId: 's1' }, ownerStamp });
+  await waitFor(() => f.frames(reviewFrom, 'push', 'tablet').some(frame => frame.payload.channel === reviewChannel));
+  await f.settle();
+  assert.deepEqual(f.frames(reviewFrom, 'push', 'tablet').map(frame => frame.payload.payload), [{ sessionId: 's1' }]);
+
   const validFrom = f.wire().sent.length;
   let streamOwner = ownerStamp;
   const server = createHostServer({
