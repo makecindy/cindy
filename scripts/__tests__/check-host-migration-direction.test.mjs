@@ -405,6 +405,14 @@ test('the same desktop growth passes with a reviewer note when the PR also chang
   }
 });
 
+test('single-line log statements added to a Host-served handler are diagnostics, not logic', () => {
+  const r = servedRepo();
+  const logs = Array.from({ length: 24 }, (_, i) => `log.info('save step ${i}', { at: Date.now() });`);
+  const result = analyze({ repo: r.dir, base: r.base, head: r.change({ [IPC]: handler([...logs, 'return saveDemo(db, raw.name);']) }), coverage: servedCoverage(8 + logs.length + 1) });
+  assert.deepEqual(result.violations, []);
+  assert.equal(result.served.net, 0);
+});
+
 test('touching a shared module the Host handler imports does not count as updating Host when the new logic stays in the desktop copy', () => {
   const r = servedRepo();
   const result = analyze({ repo: r.dir, base: r.base, head: r.change({

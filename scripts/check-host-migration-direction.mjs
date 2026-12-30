@@ -443,6 +443,8 @@ export function scopeOfCall(ctx, rel, sf, call, maxDepth = 2) {
   return lines;
 }
 
+const LOG_ONLY_LINE = /^(?:void\s+)?(?:this\.)?(?:log|logger|console|[A-Za-z_$][\w$]*Log(?:ger)?)\.(?:debug|info|warn|error|trace|log)\(.*\);?$/;
+
 export function codeLineCount(text, lineSet) {
   const all = text.split('\n');
   let count = 0;
@@ -453,6 +455,7 @@ export function codeLineCount(text, lineSet) {
     if (inBlock) { code = false; if (trimmed.includes('*/')) inBlock = false; }
     else if (trimmed.startsWith('//')) code = false;
     else if (trimmed.startsWith('/*')) { code = false; if (!trimmed.includes('*/')) inBlock = true; }
+    else if (LOG_ONLY_LINE.test(trimmed)) code = false;
     if (code && lineSet.has(i)) count++;
   }
   return count;
