@@ -65,7 +65,21 @@ export function runImportedProcess(input: {
   });
 }
 
-const CREDENTIAL_SETTING_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|PASS_PHRASE|AUTH|CREDENTIAL|COOKIE|PRIVATE|SIGNING)|(?:^|_)(?:PASS|PWD|CRED|CREDS|PSK|HMAC|SIGNATURE|ACCESS_ID|SESSION_ID|WEBHOOK_URL|DSN|PAT|PIN|OTP|TOTP|PASSCODE|JWT|BEARER|CERT|CERTIFICATE|PEM|SALT|MNEMONIC|SEED|RECOVERY)(?:_|$)|^CODE$|^(?:command_(?:literal|argument|input)|content_retry)_/i;
+const CORE_CREDENTIAL_SETTING_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE)|^(?:command_(?:literal|argument|input)|content_retry)_/i;
+
+const EXTENDED_CREDENTIAL_SETTING_NAME = /(?:PASSPHRASE|PASS_PHRASE|PRIVATE|SIGNING)|(?:^|_)(?:PASS|PWD|CRED|CREDS|PSK|HMAC|SIGNATURE|ACCESS_ID|SESSION_ID|WEBHOOK_URL|DSN|PAT|PIN|OTP|TOTP|PASSCODE|JWT|BEARER|CERT|CERTIFICATE|PEM|SALT|MNEMONIC|SEED|RECOVERY)(?:_|$)|^CODE$/i;
+
+const BOOLEAN_SWITCH_SETTING_NAME = /(?:^|_)(?:ENABLED|DISABLED|HEADLESS|UNBUFFERED)(?:_|$)|(?:^|_)(?:FORCE|REQUIRE|OBSERVE|ALLOW|USE|ENABLE|DISABLE)_|(?:^|_)(?:DEBUG|VERBOSE|PROXIES|STEALTH|SEND_READ_RECEIPTS)$/i;
+
+function isNamedBooleanSwitch(name: string, value: string): boolean {
+  return BOOLEAN_SWITCH_SETTING_NAME.test(name) && /^(?:true|false)$/i.test(value);
+}
+
+function isCredentialSetting(name: string, value: string): boolean {
+  if (CORE_CREDENTIAL_SETTING_NAME.test(name)) return true;
+  if (!EXTENDED_CREDENTIAL_SETTING_NAME.test(name)) return false;
+  return !isNamedBooleanSwitch(name, value);
+}
 
 const KNOWN_SECRET_VALUE = /^(?:sk-(?:proj-|ant-|or-|live-|test-|svcacct-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{16,}|pk_live_[A-Za-z0-9]{16,}|rk_live_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=_-]{16,}|SG\.[A-Za-z0-9_-]{16,}|dop_v1_[a-f0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,}|\d{6,15}:[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})$|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 
@@ -111,7 +125,7 @@ function hasConnectionCredentials(value: string): boolean {
       const url = new URL(value);
       if (url.password || url.username) return true;
       for (const [param, paramValue] of url.searchParams) {
-        if (paramValue && CREDENTIAL_SETTING_NAME.test(param)) return true;
+        if (paramValue && isCredentialSetting(param, paramValue)) return true;
       }
     } catch {
       return /:\/\/[^/\s@]*:[^/\s@]+@/.test(value);
@@ -199,12 +213,12 @@ function isNamedPublicImportSetting(name: string, value: string): boolean {
 }
 
 export function isNonDataImportSetting(name: string, value: string): boolean {
-  if (CREDENTIAL_SETTING_NAME.test(name) || isSecretLikeValue(value)) return false;
+  if (isCredentialSetting(name, value) || isSecretLikeValue(value)) return false;
   return isNamedPublicImportSetting(name, value);
 }
 
 export function isPublicImportSetting(name: string, value: string): boolean {
-  if (CREDENTIAL_SETTING_NAME.test(name) || isSecretLikeValue(value)) return false;
+  if (isCredentialSetting(name, value) || isSecretLikeValue(value)) return false;
   if (isOrdinaryPublicValue(value)) return true;
   return isNamedPublicImportSetting(name, value)
     || PATH_SETTING_NAME.test(name) && isOrdinarySystemPath(value)

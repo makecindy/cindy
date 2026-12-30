@@ -387,3 +387,47 @@ it('masks slash-prefixed base64 secrets and restricts path exemptions to explici
   const text = '/usr/local/bin . /Users/My-Personal-Assistant/work';
   expect(redactEnvironmentValues(text, safePaths)).toBe(text);
 });
+
+it('preserves boolean feature switches under extended credential names while keeping real and core credentials masked', () => {
+  const switches = {
+    OTP_ENABLED: 'true',
+    SIGNING_ENABLED: 'true',
+    DISABLE_RECOVERY: 'true',
+    PIN_DISABLED: 'false',
+  };
+  const prose = 'Keep true and false literals unchanged in instructions.';
+  const unselectedItems = Object.entries(switches).map(([name, value], index) => ({
+    view: { id: `switch-${index}`, name, category: 'connections' as const, selected: false },
+    env: { [name]: value },
+  }));
+  const selectedItems = unselectedItems.map(item => ({ ...item, view: { ...item.view, selected: true } }));
+  for (const masks of [switches, previewImportRedactions(unselectedItems), selectedImportRedactions(selectedItems)]) {
+    expect(redactEnvironmentValues(prose, masks)).toBe(prose);
+    const stream = createStreamingEnvironmentRedactor(masks);
+    expect(stream(prose, true)).toBe(prose);
+  }
+  const realValues: Array<[string, string]> = [
+    ['OTP_ENABLED', 'fixture-otp-value'],
+    ['OTP_ENABLED', '1'],
+    ['SIGNING_ENABLED', 'fixture-signing-value'],
+    ['SIGNING_ENABLED', '0'],
+    ['DISABLE_RECOVERY', 'fixture-recovery-value'],
+    ['PIN_DISABLED', '123456'],
+    ['OTP', 'true'],
+    ['PIN', '1'],
+    ['OTP_REQUIRE_CODE', '0'],
+    ['AUTH_ALLOW_DEBUG', 'true'],
+    ['API_KEY', 'true'],
+    ['SECRET_ENABLED', 'true'],
+    ['TOKEN_ENABLED', 'true'],
+    ['PASSWORD_DISABLED', 'false'],
+  ];
+  for (const [index, [name, value]] of realValues.entries()) {
+    const items = [{ view: { id: `cred-${index}`, name, category: 'connections' as const, selected: true }, env: { [name]: value } }];
+    for (const masks of [{ [name]: value }, previewImportRedactions(items), selectedImportRedactions(items)]) {
+      expect(redactEnvironmentValues(`flag=${value}`, masks)).toMatch(/^flag=\[[^\]]+\]$/);
+      const stream = createStreamingEnvironmentRedactor(masks);
+      expect(stream(`flag=${value}`, true)).toMatch(/^flag=\[[^\]]+\]$/);
+    }
+  }
+});
