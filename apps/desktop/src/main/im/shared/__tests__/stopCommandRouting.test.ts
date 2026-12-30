@@ -249,20 +249,28 @@ describe('messageHandler !stop routing', () => {
     expect(sendMarkdownText.mock.calls[0][1]).toBe(slackUi.agent.stopDone(0));
   });
 
-  it.each(['resolve', 'reject'])('releases the lane before cancelled preparation can %s', async outcome => {
+  it.each(['voice', 'persistence', 'quoted attachments'].flatMap(phase =>
+    ['resolve', 'reject'].map(outcome => ({ phase, outcome })),
+  ))('releases the lane before cancelled $phase can $outcome', async ({ phase, outcome }) => {
     const voice = voiceEvent();
     const started = deferred();
     const release = deferred();
     const read = vi.fn(voice.feishuVoice!.read);
-    voice.feishuVoice = { ...voice.feishuVoice!, read, prepare: async () => {
+    const prepare = vi.fn(async () => null).mockImplementationOnce(async () => {
       started.resolve();
       await release.promise;
       if (outcome === 'reject') throw new Error('late reply failure');
       return null;
-    } };
-    const work = deliver(voice);
-    await started.promise;
+    });
     const input = { ...voice, feishuVoice: undefined };
+    voice.feishuVoice!.read = read;
+    if (phase === 'voice') voice.feishuVoice!.prepare = prepare;
+    else wire(false, undefined, phase === 'quoted attachments' ? prepare : async () => null, undefined, {
+      channel: 'feishu', persistInboundUserMessageEarly: phase === 'persistence' ? prepare : undefined,
+    });
+    const work = deliver(phase === 'voice' ? voice : { ...input, messageId: 'before', text: '之前' });
+    await started.promise;
+    const queued = phase === 'voice' ? undefined : deliver(voice);
     await deliver({ ...input, messageId: 'stop', text: '!stop' });
     expect(runAgentTurn).not.toHaveBeenCalled();
     const next = deliver({ ...input, messageId: 'after', text: '继续' });
@@ -271,9 +279,10 @@ describe('messageHandler !stop routing', () => {
     } finally {
       release.resolve();
     }
-    await work;
-    await next;
+    await Promise.all([work, queued, next]);
+    await waitForImAccountGenerationIdle(captureImAccountGeneration()!);
     expect(stopActiveTurn).toHaveBeenCalledTimes(1);
+    expect(sendMarkdownText.mock.calls[0][1]).toBe(slackUi.agent.stopDone(phase === 'voice' ? 1 : 2));
     expect(read).not.toHaveBeenCalled();
     expect(transcribe).not.toHaveBeenCalled();
     expect(runAgentTurn.mock.calls.map(([turn]) => turn.text)).toEqual(['继续']);

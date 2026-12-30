@@ -51,7 +51,7 @@ function hasContent(event: IMMessageEvent): boolean {
   return event.text.length > 0 || event.attachments.length > 0 || event.unsupported.some(entry => entry.retrievable);
 }
 
-type PendingFeishuInput = { scope: string; voiceSignal?: AbortSignal; controller: AbortController };
+type PendingFeishuInput = { scope: string; voice: boolean; signal: AbortSignal; cancel(): void };
 
 function messageIsInThread(adapter: ImChannelAdapter, event: IMMessageEvent): boolean {
   if (event.groupContextLane) return event.groupContextLane.threadId !== '';
@@ -110,7 +110,7 @@ export function createMessageHandler(
     stopTargets: PendingFeishuInput[],
   ): Promise<void> {
     const voice = event.feishuVoice;
-    const signal = pending?.voiceSignal ?? pending?.controller.signal;
+    const signal = pending?.signal;
     const current = () => !signal?.aborted &&
       (!voice || (isImAccountGenerationCurrent(accountGeneration) && voice.current()));
     if (event.delivery?.isCancelled?.() || !current()) return;
@@ -151,12 +151,14 @@ export function createMessageHandler(
     if (event.replyThread && adapter.resolveNotificationReply) {
       try {
         notificationSessionId = (await adapter.resolveNotificationReply(event)) ?? undefined;
+        if (!current()) return;
         if (notificationSessionId && privateRoot) {
           const { rootMessageId, threadId } = event.replyThread;
           event = { ...event, scopeKey: ['feishu-topic', rootMessageId, threadId, event.chatId].join(':') };
         }
       } catch (error) {
         if (isImAccountScopeClosedError(error)) throw error;
+        if (!current()) return;
         log.warn('notification reply route unavailable');
         await im.sendMarkdownText(event.senderId, adapter.notificationReplyText!.unavailable, {
           threadTs: event.scopeKey,
@@ -202,8 +204,8 @@ export function createMessageHandler(
       event.assertCurrent?.();
       if (!isImAccountGenerationCurrent(accountGeneration)) return;
       for (const target of stopTargets) {
-        if (pendingInputs.delete(target)) {
-          target.controller.abort();
+        if (pendingInputs.delete(target) && !target.signal.aborted) {
+          target.cancel();
           cancelledInputs++;
         }
       }
@@ -482,6 +484,7 @@ export function createMessageHandler(
             })) ?? null;
         }
       } catch (err) {
+        if (!current()) return;
         const msg = err instanceof Error ? err.message : String(err);
         log.warn(`early user-message persist failed (non-fatal): ${msg}`);
       }
@@ -489,6 +492,7 @@ export function createMessageHandler(
       try {
         prepared = await adapter.prepareAgentTurnText(event);
       } catch (err) {
+        if (!current()) return;
         const msg = err instanceof Error ? err.message : String(err);
         log.warn(`prepareAgentTurnText failed (degraded to raw text): ${msg}`);
       }
@@ -649,8 +653,10 @@ export function createMessageHandler(
       }
     } catch (err) {
       if (event.delivery?.isCancelled?.()) return;
-      try { event.assertCurrent?.(); }
-      catch {
+      try {
+        signal?.throwIfAborted();
+        event.assertCurrent?.();
+      } catch {
         const reactionId = await handedOverAck;
         if (reactionId) await im.removeMessageReaction?.(event.messageId, reactionId).catch(() => undefined);
         return;
@@ -713,15 +719,15 @@ export function createMessageHandler(
       if (direct) {
         if (isCommandInput(event)) {
           if (isStopCommand(event.text) || tokenizeBotCommand(event.text).definition?.command === 'stop') {
-            const earlier = [...pendingInputs].filter(input => input.scope === key && !input.voiceSignal?.aborted);
-            if (earlier.some(input => input.voiceSignal)) stopTargets = earlier;
+            const earlier = [...pendingInputs].filter(input => input.scope === key && !input.signal.aborted);
+            if (earlier.some(input => input.voice)) stopTargets = earlier;
           }
         } else if (event.feishuVoice || hasContent(event) || event.replyContext || event.invoked) {
           const controller = new AbortController();
-          const voiceSignal = event.feishuVoice
+          const signal = event.feishuVoice
             ? AbortSignal.any([controller.signal, event.feishuVoice.connectionSignal])
-            : undefined;
-          pending = { scope: key, controller, voiceSignal };
+            : controller.signal;
+          pending = { scope: key, voice: !!event.feishuVoice, signal, cancel: () => controller.abort() };
           pendingInputs.add(pending);
         }
       }
@@ -739,7 +745,7 @@ export function createMessageHandler(
             const msg = err instanceof Error ? err.message : String(err);
             log.error(`processOne threw: ${msg}`);
           });
-          return pending?.voiceSignal ? Promise.race([processing, aborted(pending.voiceSignal, pending)]) : processing;
+          return pending ? Promise.race([processing, aborted(pending.signal, pending)]) : processing;
         });
       const work = turnRunner.withInputAttempt ? turnRunner.withInputAttempt(process) : process();
       const tail = stopTargets.length ? Promise.allSettled([prev, work]).then(() => {}) : work;

@@ -3,7 +3,7 @@ import { setMainLocale } from '../../../i18n.desktop';
 import path from 'node:path';
 import { activateTelegramQuestionReply } from '../../../maker-ipc/telegramQuestionReply';
 import { readFeishuReplyFileScope, readTelegramReplyMediaScope, readChannelToolScope } from '../channelToolScope';
-import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
+import { activateImAccountBoundary, captureImAccountGeneration, deactivateImAccountBoundary, waitForImAccountGenerationIdle } from '../../accountBoundary';
 import { createTurnNotificationRegistry, setTurnSilenceProbe, stampTurnCompletionPolicy } from '../../../maker-ipc/turnNotificationState';
 
 import type { AgentEvent, InteractionDecision, InteractionRequest, InteractionResolver, Session, SessionSendResult } from '@cindy/maker-core';
@@ -375,6 +375,7 @@ it.each(['session creation', 'queue notice'])('stops each Feishu input once duri
   await deliver({ ...input, text: '!stop', messageId: 'om_stop' });
   resume.resolve();
   await Promise.all([first, voice]);
+  await waitForImAccountGenerationIdle(captureImAccountGeneration()!);
   expect(read).not.toHaveBeenCalled();
   if (phase === 'session creation') expect(mocks.getMaker().createSession).not.toHaveBeenCalled();
   else expect(mocks.stopSessionTurnExplicitly).toHaveBeenCalledTimes(1);
