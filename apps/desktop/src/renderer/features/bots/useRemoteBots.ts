@@ -9,6 +9,7 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
+import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { extractIpcError } from '@/utils/ipcError';
@@ -30,6 +31,7 @@ import { useCompanionCloud, companionCloudApi } from './companionCloudStore';
 import { parseRemoteBots, remoteBotCreatedTaskIds, remoteBotReplyFields, type RemoteBot } from './remoteBotRoster';
 import { setRemoteBotsSnapshot, supportsTopicReads, topicReadSupport } from './remoteBotsSnapshot';
 
+const log = createLogger('RemoteBots');
 const CACHE_PREFIX = 'cindy.remoteBots.v1.';
 const CACHE_MAX_LENGTH = 256 * 1024;
 const CACHE_WRITE_DELAY_MS = 400;
@@ -880,6 +882,18 @@ function flushUnreportedReads(deviceId: string, bots: readonly RemoteBot[]): voi
 }
 
 const TOPIC_READ_HANDOVER_KEY = 'cindy.remoteTopicRead.v1';
+const failedHandovers = new Set<'write' | 'read'>();
+
+function noteHandover(stage: 'write' | 'read', failed: boolean): void {
+  if (failedHandovers.has(stage) === failed) return;
+  if (failed) {
+    failedHandovers.add(stage);
+    log.warn(`stage=topic-read-handover-${stage} code=HANDOVER_FAILED`);
+  } else {
+    failedHandovers.delete(stage);
+    log.info(`stage=topic-read-handover-${stage} code=HANDOVER_RECOVERED`);
+  }
+}
 
 function handOverTopicRead(deviceId: string, botId: string, at: number, threadSessionId: string, finishedAt: number): void {
   const ownerId = getDataOwnerGeneration().dataOwnerId;
@@ -887,7 +901,10 @@ function handOverTopicRead(deviceId: string, botId: string, at: number, threadSe
   try {
     window.localStorage.setItem(TOPIC_READ_HANDOVER_KEY, JSON.stringify({ ownerId, deviceId, botId, threadSessionId, at, finishedAt }));
     window.localStorage.removeItem(TOPIC_READ_HANDOVER_KEY);
-  } catch { }
+    noteHandover('write', false);
+  } catch {
+    noteHandover('write', true);
+  }
 }
 
 function takeOverTopicRead(event: StorageEvent): void {
@@ -897,7 +914,10 @@ function takeOverTopicRead(event: StorageEvent): void {
     if (!owner || read?.ownerId !== owner || getDataOwnerGeneration().dataOwnerId !== owner
       || typeof read.threadSessionId !== 'string' || !read.threadSessionId) return;
     markRemoteBotRead(read.deviceId, read.botId, read.at, read.threadSessionId, read.finishedAt);
-  } catch { }
+    noteHandover('read', false);
+  } catch {
+    noteHandover('read', true);
+  }
 }
 
 export function markRemoteBotRead(deviceId: string, botId: string, at: number, threadSessionId?: string, finishedAt = 0): void {

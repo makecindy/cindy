@@ -2395,6 +2395,30 @@ describe('topic replies of a companion on another computer', () => {
       expect(topicReads()).toEqual([]);
     });
 
+    it('leaves one safe log line when passing on starts to fail and one when it works again', async () => {
+      const logToMain = vi.fn();
+      Object.assign(window.electronAPI, { logToMain });
+      const lines = () => logToMain.mock.calls.filter(([, scope]) => scope === 'RemoteBots');
+      const full = vi.spyOn(Storage.prototype, 'setItem')
+        .mockImplementation(() => { throw new DOMException('topic-1 is over quota', 'QuotaExceededError'); });
+      window.history.replaceState({}, '', '/?sidebarWindow=1');
+      markRemoteBotRead('a', 'same-bot', 300, 'topic-1', 300);
+      markRemoteBotRead('a', 'same-bot', 310, 'topic-1', 310);
+      expect(lines()).toEqual([['warn', 'RemoteBots', 'stage=topic-read-handover-write code=HANDOVER_FAILED']]);
+      full.mockRestore();
+      const message = seenInSidebarWindow(320, 'topic-1');
+      expect(lines().slice(1)).toEqual([['info', 'RemoteBots', 'stage=topic-read-handover-write code=HANDOVER_RECOVERED']]);
+      await follow();
+      await passOn([message[0], '{topic-1']);
+      await passOn([message[0], '{topic-1']);
+      await passOn(message);
+      expect(lines().slice(2)).toEqual([
+        ['warn', 'RemoteBots', 'stage=topic-read-handover-read code=HANDOVER_FAILED'],
+        ['info', 'RemoteBots', 'stage=topic-read-handover-read code=HANDOVER_RECOVERED'],
+      ]);
+      expect(topicReads()).toEqual([{ at: 320, threadSessionId: 'topic-1' }]);
+    });
+
     it('ignores a position from another account, from a broken message and in secondary windows', async () => {
       const message = seenInSidebarWindow(300, 'topic-1');
       const view = await follow();
