@@ -40,7 +40,10 @@ import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
 import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import type { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
-import { createHostAvailabilityRevocation } from './assembly/agent-net-pool-revoke.js';
+import {
+  createHostAvailabilityRevocation,
+  createHostLegacyShareAvailabilityDisabler,
+} from './assembly/agent-net-pool-revoke.js';
 import { configureWindowsDirectoryPin } from '../../desktop/src/main/utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
@@ -1571,6 +1574,13 @@ let wave4Confirmations: Wave4ConfirmationsWiring | null = null;
 const nativeEventConnections = new Set<symbol>();
 let availabilityPolicy: ReturnType<typeof createAvailabilityPolicy> | null = null;
 let hostAvailabilityRevocation: ReturnType<typeof createHostAvailabilityRevocation> | null = null;
+const disableShareAvailability = createHostLegacyShareAvailabilityDisabler({
+  serverApi,
+  deviceLinkApiBaseUrl: () => readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl,
+  activeOwnerScopeKey,
+  isAppSessionBoundaryPending,
+  assertWritable: () => assertHostIpcWritable(),
+});
 let remoteProviderAccessStore: ReturnType<typeof createRemoteProviderAccessStore> | null = null;
 let hostUsageService: HostUsageService | null = null;
 let disposeHostUsageRuntime: (() => void) | null = null;
@@ -1793,6 +1803,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     profile: dataDir,
     owner: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() && account.authenticated && accountUser?.id === ownerId ? ownerId : null),
     deviceId: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() && account.authenticated && accountUser?.id === ownerId ? currentDeviceId : null),
+    realm: () => (account.realm === 'cn' ? 'cn' : 'global'),
     codec: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() ? ownerCredentials : null),
     authApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').authApiBaseUrl,
     serverApi,
@@ -7401,31 +7412,6 @@ function startDeviceLink(): void {
   refreshCompanionRuntime?.();
   startupResume.start();
   hostAvailabilityRevocation?.attachDeviceLink(deviceLink);
-}
-
-async function disableShareAvailability(shareId: string, options?: { signal?: AbortSignal; background?: boolean }) {
-  const owner = activeOwnerScopeKey();
-  const check = () => {
-    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
-    assertHostIpcWritable();
-  };
-  check();
-  const baseUrl = readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl;
-  if (!baseUrl) throw new Error('Device Link endpoint is unavailable');
-  await serverApi(`/api/device-link/provider-shares/availability/${encodeURIComponent(shareId)}/disable`, {
-    baseUrl,
-    method: 'POST',
-    body: {},
-    beforeDispatch: check,
-    authAdmission: () => { check(); return true; },
-    ...(options?.signal ? { signal: options.signal } : {}),
-    ...(options?.background ? { skipAutoRefresh: true, skipSessionInvalidation: true } : {}),
-    timeoutMs: 15_000,
-    cache: 'no-store',
-    allowedRedactedErrorCodes: ['NOT_FOUND'],
-    logLabel: '/api/device-link/provider-shares/availability',
-    redactErrorDetails: true,
-  });
 }
 
 server.on('error', (error) => {

@@ -8,6 +8,51 @@ import {
 } from '../agent/wave4/agentNetPoolRevokeCore.js';
 import type { createHostServerApi } from '../server-api.js';
 
+export interface HostLegacyShareAvailabilityDisableOptions {
+  signal?: AbortSignal;
+  background?: boolean;
+}
+
+export interface HostLegacyShareAvailabilityDisablerPorts {
+  serverApi: ReturnType<typeof createHostServerApi>;
+  deviceLinkApiBaseUrl(): string | null | undefined;
+  activeOwnerScopeKey(): string;
+  isAppSessionBoundaryPending(): boolean;
+  assertWritable(): void;
+}
+
+export function createHostLegacyShareAvailabilityDisabler(ports: HostLegacyShareAvailabilityDisablerPorts) {
+  return async function disableShareAvailability(
+    shareId: string,
+    options?: HostLegacyShareAvailabilityDisableOptions,
+  ): Promise<void> {
+    const owner = ports.activeOwnerScopeKey();
+    const check = () => {
+      if (ports.isAppSessionBoundaryPending() || ports.activeOwnerScopeKey() !== owner) {
+        throw new Error('Provider share account changed');
+      }
+      ports.assertWritable();
+    };
+    check();
+    const baseUrl = ports.deviceLinkApiBaseUrl();
+    if (!baseUrl) throw new Error('Device Link endpoint is unavailable');
+    await ports.serverApi(`/api/device-link/provider-shares/availability/${encodeURIComponent(shareId)}/disable`, {
+      baseUrl,
+      method: 'POST',
+      body: {},
+      beforeDispatch: check,
+      authAdmission: () => { check(); return true; },
+      ...(options?.signal ? { signal: options.signal } : {}),
+      ...(options?.background ? { skipAutoRefresh: true, skipSessionInvalidation: true } : {}),
+      timeoutMs: 15_000,
+      cache: 'no-store',
+      allowedRedactedErrorCodes: ['NOT_FOUND'],
+      logLabel: '/api/device-link/provider-shares/availability',
+      redactErrorDetails: true,
+    });
+  };
+}
+
 export interface HostAvailabilityRevocationDeviceLink {
   state(): { status: string };
   relay: { onChanged(listener: () => void): () => void };
@@ -22,11 +67,12 @@ export interface HostAvailabilityRevocationPorts {
   profile: string;
   owner(): string | null | undefined;
   deviceId(): string | null | undefined;
+  realm(): 'cn' | 'global';
   codec(): Pick<SharingVaultCodec, 'decrypt'> | null | undefined;
   authApiBaseUrl(): string | null | undefined;
   serverApi: ReturnType<typeof createHostServerApi>;
   outboundFetch(input: Parameters<typeof fetch>[0], init: RequestInit, beforeDispatch: () => void): Promise<Response>;
-  disableShareAvailability(shareId: string, options?: { signal?: AbortSignal; background?: boolean }): Promise<void>;
+  disableShareAvailability(shareId: string, options?: HostLegacyShareAvailabilityDisableOptions): Promise<void>;
   assertWritable(): void;
   holdGeneration?(): number;
   runScoped?<T>(work: () => Promise<T>): Promise<T>;
@@ -52,8 +98,10 @@ export function createHostAvailabilityRevocation(ports: HostAvailabilityRevocati
     profile: ports.profile,
     owner: ports.owner,
     deviceId: ports.deviceId,
+    realm: ports.realm,
     codec: ports.codec,
     assertWritable,
+    warn: ports.warn,
     async member(route, check) {
       check();
       const link = ports.deviceLink();

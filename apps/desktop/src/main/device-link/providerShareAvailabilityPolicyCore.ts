@@ -14,7 +14,7 @@ const POOL_PREFIX = '!agent-net:';
 
 export function createAvailabilityPolicy(
   disableShareAvailability: (shareId: string) => Promise<void>,
-  options?: { assertWritable?: () => void; disableAgentNetPool?: (shareId: string) => Promise<void> },
+  options?: { assertWritable?: () => void; disableAgentNetPool?: (shareId: string) => Promise<void | 'retained'> },
 ) {
 
 const log = createLogger('provider-share-availability');
@@ -81,31 +81,37 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
     if (registered === null) throw new Error('Shared standby registrations could not be read');
     const shares = Object.entries(registered).filter(([, provider]) => !providerId || provider === providerId);
     if (shares.length) {
+      const pruned: string[] = [];
       for (const [id] of shares) {
         if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
         options?.assertWritable?.();
         try {
           if (id.startsWith(POOL_PREFIX)) {
             if (!options?.disableAgentNetPool) throw new Error('Native pool revocation is unavailable');
-            await options.disableAgentNetPool(id.slice(POOL_PREFIX.length));
+            const outcome = await options.disableAgentNetPool(id.slice(POOL_PREFIX.length));
+            if (outcome === 'retained') continue;
           } else await disableShareAvailability(id);
+          pruned.push(id);
         } catch (error) {
           if (!isShareAvailabilityNotFoundError(error)) throw error;
           log.debug('shared standby registration already absent on server; pruning stale entry');
+          pruned.push(id);
         }
       }
-      const assertStillWritable = () => {
-        if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
-        options?.assertWritable?.();
-      };
-      assertStillWritable();
-      await registry.updateAtomic(({ value }) => {
+      if (pruned.length) {
+        const assertStillWritable = () => {
+          if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
+          options?.assertWritable?.();
+        };
         assertStillWritable();
-        if (value.shares === null) throw new Error('Shared standby registrations could not be read');
-        const retained = { ...value.shares };
-        for (const [id] of shares) delete retained[id];
-        return { shares: retained };
-      }, { assertWritable: assertStillWritable });
+        await registry.updateAtomic(({ value }) => {
+          assertStillWritable();
+          if (value.shares === null) throw new Error('Shared standby registrations could not be read');
+          const retained = { ...value.shares };
+          for (const id of pruned) delete retained[id];
+          return { shares: retained };
+        }, { assertWritable: assertStillWritable });
+      }
     }
     if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
     options?.assertWritable?.();

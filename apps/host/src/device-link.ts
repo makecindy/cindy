@@ -467,7 +467,7 @@ export interface HostDeviceLinkPorts {
   subscribe(listener: (event: any) => void): () => void;
   availabilityPolicy?: ReturnType<typeof createAvailabilityPolicy>;
   disableShareAvailability(shareId: string): Promise<void>;
-  disableAgentNetPool?(shareId: string): Promise<void>;
+  disableAgentNetPool?(shareId: string): Promise<void | 'retained'>;
   assertAvailabilityWritable?(): void;
   createWebSocket?: ConstructorParameters<typeof DeviceLinkClient>[0]['createWebSocket'];
   sessionHandoff?: (isSelfDeviceId: (id: string) => boolean) =>
