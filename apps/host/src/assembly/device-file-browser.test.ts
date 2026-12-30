@@ -122,7 +122,11 @@ async function cloud(t: TestContext) {
     const chunks: Buffer[] = [];
     let aborted = false;
     try {
-      for await (const chunk of request) { chunks.push(chunk); state.onBytes(); }
+      const onFirstBytes = state.onBytes;
+      for await (const chunk of request) {
+        chunks.push(chunk);
+        if (chunks.length === 1) onFirstBytes();
+      }
     } catch { aborted = true; }
     if (aborted || !request.complete) {
       state.aborted.push(key);

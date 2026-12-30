@@ -129,6 +129,7 @@ export function mergeBotGroupLatestPage(
 export interface BotGroupPendingSend {
   clientId: string;
   text: string;
+  title?: string | null;
   mentions: BotGroupMention;
   attachments: BotGroupAttachment[];
   quote: BotGroupQuoteView | null;
@@ -151,6 +152,7 @@ export function pendingBotGroupMessage(send: BotGroupPendingSend): BotGroupTimel
     authorBotId: null,
     authorName: '',
     content: send.text,
+    ...(send.title ? { title: send.title } : {}),
     mentions: send.mentions,
     noticeCode: null,
     planId: null,

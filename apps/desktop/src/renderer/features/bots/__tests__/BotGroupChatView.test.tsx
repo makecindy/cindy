@@ -3754,6 +3754,42 @@ describe('BotGroupChatView', () => {
     const pushMessages = (groupId = 'g1') =>
       act(() => mocks.pushes.forEach((push) => push({ groupId, change: 'messages' })));
 
+    it('keeps the topic title on the same card during send, failure and retry until the server takes over', async () => {
+      const group = detail({ serverBacked: true, chatMode: 'topic', topicPostPermission: 'all', messages: [] });
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+      const send = pendingSend();
+      renderView();
+      fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+      fireEvent.change(screen.getByTestId('bot-group-topic-title-input'), { target: { value: '  周五安排  ' } });
+      fireEvent.change(screen.getAllByRole('textbox').at(-1)!, { target: { value: '下午三点讨论' } });
+      fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+      await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+      expect(lastSend().title).toBe('周五安排');
+      const row = screen.getByTestId('bot-group-outbox');
+      const title = () => within(row).getByTestId('bot-group-topic-title').textContent;
+      expect(title()).toBe('周五安排');
+      fireEvent.click(screen.getByTestId('bot-group-new-topic-button'));
+      const nextTitle = screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement;
+      fireEvent.change(nextTitle, { target: { value: '下一条草稿' } });
+      await send.resolve({ ok: false, errorCode: 'INTERNAL', message: '' });
+      expect(await within(row).findByRole('alert')).toBeTruthy();
+      expect(title()).toBe('周五安排');
+      const retry = pendingSend();
+      fireEvent.click(within(row).getByRole('button', { name: /bots\.retry/ }));
+      await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(2));
+      expect(screen.getByTestId('bot-group-outbox')).toBe(row);
+      expect(title()).toBe('周五安排');
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...group, messages: [
+        msg({ id: 'posted', sequence: 1, title: '周五安排（已确认）', content: '下午三点讨论', isSelf: true }),
+      ] } });
+      await retry.resolve({ ok: true, messageId: 'posted' });
+      pushMessages();
+      await waitFor(() => expect(outboxItems()).toHaveLength(0));
+      expect(screen.getByTestId('bot-group-topic-title').textContent).toBe('周五安排（已确认）');
+      expect(screen.getAllByText('下午三点讨论')).toHaveLength(1);
+      expect(nextTitle.value).toBe('下一条草稿');
+    });
+
     it('shows and settles the message when an older local route opens a migrated group', async () => {
       const send = pendingSend();
       mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ id: 'room-1' }) });
