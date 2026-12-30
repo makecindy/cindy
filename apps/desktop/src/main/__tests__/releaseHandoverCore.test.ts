@@ -164,8 +164,8 @@ afterEach(() => {
   }
 });
 
-describe('verifyHostRelease full integrity protection across multi-worker and single-thread paths', () => {
-  it('accepts valid multi-worker release with small, empty, exact-512KiB, chunked >512KiB files and allowed darwin symlink', async () => {
+describe('verifyHostRelease full integrity protection on the single-thread path', () => {
+  it('accepts valid release with small, empty, exact-512KiB, chunked >512KiB files and allowed darwin symlink', async () => {
     const fixture = createReleaseFixture({
       extraSmallFiles: 48,
       includeLargeFiles: true,
@@ -185,6 +185,15 @@ describe('verifyHostRelease full integrity protection across multi-worker and si
       'managed-release-metadata',
       'managed-package-files',
     ]);
+  });
+
+  it('accepts and then rejects a tampered release larger than one yield batch', async () => {
+    const fixture = createReleaseFixture({ extraSmallFiles: 600, includeLargeFiles: true });
+    const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+    expect(() => check()).not.toThrow();
+    const lastFile = path.join(fixture.root, 'node_modules', 'pkg-0', 'file-0.js');
+    fs.appendFileSync(lastFile, 'x');
+    await expect(verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin)).rejects.toThrow(/Invalid managed Host release/);
   });
 
   it('rejects 1-byte tamper in small, boundary-512KiB, and chunked >512KiB files even when mtime is restored', async () => {
@@ -290,7 +299,7 @@ describe('verifyHostRelease full integrity protection across multi-worker and si
     expect(() => check()).not.toThrow();
   });
 
-  it('rejects mid-verification file replacement during both in-flight hashing and post-verify check', async () => {
+  it('rejects mid-verification file replacement during both hashing and post-verify check', async () => {
     const fixture = createReleaseFixture({
       extraSmallFiles: 48,
       includeLargeFiles: true,
@@ -312,6 +321,45 @@ describe('verifyHostRelease full integrity protection across multi-worker and si
     const stagedPost = swappedFile + '.post';
     fs.writeFileSync(stagedPost, original);
     fs.renameSync(stagedPost, swappedFile);
+    expect(() => postCheck()).toThrow(/Invalid managed Host release/);
+  });
+
+  it('rejects a subdirectory swapped to a symlink and restored mid-verification', async () => {
+    const fixture = createReleaseFixture({
+      extraSmallFiles: 48,
+      includeLargeFiles: true,
+    });
+    const nodeModulesDir = path.join(fixture.root, 'node_modules');
+    const subDir = path.join(nodeModulesDir, 'pkg-2');
+    const externalDir = createTempRoot('cindy-dir-bounce-');
+    const decoyDir = path.join(externalDir, 'pkg-2-decoy');
+    const backupDir = path.join(externalDir, 'pkg-2-backup');
+    fs.cpSync(subDir, decoyDir, { recursive: true });
+
+    const bounceDirToSymlinkAndBack = () => {
+      const parentStat = fs.lstatSync(nodeModulesDir, { bigint: true });
+      fs.renameSync(subDir, backupDir);
+      fs.symlinkSync(decoyDir, subDir, process.platform === 'win32' ? 'junction' : 'dir');
+      if (process.platform === 'win32') fs.rmdirSync(subDir);
+      else fs.unlinkSync(subDir);
+      fs.renameSync(backupDir, subDir);
+      fs.utimesSync(
+        nodeModulesDir,
+        Number(parentStat.atimeNs) / 1e9,
+        Number(parentStat.mtimeNs) / 1e9,
+      );
+    };
+
+    await expect(
+      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, (phase) => {
+        if (phase === 'managed-release-metadata') {
+          bounceDirToSymlinkAndBack();
+        }
+      }),
+    ).rejects.toThrow(/Invalid managed Host release/);
+
+    const postCheck = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+    bounceDirToSymlinkAndBack();
     expect(() => postCheck()).toThrow(/Invalid managed Host release/);
   });
 
@@ -337,7 +385,7 @@ describe('verifyHostRelease full integrity protection across multi-worker and si
     ).rejects.toThrow(/Invalid managed Host release/);
   });
 
-  it('emits no unhandledRejection when walk error and worker hash failure occur concurrently', async () => {
+  it('emits no unhandledRejection when a file fails verification during the walk', async () => {
     const fixture = createReleaseFixture({
       extraSmallFiles: 48,
       includeLargeFiles: true,
@@ -469,7 +517,7 @@ describe('verifyHostRelease full integrity protection across multi-worker and si
     }
   });
 
-  it.skipIf(!hasElectronRuntime)('verifies multi-worker release including physical .asar via Electron original-fs', () => {
+  it.skipIf(!hasElectronRuntime)('verifies release including physical .asar via Electron original-fs', () => {
     const fixture = createReleaseFixture({
       extraSmallFiles: 40,
       includeLargeFiles: true,
