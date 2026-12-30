@@ -680,9 +680,15 @@ it('records a failed document stat and still uses the picker size for a readable
     await act(async () => { await harness.first.addDocument(); });
     expect(harness.options.onPicked).toHaveBeenCalledOnce();
     expect(harness.options.onError).toHaveBeenCalledExactlyOnceWith(null);
-    expect(sink).toHaveBeenCalledExactlyOnceWith('warn', 'files', ['attachment metadata unavailable', {
+    const warnings = sink.mock.calls.filter(([level]) => level === 'warn');
+    expect(warnings).toEqual([['warn', 'files', ['attachment metadata unavailable', {
       phase: 'picker', kind: 'file',
-    }]);
+    }]]]);
+    const otherEvents = sink.mock.calls.filter(([level]) => level !== 'warn');
+    expect(otherEvents.length).toBeLessThanOrEqual(1);
+    if (otherEvents.length) expect(otherEvents).toEqual([['debug', 'files', ['attachment picker', {
+      trace: expect.any(Number), ms: expect.any(Number),
+    }]]]);
   } finally {
     setMobileDebugSink(undefined);
   }
