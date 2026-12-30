@@ -130,6 +130,7 @@ import {
   rejoinThisDevice,
   openRemoteLink,
   closeRemoteLink,
+  deviceShareCommand,
   remoteInvoke,
   providerShareHostInvoke,
   remoteSubscribe,
@@ -2325,6 +2326,17 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     const scope = deviceCodeScope(event);
     try { return await deviceCodes.handle(scope, raw); }
     catch { throwIpcError('PRECONDITION_FAILED', 'Authorization code unavailable; retry from the current card'); }
+  });
+  ipcMain.handle('device-share:manage', async (event, raw: unknown) => {
+    const scope = deviceCodeScope(event);
+    try {
+      if (scope !== deviceCodeScope(event)) throw new Error('DEVICE_SHARE_OWNER_CHANGED');
+      const result = await deviceShareCommand(raw, remoteInvoke);
+      if (scope !== deviceCodeScope(event)) throw new Error('DEVICE_SHARE_OWNER_CHANGED');
+      return result;
+    } catch {
+      throwIpcError('PRECONDITION_FAILED', 'Device sharing unavailable');
+    }
   });
   const skillConfirmations = new Set<number>();
   ipcMain.handle('device-link:confirm-skill-mutation', async (event, raw: unknown) => {
