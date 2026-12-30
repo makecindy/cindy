@@ -62,15 +62,18 @@ async function execute(cwd: string, root: string, program: string, args: string[
     if (process.env[key]) env[key] = process.env[key];
   }
   return new Promise<{ code: number | null; output: string; timedOut?: true }>((resolve, reject) => {
-    const child = spawn(program, args, { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+    const options = { cwd, env, windowsHide: true, detached: process.platform !== 'win32' };
+    const child = input === undefined
+      ? spawn(program, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
+      : spawn(program, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
     let interrupted = false;
     const abort = () => {
       if (interrupted) return;
       interrupted = true;
       killProcessTree(child.pid, child);
     };
-    child.stdin.on('error', abort);
-    child.stdin.end(input);
+    child.stdin?.on('error', abort);
+    child.stdin?.end(input);
     let timedOut = false;
     const timeout = setTimeout(() => {
       if (interrupted) return;

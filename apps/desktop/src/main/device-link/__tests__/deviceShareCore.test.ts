@@ -197,6 +197,26 @@ describe('device sharing host', () => {
     expect(result).toEqual({ text: expect.stringMatching(/^\d+\s*$/), timedOut: true });
     if (process.platform === 'win32') expect(() => process.kill(Number(result.text), 0)).toThrow();
   });
+  it('runs a command to completion with no input in the shared workspace', async () => {
+    const { root } = setup();
+    const command = process.platform === 'win32'
+      ? 'if ([Console]::In.ReadToEnd().Length -ne 0) { exit 1 }; echo shared-workspace'
+      : 'if read -r line; then exit 1; fi; echo shared-workspace';
+    const output = await deviceShareWorkspace.run(root, { kind: 'shell', command, timeout: 15 }, root, new AbortController().signal);
+    expect(output.exitCode).toBe(0);
+    expect(output.text).toContain('shared-workspace');
+  });
+
+  it('runs a command to completion in a shared subdirectory', async () => {
+    const { root } = setup();
+    const cwd = join(root, 'folder');
+    mkdirSync(cwd);
+    const action = { kind: 'shell', cwd, command: 'pwd', timeout: 15 } as const;
+    const shell = await deviceShareWorkspace.run(root, action, root, new AbortController().signal);
+    expect(shell.exitCode).toBe(0);
+    expect(shell.text).toContain('folder');
+  });
+
   it('runs native filesystem operations, handles literal replacements and rejects oversized edits', async () => {
     const { root } = setup();
     const p = { ...policy, directories: [root] };
@@ -211,8 +231,6 @@ describe('device sharing host', () => {
     await expect(run({ kind: 'read', path: 'large.txt' })).rejects.toThrow();
     await expect(run({ kind: 'edit', path: 'large.txt', oldText: 'first', newText: 'changed', replaceAll: false })).rejects.toThrow();
     expect(readFileSync(join(cwd, 'large.txt'), 'utf8')).toBe('first\n' + 'x'.repeat(600000) + '\nlast\n');
-    const shell = await run({ kind: 'shell', cwd: join(cwd, 'folder'), command: 'pwd' });
-    expect(shell.text).toContain('folder');
     const path = 'folder/sample.txt';
     await run({ kind: 'write', path, content: 'alpha alpha' });
     expect(await run({ kind: 'read', path })).toEqual({ text: 'alpha alpha' });
@@ -225,8 +243,5 @@ describe('device sharing host', () => {
     await expect(run({ ...edit, oldText: '$&', newText: 'x'.repeat(300000), replaceAll: true })).rejects.toThrow();
     writeFileSync(join(root, 'large'), Buffer.alloc(524289));
     await expect(run({ kind: 'read', path: 'large' })).rejects.toThrow();
-    const output = await run({ kind: 'shell', command: 'echo shared-workspace' });
-    expect(output.exitCode).toBe(0);
-    expect(output.text).toContain('shared-workspace');
   });
 });
