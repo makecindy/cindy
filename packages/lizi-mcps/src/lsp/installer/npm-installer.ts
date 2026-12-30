@@ -3,10 +3,16 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import type { LiziMcpLogger } from '../../types.js';
+import {
+  buildNodeChildEnv,
+  requireNodeExecutable,
+  type ResolveNodeOptions,
+} from './node-runtime.js';
 
 export interface NpmInstallerOptions {
   userDataPath: string;
   logger: LiziMcpLogger;
+  nodeRuntime?: ResolveNodeOptions;
 }
 
 const PACKAGES = {
@@ -27,6 +33,18 @@ export class NpmInstaller {
 
   constructor(private readonly opts: NpmInstallerOptions) {
     this.installDir = path.join(opts.userDataPath, 'lsp-servers', 'typescript-language-server');
+  }
+
+  resolveNodeExecutable(): Promise<string> {
+    return requireNodeExecutable(this.opts.nodeRuntime);
+  }
+
+  buildChildEnv(nodeExecutable: string): NodeJS.ProcessEnv {
+    return buildNodeChildEnv(
+      nodeExecutable,
+      this.opts.nodeRuntime?.env,
+      this.opts.nodeRuntime?.platform,
+    );
   }
 
   async ensureTypescriptLanguageServer(workdir: string): Promise<string> {
@@ -82,7 +100,9 @@ export class NpmInstaller {
     await fs.rm(previousDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
-  private execNpmInstall(cwd: string): Promise<void> {
+  private async execNpmInstall(cwd: string): Promise<void> {
+    const nodeExecutable = await this.resolveNodeExecutable();
+    const env = this.buildChildEnv(nodeExecutable);
     const command = process.platform === 'win32' ? 'cmd.exe' : 'npm';
     const args =
       process.platform === 'win32'
@@ -92,6 +112,7 @@ export class NpmInstaller {
     return new Promise((resolve, reject) => {
       const child = spawn(command, args, {
         cwd,
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
         shell: false,
         windowsHide: true,

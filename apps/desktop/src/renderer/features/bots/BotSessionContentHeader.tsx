@@ -47,6 +47,7 @@ export interface BotChatIdentity {
   avatar?: string | null;
   avatarColor?: string | null;
   canonicalChat?: boolean;
+  dmThread?: boolean;
 }
 
 function useOpenBotSettings() {

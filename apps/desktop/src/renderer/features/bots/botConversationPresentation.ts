@@ -187,6 +187,7 @@ export function botProcessItems(
   items: readonly RenderItem[],
   isStreaming: boolean,
   tailReplyIds?: ReadonlySet<string>,
+  onHiddenTurnStart?: (first: RenderItem) => void,
 ): RenderItem[] {
   const projected = simplifyBotRenderItems(items, isStreaming, undefined, tailReplyIds, true);
   const addressed = new Set<RenderItem>();
@@ -211,6 +212,7 @@ export function botProcessItems(
     start: itemSpanStartMs, end: itemSpanEndMs,
     isReply: isProse,
     isHiddenBoundary: isHiddenTurnBoundary,
+    onHiddenTurnStart,
     isBoundaryStart: item => item.type === 'message' && item.message.role === 'user'
       && !isSteerUserRow(item.message) && !item.message.systemCardType,
     streaming: item => item.type === 'work_group' ? item.isStreaming === true

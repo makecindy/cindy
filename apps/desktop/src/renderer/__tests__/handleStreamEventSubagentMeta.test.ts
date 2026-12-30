@@ -34,6 +34,34 @@ describe('ACP tool calls in the message stream', () => {
 });
 
 describe('handleStreamEvent — subagent model/parentToolUseId projection', () => {
+  it('keeps the main stream live across child updates, a child tool and a late snapshot', () => {
+    let state = EMPTY_SESSION_STATE;
+    const emit = (persistId: string, text: string, isFinal = false, isFullText = false) => {
+      state = handleStreamEvent(state, {
+        sessionId: 's1', type: 'text', persistId, data: { text, isFinal, isFullText },
+        agentMeta: persistId === 'child' ? SUBAGENT_META : undefined,
+      });
+      expect(state.streamingClientId).toBe('main');
+      expect(selectVisibleMessages(state.messages).map(row => row.content)).toEqual([state.streamingText]);
+    };
+    emit('main', 'A');
+    emit('child', 'B');
+    emit('child', 'B2', false, true);
+    emit('main', '1');
+    expect(state.streamingText).toBe('A1');
+    emit('child', 'B2', true);
+    state = handleStreamEvent(state, {
+      sessionId: 's1', type: 'tool_use', persistId: 'tool', agentMeta: SUBAGENT_META,
+      data: { toolUseId: 'toolu_read', toolName: 'Read', input: {} },
+    });
+    emit('child', 'corrected', true, true);
+    emit('main', '2');
+    expect(state.streamingText).toBe('A12');
+    expect(state.messages.find(row => row.clientId === 'child')).toMatchObject({
+      content: 'corrected', parentToolUseId: SUBAGENT_META.parentUuid, isStreaming: false,
+    });
+  });
+
   it.each(['live', 'history'] as const)(
     'hides HY4 child progress while preserving parent and legacy prose (%s)', (mode) => {
       const parentUuid = 'chatcmpl-tool-a1b2c3d4e5f60718';
