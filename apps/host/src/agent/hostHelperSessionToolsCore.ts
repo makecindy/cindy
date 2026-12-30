@@ -613,7 +613,7 @@ export function createHostHelperSessionTools(
     createTaskWorktree: ({ callerSessionId, repoDir, baseRef, sparseProfile }) => {
       const existing = worktreeInFlight.get(callerSessionId);
       if (existing) {
-        if (existing.sparseProfile !== sparseProfile || (sparseProfile && existing.repoDir !== repoDir)) {
+        if (existing.repoDir !== repoDir || existing.sparseProfile !== sparseProfile) {
           return Promise.resolve({
             ok: false as const,
             errorCode: 'WORKTREE_UNAVAILABLE',

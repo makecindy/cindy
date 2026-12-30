@@ -26,7 +26,7 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
   return ({ callerSessionId, repoDir, baseRef, sparseProfile }) => {
     const pending = inFlight.get(callerSessionId);
     if (pending) {
-      if (pending.sparseProfile !== sparseProfile || (sparseProfile && pending.repoDir !== repoDir))
+      if (pending.repoDir !== repoDir || pending.sparseProfile !== sparseProfile)
         return Promise.resolve({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: 'Another worktree request is in progress with a different repository or profile.' });
       return pending.run;
     }

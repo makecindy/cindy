@@ -639,6 +639,25 @@ test('enforces guest, profileHold, account-switch, and unwired rejections for se
   assert.equal((await unwiredCall('archive_sessions', { session_ids: ['idle-task'] })).ok, false);
 });
 
+test('create_task_worktree only shares concurrent full checkouts for the same repository', async context => {
+  const f = await setupSessionToolsFixture(context);
+  execFileSync('git', ['clone', '--local', f.projectA, f.projectB], { stdio: 'ignore' });
+  const call = f.openRuntime('caller-task');
+  const create = (repo_dir: string) => call('create_task_worktree', { repo_dir });
+  const [first, conflict, duplicate] = await Promise.all([create(f.projectA), create(f.projectB), create(f.projectA)]);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.created, true);
+  assert.equal(first.base_repo, f.projectA);
+  assert.equal(conflict.ok, false, JSON.stringify(conflict));
+  assert.equal(conflict.errorCode, 'WORKTREE_UNAVAILABLE');
+  assert.deepEqual(duplicate, first);
+
+  const bound = await create(f.projectB);
+  assert.equal(bound.created, false);
+  assert.equal(bound.worktree_path, first.worktree_path);
+  assert.deepEqual(f.state.worktreeChanges, ['caller-task']);
+});
+
 test('create_task_worktree forwards sparse_profile, returns it in the receipt, and enforces profile validation and mismatch checks', async context => {
   const f = await setupSessionToolsFixture(context);
   const call = f.openRuntime('caller-task');
