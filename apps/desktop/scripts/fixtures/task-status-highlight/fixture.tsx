@@ -10,8 +10,10 @@ import { SessionItem } from '../../../src/renderer/features/cc-agent/sidebar/Ses
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import {
   addSessionAttention,
+  clearSessionAttention,
   useSessionAttentionSnapshot,
 } from '../../../src/renderer/lib/sessionAttentionStore';
+import { markSessionStarting } from '../../../src/renderer/lib/sessionStartingStore';
 import { setStrongReminderEnabled } from '../../../src/renderer/lib/strongReminder';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 
@@ -22,6 +24,8 @@ const fixtureWindow = window as unknown as {
   __fixtureMessages: Record<string, string[]>;
   __setFixturePhase: (id: string, phase: string | null) => void;
   __finishFixtureTasks: () => void;
+  __clearFixtureAttention: (id: string) => void;
+  __startFixtureTask: (id: string) => void;
   __openFixtureTask: (id: string | null) => void;
 };
 
@@ -61,6 +65,9 @@ fixtureWindow.__finishFixtureTasks = () => {
   addSessionAttention('export', 'error');
   addSessionAttention('report', 'done');
 };
+
+fixtureWindow.__clearFixtureAttention = (id) => clearSessionAttention(id, { intent: 'explicit' });
+fixtureWindow.__startFixtureTask = (id) => markSessionStarting(id);
 
 if (ctx.case === 'strong' || ctx.case === 'list' || ctx.case === 'viewed') setStrongReminderEnabled(true);
 const showPanes = ctx.case !== 'list';

@@ -3,9 +3,11 @@ import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list'
 
 import {
   useRemoteProjectSessions,
+  useRemoteScheduleIndex,
 } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
+import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { useSessionQueuedInput } from '@/hooks/useSessionQueuedInput';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -13,7 +15,7 @@ import {
   isRestoredAwaitingQuestion,
   useRestoredAwaitingQuestions,
 } from '@/lib/restoredAwaitingQuestions';
-import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
+import { useSessionAttentionKind, useSessionAttentionSnapshot } from '@/lib/sessionAttentionStore';
 import { useSessionReminderTone } from '@/lib/sessionReminderSeen';
 import {
   useReminderFlash,
@@ -21,12 +23,17 @@ import {
 } from '@/lib/strongReminder';
 import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
 import { useAgentIslandActivity, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
-import { useAutomationScheduleSessionInfo } from './hooks/useAutomationScheduleSessionIndex';
+import {
+  useAutomationScheduleSessionInfo,
+  usePublishedAutomationScheduleSessionIndex,
+} from './hooks/useAutomationScheduleSessionIndex';
+import { useSessionDisplayRunningState } from './hooks/useSessionDisplayRunningState';
 import {
   mergeOrcaLeadAttentionKind,
-  useOrcaLeadWorkerAttentionKind,
+  useOrcaLeadWorkerAttention,
 } from './lib/orcaLeadWorkerAttention';
 import { useRemoteLeadWorkerRunning } from './lib/sessionLampAggregation';
+import { collectSidebarNotificationIds } from './lib/sidebarNotificationIds';
 import { SidebarRightStatusIndicator } from './sidebar/SidebarRightStatusIndicator';
 import {
   isSessionAutoContinueWaiting,
@@ -38,25 +45,53 @@ import { useCindyMakeActivity } from './sidebar/useCindyMakeActivity';
 import { useSidebarIssueConfirm } from './sidebar/useSidebarIssueConfirm';
 import { sessionReminderProps } from './sidebar/useSessionRowHighlight';
 
+function useSidebarRowInputs(session: Session): { running: boolean; notified: boolean } {
+  const sessions = useMemo(() => [session], [session]);
+  const statuses = useSyncExternalStore(
+    makerChatStore.subscribeAll,
+    makerChatStore.getRunningSnapshot,
+  );
+  const runningSessionIds = useMemo(
+    () => new Set([...statuses].filter(([, status]) => status.isRunning).map(([id]) => id)),
+    [statuses],
+  );
+  const { displayRunningSessionIds } = useSessionDisplayRunningState(sessions, runningSessionIds);
+  const notifications = useSessionAttentionSnapshot();
+  const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
+  const scheduleIndex = usePublishedAutomationScheduleSessionIndex();
+  const remoteScheduleIndex = useRemoteScheduleIndex();
+  const unreadPluginPageIds = useUnreadPluginPageIds(sessions);
+  const notificationIds = useMemo(
+    () =>
+      collectSidebarNotificationIds({
+        notifications,
+        orcaLeadWorkerAttention,
+        scheduleIndexes: [scheduleIndex, remoteScheduleIndex],
+        unreadPluginPageIds,
+      }),
+    [notifications, orcaLeadWorkerAttention, scheduleIndex, remoteScheduleIndex, unreadPluginPageIds],
+  );
+  return {
+    running: displayRunningSessionIds.has(session.id),
+    notified: notificationIds.has(session.id),
+  };
+}
+
 function useSessionPaneStatus(session: Session): SidebarRightStatusKind {
   const deviceId = session.deviceLinkDeviceId;
   const ownAttentionKind = useSessionAttentionKind(session.id, deviceId);
-  const workerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
+  const workerAttentionKind = useOrcaLeadWorkerAttention().get(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, workerAttentionKind);
-  const hasUnreadFailedRun =
-    useAutomationScheduleSessionInfo(session.id)?.hasUnreadFailedRun === true;
+  const { running, notified } = useSidebarRowInputs(session);
+  const scheduleInfo = useAutomationScheduleSessionInfo(session.id);
+  const { mode: taskListMode } = useTaskListMode();
   const worktreeCreation = useWorktreeCreation(deviceId ? undefined : session.id);
   const cindyMakeActivity = useCindyMakeActivity(session);
-  const hasUnreadPluginPage = useUnreadPluginPageIds(useMemo(() => [session], [session])).length > 0;
   const islandActivity = useAgentIslandActivity(session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, deviceId);
   const remoteWorkerRunning = useRemoteLeadWorkerRunning(
     session.id,
     session.orcaRole === 'lead' ? deviceId : undefined,
-  );
-  const localRunning = useSyncExternalStore(
-    makerChatStore.subscribeAll,
-    () => makerChatStore.getRunningSnapshot().get(session.id)?.isRunning === true,
   );
   const hasQueuedInput = useSessionQueuedInput(session.id);
   const pendingIssueConfirm = useSidebarIssueConfirm(
@@ -72,11 +107,15 @@ function useSessionPaneStatus(session: Session): SidebarRightStatusKind {
     recordStatus: session.status,
     liveActivity: resolvePluginPageListActivity(session, deviceId ? remoteActivity : islandActivity),
     attentionKind,
-    isUrgentFromContext: hasUnreadFailedRun || worktreeCreation?.status === 'failed',
+    isUrgentFromContext:
+      scheduleInfo?.hasUnreadFailedRun === true || worktreeCreation?.status === 'failed',
     isRunning: deviceId
       ? remoteActivity?.phase === 'running' || remoteWorkerRunning
-      : localRunning || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
-    hasAttentionNotification: attentionKind !== undefined || hasUnreadPluginPage,
+      : running || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
+    hasAttentionNotification: deviceId
+      ? attentionKind !== undefined ||
+        (taskListMode === 'inbox' && scheduleInfo?.hasUnreadRun === true)
+      : notified,
   });
   return resolveSessionRowRightStatus(
     activity,

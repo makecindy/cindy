@@ -17,8 +17,13 @@ const schedules = `
 import { useSyncExternalStore } from 'react';
 let index = new Map();
 const listeners = new Set();
-window.__setFixtureFailedRun = (id, runId) => {
-  index = new Map(runId ? [[id, { hasUnreadFailedRun: true, unreadFailedRunIds: [runId] }]] : []);
+window.__setFixtureRun = (id, runId, failed) => {
+  index = new Map(runId ? [[id, {
+    hasUnreadRun: true,
+    unreadRunIds: [runId],
+    hasUnreadFailedRun: failed,
+    unreadFailedRunIds: failed ? [runId] : [],
+  }]] : []);
   for (const listener of listeners) listener();
 };
 export const subscribePublishedAutomationScheduleSessionIndex = (listener) => {
@@ -26,6 +31,8 @@ export const subscribePublishedAutomationScheduleSessionIndex = (listener) => {
   return () => listeners.delete(listener);
 };
 export const getPublishedAutomationScheduleSessionIndex = () => index;
+export const usePublishedAutomationScheduleSessionIndex = () =>
+  useSyncExternalStore(subscribePublishedAutomationScheduleSessionIndex, () => index);
 export const useAutomationScheduleSessionInfo = (id) =>
   useSyncExternalStore(subscribePublishedAutomationScheduleSessionIndex, () => index.get(id));
 `;
@@ -124,7 +131,7 @@ export default {
       assert.notEqual(await reminder('report'), null, 'Other reminders are untouched');
       assert.equal(await frames.count(), 1, 'Only the pane that was not viewed is outlined');
       const failedFrame = page.locator('.session-reminder-frame[data-session-tint="error"]');
-      const failRun = (runId) => page.evaluate((next) => window.__setFixtureFailedRun('report', next), runId);
+      const failRun = (runId) => page.evaluate((next) => window.__setFixtureRun('report', next, true), runId);
       await failRun('run-1');
       await failedFrame.waitFor();
       await open('report');
@@ -134,6 +141,19 @@ export default {
       await failRun('run-2');
       await failedFrame.waitFor();
       assert.equal(await failedFrame.getAttribute('data-session-reminder'), 'flash', 'The next failed run flashes again');
+      await open('report');
+      await failRun(null);
+      await page.evaluate(() => window.__clearFixtureAttention('report'));
+      await open('selected');
+      const reportPane = page.locator('[data-split-pane-key]').filter({ hasText: '周报初稿已完成' });
+      const paneStatus = (kind) => reportPane.locator(`[data-sidebar-right-status="${kind}"]`);
+      assert.equal(await paneStatus('done').count(), 0);
+      await page.evaluate(() => window.__setFixtureRun('report', 'run-3', false));
+      await paneStatus('done').waitFor();
+      await page.locator('.session-reminder-frame[data-session-tint="done"]').waitFor();
+      await page.evaluate(() => window.__startFixtureTask('report'));
+      await paneStatus('running').waitFor();
+      assert.equal(await page.locator('.session-reminder-frame[data-session-tint="done"]').count(), 0);
     }
   },
 };
