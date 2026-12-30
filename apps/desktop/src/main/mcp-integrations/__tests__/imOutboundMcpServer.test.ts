@@ -16,7 +16,8 @@ import { dingtalkIm, telegramIm, wechatIm } from '../../im/index.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
 import { readTaskActionInput } from '../../maker-ipc/taskActionInput.js';
 import type { PeerOutboundPort } from '../../peer-inbox/peerInboxOutboundCore.js';
-import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
+import { createDesktopImOutboundAdapter } from '../imOutboundAdapters.desktop.js';
+import { hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
 import {
   createImOutboundCallerAuthorizer,
   createImOutboundMcpServer,
