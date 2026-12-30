@@ -20,6 +20,8 @@ import {
   type OrcaRemoteWorkerModelsResult,
   type OrcaRemoteWorkerWorktreeResult,
 } from '@cindy/device-link';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { AgentKind } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
@@ -28,6 +30,14 @@ import { isModelGroupTaskEffort } from '../../shared/modelGroups.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { validateHandoffWorkingDir, type HandoffWorkingDirValidation } from './handoffWorkingDir.js';
+import {
+  checkRemoteWorkingDir,
+  remoteWorkingDirRejectionToIpcError,
+  selectTrailingSpaceWorkingDir,
+  type RemoteWorkingDirCheckResult,
+  type RemoteWorkingDirRejectionReason,
+} from '../device-link/remote-workdir-guard.js';
 
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
@@ -42,6 +52,48 @@ import {
 import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js';
 
 const log = createLogger('orca-remote-worker');
+
+function trailingSpaceWorkingDirError(
+  dir: string,
+  reason?: RemoteWorkingDirRejectionReason,
+  displayDir = path.resolve(dir),
+) {
+  return reason === 'timeout'
+    ? remoteWorkingDirRejectionToIpcError(reason)
+    : { code: 'INVALID_PARAMS' as const, message: `working_dir 不存在或不可访问:${displayDir}` };
+}
+
+async function selectFsWorkingDir(rawDir: string): Promise<{ selected: RemoteWorkingDirCheckResult; failedDir: string }> {
+  let failedDir = rawDir;
+  const selected = !rawDir.endsWith(' ')
+    ? { allowed: true as const, source: 'filesystem' as const, workingDir: rawDir }
+    : await selectTrailingSpaceWorkingDir(rawDir, (dir) => {
+        failedDir = dir;
+        return checkRemoteWorkingDir(dir);
+      }, dir => path.resolve(dir));
+  return { selected, failedDir };
+}
+
+export async function validateOrcaRemoteWorkerWorkingDir(rawDir: string): Promise<HandoffWorkingDirValidation> {
+  if (!rawDir.endsWith(' ')) return validateHandoffWorkingDir(rawDir);
+  if (!path.isAbsolute(rawDir)) return { ok: false, message: `working_dir 必须是绝对路径:${rawDir}` };
+  const { selected, failedDir } = await selectFsWorkingDir(rawDir);
+  if (!selected.allowed) return { ok: false, message: trailingSpaceWorkingDirError(failedDir, selected.reason).message };
+  const dir = selected.workingDir ?? rawDir;
+  let canonicalDir: string;
+  try {
+    canonicalDir = await fs.promises.realpath(dir);
+  } catch {
+    return { ok: false, message: trailingSpaceWorkingDirError(dir).message };
+  }
+  if (canonicalDir !== dir) {
+    const canonicalCheck = await checkRemoteWorkingDir(canonicalDir);
+    if (!canonicalCheck.allowed) {
+      return { ok: false, message: trailingSpaceWorkingDirError(canonicalDir, canonicalCheck.reason, canonicalDir).message };
+    }
+  }
+  return { ok: true, dir: canonicalDir };
+}
 
 export type RemoteCompanionWorkerSpecResult =
   | {
@@ -144,6 +196,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   captureOwner?(): () => void;
   onPersistenceStarted?(): void;
   deferGitInit?: boolean;
+  workingDirValidated?: boolean;
 }): OrcaRemoteWorkerHostDeps['openSession'] {
   return async (opened, lead, owned) => {
     const { fastModeCarried, ...requested } = opened;
@@ -151,6 +204,16 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
       ? { ...requested, fastMode: undefined, carriedFastMode: requested.fastMode } : requested;
     const assertOwner = owned?.check ?? deps.captureOwner?.() ?? (() => {});
     assertOwner();
+    if (request.workingDir && !deps.workingDirValidated) {
+      const { selected, failedDir } = await selectFsWorkingDir(request.workingDir);
+      assertOwner();
+      if (!selected.allowed) {
+        const { code, message } = trailingSpaceWorkingDirError(failedDir, selected.reason);
+        throwIpcError(code, message);
+      }
+      const workingDir = selected.workingDir ?? request.workingDir;
+      if (workingDir !== request.workingDir) request = { ...request, workingDir };
+    }
     let companion: OrcaRemoteWorkerCompanionSummary | undefined;
     let companionDefaultsApplied = false;
     if (request.botId) {

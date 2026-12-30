@@ -1,3 +1,4 @@
+import { normalizeOrcaRemoteWorkerWorkingDir } from '@cindy/device-link';
 import type { EngineKind } from '@cindy/maker-core';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -60,11 +61,17 @@ function trimmed(value: unknown) {
   return typeof value === 'string' ? value.trim() || undefined : undefined;
 }
 
+function workerWorkingDir(value: unknown) {
+  if (typeof value !== 'string') return undefined;
+  const normalized = normalizeOrcaRemoteWorkerWorkingDir(value);
+  return normalized || undefined;
+}
+
 const log = createLogger('orca-worker-create-commands');
 
 function workerRouting(body: Record<string, unknown>) {
   const executionDeviceId = trimmed(body.executionDeviceId);
-  const workingDir = trimmed(body.workingDir);
+  const workingDir = workerWorkingDir(body.workingDir);
   const modelGroup = parseWorkerModelGroup(body.modelGroup);
   const routeTaskEffort = body.routeTaskEffort;
   const validRouteTaskEffort = routeTaskEffort === null || typeof routeTaskEffort === 'string';

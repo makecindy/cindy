@@ -25,6 +25,10 @@ describe('validateHandoffWorkingDir', () => {
       dir: realDir,
     });
   });
+  it('末尾带制表符和不可见空白的目录仍按原规则去掉空白后通过', async () => {
+    expect(await validateHandoffWorkingDir(`${dir}\t`)).toEqual({ ok: true, dir: realDir });
+    expect(await validateHandoffWorkingDir(`\t${dir}\u00a0 `)).toEqual({ ok: true, dir: realDir });
+  });
 
   it('相对路径 → 报绝对路径要求', async () => {
     const r = await validateHandoffWorkingDir('relative/path');

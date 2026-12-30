@@ -310,6 +310,28 @@ function requiredString(value: unknown, field: string, max = MAX_TEXT): string {
   return parsed;
 }
 
+export function stripOrcaRemoteWorkerTrailingSpaces(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x20) end--;
+  return value.slice(0, end);
+}
+
+export function normalizeOrcaRemoteWorkerWorkingDir(value: string): string {
+  const trimmed = value.trim();
+  if (!value.startsWith('/')) return trimmed;
+  const trailingSpaces = value.slice(stripOrcaRemoteWorkerTrailingSpaces(value).length);
+  return trimmed + trailingSpaces;
+}
+
+function parseWorkingDir(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new Error('[INVALID_PARAMS] expected string');
+  const workingDir = normalizeOrcaRemoteWorkerWorkingDir(value);
+  if (workingDir.trim().length === 0) return undefined;
+  if (workingDir.length > 4096) throw new Error('[INVALID_PARAMS] value too long');
+  return workingDir;
+}
+
 function parseAgentDeviceId(value: unknown): string | null {
   if (value === null) return null;
   if (typeof value !== 'string' || !SAFE_ID.test(value.trim())) {
@@ -360,7 +382,7 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
   if (!isOrcaRemoteWorkerSessionId(leadSessionId)) {
     throw new Error('[INVALID_PARAMS] lead.leadSessionId must be a safe id');
   }
-  const workingDir = optString(raw.workingDir, 4096);
+  const workingDir = parseWorkingDir(raw.workingDir);
   if (workingDir && /[\r\n\0]/.test(workingDir)) {
     throw new Error('[INVALID_PARAMS] workingDir contains control characters');
   }

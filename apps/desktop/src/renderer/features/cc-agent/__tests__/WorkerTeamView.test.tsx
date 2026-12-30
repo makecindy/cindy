@@ -25,7 +25,7 @@ import { buildWorkerRequest, createWorkerDraft, type WorkerDraftValues, type Wor
 import type { SelectableCompanion } from '../WorkerFormFields';
 import { workerTeamMemberDraft, type WorkerTeamDevice, type WorkerTeamDraft, type WorkerTeamExistingMember, type WorkerTeamLimits } from '../workerTeamDraft';
 import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
-import { favoriteFieldValue, restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, workerTeamDraftSignature, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
+import { createFavoriteProjectCheck, favoriteFieldValue, restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, workerTeamDraftSignature, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
 
 const recognition = vi.hoisted(() => new Map<string, PromiseWithResolvers<string | null>>());
 const liveMembers = vi.hoisted(() => ({
@@ -2604,6 +2604,115 @@ describe('team favorites', () => {
     expect(start().disabled).toBe(false);
     fireEvent.click(start());
     expect(submit.mock.calls[0][0][0].values).toMatchObject({ executionDeviceId: device.deviceId, remoteDir: directory });
+  });
+
+  it.each(['dir', 'missing', 'both missing', 'file', 'EACCES', 'offline', 'timeout'])(
+    'checks the remote favorite path before saving when the original reports %s', async (status) => {
+      setUpFavoriteStorage();
+      const device = { deviceId: 'remote', name: 'Remote', platform: 'darwin', supported: true, online: true };
+      const directory = '/work/Interview ';
+      const stat = vi.fn(async (_id, _channel, [{ path }]) => {
+        if (status === 'both missing') return { kind: 'missing' };
+        if (path === directory.trim()) return { kind: 'dir' };
+        if (['dir', 'missing', 'file'].includes(status)) return { kind: status };
+        throw new Error(status);
+      });
+      Object.assign(window.electronAPI, { deviceLink: { invoke: statPathOnly(stat) } });
+      const { result } = openFavorites(localFavoriteContext, { devices: [device], directory, directoryDeviceId: device.deviceId });
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.save' })));
+      const favorites = listOrcaTeamFavorites(ownerId);
+      const start = () => screen.getByRole('button', { name: 'orca.teamView.start 2' }) as HTMLButtonElement;
+      if (status === 'dir' || status === 'missing') {
+        const selected = status === 'dir' ? directory : directory.trim();
+        expect(favorites[0]?.members[0].workingDir).toBe(selected);
+        expect(start().disabled).toBe(false);
+        result.unmount();
+        const { submit } = openFavorites(localFavoriteContext, { devices: [device] });
+        const nav = within(screen.getByRole('navigation'));
+        await act(async () => fireEvent.click(nav.getByRole('button', { name: favorites[0].name })));
+        fireEvent.click(start());
+        expect(submit.mock.calls[0][0][0].values.remoteDir).toBe(selected);
+      } else {
+        expect(favorites).toHaveLength(0);
+        expect(start().disabled).toBe(true);
+        expect(stat).toHaveBeenCalledTimes(status === 'both missing' ? 2 : 1);
+      }
+    },
+  );
+
+  it.each(['/work/absent/../Interview ', '/work/absent/.. '])(
+    'does not switch directories when saving a remote favorite path with a parent segment: %s', async (directory) => {
+      setUpFavoriteStorage();
+      const device = { deviceId: 'remote', name: 'Remote', platform: 'darwin', supported: true, online: true };
+      const { posix } = await import('node:path');
+      const stat = vi.fn(async (_id, _channel, [{ path }]) => ({
+        kind: ['/work', '/work/Interview'].includes(posix.resolve(path)) ? 'dir' : 'missing',
+      }));
+      Object.assign(window.electronAPI, { deviceLink: { invoke: statPathOnly(stat) } });
+      openFavorites(localFavoriteContext, { devices: [device], directory, directoryDeviceId: device.deviceId });
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.save' })));
+      expect(listOrcaTeamFavorites(ownerId)).toHaveLength(0);
+      expect((screen.getByRole('button', { name: 'orca.teamView.start 2' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(stat).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps a long saved remote directory and strips only its final ASCII spaces for fallback', async () => {
+    setUpFavoriteStorage();
+    const directory = '/work/' + ' '.repeat(100_000) + 'notes ';
+    const fallback = directory.slice(0, -1);
+    const stat = vi.fn(async (_id, _channel, [{ path }]) => ({ kind: path === fallback ? 'dir' : 'missing' }));
+    Object.assign(window.electronAPI, { deviceLink: { invoke: statPathOnly(stat) } });
+    const snapshot = { role: 'developer', agent: 'codex' as const, model: '', providerId: null, executionDeviceId: 'remote', workingDir: directory };
+    const replace = RegExp.prototype[Symbol.replace];
+    const scopedReplace = vi.spyOn(RegExp.prototype, Symbol.replace).mockImplementation(function (this: RegExp, value, replacement) {
+      if (value === directory && this.source === ' +$') throw new Error('Unbounded trailing-space search');
+      return replace.call(this, value, replacement);
+    });
+    try {
+      await expect(createFavoriteProjectCheck(localFavoriteContext)(snapshot, true)).resolves.toEqual({
+        snapshot: { ...snapshot, workingDir: fallback },
+        fields: [],
+      });
+    } finally {
+      scopedReplace.mockRestore();
+    }
+  });
+
+  it('still falls back for a remote favorite path whose names only begin with dots', async () => {
+    setUpFavoriteStorage();
+    const device = { deviceId: 'remote', name: 'Remote', platform: 'darwin', supported: true, online: true };
+    const stat = vi.fn(async (_id, _channel, [{ path }]) => ({ kind: path === '/work/..notes' ? 'dir' : 'missing' }));
+    Object.assign(window.electronAPI, { deviceLink: { invoke: statPathOnly(stat) } });
+    const { result } = openFavorites(localFavoriteContext, { devices: [device], directory: '/work/..notes ', directoryDeviceId: device.deviceId });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.save' })));
+    const [saved] = listOrcaTeamFavorites(ownerId);
+    expect(saved?.members[0].workingDir).toBe('/work/..notes');
+    result.unmount();
+    const { submit } = openFavorites(localFavoriteContext, { devices: [device] });
+    const nav = within(screen.getByRole('navigation'));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: saved.name })));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 2' }));
+    expect(submit.mock.calls[0][0][0].values.remoteDir).toBe('/work/..notes');
+  });
+
+  it('updates a remote favorite path when only the trimmed directory remains', async () => {
+    setUpFavoriteStorage();
+    const device = { deviceId: 'remote', name: 'Remote', platform: 'darwin', supported: true, online: true };
+    const saved = await makeFavorite('Remote review', '/work/Interview ', { executionDeviceId: device.deviceId });
+    const stat = vi.fn(async (_id, _channel, [{ path }]) => ({ kind: path === '/work/Interview' ? 'dir' : 'missing' }));
+    Object.assign(window.electronAPI, { deviceLink: { invoke: statPathOnly(stat) } });
+    openFavorites(localFavoriteContext, { devices: [device] });
+    const nav = within(screen.getByRole('navigation'));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: saved.name })));
+    const canvas = within(screen.getByTestId('worker-team-local-device'));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.update' })));
+    const [updated] = listOrcaTeamFavorites(ownerId);
+    expect(updated.id).toBe(saved.id);
+    expect(updated.members).toHaveLength(2);
+    expect(updated.members[0].workingDir).toBe('/work/Interview');
   });
 
   it('applies a favorite that follows the new Lead while blocking pinned projects until a Lead exists', async () => {

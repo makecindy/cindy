@@ -108,6 +108,23 @@ describe('parseOrcaRemoteWorkerOpenRequest', () => {
   it('treats blank optional fields as absent', () => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, model: '  ', workingDir: '' })).toEqual(base);
   });
+  it('keeps only trailing ordinary spaces on absolute POSIX working directories', () => {
+    const request = (workingDir: string) => parseOrcaRemoteWorkerOpenRequest({ ...base, workingDir }).workingDir;
+    expect(request('/Users/demo/Interview ')).toBe('/Users/demo/Interview ');
+    expect(request('/Users/demo/Interview   ')).toBe('/Users/demo/Interview   ');
+    expect(request(' /Users/demo/Interview ')).toBe('/Users/demo/Interview');
+    expect(request('/Users/demo/Interview\t')).toBe('/Users/demo/Interview');
+    expect(request('/Users/demo/Interview\u00a0')).toBe('/Users/demo/Interview');
+    expect(request('/Users/demo/Interview\n')).toBe('/Users/demo/Interview');
+    expect(request('  C:\\Users\\demo\\Interview  ')).toBe('C:\\Users\\demo\\Interview');
+  });
+
+  it('rejects an overlong working dir with a long run of spaces in linear time（线上 f1a33c3dc66c 因正则回溯会超时失败）', () => {
+    const workingDir = '/' + ' '.repeat(100_000) + 'x';
+    const started = performance.now();
+    expect(() => parseOrcaRemoteWorkerOpenRequest({ ...base, workingDir })).toThrow('[INVALID_PARAMS] value too long');
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 
   it('preserves optional companion botId and model default flag', () => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, botId: 'bot_win_1', useCompanionModelDefaults: true })).toEqual({
