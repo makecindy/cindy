@@ -15,9 +15,11 @@ import {
   normalizeBotReadState,
   onBotReadStateChanged,
   pruneBotReadPositions,
+  readAcknowledgedBotReadPosition,
+  readBotReadPosition,
   seedBotReadPositions,
 } from '../botReadStateStore';
-import { applyBotReadStateUpdateAt } from '../botReadStateStoreCore';
+import { applyBotReadStateUpdateAt, createBotReadStateLedger, readBotReadStateSnapshotAt, seedBotReadPositionsAt } from '../botReadStateStoreCore';
 
 const file = () => path.join(config.dir, 'bot-read-state.json');
 let tmpDir = '';
@@ -92,12 +94,15 @@ it('reads the original electron-store file and never promotes a new seed to an a
     seedBotReadPositions({ fresh: 200 });
     expect(loadBotReadState()).toEqual({ legacy: 90, fresh: 200 });
     expect(loadAcknowledgedBotReadState()).toEqual({ legacy: 90 });
+    expect(readBotReadPosition('fresh')).toBe(200);
+    expect(readAcknowledgedBotReadPosition('fresh')).toBeNull();
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({
       positions: { legacy: 90, fresh: 200 },
       acknowledgedPositions: { legacy: 90 },
     });
     markBotReadPositions({ fresh: 150 });
     expect(loadAcknowledgedBotReadState()).toEqual({ legacy: 90, fresh: 150 });
+    expect(readAcknowledgedBotReadPosition('fresh')).toBe(150);
     expect(loadBotReadState().fresh).toBe(200);
     expect(changed).toHaveBeenCalledTimes(2);
   } finally { off(); }
@@ -126,6 +131,63 @@ it('applies one { mark, seed, prune } report and leaves a failed write and its l
   } finally {
     off();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+it('restores renderer topic positions over automatic seeds without moving real acknowledgements back', () => {
+  seedBotReadPositions({ 'thread:restored': 2000 });
+  expect(loadBotReadState()['thread:restored']).toBe(2000);
+
+  applyBotReadStateUpdate({ seed: { 'thread:restored': 1000 } });
+  expect(loadBotReadState()['thread:restored']).toBe(1000);
+  expect(readAcknowledgedBotReadPosition('thread:restored')).toBeNull();
+  expect(applyBotReadStateUpdate({ seed: { 'thread:restored': 0.5 } })).toEqual([]);
+  expect(loadBotReadState()['thread:restored']).toBe(1000);
+
+  markBotReadPositions({ 'thread:restored': 2500 });
+  applyBotReadStateUpdate({ seed: { 'thread:restored': 1000 } });
+  expect(loadBotReadState()['thread:restored']).toBe(2500);
+  expect(readAcknowledgedBotReadPosition('thread:restored')).toBe(2500);
+});
+
+it('keeps a restored cursor over an existing automatic seed through repeated write failures and a late scan', () => {
+  seedBotReadPositions({ 'thread:restored': 2000 });
+  const changed = vi.fn();
+  const off = onBotReadStateChanged(changed);
+  const write = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {
+    throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+  });
+  try {
+    expect(() => applyBotReadStateUpdate({ seed: { 'thread:restored': 1000 } })).toThrow(/ENOSPC/);
+    expect(loadBotReadState()).toEqual({ 'thread:restored': 1000 });
+    expect(() => seedBotReadPositions({ 'thread:restored': 3000 })).toThrow(/ENOSPC/);
+    expect(readBotReadStateSnapshotAt(config.dir)).toEqual({ positions: { 'thread:restored': 1000 }, acknowledgedPositions: {} });
+    expect(changed).not.toHaveBeenCalled();
+    write.mockRestore();
+    expect(loadBotReadState()).toEqual({ 'thread:restored': 1000 });
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ positions: { 'thread:restored': 1000 }, acknowledgedPositions: {} });
+    expect(changed).toHaveBeenCalledExactlyOnceWith(['thread:restored']);
+  } finally {
+    write.mockRestore();
+    off();
+  }
+});
+
+it('shares a failed creation seed with the roster for the same owner and reconciles it with later reports', () => {
+  const ledger = createBotReadStateLedger(() => config.dir);
+  const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+  });
+  try {
+    expect(() => seedBotReadPositionsAt(config.dir, { 'thread:new': 1 })).toThrow(/ENOSPC/);
+    ledger.seed({ 'thread:new': 200 });
+    expect(ledger.load()).toEqual({ 'thread:new': 1 });
+    expect(ledger.loadAcknowledged()).toEqual({});
+    ledger.update({ mark: { 'thread:new': 250 }, seed: { 'thread:new': 100 } });
+    expect(ledger.load()).toEqual({ 'thread:new': 250 });
+    expect(ledger.loadAcknowledged()).toEqual({ 'thread:new': 250 });
+  } finally {
+    write.mockRestore();
   }
 });
 
@@ -190,6 +252,93 @@ it('an ENOSPC failure leaves the original ledger and no temp file behind', () =>
     off();
     write.mockRestore();
   }
+});
+
+it('retains a failed topic seed and retries the same initial position without acknowledging it', () => {
+  const ledger = createBotReadStateLedger(() => config.dir);
+  const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  });
+  try {
+    expect(() => ledger.seed({ 'thread:topic': 100 })).toThrow(/ENOSPC/);
+    expect(ledger.load()).toEqual({ 'thread:topic': 100 });
+    expect(ledger.loadAcknowledged()).toEqual({});
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({
+      positions: { 'thread:topic': 100 }, acknowledgedPositions: {},
+    });
+  } finally {
+    write.mockRestore();
+  }
+});
+
+it('lets a real mark replace a failed topic seed before its retry', () => {
+  const ledger = createBotReadStateLedger(() => config.dir);
+  const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  });
+  try {
+    expect(() => ledger.seed({ 'thread:topic': 100 })).toThrow(/ENOSPC/);
+    expect(ledger.mark({ 'thread:topic': 200 })).toEqual(['thread:topic']);
+    expect(ledger.load()).toEqual({ 'thread:topic': 200 });
+    expect(ledger.loadAcknowledged()).toEqual({ 'thread:topic': 200 });
+  } finally {
+    write.mockRestore();
+  }
+});
+
+it('keeps failed topic seeds scoped to their owner directory', () => {
+  const firstOwnerDir = path.join(config.dir, 'first-owner');
+  const secondOwnerDir = path.join(config.dir, 'second-owner');
+  let ownerDir = firstOwnerDir;
+  const ledger = createBotReadStateLedger(() => ownerDir);
+  const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  });
+  try {
+    expect(() => ledger.seed({ 'thread:topic': 100 })).toThrow(/ENOSPC/);
+    ownerDir = secondOwnerDir;
+    expect(ledger.load()).toEqual({});
+    ownerDir = firstOwnerDir;
+    expect(ledger.load()).toEqual({ 'thread:topic': 100 });
+  } finally {
+    write.mockRestore();
+  }
+});
+
+it('bounds failed topic seed retention to the persisted topic limit', () => {
+  const ledger = createBotReadStateLedger(() => config.dir);
+  const positions = Object.fromEntries(Array.from({ length: 20_001 }, (_, index) => [`thread:topic-${index}`, index + 1]));
+  const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  });
+  try {
+    expect(() => ledger.seed(positions)).toThrow(/ENOSPC/);
+    const saved = ledger.load();
+    expect(Object.keys(saved)).toHaveLength(20_000);
+    expect(saved).not.toHaveProperty('thread:topic-0');
+    expect(saved).toHaveProperty('thread:topic-20000', 20_001);
+  } finally {
+    write.mockRestore();
+  }
+});
+
+it('keeps failed topic seeds for earlier owners when more than eight owners switch', () => {
+  let ownerDir = path.join(config.dir, 'owner-0');
+  const ledger = createBotReadStateLedger(() => ownerDir);
+  const write = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {
+    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  });
+  try {
+    for (let index = 0; index < 9; index += 1) {
+      ownerDir = path.join(config.dir, `owner-${index}`);
+      expect(() => ledger.seed({ 'thread:topic': index + 100 })).toThrow(/ENOSPC/);
+    }
+  } finally {
+    write.mockRestore();
+  }
+
+  ownerDir = path.join(config.dir, 'owner-0');
+  expect(ledger.load()).toEqual({ 'thread:topic': 100 });
 });
 
 it('a read error other than ENOENT refuses the write and keeps the original file', () => {

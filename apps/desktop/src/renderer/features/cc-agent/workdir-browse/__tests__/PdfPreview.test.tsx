@@ -160,6 +160,24 @@ describe('getPdfRenderPixelRatio', () => {
   });
 });
 
+it.each([
+  ['file:///C:/Program%20Files/Cindy/main_window/index.html#/preview', 'file:///C:/Program%20Files/Cindy/main_window/pdfjs/'],
+  ['http://localhost:5173/index.html', 'http://localhost:5173/pdfjs/'],
+  ['https://example.org/app/index.html?preview=1', 'https://example.org/app/pdfjs/'],
+])('loads packed CMaps and standard fonts beside %s', async (baseURI, assets) => {
+  vi.spyOn(document, 'baseURI', 'get').mockReturnValue(baseURI);
+  vi.mocked(pdfjs.getDocument).mockReturnValue({
+    promise: makeDeferred().promise,
+    destroy: vi.fn(),
+  } as never);
+  render(<PdfPreview workdir="/docs" relPath="test.pdf" size={100} mtimeMs={1} />);
+  await waitFor(() => expect(pdfjs.getDocument).toHaveBeenCalledWith(expect.objectContaining({
+    cMapUrl: assets + 'cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: assets + 'standard_fonts/',
+  })));
+});
+
 describe('PdfPreview scroll position', () => {
   async function renderPages(pageCount: number, scrollHeight: number, clientHeight: number) {
     const page = { getViewport: () => ({ width: 608, height: 800 }) };

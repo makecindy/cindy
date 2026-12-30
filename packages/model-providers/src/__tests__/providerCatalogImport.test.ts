@@ -293,3 +293,43 @@ it.each([
   }] }, 'reported', { previous }).providers['new-vendor'][0];
   expect(reported).toMatchObject({ cost: { input: 5 }, nativeApi: 'anthropic-messages', supportsFastMode: false });
 });
+
+it('preserves curated output modalities on same-connection Pi sync when upstream omits output', () => {
+  const previous = toCindyCatalog({ openrouter: [{
+    ...model,
+    id: 'google/gemini-3-pro-image',
+    provider: 'openrouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    output: ['image', 'text'],
+  }] }, 'before');
+  previous.providers.openrouter[0] = {
+    ...previous.providers.openrouter[0],
+    mode: 'image_generation',
+    supportsToolCalls: true,
+  };
+  const upstreamWithoutOutput = {
+    ...model,
+    id: 'google/gemini-3-pro-image',
+    provider: 'openrouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+  };
+  const synced = toCindyCatalog({ openrouter: [upstreamWithoutOutput] }, 'after', { previous })
+    .providers.openrouter[0];
+  expect(synced).toMatchObject({
+    mode: 'image_generation',
+    supportsToolCalls: true,
+    modalities: { input: ['text', 'image'], output: ['image', 'text'] },
+  });
+
+  const explicitText = toCindyCatalog({ openrouter: [{ ...upstreamWithoutOutput, output: ['text'] }] }, 'explicit', { previous })
+    .providers.openrouter[0];
+  expect(explicitText.modalities).toEqual({ input: ['text', 'image'], output: ['text'] });
+  expect(explicitText).not.toHaveProperty('mode');
+
+  for (const change of [{ api: 'openai-responses' }, { baseUrl: 'https://other.example/v1' }]) {
+    const moved = toCindyCatalog({ openrouter: [{ ...upstreamWithoutOutput, ...change }] }, 'moved', { previous })
+      .providers.openrouter[0];
+    expect(moved.modalities).toEqual({ input: ['text', 'image'], output: ['text'] });
+    expect(moved).not.toHaveProperty('mode');
+  }
+});

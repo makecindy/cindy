@@ -103,7 +103,7 @@ async function fixture(t: TestContext, legacy = false) {
   const closed: Promise<void>[] = [];
   const runtime = createHostSessionImportRuntime({
     profileDir: profile, lockRoot, probeEntry, homeDir: base, sources: [adapter],
-    admission: () => lease,
+    admission: () => lease, maker: () => null,
     hostWriteRefusal: () => state.refusal || (state.held ? 'holding' : null),
     profileHoldReason: () => state.held ? 'holding' : null,
     profileHoldGeneration: () => state.generation,

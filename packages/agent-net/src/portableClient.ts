@@ -1070,6 +1070,8 @@ class PortableUplink extends SocketEvents implements SocketUplink {
   private receiver: ((deviceId: string, data: Uint8Array) => void) | null = null;
   private pending: [string, Uint8Array][] = [];
   private pendingBytes = 0;
+  private datagramGuard?: (deviceId: string) => boolean;
+  setDatagramGuard(guard: (deviceId: string) => boolean): void { this.datagramGuard = guard; }
   private queues = new Map<string, Uint8Array[]>();
   private queuedBytes = 0;
   private scheduled: ReturnType<typeof setTimeout> | null = null;
@@ -1207,7 +1209,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
       for (const [id, packets] of queues) {
         let batch: Uint8Array[] = [], size = 2 + id.length;
         const flush = () => {
-          if (batch.length && !this.closed && this.ws.readyState === 1) {
+          if (batch.length && !this.closed && this.ws.readyState === 1 && this.datagramGuard?.(id) !== false) {
             const bufferedBefore = bufferedBytes(this.ws);
             if (bufferedBefore === 0) this.clearStall();
             else if (this.stallSince === null) { this.stallSince = performance.now(); this.armDeadCheck(); }

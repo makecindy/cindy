@@ -337,8 +337,13 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.DISCARD_FILE, async (_event, payload: unknown) => {
-    const { sessionId, targets } = parseTargets(payload);
-    return withSessionReviewExecution(sessionId, () => runReviewFileStageOperation(sessionId, 'discard', targets.slice(0, 1), writeDeps));
+    const { sessionId, targets, expectedRepoRoot, ignoreWhitespace } = parseTargets(payload);
+    return withSessionReviewExecution(sessionId, () =>
+      runReviewFileStageOperation(sessionId, 'discard', targets.slice(0, 1), writeDeps, {
+        expectedRepoRoot,
+        ignoreWhitespace,
+      }),
+    );
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.STAGE_ALL, async (_event, payload: unknown) => {
@@ -352,8 +357,13 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.DISCARD_ALL, async (_event, payload: unknown) => {
-    const { sessionId, targets } = parseTargets(payload);
-    return withSessionReviewExecution(sessionId, () => runReviewFileStageOperation(sessionId, 'discard', targets, writeDeps));
+    const { sessionId, targets, expectedRepoRoot, ignoreWhitespace } = parseTargets(payload);
+    return withSessionReviewExecution(sessionId, () =>
+      runReviewFileStageOperation(sessionId, 'discard', targets, writeDeps, {
+        expectedRepoRoot,
+        ignoreWhitespace,
+      }),
+    );
   });
 
   ipcMain.handle(GIT_REVIEW_INVOKE.STAGE_HUNK, async (_event, payload: unknown) => {

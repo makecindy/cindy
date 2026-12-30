@@ -70,6 +70,17 @@ export function readRemoteDeviceFile(
   };
   const resumable = (media: DeviceFileResult) => !options.stream && !options.skipCache && !normalizedPreview &&
     !isScopedPeer(device) && isResumableDownload(media);
+  let retained: { metadata: DeviceFileResult; received: number } | undefined;
+  const resumeProgress = (media: DeviceFileResult) => {
+    const prefix = retained;
+    if (!prefix || prefix.metadata.version !== media.version || prefix.metadata.size !== media.size ||
+      prefix.metadata.mimeType !== media.mimeType) return options.onProgress;
+    return (received: number, total: number) => {
+      if (received <= prefix.received && received < total) return;
+      prefix.received = received;
+      options.onProgress?.(received, total);
+    };
+  };
   const cacheKey = JSON.stringify([scope, device, url, options.workdir, options.relPath]);
   let returnedCached = false;
   const isPreviewResult = (result: DeviceFileResult | LocalFileResult | PeerStreamFileResult): boolean =>
@@ -242,16 +253,17 @@ export function readRemoteDeviceFile(
       const continueDownload = () => cache ? continuePartialDownload(cache, metadata, {
         open: () => openRemotePeerMediaStream(device, url, invoke, metadata, isCurrent,
           options.signal, undefined, cache, options.yieldsToReads),
-        check: checkVideo, signal: options.signal, onProgress: options.onProgress,
+        check: checkVideo, signal: options.signal, onProgress: resumeProgress(metadata),
       }) : Promise.resolve(null);
       const continued = await continueDownload();
       if (continued) return continued;
-      let kept = false;
       const partial = cache && {
         ...(options.yieldsToReads ? { yieldsToReads: true } : {}),
         keep: async (file: string, received: number, source: { version?: string; size: number }) => {
-          kept = source.version === metadata.version && source.size === metadata.size && await cache.adopt(file, received);
-          return kept;
+          if (source.version !== metadata.version || source.size !== metadata.size) return false;
+          if (!(await cache.adopt(file, received))) return false;
+          retained = { metadata, received };
+          return true;
         },
       };
       const peerMetadata = { ...metadata, ...(options.skipCache ? { skipCache: true } : {}), assertCacheCurrent };
@@ -260,11 +272,10 @@ export function readRemoteDeviceFile(
         : partial
           ? await tryPeerFile(device, url, invoke, options.signal, options.onProgress, peerMetadata, undefined, partial)
           : await tryPeerFile(device, url, invoke, options.signal, options.onProgress, peerMetadata);
-      if (!result && kept) {
+      if (!result && retained) {
         const rest = await continueDownload();
         if (rest) return rest;
-      }
-      if (!result && !options.signal?.aborted && isCurrent()) {
+      } else if (!result && !options.signal?.aborted && isCurrent()) {
         try {
           options.onProgress?.(0, metadata.size);
         } catch {
@@ -283,7 +294,7 @@ export function readRemoteDeviceFile(
       checkVideo();
       const local = await finishCloudDownload(cache, result, {
         open: range => openMediaStream(result.ossKey, range ?? undefined, options.signal),
-        check: checkVideo, signal: options.signal, onProgress: options.onProgress,
+        check: checkVideo, signal: options.signal, onProgress: resumeProgress(result),
       });
       void removeRemote(result.ossKey).catch(() => {});
       return local;

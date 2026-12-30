@@ -90,5 +90,28 @@ export function createLoginItemSettings(deps: LoginItemDependencies) {
     return state;
   }
 
-  return { read, set };
+  function reclaimDisabledCustomVersion(disabledExecutables: readonly string[]): boolean {
+    if (!windows || !app.isPackaged || disabledExecutables.length === 0) return false;
+    try {
+      if (read().enabled) return false;
+      for (const candidate of disabledExecutables) {
+        if (!candidate || candidate.toLowerCase() === execPath.toLowerCase()) continue;
+        const settings = app.getLoginItemSettings({ path: `"${candidate}"`, args: [] });
+        const enabled = settings.launchItems.some(
+          (item) =>
+            item.name === name &&
+            item.scope === 'user' &&
+            item.args.length === 0 &&
+            item.enabled,
+        );
+        if (enabled) {
+          set(true);
+          return true;
+        }
+      }
+    } catch {}
+    return false;
+  }
+
+  return { read, set, reclaimDisabledCustomVersion };
 }
