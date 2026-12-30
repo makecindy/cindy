@@ -633,3 +633,26 @@ it('keeps staged files still referenced by another plugin record', async () => {
   }, () => true)).toEqual({ ok: true });
   expect(fs.existsSync(file)).toBe(false);
 });
+
+it('reclaims validated staged snapshots when uninstall removes their plugin records', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
+  const recordsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-records-test-'));
+  onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  onTestFinished(() => fs.rmSync(recordsRoot, { recursive: true, force: true }));
+  const dir = path.join(stagedOwnerDir(tempRoot), 'v1-123-11111111-1111-4111-8111-111111111111', 'session-1');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, '22222222-2222-4222-8222-222222222222.txt');
+  fs.writeFileSync(file, 'bytes');
+  const store = createMailDraftRecordStore({ getRootDir: () => recordsRoot, stagedTempDir: () => tempRoot });
+  const record = {
+    account: 'account', draftId: 'draft', callId: 'call-1', state: 'draft' as const,
+    pendingAttachments: [{ path: file }],
+  };
+  const doc = { version: 1 as const, migratedFromKv: true, legacyKvCleaned: true, records: { 'key': record } };
+  store.write('gmail', doc);
+  store.write('qq', doc);
+  store.remove('gmail');
+  expect(fs.existsSync(file)).toBe(true);
+  store.remove('qq');
+  expect(fs.existsSync(file)).toBe(false);
+});

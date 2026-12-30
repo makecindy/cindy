@@ -1,12 +1,8 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { GHOST_CARD_PENDING_LABEL_ATTR, normalizeGhostCardPendingLabel } from '@cindy/maker-shared/ghost-card-action';
 import { parseMailCard, readMailCard, mailCardStatus, mailSendRemainingFraction, MAIL_CARD_MAX_BYTES, type MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import type { GhostCardRecord } from './cardStoreDb.js';
 import type { GhostCardService, GhostCardPush, GhostCardRow } from './cardService.js';
 import type { GhostKvStore } from './ghostKvStore.js';
-import { activeDataOwnerStorageKey, activeProfileStorageKey } from '../appSessionState.js';
 import {
   cloneMailDraftRecords,
   isValidMailDraftRecordKey,
@@ -20,88 +16,10 @@ import {
   type MailDraftRecordStore,
   type MailRecordPruneLimits,
 } from './mailRecordStore.js';
+import { pendingAttachmentPaths, removeStagedAttachment } from './mailStagedAttachments.js';
 
 const MAX_MUTATE_UPSERT = 64;
 const MAX_MUTATE_REMOVE = 256;
-
-const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const STAGED_ROOT_PATTERN = new RegExp(`^v1-\\d+-${UUID_PATTERN}$`, 'i');
-const STAGED_FILE_PATTERN = new RegExp(`^${UUID_PATTERN}(?:\\.[a-z0-9]{1,12})?$`, 'i');
-
-function stagedAttachmentRoot(tempDir?: () => string): {
-  base: string; uidBucket: string; ownerBucket: string; bucket: string; uid: number | null;
-} {
-  const base = path.resolve(tempDir ? tempDir() : os.tmpdir());
-  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-  const bucketName = uid === null ? 'cindy-card-mail-attachments' : `cindy-card-mail-attachments-${uid}`;
-  const uidBucket = path.join(base, bucketName);
-  const ownerBucket = path.join(uidBucket, activeDataOwnerStorageKey());
-  return { base, uidBucket, ownerBucket, bucket: path.join(ownerBucket, activeProfileStorageKey()), uid };
-}
-
-function stagedAttachmentParts(file: string, tempDir?: () => string): string[] | null {
-  if (!file || file.length > 4096 || file.includes('\0')) return null;
-  if (path.sep === '/' ? file.includes('\\') : file.includes('/')) return null;
-  if (!path.isAbsolute(file)) return null;
-  const parts = file.split(path.sep).filter(Boolean);
-  if (parts.some(part => part === '.' || part === '..')) return null;
-  const { bucket } = stagedAttachmentRoot(tempDir);
-  const relative = path.relative(bucket, file);
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
-  const segments = relative.split(path.sep);
-  if (segments.length !== 3) return null;
-  if (!STAGED_ROOT_PATTERN.test(segments[0] ?? '')) return null;
-  if (!segments[1] || /[\x00-\x1f]/.test(segments[1]!)) return null;
-  if (!STAGED_FILE_PATTERN.test(segments[2] ?? '')) return null;
-  if (path.join(bucket, segments[0]!, segments[1]!, segments[2]!) !== file) return null;
-  return segments;
-}
-
-function stagedAttachmentPath(value: unknown, tempDir?: () => string): string | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const file = (value as { path?: unknown }).path;
-  if (typeof file !== 'string') return null;
-  return stagedAttachmentParts(file, tempDir) ? file : null;
-}
-
-async function removeStagedAttachment(file: string, tempDir?: () => string): Promise<void> {
-  const segments = stagedAttachmentParts(file, tempDir);
-  if (!segments) return;
-  const { base, uidBucket, ownerBucket, bucket, uid } = stagedAttachmentRoot(tempDir);
-  const [root, session, filename] = segments;
-  const rootDir = path.join(bucket, root!);
-  const sessionDir = path.join(rootDir, session!);
-  try {
-    const realBase = await fs.realpath(base);
-    for (const dir of [uidBucket, ownerBucket, bucket, rootDir, sessionDir]) {
-      const stat = await fs.lstat(dir);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) return;
-      if (uid !== null && stat.uid !== uid) return;
-    }
-    const expectedBucket = path.join(realBase, path.relative(base, bucket));
-    if (await fs.realpath(bucket) !== expectedBucket) return;
-    if (await fs.realpath(sessionDir) !== path.join(expectedBucket, root!, session!)) return;
-    const realFile = path.join(sessionDir, filename!);
-    if (file !== realFile) return;
-    const fileStat = await fs.lstat(file);
-    if (fileStat.isSymbolicLink() || !fileStat.isFile()) return;
-    await fs.rm(file, { force: true });
-  } catch {
-    return;
-  }
-}
-
-function pendingAttachmentPaths(records: Record<string, MailDraftRecord>, tempDir?: () => string): Set<string> {
-  const paths = new Set<string>();
-  for (const record of Object.values(records)) {
-    if (!Array.isArray(record.pendingAttachments)) continue;
-    for (const attachment of record.pendingAttachments) {
-      const file = stagedAttachmentPath(attachment, tempDir);
-      if (file) paths.add(file);
-    }
-  }
-  return paths;
-}
 
 const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -520,9 +438,9 @@ export class MailCardService {
     } catch {
       otherPendingPaths = new Set([...priorPendingPaths]);
     }
-    await Promise.all([...priorPendingPaths]
-      .filter(file => !nextPendingPaths.has(file) && !otherPendingPaths.has(file))
-      .map(file => removeStagedAttachment(file, this.deps.tempDir).catch(() => undefined)));
+    for (const file of [...priorPendingPaths]) {
+      if (!nextPendingPaths.has(file) && !otherPendingPaths.has(file)) removeStagedAttachment(file, this.deps.tempDir);
+    }
     return { ok: true };
   }
 }

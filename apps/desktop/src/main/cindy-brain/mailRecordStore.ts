@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { isValidPluginStoragePart } from '../../shared/pluginIdentity.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { pendingAttachmentPaths, removeStagedAttachment } from './mailStagedAttachments.js';
 
 export const MAIL_RECORDS_SOFT_MAX_ENTRIES = 500;
 export const MAIL_RECORDS_SOFT_MAX_BYTES = 512 * 1024;
@@ -212,6 +213,7 @@ export function createMailDraftRecordStore(options: {
   getRootDir: () => string;
   hardMaxBytes?: number;
   log?: MailDraftRecordLogger;
+  stagedTempDir?: () => string;
 }): MailDraftRecordStore {
   const hardMaxBytes = options.hardMaxBytes ?? MAIL_RECORDS_HARD_MAX_BYTES;
   const fileFor = (instanceKey: string): string => {
@@ -221,7 +223,37 @@ export function createMailDraftRecordStore(options: {
     return path.join(options.getRootDir(), `${instanceKey}.json`);
   };
 
-  return {
+  function listPendingPaths(): Set<string> {
+    const paths = new Set<string>();
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(options.getRootDir());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return paths;
+      throw error;
+    }
+    const keys = new Set<string>();
+    for (const name of entries) {
+      const match = /^(.+)\.json(?:\.bak)?$/.exec(name);
+      if (match) keys.add(match[1]!);
+    }
+    for (const key of keys) {
+      const doc = store.readStrict(key);
+      if (!doc) continue;
+      for (const record of Object.values(doc.records)) {
+        if (!Array.isArray(record.pendingAttachments)) continue;
+        for (const attachment of record.pendingAttachments) {
+          if (attachment && typeof attachment === 'object' && !Array.isArray(attachment)) {
+            const file = (attachment as { path?: unknown }).path;
+            if (typeof file === 'string' && file) paths.add(file);
+          }
+        }
+      }
+    }
+    return paths;
+  }
+
+  const store: MailDraftRecordStore = {
     readStrict(instanceKey) {
       const file = fileFor(instanceKey);
       const text = readAtomicFileSync(file, { repair: false });
@@ -244,38 +276,34 @@ export function createMailDraftRecordStore(options: {
       } catch {
         return;
       }
+      const staged = new Set<string>();
+      for (const candidate of [file, `${file}.bak`]) {
+        try {
+          const text = readAtomicFileSync(candidate, { repair: false });
+          if (text === null) continue;
+          const doc = parseMailDraftRecordDocument(JSON.parse(text));
+          for (const pending of pendingAttachmentPaths(doc.records, options.stagedTempDir)) staged.add(pending);
+        } catch {
+          continue;
+        }
+      }
       fs.rmSync(file, { force: true });
       fs.rmSync(`${file}.bak`, { force: true });
+      if (!staged.size) return;
+      let remaining: Set<string>;
+      try {
+        remaining = listPendingPaths();
+      } catch {
+        return;
+      }
+      for (const pending of staged) {
+        if (!remaining.has(pending)) removeStagedAttachment(pending, options.stagedTempDir);
+      }
     },
 
     listPendingAttachmentPaths() {
-      const paths = new Set<string>();
-      let entries: string[];
-      try {
-        entries = fs.readdirSync(options.getRootDir());
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return paths;
-        throw error;
-      }
-      const keys = new Set<string>();
-      for (const name of entries) {
-        const match = /^(.+)\.json(?:\.bak)?$/.exec(name);
-        if (match) keys.add(match[1]!);
-      }
-      for (const key of keys) {
-        const doc = this.readStrict(key);
-        if (!doc) continue;
-        for (const record of Object.values(doc.records)) {
-          if (!Array.isArray(record.pendingAttachments)) continue;
-          for (const attachment of record.pendingAttachments) {
-            if (attachment && typeof attachment === 'object' && !Array.isArray(attachment)) {
-              const file = (attachment as { path?: unknown }).path;
-              if (typeof file === 'string' && file) paths.add(file);
-            }
-          }
-        }
-      }
-      return paths;
+      return listPendingPaths();
     },
   };
+  return store;
 }
