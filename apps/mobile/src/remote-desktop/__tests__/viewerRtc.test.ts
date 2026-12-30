@@ -136,6 +136,7 @@ function viewer(
     messages.filter((m) => m.type === type).at(-1);
   return {
     api,
+    context,
     peers,
     messages,
     latest,
@@ -912,6 +913,65 @@ it("applies low-latency receiver playout hints for video and audio tracks", asyn
   });
   expect(videoReceiver).toEqual({ jitterBufferTarget: 0, playoutDelayHint: 0 });
   expect(audioReceiver).toEqual({ jitterBufferTarget: 20, playoutDelayHint: 0.02 });
+  h.api.stop();
+});
+
+it("relaxes video receiver playout hints on high RTT or loss and restores 0ms after consecutive low-RTT clean samples", async () => {
+  let statsResult: Record<string, unknown> = {
+    sample: null,
+    transport: "relay",
+    latencyMs: 22,
+    packetLossPercent: 0,
+  };
+  const h = viewer();
+  h.context.networkStats = () => statsResult;
+  await h.api.start();
+  const videoReceiver: { jitterBufferTarget: number | null; playoutDelayHint: number | null } = {
+    jitterBufferTarget: 100,
+    playoutDelayHint: 0.1,
+  };
+  h.peers[0].ontrack({
+    track: { kind: "video" },
+    receiver: videoReceiver,
+    streams: [{ id: "media" }],
+  });
+  h.peers[0].connectionState = "connected";
+  expect(videoReceiver).toEqual({ jitterBufferTarget: 0, playoutDelayHint: 0 });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: 0, playoutDelayHint: 0 });
+  statsResult = { sample: null, transport: "relay", latencyMs: 180, packetLossPercent: 0 };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: null, playoutDelayHint: null });
+  statsResult = { sample: null, transport: "relay", latencyMs: 25, packetLossPercent: 0 };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: null, playoutDelayHint: null });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: 0, playoutDelayHint: 0 });
+  statsResult = { sample: null, transport: "direct", latencyMs: 15, packetLossPercent: 1.2 };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: null, playoutDelayHint: null });
+  statsResult = {
+    sample: null,
+    transport: "direct",
+    latencyMs: 25,
+    packetLossPercent: null,
+    lossPending: true,
+  };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: null, playoutDelayHint: null });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: null, playoutDelayHint: null });
+  statsResult = {
+    sample: null,
+    transport: "direct",
+    latencyMs: 25,
+    packetLossPercent: 0,
+    lossPending: false,
+  };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: null, playoutDelayHint: null });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: 0, playoutDelayHint: 0 });
   h.api.stop();
 });
 

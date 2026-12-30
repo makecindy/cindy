@@ -62,6 +62,19 @@ describe('desktop account preferences', () => {
     await expect(createDesktopAccountPreferences('test').write('k', 1, 0, assertCurrent)).rejects.toThrow('CALLER_CHANGED');
   });
 
+  it('does not refresh the new account token when an expired account request gets 401', async () => {
+    let current = true;
+    h.fetch.mockImplementationOnce(async () => {
+      current = false;
+      h.token = 'token-other-account';
+      return json(401, { error: { code: 'TOKEN_EXPIRED' } });
+    });
+    const assertCurrent = () => { if (!current) throw new Error('CALLER_CHANGED'); };
+    await expect(createDesktopAccountPreferences('test').read('k', assertCurrent)).rejects.toThrow('CALLER_CHANGED');
+    expect(h.refresh).not.toHaveBeenCalled();
+    expect(h.fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('reports why a request could not be made or was refused', async () => {
     const preferences = createDesktopAccountPreferences('test');
     h.fetch.mockResolvedValueOnce(json(409, { error: { code: 'REVISION_CONFLICT' } })).mockResolvedValueOnce(new Response('oops', { status: 502 }));

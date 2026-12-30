@@ -43,6 +43,52 @@ afterEach(() => {
 
 describe('ErrorBanner — Cindy AI 余额不足导流', () => {
   const rateLimited = 'OpenAI API error (429): {"error":{"code":"rate_limit_exceeded","message":"budget_exceeded"}}';
+  const rejectedBudget = 'HTTP 429: ' + JSON.stringify({ error: { type: 'rate_limit_error', code: 'budget_exceeded' } });
+
+  it.each([undefined, 'turn-failed'])('links a saved Cindy AI quota error to personal billing for reason %s', reason => {
+    const onViewBalance = vi.fn();
+    render(createElement(ErrorMessageCard, { message: rejectedBudget, providerId: 'xd', reason, onViewBalance, onRetry: vi.fn() }));
+    expect(screen.getByText('chat.errorBanner.gatewayQuotaExhausted')).toBeTruthy();
+    expect(screen.queryByText(rejectedBudget)).toBeNull();
+    expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
+    fireEvent.click(screen.getByTitle('chat.errorBanner.viewBalanceTitle'));
+    expect(onViewBalance).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(rejectedBudget)).toBeTruthy();
+  });
+
+  it('keeps the specific request budget reason and links only the saved Cindy AI source', () => {
+    const props = { message: 'This request exceeds the available budget.', reason: 'request_budget_exceeded', onViewBalance: vi.fn() };
+    const { rerender } = render(createElement(ErrorMessageCard, { ...props, providerId: 'xd' }));
+    expect(screen.getByText('chat.errorBanner.requestBudgetExceeded')).toBeTruthy();
+    fireEvent.click(screen.getByTitle('chat.errorBanner.viewBalanceTitle'));
+    expect(props.onViewBalance).toHaveBeenCalledOnce();
+    rerender(createElement(ErrorMessageCard, { ...props, providerId: 'custom' }));
+    expect(screen.getByText('chat.errorBanner.requestBudgetExceeded')).toBeTruthy();
+    expect(screen.queryByTitle('chat.errorBanner.viewBalanceTitle')).toBeNull();
+  });
+
+  it.each([
+    ['xd', false, 'providerError.QUOTA_EXCEEDED'],
+    [undefined, true, 'providerError.QUOTA_EXCEEDED'],
+    ['anthropic', true, 'chat.errorBanner.providerQuotaExhaustedWithProvider'],
+  ] as const)('keeps saved quota guidance without a wallet action for source %s and billing access %s', (providerId, billing, key) => {
+    render(createElement(ErrorMessageCard, { message: rejectedBudget, providerId, onViewBalance: billing ? vi.fn() : undefined }));
+    expect(screen.getByText(key)).toBeTruthy();
+    expect(screen.queryByTitle('chat.errorBanner.viewBalanceTitle')).toBeNull();
+  });
+
+  it.each([
+    rateLimited,
+    '[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] insufficient_quota',
+    '[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] insufficient_quota',
+    '[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] insufficient_quota',
+    '[REMOTE_AGENT_GROUP_USAGE_LIMIT] insufficient_quota',
+  ])('does not attach a billing action to a saved throttle or shared limit: %s', message => {
+    render(createElement(ErrorMessageCard, { message, providerId: 'xd', onViewBalance: vi.fn() }));
+    expect(screen.queryByText('chat.errorBanner.gatewayQuotaExhausted')).toBeNull();
+    expect(screen.queryByTitle('chat.errorBanner.viewBalanceTitle')).toBeNull();
+  });
 
   it.each([
     ['custom', undefined],

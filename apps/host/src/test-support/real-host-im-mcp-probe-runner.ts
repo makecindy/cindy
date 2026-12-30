@@ -33,9 +33,15 @@ function ensureProbeServer(): void {
       },
       (error) => {
         res.writeHead(500, { 'content-type': 'application/json' });
+        const code =
+          error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+            ? (error as { code: string }).code
+            : undefined;
+        const message = error instanceof Error ? error.message : String(error);
         res.end(JSON.stringify({
           ok: false,
-          error: error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error),
+          ...(code ? { code } : {}),
+          error: message,
         }));
       },
     );

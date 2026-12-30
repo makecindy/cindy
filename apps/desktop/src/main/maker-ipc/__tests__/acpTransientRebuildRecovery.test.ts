@@ -9,6 +9,7 @@ import {
 } from '../interruptedTurnAutoResume.js';
 import { redactEventForRenderer } from '../rendererEventRedaction.js';
 import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
+import { parseStoredContent, serializeMessageContent } from '../../localDb/mapper.js';
 
 const AGY_PROVIDER_ID = 'acp-plugin:_root__cindy-antigravity-acp:agy';
 const AGY_STALE_CATALOG_MESSAGE =
@@ -421,7 +422,11 @@ describe('ACP transient runtime rebuild recovery', () => {
     const sid = 'unreadable-media-attachment';
     await h.coordinator.ensureQueueRestored(sid);
     const item = makeAgyItem('u1', 'describe this clip');
-    item.persistedContent = JSON.stringify({ text: 'describe this clip', images: [{ url: '/repo/clip.mp4', mimeType: 'video/mp4' }] });
+    item.persistedContent = JSON.stringify({
+      text: 'describe this clip',
+      images: [{ url: '/repo/clip.mp4', mimeType: 'video/mp4' }],
+      pastedTextRanges: [{ start: 0, end: 8, display: 'pasted' }],
+    });
     item.files = [{
       id: 'f1',
       name: 'clip.mp4',
@@ -452,6 +457,15 @@ describe('ACP transient runtime rebuild recovery', () => {
     expect(h.dispatched[1]?.message).toEqual({ type: 'user', content: 'describe this clip' });
     expect(JSON.stringify(h.dispatched[1]?.message)).not.toContain('clip.mp4');
     expect(JSON.stringify(h.dispatched[1]?.message)).not.toContain('Q09SUlVQVEVE');
+    const retryPersistedContent = h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.content;
+    expect(typeof retryPersistedContent).toBe('string');
+    const stored = serializeMessageContent('user', retryPersistedContent);
+    expect(parseStoredContent('user', stored)).toEqual({
+      text: 'describe this clip',
+      images: [],
+      files: [],
+      pastedTextRanges: [{ start: 0, end: 8, display: 'pasted' }],
+    });
   });
 
   it('keeps recovery instead of dispatching an empty message when retrying an attachment-only unreadable-media turn', async () => {

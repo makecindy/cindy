@@ -63,7 +63,9 @@ export const wave4WorkerLifecycleAssembly = {
   ports: { workerLifecycleRequest: 'lazy' },
   resultFields: {
     'git-review:discard-all': discard,
+    'git-review:discard-all:v2': discard,
     'git-review:discard-file': discard,
+    'git-review:discard-file:v2': discard,
     'git-review:discard-hunk': discard,
     'maker:schedule:test-pre-run-hook': {
       result: testPreRunHookLegacyFields,
@@ -124,7 +126,9 @@ export const wave4WorkerLifecycleAssembly = {
     };
     return {
       'git-review:discard-all': ([input], req) => capture(req).git('git-review:discard-all', input),
+      'git-review:discard-all:v2': ([input], req) => capture(req).git('git-review:discard-all', input),
       'git-review:discard-file': ([input], req) => capture(req).git('git-review:discard-file', input),
+      'git-review:discard-file:v2': ([input], req) => capture(req).git('git-review:discard-file', input),
       'git-review:discard-hunk': ([input], req) => capture(req).git('git-review:discard-hunk', input),
       'git-review:push': ([input], req) => capture(req).git('git-review:push', input),
       'maker:schedule:generate-pre-run-hook': operation('maker:schedule:generate-pre-run-hook'),

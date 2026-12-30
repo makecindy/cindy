@@ -6,6 +6,7 @@ import { createLogger } from '../logger.js';
 import {
   getReadyBinaryPath,
   getCachedBinaryStatus,
+  isManagedCliDisabled,
   isVettedAgentBinaryPath,
   type AgentBinaryKind,
 } from '../agent-binaries/index.js';
@@ -26,6 +27,10 @@ interface AgentBinaryVersionOptions {
 
 const versionCache = new Map<string, string>();
 const inflightProbes = new Map<string, Promise<string>>();
+
+export function clearBinaryVersionCache(): void {
+  versionCache.clear();
+}
 
 function readBinaryVersionCoalesced(binaryPath: string): Promise<string> {
   const existing = inflightProbes.get(binaryPath);
@@ -122,6 +127,17 @@ export function registerMakerBinaryVersionIpc(): void {
         throwIpcError('INVALID_PARAMS', 'agentKind required (claude-code | codex | pi)');
       }
       const { checkLatest } = parseOptions(rawOptions);
+      if (isManagedCliDisabled(agentKind)) {
+        return {
+          kind: agentKind,
+          binaryPath: null,
+          version: null,
+          latestVersion: null,
+          updateAvailable: false,
+          latestCheckFailed: false,
+          error: 'engine_disabled',
+        };
+      }
 
       const localSelection = localEngine(agentKind);
       if (!checkLatest || localSelection !== undefined) {
