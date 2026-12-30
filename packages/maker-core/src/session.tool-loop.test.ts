@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { Session, MANUAL_ABORT_RECOVERY_GRACE_MS } from './session.js';
 import { createAsyncQueue } from './agents/shared/async-queue.js';
 import { createPiTranslateContext, translatePiEvent } from './agents/pi/translator.js';
@@ -49,7 +50,19 @@ function setup(agentKind: 'pi' | 'codex', hangAbort = false, toolLoopReviewer: T
     await vi.advanceTimersByTimeAsync(0);
   };
   const errors = () => seen.filter((event) => event.type === 'error');
-  return { queue, session, seen, handle, tool, errors, logger,
+  const repeatIdenticalEdits = async () => {
+    for (let i = 0; i < 12; i++) {
+      const edit = IDENTICAL_EDIT_FILES[i % 2]!;
+      await vi.advanceTimersByTimeAsync(3_000);
+      queue.push({ type: 'tool_use', data: { toolUseId: String(i), toolName: 'edit',
+        input: { path: edit.path, edits: [{ oldText: edit.oldText, newText: edit.oldText }] } }, source: agentKind });
+      queue.push({ type: 'tool_result_full', data: { toolUseId: String(i), isError: true,
+        fullText: `No changes made to ${edit.path}. The replacement produced identical content.` }, source: agentKind });
+      queue.push({ type: 'tool_result', data: { toolUseIds: [String(i)], summary: 'done' }, source: agentKind });
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  };
+  return { queue, session, seen, handle, tool, errors, logger, repeatIdenticalEdits,
     ask: (delivery?: 'async') => resolveInteraction({ kind: 'ask_user_question', requestId: 'question',
       questions: [{ question: 'Scope?' }], ...(delivery ? { delivery } : {}) }),
     end: async () => {
@@ -57,6 +70,19 @@ function setup(agentKind: 'pi' | 'codex', hangAbort = false, toolLoopReviewer: T
       queue.push({ type: 'done', data: {}, source: agentKind });
       await vi.advanceTimersByTimeAsync(0);
     } };
+}
+
+const IDENTICAL_EDIT_FILES = [
+  { path: 'C:/work/s3_verify_v4.py', oldText: 'print("\\nALL CHECKS PASSED!")' },
+  { path: 'C:/work/s2_tile_pipeline_v4.py', oldText: 'print("tile pipeline ok")' },
+];
+
+function lastSentText(handle: unknown): string {
+  const calls = (handle as { send: { mock: { calls: Array<[unknown]> } } }).send.mock.calls;
+  const content = (calls.at(-1)?.[0] as { content?: string | Array<{ type: string; text?: string }> } | undefined)?.content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map((block) => (block.type === 'text' ? block.text ?? '' : '')).join('\n');
 }
 
 describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentKind) => {
@@ -203,6 +229,61 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     }
     expect(t.errors()).toHaveLength(1);
     expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'pingpong', count: 12 } } });
+  });
+
+  it('carries the loop recovery context into the continue button turn', async () => {
+    const t = setup(agentKind);
+    await t.session.send('update the python script');
+    await t.repeatIdenticalEdits();
+    expect(t.errors()).toHaveLength(1);
+    expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'pingpong', count: 12 } } });
+
+    await t.session.send(CONTINUE_AFTER_ERROR_PROMPT);
+    const recovery = lastSentText(t.handle);
+    expect(recovery).toContain('[CINDY_TOOL_LOOP_RECOVERY v1]');
+    expect(recovery).toContain('tool `edit`');
+    expect(recovery).toContain('12 repeated calls');
+    expect(recovery).toContain('pattern pingpong');
+    expect(recovery).not.toContain('s3_verify_v4.py');
+    expect(recovery).not.toContain('ALL CHECKS PASSED');
+
+    await t.end();
+    await t.session.send('a different approach');
+    expect(lastSentText(t.handle)).not.toContain('[CINDY_TOOL_LOOP_RECOVERY v1]');
+  });
+
+  it('carries the loop recovery context into a manual follow-up message', async () => {
+    const t = setup(agentKind);
+    await t.session.send('update the python script');
+    await t.repeatIdenticalEdits();
+    expect(t.errors()).toHaveLength(1);
+
+    await t.session.send('/compact');
+    expect(lastSentText(t.handle)).not.toContain('[CINDY_TOOL_LOOP_RECOVERY v1]');
+
+    await t.end();
+    await t.session.send('继续');
+    expect(lastSentText(t.handle)).toContain('[CINDY_TOOL_LOOP_RECOVERY v1]');
+  });
+
+  it('keeps a recovery summary recorded while a continuation send is still in flight', async () => {
+    const t = setup(agentKind);
+    await t.session.send('update the python script');
+    await t.repeatIdenticalEdits();
+    expect(t.errors()).toHaveLength(1);
+
+    let releaseSend!: () => void;
+    const sendMock = t.handle.send as unknown as { mockImplementationOnce: (fn: () => Promise<void>) => void };
+    sendMock.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseSend = resolve; }));
+    const pending = t.session.send(CONTINUE_AFTER_ERROR_PROMPT);
+    await t.repeatIdenticalEdits();
+    expect(t.errors()).toHaveLength(2);
+    releaseSend();
+    await pending;
+
+    await t.end();
+    await t.session.send('继续');
+    expect(lastSentText(t.handle)).toContain('[CINDY_TOOL_LOOP_RECOVERY v1]');
   });
 
   it('preserves full results, emits one terminal error with origin, and permits a fresh turn', async () => {
@@ -476,6 +557,34 @@ it('does not count a Codex call repeated in a script burst, but still stops a mo
   }
   expect(t.errors()).toHaveLength(1);
   expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
+});
+
+it.each([
+  { scenario: 'successive script polls', codeMode: true, failed: false, gapMs: 150, count: 30, stops: false },
+  { scenario: 'model calls', codeMode: false, failed: false, gapMs: 150, count: 30, stops: true },
+  { scenario: 'script calls with gaps', codeMode: true, failed: false, gapMs: 3_000, count: 30, stops: true },
+  { scenario: 'failed script calls', codeMode: true, failed: true, gapMs: 150, count: 4, stops: true },
+  { scenario: 'script polls with an hour of unchanged results', codeMode: true, failed: false, gapMs: 150, count: 151, stops: true },
+])('detects loops during long Codex commands: $scenario', async ({ codeMode, failed, gapMs, count, stops }) => {
+  const t = setup('codex', false, async () => 'no_candidate');
+  const context = { rt: newCodexRuntimeState(), log: t.logger };
+  const turn = { threadId: 'thread', turnId: 'turn' };
+  await t.session.send('Monitor the status of the background job.');
+  for (let i = 0; i < count; i++) {
+    const id = codeMode ? `exec-00000000-0000-4000-8000-${String(i).padStart(12, '0')}` : `call_${i}`;
+    const item = { type: 'commandExecution', id, command: 'check-status --wait', cwd: '/test', commandActions: [] };
+    translateItemNotification('started', { ...turn, item: { ...item, status: 'inProgress' } }, t.queue, context);
+    await vi.advanceTimersByTimeAsync(24_000);
+    translateItemNotification('completed', { ...turn, item: {
+      ...item, status: failed ? 'failed' : 'completed', exitCode: failed ? 1 : 0,
+      aggregatedOutput: failed ? 'status check failed' : 'running',
+    } }, t.queue, context);
+    await vi.advanceTimersByTimeAsync(gapMs);
+  }
+  expect(t.seen.filter(event => event.type === 'tool_result')).toHaveLength(count);
+  expect(t.handle.abort).toHaveBeenCalledTimes(stops ? 1 : 0);
+  expect(t.errors()).toHaveLength(stops ? 1 : 0);
+  if (stops) expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count } } });
 });
 
 it('stops identical failing Codex calls on the fourth repeat while a script burst runs between them', async () => {

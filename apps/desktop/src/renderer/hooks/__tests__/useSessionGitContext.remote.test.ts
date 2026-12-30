@@ -19,6 +19,7 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 import { useSessionGitContext } from '../useSessionGitContext';
+import { trustRepository } from '@/lib/__tests__/repositoryTrustFixture';
 import { createHostGitWatchClient } from '../../../main/host-git-watch';
 import type { HostIpcProxy } from '../../../main/host-ipc-proxy';
 import { PrRefsProvider } from '@/contexts/PrRefsContext';
@@ -103,6 +104,25 @@ describe('useSessionGitContext remote routing', () => {
     expect(gitContext.watch.mock.calls).toEqual(Array.from({ length: 3 }, () => [directory, consumer]));
     unmount();
     expect(gitContext.unwatch).toHaveBeenCalledExactlyOnceWith('/local/project', consumer);
+  });
+
+  it('resolves the branch again when a repository is trusted during the first read', async () => {
+    const gitContext = makeGitContext();
+    const result = (branch: string) => ({
+      workdir: '/local/project', head: { kind: 'branch', branch, shortSha: null }, source: 'local',
+    });
+    const early = Promise.withResolvers<ReturnType<typeof result>>();
+    gitContext.getForSession.mockReturnValueOnce(early.promise).mockResolvedValue(result('trusted'));
+    window.electronAPI = { gitContext, deviceLink: { invoke: vi.fn() } } as never;
+    const session = { ...sessionBase, id: 'trust-refresh' };
+    const view = renderHook(() => useSessionGitContext(session), { wrapper });
+    await waitFor(() => expect(gitContext.getForSession).toHaveBeenCalledOnce());
+    await act(() => trustRepository());
+    await act(async () => early.resolve(result('early')));
+    await waitFor(() => expect(view.result.current.head?.branch).toBe('trusted'));
+    view.unmount();
+    await trustRepository();
+    expect(gitContext.getForSession).toHaveBeenCalledTimes(2);
   });
 
   it('counts Host watch renewals on focus and on the timer, then stops on unmount', async () => {

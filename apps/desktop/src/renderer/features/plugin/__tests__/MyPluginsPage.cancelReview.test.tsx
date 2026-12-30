@@ -61,15 +61,29 @@ const frame = { parent: null };
 const trustedEvent = { senderFrame: frame, sender: { mainFrame: frame, isDestroyed: () => false, on: vi.fn() } };
 const scope = { assertCurrent: expect.any(Function) };
 
-function view(options: { market?: 'disabled' | 'archived'; queriedAt?: string } = {}) {
-  let current = pending;
+function view(options: { delist?: boolean; delistPending?: boolean; keepPendingRelease?: boolean; market?: 'disabled' | 'archived'; queriedAt?: string } = {}) {
+  let current = (options.delist || options.delistPending) && !options.keepPendingRelease
+    ? { ...pending, reviewStatus: 'approved' as const, canCancelReview: false, approvedAt: at }
+    : pending;
+  let requested = Boolean(options.delistPending);
+  const localInstall = options.delistPending
+    ? { state: 'installed' as const, instanceId: 'local-1', version: '1.2.0', origin: 'local' as const, enabled: true }
+    : undefined;
   const plugin = () => ({
+    ...(requested ? { delistRequest: { status: 'pending' as const } } : options.delist ? { listingRevision: 'a'.repeat(64) } : {}),
     pluginId: 'plugin', name: 'My Plugin', iconUrl: null, updatedAt: at,
-    market: { state: options.market ?? 'not_listed' as const, version: null, releaseId: null, reason: options.market ? '停止维护，现已归档' : null },
-    latestSubmission: current, actions: { submitUpdate: true, viewMarket: false }, localInstanceId: null,
+    market: options.delist || options.delistPending
+      ? { state: 'available' as const, name: 'Listed name', version: '1.0.0', releaseId: 'r0', reason: null }
+      : { state: options.market ?? 'not_listed' as const, version: null, releaseId: null, reason: options.market ? '停止维护，现已归档' : null },
+    latestSubmission: current, actions: { submitUpdate: true, viewMarket: false },
+    localInstanceId: localInstall ? localInstall.instanceId : null,
+    ...(localInstall ? { localInstallation: localInstall, localVersion: localInstall.version } : {}),
   });
   const api: PluginContributionsApi = {
-    reviewUpdates: async () => [], markReviewRead: vi.fn(),
+    reviewUpdates: async () => [], markReviewRead: vi.fn(), delist: vi.fn(async () => {
+      requested = true;
+      return { status: 'pending' as const, eventId: '1', version: '1.0.0', submittedAt: at };
+    }),
     prepare: vi.fn(), submit: vi.fn(), cancel: vi.fn(), discard: vi.fn(), status: vi.fn(),
     list: async () => ({ plugins: [plugin()], nextCursor: null, queriedAt: at }),
     setAnonymity: vi.fn(),
@@ -86,7 +100,9 @@ function view(options: { market?: 'disabled' | 'archived'; queriedAt?: string } 
     <StrictMode>
       <MemoryRouter initialEntries={['/plugins?myPlugins=1&contribution=plugin']}>
         <ConfirmDialogProvider>
-          <MyPluginsPage reader={api} localPlugins={[]} installedPluginCount={0} cache={{}}
+          <MyPluginsPage reader={api}
+            localPlugins={localInstall ? [{ id: localInstall.instanceId, name: 'My Plugin', version: localInstall.version } as never] : []}
+            installedPluginCount={localInstall ? 1 : 0} cache={{}}
             onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
         </ConfirmDialogProvider>
       </MemoryRouter>
@@ -95,12 +111,104 @@ function view(options: { market?: 'disabled' | 'archived'; queriedAt?: string } 
   return api;
 }
 
-beforeAll(() => registerPluginContributionsIpc());
+beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+  registerPluginContributionsIpc();
+});
 beforeEach(() => { host.cancelReview.mockReset(); review.updates = []; review.markRead.mockReset().mockResolvedValue(undefined); review.refresh.mockReset().mockResolvedValue(undefined); vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible'); });
 afterEach(() => vi.restoreAllMocks());
 afterEach(cleanup);
 
 describe('review cancellation through the real confirmation and IPC validation', () => {
+  it('only offers delisting when the server supplies an owner-bound listing revision', async () => {
+    const api = view({ delist: true });
+    const trigger = await screen.findByRole('button', { name: `${prefix}.delist.more` });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: `${prefix}.delist.action` }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Listed name · 1.0.0');
+    expect(dialog.textContent).not.toContain('My Plugin');
+    const submit = within(dialog).getByRole('button', { name: `${prefix}.delist.confirm` }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('combobox', { name: `${prefix}.delist.reason` }));
+    fireEvent.click(await screen.findByRole('option', { name: `${prefix}.delist.other` }));
+    const input = within(dialog).getByRole('textbox');
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: '  不再维护  ' } });
+    fireEvent.click(submit);
+    expect(api.delist).toHaveBeenCalledWith({ pluginId: 'plugin', reason: '不再维护',
+      expectedListingRevision: 'a'.repeat(64), idempotencyKey: expect.any(String) });
+    await screen.findByText(`${prefix}.delist.reviewing`);
+    expect(screen.queryByRole('button', { name: `${prefix}.delist.more` })).toBeNull();
+  });
+
+  it('retains a draft during foreground refresh but prevents submitting until the same listing is verified', async () => {
+    const api = view({ delist: true });
+    fireEvent.keyDown(await screen.findByRole('button', { name: `${prefix}.delist.more` }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: `${prefix}.delist.action` }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('combobox', { name: `${prefix}.delist.reason` }));
+    fireEvent.click(await screen.findByRole('option', { name: `${prefix}.delist.other` }));
+    fireEvent.change(dialog.getByRole('textbox'), { target: { value: '保留这段说明' } });
+    const submit = dialog.getByRole('button', { name: `${prefix}.delist.confirm` }) as HTMLButtonElement;
+    let resume!: () => void;
+    const wait = new Promise<void>(resolve => { resume = resolve; });
+    const detail = api.detail;
+    const refresh = vi.spyOn(api, 'detail').mockImplementationOnce(async (...args) => {
+      await wait;
+      return detail(...args);
+    });
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+    fireEvent.focus(window);
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).not.toBeNull();
+    expect(submit.disabled).toBe(true);
+    resume();
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    expect(screen.getByDisplayValue('保留这段说明')).toBeTruthy();
+    expect(api.delist).not.toHaveBeenCalled();
+  });
+
+  it('only requests text for Other and does not send hidden drafts with preset reasons', async () => {
+    const api = view({ delist: true });
+    fireEvent.keyDown(await screen.findByRole('button', { name: `${prefix}.delist.more` }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: `${prefix}.delist.action` }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const choose = async (key: string) => {
+      fireEvent.click(dialog.getByRole('combobox', { name: `${prefix}.delist.reason` }));
+      fireEvent.click(await screen.findByRole('option', { name: `${prefix}.delist.${key}` }));
+    };
+    const submit = dialog.getByRole('button', { name: `${prefix}.delist.confirm` }) as HTMLButtonElement;
+    await choose('other');
+    fireEvent.change(dialog.getByRole('textbox'), { target: { value: '已有用户迁移方案' } });
+    for (const key of ['maintenance', 'replacement', 'mistake', 'security']) {
+      await choose(key);
+      expect(dialog.queryByRole('textbox')).toBeNull();
+      expect(submit.disabled).toBe(false);
+    }
+    expect(api.delist).not.toHaveBeenCalled();
+    fireEvent.click(submit);
+    expect(api.delist).toHaveBeenCalledWith({ pluginId: 'plugin', reason: `${prefix}.delist.security`,
+      expectedListingRevision: 'a'.repeat(64), idempotencyKey: expect.any(String) });
+  });
+
+  it('blocks submitting a new version while a delist request is pending', async () => {
+    const api = view({ delistPending: true });
+    expect(await screen.findByText(`${prefix}.delist.reviewing`)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: `${prefix}.submitUpdate` }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText(`${prefix}.errors.PLUGIN_PENDING_DELIST_EXISTS`)).toBeTruthy();
+    expect(api.prepare).not.toHaveBeenCalled();
+  });
+
+  it('hides the delist action while a version review is pending', async () => {
+    view({ delist: true, keepPendingRelease: true });
+    await screen.findByRole('button', { name: `${prefix}.cancelReview` });
+    expect(screen.queryByRole('button', { name: `${prefix}.delist.more` })).toBeNull();
+  });
+
   it('keeps the review when the user dismisses the confirmation and enables the opener again', async () => {
     const api = view();
     await screen.findByRole('region', { name: `${prefix}.versionManagement` });

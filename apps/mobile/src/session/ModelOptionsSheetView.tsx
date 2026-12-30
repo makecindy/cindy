@@ -20,6 +20,7 @@ import {
   rowFastOn,
   type PickerRowModel,
 } from "@/session/modelPickerRows";
+import { codexEffortDescription } from "@/session/modelQuickConfig";
 import {
   iconSize,
   iconStroke,
@@ -109,14 +110,23 @@ const makeStyles = (c: ThemeColors) =>
       gap: spacing.sm,
       minHeight: 48,
       paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+    },
+    effortOptionCopy: {
+      flex: 1,
+      gap: 2,
+      minWidth: 0,
     },
     effortOptionText: {
       color: c.textPrimary,
-      flex: 1,
       fontSize: typeScale.body,
       lineHeight: lineHeight.body,
       fontWeight: fontWeight.medium,
-      minWidth: 0,
+    },
+    effortOptionDescription: {
+      color: c.textSecondary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
     },
   });
 
@@ -268,11 +278,14 @@ export function ModelOptionsSheetView({
           {orderEffortsForDisplay(model.efforts).map((effortId) => {
             const effortSelected = effortId === currentEffort;
             const label = effortLabelFor(model, effortId, capabilities);
+            const description = codexEffortDescription(t, agentKind, model.efforts, effortId, {
+              topTiersOnly: true,
+            });
             return (
               <Pressable
                 accessibilityLabel={t(
                   "models.options.reasoningEffortAccessibility",
-                  { label },
+                  { label: description ? `${label}, ${description}` : label },
                 )}
                 accessibilityRole="button"
                 accessibilityState={{ selected: effortSelected, disabled }}
@@ -285,9 +298,16 @@ export function ModelOptionsSheetView({
                 ]}
                 testID={`${testID}.effortOption`}
               >
-                <Text numberOfLines={1} style={styles.effortOptionText}>
-                  {label}
-                </Text>
+                <View style={styles.effortOptionCopy}>
+                  <Text numberOfLines={1} style={styles.effortOptionText}>
+                    {label}
+                  </Text>
+                  {description ? (
+                    <Text numberOfLines={2} style={styles.effortOptionDescription}>
+                      {description}
+                    </Text>
+                  ) : null}
+                </View>
                 {effortSelected ? (
                   <Check
                     color={colors.textPrimary}

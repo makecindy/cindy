@@ -3,7 +3,6 @@ import { DownloadImageMenuItem } from '@/components/chat/DownloadImageMenuItem';
 import { GhostCardSessionLink } from './GhostCardSessionLink';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import { createRoot } from 'react-dom/client';
-import { MediaScrubber } from '@/components/ui/media-scrubber';
 import { GhostMailHistory } from './GhostMailHistory';
 import { GhostCardForm } from './GhostCardForm';
 import { readGhostCardForm, readGhostCardSupersededBy, readMailCard, mailCardStatus, mailSendRemainingFraction, isLegacyMailCard, readGhostCardFormChange, mergeGhostCardFormValues, trackGhostCardFormDelivery, releaseGhostCardFormDelivery, pendingGhostCardFormDelivery, visibleMailAttachments } from '@cindy/maker-shared/ghost-card-form';
@@ -19,6 +18,7 @@ import {
 } from '@cindy/maker-shared/ghost-card-action';
 import { openMailCard } from '@/features/right-sidebar/lib/mailPreview';
 import sliderCss from '@/components/ui/slider.css?inline';
+import audioCss from './ghostCardAudio.css?inline';
 
 import { memo, useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -27,9 +27,12 @@ import { Check, ChevronDown, Copy, FolderOpen, Ghost, Loader2 } from 'lucide-rea
 import { ImageLightbox } from './ImageLightbox';
 import { mailCardFooterHtml, updateGhostCardDocument } from './mailCardFooter';
 import { ModelLightbox } from './ModelLightbox';
+import { useImageClipboard } from './useImageClipboard';
+import { GhostCardAudioRow } from './GhostCardAudioRow';
 import { GhostCardPromptPanel } from './GhostCardHostPrompts';
 import { GhostCardModelSelect } from './GhostCardModelSelect';
 import { toast } from '@/lib/toast';
+import { createAudioPlayback, type AudioPlayback } from '@/lib/audioPlayback';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import {
@@ -53,9 +56,11 @@ import {
 } from '@/cindy-brain/ghostCardStore';
 import { dispatchGhostCardAction } from '@/cindy-brain/ghostCardActions';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { applyGhostCardBusyVisual, clearGhostCardBusyMarks } from '@/cindy-brain/ghostCardBusy';
+import { applyGhostCardBusyVisual, clearGhostCardBusyMarks, ensureGhostCardBusyStyle } from '@/cindy-brain/ghostCardBusy';
 import { useRemoteCardIdentity } from '@/cindy-brain/useRemoteCardIdentity';
 import { useRemoteMailImages } from '@/cindy-brain/useRemoteMailImages';
+import { retryRemoteCardImage } from '@/cindy-brain/remoteCardMedia';
+import { isRemoteMediaUrl, stripRemoteMediaPreview } from '@/../shared/remoteMediaUrl';
 import { RemoteCardModelRequest, useRemoteCardPromptFor } from './RemoteCardPrompt';
 import { useGhostCardThemeVars } from '@/cindy-brain/useGhostCardThemeVars';
 import { alignFrameWithGate } from '@/lib/hiddenAnimationGate';
@@ -88,39 +93,11 @@ import {
 
 const CARD_MAX_WIDTH = 460;
 
-const AUDIO_PLAY_SVG =
-  '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="margin-left:1px" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
-const AUDIO_PAUSE_SVG =
-  '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
-
-function formatAudioClock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
-  const total = Math.floor(seconds);
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${s.toString().padStart(2, '0')}`;
-}
-
-function buildAudioRowHtml(durationLabel: string): string {
-  const timeStyle =
-    'flex-shrink:0;font-size:11px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--msg-tool-card-chevron,#525252)';
-  return (
-    '<div data-x-row style="display:flex;align-items:center;gap:12px;user-select:none">' +
-    '<button type="button" data-x-play aria-label="" style="display:flex;width:28px;height:28px;flex:0 0 auto;align-items:center;justify-content:center;border-radius:9999px;border:0;padding:0;cursor:pointer;background:var(--msg-tool-card-text,#262626);color:var(--msg-tool-card-bg,#ffffff)">' +
-    AUDIO_PLAY_SVG +
-    '</button>' +
-    `<span data-x-cur style="${timeStyle}">0:00</span>` +
-    '<div data-x-track style="flex:1;min-width:0"></div>' +
-    `<span data-x-dur style="${timeStyle}">${durationLabel}</span>` +
-    '</div>'
-  );
-}
-
 function buildCardSrcDoc(sanitizedHtml: string, themeVars: string): string {
   return [
     '<!doctype html><html><head>',
     '<meta charset="utf-8">',
-    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src cindy-media:; style-src \'unsafe-inline\'">',
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src cindy-media: cindy-remote-media:; style-src \'unsafe-inline\'">',
     themeVars ? `<style>${themeVars}</style>` : '',
     readGhostCardForm(sanitizedHtml) ? '<style>[data-ghost-form]{display:none}</style>' : '',
     readMailCard(sanitizedHtml) ? `<style>
@@ -133,7 +110,7 @@ function buildCardSrcDoc(sanitizedHtml: string, themeVars: string): string {
       body button[data-ghost-action]{transition:opacity 150ms ease}
     </style>` : '',
     '<style>html,body{margin:0;padding:0;overflow:hidden;font-family:system-ui,-apple-system,sans-serif}img{max-width:100%;-webkit-user-drag:none;-webkit-user-select:none;user-select:none}@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}</style>',
-    `<style>${sliderCss}</style>`,
+    `<style>${sliderCss}${audioCss}</style>`,
     '</head><body>',
     mailCardFooterHtml(sanitizedHtml),
     '</body></html>',
@@ -480,10 +457,10 @@ function GhostCardCanvas({
     });
   };
   const [imgMenu, setImgMenu] = useState<{ x: number; y: number; src: string } | null>(null);
+  const imageClipboard = useImageClipboard(imgMenu?.src ?? '');
   const [audioMenu, setAudioMenu] = useState<{ x: number; y: number; url: string } | null>(null);
-  const audioMapRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const audioMapRef = useRef<Map<string, { audio: HTMLAudioElement; playback: AudioPlayback; unregister: () => void }>>(new Map());
   const audioBindsRef = useRef<Map<HTMLElement, { url: string; unbind: () => void }>>(new Map());
-  const audioUnregsRef = useRef<(() => void)[]>([]);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const settledOnceRef = useRef(false);
   const pendingSettleRef = useRef(false);
@@ -594,73 +571,41 @@ function GhostCardCanvas({
         return;
       }
       existingBinding?.unbind();
-      let audio = audioMapRef.current.get(url);
-      if (!audio) {
-        audio = new Audio();
+      let track = audioMapRef.current.get(url);
+      if (!track) {
+        const audio = new Audio();
         audio.preload = 'metadata';
         audio.src = url;
-        audioMapRef.current.set(url, audio);
-        audioUnregsRef.current.push(registerMedia(audio));
+        track = { audio, playback: createAudioPlayback(audio, url), unregister: registerMedia(audio) };
+        audioMapRef.current.set(url, track);
       }
-      const a = audio;
-
       const declared = Number(slot.dataset.ghostAudioDuration ?? '');
-      const initialDur = Number.isFinite(a.duration) && a.duration > 0
-        ? a.duration
-        : Number.isFinite(declared) && declared > 0 ? declared : 0;
-      slot.innerHTML = buildAudioRowHtml(formatAudioClock(initialDur));
-      const btn = slot.querySelector<HTMLButtonElement>('[data-x-play]');
-      const curEl = slot.querySelector<HTMLElement>('[data-x-cur]');
-      const durEl = slot.querySelector<HTMLElement>('[data-x-dur]');
-      const trackEl = slot.querySelector<HTMLElement>('[data-x-track]');
-      if (!btn || !curEl || !durEl || !trackEl) return;
-      const scrubberRoot = createRoot(trackEl);
-
-      const getDur = (): number =>
-        Number.isFinite(a.duration) && a.duration > 0
-          ? a.duration
-          : Number.isFinite(declared) && declared > 0 ? declared : 0;
-      const render = (): void => {
-        const d = getDur();
-        scrubberRoot.render(<MediaScrubber currentTime={a.currentTime}
-          duration={d}
-          label={t('chat.media.audioProgress')}
-          onSeek={(seconds) => { a.currentTime = seconds; render(); }} />);
-        curEl.textContent = formatAudioClock(a.currentTime);
-        durEl.textContent = formatAudioClock(d);
-        btn.innerHTML = a.paused ? AUDIO_PLAY_SVG : AUDIO_PAUSE_SVG;
-        btn.setAttribute(
-          'aria-label',
-          a.paused ? t('chat.media.audioPlay') : t('chat.media.audioPause'),
-        );
-      };
-      const onEnded = (): void => {
-        a.currentTime = 0;
-        render();
-      };
-      const evs = ['timeupdate', 'loadedmetadata', 'play', 'pause'] as const;
-      for (const ev of evs) a.addEventListener(ev, render);
-      a.addEventListener('ended', onEnded);
-      const onPlayClick = (): void => {
-        if (a.paused) void a.play().catch(() => undefined);
-        else a.pause();
-      };
+      const host = slot.ownerDocument.createElement('div');
+      host.style.minHeight = '28px';
+      slot.replaceChildren(host);
+      ensureGhostCardBusyStyle(slot.ownerDocument);
+      const root = createRoot(host);
+      root.render(
+        <GhostCardAudioRow
+          audio={track.audio}
+          playback={track.playback}
+          declaredDuration={Number.isFinite(declared) && declared > 0 ? declared : 0}
+          onLayoutChange={measureHeight}
+        />,
+      );
       const onContextMenu = (e: MouseEvent): void => {
         e.preventDefault();
+        if (isRemoteMediaUrl(url)) return;
         const f = iframeRef.current?.getBoundingClientRect();
         if (!f) return;
         iframeRef.current?.blur();
         setAudioMenu({ x: f.left + e.clientX, y: f.top + e.clientY, url });
       };
-      btn.addEventListener('click', onPlayClick);
       slot.addEventListener('contextmenu', onContextMenu);
       let binding: { url: string; unbind: () => void } | null = null;
       const unbind = (): void => {
-        for (const ev of evs) a.removeEventListener(ev, render);
-        a.removeEventListener('ended', onEnded);
-        btn.removeEventListener('click', onPlayClick);
         slot.removeEventListener('contextmenu', onContextMenu);
-        queueMicrotask(() => scrubberRoot.unmount());
+        queueMicrotask(() => root.unmount());
         if (binding && audioBindsRef.current.get(slot) === binding) {
           audioBindsRef.current.delete(slot);
           delete slot.dataset.xdtAudioBridged;
@@ -669,21 +614,20 @@ function GhostCardCanvas({
       binding = { url, unbind };
       audioBindsRef.current.set(slot, binding);
       slot.dataset.xdtAudioBridged = '1';
-      render();
     },
-    [t],
+    [measureHeight],
   );
 
   useEffect(
     () => () => {
       audioBindsRef.current.forEach((binding) => binding.unbind());
       audioBindsRef.current.clear();
-      audioUnregsRef.current.forEach((unreg) => unreg());
-      audioUnregsRef.current = [];
-      audioMapRef.current.forEach((a) => {
-        a.pause();
-        a.removeAttribute('src');
-        a.load();
+      audioMapRef.current.forEach(({ audio, playback, unregister }) => {
+        playback.dispose();
+        unregister();
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
       });
       audioMapRef.current.clear();
     },
@@ -751,7 +695,7 @@ function GhostCardCanvas({
     }
     fillPrStatus(doc);
     fillGhostCardIcons(doc);
-    const imgs = doc.querySelectorAll<HTMLImageElement>('img[src^="cindy-media://"]');
+    const imgs = doc.querySelectorAll<HTMLImageElement>('img[src^="cindy-media://"], img[src^="cindy-remote-media://"]');
     imgs.forEach((img) => {
       if (!img.closest('[data-ghost-action], [data-ghost-link]')) {
         img.style.cursor = 'pointer';
@@ -772,13 +716,18 @@ function GhostCardCanvas({
         e.stopPropagation();
         iframeRef.current?.blur();
         const modelUrl = img.dataset.ghostModel;
+        if (modelUrl && remoteRef.current) {
+          setLightbox({ src: stripRemoteMediaPreview(img.src) });
+          toast.info(tRef.current('chat.media.modelRemoteOnly'));
+          return;
+        }
         if (modelUrl) {
           setModelView({ url: modelUrl, poster: img.src });
           return;
         }
         const index = getGhostCardGalleryImages(img.ownerDocument).indexOf(img);
         setLightbox({
-          src: img.src,
+          src: stripRemoteMediaPreview(img.src),
           galleryId: index < 0 ? undefined : ghostCardGalleryId(callIdRef.current, index),
         });
       });
@@ -787,17 +736,18 @@ function GhostCardCanvas({
         const f = iframeRef.current?.getBoundingClientRect();
         if (!f) return;
         iframeRef.current?.blur();
-        setImgMenu({ x: f.left + e.clientX, y: f.top + e.clientY, src: img.src });
+        setImgMenu({ x: f.left + e.clientX, y: f.top + e.clientY, src: stripRemoteMediaPreview(img.src) });
       });
       img.addEventListener('load', measureHeight);
       img.addEventListener('error', measureHeight);
+      retryRemoteCardImage(img);
     });
     const audioSlots = doc.querySelectorAll<HTMLElement>('div[data-ghost-audio]');
     const presentAudioUrls = new Set<string>();
     const presentAudioSlots = new Map<HTMLElement, string>();
     audioSlots.forEach((slot) => {
       const url = slot.dataset.ghostAudio ?? '';
-      if (!url.startsWith('cindy-media://')) return;
+      if (!url.startsWith('cindy-media://') && !isRemoteMediaUrl(url)) return;
       presentAudioUrls.add(url);
       presentAudioSlots.set(slot, url);
       bindAudioSlot(slot, url);
@@ -805,10 +755,8 @@ function GhostCardCanvas({
     audioBindsRef.current.forEach((binding, slot) => {
       if (presentAudioSlots.get(slot) !== binding.url) binding.unbind();
     });
-    audioMapRef.current.forEach((a, url) => {
-      if (!presentAudioUrls.has(url)) {
-        if (!a.paused) a.pause();
-      }
+    audioMapRef.current.forEach(({ audio }, url) => {
+      if (!presentAudioUrls.has(url) && !audio.paused) audio.pause();
     });
     const actionEls = doc.querySelectorAll<HTMLElement>('[data-ghost-action]');
     actionEls.forEach((el) => {
@@ -1079,22 +1027,6 @@ function GhostCardCanvas({
     setModelAsk(null);
   }, [html]);
 
-  const copyMenuImage = async (): Promise<void> => {
-    const src = imgMenu?.src;
-    setImgMenu(null);
-    if (!src) return;
-    const res = await window.electronAPI.copyMediaToClipboard({ url: src });
-    if (res.success) toast.success(t('chat.media.imageCopied'));
-    else toast.error(res.error ?? t('chat.media.copyFailed'));
-  };
-  const revealMenuImage = async (): Promise<void> => {
-    const src = imgMenu?.src;
-    setImgMenu(null);
-    if (!src) return;
-    const res = await window.electronAPI.showItemInFolder({ url: src });
-    if (!res.success) toast.error(res.error ?? t('chat.media.openFolderFailed'));
-  };
-
   const submitPrompt = (overrideText?: string): void => {
     if (!promptAsk || promptAsk.phase === 'submitting' || !isDataOwnerGenerationCurrent(promptAsk.owner)) return;
     const text = overrideText ?? promptAsk.text;
@@ -1249,14 +1181,16 @@ function GhostCardCanvas({
           <DropdownMenuFixedAnchor x={imgMenu.x} y={imgMenu.y} />
           <DropdownMenuContent align="start" sideOffset={2}>
             <DownloadImageMenuItem src={imgMenu.src} />
-            <DropdownMenuItem onClick={() => void copyMenuImage()}>
+            <DropdownMenuItem onClick={() => void imageClipboard.copyImage()}>
               <Copy className="mr-2 h-4 w-4" />
               {t('chat.media.copyImage')}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => void revealMenuImage()}>
-              <FolderOpen className="mr-2 h-4 w-4" />
-              {t('chat.media.revealImage')}
-            </DropdownMenuItem>
+            {imageClipboard.canReveal ? (
+              <DropdownMenuItem onClick={() => void imageClipboard.revealImage()}>
+                <FolderOpen className="mr-2 h-4 w-4" />
+                {t('chat.media.revealImage')}
+              </DropdownMenuItem>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}

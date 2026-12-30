@@ -24,6 +24,10 @@ export function mobileMessageHistoryAnchorIdentity(
         if (identity) return identity;
       }
       return item.key;
+    case 'silent_turns': {
+      const first = item.turns[0]?.items[0];
+      return (first && mobileMessageHistoryAnchorIdentity(first)) ?? item.key;
+    }
     default:
       return item.key;
   }
@@ -69,6 +73,10 @@ function mobileMessageHistoryItemContainsIdentity(
       return item.childItems.some((child) => (
         mobileMessageHistoryItemContainsIdentity(child, identityKey)
       ));
+    case 'silent_turns':
+      return item.turns.some((turn) => turn.items.some((child) => (
+        mobileMessageHistoryItemContainsIdentity(child, identityKey)
+      )));
     default:
       return false;
   }

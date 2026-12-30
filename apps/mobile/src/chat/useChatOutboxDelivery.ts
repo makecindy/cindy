@@ -145,7 +145,8 @@ export function useChatOutboxDelivery(accountId: string) {
       return () => {
         if (released) return;
         released = true;
-        if (!foreground && !mobileDurableOutbox.getSnapshot().some(other => hasOutboxBackgroundSend(other)))
+        if (!foreground && !hasPendingNativeUploads()
+          && !mobileDurableOutbox.getSnapshot().some(other => hasOutboxBackgroundSend(other)))
           delivery.controller.abort();
       };
     }, beginBackgroundWork);

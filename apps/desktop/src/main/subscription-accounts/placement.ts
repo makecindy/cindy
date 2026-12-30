@@ -1,6 +1,7 @@
 import { runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import { createHash } from 'node:crypto';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { stageProviderOrderClear } from '../maker-host/provider-order-store.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -95,7 +96,7 @@ export function normalizePlacementFile(raw: unknown): PlacementFile {
 
 const file = createOverrideSettingsFile<PlacementFile>({
   filePath: () => ownerScopedUserDataPath('subscription-account-placement.json'),
-  scopeKey: activeOwnerScopeKey,
+  scopeKey: () => activeOwnerScopeKey() + profileHandoverEpoch(),
   defaults: { accounts: {}, providers: {}, strategies: {} },
   normalize: normalizePlacementFile,
   log: desktopMakerLogger,
@@ -188,6 +189,33 @@ export function resolveSubscriptionPoolProvider(providerId: string | null | unde
   if (created) return { kind: created.kind, providerId, ownAccount: created.account, created: true };
   const legacy = readLegacyCodexAccountId(providerId);
   return legacy ? { kind: 'openai', providerId, ownAccount: legacy } : null;
+}
+
+export function readSubscriptionAccountPoolViewFields(
+  providerId: string | null | undefined,
+): { subscriptionPoolAlias: true; subscriptionPoolTarget?: string } | { subscriptionAccountPool: SubscriptionProvider } | null {
+  if (!providerId) return null;
+  const mergedAccount = readMergedProviderAccount(providerId);
+  if (mergedAccount) {
+    const ref = resolveSubscriptionPoolProvider(providerId);
+    return {
+      subscriptionPoolAlias: true,
+      ...(ref ? { subscriptionPoolTarget: accountProviderId(ref.kind, mergedAccount) } : {}),
+    };
+  }
+  const pool = resolveSubscriptionPoolProvider(providerId);
+  const storedPool = pool ? readPool(pool.kind) : null;
+  if (!pool || !storedPool) return null;
+  if (!pool.apiKey) return { subscriptionAccountPool: pool.kind };
+  const members = apiKeyPoolMembers(providerId);
+  const standalone = members.length === 1
+    && members[0]?.connectionId === providerId
+    && providerAccounts(pool.kind, storedPool.accounts, providerId).length === 0;
+  return standalone ? null : { subscriptionAccountPool: pool.kind };
+}
+
+export function isSubscriptionAccountPoolProvider(providerId: string | null | undefined): boolean {
+  return readSubscriptionAccountPoolViewFields(providerId) !== null;
 }
 
 export function missingSubscriptionProviderKind(providerId: string): SubscriptionProvider | undefined {

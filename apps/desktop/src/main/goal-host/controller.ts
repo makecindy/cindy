@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { createGoalEditBoundary } from './goalEditCore.js';
 import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
 import type { AgentEvent } from '@cindy/maker-core';
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
+import { resolveExecutionActorFromTurnContext } from '../policy/executionPolicyBridgeCore.js';
 
 import { buildContinuationDirective, buildFirstTurnDirective } from './directive';
 import { prependHandoffToUserMessage } from '../maker-ipc/agentHandoff';
@@ -257,7 +258,10 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
         shouldFire: false,
       };
     }
-    const stoppedByUser = outcome.errorReason !== ACP_ACTION_REQUIRED_REASON && /abort|cancel|interrupt|stopped/i.test(msg);
+    const stoppedByUser =
+      outcome.errorReason !== ACP_ACTION_REQUIRED_REASON &&
+      outcome.errorReason !== ACP_POLICY_REFUSAL_REASON &&
+      /abort|cancel|interrupt|stopped/i.test(msg);
     return {
       status: stoppedByUser ? 'paused' : 'blocked',
       lastReason:
@@ -355,6 +359,7 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
 }
 
 interface TurnAccumulator {
+  usageResumeDue?: boolean;
   editTerminal?: Promise<void>;
   terminalRevision?: number;
   editing?: { generation: number; gate: ReturnType<typeof createGoalEditBoundary> };
@@ -588,7 +593,7 @@ export class GoalController {
     this.assertActive();
     const ts = this.now();
 
-    if (existing) {
+    if (shouldPreserveExistingGoal(existing)) {
       const failureBoundary = entryBoundary ?? freshTurn();
       if (!entryBoundary) {
         entryBoundary = failureBoundary;
@@ -795,11 +800,56 @@ export class GoalController {
       await this.awaitPendingLifecycle(boundary);
       signal.throwIfAborted();
       if (this.turns.get(sessionId) !== boundary) throw new GoalUpdateSupersededError();
-      const state = newGoalState(sessionId, objective, input.agentKind, input.limits ?? this.deps.getDefaults(), this.now());
+      const existing = await this.deps.storage.get(sessionId);
+      signal.throwIfAborted();
+      if (this.turns.get(sessionId) !== boundary) throw new GoalUpdateSupersededError();
+      const preserved = shouldPreserveExistingGoal(existing) ? existing : null;
+      const now = this.now();
+      const state: GoalState = preserved
+        ? {
+            ...preserved,
+            objective,
+            status: 'active',
+            ...(input.limits ?? {}),
+            agentKind: input.agentKind,
+            noProgressStreak: 0,
+            usageResetAt: null,
+            networkFirstFailedAt: null,
+            networkOnlineAttempts: 0,
+            lastReason: null,
+            updatedAt: now,
+          }
+        : newGoalState(sessionId, objective, input.agentKind, input.limits ?? this.deps.getDefaults(), now);
+      if (exceedsGoalBudget(state)) {
+        const limited: GoalState = {
+          ...state,
+          status: 'budgetLimited',
+          lastReason: 'budget limit reached',
+        };
+        const saved = await this.trackPersistence(
+          boundary,
+          preserved ? this.persistPreservedGoal(preserved, limited) : this.deps.storage.upsert(limited).then(() => true),
+          async (ok) => {
+            if (!ok) return;
+            this.clarificationApplied.delete(sessionId);
+            await this.deps.persistUserMessage?.(sessionId, objective, {
+              goalObjective: { updated: Boolean(preserved) },
+              createdAt: now,
+            });
+          },
+        );
+        if (!saved) throw new GoalUpdateSupersededError();
+        if (this.turns.get(sessionId) === boundary) {
+          this.emit(limited, preserved?.status);
+          this.stopSession(sessionId);
+        }
+        return;
+      }
       accepted = (await this.fireTurn(sessionId, {
         first: {
           state,
           signal,
+          expected: preserved,
           publishTerminal: () => {
             this.acceptingGoals.delete(sessionId);
             accepting.terminal?.();
@@ -1013,9 +1063,15 @@ export class GoalController {
       return next;
     } finally {
       if (!ownsOperationBoundary) this.releaseAdoptedBoundary(operationBoundary);
-      if (ownsOperationBoundary && this.turns.get(sessionId) === operationBoundary) {
-        this.turns.delete(sessionId);
-      }
+      if (ownsOperationBoundary) this.releaseIdleBoundary(sessionId, operationBoundary);
+    }
+  }
+
+  private releaseIdleBoundary(sessionId: string, boundary: TurnAccumulator): void {
+    if (this.turns.get(sessionId) !== boundary) return;
+    this.turns.delete(sessionId);
+    if (boundary.usageResumeDue && !this.disposing && !this.usageResumeTimers.has(sessionId)) {
+      this.scheduleUsageResume(sessionId, this.now());
     }
   }
 
@@ -1537,13 +1593,13 @@ export class GoalController {
     try {
       state = await this.deps.storage.get(sessionId);
     } catch (error) {
-      if (this.turns.get(sessionId) === lifecycleBoundary) this.turns.delete(sessionId);
+      this.releaseIdleBoundary(sessionId, lifecycleBoundary);
       throw error;
     }
     if (this.disposed || this.disposing) return;
     if (this.turns.get(sessionId) !== lifecycleBoundary) return;
     if (!state || state.status !== 'active') {
-      if (this.turns.get(sessionId) === lifecycleBoundary) this.turns.delete(sessionId);
+      this.releaseIdleBoundary(sessionId, lifecycleBoundary);
       return;
     }
     let releaseAgentSwitchLock = (): void => {};
@@ -2291,7 +2347,7 @@ export class GoalController {
     }
 
     let switchedByModelGroup = false;
-    if (!heldForSleep && errorReason !== ACP_ACTION_REQUIRED_REASON &&
+    if (!heldForSleep && errorReason !== ACP_ACTION_REQUIRED_REASON && errorReason !== ACP_POLICY_REFUSAL_REASON &&
       (status === 'usageLimited' || (status === 'blocked' && outcome.errored)) &&
       this.deps.tryModelGroupRecovery) {
       const sleepGate = this.deps.sleepGate;
@@ -2702,8 +2758,12 @@ export class GoalController {
 
   private async autoResumeFromUsageLimit(sessionId: string): Promise<void> {
     this.usageResumeTimers.delete(sessionId);
-    if (this.disposed) return;
-    if (this.turns.has(sessionId)) return;
+    if (this.disposed || this.disposing) return;
+    const boundary = this.turns.get(sessionId);
+    if (boundary) {
+      boundary.usageResumeDue = true;
+      return;
+    }
     const lifecycleBoundary = freshTurn();
     this.turns.set(sessionId, lifecycleBoundary);
     const isCurrent = (): boolean => this.turns.get(sessionId) === lifecycleBoundary;
@@ -2842,7 +2902,7 @@ export class GoalController {
     opts?: {
       throwOnRestoreFailure?: boolean;
       throwOnUnpersistedRestoreFailure?: boolean;
-      first?: { state: GoalState; signal: AbortSignal; publishTerminal: () => void };
+      first?: { state: GoalState; signal: AbortSignal; expected?: GoalState | null; publishTerminal: () => void };
     },
   ): Promise<true | void> {
     if (this.disposed) return;
@@ -3021,6 +3081,7 @@ export class GoalController {
           outgoing as { type: 'user'; content: string },
           {
             origin: { kind: 'goal', goalSessionId: sessionId },
+            executionActor: resolveExecutionActorFromTurnContext({ sessionId, originKind: 'goal' }),
             planMode: false,
             onTurnReserved: noteReserved && (generation => {
               if (!isCurrentDispatch()) throw new GoalUpdateSupersededError();
@@ -3043,12 +3104,17 @@ export class GoalController {
         if (result.accepted) noteAccepted?.();
         if (result.accepted && opts?.first && isCurrentDispatch()) {
           const acceptedState = { ...state, agentKind: session.agentKind };
-          await this.trackPersistence(
-            dispatchBoundary, this.deps.storage.upsert(acceptedState),
-            async () => {
+          const expected = opts.first.expected ?? null;
+          const persisted = await this.trackPersistence(
+            dispatchBoundary,
+            expected
+              ? this.persistPreservedGoal(expected, acceptedState)
+              : this.deps.storage.upsert(acceptedState).then(() => true),
+            async (ok) => {
+              if (!ok) return;
               try {
                 await this.deps.persistUserMessage?.(sessionId, state.objective, {
-                  goalObjective: { updated: false }, createdAt: userDispatchAt - 1,
+                  goalObjective: { updated: Boolean(expected) }, createdAt: userDispatchAt - 1,
                 });
               } catch (error) {
                 if (isCurrentDispatch()) {
@@ -3067,6 +3133,13 @@ export class GoalController {
               }
             },
           );
+          if (!persisted) {
+            if (isCurrentDispatch()) {
+              this.deps.stopActiveGoalTurn?.(sessionId);
+              this.stopSession(sessionId);
+            }
+            throw new GoalUpdateSupersededError();
+          }
           firstAccepted = true;
           if (isCurrentDispatch()) {
             this.emit(acceptedState);
@@ -3224,6 +3297,24 @@ export class GoalController {
       }
     }
   }
+  private async persistPreservedGoal(expected: GoalState, next: GoalState): Promise<boolean> {
+    if (this.deps.storage.updateIf) {
+      return (await this.deps.storage.updateIf(expected, next)) !== null;
+    }
+    const current = await this.deps.storage.get(expected.sessionId);
+    if (
+      !current ||
+      !Object.entries(expected).every(([key, value]) => current[key as keyof GoalState] === value)
+    ) {
+      return false;
+    }
+    await this.deps.storage.upsert(next);
+    return true;
+  }
+}
+
+function shouldPreserveExistingGoal(existing: GoalState | null): existing is GoalState {
+  return existing !== null && existing.status !== 'complete';
 }
 
 function newGoalState(
