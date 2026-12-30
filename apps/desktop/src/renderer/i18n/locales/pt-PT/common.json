@@ -5,7 +5,7 @@
     "join": "Aderir a um dispositivo",
     "invite": "Convidar membro",
     "linux": "Linux (bubblewrap / bwrap + Python 3) - Os comandos são executados sem rede na pasta escolhida. Não é possível transferir ficheiros.",
-    "trust": "Convide apenas pessoas de confiança. Mesmo em modo de leitura, podem ler ficheiros fora do projeto acessíveis à sua conta do sistema. A pasta de trabalho é apenas o ponto de partida.",
+    "trust": "O modo só de leitura limita-se à pasta escolhida. Reserve os outros dois modos para pessoas de confiança. Podem executar comandos e ler ou escrever ficheiros fora da pasta com a sua conta do sistema. Os convidados confirmam as próprias ações.",
     "directories": "Pastas de trabalho (a primeira é a predefinida)",
     "remove": "Remover",
     "add": "Adicionar pasta",

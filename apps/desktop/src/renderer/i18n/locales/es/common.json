@@ -5,7 +5,7 @@
     "join": "Unirse a un dispositivo",
     "invite": "Invitar a alguien",
     "linux": "Linux (bubblewrap / bwrap + Python 3) - Los comandos se ejecutan sin red en el directorio seleccionado. No se permiten descargas.",
-    "trust": "Invita solo a personas de confianza. Incluso en modo de solo lectura, pueden leer archivos fuera del proyecto accesibles con tu cuenta del sistema. El directorio de trabajo solo indica dónde empezar.",
+    "trust": "El modo de solo lectura se limita al directorio elegido. Reserva los otros dos modos para personas de plena confianza. Pueden ejecutar comandos y leer o escribir archivos fuera del directorio con tu cuenta del sistema. Los invitados confirman sus propias acciones.",
     "directories": "Carpetas de trabajo (la primera es la predeterminada)",
     "remove": "Quitar",
     "add": "Añadir carpeta",

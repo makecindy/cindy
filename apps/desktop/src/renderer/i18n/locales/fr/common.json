@@ -5,7 +5,7 @@
     "join": "Rejoindre un appareil",
     "invite": "Inviter un membre",
     "linux": "Linux (bubblewrap / bwrap + Python 3) - Les commandes s’exécutent hors ligne dans le dossier choisi. Les téléchargements sont indisponibles.",
-    "trust": "Invitez uniquement des personnes de confiance. Même en lecture seule, les invités peuvent lire les fichiers hors projet accessibles à votre compte système. Le dossier de travail est un point de départ.",
+    "trust": "La lecture seule est limitée au dossier choisi. Réservez les deux autres modes aux personnes de confiance. Elles peuvent exécuter des commandes et lire ou modifier des fichiers hors du dossier avec votre compte système. Les invités confirment eux-mêmes leurs actions.",
     "directories": "Dossiers de travail (le premier par défaut)",
     "remove": "Retirer",
     "add": "Ajouter un dossier",

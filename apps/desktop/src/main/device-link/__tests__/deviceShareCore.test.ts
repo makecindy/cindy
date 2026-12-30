@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { symlinkSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -134,8 +134,8 @@ describe('device sharing host', () => {
     const shell = { kind: 'shell', cwd: cwd + '/sub', command: 'pwd', timeout: 0.5 } as const;
     await call({ ...execute(workspaceId, shell), approved: true });
     await call(execute(workspaceId));
-    expect(workspace.run).toHaveBeenCalledWith(cwd, shell, child, expect.any(AbortSignal));
-    expect(workspace.run).toHaveBeenCalledWith(cwd, read, child, expect.any(AbortSignal));
+    expect(workspace.run).toHaveBeenCalledWith(cwd, shell, child, expect.any(AbortSignal), false);
+    expect(workspace.run).toHaveBeenCalledWith(cwd, read, child, expect.any(AbortSignal), false);
     const args = isolatedArguments(child, shell.cwd, false, 'sh', []);
     expect(args.slice(args.indexOf('--bind'), args.indexOf('--bind') + 5)).toEqual(['--bind', child, child, '--chdir', shell.cwd]);
     expect(args).not.toContain(parent);
@@ -148,6 +148,34 @@ describe('device sharing host', () => {
     expect(args.slice(-4)).toEqual(['--', 'head', '--', 'file']);
     expect(() => isolatedArguments('/project', '/project-other', false, 'sh', [])).toThrow();
   });
+  it('enforces read-only roots at allocation, on each read and after directory removal', async () => {
+    const { root } = setup();
+    const base = join(root, 'project');
+    const outside = join(root, 'project-other');
+    mkdirSync(base);
+    mkdirSync(outside);
+    writeFileSync(join(base, 'inside'), 'allowed');
+    writeFileSync(join(outside, 'outside'), 'private');
+    symlinkSync(outside, join(base, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+    const host = new DeviceShareHost(join(root, 'state'), deviceShareWorkspace, () => true);
+    const grant: DeviceSharePolicy = { ...policy, directories: [base], maxPermissionMode: 'plan' };
+    host.update('share', grant);
+    const input = { ...prepare, permissionMode: 'plan', workingDir: base };
+    await expect(host.handle(guest, { ...input, workingDir: outside })).rejects.toThrow();
+    const prepared = await host.handle(guest, input);
+    if (!('workspaceId' in prepared) || !prepared.workspaceId) throw new Error('missing workspace');
+    const id = prepared.workspaceId;
+    const run = (action: DeviceShareAction) => host.handle(guest, execute(id, action));
+    await expect(run({ kind: 'read', path: 'inside' })).resolves.toMatchObject({ text: 'allowed' });
+    for (const kind of ['list', 'read', 'stat'] as const) {
+      for (const dir of [outside, '../project-other', 'link']) {
+        await expect(run({ kind, path: kind === 'list' ? dir : join(dir, 'outside') })).rejects.toThrow();
+      }
+    }
+    host.update('share', { ...grant, directories: [outside] });
+    await expect(run({ kind: 'read', path: 'inside' })).rejects.toThrow();
+  });
+
   it('opens an independent branch from the actual Git worktree without changing the original checkout', async () => {
     const root = mkdtempSync(join(setup().root, 'repo-'));
     const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();

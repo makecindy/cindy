@@ -330,7 +330,7 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     if (result.code !== 0) unavailable();
     return directory(target);
   },
-  async run(value, action, root, signal) {
+  async run(value, action, root, signal, restrictReads = false) {
     const cwd = await directory(value);
     signal.throwIfAborted();
     if (action.kind === 'shell') {
@@ -349,6 +349,16 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
       return { text: result.output };
     }
     if (process.platform !== 'win32' && process.platform !== 'darwin') unavailable();
+    if (restrictReads) {
+      if (action.kind !== 'read' && action.kind !== 'list' && action.kind !== 'stat') unavailable();
+      if (path.relative(root, cwd)) unavailable();
+      const target = path.resolve(cwd, action.path);
+      if (!inside(cwd, target)) unavailable();
+      const resolved = await realpath(target);
+      if (!inside(cwd, resolved)) unavailable();
+      signal.throwIfAborted();
+      return { text: await nativeFile(cwd, { ...action, path: resolved }, signal) };
+    }
     return { text: await nativeFile(cwd, action, signal) };
   },
 };

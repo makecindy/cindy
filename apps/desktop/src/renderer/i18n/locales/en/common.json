@@ -5,7 +5,7 @@
     "join": "Join a device",
     "invite": "Invite someone",
     "linux": "Linux (bubblewrap / bwrap + Python 3) - Commands run offline in the selected directory. Network downloads are unavailable.",
-    "trust": "Invite only people you trust. Even in read-only mode, guests can read files outside the project accessible to your system account. The working directory is a starting point only.",
+    "trust": "Read-only access is limited to the selected directory. Use either other mode only with people you fully trust. Guests can run commands and read or write files outside the directory as your current system user. Guests confirm their own actions when prompted.",
     "directories": "Project folders · first is the default",
     "remove": "Remove",
     "add": "Add folder",

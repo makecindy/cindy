@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { adaptDeviceShareToExecutionSubject, evaluateCapabilityPolicy } from '@cindy/maker-shared/execution-policy';
 import { z } from 'zod';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { deviceSharePolicySchema, deviceSharePrepareSchema, type DeviceSharePolicy } from '../../shared/deviceShare.js';
@@ -27,7 +28,7 @@ const command = z.discriminatedUnion('op', [
 function permits(policy: DeviceSharePolicy, input: z.infer<typeof deviceSharePrepareSchema>) {
   return permission[input.permissionMode] <= permission[policy.maxPermissionMode] &&
     (input.useWorktree ? input.permissionMode !== 'plan' && policy.worktree !== 'disabled' : policy.worktree !== 'required') &&
-    (process.platform !== 'linux' || policy.directories.includes(input.workingDir));
+    ((process.platform !== 'linux' && input.permissionMode !== 'plan') || policy.directories.includes(input.workingDir));
 }
 
 const allocation = z.object({ input: deviceSharePrepareSchema, cwd: filename });
@@ -40,7 +41,7 @@ export interface DeviceShareGuest {
 }
 export interface DeviceShareWorkspace {
   open(directory: string, worktreeId: string | null, policy: DeviceSharePolicy, signal: AbortSignal): Promise<string>;
-  run(cwd: string, action: DeviceShareAction, root: string, signal: AbortSignal): Promise<{ text: string; exitCode?: number; timedOut?: true }>;
+  run(cwd: string, action: DeviceShareAction, root: string, signal: AbortSignal, restrictReads?: boolean): Promise<{ text: string; exitCode?: number; timedOut?: true }>;
 }
 export function deviceShareOwnerKey(realm: string, owner: string, device: string, network: string, root: string) {
   return hash(realm, owner, device, network, root);
@@ -133,7 +134,9 @@ export class DeviceShareHost {
       }
       if (!existing) return denied();
       const mutation = !['read', 'list', 'stat'].includes(request.action.kind);
-      if (mutation && (input.permissionMode === 'plan' || input.permissionMode === 'ask' && !request.approved)) return denied();
+      const subject = adaptDeviceShareToExecutionSubject({ mode: input.permissionMode, maximum: policy.maxPermissionMode });
+      const { verdict } = evaluateCapabilityPolicy(subject, 'workspaceWrite');
+      if (mutation && !(verdict === 'allow' || (verdict === 'ask' && request.approved))) return denied();
       const now = Date.now();
       for (const [id, expires] of this.completed) {
         if (expires > now) break;
@@ -141,7 +144,7 @@ export class DeviceShareHost {
       }
       if (this.completed.has(key) || this.completed.size >= 8192) return denied();
       this.completed.set(key, now + 600000);
-      const output = await this.workspace.run(existing.cwd, request.action, input.workingDir, abort.signal);
+      const output = await this.workspace.run(existing.cwd, request.action, input.workingDir, abort.signal, verdict === 'deny');
       assert();
       abort.signal.throwIfAborted();
       return output;

@@ -5,7 +5,7 @@
     "join": "Gerät beitreten",
     "invite": "Mitglied einladen",
     "linux": "Linux (bubblewrap / bwrap + Python 3) - Befehle laufen offline im gewählten Verzeichnis. Downloads sind nicht möglich.",
-    "trust": "Lade nur Personen ein, denen du vertraust. Auch mit Lesezugriff sind Dateien außerhalb des Projekts lesbar, auf die dein Systemkonto Zugriff hat. Der Arbeitsordner ist nur der Startpunkt.",
+    "trust": "Lesezugriff ist auf den gewählten Ordner beschränkt. Nutze die beiden anderen Modi nur mit Personen, denen du völlig vertraust. Gäste können mit deinem Systemkonto Befehle ausführen und Dateien außerhalb des Ordners lesen und schreiben. Sie bestätigen ihre Aktionen selbst.",
     "directories": "Arbeitsordner (erster als Standard)",
     "remove": "Entfernen",
     "add": "Ordner hinzufügen",

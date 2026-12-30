@@ -15,10 +15,10 @@ export interface SharedDraft {
 export function sharedRequest(draft: SharedDraft, share: DeviceShareView | undefined, mode: string, plan: boolean) {
   const policy = share?.policy;
   if (!share?.online || draft.shareId !== share.shareId || !policy?.directories.length || !draft.workingDir.trim()) return null;
-  if (share.platform === 'linux' && !policy.directories.includes(draft.workingDir.trim())) return null;
   const permissionMode: DeviceSharePolicy['maxPermissionMode'] =
     plan || mode === 'plan' || policy.maxPermissionMode === 'plan' ? 'plan'
       : mode === 'bypassPermissions' && policy.maxPermissionMode === 'bypassPermissions' ? 'bypassPermissions' : 'ask';
+  if ((share.platform === 'linux' || permissionMode === 'plan') && !policy.directories.includes(draft.workingDir.trim())) return null;
   if (policy.worktree === 'required' && permissionMode === 'plan') return null;
   const useWorktree = policy.worktree === 'required' ||
     (policy.worktree === 'optional' && draft.useWorktree && permissionMode !== 'plan');
@@ -53,7 +53,7 @@ export function DeviceShareDraft({ draft, share, disabled, onChange, plan }: {
       options={policy.directories.map(dir => ({ value: dir, label: dir }))}
       value={policy.directories.includes(draft.workingDir) ? draft.workingDir : ''}
       onValueChange={workingDir => onChange({ ...draft, workingDir })} />
-    {share.platform !== 'linux' && <Input size="sm" className="min-w-32 max-w-64" mono ariaLabel={t('deviceShare.directory')} disabled={disabled}
+    {!readOnly && share.platform !== 'linux' && <Input size="sm" className="min-w-32 max-w-64" mono ariaLabel={t('deviceShare.directory')} disabled={disabled}
       value={draft.workingDir} maxLength={4096} onChange={workingDir => onChange({ ...draft, workingDir })} />}
     {policy.worktree !== 'disabled' && <label className="flex items-center gap-1 text-12 text-[var(--text-secondary)]">
       <Checkbox disabled={disabled || readOnly || policy.worktree === 'required'}

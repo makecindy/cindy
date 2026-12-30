@@ -5,7 +5,7 @@
     "join": "Gabung ke perangkat",
     "invite": "Undang anggota",
     "linux": "Linux (bubblewrap / bwrap + Python 3) - Perintah berjalan tanpa jaringan di direktori yang dipilih. Unduhan tidak tersedia.",
-    "trust": "Undang hanya orang yang Anda percayai. Meski hanya baca, tamu bisa membaca berkas di luar proyek yang dapat diakses akun sistem Anda. Direktori kerja hanya menentukan lokasi awal.",
+    "trust": "Mode hanya baca terbatas pada direktori yang dipilih. Gunakan dua mode lainnya hanya untuk orang yang sepenuhnya Anda percaya. Tamu dapat menjalankan perintah serta membaca dan menulis berkas di luar direktori dengan hak akun sistem Anda. Tamu mengonfirmasi tindakannya sendiri.",
     "directories": "Folder kerja (yang pertama menjadi default)",
     "remove": "Hapus",
     "add": "Tambah folder",

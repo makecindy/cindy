@@ -18,7 +18,10 @@ describe('shared workspace preparation for native sessions', () => {
     expect(sharedRequest({ ...draft, workingDir: '/repo' }, { ...share, platform: 'linux' }, 'ask', false)?.workingDir).toBe('/repo');
     expect(sharedRequest(draft, { ...share, platform: 'win32' }, 'ask', false)).toEqual(request);
     expect(sharedRequest(draft, share, 'auto', false)).toEqual(request);
-    expect(sharedRequest(draft, share, 'ask', true)).toEqual({ ...request, useWorktree: false, permissionMode: 'plan' });
+    expect(sharedRequest(draft, share, 'ask', true)).toBeNull();
+    expect(sharedRequest({ ...draft, workingDir: '/repo' }, share, 'ask', true)).toEqual({
+      ...request, workingDir: '/repo', useWorktree: false, permissionMode: 'plan',
+    });
     expect(sharedRequest(draft, { ...share, shareId: 'other' }, 'ask', false)).toBeNull();
     expect(sharedRequest(draft, { ...share, online: false }, 'ask', false)).toBeNull();
     expect(sharedRequest(draft, undefined, 'ask', false)).toBeNull();
