@@ -58,15 +58,24 @@ let sharedTemplateDir: string | null = null;
 let sharedTemplateDbPath: string | null = null;
 
 function createMigratedSqlite(filePath: string) {
+  const existedBefore = fs.existsSync(filePath);
   const copiedFromTemplate =
-    !fs.existsSync(filePath) && sharedTemplateDbPath !== null && fs.existsSync(sharedTemplateDbPath);
+    !existedBefore && sharedTemplateDbPath !== null && fs.existsSync(sharedTemplateDbPath);
   if (copiedFromTemplate) {
     fs.copyFileSync(sharedTemplateDbPath!, filePath);
   }
   const rawDb = new Database(filePath);
   loadSqliteVec(rawDb);
   rawDb.pragma('foreign_keys = ON');
-  if (!copiedFromTemplate) {
+  const alreadyMigrated =
+    copiedFromTemplate
+    || (existedBefore
+      && Boolean(
+        rawDb
+          .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'orca_team_messages'`)
+          .get(),
+      ));
+  if (!alreadyMigrated) {
     runMigrationReplay(rawDb, { drizzleDir: drizzleDir() });
   }
   const orm = drizzle(rawDb, { schema });
@@ -581,7 +590,7 @@ beforeAll(() => {
   } finally {
     templateDb.close();
   }
-});
+}, 30_000);
 
 afterAll(() => {
   if (sharedTemplateDir) {

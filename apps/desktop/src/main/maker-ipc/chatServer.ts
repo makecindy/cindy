@@ -716,6 +716,7 @@ function createChatServer(
   let companionHome = false;
   let companionStore = false;
   let companionDeleteDisposition = false;
+  let supportsLiveBlackCat = false;
   let directRoomClaims = false;
   let workAvailability = false;
   let workNotifications = false;
@@ -784,6 +785,7 @@ function createChatServer(
     },
     get executorProject() { return deps.executorProject; },
     get findRegistered() { return deps.findProjectDirsForRepo; },
+    get findRegisteredMany() { return deps.findProjectDirsForRepos; },
     get validate() { return deps.validateProjectDir; },
   });
   const unsubscribeProjects = onProjectCatalogChanged(projectFolders.invalidate);
@@ -1508,7 +1510,7 @@ function createChatServer(
       if (profileRevision !== localProfilesRevision) throw new Error('COMPANION_STILL_CHANGING');
     };
     await publishCompanionActorProfile({
-      actor: found, ...saved, assertCurrent, api: request, readAvatar: readMedia,
+      actor: found, ...saved, supportsLiveBlackCat, assertCurrent, api: request, readAvatar: readMedia,
       async uploadAvatar(media) {
         const uploaded = await uploadPublicAsset({ fetchImpl: net.fetch, getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: getAccessToken },
           { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
@@ -1588,6 +1590,7 @@ function createChatServer(
       companionHome = !!deps.companionCloud && me.capabilities?.companionHome === true && !!selfDeviceId;
       companionStore = (me.capabilities as { companionStore?: number } | undefined)?.companionStore === 1;
       companionDeleteDisposition = companionHome && (me.capabilities as { companionDeleteDisposition?: number } | undefined)?.companionDeleteDisposition === 1;
+      supportsLiveBlackCat = me.capabilities?.companionLiveBlackCatAvatar === 1;
       directRoomClaims = companionHome && me.capabilities?.directRoomClaim === true;
       if (Date.now() - profileRefreshedAt > PROFILE_REFRESH_MS) {
         await request('/profile/refresh', 'POST').then(() => { profileRefreshedAt = Date.now(); }).catch(() => undefined);
