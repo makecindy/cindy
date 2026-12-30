@@ -13,6 +13,7 @@ import { WorktreeProvider } from '@/contexts/WorktreeContext';
 import { PrRefsProvider } from '@/contexts/PrRefsContext';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore, useRemoteProjectSessionById } from '@/features/device-link/remoteProjectsStore';
+import { applyRemoteSessionActivity, removeRemoteSessionActivityEntry } from '@/features/device-link/remoteSessionActivityStore';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { getBucket } from '@/features/right-sidebar/store';
 import { getPendingSideChat } from '@/features/right-sidebar/plugins/side-chat/pendingSideChat';
@@ -1630,6 +1631,44 @@ it('requests a model group switch only after automatic retries end', async () =>
     cleanup();
     makerChatStore.purgeSession(row.id);
     makerChatStore.__teardownGlobalListeners();
+  }
+});
+
+it('continues showing remote ACP work after auto-compaction when the chat stream has no running status', async () => {
+  const deviceId = 'new-home';
+  const row: Session = {
+    ...session('Remote compaction'),
+    id: 'remote-acp-compaction',
+    source: 'desktop',
+    agentKind: 'acp' as Session['agentKind'],
+    deviceLinkDeviceId: deviceId,
+  };
+  installSessionViewApi(undefined, row);
+  remoteProjectsStore.setDeviceSessions(deviceId, 'New home', [row], 'active');
+  const activity = { sessionId: row.id, attention: false, compactDetail: '' };
+  const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+      <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  const statusText = () => view.container.querySelector('[data-running-status-text]')?.textContent;
+  try {
+    act(() => applyRemoteSessionActivity(deviceId, { ...activity, phase: 'running', workingPhase: 'thinking' }));
+    expect(statusText()).toBeUndefined();
+    act(() => makerChatStore.__applyStreamEventForTest(row.id, {
+      sessionId: row.id,
+      type: 'compact_boundary',
+      data: { boundaryId: 'remote-acp-compact', trigger: 'auto', preTokens: 180000, postTokens: 35000 },
+    }));
+    await waitFor(() => expect(statusText()).toBe(i18n.t('ccAgent.agentStatus.thinking')));
+    expect(makerChatStore.getSnapshot(row.id).agentStatus.isRunning).toBe(false);
+
+    act(() => applyRemoteSessionActivity(deviceId, { ...activity, phase: 'running', workingPhase: 'replying' }));
+    expect(statusText()).toBe(i18n.t('ccAgent.agentStatus.generating'));
+    act(() => applyRemoteSessionActivity(deviceId, { ...activity, phase: 'completed' }));
+    expect(statusText()).not.toBe(i18n.t('ccAgent.agentStatus.generating'));
+  } finally {
+    act(() => removeRemoteSessionActivityEntry(row.id, deviceId));
   }
 });
 
