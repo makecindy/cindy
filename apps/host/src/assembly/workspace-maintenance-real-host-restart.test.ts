@@ -81,7 +81,7 @@ test('supervised real apps/host/src/main.ts migrates workspace across real succe
   t.after(() => supervisor.dispose());
 
   const host1 = await step('start the first Host', () => supervisor.startInitialHost());
-  const ready1 = await step('first Host ready', () => waitForRuntimeState(profileDir, host1.instanceId, ['ready']));
+  const ready1 = await step('first Host ready', () => waitForRuntimeState(profileDir, host1.instanceId, ['ready']), { watchRunning: true });
   assert.equal(ready1.runtime?.state, 'ready');
   assert.equal(relay.boundInstance(), host1.instanceId);
 
@@ -137,7 +137,7 @@ test('supervised real apps/host/src/main.ts migrates workspace across real succe
   });
   assert.equal(relay.boundInstance(), restarted.instanceId);
 
-  const ready2 = await step('successor Host ready', () => waitForRuntimeState(profileDir, restarted.instanceId, ['ready']));
+  const ready2 = await step('successor Host ready', () => waitForRuntimeState(profileDir, restarted.instanceId, ['ready']), { watchRunning: true });
   assert.equal(ready2.runtime?.state, 'ready');
   assert.equal(
     fs.readFileSync(path.join(expectedTarget, 'notes.txt'), 'utf8'),
@@ -190,7 +190,7 @@ test('supervised real apps/host/src/main.ts restarts a same-buddy cancel-then-re
   t.after(() => supervisor.dispose());
 
   const host1 = await step('start the first Host', () => supervisor.startInitialHost());
-  assert.equal((await step('first Host ready', () => waitForRuntimeState(profileDir, host1.instanceId, ['ready']))).runtime?.state, 'ready');
+  assert.equal((await step('first Host ready', () => waitForRuntimeState(profileDir, host1.instanceId, ['ready']), { watchRunning: true })).runtime?.state, 'ready');
   const botId = 'bot-supervised-resched';
   seedLocalBuddyWorkspace(profileDir, LOCAL_OWNER, botId);
   let pickedParent = firstParent;
@@ -223,7 +223,7 @@ test('supervised real apps/host/src/main.ts restarts a same-buddy cancel-then-re
   const restarted = await step('successor Host restart', () => supervisor.waitForRestart());
   assert.ok(restarted?.ok, JSON.stringify(restarted));
   if (!restarted?.ok) return;
-  assert.equal((await step('successor Host ready', () => waitForRuntimeState(profileDir, restarted.instanceId, ['ready']))).runtime?.state, 'ready');
+  assert.equal((await step('successor Host ready', () => waitForRuntimeState(profileDir, restarted.instanceId, ['ready']), { watchRunning: true })).runtime?.state, 'ready');
 
   const client2 = await connectRealHostClient({
     t, profileDir, baseUrl: restarted.baseUrl, instanceId: restarted.instanceId, privateKey, owner,

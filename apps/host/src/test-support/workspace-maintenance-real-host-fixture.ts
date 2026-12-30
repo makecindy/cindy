@@ -188,13 +188,13 @@ function readHostLogTail(profileDir: string): string {
   }
 }
 
-function listSpawnedHosts(): Map<number, string> {
+function listSpawnedHosts(): Map<number, string> | null {
   const hosts = new Map<number, string>();
   let output = '';
   try {
     output = execFileSync('ps', ['-axo', 'pid=,ppid=,stat=,command='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   } catch {
-    return hosts;
+    return null;
   }
   for (const line of output.split('\n')) {
     const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
@@ -206,14 +206,19 @@ function listSpawnedHosts(): Map<number, string> {
 
 export function watchRealHost(t: TestContext, profileDir: string, label: string) {
   const timings: string[] = [];
-  return async function step<T>(name: string, work: () => Promise<T>, pollMs = 500): Promise<T> {
-    const before = new Set(listSpawnedHosts().keys());
-    const started = new Set<number>();
+  return async function step<T>(
+    name: string,
+    work: () => Promise<T>,
+    { pollMs = 500, watchRunning = false }: { pollMs?: number; watchRunning?: boolean } = {},
+  ): Promise<T> {
+    const before = new Set(listSpawnedHosts()?.keys());
+    const started = new Set<number>(watchRunning ? before : []);
     const began = Date.now();
     let timer: NodeJS.Timeout | undefined;
     const exited = new Promise<never>((_, reject) => {
       timer = setInterval(() => {
         const now = listSpawnedHosts();
+        if (!now) return;
         for (const pid of now.keys()) if (!before.has(pid)) started.add(pid);
         for (const pid of started) {
           if (!now.has(pid)) reject(new Error(`Host process ${pid} exited while "${name}" was still waiting`));
@@ -235,7 +240,7 @@ export function watchRealHost(t: TestContext, profileDir: string, label: string)
       throw new Error(
         `${label}: "${name}" failed after ${ms}ms: ${error instanceof Error ? error.message : String(error)}\n`
           + `steps so far: ${timings.join('; ')}\n`
-          + `host processes still running: ${[...listSpawnedHosts().keys()].join(', ') || 'none'}\n`
+          + `host processes still running: ${[...(listSpawnedHosts()?.keys() ?? [])].join(', ') || 'none'}\n`
           + `--- host-background.log (last ${HOST_LOG_TAIL_BYTES} bytes) ---\n${readHostLogTail(profileDir)}`,
         { cause: error },
       );
