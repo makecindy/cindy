@@ -308,6 +308,29 @@ describe('images placed in a plugin card', () => {
   it('keeps undeclared result images outside the card', () => {
     expect(show({ blocks }, false, ['1', '2'])).toEqual({ inside: 2, outside: ['1', '2'] });
   });
+  it.each([
+    { firstInCard: true, secondInCard: false, expected: { inside: 4, outside: [] } },
+    { firstInCard: false, secondInCard: true, expected: { inside: 3, outside: ['1'] } },
+  ])('shows a repeated image exactly once when the results disagree: $firstInCard/$secondInCard', ({ firstInCard, secondInCard, expected }) => {
+    cardHarness.read.mockImplementation(() => ({ spawnCallIds: [], blocks }));
+    try {
+      const result = (inCard: boolean) => JSON.stringify({ ok: true, result: {
+        xdt_image_urls: [blob('1')], xdt_anchor_card_id: 'card', ...(inCard ? { xdt_images_in_card: true } : {}),
+      } });
+      const items = buildMobileMessageRenderItems([
+        msg('call-a', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-a' }),
+        msg('result-a', 'tool_result', result(firstInCard), { toolUseId: 'call-a' }),
+        msg('call-b', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-b' }),
+        msg('result-b', 'tool_result', result(secondInCard), { toolUseId: 'call-b' }),
+      ]);
+      const host = document.createElement('div');
+      host.innerHTML = renderToStaticMarkup(<MessageRenderer items={items} remoteDeviceId="mac" />);
+      const inside = host.querySelectorAll('[data-testid="message.pluginCardImageGrid"] [role="button"]').length;
+      const outside = [...host.querySelectorAll('[role="button"][aria-label*=".png"]')]
+        .map((node) => /([0-9])\1{63}\.png/.exec(node.getAttribute('aria-label')!)![1]);
+      expect({ inside, outside }).toEqual(expected);
+    } finally { cardHarness.read.mockImplementation(() => ({})); }
+  });
 });
 
 function render(companion = false, settled = false, withCall = true, kind: 'file' | 'image' = 'file') {
