@@ -19,9 +19,11 @@ import {
   buildManagedHostEnv,
   buildStartupCommand,
   hasBundledManagedHost,
+  hasStartupPersistenceCookie,
   readVerifiedHostEndpoint,
   requestControlledBundledHostStop,
   resolveBundledHostPaths,
+  STARTUP_PERSISTENCE_COOKIE,
   verifyBundledManagedHostPackage,
   verifyHostHealth,
   writeDisabledHardwareAccelerationPolicy,
@@ -466,4 +468,13 @@ test('启动检查写入的禁用硬件加速策略可被 Desktop GPU 策略解�
     reason: 'user',
     updatedAt: '2026-12-31T00:00:00.000Z',
   });
+});
+
+test('启动检查重启两次 Cookie 校验辅助函数只认可名称与值完全匹配的持久化 Cookie', () => {
+  assert.equal(hasStartupPersistenceCookie([]), false);
+  assert.equal(hasStartupPersistenceCookie([{ name: STARTUP_PERSISTENCE_COOKIE.name, value: 'wrong' }]), false);
+  assert.equal(
+    hasStartupPersistenceCookie([{ name: STARTUP_PERSISTENCE_COOKIE.name, value: STARTUP_PERSISTENCE_COOKIE.value }]),
+    true,
+  );
 });

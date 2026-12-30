@@ -16,9 +16,11 @@ import { isolatedEnv } from '../../../scripts/shared/packaged-env.mts';
 import {
   buildDesktopLaunchArgs,
   buildManagedHostEnv,
+  hasStartupPersistenceCookie,
   readVerifiedHostEndpoint,
   requestControlledBundledHostStop,
   resolveBundledHostPaths,
+  STARTUP_PERSISTENCE_COOKIE,
   verifyHostHealth,
   writeDisabledHardwareAccelerationPolicy,
   type HostIdentityExpectation,
@@ -221,7 +223,13 @@ async function startBundledHost(bundleRoot: string): Promise<{ host: RunningBund
   }
 }
 
-async function verifyLaunch(executable: string, step: string, expected: Expected, host?: RunningBundledHost) {
+async function verifyLaunch(
+  executable: string,
+  step: string,
+  expected: Expected,
+  host?: RunningBundledHost,
+  cookieCheck?: 'seed' | 'verify',
+) {
   const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
   const port = await freePort();
@@ -332,6 +340,21 @@ async function verifyLaunch(executable: string, step: string, expected: Expected
         return await skipLogin.isVisible() ? true : undefined;
       }));
       await alive(verifyHostHealth(host.endpoint, host.token, host.expected));
+      if (cookieCheck === 'seed') {
+        await onScreen(main.context().addCookies([{
+          ...STARTUP_PERSISTENCE_COOKIE,
+          expires: Math.floor(Date.now() / 1000) + 86_400,
+        }]));
+        const seeded = await onScreen(main.context().cookies(STARTUP_PERSISTENCE_COOKIE.url));
+        assert.ok(hasStartupPersistenceCookie(seeded), `Failed to seed persistence cookie in ${step}`);
+        await delay(500, undefined, { ref: false });
+      } else if (cookieCheck === 'verify') {
+        const persisted = await onScreen(main.context().cookies(STARTUP_PERSISTENCE_COOKIE.url));
+        assert.ok(
+          hasStartupPersistenceCookie(persisted),
+          `Persistence cookie ${STARTUP_PERSISTENCE_COOKIE.name} was lost after restart in ${step}`,
+        );
+      }
     } else {
       if (expected === 'login') {
         await onScreen(poll('The sign-in screen', deadline, async () => await skipLogin.isVisible() || undefined));
@@ -394,8 +417,12 @@ try {
     }
     const { host, startedMs: hostStartMs } = await startBundledHost(bundle.root);
     let relaunchMs: number;
+    let relaunchPersist1Ms: number;
+    let relaunchPersist2Ms: number;
     try {
-      relaunchMs = await verifyLaunch(bundle.executable, 'relaunch', 'host-client', host);
+      relaunchMs = await verifyLaunch(bundle.executable, 'relaunch', 'host-client', host, 'seed');
+      relaunchPersist1Ms = await verifyLaunch(bundle.executable, 'relaunch-persist-1', 'host-client', host, 'verify');
+      relaunchPersist2Ms = await verifyLaunch(bundle.executable, 'relaunch-persist-2', 'host-client', host, 'verify');
     } finally {
       await stopBundledHost(host);
       if (runningHost === host) runningHost = undefined;
@@ -406,10 +433,12 @@ try {
         hwAccelDisabledLaunchMs,
         hostStartMs,
         relaunchMs,
+        relaunchPersist1Ms,
+        relaunchPersist2Ms,
         managedHostMode: 'bundled-host-attach',
       }));
     }
-    console.log('[startup] PASS: the managed-Host packaged app reaches the workspace (with and without hardware acceleration), starts its bundled Host, and opens a Host-connected window');
+    console.log('[startup] PASS: the managed-Host packaged app reaches the workspace (with and without hardware acceleration), starts its bundled Host, and preserves cookies across two Host-attached restarts');
   } else {
     const firstLaunchMs = await verifyLaunch(bundle.executable, 'first-launch', 'login');
     const relaunchMs = await verifyLaunch(bundle.executable, 'relaunch', 'workspace');
