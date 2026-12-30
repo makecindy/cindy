@@ -38,6 +38,16 @@ function verifyPhysicalEntry(targetPath: string, kind: 'file' | 'directory', pla
   }
 }
 
+function readLaunchRecordNamesTolerantOfVanishedDirectory(launchesDir: string): string[] {
+  try {
+    return readdirSync(launchesDir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    throw error;
+  }
+}
+
 export function hasCustomVersionHandoverBlocker(source: string, platform: NodeJS.Platform = process.platform): boolean {
   const canonicalSource = verifyPhysicalEntry(source, 'directory', platform);
   if (!canonicalSource) return false;
@@ -75,16 +85,7 @@ export function hasCustomVersionHandoverBlocker(source: string, platform: NodeJS
     if (!launchesStat.isDirectory() || !verifyPhysicalEntry(launchesDir, 'directory', platform)) {
       return false;
     }
-    let launchNames: string[] = [];
-    try {
-      launchNames = readdirSync(launchesDir);
-    } catch (error) {
-      // A concurrent custom-version switch can remove the directory after the stat above;
-      // treat it as absent instead of failing the whole startup route.
-      const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-    }
-    for (const name of launchNames) {
+    for (const name of readLaunchRecordNamesTolerantOfVanishedDirectory(launchesDir)) {
       if (!LAUNCH_RECORD_FILE.test(name)) continue;
       const launchFile = join(launchesDir, name);
       const stat = presentStat(launchFile);
@@ -217,8 +218,6 @@ export function rollbackUnadoptedCustomVersionHandover<
           if (readLinuxCutover(paths).id !== receipt.id) throw recoveryFailure('VERIFY');
           withdrawLinuxCutover(paths, receipt.id);
           removeRegularSingleLinkFileIfPresent(cpPath, 'linux');
-          // Unlink the service lock and its journal while the exclusive lease is still held,
-          // so a Host that acquires the lease right after release cannot lose its lock file.
           removeRegularSingleLinkFileIfPresent(join(paths.target, HOST_SERVICE_LOCK_FILE), 'linux');
           removeRegularSingleLinkFileIfPresent(join(paths.target, `${HOST_SERVICE_LOCK_FILE}-journal`), 'linux');
         });
