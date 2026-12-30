@@ -165,27 +165,87 @@ describe('downloadSshDirectoryCore', () => {
 });
 
 describe('cleanupStagingDirCore', () => {
-  it('passes retry options to rm and logs a warning without throwing when removal fails', async () => {
+  it.each(['EBUSY', 'EPERM', 'ENOTEMPTY'])('retries retryable %s with plain rm until removal succeeds and logs nothing', async (code) => {
     const warn = vi.fn();
-    const rm = vi.fn().mockRejectedValueOnce(Object.assign(new Error('EBUSY: locked'), { code: 'EBUSY' }));
+    const rm = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error(`${code}: locked`), { code }))
+      .mockResolvedValue(undefined);
+    const sleeps: number[] = [];
+    const target = path.join('/tmp', '.cindy-download-abc');
+
+    await expect(
+      cleanupStagingDirCore(target, {
+        rm,
+        logger: { warn },
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(rm).toHaveBeenCalledTimes(2);
+    expect(rm).toHaveBeenCalledWith(target, { recursive: true, force: true });
+    expect(sleeps).toEqual([25]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('does not retry non-retryable errors and logs only a whitelisted code', async () => {
+    const warn = vi.fn();
+    const rm = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('EACCES: private path'), { code: 'EACCES' }));
+    const sleep = vi.fn();
 
     await expect(
       cleanupStagingDirCore(path.join('/tmp', '.cindy-download-abc'), {
         rm,
         logger: { warn },
+        sleep,
       }),
     ).resolves.toBeUndefined();
 
-    expect(rm).toHaveBeenCalledWith(path.join('/tmp', '.cindy-download-abc'), {
-      recursive: true,
-      force: true,
-      maxRetries: 5,
-      retryDelay: 50,
+    expect(rm).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('chat download staging cleanup failed', {
+      operation: 'chat-download',
+      stage: 'cleanup-staging',
+      code: 'EACCES',
     });
-    expect(warn).toHaveBeenCalledWith('failed to remove chat download staging directory', {
-      staging: '.cindy-download-abc',
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).not.toContain('private path');
+    expect(logged).not.toContain('.cindy-download');
+  });
+
+  it('bounds retryable cleanup retries to at most one second and logs one warning', async () => {
+    let clock = 0;
+    const warn = vi.fn();
+    const rm = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('EBUSY: locked'), { code: 'EBUSY' }));
+    const sleeps: number[] = [];
+
+    await expect(
+      cleanupStagingDirCore(path.join('/tmp', '.cindy-download-abc'), {
+        rm,
+        logger: { warn },
+        now: () => clock,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          clock += ms;
+        },
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(rm.mock.calls.length).toBeGreaterThan(1);
+    expect(clock).toBeLessThanOrEqual(1000);
+    expect(sleeps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(1000);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('chat download staging cleanup failed', {
+      operation: 'chat-download',
+      stage: 'cleanup-staging',
       code: 'EBUSY',
-      message: 'EBUSY: locked',
     });
   });
 

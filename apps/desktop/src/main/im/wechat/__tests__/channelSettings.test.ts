@@ -13,6 +13,8 @@ import {
   resolveWechatWorkingDir,
   writeWechatWorkingDir,
   writeWechatCompanionBinding,
+  writeWechatSyncDesktopReplies,
+  writeWechatLongTaskProcessingNotice,
 } from '../channelSettings';
 
 let root = '';
@@ -162,6 +164,8 @@ describe('personal WeChat channel settings', () => {
     expect(resetWechatWorkingDir(root)).toEqual({
       version: 1,
       workingDir: null,
+      syncDesktopReplies: false,
+      longTaskProcessingNotice: true,
       workingDirAvailable: true,
     });
     expect(resolveWechatWorkingDir('bot-2', root)).toBe(
@@ -174,5 +178,103 @@ describe('personal WeChat channel settings', () => {
     const file = path.join(root, 'file.txt');
     fs.writeFileSync(file, 'x');
     expect(() => writeWechatWorkingDir(file, root)).toThrow('WECHAT_WORKING_DIR_NOT_DIRECTORY');
+  });
+});
+
+describe('personal WeChat desktop reply sync switch', () => {
+  it('defaults to off for missing files, old files and non-boolean values', () => {
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(false);
+    fs.writeFileSync(path.join(root, 'wechat-channel.json'), JSON.stringify({ version: 1, workingDir: null }));
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(false);
+    fs.writeFileSync(path.join(root, 'wechat-channel.json'), JSON.stringify({
+      version: 1, workingDir: null, syncDesktopReplies: 'yes',
+    }));
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(false);
+  });
+
+  it('persists the switch without dropping existing settings and rejects non-boolean updates', () => {
+    const selected = path.join(root, 'project');
+    fs.mkdirSync(selected);
+    writeWechatWorkingDir(selected, root);
+    writeWechatCompanionBinding('bot-cindy', root);
+
+    const enabled = writeWechatSyncDesktopReplies(true, root);
+    expect(enabled.syncDesktopReplies).toBe(true);
+    expect(enabled.companionBotId).toBe('bot-cindy');
+    expect(enabled.workingDir).toBe(fs.realpathSync.native(selected).replace(/\\/g, '/'));
+
+    expect(writeWechatWorkingDir(selected, root).syncDesktopReplies).toBe(true);
+    expect(resetWechatWorkingDir(root).syncDesktopReplies).toBe(true);
+    expect(writeWechatCompanionBinding(null, root).syncDesktopReplies).toBe(true);
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(true);
+
+    expect(writeWechatSyncDesktopReplies(false, root).syncDesktopReplies).toBe(false);
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(false);
+    expect(() => writeWechatSyncDesktopReplies('yes' as unknown as boolean, root)).toThrow('WECHAT_SYNC_DESKTOP_REPLIES_INVALID');
+  });
+
+  it('rejects a stale snapshot when another window changes the switch first', () => {
+    const snapshot = captureWechatSettings(root);
+    writeWechatSyncDesktopReplies(true, root);
+    expect(() => writeWechatSyncDesktopReplies(false, root, undefined, snapshot)).toThrow('WECHAT_SETTINGS_CHANGED');
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(true);
+  });
+});
+
+describe('personal WeChat long-task processing notice switch', () => {
+  it('defaults to on for missing files, old files and non-boolean values', () => {
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(true);
+    fs.writeFileSync(path.join(root, 'wechat-channel.json'), JSON.stringify({ version: 1, workingDir: null }));
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(true);
+    for (const invalid of ['no', 0, null, {}]) {
+      fs.writeFileSync(path.join(root, 'wechat-channel.json'), JSON.stringify({
+        version: 1, workingDir: null, longTaskProcessingNotice: invalid,
+      }));
+      expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(true);
+    }
+    fs.writeFileSync(path.join(root, 'wechat-channel.json'), JSON.stringify({
+      version: 1, workingDir: null, longTaskProcessingNotice: false,
+    }));
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(false);
+  });
+
+  it('persists the switch without dropping existing settings and rejects non-boolean updates', () => {
+    const selected = path.join(root, 'project');
+    fs.mkdirSync(selected);
+    writeWechatWorkingDir(selected, root);
+    writeWechatCompanionBinding('bot-cindy', root);
+    writeWechatSyncDesktopReplies(true, root);
+
+    const disabled = writeWechatLongTaskProcessingNotice(false, root);
+    expect(disabled.longTaskProcessingNotice).toBe(false);
+    expect(disabled.syncDesktopReplies).toBe(true);
+    expect(disabled.companionBotId).toBe('bot-cindy');
+    expect(disabled.workingDir).toBe(fs.realpathSync.native(selected).replace(/\\/g, '/'));
+
+    expect(writeWechatWorkingDir(selected, root).longTaskProcessingNotice).toBe(false);
+    expect(resetWechatWorkingDir(root).longTaskProcessingNotice).toBe(false);
+    expect(writeWechatCompanionBinding(null, root).longTaskProcessingNotice).toBe(false);
+    expect(writeWechatSyncDesktopReplies(false, root).longTaskProcessingNotice).toBe(false);
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(false);
+
+    expect(writeWechatLongTaskProcessingNotice(true, root).longTaskProcessingNotice).toBe(true);
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(true);
+    expect(() => writeWechatLongTaskProcessingNotice('no' as unknown as boolean, root))
+      .toThrow('WECHAT_LONG_TASK_PROCESSING_NOTICE_INVALID');
+  });
+
+  it('keeps the switch when resetting a working directory with no other stored settings', () => {
+    const onlyNotice = path.join(root, 'only-notice');
+    fs.mkdirSync(onlyNotice);
+    writeWechatLongTaskProcessingNotice(false, onlyNotice);
+    expect(resetWechatWorkingDir(onlyNotice).longTaskProcessingNotice).toBe(false);
+    expect(readWechatChannelSettings(onlyNotice).longTaskProcessingNotice).toBe(false);
+  });
+
+  it('rejects a stale snapshot when another window changes the switch first', () => {
+    const snapshot = captureWechatSettings(root);
+    writeWechatLongTaskProcessingNotice(false, root);
+    expect(() => writeWechatLongTaskProcessingNotice(true, root, undefined, snapshot)).toThrow('WECHAT_SETTINGS_CHANGED');
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(false);
   });
 });

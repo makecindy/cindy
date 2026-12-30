@@ -2,8 +2,10 @@
 import { act, cloneElement, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DeviceLinkError } from '@cindy/device-link';
 import Screen from '../../app/files/preview/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
+import { i18n } from '@/i18n';
 
 const state = vi.hoisted(() => {
   const listeners = new Set<(next: string) => void>();
@@ -316,6 +318,18 @@ describe('image preview original transfer recovery', () => {
     await act(async () => { state.emitAppState('active'); });
     expect(exportToUrl).toHaveBeenCalledTimes(2);
     expect(pageHost.querySelector('img')?.getAttribute('src')).toBe('file:///original.png');
+  });
+
+  it('points to Agent-Net settings when the original media peer is unavailable', async () => {
+    state.thumbUri = null;
+    const { exportToUrl, transfers } = createTransfer();
+    await renderImagePage(exportToUrl);
+    await act(async () => {
+      transfers[0]!.reject(new DeviceLinkError('MEDIA_FETCH_FAILED', 'AGENT_NET_MEDIA_PEER_UNAVAILABLE'));
+    });
+    const text = pageHost.querySelector('[data-testid="filePreview.imageError"]')?.textContent ?? '';
+    expect(text).toContain(i18n.t('message.lightbox.agentNetUnavailable'));
+    expect(text).not.toContain('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
   });
 
   it('refetches a failed original when the app returns to foreground', async () => {

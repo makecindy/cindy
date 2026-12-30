@@ -35,7 +35,8 @@ import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLega
   verifyAgentNetTransportAttestation, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed,
   agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
   useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
-  setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute } from '../agentNetRuntime.js';
+  setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute, agentNetMediaTarget } from '../agentNetRuntime.js';
+import { agentNetMediaFailureReason } from '../agentNetMediaFailure.js';
 import { evaluateTransportStatement } from '../agentNetTransportStatement.js';
 import { installAgentNetSharingPolicy } from '../agentNetSharingPolicy.js';
 import { AGENT_NET_UDP_PORT_ENV, resetPeerOfficialStunCacheForTest } from '../agentNetStunDiscovery.js';
@@ -386,6 +387,60 @@ it.each(['issued', 'denied', 'auth-failed', 'issue-denied', 'failed', 'network',
     expect(JSON.stringify(records)).not.toContain('PRIVATE_');
     expect(JSON.stringify(records)).not.toContain(request.id);
     expect(new Set(records.map(row => row.request)).size).toBe(1);
+  } finally { socket.close(); uninstall(); vi.mocked(outboundFetch).mockReset(); }
+});
+it('folds repeated host authorize denied diagnostics per resource over 60s and resets after approval', async () => {
+  const host = generateIdentity('host-throttle'), guest = generateIdentity('guest-throttle');
+  const { bootstrap } = createPrivateNetwork('Throttle', host);
+  const api = new AgentNetClient('https://agent-net.example.test', host, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: outboundFetch });
+  let allow = false;
+  const commit = vi.spyOn(api, 'acceptDelegationRequest').mockImplementation(async (req) => createDelegation(host, bootstrap.ownerCertificate, {
+    kind: req.kind, resourceId: req.resourceId, guest, scope: req.scope, id: req.id, now: Date.now(),
+  }));
+  const uninstall = installAgentNetSharingPolicy(async () => allow);
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+  const socket = Object.assign(new EventEmitter(), { close: vi.fn() });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  const open = vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValue(socket as unknown as AgentNetWorkerSocket);
+  vi.useFakeTimers();
+  try {
+    await openScopedAgentNetAppSocket(api, () => {});
+    const makeRequest = (): DelegationRequest => ({
+      id: randomUUID(), kind: 'provider-share', resourceId: 'share-denied-storm',
+      networkId: bootstrap.networkId, hostDeviceId: host.deviceId, guestDeviceId: guest.deviceId,
+      guestSigningKey: guest.signingKey, guestTransportKey: guest.transportKey,
+      requestedAt: Date.now(), expiresAt: Date.now() + MAX_GRANT_LIFETIME_MS,
+      scope: { memberId: 'member-1', memberVersion: 1, guestSubject: 'guest-account' },
+    });
+    const readDiagnostics = () => state.diagnostics.mock.calls.map(([line]) => String(line))
+      .filter(line => line.startsWith('agent-net sharing diagnostic '))
+      .map(line => JSON.parse(line.slice('agent-net sharing diagnostic '.length)));
+
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest()]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'denied')).toHaveLength(1);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'started')).toHaveLength(1);
+
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest(), makeRequest()]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'denied')).toHaveLength(1);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'started')).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest()]);
+    await vi.advanceTimersByTimeAsync(10);
+    const deniedAfterWindow = readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'denied');
+    expect(deniedAfterWindow).toHaveLength(2);
+    expect(deniedAfterWindow[1]).toMatchObject({ failures: expect.any(Number), suppressed: expect.any(Number) });
+    expect(deniedAfterWindow[1].suppressed).toBeGreaterThanOrEqual(2);
+
+    allow = true;
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest()]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(readDiagnostics().some(r => r.stage === 'authorize' && r.outcome === 'ok')).toBe(true);
+    expect(readDiagnostics().some(r => r.stage === 'issue' && r.outcome === 'ok')).toBe(true);
   } finally { socket.close(); uninstall(); vi.mocked(outboundFetch).mockReset(); }
 });
 it.each([true, false])('routes confirmed removal on a cached desktop identity (encrypted only=%s)', async (onlyEncrypted) => {
@@ -1084,5 +1139,53 @@ it('falls back cleanly to Device Link on AGENT_NET_IDENTITY_UNREADABLE when lega
   } finally {
     clearAgentNetLocalIdentityRefusal();
     off();
+  }
+});
+
+it('keeps refusing encrypted media for a known peer without a usable certificate and separates why', async () => {
+  state.official = true; state.enabled = true; state.onlyEncrypted = false; state.owner = 'media-target-reasons';
+  vi.spyOn(fs.promises, 'stat').mockRejectedValue(Object.assign(new Error('absent'), { code: 'ENOENT' }));
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+  const root = generateKeyPairSync('ed25519').privateKey, self = generateIdentity('device-a');
+  const issue = (identity: ReturnType<typeof generateIdentity>, key = root, lifetimeMs?: number) =>
+    issueCertificate(key, { networkId: 'account:media', subject: state.owner, identity, role: 'member', lifetimeMs });
+  const api = new AgentNetClient(state.officialBase, self, issue(self), publicBytes(root));
+  state.officialApi = api; state.officialEnsure.mockResolvedValue(api);
+  vi.mocked(outboundFetch).mockResolvedValue(Response.json({ protocolVersion: 2, mode: 'official', features: [] }));
+  const peer = generateIdentity('peer'), listed = issue(peer, root, 60_000);
+  let certificate: ReturnType<typeof issue> | undefined = listed;
+  const socket = Object.assign(new EventEmitter(), { deviceId: 'device-a', close: vi.fn(), relayConnected: () => true,
+    knowsPeer: (id: string) => id === 'peer', certificateFor: () => certificate, restrictPeers: vi.fn(), setStunServers: vi.fn() });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  const open = vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValueOnce(socket as unknown as AgentNetWorkerSocket);
+  const refusal = () => {
+    try { agentNetMediaTarget('peer'); } catch (error) {
+      return { message: (error as Error).message, reason: agentNetMediaFailureReason(error as Error) };
+    }
+    return null;
+  };
+  const refused = (reason: string) => ({ message: 'AGENT_NET_MEDIA_PEER_UNAVAILABLE', reason });
+  try {
+    await createAgentNetAppSocket();
+    expect(agentNetMediaTarget('stranger')).toBeNull();
+    expect(agentNetMediaTarget('peer')).toMatchObject({ recipient: 'peer', transportKey: listed.transportKey });
+    certificate = undefined;
+    expect(refusal()).toEqual(refused('PEER_CERT_MISSING'));
+    certificate = listed;
+    const replacementRoot = generateKeyPairSync('ed25519').privateKey;
+    state.officialApi = new AgentNetClient(state.officialBase, self, issue(self, replacementRoot), publicBytes(replacementRoot));
+    expect(refusal()).toEqual(refused('PEER_CERT_INVALID'));
+    state.officialApi = api;
+    expect(agentNetMediaTarget('peer')).toMatchObject({ recipient: 'peer' });
+    vi.useFakeTimers({ toFake: ['Date'], now: listed.expiresAt });
+    expect(refusal()).toEqual(refused('PEER_CERT_EXPIRED'));
+    state.officialApi = null;
+    expect(refusal()).toEqual(refused('PEER_CLIENT_MISSING'));
+  } finally {
+    vi.useRealTimers();
+    socket.close();
+    open.mockRestore();
+    vi.mocked(outboundFetch).mockReset();
   }
 });

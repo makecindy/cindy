@@ -1,6 +1,6 @@
-import { constants, createReadStream, promises as fsp } from 'node:fs';
+import { constants, promises as fsp } from 'node:fs';
 import path from 'node:path';
-import type { MigrationFile, MigrationFileRef } from '@cindy/device-link';
+import type { MigrationFileRef } from '@cindy/device-link';
 
 import { sanitizeSaveFileName } from '../cindy-brain/dirDeposit.js';
 import { createLogger } from '../logger.js';
@@ -10,18 +10,19 @@ import type { ChatFileDeps, ChatFileFetchArgs, ChatFileFetchResult } from './cha
 import { isForbiddenError, isSymlinkEscapeError, toWorkdirRel } from './chat-file.js';
 import {
   cleanupStagingDirCore,
+  downloadDeviceDirectoryCore,
   downloadSshDirectoryCore,
   throwIfDownloadAborted as throwIfAborted,
   type SshTarStream,
 } from './chatDownloadCore.js';
 import { isWorkdirRoot } from '../../shared/workdirPath.js';
-import { isTransientDeviceExportStatusError } from './device-export-status-error.js';
 import { extractDirectoryArchive } from './dir-archive.js';
-import type { DirExportStatus } from './dir-export.js';
 import { downloadCandidateName } from './downloadNameCore.js';
 import type { FetchProgressFn } from './remote-file-cache.js';
 
 const log = createLogger('file-browser/chat-download');
+
+export type { SshTarStream };
 
 export type ChatDownloadPhase = 'pack' | 'upload' | 'download' | 'extract';
 export type ChatDownloadProgress = (
@@ -37,8 +38,6 @@ export type ChatDownloadResult =
       code: Exclude<ChatFileFetchResult, { ok: true }>['code'] | 'REMOTE_UNSUPPORTED' | 'NO_SPACE';
       message?: string;
     };
-
-export type { SshTarStream };
 
 export interface ChatDownloadDeps extends Pick<ChatFileDeps, 'sshStat' | 'sshStatAbs' | 'deviceStat'> {
   downloadsDir(): string;
@@ -56,12 +55,9 @@ export interface ChatDownloadDeps extends Pick<ChatFileDeps, 'sshStat' | 'sshSta
     signal?: AbortSignal,
   ): Promise<void>;
   discardPart(deviceId: string, part: MigrationFileRef): Promise<void>;
-  sshTar(hostId: string, absDir: string): Promise<SshTarStream>;
+  sshTar(hostId: string, absDir: string, signal?: AbortSignal): Promise<SshTarStream>;
   pollMs?: number;
 }
-
-const POLL_MS = 1500;
-const MAX_TRANSIENT_POLL_FAILURES = 20;
 
 function errorCode(err: unknown): Exclude<ChatDownloadResult, { ok: true }>['code'] {
   if (isForbiddenError(err)) return 'FORBIDDEN';
@@ -124,142 +120,6 @@ async function tryPlaceEntry(source: string, target: string, directory: boolean)
   }
 }
 
-function isRef(value: unknown): value is MigrationFileRef {
-  const r = value as MigrationFileRef;
-  return (
-    !!r &&
-    typeof r.ref === 'string' &&
-    r.ref.length <= 4096 &&
-    Number.isSafeInteger(r.size) &&
-    r.size >= 0 &&
-    typeof r.sha256 === 'string' &&
-    /^[a-f0-9]{64}$/.test(r.sha256)
-  );
-}
-
-function parseExportedFile(value: unknown): MigrationFile | null {
-  if (isRef(value)) return value;
-  const v = value as { size?: unknown; parts?: unknown };
-  if (!v || !Number.isSafeInteger(v.size) || !Array.isArray(v.parts) || v.parts.length > 10_000)
-    return null;
-  if (!v.parts.every(isRef)) return null;
-  const parts = v.parts as MigrationFileRef[];
-  const size = parts.reduce((sum, p) => sum + p.size, 0);
-  return size === v.size ? { size, parts } : null;
-}
-
-async function downloadDeviceDirectory(
-  deviceId: string,
-  workdir: string,
-  relPath: string,
-  staging: string,
-  root: string,
-  onProgress: ChatDownloadProgress,
-  deps: ChatDownloadDeps,
-  signal?: AbortSignal,
-): Promise<number> {
-  throwIfAborted(signal);
-  const caps = await deps
-    .deviceOp<{ dirExport?: boolean }>(deviceId, { op: 'caps', workdir })
-    .catch(() => null);
-  if (caps?.dirExport !== true) throw new Error('REMOTE_UNSUPPORTED');
-  const start = await deps.deviceOp<{ ok: boolean; transferId?: string; message?: string }>(
-    deviceId,
-    { op: 'exportDirStart', workdir, relPath },
-  );
-  if (!start?.ok || !start.transferId) throw new Error(start?.message ?? 'exportDirStart failed');
-  const known = new Map<string, MigrationFileRef>();
-  const taken = new Set<string>();
-  const remember = (parts: unknown) => {
-    if (Array.isArray(parts)) for (const p of parts) if (isRef(p)) known.set(p.ref, p);
-  };
-  try {
-    const status = await waitDirExport(
-      deviceId,
-      workdir,
-      start.transferId,
-      remember,
-      onProgress,
-      deps,
-      signal,
-    );
-    const file = parseExportedFile(status.file);
-    if (!file) throw new Error('invalid exported file');
-    remember('parts' in file ? file.parts : [file]);
-    const archive = path.join(staging, 'archive.tar');
-    let received = 0;
-    await receiveParts(file, archive, async (part, destination) => {
-      throwIfAborted(signal);
-      await deps.receivePart(
-        deviceId,
-        part,
-        destination,
-        (bytes) => onProgress(received + bytes, file.size, 'download'),
-        signal,
-      );
-      taken.add(part.ref);
-      received += part.size;
-    });
-    throwIfAborted(signal);
-    onProgress(0, file.size, 'extract');
-    await assertDiskCapacity([{ path: staging, bytes: file.size }]);
-    return (await extractDirectoryArchive(createReadStream(archive), root, { signal })) + status.skipped;
-  } catch (err) {
-    for (const [ref, part] of known)
-      if (!taken.has(ref)) await deps.discardPart(deviceId, part).catch(() => undefined);
-    throw signal?.aborted ? new Error('DOWNLOAD_CANCELLED') : err;
-  }
-}
-
-async function waitDirExport(
-  deviceId: string,
-  workdir: string,
-  transferId: string,
-  remember: (parts: unknown) => void,
-  onProgress: ChatDownloadProgress,
-  deps: ChatDownloadDeps,
-  signal?: AbortSignal,
-): Promise<DirExportStatus> {
-  for (let transient = 0; ;) {
-    await new Promise((r) => setTimeout(r, deps.pollMs ?? POLL_MS));
-    throwIfAborted(signal);
-    let status: (DirExportStatus & { ok: boolean }) | undefined;
-    try {
-      status = await deps.deviceOp(deviceId, { op: 'exportDirStatus', workdir, transferId });
-      transient = 0;
-    } catch (err) {
-      if (isTransientDeviceExportStatusError(err) && ++transient <= MAX_TRANSIENT_POLL_FAILURES)
-        continue;
-      throw err;
-    }
-    if (!status?.ok) throw new Error(status?.message ?? 'exportDirStatus failed');
-    remember(status.parts);
-    if (status.state === 'error') throw new Error(status.message ?? 'remote export failed');
-    if (status.state === 'packing') onProgress(status.packed, 0, 'pack');
-    else onProgress(status.sent, status.total, 'upload');
-    if (status.state === 'done') return status;
-  }
-}
-
-async function downloadSshDirectory(
-  hostId: string,
-  absDir: string,
-  root: string,
-  onProgress: ChatDownloadProgress,
-  deps: ChatDownloadDeps,
-  signal?: AbortSignal,
-): Promise<number> {
-  return downloadSshDirectoryCore(
-    root,
-    {
-      openTar: () => deps.sshTar(hostId, absDir),
-      extractArchive: extractDirectoryArchive,
-      onProgress,
-    },
-    signal,
-  );
-}
-
 export async function downloadChatEntry(
   args: ChatFileFetchArgs,
   onProgress: ChatDownloadProgress,
@@ -280,6 +140,7 @@ export async function downloadChatEntry(
   const isRoot = isWorkdirRoot(workdir, absPath);
   const nestedSsh = origin.kind === 'device' && Boolean(origin.ssh);
   if (isRoot && nestedSsh) return { ok: false, code: 'REMOTE_UNSUPPORTED' };
+  if (signal?.aborted) return { ok: false, code: 'FETCH_FAILED', message: 'Error: DOWNLOAD_CANCELLED' };
   const relPath = isRoot ? '' : toWorkdirRel(workdir, absPath);
   let isDirectory = isRoot;
   let sshAbsDir = isRoot ? workdir : relPath ? path.posix.join(workdir, relPath) : absPath;
@@ -368,22 +229,34 @@ export async function downloadChatEntry(
     await fsp.mkdir(root);
     const skipped =
       origin.kind === 'ssh'
-        ? await downloadSshDirectory(
-            origin.remoteHostId,
-            sshAbsDir,
+        ? await downloadSshDirectoryCore(
             root,
-            onProgress,
-            deps,
+            {
+              openTar: (openSignal) =>
+                openSignal
+                  ? deps.sshTar(origin.remoteHostId, sshAbsDir, openSignal)
+                  : deps.sshTar(origin.remoteHostId, sshAbsDir),
+              extractArchive: extractDirectoryArchive,
+              onProgress: (bytes) => onProgress(bytes, 0, 'download'),
+            },
             signal,
           )
-        : await downloadDeviceDirectory(
+        : await downloadDeviceDirectoryCore(
             origin.deviceId,
             deviceDirWorkdir,
             deviceDirRelPath,
             staging,
             root,
-            onProgress,
-            deps,
+            {
+              deviceOp: deps.deviceOp,
+              receiveParts,
+              receivePart: deps.receivePart,
+              discardPart: deps.discardPart,
+              assertDiskCapacity,
+              extractArchive: extractDirectoryArchive,
+              onProgress,
+              pollMs: deps.pollMs,
+            },
             signal,
           );
     throwIfAborted(signal);

@@ -339,7 +339,7 @@ export function useSourceOptions(
           complete &&= confirmedSubscriptionProvider(local) && !loading && !loadFailed && !error;
         } else {
           const remote = getProvider(deviceId, member.providerId);
-          if (!remote || remote.removed || remote.suspended || !isSameAccountRemoteOpenAiSubscription(deviceId, remote)) continue;
+          if (!remote || !usableProvider(remote) || remote.remoteInvocationEnabled === false || !isSameAccountRemoteOpenAiSubscription(deviceId, remote)) continue;
           remotePoolTargets.push(entry);
           const catalog = catalogs.get(deviceId);
           complete &&= confirmedSubscriptionProvider(remote) && remote.remoteInvocationEnabled === true
@@ -1225,7 +1225,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                         {route.strategy === 'weighted' && (
                           <span className="mr-2 flex items-center">
                             <WeightInput
-                              key={`${key}:${modelGroupWeight(source.weight)}`}
+                              key={JSON.stringify([route.id, key])}
                               value={modelGroupWeight(source.weight)}
                               label={t('modelGroups.settings.weightAria', { name: label })}
                               onCommit={(weight) => patchSource(key, 'weight', (item) => {

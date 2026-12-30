@@ -360,7 +360,7 @@ export function buildMermaidWebViewHtml(
       var vertices = diagram && diagram.db && diagram.db.getVertices ? diagram.db.getVertices() : null;
       if (!vertices) return diagramSource;
       var dbTypes = { cylinder: true, cyl: true, db: true, database: true };
-      var idPattern = /^[\\p{L}\\p{N}\\p{M}_.-]+$/u;
+      var idPattern = /^[\\p{L}\\p{N}\\p{M}_.:/-]+$/u;
       var ids = [];
       vertices.forEach(function (vertex) {
         if (

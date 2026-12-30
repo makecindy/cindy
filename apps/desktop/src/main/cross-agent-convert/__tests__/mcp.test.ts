@@ -212,6 +212,64 @@ describe('convertMcp — to-codex (.mcp.json → config.toml)', () => {
     });
   });
 
+  it('preserves comments and layout when merging into an inline-table mcp_servers', async () => {
+    const src = path.join(tmpDir, '.mcp.json');
+    const dst = path.join(tmpDir, '.codex', 'config.toml');
+    await fs.mkdir(path.dirname(dst), { recursive: true });
+    await fs.writeFile(src, JSON.stringify({
+      mcpServers: { added: { command: 'npx', args: ['-y', 'pkg'], env: { MODE: 'prod' } } },
+    }));
+    await fs.writeFile(dst, [
+      '# top comment',
+      'model = "gpt-5" # inline comment',
+      'mcp_servers = { old = { command = "node", args = ["a"] } } # trailing comment',
+      '',
+      '[profiles.dev]',
+      'approval_policy = "never"',
+      '',
+    ].join('\n'));
+
+    const r = await convertMcp(item('to-codex', src, dst));
+    expect(r.status).toBe('success');
+    const raw = await fs.readFile(dst, 'utf8');
+    expect(raw).toContain('# top comment\nmodel = "gpt-5" # inline comment\n');
+    expect(raw).toContain('# trailing comment\n\n[profiles.dev]\napproval_policy = "never"\n');
+    expect(raw).toContain('old = { command = "node", args = ["a"] }');
+    expect(parseToml(raw)).toEqual({
+      model: 'gpt-5',
+      mcp_servers: {
+        old: { command: 'node', args: ['a'] },
+        added: { command: 'npx', args: ['-y', 'pkg'], env: { MODE: 'prod' } },
+      },
+      profiles: { dev: { approval_policy: 'never' } },
+    });
+  });
+
+  it('preserves BOM, CRLF and comments when filling an empty inline mcp_servers table', async () => {
+    const src = path.join(tmpDir, '.mcp.json');
+    const dst = path.join(tmpDir, '.codex', 'config.toml');
+    await fs.mkdir(path.dirname(dst), { recursive: true });
+    await fs.writeFile(src, JSON.stringify({ mcpServers: { added: { command: 'npx' } } }));
+    const original = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from('# top note\r\nmodel = "gpt-5" # note\r\nmcp_servers = {} # placeholder\r\n', 'utf8'),
+    ]);
+    await fs.writeFile(dst, original);
+
+    const r = await convertMcp(item('to-codex', src, dst));
+    expect(r.status).toBe('success');
+    const after = await fs.readFile(dst);
+    expect(after.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(true);
+    const raw = after.toString('utf8');
+    expect(raw).toContain('# top note\r\nmodel = "gpt-5" # note\r\n');
+    expect(raw).toContain('# placeholder\r\n');
+    expect(raw.replace(/\r\n/g, '')).not.toContain('\n');
+    expect(parseToml(raw)).toEqual({
+      model: 'gpt-5',
+      mcp_servers: { added: { command: 'npx' } },
+    });
+  });
+
   it('rejects non-UTF-8 target config.toml and leaves bytes untouched', async () => {
     const src = path.join(tmpDir, '.mcp.json');
     const dst = path.join(tmpDir, '.codex', 'config.toml');

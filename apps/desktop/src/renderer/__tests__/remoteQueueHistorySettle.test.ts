@@ -43,10 +43,13 @@ let rows: Message[] = [];
 let linkUp = true;
 let sent: string[] = [];
 let aroundReads = 0;
+let failEnqueues = 0;
+let projectionVersion = false;
+let historyViewUnsupported = false;
 let deliveryProjection: Promise<unknown> | undefined;
 let remotePush: (push: unknown, stamp: typeof OWNER) => void;
 let around: (row: Message | undefined) => Promise<Message[]>;
-let statusChanged: (change: { status: string }, stamp: typeof OWNER) => void;
+let statusChanged: (change: { status: string; directDataDeviceIds?: string[] }, stamp: typeof OWNER) => void;
 let presenceChanged: (presence: { deviceId: string; online: boolean }, stamp: typeof OWNER) => void;
 
 function projection(sessionId: string) {
@@ -62,6 +65,10 @@ const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]): 
   if (channel === 'maker:input:enqueue') {
     const item = args[1] as { clientId: string };
     sent.push(item.clientId);
+    if (failEnqueues > 0) {
+      failEnqueues -= 1;
+      throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost');
+    }
     if (sent.length === 1) {
       linkUp = false;
       throw new Error('[TIMEOUT] reply lost');
@@ -71,8 +78,15 @@ const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]): 
   if (!linkUp && (channel.startsWith('local-db:messages') || channel === 'maker:input:get-projection')) {
     throw new Error('[NOT_CONNECTED] offline');
   }
+  if (channel === 'local-db:messages:view' && historyViewUnsupported) {
+    throw new Error('[CHANNEL_NOT_ALLOWED] history view unsupported');
+  }
   if (channel === 'maker:input:get-projection' && args[1] && deliveryProjection) return deliveryProjection;
-  if (channel === 'maker:input:get-projection') return projection(sessionId);
+  if (channel === 'maker:input:get-projection') {
+    return projectionVersion
+      ? { ...projection(sessionId), inputDeliveryVersion: 1, deliveryReceipts: [] }
+      : projection(sessionId);
+  }
   if (channel === 'local-db:messages:view') {
     const items = projectHistoryView(rows, false);
     return { version: 1, items, hasMore: false, nextCursor: null };
@@ -99,6 +113,9 @@ beforeEach(() => {
   sent = [];
   aroundReads = 0;
   deliveryProjection = undefined;
+  failEnqueues = 0;
+  projectionVersion = false;
+  historyViewUnsupported = false;
   around = async (row) => (row ? [row] : []);
   dataOwnerTesting.reset();
   setDataOwnerGeneration(OWNER.dataOwnerId, OWNER.ownerGeneration);
@@ -126,6 +143,7 @@ beforeEach(() => {
 
 afterEach(() => {
   makerChatStore.__teardownGlobalListeners();
+  vi.useRealTimers();
   remoteProjectsStore.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -164,6 +182,144 @@ async function unconfirmedHeadWithFollower() {
 }
 
 describe('unconfirmed remote queue head confirmed by device history', () => {
+  async function lostReceipt() {
+    const sessionId = 'direct-check-' + sequence++;
+    remoteProjectsStore.setDeviceSessions(DEVICE, 'Device A', [{ id: sessionId } as Session]);
+    makerChatStore.enterView(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flush(); await flush();
+    failEnqueues = 1;
+    around = async () => { throw new Error('[DEVICE_LINK_TIMEOUT] timed out'); };
+    vi.useFakeTimers();
+    await makerChatStore.sendMessage(sessionId, 'first', 'claude', '', 'default', '/project');
+    await vi.advanceTimersByTimeAsync(0);
+    const queue = () => makerChatStore.getSnapshot(sessionId).pendingQueue;
+    expect(queue()[0]?.remoteDelivery?.state).toBe('unconfirmed');
+    const head = queue()[0]!.clientId;
+    rows = [userRow(sessionId, head)];
+    around = async row => row ? [row] : [];
+    return { sessionId, queue, head, before: aroundReads };
+  }
+
+  const directOnly = (...directDataDeviceIds: string[]) => statusChanged({ status: 'connecting', directDataDeviceIds }, OWNER);
+
+  it.each(['direct', 'relay', 'restored direct'] as const)('checks a lost receipt over %s without resending', async route => {
+    const t = await lostReceipt();
+    const calls = invoke.mock.calls.length;
+    if (route === 'direct') directOnly(DEVICE);
+    else directOnly('other');
+    await vi.advanceTimersByTimeAsync(1_500);
+    if (route !== 'direct') {
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(invoke.mock.calls).toHaveLength(calls);
+      if (route === 'relay') statusChanged({ status: 'online' }, OWNER);
+      else directOnly(DEVICE);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect.soft(aroundReads - t.before).toBe(1);
+    expect.soft(t.queue().some(item => item.clientId === t.head)).toBe(false);
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    statusChanged({ status: 'online' }, OWNER);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.queue().some(item => item.clientId === t.head)).toBe(false);
+    expect(sent).toEqual([t.head]);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('does not resend on a direct-only check even when the host supports durable retries', async () => {
+    const t = await lostReceipt();
+    projectionVersion = true;
+    around = async () => { throw new Error('[NOT_FOUND] missing'); };
+    directOnly(DEVICE);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(aroundReads).toBe(t.before + 1);
+    directOnly();
+    const calls = invoke.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(invoke.mock.calls).toHaveLength(calls);
+    expect(sent).toEqual([t.head]);
+    expect(t.queue()[0]?.remoteDelivery?.state).toBe('unconfirmed');
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('does not grant durable retry permission from a direct read before relay recovery', async () => {
+    const t = await lostReceipt();
+    const first = invoke.mock.calls.find(([, channel]) => channel === 'maker:input:enqueue');
+    expect(first?.[2][1]).not.toHaveProperty('durableDelivery');
+    projectionVersion = true;
+    around = async () => { throw new Error('[NOT_FOUND] missing'); };
+    directOnly(DEVICE);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(aroundReads).toBe(t.before + 1);
+    around = async () => { throw new Error('[DEVICE_LINK_TIMEOUT] timed out'); };
+    statusChanged({ status: 'online' }, OWNER);
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    expect(aroundReads).toBeGreaterThan(t.before + 1);
+    expect(sent).toEqual([t.head]);
+    expect(t.queue()[0]?.remoteDelivery).toEqual({ state: 'unconfirmed' });
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('rechecks on relay recovery without a path hint and ignores the old direct hit', async () => {
+    const t = await lostReceipt();
+    const direct = Promise.withResolvers<Message[]>();
+    around = () => direct.promise;
+    directOnly(DEVICE);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(t.queue()[0]?.remoteDelivery).toEqual({ state: 'unconfirmed', checking: true });
+    around = async () => { throw new Error('[DEVICE_LINK_TIMEOUT] timed out'); };
+    statusChanged({ status: 'online' }, OWNER);
+    await vi.advanceTimersByTimeAsync(0);
+    expect.soft(aroundReads).toBe(t.before + 2);
+    expect.soft(t.queue()[0]?.remoteDelivery).toEqual({ state: 'unconfirmed' });
+    direct.resolve(rows);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.queue()[0]?.clientId).toBe(t.head);
+    around = async () => rows;
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(t.queue()).toHaveLength(0);
+    expect(sent).toEqual([t.head]);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('resumes an interrupted direct check with backoff on repeated status events', async () => {
+    const t = await lostReceipt();
+    const gate = Promise.withResolvers<Message[]>();
+    around = () => gate.promise;
+    directOnly(DEVICE);
+    await vi.advanceTimersByTimeAsync(1_500);
+    directOnly(DEVICE);
+    directOnly(DEVICE);
+    gate.resolve(rows);
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(aroundReads).toBe(t.before + 1);
+    expect(t.queue()[0]?.clientId).toBe(t.head);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(aroundReads).toBe(t.before + 2);
+    expect(t.queue()).toHaveLength(0);
+    expect(sent).toEqual([t.head]);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it.each(['account', 'device'])('ignores a late direct confirmation after changing %s', async change => {
+    const t = await lostReceipt();
+    const gate = Promise.withResolvers<Message[]>();
+    around = () => gate.promise;
+    directOnly(DEVICE);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(aroundReads).toBe(t.before + 1);
+    if (change === 'account') setDataOwnerGeneration('other-owner', 1);
+    else {
+      remoteProjectsStore.setDeviceSessions(DEVICE, 'Device A', []);
+      remoteProjectsStore.pinSessionOrigin('device-b', t.sessionId);
+    }
+    gate.resolve(rows);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.queue()[0]?.clientId).toBe(t.head);
+    expect(sent).toEqual([t.head]);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
   it('settles the head from an exact read and dispatches the follower exactly once', async () => {
     const t = await unconfirmedHeadWithFollower();
     linkUp = true;
@@ -483,6 +639,76 @@ describe('unconfirmed remote queue head confirmed by device history', () => {
     await t.release();
     await vi.waitFor(() => expect(sent).toEqual([t.head, t.follower]));
     expect(shown(t.sessionId, t.head)).toHaveLength(1);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('settles a failed head that still awaits delivery proof once history confirms it', async () => {
+    const sessionId = `history-failed-${sequence++}`;
+    remoteProjectsStore.setDeviceSessions(DEVICE, 'Device A', [{ id: sessionId } as Session]);
+    makerChatStore.enterView(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flush(); await flush();
+    const queue = () => makerChatStore.getSnapshot(sessionId).pendingQueue;
+    const send = (text: string) => makerChatStore.sendMessage(sessionId, text, 'claude', '', 'default', '/project');
+    failEnqueues = 2;
+    projectionVersion = true;
+    around = async () => { throw new Error('[NOT_FOUND] missing'); };
+    await send('first');
+    await vi.waitFor(() => expect(queue()[0]?.remoteDelivery).toEqual({ state: 'failed' }));
+    expect(sent).toHaveLength(2);
+    const later = Date.now() + 6 * 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    await send('second');
+    await flush();
+    const [head, follower] = queue().map((item) => item.clientId);
+    expect(queue().map((item) => item.remoteDelivery)).toEqual([{ state: 'failed' }, { state: 'waiting' }]);
+    rows = [userRow(sessionId, head)];
+    around = async (row) => (row ? [row] : []);
+    await makerChatStore.reconcileRemoteMessages(sessionId, { freshHistory: true });
+    await vi.waitFor(() => expect(sent).toEqual([head, head, follower]));
+    await flush();
+    expect(queue().map((item) => item.clientId)).not.toContain(head);
+    expect(makerChatStore.getSnapshot(sessionId).messages.filter((row) => row.clientId === head)).toHaveLength(1);
+    makerChatStore.purgeSession(sessionId);
+  });
+
+  async function unconfirmedHeadForRawHistory() {
+    const sessionId = `history-raw-${sequence++}`;
+    remoteProjectsStore.setDeviceSessions(DEVICE, 'Device A', [{ id: sessionId } as Session]);
+    makerChatStore.enterView(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flush(); await flush();
+    const queue = () => makerChatStore.getSnapshot(sessionId).pendingQueue;
+    const send = (text: string) => makerChatStore.sendMessage(sessionId, text, 'claude', '', 'default', '/project');
+    await send('first');
+    await vi.waitFor(() => expect(queue()[0]?.remoteDelivery?.state).toBe('unconfirmed'));
+    const later = Date.now() + 6 * 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    await send('second');
+    await flush();
+    const [head, follower] = queue().map((item) => item.clientId);
+    expect(sent).toEqual([head]);
+    linkUp = true;
+    rows = [userRow(sessionId, head)];
+    historyViewUnsupported = true;
+    return { sessionId, queue, head, follower };
+  }
+
+  it('settles the head when an older peer reloads history through the raw list', async () => {
+    const t = await unconfirmedHeadForRawHistory();
+    makerChatStore.reloadMessages(t.sessionId);
+    await vi.waitFor(() => expect(sent).toEqual([t.head, t.follower]));
+    expect(t.queue().map((item) => item.clientId)).not.toContain(t.head);
+    expect(makerChatStore.getSnapshot(t.sessionId).messages.filter((row) => row.clientId === t.head)).toHaveLength(1);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('settles the head when an older peer reconciles history through the raw list', async () => {
+    const t = await unconfirmedHeadForRawHistory();
+    await makerChatStore.reconcileRemoteMessages(t.sessionId, { freshHistory: true });
+    await vi.waitFor(() => expect(sent).toEqual([t.head, t.follower]));
+    expect(t.queue().map((item) => item.clientId)).not.toContain(t.head);
+    expect(makerChatStore.getSnapshot(t.sessionId).messages.filter((row) => row.clientId === t.head)).toHaveLength(1);
     makerChatStore.purgeSession(t.sessionId);
   });
 });

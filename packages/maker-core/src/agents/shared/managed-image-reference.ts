@@ -9,7 +9,7 @@ export interface ManagedImageReferenceOptions {
   resizedImageNumbers?: ReadonlySet<number> | readonly number[];
 }
 
-function isManagedImageUrl(value: string): boolean {
+export function isManagedImageUrl(value: string): boolean {
   return value.startsWith('xdt-image://') || value.startsWith('cindy-media://blobs/');
 }
 

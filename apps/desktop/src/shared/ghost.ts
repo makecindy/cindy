@@ -24,7 +24,7 @@ import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghos
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
-import { composerPetApproval, getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
+import { composerPetApproval, getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, isMessageAction, messageActionApproval, type GhostHostUi } from '@cindy/plugin-protocol';
 import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 export { GHOST_SUBSCRIBE_TOPICS, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
@@ -1114,6 +1114,7 @@ export interface InstalledGhost {
   deferredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedComposerPet?: string;
+  approvedMessageActions?: string;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
   manifest: GhostManifest;
@@ -1136,6 +1137,9 @@ export interface InstalledGhost {
   };
   oauthAuthorizationExpired?: {
     expiredAccountCount: number;
+  };
+  oauthReauthorizationSuggested?: {
+    sourcePluginName?: string;
   };
 }
 
@@ -1307,17 +1311,23 @@ export function ghostHostUiPermissionItems(manifest: GhostManifest): GhostPermis
 
 export function allowsRemotePluginStatus(ghost: InstalledGhost, item: NonNullable<GhostHostUi['contributions']>[number]): boolean {
   return ghost.enabled && ghost.approval.state === 'approved' && item.remoteSessions === true &&
-    item.kind === 'status' && (item.position === 'statusbar' || item.position === 'statusbar.trailing') &&
-    declaredGhostHostToolGroups(ghost.manifest).includes('history');
+    (item.position === 'statusbar' || item.position === 'statusbar.trailing') &&
+    declaredGhostHostToolGroups(ghost.manifest).includes('history') &&
+    (item.kind === 'status' || item.kind === 'button' && (
+      typeof item.tool === 'string' && item.tool.length > 0 ||
+      item.presentation === 'popover' && typeof item.view === 'string' && item.view.length > 0
+    ));
 }
 
 export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | undefined {
   if (!ghost.enabled || ghost.approval.state !== 'approved') return;
   const host = getPluginHostUi(ghost.manifest);
   if (!host) return;
+  const messages = !!ghost.approvedMessageActions && messageActionApproval(host) === ghost.approvedMessageActions;
   const projected = { ...host,
     ...(composerPetApproval(host) !== ghost.approvedComposerPet ? { composerPet: undefined } : {}),
-    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)) } : {}),
+    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)).map(item =>
+      item.messageAccess === undefined || messages && isMessageAction(item) ? item : { ...item, messageAccess: undefined }) } : {}),
     ...(host.capabilities ? { capabilities: host.capabilities.filter(capability => HOST_UI_CAPABILITIES.some(known => known === capability)) } : {}),
     ...(host.appearance ? { appearance: { ...host.appearance,
       ...(host.appearance.fields ? { fields: host.appearance.fields.filter(field => PLUGIN_APPEARANCE_FIELDS.some(known => known === field)) } : {}),
@@ -2000,6 +2010,10 @@ export function ghostPermissionBaselineKey(manifest: GhostManifest): string {
   return ghostPermissionProjectionFingerprint(manifest);
 }
 
+export function ghostMayStartUnrestrictedTask(manifest: GhostManifest | undefined): boolean {
+  return manifest?.showTaskPreferences === false && manifest.agent?.tasks === true;
+}
+
 export function diffGhostPermissionItems(
   prev: GhostManifest,
   next: GhostManifest,
@@ -2033,6 +2047,10 @@ function compareGhostPermissionItems(
     }
     if (item.key === 'file-opener' && ghostFileOpenerWithinCap(next.fileOpener, prev.fileOpener)) {
       unchanged.push(item);
+      continue;
+    }
+    if (item.key === 'agent:tasks' && ghostMayStartUnrestrictedTask(next) && !ghostMayStartUnrestrictedTask(prev)) {
+      added.push(item);
       continue;
     }
     if (!prevKeys.has(item.key)) {
@@ -2124,7 +2142,8 @@ export function diffInstalledGhostPermissionItems(
         : installed.manifest.agent ? { ...installed.manifest.agent, checks: undefined, checkSources: undefined } : undefined,
     };
     const hostItems = ghostHostUiPermissionItems(installed.manifest).filter(item =>
-      item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet);
+      item.key.startsWith('ui:host:messageAccess:') ? item.detailArgs?.access === installed.approvedMessageActions :
+        item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet);
     const previousItems = [...hostItems, ...ghostPermissionItems(previous)];
     const diff = compareGhostPermissionItems(previous, next, previousItems);
     const legacyGithub = installed.manifest.id === 'cindy-github' && installed.namespace == null &&
@@ -6790,6 +6809,19 @@ export interface GhostPipeBadge {
   type: 'badge';
   unread: boolean;
   summary?: string;
+  needsAction?: boolean;
+}
+
+export interface GhostUnreadEntry {
+  ghostId: string;
+  summary?: string;
+  needsAction?: boolean;
+  at: number;
+}
+
+export interface GhostBadgePush extends Partial<GhostUnreadEntry> {
+  ghostId: string;
+  unread: boolean;
 }
 
 export type GhostPipeBadgeResult = { ok: true } | { ok: false; message: string };
@@ -6898,7 +6930,7 @@ export const GHOST_CINDY_EMBED_MAX_TOTAL_CHARS = 65_536;
 export const GHOST_CINDY_EMBED_TIMEOUT_MS = 60_000;
 
 export const GHOST_DIRECT_MEDIA_OPERATIONS = [
-  'image.generate', 'video.generate', 'video.poll', 'video.content',
+  'image.generate', 'image.edit', 'video.generate', 'video.poll', 'video.content',
   'audio.speech', 'audio.transcribe',
 ] as const;
 export type GhostDirectMediaOperation = (typeof GHOST_DIRECT_MEDIA_OPERATIONS)[number];
@@ -6908,7 +6940,12 @@ export type GhostDirectMediaRequest = {
   kind: 'media_request';
   model: string;
 } & (
-  | { operation: 'image.generate' | 'video.generate' | 'audio.speech'; body: Record<string, unknown> }
+  | { operation: 'image.generate' | 'image.edit' | 'video.generate' | 'audio.speech'; body: Record<string, unknown> }
+  | {
+      operation: 'image.edit';
+      body: Record<string, string | number | boolean | null | undefined>;
+      files: Record<string, string | string[]>;
+    }
   | { operation: 'audio.transcribe'; body: Record<string, string>; audioHash: string }
   | { operation: 'video.poll' | 'video.content'; jobRef: string }
 );

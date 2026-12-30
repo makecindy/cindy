@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
 import { TASK_MIGRATION_MAX_FILES, type TaskMigrationView } from '@cindy/device-link';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { Session } from '@/lib/ccAgent.types';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -138,7 +139,7 @@ export function TaskMoveDialog({
         if (!alive()) return;
         if (source.taskMove !== true) throw new Error('MIGRATION_SOURCE_UNSUPPORTED');
         const devices = list.devices.filter(
-          (d) => d.deviceId !== source.deviceId && !['ios', 'android'].includes(d.platform ?? ''),
+          (d) => d.deviceId !== source.deviceId && !isMobilePlatform(d.platform),
         );
         const base = devices.map(
           (device): Candidate => ({

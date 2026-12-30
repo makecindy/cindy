@@ -4681,3 +4681,101 @@ describe('Command Code official endpoint session affinity', () => {
     expect(byId.get('cc-override-other-provider')!.compat ?? {}).not.toHaveProperty('sendSessionAffinityHeaders');
   });
 });
+
+describe('vLLM preset thinking token budget', () => {
+  const vllmConfig = (
+    over: Partial<NonNullable<Cfg['runtimes']['pi']>> = {},
+    modelOver: Partial<NonNullable<Cfg['runtimes']['pi']>['models'][number]> = {},
+  ): Cfg => ({
+    id: 'local-vllm', name: 'vLLM', auth: { method: 'none' },
+    runtimes: { pi: {
+      baseUrl: 'http://127.0.0.1:8000/v1', wireProtocol: 'openai-chat', catalogPresetId: 'vllm',
+      models: [{ id: 'vllm-reasoner', name: 'vLLM Reasoner', reasoning: true,
+        reasoningEfforts: ['low', 'medium', 'high'], ...modelOver }],
+      ...over,
+    } },
+  });
+  const resolve = (
+    configs: Cfg[],
+    bundledModelsByProvider?: Map<string, Map<string, PiBundledModelInfo>>,
+  ) => buildPiNativeProvidersFromConfigs(configs, () => null, undefined, bundledModelsByProvider)
+    .providers[0]!.models;
+
+  it('caps vLLM reasoning models with the thinking token budget field while keeping compat and levels', () => {
+    const [spec] = resolve([vllmConfig()]);
+    expect(spec!.reasoning).toBe(true);
+    expect(spec!.thinkingLevelMap).toEqual({
+      minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: null, max: null,
+    });
+    expect(spec!.compat).toEqual({
+      supportsDeveloperRole: false,
+      thinkingTokenBudgetField: 'thinking_token_budget',
+    });
+  });
+
+  it.each([['medium', 8192], ['high', 16384]] as const)(
+    'sends a numeric thinking_token_budget under max tokens for %s', async (reasoning, expectedBudget) => {
+      const [spec] = resolve([vllmConfig()]);
+      const model: Model<'openai-completions'> = {
+        ...spec!, name: spec!.name ?? spec!.id, api: 'openai-completions', provider: 'vllm-fixture',
+        baseUrl: 'http://127.0.0.1:8000/v1', reasoning: spec!.reasoning!, input: spec!.input ?? ['text'],
+        contextWindow: 128_000, maxTokens: 32_768, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      };
+      const requests: Array<Record<string, unknown>> = [];
+      const reply = await streamChat(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+        reasoning, apiKey: 'fixture', fetch: async (input, init) => {
+          requests.push(await new Request(input, init).json());
+          const chunks = [{ content: 'answer' }]
+            .map(delta => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n');
+          return new Response(chunks.join('') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+        },
+      }).result();
+      expect(reply.content).toMatchObject([{ type: 'text', text: 'answer' }]);
+      expect(requests).toHaveLength(1);
+      const payload = requests[0]!;
+      expect(payload.thinking_token_budget).toBe(expectedBudget);
+      const ceiling = Number(payload.max_tokens ?? payload.max_completion_tokens ?? model.maxTokens);
+      expect(ceiling).toBe(32_768);
+      expect(typeof payload.thinking_token_budget).toBe('number');
+      expect(Number(payload.thinking_token_budget)).toBeLessThanOrEqual(ceiling - 1024);
+      expect(payload.reasoning_effort).toBe(reasoning);
+    },
+  );
+
+  it.each([
+    ['no preset id', { catalogPresetId: undefined }],
+    ['another preset id', { catalogPresetId: 'openai-compatible' }],
+  ] as const)('leaves %s without the thinking token budget field', (_label, over) => {
+    const [spec] = resolve([vllmConfig(over)]);
+    expect(spec!.reasoning).toBe(true);
+    expect(spec!.compat).toEqual({ supportsDeveloperRole: false });
+    expect(spec!.compat).not.toHaveProperty('thinkingTokenBudgetField');
+  });
+
+  it.each(['anthropic-messages', 'openai-responses'] as const)(
+    'leaves %s routes on the vLLM preset without the thinking token budget field', (wireProtocol) => {
+      const [spec] = resolve([vllmConfig({ wireProtocol })]);
+      expect(spec!.compat ?? {}).not.toHaveProperty('thinkingTokenBudgetField');
+    },
+  );
+
+  it('leaves vLLM chat models with reasoning disabled free of the budget field', () => {
+    const [spec] = resolve([vllmConfig({}, { reasoning: false, reasoningEfforts: undefined })]);
+    expect(spec!.reasoning).toBe(false);
+    expect(spec!.compat).toEqual({ supportsDeveloperRole: false });
+    expect(spec!.compat).not.toHaveProperty('thinkingTokenBudgetField');
+  });
+
+  it('keeps a bundled model compat budget field instead of overwriting it', () => {
+    const bundled = new Map([['vllm', new Map([
+      ['bundled-vllm-reasoner', piBundledModel('bundled-vllm-reasoner', 'openai-completions', {
+        baseUrl: 'http://127.0.0.1:8000/v1',
+        compat: { supportsDeveloperRole: false, thinkingFormat: 'qwen', thinkingTokenBudgetField: 'thinking_budget' },
+      })],
+    ])]]);
+    const [spec] = resolve([vllmConfig({}, { id: 'bundled-vllm-reasoner' })], bundled);
+    expect(spec!.compat).toEqual({
+      supportsDeveloperRole: false, thinkingFormat: 'qwen', thinkingTokenBudgetField: 'thinking_budget',
+    });
+  });
+});

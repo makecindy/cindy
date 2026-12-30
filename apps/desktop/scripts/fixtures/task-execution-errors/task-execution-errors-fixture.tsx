@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMessageCard';
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
+import { ErrorTailErrorBanner } from '../../../src/renderer/components/chat/InterruptedTurnBanner';
 import { UnreadFailedScheduleBanner } from '../../../src/renderer/components/chat/UnreadFailedScheduleBanner';
 import { SubagentErrorNotice } from '../../../src/renderer/features/right-sidebar/plugins/subagents/SubagentChrome';
 import { mountPage, subscription } from '../../ui-page/harness';
@@ -33,6 +34,8 @@ const boundEngine: PluginEngineView = {
 };
 const pluginSignInError = 'LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session';
 
+const unsupportedTools = `400: ${JSON.stringify({ message: 'demo/vision:v2 does not support tools' })}`;
+
 function Fixture({ kind }: { kind: string }) {
   const [count, setCount] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
@@ -40,6 +43,8 @@ function Fixture({ kind }: { kind: string }) {
   const [switchModelCount, setSwitchModelCount] = useState(0);
   const onDiagnose = () => setCount((value) => value + 1);
   const embedded = kind === 'embedded-schedule';
+  const stagedTools = kind === 'tools-unsupported-staged' || kind === 'tools-unsupported-reopened-staged';
+  const pendingModelSwitch = stagedTools && chooseCount ? { model: 'demo/tools' } : null;
   const location = useLocation();
   return (
     <div
@@ -50,7 +55,21 @@ function Fixture({ kind }: { kind: string }) {
       data-choose-count={chooseCount}
       data-switch-model-count={switchModelCount}
     >
-      {kind === 'safety-refusal' || kind === 'safety-refusal-switched' ? (
+      {kind === 'tools-unsupported' || kind === 'tools-unsupported-switched' || kind === 'tools-unsupported-staged' ? (
+        <ErrorBanner error={unsupportedTools} errorReason="turn-failed" agentKind="pi"
+          pendingModelSwitch={pendingModelSwitch}
+          failureId="tools-failure" modelId={kind === 'tools-unsupported-switched' && chooseCount ? 'demo/tools' : 'demo/vision:v2'}
+          retryText="Continue the task" onRetry={() => setRetryCount(value => value + 1)}
+          onReselectFailedModel={() => setChooseCount(value => value + 1)} />
+      ) : kind === 'tools-unsupported-reopened' || kind === 'tools-unsupported-reopened-staged' ? (
+        <ErrorTailErrorBanner errorText={unsupportedTools} errorReason="turn-failed" agentKind="pi"
+          pendingModelSwitch={pendingModelSwitch}
+          failureId="session:tools-row" modelId={!stagedTools && chooseCount ? 'demo/tools' : 'demo/vision:v2'}
+          onContinue={() => setRetryCount(value => value + 1)} onDismiss={() => {}}
+          onReselectFailedModel={() => setChooseCount(value => value + 1)} />
+      ) : kind === 'tools-unsupported-history' ? (
+        <ErrorMessageCard message={unsupportedTools} />
+      ) : kind === 'safety-refusal' || kind === 'safety-refusal-switched' ? (
         <ErrorBanner
           error={safetyRefusalError}
           errorReason="provider-safety-refusal"

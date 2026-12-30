@@ -375,6 +375,36 @@ describe('durable chat history', () => {
     expect(f.api).not.toHaveBeenCalled();
   });
 
+  it('keeps a newest-first forward page in cursor order and retains a late insert', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const query = new URLSearchParams('limit=3&after=200');
+    await cache.snapshot('room');
+    f.api.mockResolvedValueOnce(['204', '203', '201'].map(id => f.message(id)));
+    expect((await cache.page('room', query)).map(m => m.id)).toEqual(['201', '203', '204']);
+    f.api.mockClear();
+    for (const [i, id] of ['205', '202'].entries()) {
+      await cache.receive('room', { cursor: String(11 + i), changes: [
+        { type: 'message.created', data: { message: f.message(id) } },
+      ] }, String(10 + i));
+    }
+    expect((await cache.page('room', query)).map(m => m.id)).toEqual(['201', '202', '203']);
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
+  it('orders a persisted newest-first forward page before applying a late insert', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const query = new URLSearchParams('limit=3&after=200');
+    await cache.snapshot('room');
+    f.api.mockResolvedValueOnce(['204', '203', '201'].map(id => f.message(id)));
+    await cache.page('room', query);
+    f.disk.get('room')!.pages[query.toString()] = ['204', '203', '201'];
+    const reopened = f.open();
+    await reopened.receive('room', { cursor: '11', changes: [{ type: 'message.created', data: { message: f.message('202') } }] }, '10');
+    expect((await reopened.page('room', query)).map(m => m.id)).toEqual(['201', '202', '203']);
+  });
+
   it('inserts late replies only into matching bounded windows', async () => {
     const f = fixture();
     const cache = f.open();
@@ -966,5 +996,121 @@ describe('durable chat history', () => {
     f.setBatch({ cursor: '2', changes: [] });
     const restored = await cache.snapshot('room-idle');
     expect(restored.messages.map(message => message.id)).toEqual(['2']);
+  });
+
+  it('hydrates top-level snapshot reactions onto snapshot-covered thread replies and clears removed reactions on refresh', async () => {
+    const f = fixture();
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => 'gen-reactions',
+      coalesceWrites: true,
+    });
+    const root = { ...f.message('8'), threadRootId: null };
+    const reply = { ...f.message('9'), threadRootId: root.id };
+    let snapshotReactions = [{ message_id: reply.id, emoji: '👍', count: 2, me: false }];
+    let snapshotCursor = '10';
+    f.api.mockImplementation(async route => {
+      if (route.endsWith('/snapshot')) {
+        return {
+          room: { id: 'room', kind: 'group' },
+          messages: [reply, root],
+          reactions: snapshotReactions,
+          cursor: snapshotCursor,
+        };
+      }
+      if (route === '/conversations/room/messages?limit=100') {
+        return [{ ...root, replyCount: 1, reactions: [] }];
+      }
+      if (route.startsWith('/changes?')) {
+        return { cursor: snapshotCursor, changes: [] };
+      }
+      throw new Error(`Unexpected route: ${route}`);
+    });
+
+    await cache.snapshot('room');
+    await cache.page('room', new URLSearchParams('limit=100'));
+    f.api.mockClear();
+
+    const mobileReplies = await cache.page('room', new URLSearchParams(`limit=100&threadRootId=${root.id}`));
+    expect(mobileReplies).toEqual([{ ...reply, reactions: [{ emoji: '👍', count: 2, me: false }] }]);
+    expect(f.api).not.toHaveBeenCalled();
+
+    const desktopThread = await cache.thread('room', root.id, new URLSearchParams(`threadRootId=${root.id}&limit=50`));
+    expect(desktopThread.page).toEqual([{ ...reply, reactions: [{ emoji: '👍', count: 2, me: false }] }]);
+    expect(f.api).not.toHaveBeenCalled();
+
+    const cached = cache.cachedThread('room', root.id, new URLSearchParams(`threadRootId=${root.id}&limit=50`));
+    expect(cached?.page).toEqual([{ ...reply, reactions: [{ emoji: '👍', count: 2, me: false }] }]);
+
+    await cache.receive('room', { cursor: '11', changes: [{ type: 'reaction.changed', entityId: reply.id, data: { message: reply } }] }, '10');
+    snapshotCursor = '11';
+    snapshotReactions = [];
+    const refreshed = await cache.snapshot('room');
+    expect(refreshed.messages.find(message => message.id === reply.id)?.reactions).toEqual([]);
+  });
+
+  it('hydrates top-level snapshot reactions on membership refresh and persisted restore without overwriting existing reactions', async () => {
+    const f = fixture();
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => 'gen-join',
+      readerId: 'self',
+      coalesceWrites: true,
+    });
+    const root = { ...f.message('8'), threadRootId: null };
+    const reply = { ...f.message('9'), threadRootId: root.id };
+    const members = [{ id: 'self', state: 'joined' }, { id: 'other', state: 'joined' }];
+    let snapshotCalls = 0;
+    f.api.mockImplementation(async route => {
+      if (route.endsWith('/snapshot')) {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return { room: { id: 'room', kind: 'group' }, members, messages: [reply, root], reactions: [], cursor: '10' };
+        }
+        return {
+          room: { id: 'room', kind: 'group' },
+          members: [...members, { id: 'newcomer', state: 'joined' }],
+          messages: [reply, root],
+          reactions: [{ message_id: reply.id, emoji: '🎉', count: 1, me: false }],
+          cursor: '11',
+        };
+      }
+      if (route.startsWith('/changes?')) return { cursor: '11', changes: [] };
+      throw new Error(`Unexpected route: ${route}`);
+    });
+
+    await cache.snapshot('room');
+    await cache.receive('room', { cursor: '11', changes: [{ type: 'membership.changed', entityId: 'newcomer' }] }, '10');
+    expect(cache.committedSnapshot('room')?.messages.find(message => message.id === reply.id)?.reactions)
+      .toEqual([{ emoji: '🎉', count: 1, me: false }]);
+
+    const secondReply = { ...f.message('10'), threadRootId: root.id };
+    const legacyState = structuredClone(f.disk.get('room')!);
+    legacyState.snapshot.messages = [secondReply, reply, root];
+    legacyState.snapshot.reactions = [
+      { message_id: reply.id, emoji: '👀', count: 1, me: false },
+      { message_id: secondReply.id, emoji: '👍', count: 1, me: false },
+    ];
+    delete legacyState.messages[reply.id]!.reactions;
+    legacyState.messages[secondReply.id] = { ...secondReply, reactions: [{ emoji: '🔥', count: 3, me: true }] };
+    f.disk.set('room', legacyState);
+
+    const restarted = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => 'gen-restore',
+      readerId: 'self',
+      coalesceWrites: true,
+    });
+    const restored = await restarted.snapshot('room');
+    expect(restored.messages.find(message => message.id === reply.id)?.reactions)
+      .toEqual([{ emoji: '👀', count: 1, me: false }]);
+    expect(restored.messages.find(message => message.id === secondReply.id)?.reactions)
+      .toEqual([{ emoji: '🔥', count: 3, me: true }]);
   });
 });

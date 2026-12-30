@@ -13,6 +13,7 @@ import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js
 import { applyRestoredModelRoute } from '../restoreModelRouteCore.js';
 import { assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
+import { runOrcaPeerCollabTransaction } from '../worker/opHandlers/orcaPeerCollabTx.js';
 import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../shared/reviewRun.js';
@@ -20,6 +21,8 @@ import { planMessageDelete } from '../worker/opHandlers/messageDeletePlan.js';
 import { isHostLeaseDatabaseName, isVerifiedHostLeaseSchema, scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
+import { installScheduleIndexWriteCounters } from '../scheduleIndexWrites.js';
+import { registerUnicodeLower } from '../registerUnicodeLower.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
 import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activeRemoteWorkerArchiveError } from '../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
@@ -32,7 +35,7 @@ import { runSessionImportTransaction } from '../worker/opHandlers/sessionImportT
 import { commitGoalEdit } from '../../goal-host/goalEditCore.js';
 import { runGoalEditTransaction } from '../worker/opHandlers/goalEditTx.js';
 import { runTaskTagsTransaction } from '../worker/opHandlers/taskTagsTx.js';
-import { insertTaskImageRefs } from '../worker/opHandlers/taskImageRefsCore.js';
+import { copyForkedImageRefs, insertTaskImageRefs } from '../worker/opHandlers/taskImageRefsCore.js';
 import { recordMediaSpend } from '../worker/opHandlers/mediaSpendTx.js';
 import { writeVideoSettlement, updateVideoSettlementTurn, videoSettlementFromRow } from '../worker/opHandlers/videoSettlementTx.js';
 import { planGatewayVideoSettlementWrite } from '../../usage/gatewayVideoSettlementRecord.js';
@@ -97,6 +100,7 @@ const promoteOrcaSideChatLead = ${promoteOrcaSideChatLead.toString()};
 const runGoalEditTransaction = ${runGoalEditTransaction.toString()};
 const commitGoalEdit = ${commitGoalEdit.toString()};
 const runReviewStartTransaction = ${runReviewStartTransaction.toString()};
+const runOrcaPeerCollabTransaction = ${runOrcaPeerCollabTransaction.toString()};
 const reviewSourceLeaseToken = ${reviewSourceLeaseToken.toString()};
 const readReviewRunOwner = ${readReviewRunOwner.toString()};
 const REVIEW_SOURCE_LEASE_CLIENT_ID = ${JSON.stringify(REVIEW_SOURCE_LEASE_CLIENT_ID)};
@@ -112,6 +116,8 @@ const registerPluginPage = ${registerPluginPage.toString()};
 const updatePluginPage = ${updatePluginPage.toString()};
 const installDeletedTaskVectorCleanup = ${installDeletedTaskVectorCleanup.toString()};
 const installHistorySessionWriteCounters = ${installHistorySessionWriteCounters.toString()};
+const installScheduleIndexWriteCounters = ${installScheduleIndexWriteCounters.toString()};
+const registerUnicodeLower = ${registerUnicodeLower.toString()};
 const isSqliteCorruption = ${isSqliteCorruption.toString()};
 const createCorruptDbUnavailableError = ${createCorruptDbUnavailableError.toString()};
 let corruptionError = null;
@@ -147,6 +153,7 @@ const runPruneCompanionHotWindow = ${runPruneCompanionHotWindow.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
 const runTaskTagsTransaction = ${runTaskTagsTransaction.toString()};
 const insertTaskImageRefs = ${insertTaskImageRefs.toString()};
+const copyForkedImageRefs = ${copyForkedImageRefs.toString()};
 const recordMediaSpend = ${recordMediaSpend.toString()};
 const planGatewayVideoSettlementWrite = ${planGatewayVideoSettlementWrite.toString()};
 const videoSettlementFromRow = ${videoSettlementFromRow.toString()};
@@ -499,9 +506,11 @@ function createDatabase(opts) {
   const nextDb = new Database(dbPath, dbOpts);
   try {
     applyPragmas(nextDb);
+    registerUnicodeLower(nextDb);
     registerCjkSeg(nextDb);
     ensureCjkFtsTempTriggersInstalled(nextDb);
     installHistorySessionWriteCounters(nextDb);
+    installScheduleIndexWriteCounters(nextDb);
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVec(nextDb, opts.sqliteVecExtPath);
       postLog(vec.loaded ? 'info' : 'warn', 'db-worker', {
@@ -710,6 +719,8 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return messageUpdateContent(readyDb, request.args);
     case 'reviewStart.receipt':
       return runReviewStartTransaction(readyDb, request.args, messageLeaseMutate, REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken, readReviewRunOwner);
+    case 'orcaPeerCollab.tx':
+      return runOrcaPeerCollabTransaction(readyDb, request.args);
     case 'message.leaseMutate':
       return messageLeaseMutate(readyDb, request.args);
     case 'message.rewindUserAfterClear':
@@ -865,6 +876,16 @@ function skillUsageApplyMutation(readyDb, args) {
     return readyDb.transaction(() => {
       readyDb.prepare('DELETE FROM skill_usage_exposures WHERE analyzer_version = ? AND seen_at < ?').run(analyzerVersion, recentSince);
       readyDb.prepare('DELETE FROM skill_usage_sources WHERE analyzer_version = ? AND mtime_ms < ? AND raw_file_path NOT IN (SELECT raw_file_path FROM skill_usage_exposures)').run(analyzerVersion, recentSince);
+    })();
+  }
+  if (kind === 'carryForward') {
+    const fromVersion = expectString(payload.fromVersion, 'fromVersion');
+    const toVersion = expectString(payload.toVersion, 'toVersion');
+    const rawFilePaths = JSON.stringify(expectArray(payload.rawFilePaths, 'rawFilePaths')
+      .map((value, index) => expectString(value, 'rawFilePaths.' + index)));
+    return readyDb.transaction(() => {
+      readyDb.prepare('UPDATE skill_usage_exposures SET analyzer_version = ? WHERE analyzer_version = ? AND raw_file_path IN (SELECT CAST(value AS TEXT) FROM json_each(?))').run(toVersion, fromVersion, rawFilePaths);
+      readyDb.prepare('UPDATE skill_usage_sources SET analyzer_version = ? WHERE analyzer_version = ? AND raw_file_path IN (SELECT CAST(value AS TEXT) FROM json_each(?))').run(toVersion, fromVersion, rawFilePaths);
     })();
   }
   if (kind === 'promote') {
@@ -1119,9 +1140,10 @@ function messageUpdateContent(readyDb, args) {
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const clientId = expectString(payload.clientId, 'clientId');
   const content = expectString(payload.content, 'content');
+  const visible = payload.unlessRewound === true ? ' AND rewind_at IS NULL' : '';
   return readyDb.transaction(() => {
     const changes = readyDb.prepare(
-      'UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?',
+      'UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?' + visible,
     ).run(content, sessionId, clientId).changes;
     if (changes > 0) {
       const row = readyDb.prepare(
@@ -1187,14 +1209,27 @@ function messageRewindUserAfterClear(readyDb, args) {
   const clientId = expectString(payload.clientId, 'clientId');
   const rewoundAt = expectNumber(payload.rewoundAt, 'rewoundAt');
   const discard = payload.discard === true;
+  const onlySteerUuid = payload.onlySteerUuid === undefined
+    ? undefined
+    : expectString(payload.onlySteerUuid, 'onlySteerUuid');
   return readyDb.transaction(() => {
-    const changes = readyDb.prepare(
-      "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL",
-    ).run(rewoundAt, sessionId, clientId).changes;
+    const changes = onlySteerUuid !== undefined
+      ? readyDb.prepare(
+          "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL AND json_valid(agent_meta) AND json_extract(agent_meta, '$.delivery') = 'steer' AND json_extract(agent_meta, '$.uuid') = ?",
+        ).run(rewoundAt, sessionId, clientId, onlySteerUuid).changes
+      : readyDb.prepare(
+          "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL",
+        ).run(rewoundAt, sessionId, clientId).changes;
     if (changes > 0 && discard) {
-      readyDb.prepare(
-        "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ?",
-      ).run(sessionId, clientId, rewoundAt);
+      if (onlySteerUuid !== undefined) {
+        readyDb.prepare(
+          "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ? AND json_valid(agent_meta) AND json_extract(agent_meta, '$.delivery') = 'steer' AND json_extract(agent_meta, '$.uuid') = ?",
+        ).run(sessionId, clientId, rewoundAt, onlySteerUuid);
+      } else {
+        readyDb.prepare(
+          "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ?",
+        ).run(sessionId, clientId, rewoundAt);
+      }
       readyDb.prepare(
         'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
       ).run(sessionId);
@@ -1558,13 +1593,14 @@ function sessionsSetTerminalStatus(readyDb, args) {
     throw Object.assign(new Error('invalid archivedAt'), { code: 'INVALID_ARGS' });
   }
   return readyDb.transaction(() => {
+    const now = Date.now();
     const guard = payload.projectGuard;
     if (guard && !readyDb.prepare(PROJECT_ARCHIVE_GUARD_SQL).get(
       sessionId, guard.workingDir, guard.projectDir, guard.workspaceKind, guard.remoteHostId, 'active',
     )) throw Object.assign(new Error('Project task changed'), { code: 'PRECONDITION_FAILED' });
     if (payload.idleArchiveCutoff !== undefined && (status !== 'archived'
       || typeof payload.idleArchiveCutoff !== 'number' || !Number.isFinite(payload.idleArchiveCutoff)
-      || !readyDb.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff))) {
+      || !readyDb.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff, now))) {
       throw Object.assign(new Error('Task is no longer idle'), { code: 'PRECONDITION_FAILED' });
     }
     if (payload.botGroupIdleCutoff !== undefined && (status !== 'archived'
@@ -1595,7 +1631,6 @@ function sessionsSetTerminalStatus(readyDb, args) {
     if (existing.source === 'bot' && !readyDb.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
     if ((status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
         || readyDb.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
-    const now = Date.now();
     if (existing.source === 'bot') {
       readyDb.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
     }
@@ -2480,7 +2515,7 @@ function forkSession(readyDb, args) {
       throw invalidArgs('Source history changed while preparing recovery fork');
     }
     const sourceMessages = readyDb.prepare(
-      'SELECT client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at FROM messages WHERE session_id = ? AND (? IS NULL OR created_at > ?) AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?)) AND rewind_at IS NULL ORDER BY created_at ASC, rowid ASC',
+      'SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at FROM messages WHERE session_id = ? AND (? IS NULL OR created_at > ?) AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?)) AND rewind_at IS NULL ORDER BY created_at ASC, rowid ASC',
     ).all(sourceSessionId, sourceClearedAt, sourceClearedAt, targetCreatedAt, targetRowid, targetCreatedAt, targetRowid);
     let sourceDigest;
     const getSourceDigest = () => {
@@ -2560,6 +2595,7 @@ function forkSession(readyDb, args) {
       '',
       9,
     );
+    const unmappedRefusalSwitches = [];
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
@@ -2568,7 +2604,14 @@ function forkSession(readyDb, args) {
         ids.clientId,
         newSessionId,
         message.role,
-        sanitizeForkedMessageContent(message, { detachAgentSwitchSessions, resetHandoffBoundaryClientId, getForkClientIds }),
+        sanitizeForkedMessageContent(message, {
+          detachAgentSwitchSessions,
+          resetHandoffBoundaryClientId,
+          getForkClientIds,
+          onUnmappedRefusalSwitch: (refusedTurnClientId, parsed) => {
+            unmappedRefusalSwitches.push({ newClientId: ids.clientId, refusedTurnClientId, parsed });
+          },
+        }),
         message.tool_use_id,
         remapForkedAgentMeta(message.agent_meta, uuidMap, legacyTranscriptParentUuids, toolParentUuids, nativeForkAnchorSessionMap, message),
         message.agent_kind,
@@ -2576,6 +2619,21 @@ function forkSession(readyDb, args) {
       );
     }
     insertBatch.flush();
+    if (unmappedRefusalSwitches.length > 0) {
+      remapDeletedRefusalSwitches(
+        readyDb,
+        sourceSessionId,
+        newSessionId,
+        sourceClearedAt,
+        targetCreatedAt,
+        targetRowid,
+        historyTimeOffset,
+        sourceMessages,
+        newMessageIds,
+        unmappedRefusalSwitches,
+      );
+    }
+    copyForkedImageRefs(readyDb, sourceSessionId, newSessionId, sourceMessages);
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
       const markerCreatedAt = newSession.source === 'side-chat'
@@ -2617,22 +2675,161 @@ function forkSession(readyDb, args) {
   })();
 }
 
+function readRefusedTurnStartFromRecord(value) {
+  if (!isRecord(value)) return undefined;
+  const createdAt = typeof value.createdAt === 'number' && Number.isFinite(value.createdAt)
+    ? value.createdAt
+    : undefined;
+  const afterClientId = typeof value.afterClientId === 'string'
+    ? value.afterClientId.trim() || undefined
+    : undefined;
+  if (afterClientId) return createdAt === undefined ? { afterClientId } : { createdAt, afterClientId };
+  if (createdAt !== undefined && value.rowid === undefined) return { createdAt };
+  return undefined;
+}
+
+function remapDeletedRefusalSwitches(
+  readyDb,
+  sourceSessionId,
+  newSessionId,
+  sourceClearedAt,
+  targetCreatedAt,
+  targetRowid,
+  historyTimeOffset,
+  sourceMessages,
+  newMessageIds,
+  switches,
+) {
+  const missingIds = [...new Set(switches.map((entry) => entry.refusedTurnClientId))];
+  const originByClientId = new Map();
+  for (let i = 0; i < missingIds.length; i += 500) {
+    const chunk = missingIds.slice(i, i + 500);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = readyDb.prepare(
+      "SELECT client_id, created_at, rowid FROM messages WHERE session_id = ? AND role IN ('user', 'message_tombstone') AND client_id IN (" + placeholders + ") AND (? IS NULL OR created_at > ?) AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?))",
+    ).all(
+      sourceSessionId,
+      ...chunk,
+      sourceClearedAt,
+      sourceClearedAt,
+      targetCreatedAt,
+      targetRowid,
+      targetCreatedAt,
+      targetRowid,
+    );
+    for (const row of rows) {
+      originByClientId.set(row.client_id, { createdAt: row.created_at, rowid: row.rowid });
+    }
+  }
+  const fallbackAfterClientIds = [...new Set(
+    switches
+      .filter((entry) => !originByClientId.has(entry.refusedTurnClientId))
+      .map((entry) => readRefusedTurnStartFromRecord(entry.parsed.refusedTurnStart)?.afterClientId)
+      .filter(Boolean),
+  )];
+  const afterOriginByClientId = new Map();
+  for (let i = 0; i < fallbackAfterClientIds.length; i += 500) {
+    const chunk = fallbackAfterClientIds.slice(i, i + 500);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = readyDb.prepare(
+      "SELECT client_id, created_at, rowid FROM messages WHERE session_id = ? AND client_id IN (" + placeholders + ") AND (? IS NULL OR created_at > ?) AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?))",
+    ).all(
+      sourceSessionId,
+      ...chunk,
+      sourceClearedAt,
+      sourceClearedAt,
+      targetCreatedAt,
+      targetRowid,
+      targetCreatedAt,
+      targetRowid,
+    );
+    for (const row of rows) {
+      afterOriginByClientId.set(row.client_id, { createdAt: row.created_at, rowid: row.rowid });
+    }
+  }
+  const updateSwitch = readyDb.prepare('UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?');
+  const localRefusedIds = new Map();
+  for (const entry of switches) {
+    const dbOrigin = originByClientId.get(entry.refusedTurnClientId);
+    let origin;
+    let inclusive = false;
+    if (dbOrigin) {
+      origin = dbOrigin;
+    } else {
+      const embedded = readRefusedTurnStartFromRecord(entry.parsed.refusedTurnStart);
+      if (!embedded) continue;
+      inclusive = true;
+      if (embedded.afterClientId) {
+        origin = afterOriginByClientId.get(embedded.afterClientId)
+          ?? (embedded.createdAt !== undefined ? { createdAt: embedded.createdAt, rowid: Number.POSITIVE_INFINITY } : undefined);
+      } else if (embedded.createdAt !== undefined) {
+        origin = { createdAt: embedded.createdAt, rowid: 0 };
+      }
+    }
+    if (!origin) continue;
+    let lo = 0;
+    let hi = sourceMessages.length - 1;
+    let lastBefore = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const candidate = sourceMessages[mid];
+      if (candidate.created_at < origin.createdAt
+        || (candidate.created_at === origin.createdAt
+          && (inclusive ? candidate.rowid <= origin.rowid : candidate.rowid < origin.rowid))) {
+        lastBefore = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    const localStart = lastBefore >= 0
+      ? {
+          createdAt: sourceMessages[lastBefore].created_at - historyTimeOffset,
+          afterClientId: newMessageIds[lastBefore].clientId,
+        }
+      : { createdAt: sourceMessages[0].created_at - historyTimeOffset - 1 };
+    let localRefusedId = localRefusedIds.get(entry.refusedTurnClientId);
+    if (!localRefusedId) {
+      localRefusedId = 'forked-refusal:' + entry.newClientId;
+      localRefusedIds.set(entry.refusedTurnClientId, localRefusedId);
+    }
+    updateSwitch.run(
+      JSON.stringify({
+        ...entry.parsed,
+        refusedTurnClientId: localRefusedId,
+        refusedTurnStart: localStart,
+      }),
+      newSessionId,
+      entry.newClientId,
+    );
+  }
+}
+
 function sanitizeForkedMessageContent(message, opts) {
   if (message.role !== 'agent_switch') return message.content;
   const resetConsumed = message.client_id === opts.resetHandoffBoundaryClientId;
   try {
     const parsed = JSON.parse(message.content);
     if (!isRecord(parsed)) return message.content;
-    const refusedTurnClientId = typeof parsed.refusedTurnClientId === 'string'
-      ? opts.getForkClientIds().get(parsed.refusedTurnClientId.trim())
+    const rawRefusedId = typeof parsed.refusedTurnClientId === 'string'
+      ? parsed.refusedTurnClientId.trim()
+      : '';
+    const refusedTurnClientId = rawRefusedId
+      ? opts.getForkClientIds().get(rawRefusedId)
       : undefined;
-    if (!opts.detachAgentSwitchSessions && !resetConsumed && !refusedTurnClientId) return message.content;
-    return JSON.stringify({
-      ...parsed,
-      ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
-      ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
-      ...(resetConsumed ? { consumed: false } : {}),
-    });
+    const nextParsed = (!opts.detachAgentSwitchSessions && !resetConsumed && !refusedTurnClientId)
+      ? parsed
+      : {
+          ...parsed,
+          ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
+          ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
+          ...(resetConsumed ? { consumed: false } : {}),
+        };
+    if (rawRefusedId && !refusedTurnClientId) {
+      opts.onUnmappedRefusalSwitch?.(rawRefusedId, nextParsed);
+    }
+    if (nextParsed === parsed) return message.content;
+    return JSON.stringify(nextParsed);
   } catch (_) {
     return message.content;
   }

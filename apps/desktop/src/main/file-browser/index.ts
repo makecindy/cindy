@@ -18,7 +18,6 @@ import {
 
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
 
 import { FILE_BROWSER_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 
@@ -52,6 +51,7 @@ import {
 } from './chat-file.js';
 import { createChatFileStatHandler } from './chatFileStatCore.js';
 import { createFileTransferProgressReporter, fileTransferRequestId } from './transfer-progress.js';
+import { sshTarStream } from './sshDirectoryDownloadCore.js';
 import { downloadChatEntry, type ChatDownloadDeps } from './chat-download.js';
 import { isTransientDeviceExportStatusError } from './device-export-status-error.js';
 import { makeSshAbsChunkExecutor, makeSshChunkExecutor } from './ssh-media.js';
@@ -490,10 +490,9 @@ function admitTreeRequest<A>(
   channel: string,
   listener: (event: IpcMainInvokeEvent, args: A) => unknown,
 ): (event: IpcMainInvokeEvent, args: A) => unknown {
-  if (options.hostClientMode !== true) return listener;
   return async (event, args) => {
     assertTrustedAppRendererEvent(event);
-    if (routesToDesktopSsh(channel, args)) {
+    if (options.hostClientMode === true && routesToDesktopSsh(channel, args)) {
       throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} over SSH is not supported in host client mode`);
     }
     return listener(event, args);
@@ -637,7 +636,7 @@ export function registerFileBrowserIpc(): void {
     fetchBigFile: fetchRemoteBigFile,
     fetchSshAbsFile: fetchRemoteSshAbsFile,
     deviceMediaFetch: async (deviceId, url, signal, onProgress) => {
-      return readRemoteDeviceFile(deviceId, url, remoteInvoke, { signal, onProgress });
+      return readRemoteDeviceFile(deviceId, url, remoteInvoke, { cacheFirst: false, signal, onProgress, yieldsToReads: true });
     },
     downloadToFile,
     removeRemote: (key) => void removeRemote(key),
@@ -702,10 +701,11 @@ export function registerFileBrowserIpc(): void {
       if (ref.peer) await discardPeerAttachment(deviceId, ref.peer);
       else await removeRemote(ref.ossKey);
     },
-    sshTar: async (hostId, absDir) => {
+    sshTar: async (hostId, absDir, signal) => {
       const { archiveRoot } = await getRemoteFileBrowser().request(hostId, 'statAbs', {
         absPath: absDir, directoryArchive: true,
       });
+      signal?.throwIfAborted();
       if (!archiveRoot || !path.posix.isAbsolute(archiveRoot)) {
         throw new Error('FORBIDDEN: directory archive was not authorized');
       }
@@ -714,28 +714,9 @@ export function registerFileBrowserIpc(): void {
       const script = 'cd -P -- "$1" && [ "$PWD" = "$1" ] && unset TAR_OPTIONS && COPYFILE_DISABLE=1 exec tar -cf - .';
       const handle = await host.execStream(`sh -c ${shq(script)} sh ${shq(archiveRoot)}`, {
         timeoutMs: 30_000,
+        signal,
       });
-      const stream = new PassThrough();
-      let stderr = '';
-      handle.onStdoutBytes((bytes) => {
-        if (stream.destroyed || stream.writableEnded) return;
-        if (!stream.write(bytes)) handle.pause?.();
-      });
-      stream.on('drain', () => handle.resume?.());
-      handle.onStderr((text) => {
-        stderr = (stderr + text).slice(-2000);
-      });
-      const done = new Promise<number | null>((resolve) => {
-        handle.onError((err) => {
-          if (!stream.destroyed) stream.destroy(err);
-          resolve(null);
-        });
-        handle.onClose(({ code }) => {
-          if (!stream.destroyed && !stream.writableEnded) stream.end();
-          resolve(code ?? null);
-        });
-      });
-      return { stream, done, stderr: () => stderr, kill: () => handle.kill() };
+      return sshTarStream(handle);
     },
   };
   ipcMain.handle(
@@ -1066,10 +1047,12 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             content: args.content,
             expectedResolvedPath: args.expectedResolvedPath,
           })
-        : await writeFile(args.workdir, args.relPath, args.content, args.expectedResolvedPath);
+        : await writeFile(args.workdir, args.relPath, args.content, args.expectedResolvedPath, undefined, { preserveAccessAcl: true });
       return { ok: true as const, ...result };
     } catch (err) {
-      log.warn('write-file failed', { relPath: args.relPath, error: String(err) });
+      if (args.remoteHostId || !(err instanceof Error && 'aclFailureLogged' in err && err.aclFailureLogged === true)) {
+        log.warn('write-file failed', { relPath: args.relPath, error: String(err) });
+      }
       return { ok: false as const, message: String(err) };
     }
   }));

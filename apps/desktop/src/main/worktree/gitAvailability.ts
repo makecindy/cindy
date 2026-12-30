@@ -20,7 +20,7 @@ export function createGitUnavailableCheck(exec: typeof gitExec, opts: GitExecOpt
 
     checked = true;
     try {
-      await exec(['--version'], undefined, { ...opts, repairSafeDirectory: false });
+      await exec(['--version'], undefined, { ...opts, repairSafeDirectory: false, avoidMacGitInstallPrompt: true });
       return false;
     } catch (probeError) {
       return isGitSpawnEnoent(probeError) && currentPathEnv() === pathEnv;

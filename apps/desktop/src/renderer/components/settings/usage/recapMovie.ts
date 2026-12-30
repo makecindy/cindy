@@ -71,7 +71,7 @@ export async function createRecapMovie(
     c.fillText(s, x, y);
     return c.measureText(s).width;
   }
-  function draw(scene: RecapScene, page: number, ms: number, source: string) {
+  function draw(scene: RecapScene, page: number, ms: number, source: string, pages = 5) {
     if (canvas.width !== w * scale || canvas.height !== h * scale) {
       canvas.width = w * scale;
       canvas.height = h * scale;
@@ -149,12 +149,13 @@ export async function createRecapMovie(
     c.restore();
     c.save();
     c.fillStyle = style?.footer ?? ink.paper;
-    for (let i = 0; i < 5; i++) {
+    const pipStart = w - left - 6 - 11 * (pages - 1);
+    for (let i = 0; i < pages; i++) {
       c.globalAlpha = i === page ? 1 : 0.37;
-      c.fillRect(w - left - 50 + 11 * i, 473, 7, 2);
+      c.fillRect(pipStart + 11 * i, 473, 7, 2);
     }
     c.globalAlpha = 0.93;
-    label(source, left, 478, narrow ? 11.5 : 13, 520, style?.footer ?? ink.paper, w - left * 2 - 66);
+    label(source, left, 478, narrow ? 11.5 : 13, 520, style?.footer ?? ink.paper, pipStart - left - 16);
     c.restore();
   }
   return { draw, dispose: undefined };

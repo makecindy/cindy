@@ -92,6 +92,17 @@ describe('settings discoverability regressions', () => {
         .toMatchObject({ tab: 'model-groups', targetId: 'settings-search-target-personalization-auxiliary-models' });
     }
   });
+  it('finds route exceptions by time of day and off-peak pricing before opening a route', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const query of [
+      searchI18n.t('modelGroups.settings.exceptions.kindHours'),
+      searchI18n.t('modelGroups.settings.exceptions.kindHours', { lng: 'en' }),
+      '按时间段选择模型', '分时定价', 'off-peak pricing', 'time-based routing',
+    ]) {
+      expect(searchSettings(documents, query)[0]?.entry, query)
+        .toMatchObject({ id: 'modelGroups.routes', tab: 'model-groups', targetId: 'settings-model-groups-routes' });
+    }
+  });
   it('finds connection key replacement by its localized sync title before opening settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
@@ -187,6 +198,19 @@ describe('settings discoverability regressions', () => {
           targetId: 'settings-search-settings-computerUse-browser-title',
         });
       }
+    }
+  });
+  it('finds the computer automation switch by its session sync hint', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.computerUse.directControl.toggleHint', { lng });
+      const result = searchSettings(documents, query).find(
+        ({ entry }) => entry.id === 'settings.computerUse.directControl.title',
+      );
+      expect(result?.entry, query).toMatchObject({
+        tab: 'computer-use',
+        targetId: 'settings-search-settings-computerUse-directControl-title',
+      });
     }
   });
   it('finds the wallpaper picker by each selectable wallpaper name', () => {

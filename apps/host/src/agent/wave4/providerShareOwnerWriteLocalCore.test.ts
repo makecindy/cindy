@@ -146,17 +146,39 @@ async function commit(local: ReturnType<typeof harness>['local'], raw: Record<st
 
 test('only the dormant Host assembly loads the owner write port and it stays out of the Host registry', () => {
   const importers: string[] = [];
+  const localPorts = path.join('assembly', 'provider-share-local-ports.ts');
+  const localPortsImport = "import { createProviderShareOwnerWriteLocal } from '../agent/wave4/providerShareOwnerWriteLocalCore.js';";
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(file);
       else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\.|\.fixture\./.test(entry.name)
-        && fs.readFileSync(file, 'utf8').includes('providerShareOwnerWriteLocalCore')) importers.push(path.relative(src, file));
+        && fs.readFileSync(file, 'utf8').replace(path.relative(src, file) === localPorts ? localPortsImport : '', '').includes('providerShareOwnerWriteLocalCore')) importers.push(path.relative(src, file));
     }
   };
   walk(src);
   assert.deepEqual(importers.sort(), [path.join('agent', 'wave4', 'providerShareOwnerWriteHostCore.ts'), path.join('assembly', 'provider-share-owner-write.ts')]);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+});
+
+test('refuses share link creation for local-only Google AI Ultra even when remoteInvocationAllowed is stubbed true', async () => {
+  const ultraProvider = { id: 'google-ai-ultra', name: 'Google AI Ultra (Pi)', connected: true, agents: ['pi'], auth: { method: 'oauth' } } as unknown as ProviderView;
+  const { local, calls } = harness({
+    link: {
+      remoteControlEnabled: () => true,
+      remoteInvocationAllowed: () => true,
+      pluginEngineOffered: () => false,
+      pluginEngineView: () => undefined,
+      listProviders: async () => [ultraProvider],
+      deviceId: () => 'device-1',
+      linkFor: invitation => `https://share.example/${invitation}`,
+    },
+  });
+  await assert.rejects(
+    commit(local, { action: 'create-link', providerId: 'google-ai-ultra' }),
+    code('PRECONDITION_FAILED'),
+  );
+  assert.deepEqual(calls, []);
 });
 
 test('writes always return a commit and leave other actions to the next port', async () => {

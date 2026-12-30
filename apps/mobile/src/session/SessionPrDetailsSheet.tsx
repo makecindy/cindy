@@ -3,8 +3,8 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
-  PrDetailsCache, prApprovalState, prCheckElapsedMs, prCommentSummary, prDetailsSignature, prNumberLabel,
-  prStatusKey, sessionPrUrl, type PrDetails,
+  PrDetailsCache, prApprovalState, prCheckElapsedMs, prCommentSummary, prDetailCheckCounts,
+  prDetailsSignature, prNumberLabel, prStatusKey, sessionPrUrl, type PrDetails,
 } from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
 import {
@@ -128,6 +128,7 @@ export function SessionPrDetailsBody({ row, deviceId, visible, onOpen }: Details
     ? (loaded?.key === key ? loaded.details : peekSessionPrDetails(key))
     : null;
   const checks = details?.checks;
+  const counts = github ? prDetailCheckCounts(details, status?.checks) : status?.checks;
   const reviewers = details?.reviewers;
   const decision = status && github ? prApprovalState(status, reviewers ?? null) : null;
   const comments = status && prCommentSummary(status);
@@ -154,7 +155,12 @@ export function SessionPrDetailsBody({ row, deviceId, visible, onOpen }: Details
         </Pressable>
         {(status?.checks || !!checks?.length) && (
           <View style={styles.section}>
-            <Text style={styles.heading}>{t('session.githubPrs.details.checks')} · {checks?.length || status?.checks?.total}</Text>
+            <Text style={styles.heading}>
+              {t('session.githubPrs.details.checks')} · {counts?.total ?? checks?.length}
+              {github && !!checks?.length && !!counts?.failed && (
+                <> · {counts.failed} {t('session.githubPrs.details.notPassed')}</>
+              )}
+            </Text>
             {checks?.length ? checks.map(check => {
               const elapsed = prCheckElapsedMs(check, now);
               const label = t('session.githubPrs.details.' + check.state);
@@ -167,7 +173,11 @@ export function SessionPrDetailsBody({ row, deviceId, visible, onOpen }: Details
                 ? <Pressable key={check.id} accessibilityRole="link" onPress={() => open(url)} style={styles.check}>{body}</Pressable>
                 : <View key={check.id} style={styles.check}>{body}</View>;
             }) : prChecksSegments(status?.checks).map(segment => (
-              <Text key={segment.kind} style={styles.secondary}>{segment.count} {t('plugins.prStatus.checks' + segment.kind[0]!.toUpperCase() + segment.kind.slice(1))}</Text>
+              <Text key={segment.kind} style={styles.secondary}>
+                {segment.count} {github && segment.kind === 'failed'
+                  ? t('session.githubPrs.details.notPassed')
+                  : t('plugins.prStatus.checks' + segment.kind[0]!.toUpperCase() + segment.kind.slice(1))}
+              </Text>
             ))}
           </View>
         )}

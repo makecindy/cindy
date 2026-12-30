@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionContextWindowBounds } from '../../../shared/sessionContextWindowBounds.js';
-import { __testing, resetModelContextLimits, writeModelContextLimit } from '../../maker-host/model-context-limit-store.js';
+import { __testing, resetModelContextLimits, writeModelCompactionWithRefresh, writeModelContextLimit } from '../../maker-host/model-context-limit-store.js';
 import { configureOwnerContext } from '../../ownerContext.js';
 import { createSessionControlService, type SessionControlServiceDeps } from '../sessionControlService.js';
 import { createModelGroupHandlers } from '../../model-groups/handlersCore.js';
@@ -12,6 +12,7 @@ import {
   projectSessionContextWindow,
   resolveRemoteSessionContextWindowBounds,
   resolveSessionContextWindowBudget,
+  resolveSessionContextWindowCompactionPercent,
   type SessionContextWindowSource,
 } from '../sessionContextWindowControl.js';
 
@@ -285,6 +286,63 @@ describe('session control service: leaving smart routing (model_group=null)', ()
   });
 });
 
+describe('resolveSessionContextWindowCompactionPercent', () => {
+  const localCatalog = {
+    providers: [{
+      id: 'local-provider',
+      models: { 'claude-code': [{ id: 'local-model' }] },
+      routing: { 'claude-code': {} },
+    } as never],
+  };
+
+  it('reads share-scoped compaction overrides for share sessions and ignores remote device prefs', async () => {
+    await writeModelCompactionWithRefresh(
+      [{ providerId: 'remote-provider', modelId: 'claude-1m', agentDeviceId: 'share:sh-1' }],
+      80,
+      async () => {},
+      async () => {},
+    );
+    await writeModelCompactionWithRefresh(
+      [{ providerId: 'local-provider', modelId: 'local-model' }],
+      70,
+      async () => {},
+      async () => {},
+    );
+    expect(resolveSessionContextWindowCompactionPercent({
+      agentDeviceId: 'share:sh-1',
+      agent: 'claude-code',
+      providerId: 'remote-provider',
+      modelId: 'claude-1m',
+      catalog: { providers: [] },
+      settledElsewhere: true,
+    })).toBe(80);
+    expect(resolveSessionContextWindowCompactionPercent({
+      agentDeviceId: 'dev-remote-1',
+      agent: 'claude-code',
+      providerId: 'remote-provider',
+      modelId: 'claude-1m',
+      catalog: localCatalog,
+      settledElsewhere: true,
+    })).toBeNull();
+    expect(resolveSessionContextWindowCompactionPercent({
+      agentDeviceId: null,
+      agent: 'claude-code',
+      providerId: 'local-provider',
+      modelId: 'local-model',
+      catalog: localCatalog,
+      settledElsewhere: false,
+    })).toBe(70);
+    expect(resolveSessionContextWindowCompactionPercent({
+      agentDeviceId: null,
+      agent: 'claude-code',
+      providerId: 'local-provider',
+      modelId: 'local-model',
+      catalog: { providers: [] },
+      settledElsewhere: false,
+    })).toBeNull();
+  });
+});
+
 describe('resolveRemoteSessionContextWindowBounds', () => {
   const remoteProvider = {
     id: 'remote-provider',
@@ -404,6 +462,23 @@ describe('resolveRemoteSessionContextWindowBounds', () => {
         readCatalog: async () => ({ views: [remoteProvider as never] }),
       });
       expect(bounds?.defaultWindow).toBe(400_000);
+    }
+  });
+
+  it('caps a share-scoped default and saved budget at the catalog maximum', async () => {
+    writeModelContextLimit('claude-code', 'remote-provider', 'claude-1m', 1_200_000, 'share:sh-1');
+    for (const budget of [null, 1_300_000]) {
+      const resolved = await resolveRemoteSessionContextWindowBounds({
+        agentDeviceId: 'share:sh-1', agent: 'claude-code', providerId: 'remote-provider',
+        modelId: 'claude-1m', budget, budgetCustomized: budget !== null,
+        readCatalog: async () => ({ views: [remoteProvider as never] }),
+      });
+      const view = projectSessionContextWindow(source(resolved));
+      expect(view).toMatchObject({ defaultWindow: 1_000_000, currentWindow: 1_000_000, maxWindow: 1_000_000 });
+      expect(view.options.every((option) => option.tokens <= 1_000_000)).toBe(true);
+      expect(resolveSessionContextWindowBudget(view, 'default')).toEqual({ ok: true, budget: null });
+      expect(resolveSessionContextWindowBudget(view, 'max')).toEqual({ ok: true, budget: null });
+      expect(resolveSessionContextWindowBudget(view, 1_200_000).ok).toBe(false);
     }
   });
 
