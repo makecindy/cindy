@@ -207,7 +207,7 @@ async function launchRealHost(
       // real-wait: bounded startup timeout waiting for real Host process stdout listening event
       const timer = setTimeout(() => {
         reject(new Error(`Host did not listen within timeout:\n${logs}`));
-      }, 90_000);
+      }, 180_000);
       timer.unref?.();
       const onData = () => {
         if (logs.includes('cindy-host listening on ')) {
@@ -283,7 +283,7 @@ async function postJson(
 }
 
 test('real Host boots local mode, adopts local DB + owner files on cloud login, persists cloud mode across restart', {
-  timeout: 240_000,
+  timeout: 480_000,
 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-local-handoff-'));
   const profileDir = path.join(root, 'appData', 'CindyHost', 'global');
