@@ -796,6 +796,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     peer.linkScopedRefusal = !extractRemoteOptionalReadMiss(refusal, channel, { allowMissingHandler: false });
     peer.refusedEpoch = peer.epoch;
     unsupportedRemoteDevices.add(deviceId, peer.capabilityEpoch);
+    if (peer.linkScopedRefusal) return;
     for (const [key, clear] of pendingRemoteClearsByKey) {
       if (clear.deviceId !== deviceId || clear.request) continue;
       pendingRemoteClearsByKey.delete(key);
@@ -807,6 +808,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const peer = getRemotePeerSince(deviceId, mark);
     if (!peer) return;
     peer.acceptedCalls += 1;
+    peer.linkScopedRefusal = false;
     unsupportedRemoteDevices.delete(deviceId);
   }
 

@@ -305,6 +305,32 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
     expect(readPersistedRemoteComposerDrafts(ownerPrefix(ownerId))).toHaveLength(0);
   });
 
+  it('keeps other pending clears when one is refused over the link itself', async () => {
+    peerVersion = UPGRADED_VERSION;
+    transientFailure = true;
+    await startWithDirtyDrafts();
+    await emitPresence({ appVersion: UPGRADED_VERSION });
+    for (let index = 0; index < DIRTY_DRAFTS; index += 1) clearDraft(sessionKey(index));
+    await settle();
+
+    transientFailure = false;
+    remoteInvoke.mockClear();
+    remoteInvoke.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required"),
+    );
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    const cleared = mutateCalls().slice(1)
+      .map(([, , args]) => (args as Array<Extract<ComposerDraftMutation, { sessionKey: string }>>)[0])
+      .filter((mutation) => mutation.op === 'clear')
+      .map((mutation) => mutation.sessionKey);
+    expect(cleared).toHaveLength(DIRTY_DRAFTS - 1);
+  });
+
   it('refreshes a watched draft after the TTL when a reconnect inside the TTL was suppressed', async () => {
     ownerSeq += 1;
     setComposerDraftOwner(`legacy-peer-owner-${ownerSeq}`);
