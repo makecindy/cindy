@@ -656,4 +656,138 @@ describe('remote /clear retry timeout', () => {
     expect(clearBoundaryMs).not.toBeNull();
     expect(makerChatStore.getSnapshot(sessionId).awaitingContinuationStart).toBe(false);
   });
+
+  it('invalidates in-flight projection queries when an uncertain clear expires so a delayed stale reply cannot drop retained ack metadata', async () => {
+    hangNextClearAndApply = true;
+    const clearPromise = makerChatStore.clearSession(sessionId);
+    setOnline(false);
+    await vi.advanceTimersByTimeAsync(600);
+    await clearPromise;
+
+    expect(clearBoundaryMs).not.toBeNull();
+    const appliedBoundary = clearBoundaryMs!;
+
+    const onRestore = vi.fn();
+    await makerChatStore.sendMessage(
+      sessionId,
+      'post-clear follow-up',
+      'claude-sonnet-4-6',
+      'medium',
+      'default',
+      '/tmp/project',
+      undefined,
+      undefined,
+      { onRemoteOptimisticFailure: onRestore },
+    );
+
+    holdNextProbe = true;
+    makerChatStore.refreshRemoteQueue(sessionId, DEVICE_ID);
+    expect(delayedProbeResolver).toBeDefined();
+    const staleQueryResolver = delayedProbeResolver!;
+
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(toastWarning).toHaveBeenCalledTimes(1);
+
+    staleQueryResolver.resolve({ ...buildProjection(), clearBoundaryMs: null });
+    await vi.advanceTimersByTimeAsync(50);
+
+    setOnline(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(onRestore).not.toHaveBeenCalled();
+    expect(remoteQueue.map((item) => item.text)).toEqual(['post-clear follow-up']);
+    expect(enqueueCalls).toEqual([
+      { text: 'post-clear follow-up', expectedClearBoundaryMs: appliedBoundary },
+    ]);
+  });
+
+  it('removes restored pre-clear window system cards when a late uncertain clear is acknowledged', async () => {
+    makerChatStore.insertSystemCard(
+      sessionId,
+      'orca-team-enable',
+      { teamId: 'team-1' },
+      {
+        clientId: 'card-pre-clear',
+        createdAt: new Date(BASE_TIME_MS - 1_000).toISOString(),
+      },
+    );
+    expect(makerChatStore.getSnapshot(sessionId).messages.map((m) => m.clientId)).toContain(
+      'card-pre-clear',
+    );
+
+    hangNextClearAndApply = true;
+    const clearPromise = makerChatStore.clearSession(sessionId);
+    setOnline(false);
+    await vi.advanceTimersByTimeAsync(600);
+    await clearPromise;
+
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(toastWarning).toHaveBeenCalledTimes(1);
+    expect(makerChatStore.getSnapshot(sessionId).messages.map((m) => m.clientId)).toContain(
+      'card-pre-clear',
+    );
+
+    setOnline(true);
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    makerChatStore.reloadMessages(sessionId);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(makerChatStore.getSnapshot(sessionId).messages.map((m) => m.clientId)).not.toContain(
+      'card-pre-clear',
+    );
+  });
+
+  it('does not restore stale isRunning liveness when a running remote session rolls back an expired /clear', async () => {
+    const emitStatus = (data: Record<string, unknown>) => {
+      for (const listener of remotePushListeners) {
+        listener(
+          {
+            deviceId: DEVICE_ID,
+            channel: 'maker:event',
+            payload: {
+              sessionId,
+              event: {
+                type: 'status',
+                source: 'claude-code',
+                data,
+              },
+            },
+          },
+          OWNER,
+        );
+      }
+    };
+    emitStatus({ status: 'Working...', isRunning: true });
+    emitStatus({
+      status: 'Working...',
+      isRunning: true,
+      tokenUsage: 120,
+      costUsd: 0.05,
+      contextTokens: 500,
+      contextWindow: 200_000,
+    });
+    expect(makerChatStore.getSnapshot(sessionId).agentStatus.isRunning).toBe(true);
+    expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenUsage).toBe(120);
+
+    hangNextClearAndApply = true;
+    const clearPromise = makerChatStore.clearSession(sessionId);
+    setOnline(false);
+    await vi.advanceTimersByTimeAsync(600);
+    await clearPromise;
+
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(toastWarning).toHaveBeenCalledTimes(1);
+
+    const rolledBack = makerChatStore.getSnapshot(sessionId).agentStatus;
+    expect(rolledBack.isRunning).toBe(false);
+    expect(rolledBack.status).toBe('');
+    expect(rolledBack.startedAt).toBeNull();
+    expect(rolledBack.tokenUsage).toBe(120);
+    expect(rolledBack.costUsd).toBe(0.05);
+
+    setOnline(true);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(makerChatStore.getSnapshot(sessionId).agentStatus.isRunning).toBe(false);
+  });
 });

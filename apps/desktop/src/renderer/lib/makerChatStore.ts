@@ -1237,7 +1237,12 @@ function captureRemoteClearRollbackSnapshot(
     oldestMessageId: state.oldestMessageId,
     historyLoaded: state.historyLoaded,
     sdkSessionId: state.sdkSessionId,
-    agentStatus: { ...state.agentStatus },
+    agentStatus: {
+      ...state.agentStatus,
+      status: '',
+      isRunning: false,
+      startedAt: null,
+    },
     pendingQueue: state.pendingQueue.filter(
       (item) => !item.isPendingEnqueue && !item.remoteDelivery,
     ),
@@ -1260,6 +1265,8 @@ function abandonExpiredRemoteClearFence(
       clearBoundaryBeforeRequest: fence.clearBoundaryBeforeRequest,
       clearGeneration: fence.clearGeneration,
     });
+    supersedeInputProjectionRequests(sessionId);
+    remoteInputProjectionRequests.delete(sessionId);
     remoteInputProjectionProbeStateBySession.delete(sessionId);
     for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
       if (
@@ -3721,6 +3728,16 @@ function observeRemoteInputClearBoundary(
           record.clearBoundaryProbeCompleted = true;
           record.forceClearBoundaryProbe = false;
         }
+      }
+      const cards = windowSystemCards.get(sessionId);
+      if (cards) {
+        for (const [cardId, card] of cards) {
+          const createdAtMs = Date.parse(card.createdAt ?? '');
+          if (Number.isFinite(createdAtMs) && createdAtMs <= normalized) {
+            cards.delete(cardId);
+          }
+        }
+        if (cards.size === 0) windowSystemCards.delete(sessionId);
       }
       if (sessions.has(sessionId)) {
         setState(sessionId, (s) => {
