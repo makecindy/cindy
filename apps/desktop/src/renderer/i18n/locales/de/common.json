@@ -21080,6 +21080,13 @@
       "enablePlugin": "Plugin aktivieren",
       "dismissTitle": "Hinweis auf früheren Fehler schließen"
     },
+    "recoveredWorktree": {
+      "status": "Projekt schreibgeschützt",
+      "notice": "Der bisherige Worktree wurde entfernt. Der Projektordner ist schreibgeschützt. Für Änderungen erstellt Cindy einen neuen Worktree.",
+      "dismiss": "Verstanden",
+      "create": "Jetzt neuen Worktree erstellen",
+      "failed": "Der Worktree konnte nicht erstellt werden. Das Projekt bleibt schreibgeschützt. Versuche es erneut."
+    },
     "worktreeCheckoutPending": "Checkout für {{workspace}} steht aus. Erst dabei wird der Branch {{branch}} erstellt. Der schreibgeschützte Snapshot beschränkt Plugin-Aufrufe und externe Zugriffe und blockiert Desktop-Aktionen. Bitte Cindy, den Checkout durchzuführen und hier fortzufahren. Fehlende Tools allein geben keinen Aufschluss über Plugin-Installation, Berechtigungen oder Gateway-Status.",
     "worktreeCheckoutRecovery": "Für externe Abfragen per SSH oder mit anderen Tools fordere in dieser Aufgabe eine isolierte Kopie an und bestätige den Checkout. Die Aufgabenberechtigungen gelten weiterhin.",
     "worktreeCheckoutInsert": "Checkout-Anfrage einfügen",

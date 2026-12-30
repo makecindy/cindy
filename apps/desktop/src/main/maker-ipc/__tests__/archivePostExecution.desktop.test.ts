@@ -121,6 +121,7 @@ async function createDesktopArchiveFixture(options: {
         isCindyMakeWorktreePath: () => false,
         assertCindyMakeWorkspace: async () => {},
         getManagedWorktreeBasePath: () => options.managedWorktreeBase!,
+        reserveRecoveredProject: async () => false,
         getManagedWorktreeReadinessForSession: async (id, dir) =>
           options.onManagedWorktreeCheck ? options.onManagedWorktreeCheck(id, dir) : 'ready',
         ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' as const }),

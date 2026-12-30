@@ -22,6 +22,7 @@ import {
   findSimilarWorkingDirectory, mkdirWorkingDirectory, realpathWorkingDirectory, runBoundedWorkdirOperation, statWorkingDirectory,
 } from '../../../desktop/src/main/workdir-probe-host/index.ts';
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
+import { recoveredProjectGeneration, reserveRecoveredProject, type ProjectBinding } from '../../../desktop/src/main/worktree/recoveredProjectCore.js';
 import { hasRecordedRecovery } from '../../../desktop/src/main/worktree/recycleRecordCore.js';
 import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
 import { readHostWorktreeRecycleRecords } from './worktree-restore-status.js';
@@ -72,7 +73,7 @@ export function hostSchedulerWorkingDirectoryPorts(
 export function createHostWorkingDirectory(deps: {
   stat?: Stat;
   readBoundWorkingDir(sessionId: string): Promise<readonly (string | null)[]>;
-  readSessionWorktreeMeta?(sessionId: string): Promise<ExternalWorktreeSessionMeta | null | undefined>;
+  readSessionWorktreeMeta?(sessionId: string): Promise<(ExternalWorktreeSessionMeta & ProjectBinding) | null | undefined>;
   listActiveSessions(): { id: string; workDir: string; remoteHostId?: string | null }[];
   isCurrent?: () => boolean;
   isProfileHeld?: () => boolean;
@@ -122,6 +123,9 @@ export function createHostWorkingDirectory(deps: {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support managed product tasks');
     },
     getManagedWorktreeBasePath,
+    reserveRecoveredProject: (id, dir, kind) => reserveRecoveredProject(id, dir, kind, async () => deps.readSessionWorktreeMeta?.(id), () => {
+      if (!canWriteNow()) throw new Error('Working directory recovery admission lost');
+    }),
     getManagedWorktreeReadinessForSession: async (sessionId, workingDir) => {
       const normalized = path.resolve(workingDir);
       const baseRepo = getManagedWorktreeBasePath(normalized.replace(/\\/g, '/'));
@@ -161,6 +165,7 @@ export function createHostWorkingDirectory(deps: {
   }));
   return {
     checkWorkDirExists,
+    recoveredProjectGeneration,
     statDirectory: stat,
     isCindyMakeWorktreePath: (dir: string) => isCindyMakeManagedWorktreePath(getUserDataDir(), dir),
     isWorkingDirectoryFallback: (sessionId: string, dir: string) => recovery.isFallback(sessionId, dir),

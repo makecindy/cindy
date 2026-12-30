@@ -317,7 +317,7 @@ async function boundedUnownedWorktreeStatState(
   }
 }
 
-async function confirmedMissingWorktree(worktreePath: string, probeScope: string): Promise<boolean> {
+async function confirmedMissingWorktree(sessionId: string, worktreePath: string, probeScope: string): Promise<boolean> {
   try {
     const statResult = await runBoundedWorkdirOperation(
       worktreePath,
@@ -341,7 +341,9 @@ async function confirmedMissingWorktree(worktreePath: string, probeScope: string
   try {
     const { stdout } = await gitExec(['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin'], parsed.baseRepo);
     const refs = new Set(stdout.trim().split(/\r?\n/));
-    return getManagedWorktreeBranchCandidates(parsed.name).every((branch) =>
+    const registered = store.get(sessionId);
+    const name = registered?.name && pathKey(registered.path) === pathKey(worktreePath) ? registered.name : parsed.name;
+    return getManagedWorktreeBranchCandidates(name).every((branch) =>
       !refs.has(localBranchRef(branch)) && !refs.has(originBranchRef(branch)));
   } catch {
     return false;
@@ -370,7 +372,7 @@ async function ensureOwnedWorktreeReady(
     const result = await restoring.result;
     noteAutoRestoreOutcome(ownerSessionId, result);
     if (!result.ok || result.snapshotApplied === false) {
-      return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath, probeScope) ? 'gone' : 'retry';
+      return result.reason === 'gone' && await confirmedMissingWorktree(ownerSessionId, worktreePath, probeScope) ? 'gone' : 'retry';
     }
     const ready = await markSendReadyIfMutationStable(
       ownerSessionId,
@@ -411,7 +413,7 @@ async function ensureOwnedWorktreeReady(
   const result = await restore;
   noteAutoRestoreOutcome(ownerSessionId, result);
   if (!result.ok || result.snapshotApplied === false) {
-    return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath, probeScope) ? 'gone' : 'retry';
+    return result.reason === 'gone' && await confirmedMissingWorktree(ownerSessionId, worktreePath, probeScope) ? 'gone' : 'retry';
   }
   const ready = await markSendReadyIfMutationStable(
     ownerSessionId,

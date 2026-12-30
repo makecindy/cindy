@@ -659,7 +659,7 @@ interface ChatInputProps {
   allowManagedSourceSwitch?: boolean;
   silentSwitchTarget?: AgentKind;
   sessionOrcaRole?: string | null;
-  readOnlySnapshot?: boolean;
+  readOnlySnapshot?: boolean | 'project';
   sessionOrcaRemoteWorker?: boolean;
   initialWorkingDir?: string | null;
   remoteHostId?: string | null;

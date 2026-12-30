@@ -30,6 +30,7 @@ sources:
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
+  - "apps/desktop/src/main/worktree/recoveredProjectCore.ts"
   - "apps/desktop/src/main/worktree/WorktreeManager.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -106,8 +107,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+verified: 2026-12-30
+verifiedRevision: 7b0c8fa967e052034b1e65464fd77a2177953176
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -153,7 +154,15 @@ The desktop and mobile apps each remember your choice for the project. For remot
 
 With automatic cleanup enabled, an idle worktree used by one session may hibernate after the selected period. Cindy keeps copies with uncommitted changes, active or queued work, pending replies, automations or other sessions using them. It also skips large file backups that would leave little space to reclaim. Send another message to restore the copy.
 
-**Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry. If an archived session had handed work to another session on the same computer, Cindy restores it when the result comes back, handles the result quietly, and archives it again. It stays in the list if something needs your attention.
+**Done** archives ordinary sessions. Open an archived session and send a message to resume it. Cindy tries to restore the workspace first. If Cindy can’t verify its status yet, follow the recovery prompt and retry.
+
+If Cindy can’t restore a removed local worktree, you can keep chatting in the same Claude Code, Codex, or Pi session. When you next send a message, the desktop app shows **Read-only project**. You can ask Cindy to inspect the current files in the main project folder, including uncommitted changes. Changes lost with the old worktree aren’t recovered.
+
+While a shared task is in **Read-only project** mode, only the task owner can ask Cindy to read the main folder or create a new worktree. For guests, Cindy reads project files from the Git commit pinned when the conversation resumed.
+
+Choose **Got it** to dismiss the notice and keep asking questions. Cindy requests a new worktree when you need to edit, build, or test. You can also choose **Create new worktree now**. The new worktree starts at the Git commit checked out in the main folder when the conversation resumed. It doesn’t include uncommitted changes from that folder. If creation fails, you can still read the project and retry from the notice.
+
+If an archived session had handed work to another session on the same computer, Cindy restores it when the result comes back, handles the result quietly, and archives it again. It stays in the list if something needs your attention.
 
 If an automation attached to a session will run again within 10 minutes, a new result first stays in **Working** in the inbox. The session moves to **Pending** if that run does not start on time. If a run fails or needs your answer, the session moves to **Pending** right away.
 

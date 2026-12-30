@@ -1,6 +1,7 @@
 import { ReservationConflictError, WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import {
   AUTO_REVIEW_SOURCE_CONTENT,
+  TurnDispatchRejectedError,
   type AgentSessionHandle,
   type SendOptions,
   type StartSessionOptions,
@@ -12,6 +13,12 @@ import { ERROR_DRAIN_COMPLETE, isTerminalAgentErrorEvent, type AgentEvent, type 
 import { SNAPSHOT_TASK_ACTIONS } from './snapshot-checkout-text.js';
 
 type ProjectQuery = NonNullable<StartSessionOptions['imProjectQuery']>;
+
+export function assertRecoveredProjectOwner(snapshot: NonNullable<ProjectQuery['snapshot']>): void {
+  if (snapshot.recoveredProject?.root && snapshot.isOwnerTurn?.() !== true) {
+    throw new TurnDispatchRejectedError('Reading the current project requires the task owner');
+  }
+}
 
 function withNote(message: UserMessage, note: string): UserMessage {
   return {
@@ -46,12 +53,19 @@ export function withProjectCheckout(
     pi: () => false,
     acp: () => false,
   });
-  const note = 'The project is pinned to Git commit ' + snapshot.commit +
+  const readNote = snapshot.recoveredProject?.root
+    ? 'The old worktree was removed. You may read the current files in the project directory ' +
+      JSON.stringify(snapshot.recoveredProject.root) + ' using the scoped read tools. Do not change that directory. ' +
+      'Snapshot queries and the new isolated checkout use commit ' + snapshot.commit +
+      ', without uncommitted changes. Do not assume the old worktree or its changes are available. '
+    : 'The project is pinned to Git commit ' + snapshot.commit +
     '. Use cindy_project_query with snapshot_list, snapshot_read or snapshot_search to inspect this commit. ' +
     'Use snapshot_log for local history, snapshot_show for changed files and snapshot_branches for containing local branches. ' +
     'These three accept optional sha (full lowercase hash of this commit or an ancestor). ' +
-    'Files are not checked out yet. Read files only at the pinned commit. Do not inspect a parent directory. ' +
-    'For ' + SNAPSHOT_TASK_ACTIONS + ', call cindy_request_worktree. ' +
+    'Files are not checked out yet. Read files only at the pinned commit. Do not inspect a parent directory. ';
+  const note = snapshot.recoveredProject && !snapshot.recoveredProject.root
+    ? readNote + 'Only the task owner can request an isolated checkout.'
+    : readNote + 'For ' + SNAPSHOT_TASK_ACTIONS + ', call cindy_request_worktree. ' +
     'For requested plugin or web queries, try approved project queries first. If unavailable, follow the checkout tool description. Never bypass a denial. ' +
     (supportsExternalReadCheckout
       ? 'For a user-requested external read, try project queries first. Only if they cannot perform that read, call cindy_request_worktree with purpose external_read. ' +
@@ -394,6 +408,7 @@ export function withProjectCheckout(
           await target.send(message, opts);
           return;
         }
+        assertRecoveredProjectOwner(snapshot);
         clearPendingContinuation();
         query.requested = false;
         pending = { message, opts, abort: new AbortController() };
@@ -407,6 +422,12 @@ export function withProjectCheckout(
       };
       const checkoutTransitionActive = isCheckoutInProgress() || reopening || reopenMode !== null;
       if (key === 'steer' && checkoutTransitionActive) return async () => { throw new Error('Project checkout in progress'); };
+      if (key === 'steer' && snapshot.recoveredProject?.root && !snapshot.activated) {
+        return async (message: UserMessage, opts?: SendOptions) => {
+          assertRecoveredProjectOwner(snapshot);
+          await current.steer(message, opts);
+        };
+      }
       if (key === 'requestGracefulStop' && checkoutTransitionActive) return async () => {
         pending?.abort.abort();
         activeReopenAbort?.abort();

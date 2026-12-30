@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Session, SessionStatus } from '@cindy/maker-core';
 
-import { isSharedGuestTurnActive, markSharedGuestSteer, withSharedGuestTurn } from '../sharedGuestTurnRegistry.js';
+import { isSharedGuestInput, isSharedGuestTurnActive, markSharedGuestSteer, withSharedGuestInput, withSharedGuestTurn } from '../sharedGuestTurnRegistry.js';
 
 function createSession(id: string) {
   let generation = 1;
@@ -43,6 +43,22 @@ function acceptedGuestSend(mock: ReturnType<typeof createSession>) {
     return { accepted: true } as never;
   });
 }
+
+it('scopes guest startup to this send and drops inherited access flags on failure', async () => {
+  const finish = Promise.withResolvers<void>();
+  let lateRead: Promise<boolean> | undefined;
+  const during = withSharedGuestInput('one', async () => {
+    await Promise.resolve();
+    expect(isSharedGuestInput('one')).toBe(true);
+    expect(isSharedGuestInput('two')).toBe(false);
+    lateRead = finish.promise.then(() => isSharedGuestInput('one'));
+    throw new Error('startup failed');
+  });
+  expect(isSharedGuestInput('one')).toBe(false);
+  await expect(during).rejects.toThrow('startup failed');
+  finish.resolve();
+  await expect(lateRead).resolves.toBe(false);
+});
 
 describe('withSharedGuestTurn', () => {
   it('marks the session as a guest turn until the turn finishes', async () => {

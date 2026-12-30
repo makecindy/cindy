@@ -28,6 +28,7 @@ import { useMessageReadAloud } from '../bots/voice/useMessageReadAloud';
 import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudContext';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { isRecoveredProjectReservation } from '../../../shared/managedWorktreePaths';
 import { workingDirEquals } from '../../../shared/workingDir';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
 import {
@@ -7955,6 +7956,7 @@ function CCAgentSessionContent({
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
               <WorktreeCheckoutNotice
                 sessionId={sessionId}
+                busy={isStreaming || agentStatus.isRunning}
                 style={{ width: inputWidth }}
                 canRequestCheckout={readOnlySnapshot && !pluginEngineTask &&
                   (session?.agentKind === 'codex' || session?.agentKind === 'cc') &&
@@ -8250,7 +8252,8 @@ function CCAgentSessionContent({
                   initialProviderId={session?.providerId ?? null}
                   initialEffort={session?.effort}
                   initialPermissionMode={session?.permissionMode}
-                  readOnlySnapshot={readOnlySnapshot && !pluginEngineTask}
+                  readOnlySnapshot={readOnlySnapshot && !pluginEngineTask &&
+                    (isRecoveredProjectReservation(registeredWorktree) ? 'project' : true)}
                   localAppToolPolicy={session?.localAppToolPolicy}
                   planModeEnabled={planModeEnabled}
                   onPlanModeChange={

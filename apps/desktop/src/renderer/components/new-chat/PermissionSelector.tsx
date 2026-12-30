@@ -38,7 +38,7 @@ interface PermissionSelectorProps {
   vendorKey?: 'cc' | 'codex' | 'pi';
   deviceId?: string;
   disabled?: boolean;
-  readOnlySnapshot?: boolean;
+  readOnlySnapshot?: boolean | 'project';
   dense?: boolean;
   iconOnly?: boolean;
   visualVariant?: 'default' | 'create-agent';
@@ -270,7 +270,7 @@ export function PermissionSelector({
 
   const snapshotStatus = readOnlySnapshot && (
     <span className="shrink-0 whitespace-nowrap text-12 text-[var(--text-secondary)]">
-      {t('newChat.permissionSelector.readOnlySnapshot')}
+      {readOnlySnapshot === 'project' ? t('chat.recoveredWorktree.status') : t('newChat.permissionSelector.readOnlySnapshot')}
     </span>
   );
   const snapshotDescription = readOnlySnapshot && (

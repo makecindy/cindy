@@ -902,6 +902,7 @@ import {
   scheduleWorktreeRecycleForStatusChange,
   setSessionRuntimeCleanup,
 } from '../localDb/ipc/sessions.js';
+import { readProjectBinding, recoveredProjectGeneration, reserveRecoveredProject } from '../worktree/recoveredProjectCore.js';
 import { createSessionOptionsReconciler } from './sessionOptionsReconciler.js';
 import { readSessionSource } from '../localDb/sessionDispatchSnapshot.js';
 import { persistProviderGroupRouteRow, readLatestAgentSwitchAttribution } from '../localDb/agentSwitchRows.js';
@@ -25301,6 +25302,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await ensureRemoteReadyForSessionStart(params);
     },
     checkWorkDirExists,
+    recoveredProjectGeneration,
     resolveRecoveredWorkingDir: (sessionId, dir) => workingDirectoryRecovery.resolve(sessionId, dir),
     statDirectory: (dir) => statWorkingDirectory(dir),
     isPersistedWorktreeFallback: (dir) => dialogueWorkspaceRoots().some((root) =>
@@ -31221,6 +31223,9 @@ const checkWorkDirExists = createWorkingDirectoryPreflight({
   isCindyMakeWorktreePath: isCindyMakeManagedWorktreePath,
   assertCindyMakeWorkspace,
   getManagedWorktreeBasePath,
+  reserveRecoveredProject: (id, dir, kind) => reserveRecoveredProject(id, dir, kind, () => readProjectBinding(id), () => {
+    if (isAppSessionBoundaryPending()) throw new Error('Account is changing');
+  }),
   getManagedWorktreeReadinessForSession: (sessionId, dir) => getManagedWorktreeReadinessForSession(sessionId, dir),
   ensureAttachedWorktreeReadyForSession: (sessionId, dir) => ensureAttachedWorktreeReadyForSession(sessionId, dir),
   findSimilarDirOnDisk,

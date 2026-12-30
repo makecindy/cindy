@@ -22,7 +22,7 @@ import { makerTaskProjectionsIpcBindings } from '../ipc-bindings/maker-task-proj
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { requiresNativeOwnerEvent } from '../assembly/native-owner-events.ts';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -101,6 +101,7 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { buildDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.ts';
+import { worktreeConversationFallbackDir } from '../../../desktop/src/main/maker-ipc/workingDirectoryRecovery.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
@@ -8368,18 +8369,19 @@ test('a send to a task whose directory was in another owner\'s namespace does no
   assert.equal(h.maker.getSession('other-owner-dir') ?? null, null, 'no Agent started');
 });
 
-for (const readiness of ['ready', 'gone']) {
-  test('archived ordinary task with removed worktree resumes only after host restoration: ' + readiness, async t => {
+for (const readiness of ['ready', 'retry', 'gone']) {
+  test('archived ordinary task with removed worktree checks restoration before sending: ' + readiness, async t => {
     signInUnitOwner();
     const id = 'resume-archived-' + readiness;
-    const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-archive-'));
+    const repo = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'cindy-host-archive-')));
     t.after(() => rmSync(repo, { recursive: true, force: true }));
     const worktree = path.join(repo, '.cindy-worktrees', id);
+    const fallback = worktreeConversationFallbackDir(ownerScopedPath('dialogues'), id, worktree);
     let status = 'archived';
     const restored = [];
     const h = createHarness({
       statDirectory: undefined,
-      readSession: async () => ({ id, status, agentKind: 'claude-code', model: 'm', workingDir: worktree,
+      readSession: async () => ({ id, status, agentKind: 'claude-code', model: 'm', projectDir: repo, workingDir: worktree,
         worktreePath: worktree, providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
       restoreArchivedSessionForSend: async sessionId => { assert.equal(sessionId, id); status = 'active'; },
       restoreManagedWorktree: async (sessionId, directory) => {
@@ -8387,7 +8389,24 @@ for (const readiness of ['ready', 'gone']) {
         if (readiness === 'ready') mkdirSync(worktree, { recursive: true });
         return readiness;
       },
+      ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     });
+    if (readiness === 'gone') {
+      const { execFileSync } = await import('node:child_process');
+      const { createHostWorktreeLifecycle } = await import('./worktree-lifecycle.ts');
+      const { prepareProjectCheckout } = await import('../../../desktop/src/main/worktree/projectCheckoutCore.ts');
+      createHostWorktreeLifecycle(unitProfile);
+      const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
+      git('init', '-q', '-b', 'main');
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--no-gpg-sign', '--allow-empty', '-qm', 'initial');
+      const open = h.maker.createSession.bind(h.maker);
+      h.maker.createSession = async opts => {
+        await prepareProjectCheckout(id, opts, () => {});
+        const session = await open(opts);
+        session.imProjectQuery = opts.imProjectQuery;
+        return session;
+      };
+    }
     t.after(() => h.queue.dispose());
     await h.queue.enqueue(id, { clientId: 'continue-1', text: 'keep the input' }, undefined, {});
     await waitFor(() => h.maker.getSession(id)?.sent.length || h.queue.projection(id).error);
@@ -8395,15 +8414,30 @@ for (const readiness of ['ready', 'gone']) {
     if (readiness === 'ready') {
       assert.equal(h.maker.getSession(id)?.workDir, worktree);
       assert.equal(h.maker.getSession(id)?.sent.length, 1);
+      assert.equal(existsSync(fallback), false);
+    } else if (readiness === 'gone') {
+      const session = h.maker.getSession(id);
+      assert.equal(session?.workDir, worktree);
+      assert.equal(session.options.readOnlyTools, true);
+      assert.equal(session.imProjectQuery.snapshot.recoveredProject.root, repo);
+      assert.equal(existsSync(fallback), false);
+      assert.match(readFileSync(path.join(worktree, '.git'), 'utf8'), /^gitdir: \.cindy-pending-/);
+      assert.deepEqual(session.sent, ['keep the input']);
+      session.emit({ type: 'done', data: {} });
+      await enqueueUntilSent(h, id, { clientId: 'continue-2', text: 'follow up' }, 2);
+      assert.equal(h.maker.getSession(id), session);
+      assert.deepEqual(session.sent.slice(1), ['follow up']);
+      assert.equal(restored.length, 1);
     } else {
       assert.equal(h.maker.getSession(id) ?? null, null);
       assert.equal(existsSync(worktree), false);
+      assert.equal(existsSync(fallback), false);
       assert.match(JSON.stringify(h.queue.projection(id)), /keep the input/);
     }
   });
 }
 
-test('a send to a task whose managed worktree is gone fails at once without a recovery directory', async t => {
+test('a send without a managed worktree readiness result keeps the input without a recovery directory', async t => {
   const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-worktree-repo-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   const worktree = path.join(repo, '.cindy-worktrees', 'gone-tree');
@@ -8416,10 +8450,7 @@ test('a send to a task whose managed worktree is gone fails at once without a re
   assert.match(h.queue.projection('gone-tree').error, /working directory is missing for session gone-tree/);
   assert.equal(h.maker.getSession('gone-tree') ?? null, null, 'no Agent started');
   assert.equal(existsSync(worktree), false);
-  const dialogues = path.join(unitProfile, 'owners');
-  const recoveryDirs = existsSync(dialogues)
-    ? readdirSync(dialogues, { recursive: true }).filter(entry => String(entry).includes('worktree-recovery')) : [];
-  assert.deepEqual(recoveryDirs, [], 'no "unrestored worktree" recovery directory');
+  assert.equal(existsSync(worktreeConversationFallbackDir(ownerScopedPath('dialogues'), 'gone-tree', worktree)), false);
 });
 
 async function notesFixture(t) {

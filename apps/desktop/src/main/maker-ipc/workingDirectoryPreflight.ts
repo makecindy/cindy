@@ -17,6 +17,7 @@ export interface WorkingDirectoryPreflightDeps {
   isCindyMakeWorktreePath(userData: string, dir: string): boolean;
   assertCindyMakeWorkspace(userData: string, dir: string): Promise<unknown>;
   getManagedWorktreeBasePath(dir: string): string | null;
+  reserveRecoveredProject(sessionId: string, dir: string, agentKind: EngineKind | undefined): Promise<boolean>;
   getManagedWorktreeReadinessForSession(sessionId: string, dir: string): Promise<'ready' | 'gone' | 'retry'>;
   ensureAttachedWorktreeReadyForSession(sessionId: string, dir: string): Promise<AttachedWorktreeReadiness>;
   findSimilarDirOnDisk(dir: string): Promise<string | null>;
@@ -199,12 +200,24 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         log.debug('send: restored missing managed worktree', { sessionId, workingDir });
         return true;
       }
+      const managedWorktree = getManagedWorktreeBasePath(path.resolve(workingDir).replace(/\\/g, '/')) !== null;
+      if (!suppress && managedWorktree && restored === 'gone') {
+        const reserved = await deps.reserveRecoveredProject(sessionId, workingDir, agentKind).catch(error => {
+          workdirLog.warn('workdir project recovery failed', {
+            ...diagnosticContext, code: workdirDiagnosticErrorCode(error),
+          });
+          return false;
+        });
+        if (reserved) {
+          workdirLog.debug('workdir preflight recovered', { ...diagnosticContext, action: 'read-only-project' });
+          return true;
+        }
+      }
       let similar: string | null = null;
       const preferFallbackOnMissing = opts?.preferFallbackOnMissing === true;
       if (
         !suppress &&
-        errorCode === 'ENOENT' &&
-        getManagedWorktreeBasePath(path.resolve(workingDir).replace(/\\/g, '/')) === null &&
+        !managedWorktree &&
         await (preferFallbackOnMissing
           ? workingDirectoryRecovery.recover(sessionId, workingDir, undefined, [], 'missing-directory')
           : workingDirectoryRecovery.recover(sessionId, workingDir, async () => {
@@ -235,8 +248,8 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
       }
       workdirLog.warn('workdir preflight blocked', {
         ...diagnosticContext, code: workdirDiagnosticErrorCode(error), reportedReason: 'not-exist',
-        recoveryEligible: errorCode === 'ENOENT',
-        managedWorktree: getManagedWorktreeBasePath(path.resolve(workingDir).replace(/\\/g, '/')) !== null,
+        recoveryEligible: !managedWorktree || restored === 'gone',
+        managedWorktree,
         similarPathFound: !!similar, elapsedMs: Date.now() - startedAt,
       });
       emitWorkDirMissingError(sessionId, workingDir, source, 'not-exist', similar);

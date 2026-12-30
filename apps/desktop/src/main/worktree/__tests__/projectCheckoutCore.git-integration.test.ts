@@ -16,7 +16,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { withProjectCheckout } from '../../../../../../packages/maker-core/src/agents/shared/project-checkout';
 import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSessionState';
-import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
+import { markSharedGuestSteer, withSharedGuestInput } from '../../maker-host/sharedGuestTurnRegistry';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import { isPersistedOrcaWorkerSessionSync, notePersistedOrcaWorkerSession, resetSessionFlagRegistryForTesting } from '../../localDb/sessionFlagRegistry';
@@ -32,7 +32,8 @@ import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { checkReservation } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
-import { prepareProjectCheckout } from '../projectCheckoutCore';
+import { checkoutRecoveredProject, prepareProjectCheckout } from '../projectCheckoutCore';
+import { recoveredProjectGeneration, reserveRecoveredProject } from '../recoveredProjectCore';
 import { createWorktree, discardPrecreatedWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
 import { GitExecError } from '../gitExec';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
@@ -147,6 +148,29 @@ async function reserve(onCheckout?: (sessionId: string) => void) {
   return { id, repo, meta, head, snapshot, request, options };
 }
 
+it('accepts case-only Windows differences across recovery bindings without accepting another checkout', async () => {
+  const { id, repo, meta } = await reserve();
+  const otherCase = repo.toUpperCase();
+  const dir = path.join(otherCase, '.cindy-worktrees', meta.name);
+  const row = { status: 'active', workingDir: meta.path, worktreePath: meta.path, projectDir: repo };
+  const recover = (patch = {}) => reserveRecoveredProject(id, dir, 'pi', async () => ({ ...row, ...patch }), guard);
+  const platform = vi.spyOn(process, 'platform', 'get');
+  try {
+    platform.mockReturnValue('linux');
+    expect(await recover()).toBe(false);
+    platform.mockReturnValue('win32');
+    expect(await recover({ workingDir: meta.path + '-other' })).toBe(false);
+    expect(await recover({ worktreePath: meta.path + '-other' })).toBe(false);
+    expect(await recover({ projectDir: repo + '-other' })).toBe(false);
+    expect(await recover()).toBe(true);
+    const opts = { workingDir: dir, agentKind: 'pi' } as CreateSessionOptions;
+    await prepareProjectCheckout(id, opts, guard);
+    expect(opts.imProjectQuery?.snapshot?.commit).toBe(meta.pendingCommit);
+  } finally {
+    platform.mockRestore();
+  }
+}, 30_000);
+
 it('withdraws access to the owner permission mode during a guest turn', async () => {
   const { id, snapshot } = await reserve();
   expect(snapshot.isOwnerTurn?.()).toBe(true);
@@ -155,6 +179,151 @@ it('withdraws access to the owner permission mode during a guest turn', async ()
     expect(snapshot.isOwnerTurn?.()).toBe(false);
   } finally { release(); }
   expect(snapshot.isOwnerTurn?.()).toBe(true);
+}, 30_000);
+
+it('only reuses a legacy managed path for the bound local owner', async () => {
+  const { id, repo } = await initProject();
+  const workingDir = path.join(repo, '.xdt-worktrees', 'removed');
+  const row = { status: 'active', workingDir, worktreePath: workingDir, projectDir: repo };
+  const reserve = (kind: string, patch = {}) =>
+    reserveRecoveredProject(id, workingDir, kind, async () => ({ ...row, ...patch }), guard);
+  expect(await reserve('acp')).toBe(false);
+  expect(await reserve('pi', { remoteHostId: 'ssh' })).toBe(false);
+  expect(await reserve('pi', { status: 'deleted' })).toBe(false);
+  await expect(fs.lstat(workingDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await reserve('pi')).toBe(true);
+  expect(await checkoutRecoveredProject(id, recoveredProjectGeneration(id), async () => row, guard)).toEqual({ ok: true });
+  expect(git(workingDir, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'HEAD'));
+}, 30_000);
+
+it('protects a recovered branch claimed after reservation and retries at the original legacy path', async () => {
+  const { id, repo } = await initProject();
+  const name = 'legacy-branch-length';
+  const workingDir = path.join(repo, '.xdt-worktrees', name);
+  const row = { status: 'active', workingDir, worktreePath: workingDir, projectDir: repo };
+  const original = 'cindy/' + name;
+  git(repo, 'branch', original);
+  expect(await reserveRecoveredProject(id, workingDir, 'codex', async () => row, guard)).toBe(true);
+  const generation = recoveredProjectGeneration(id);
+  const branch = original + '-2';
+  const meta = getForRead(id)!;
+  expect(meta).toMatchObject({ path: workingDir, branch });
+  await expect(checkReservation({ ...meta, recoveryKey: undefined })).rejects.toThrow('directory changed');
+  await expect(checkReservation({ ...meta, name: name + '-3' })).rejects.toThrow('directory changed');
+  const activate = () => checkoutRecoveredProject(id, generation, async () => row, guard);
+  git(repo, 'branch', branch);
+  await expect(activate()).rejects.toThrow('reservation changed');
+  await checkReservation(meta);
+  expect(git(repo, 'rev-parse', branch)).toBe(meta.pendingCommit);
+  git(repo, 'branch', '-m', branch, 'claimed');
+  expect(await activate()).toEqual({ ok: true });
+  expect(git(workingDir, 'branch', '--show-current')).toBe(branch);
+  expect(git(repo, 'rev-parse', original)).toBe(meta.pendingCommit);
+  expect(git(repo, 'rev-parse', 'claimed')).toBe(meta.pendingCommit);
+}, 30_000);
+
+it('restores Pi editing tools on a resumed local session only after manual recovery checkout', async () => {
+  const { id, repo } = await initProject();
+  const workingDir = path.join(repo, '.cindy-worktrees', 'manual-pi');
+  const row = { status: 'active', workingDir, projectDir: repo, worktreePath: workingDir };
+  const open = async (changes: Partial<CreateSessionOptions> = {}) => {
+    const opts = { workingDir, agentKind: 'pi', resumeSessionId: 'pi-history', ...changes } as CreateSessionOptions;
+    await prepareProjectCheckout(id, opts, guard);
+    return opts;
+  };
+  expect(await reserveRecoveredProject(id, workingDir, 'pi', async () => row, guard)).toBe(true);
+  const readOnly = await open();
+  expect(readOnly.readOnlyTools).toBe(true);
+  expect(readOnly.restoreWorktreeTools).toBeUndefined();
+  const generation = recoveredProjectGeneration(id);
+  expect(await checkoutRecoveredProject(id, generation, async () => row, guard)).toEqual({ ok: true });
+  for (const session of [await open(), await open()]) {
+    expect(session.restoreWorktreeTools).toBe(true);
+    expect(session.readOnlyTools).toBeUndefined();
+    expect(session.imProjectQuery).toBeUndefined();
+  }
+  for (const change of [
+    { workingDir: path.join(repo, '.cindy-worktrees', 'other') }, { remoteHostId: 'ssh' },
+    { agentDeviceId: 'device' }, { readOnlyTools: true }, { reviewMode: true }, { agentKind: 'codex' },
+    { resumeSessionId: undefined },
+  ] as const) {
+    expect((await open(change)).restoreWorktreeTools).toBeUndefined();
+  }
+  const release = markSharedGuestSteer({ id, instanceId: 'guest-turn' });
+  try {
+    expect((await open()).restoreWorktreeTools).toBeUndefined();
+  } finally { release(); }
+}, 30_000);
+
+it('keeps ordinary Pi tool selection when resuming an unrelated worktree', async () => {
+  const { id, meta, snapshot } = await reserve();
+  await snapshot.activate(new AbortController().signal);
+  const opts = { workingDir: meta.path, agentKind: 'pi', resumeSessionId: 'pi-history' } as CreateSessionOptions;
+  await prepareProjectCheckout(id, opts, guard);
+  expect(opts.restoreWorktreeTools).toBeUndefined();
+}, 30_000);
+
+it.each(['manual', 'automatic'] as const)('recovers a removed task in read-only mode before %s checkout', async mode => {
+  const { id, repo } = await initProject();
+  const created = await createWorktree({
+    sessionId: id, name: 'removed-task', sourceBranch: 'main', baseRepo: repo,
+  }, { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: guard });
+  if (!created.ok) throw new Error(created.error.message);
+  const { path: workingDir, branch } = created.meta;
+  git(repo, 'worktree', 'remove', workingDir);
+  git(repo, 'branch', '-D', branch);
+  await fs.writeFile(path.join(repo, 'project.txt'), 'unsaved edits');
+  const row = { status: 'active', workingDir, projectDir: repo, worktreePath: workingDir };
+  expect(await reserveRecoveredProject(id, workingDir, 'codex', async () => ({ ...row, projectDir: root }), guard)).toBe(false);
+  expect(await reserveRecoveredProject(id, workingDir, 'codex', async () => row, guard)).toBe(true);
+  const generation = recoveredProjectGeneration(id);
+  expect(generation).toBeTruthy();
+  expect(generation).not.toBe(created.meta.generation);
+  expect(await fs.readdir(workingDir)).toEqual(['.git']);
+  expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(workingDir);
+  expect(git(repo, 'branch', '--list', branch)).toBe('');
+  const open = async () => {
+    const opts = { workingDir, agentKind: 'codex' } as CreateSessionOptions;
+    await prepareProjectCheckout(id, opts, guard);
+    return opts;
+  };
+  const owner = await open();
+  await withSharedGuestInput(id, async () => {
+    const guest = await open();
+    const snapshot = guest.imProjectQuery!.snapshot!;
+    expect(guest.readOnlyTools).toBe(true);
+    expect(snapshot.recoveredProject).toEqual({ generation });
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow('requires the task owner');
+    expect(snapshot.isOwnerTurn?.()).toBe(false);
+    expect(owner.imProjectQuery?.snapshot?.isOwnerTurn?.()).toBe(false);
+    const result = JSON.parse(await snapshot.read('snapshot_read', { path: 'project.txt' }));
+    expect(result.items[0].text).toBe('original');
+    expect(await checkoutRecoveredProject(id, generation, async () => row, guard)).toEqual({ ok: false });
+  });
+  for (const opts of [owner, await open()]) {
+    expect(opts.readOnlyTools).toBe(true);
+    expect(opts.imProjectQuery?.snapshot?.isOwnerTurn?.()).toBe(true);
+    expect(opts.imProjectQuery?.snapshot?.recoveredProject).toEqual({ root: repo, generation });
+  }
+  expect(await checkoutRecoveredProject(id, created.meta.generation, async () => row, guard)).toEqual({ ok: false });
+  expect(await checkoutRecoveredProject(id, generation, async () => ({ ...row, workingDir: repo }), guard)).toEqual({ ok: false });
+  expect(await checkoutRecoveredProject(id, generation, async () => ({ ...row, projectDir: root }), guard)).toEqual({ ok: false });
+  expect(await checkoutRecoveredProject(id, generation, async () => ({ ...row, agentDeviceId: 'device' }), guard)).toEqual({ ok: false });
+  const conflict = path.join(workingDir, 'keep.txt');
+  await fs.writeFile(conflict, 'keep');
+  await expect(checkoutRecoveredProject(id, generation, async () => row, guard)).rejects.toThrow();
+  expect(await fs.readFile(conflict, 'utf8')).toBe('keep');
+  expect((await open()).readOnlyTools).toBe(true);
+  await fs.unlink(conflict);
+  if (mode === 'manual') expect(await checkoutRecoveredProject(id, generation, async () => row, guard)).toEqual({ ok: true });
+  else await (await open()).imProjectQuery!.snapshot!.activate(new AbortController().signal);
+  expect(recoveredProjectGeneration(id)).toBeUndefined();
+  expect((await open()).readOnlyTools).toBeUndefined();
+  expect(await checkoutRecoveredProject(id, generation, async () => row, guard)).toEqual({ ok: false });
+  expect(git(workingDir, 'branch', '--show-current')).toBe(branch);
+  expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
+  expect(await fs.readFile(path.join(workingDir, 'project.txt'), 'utf8')).toBe('original');
+  expect(await fs.readFile(path.join(repo, 'project.txt'), 'utf8')).toBe('unsaved edits');
 }, 30_000);
 
 it('reads the pinned project without a Git checkout until activation, even when the source moved', async () => {

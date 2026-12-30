@@ -1944,10 +1944,12 @@ setInterval(() => {}, 1000);
     await storage.create({ id: targetId, title: targetId, agentKind: 'pi',
       model: 'fixture-model', providerId: 'fixture-source', workDir: profile,
       sdkSessionId: `fixture-native-${targetId}` });
+    let initialPiSession;
     if (boundary !== 'send-lock') {
       await maker.createSession({ id: targetId, agentKind: 'pi',
-        model: 'fixture-model', providerId: 'fixture-source', workDir: profile });
-      assert.ok(maker.getSession(targetId), 'Pi runtime must be live before the fire');
+        model: 'fixture-model', providerId: 'fixture-source', workingDir: profile, permissionMode: 'ask' });
+      initialPiSession = maker.getSession(targetId);
+      assert.ok(initialPiSession, 'Pi runtime must be live before the fire');
       piSelectionBarrier = { sessionId: targetId, resume: Promise.withResolvers() };
     }
     const releaseLock = boundary === 'send-lock' ? await acquireSendToSessionLock(targetId) : () => {};
@@ -2057,6 +2059,9 @@ setInterval(() => {}, 1000);
         piSelectionBarrier = undefined;
         assert.deepEqual(await invoke('list-runs', plan.id, 5), [], 'a deferred Once has no visible run');
         retried = await invoke('run-now', plan.id);
+        if (boundary === 'live-pi') {
+          assert.equal(maker.getSession(targetId), initialPiSession, 'retry must reuse the live Pi session');
+        }
       }
       const runs = await invoke('list-runs', plan.id, 5);
       assert.deepEqual(runs.map(run => [run.id, run.status]), [[retried.runId, 'success']],

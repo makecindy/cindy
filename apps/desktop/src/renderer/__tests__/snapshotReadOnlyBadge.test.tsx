@@ -76,10 +76,13 @@ afterEach(() => {
 });
 
 it.each([
-  { agentKind: 'cc', platform: 'win32' },
-  { agentKind: 'codex', platform: 'linux' },
-  { agentKind: 'pi', platform: 'linux' },
-] as const)('shows the snapshot status and offers a checkout draft only for supported engines ($agentKind on $platform)', async ({ agentKind, platform }) => {
+  { agentKind: 'cc', platform: 'win32', recovered: false },
+  { agentKind: 'codex', platform: 'linux', recovered: false },
+  { agentKind: 'pi', platform: 'linux', recovered: false },
+  { agentKind: 'cc', platform: 'win32', recovered: true },
+  { agentKind: 'codex', platform: 'linux', recovered: true },
+  { agentKind: 'pi', platform: 'linux', recovered: true },
+] as const)('offers the matching checkout action for $agentKind on $platform (recovered: $recovered)', async ({ agentKind, platform, recovered }) => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('CSS', { escape: (value: string) => value });
@@ -94,6 +97,7 @@ it.each([
     sessionId: SESSION_ID, name: 'snap', path: windows ? 'C:\\repo\\.cindy-worktrees\\snap' : row.workingDir,
     baseRepo: windows ? 'C:\\repo' : '/repo',
     branch: 'cindy/snap', sourceBranch: 'main', createdAt: '2026-12-11T00:00:00Z', pendingCommit,
+    ...(recovered ? { generation: 'second', recoveryKey: 'recovered-project-second' } : {}),
   };
   const unsubscribe = () => () => {};
   vi.stubGlobal('electronAPI', {
@@ -151,6 +155,14 @@ it.each([
   await waitFor(() => {
     if (!document.querySelector('[contenteditable="true"]')) throw new Error('Waiting for the snapshot composer');
   });
+  if (recovered) {
+    expect(await screen.findByText('Read-only project')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Create new worktree now' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Insert checkout request' })).toBeNull();
+    expect(screen.queryByText('Read-only snapshot')).toBeNull();
+    return;
+  }
+  expect(screen.queryByRole('button', { name: 'Create new worktree now' })).toBeNull();
   expect(await screen.findByText('Read-only snapshot')).toBeTruthy();
   const insert = screen.queryByRole('button', { name: 'Insert checkout request' });
   if (agentKind === 'pi') {

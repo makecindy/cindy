@@ -130,13 +130,15 @@ import {
   isSharedGuestMemoryBlocked,
   isSharedGuestMemoryConfirmedForTurn,
 } from '../../maker-host/sharedGuestMemoryGuard.js';
-import { isSharedGuestTurnActive } from '../../maker-host/sharedGuestTurnRegistry.js';
+import { isSharedGuestInput, isSharedGuestTurnActive } from '../../maker-host/sharedGuestTurnRegistry.js';
+import { SHARED_TASK_REPLAY_AUTHOR } from '../sharedTaskReplay.js';
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import * as ownerContext from '../../ownerContext.js';
 import ts from 'typescript';
 import { createWorkingDirectoryRecovery } from '../workingDirectoryRecovery';
+import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths';
 import { createPreflightHarness, filesystemError } from './helpers/workingDirectoryPreflightHarness';
 import { createSharedReconnectFixture } from './helpers/sharedReconnectFixture';
 import { buildCindyMakeTaskNote } from '../../cindy-make/taskNote';
@@ -5455,9 +5457,12 @@ describe('maker SEND transaction', () => {
     expect(session.send).not.toHaveBeenCalled();
   });
 
-  it('rebuilds a live runtime in the persisted directory when the runtime cwd drifted', async () => {
-    const movedSession = createSession({ workDir: '/data/old-project' });
-    const rebuiltSession = createSession({ workDir: '/data/new-project' });
+  it.each([
+    { agentKind: 'codex', workDir: '/data/old-project' },
+    { agentKind: 'pi', workDir: undefined },
+  ] as const)('rebuilds a live $agentKind runtime in the persisted directory when its cwd is $workDir', async ({ agentKind, workDir }) => {
+    const movedSession = createSession({ agentKind, workDir });
+    const rebuiltSession = createSession({ agentKind, workDir: '/data/new-project' });
     const { deps } = createDeps({
       getSession: () => movedSession,
       readSessionWorkingDirFromDb: vi.fn(async () => '/data/new-project'),
@@ -5474,7 +5479,7 @@ describe('maker SEND transaction', () => {
     })).resolves.toMatchObject({ accepted: true });
 
     expect(deps.checkWorkDirExists).toHaveBeenNthCalledWith(
-      1, 'session-1', '/data/old-project', 'codex', null, { suppressMissingBroadcast: true },
+      1, 'session-1', workDir, agentKind, null, { suppressMissingBroadcast: true },
     );
     expect(deps.statDirectory).toHaveBeenCalledWith('/data/new-project');
     expect(deps.closeSession).toHaveBeenCalledOnce();
@@ -5774,12 +5779,25 @@ describe('maker SEND transaction', () => {
     if (!restored) expect(current!.send).toHaveBeenCalledWith(expect.stringContaining('still unavailable after restart'), expect.anything());
   });
 
-  it.each([false, true])('sends once after an unrestorable worktree falls back (live runtime: %s)', async (live) => {
+  it.each([false, true])('sends once through preflight after a managed worktree is gone (live runtime: %s)', async (live) => {
     const original = path.resolve('/repo/.cindy-worktrees/missing');
-    const fallback = path.resolve('/owned/dialogues/task');
-    const recovery = createWorkingDirectoryRecovery({
-      stat: vi.fn(async () => ({ isDirectory: () => true })), mkdir: vi.fn(),
-    }, async () => fallback);
+    const allocate = vi.fn(async () => '/unexpected');
+    const h = createPreflightHarness(allocate);
+    const { recovery } = h;
+    let reserved = false;
+    let generation: string | undefined;
+    h.deps.getManagedWorktreeBasePath = getManagedWorktreeBasePath;
+    h.deps.reserveRecoveredProject = vi.fn(async () => {
+      reserved = true;
+      generation = 'new-reservation';
+      return true;
+    });
+    h.deps.getManagedWorktreeReadinessForSession = vi.fn(async () => reserved ? 'ready' as const : 'gone' as const);
+    h.io.stat.mockImplementation(async dir => {
+      expect(dir).toBe(original);
+      if (!reserved) throw filesystemError('ENOENT');
+      return h.directoryStat;
+    });
     let current = live ? createSession({ workDir: original }) : undefined;
     const old = current;
     const persisted = { workingDir: original, worktreePath: original, resumeSessionId: 'native-history', model: 'gpt-5.4' };
@@ -5787,14 +5805,18 @@ describe('maker SEND transaction', () => {
       getSession: () => current,
       readSessionWorkingDirFromDb: async () => persisted.workingDir,
       readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', ...persisted }),
-      checkWorkDirExists: async (id, dir) => recovery.isFallback(id, dir!)
-        ? recovery.recover(id, dir!)
-        : recovery.recover(id, dir!, undefined, [], 'unrestored-worktree'),
+      checkWorkDirExists: createWorkingDirectoryPreflight(h.deps),
+      recoveredProjectGeneration: () => generation,
       resolveRecoveredWorkingDir: (id, dir) => recovery.resolve(id, dir),
       peekWorkingDirectoryRecoveryNote: (id, dir) => recovery.peek(id, dir),
       consumeWorkingDirectoryRecoveryNote: (id, note) => recovery.consume(id, note),
       bootstrapSession: vi.fn(async (opts) => {
-        current = createSession({ workDir: opts.workingDir });
+        current = createSession({
+          workDir: opts.workingDir,
+          imProjectQuery: generation ? { requested: false, snapshot: {
+            recoveredProject: { root: '/repo', generation }, commit: 'a'.repeat(40), activate: vi.fn(), read: vi.fn(),
+          } } : undefined,
+        });
         return { session: current, didInjectOrcaInstructions: false, didInjectProjectContext: false };
       }),
     });
@@ -5803,17 +5825,29 @@ describe('maker SEND transaction', () => {
       agentKind: 'codex', ...persisted,
     })).resolves.toMatchObject({ accepted: true });
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
-      workingDir: fallback, resumeSessionId: 'native-history',
+      workingDir: original, resumeSessionId: 'native-history',
     }));
+    expect(h.deps.reserveRecoveredProject).toHaveBeenCalledExactlyOnceWith('session-1', original, 'codex');
+    expect(allocate).not.toHaveBeenCalled();
+    expect(h.io.mkdir).not.toHaveBeenCalled();
+    expect(h.emitMissing).not.toHaveBeenCalled();
     if (old) expect(old.send).not.toHaveBeenCalled();
     expect(current!.send).toHaveBeenCalledOnce();
-    expect(current!.send).toHaveBeenCalledWith(expect.stringContaining('could not restore'), expect.anything());
+    expect(current!.send).toHaveBeenCalledWith('continue', expect.anything());
     expect(recovery.peek('session-1')).toBeNull();
     expect(persisted.workingDir).toBe(original);
     expect(persisted.worktreePath).toBe(original);
-    await transaction.sendToAgentAccepted('session-1', 'next');
+    await expect(transaction.sendToAgentAccepted('session-1', 'next')).resolves.toMatchObject({ accepted: true });
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
     expect(current!.send).toHaveBeenCalledTimes(2);
+    expect(current!.send).toHaveBeenLastCalledWith('next', expect.anything());
+    const readOnly = current;
+    generation = undefined;
+    await expect(transaction.sendToAgentAccepted('session-1', 'after checkout')).resolves.toMatchObject({ accepted: true });
+    expect(deps.bootstrapSession).toHaveBeenCalledTimes(2);
+    expect(readOnly!.send).toHaveBeenCalledTimes(2);
+    expect(current!.send).toHaveBeenCalledExactlyOnceWith('after checkout', expect.anything());
+    expect(allocate).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('threads preferFallbackOnMissing to checkWorkDirExists for scheduled sends (live runtime: %s)', async (live) => {
@@ -6384,7 +6418,7 @@ describe('maker SEND transaction', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
   });
 
-  it.each(['ready', 'gone'] as const)('checks a removed worktree after unarchiving and before dispatch: %s', async readiness => {
+  it.each(['ready', 'retry', 'gone'] as const)('checks a removed worktree after unarchiving without a fallback allocator: %s', async readiness => {
     const h = createPreflightHarness();
     const dir = '/repo/.cindy-worktrees/original';
     const id = 'archived-local-task';
@@ -6407,7 +6441,11 @@ describe('maker SEND transaction', () => {
       id, agentKind: 'codex', model: 'gpt-5.4', workingDir: dir,
     });
     expect(h.deps.getManagedWorktreeReadinessForSession).toHaveBeenCalledWith(id, dir);
-    expect(h.recover).not.toHaveBeenCalled();
+    if (readiness === 'gone') {
+      expect(h.deps.reserveRecoveredProject).toHaveBeenCalledExactlyOnceWith(id, dir, 'codex');
+    } else {
+      expect(h.recover).not.toHaveBeenCalled();
+    }
     if (readiness === 'ready') {
       expect(result.accepted).toBe(true);
       expect(restored.send).toHaveBeenCalledOnce();
@@ -8095,6 +8133,64 @@ describe('message source notes', () => {
     );
     expect(persistedMeta(deps).sourcePlugin).toEqual({ pluginId: 'gh-1', name: 'Reviewer' });
     expect(persistedMeta(deps)).not.toHaveProperty('origin');
+  });
+
+  it.each(['pi', 'claude-code', 'codex'] as const)('refreshes recovered %s access for guest input, replay and the returning owner', async agentKind => {
+    const { forgetNotedChannelSessionsForTest, noteSessionStartAccountIndex } = await import('../../im/shared/channelSessionLanes.js');
+    const id = 'shared-recovery-' + agentKind;
+    await noteSessionStartAccountIndex(id, false, { shared: true });
+    const root = path.resolve('/repo');
+    const workDir = path.join(root, '.cindy-worktrees', 'removed');
+    const author = { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: id };
+    const opts = { id, agentKind, workingDir: workDir, model: 'test-model', resumeSessionId: 'native' };
+    let generation: string | undefined = 'reserved';
+    const launch = () => createSession({
+      id, agentKind, workDir,
+      imProjectQuery: generation ? {
+        requested: false, invoke: vi.fn(),
+        snapshot: {
+          commit: 'a'.repeat(40), read: vi.fn(), activate: vi.fn(),
+          recoveredProject: { generation, ...(!isSharedGuestInput(id) ? { root } : {}) },
+        },
+      } : undefined,
+    });
+    const owner = launch();
+    let current = owner;
+    const { deps } = createDeps({
+      getSession: () => current,
+      readSessionWorkingDirFromDb: async () => workDir,
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ ...opts }),
+      recoveredProjectGeneration: () => generation,
+      bootstrapSession: vi.fn(async () => {
+        current = launch();
+        return { session: current, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+    });
+    const tx = createMakerSendTransaction(deps);
+    try {
+      await expect(tx.sendToAgentAccepted(id, 'Guest', undefined, {
+        persistUserMessage: { clientId: 'guest-1', content: 'Guest', sharedTaskAuthor: author },
+      })).resolves.toMatchObject({ accepted: true });
+      const guest = current;
+      expect(owner.send).not.toHaveBeenCalled();
+      expect(guest.imProjectQuery?.snapshot?.recoveredProject).toEqual({ generation });
+      expect(isSharedGuestInput(id)).toBe(false);
+      await expect(tx.sendToAgentAccepted(id, 'Replay', undefined, { [SHARED_TASK_REPLAY_AUTHOR]: author }))
+        .resolves.toMatchObject({ accepted: true });
+      expect(guest.send).toHaveBeenCalledTimes(2);
+      await expect(tx.sendToAgentAccepted(id, 'Owner')).resolves.toMatchObject({ accepted: true });
+      expect(current.imProjectQuery?.snapshot?.recoveredProject).toEqual({ root, generation });
+      expect(current.send).toHaveBeenCalledOnce();
+      await expect(tx.sendToAgentAccepted(id, 'Replay again', undefined, { [SHARED_TASK_REPLAY_AUTHOR]: author }))
+        .resolves.toMatchObject({ accepted: true });
+      expect(current.imProjectQuery?.snapshot?.recoveredProject).toEqual({ generation });
+      generation = undefined;
+      await expect(tx.sendToAgentAccepted(id, 'Checked out')).resolves.toMatchObject({ accepted: true });
+      expect(current.imProjectQuery).toBeUndefined();
+      expect(deps.bootstrapSession).toHaveBeenCalledTimes(4);
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
   });
 
   it.each(['bypassPermissions', 'auto', 'ask'] as const)('keeps the host mode %s throughout a shared member turn', async mode => {

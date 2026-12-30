@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   isTerminalAgentErrorEvent,
   type AgentEvent,
@@ -167,6 +168,21 @@ export function createSharedGuestTurnRegistry() {
 }
 
 const guestTurns = createSharedGuestTurnRegistry();
+const guestInputs = new AsyncLocalStorage<{ sessionId: string; active: boolean }>();
+
+export async function withSharedGuestInput<T>(sessionId: string, send: () => Promise<T>): Promise<T> {
+  const input = { sessionId, active: true };
+  try {
+    return await guestInputs.run(input, send);
+  } finally {
+    input.active = false;
+  }
+}
+
+export function isSharedGuestInput(sessionId: string): boolean {
+  const input = guestInputs.getStore();
+  return (input?.sessionId === sessionId && input.active) || isSharedGuestTurnActive(sessionId);
+}
 
 export const activeSharedGuestTurnToken = guestTurns.activeToken;
 

@@ -1408,6 +1408,7 @@ export interface StartSessionOptions {
     imLazyWorktree?: boolean;
     snapshot?: {
       commit: string;
+      recoveredProject?: { root?: string; generation: string };
       activated?: boolean;
       isOwnerTurn?(): boolean;
       captureFullAccess?(sessionId: string, sessionInstanceId: string): (() => boolean) | undefined;

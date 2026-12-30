@@ -146,7 +146,7 @@ import {
   withBlockedSharedGuestMemory,
   withConfirmedSharedGuestMemory,
 } from '../maker-host/sharedGuestMemoryGuard.js';
-import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
+import { isSharedGuestInput, withSharedGuestInput, withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
 import {
   SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
   SharedMemoryScrubBlockedError,
@@ -350,6 +350,7 @@ function isSessionUnavailableError(err: unknown): boolean {
 }
 
 export interface MakerSendTransactionSession {
+  readonly imProjectQuery?: Session['imProjectQuery'];
   readonly agentDeviceId?: string | null;
   readonly sdkSessionId?: string;
   revalidateCodexAccountReadRetry?: Session['revalidateCodexAccountReadRetry'];
@@ -435,6 +436,7 @@ export interface MakerSendTransactionDeps {
     remoteHostId?: string | null,
     opts?: { suppressMissingBroadcast?: boolean; preferFallbackOnMissing?: boolean },
   ): Promise<boolean>;
+  recoveredProjectGeneration?(sessionId: string): string | undefined;
   resolveRecoveredWorkingDir?(sessionId: string, workingDir: string): string;
   isPersistedWorktreeFallback?(workingDir: string): boolean;
   statDirectory(dir: string): Promise<{ isDirectory(): boolean }>;
@@ -583,6 +585,15 @@ export interface MakerSendTransactionDeps {
   ): ReturnType<WireNoteMemory['reserve']>;
   log: MakerSendTransactionLog;
   workdirDiagnostics?: WorkdirDiagnosticLogger;
+}
+
+function scopeSharedGuestInput(send: MakerSendTransaction['sendToAgentAccepted']): MakerSendTransaction['sendToAgentAccepted'] {
+  return (id, message, createOpts, sendOpts) => {
+    const opts = sendOpts as MakerSendOptions | undefined;
+    const guest = opts?.persistUserMessage?.sharedTaskAuthor ?? readSharedTaskReplayAuthor(opts);
+    const run = () => send(id, message, createOpts, sendOpts);
+    return guest && typeof id === 'string' ? withSharedGuestInput(id, run) : run();
+  };
 }
 
 export interface MakerSendTransaction {
@@ -1451,12 +1462,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       return hydrated?.kind === 'session';
     },
-    async sendToAgentAccepted(
+    sendToAgentAccepted: scopeSharedGuestInput(async (
       sessionId,
       message,
       createOpts,
       sendOpts,
-    ): Promise<DesktopMakerSendResult> {
+    ): Promise<DesktopMakerSendResult> => {
       if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'sessionId required');
       setSendToSessionLockStage(sessionId, 'prepare-external-input');
       if (deps.prepareExternalInput) await deps.prepareExternalInput(sessionId);
@@ -1734,7 +1745,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const recoveredDir = !sess.remoteHostId
           ? deps.resolveRecoveredWorkingDir?.(sessionId, sess.workDir) ?? sess.workDir
           : sess.workDir;
+        const snapshot = sess.imProjectQuery?.snapshot;
+        const runningRecovery = snapshot?.activated ? undefined : snapshot?.recoveredProject;
+        const localDir = ok && !sess.remoteHostId ? normalizeWorkingDirForStorage(sess.workDir) : null;
+        const expectedRecovery = localDir && getManagedWorktreeBasePath(localDir)
+          ? deps.recoveredProjectGeneration?.(sessionId) : undefined;
+        const allowProjectRead = !!expectedRecovery && !isSharedGuestInput(sessionId);
         const liveDirNeedsRecovery =
+          runningRecovery?.generation !== expectedRecovery || !!runningRecovery?.root !== allowProjectRead ||
           recoveredDir !== sess.workDir ||
           ((sess.agentKind === 'claude-code' || sess.agentKind === 'pi') &&
           !!deps.peekWorkingDirectoryRecoveryNote?.(sessionId, sess.workDir));
@@ -1826,7 +1844,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
 
       return dispatch(sess, message, requestedSendOpts, sessionId, createOpts, dispatchProductTurn, undefined, retryHandoff);
-    },
+    }),
   };
 
   async function dispatch(

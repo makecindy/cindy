@@ -5402,10 +5402,10 @@ describe('ordinary task on-demand checkout', () => {
       beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
       onBeforeStart?: (ctx: { agentKind: string; workingDir?: string }) => void | Promise<void>;
     } = {},
-    agentKind: 'codex' | 'pi' = 'codex',
+    agentKind: 'codex' | 'pi' | 'claude-code' = 'codex',
   ) {
     const read = createAsyncQueue<AgentEvent>(), write = createAsyncQueue<AgentEvent>();
-    const initial = createHandle({ id: '1111' }), next = createHandle({ id: '1111' });
+    const initial = createHandle({ id: '1111', agentKind }), next = createHandle({ id: '1111', agentKind });
     initial.events = () => read;
     next.events = () => write;
     initial.send = vi.fn(async () => {});
@@ -5424,7 +5424,8 @@ describe('ordinary task on-demand checkout', () => {
     const query = { requested: false, snapshot, invoke: vi.fn() };
     const start = vi.fn(async (opts: CreateSessionOptions) => opts.readOnlyTools ? initial : next);
     const storage = createStorage();
-    const agent = createAgent(start);
+    const agent = createAgent(start, agentKind);
+    agent.capabilities.sameTurnSteer = { supported: true };
     agent.capabilities.setPermissionModeMidSession = { supported: true };
     agent.capabilities.planMode = { supported: true };
     agent.capabilities.extraDirs = { supported: true };
@@ -5447,6 +5448,76 @@ describe('ordinary task on-demand checkout', () => {
     });
     return { storage, open, initial, next, query, read, write, start, maker, release };
   }
+
+  it.each(['pi', 'claude-code', 'codex'] as const)('starts recovered %s guest turns with only the pinned project snapshot', async kind => {
+    const f = fixture(undefined, {}, kind);
+    Object.assign(f.query.snapshot, { recoveredProject: { generation: 'new' } });
+    f.query.snapshot.isOwnerTurn.mockReturnValue(false);
+    try {
+      const session = await f.open();
+      expect(f.start.mock.calls[0]?.[0]).toMatchObject({ agentKind: kind, extraDirs: [], writableDirs: [], readOnlyTools: true });
+      await expect(session.send('Read project.txt')).resolves.toMatchObject({ accepted: true });
+      expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({
+        content: expect.stringContaining('pinned to Git commit ' + f.query.snapshot.commit),
+      }), expect.anything());
+      const prompt = vi.mocked(f.initial.send).mock.calls[0]![0].content;
+      expect(prompt).toContain('Only the task owner can request an isolated checkout');
+      expect(prompt).not.toContain('cindy_request_worktree');
+      expect(prompt).not.toContain('purpose external_read');
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it.each(['pi', 'claude-code', 'codex'] as const)('keeps an owner project grant out of guest sends and steers on %s', async kind => {
+    const f = fixture(undefined, {}, kind);
+    Object.assign(f.query.snapshot, { recoveredProject: { root: '/project', generation: 'new' } });
+    f.initial.steer = vi.fn(async () => {});
+    const session = await f.open();
+    try {
+      expect(f.start.mock.calls[0]?.[0]).toMatchObject({ agentKind: kind, extraDirs: ['/project'], writableDirs: [] });
+      await session.send('Read project.txt');
+      const prompt = vi.mocked(f.initial.send).mock.calls[0]![0].content;
+      expect(prompt).toContain('current files in the project directory');
+      if (kind === 'pi') expect(prompt).not.toContain('purpose external_read');
+      else expect(prompt).toContain('purpose external_read');
+      f.initial.isTurnRunning = () => true;
+      await session.steer('Owner message');
+      expect(f.initial.steer).toHaveBeenCalledOnce();
+      f.query.snapshot.isOwnerTurn.mockReturnValue(false);
+      await expect(session.steer('Guest message')).rejects.toThrow(/project.*owner/i);
+      expect(f.initial.steer).toHaveBeenCalledOnce();
+      f.initial.isTurnRunning = () => false;
+      f.read.push({ type: 'done', data: {}, source: kind });
+      await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+      await expect(session.send('Guest follow-up')).resolves.toMatchObject({
+        accepted: false, reason: 'provider-rejected-before-dispatch',
+      });
+      expect(f.initial.send).toHaveBeenCalledOnce();
+      expect(f.query.snapshot.activate).not.toHaveBeenCalled();
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('exposes the recovered project for reading only and continues the same request in the isolated checkout', async () => {
+    const f = fixture();
+    Object.assign(f.query.snapshot, { recoveredProject: { root: '/project', generation: 'new' } });
+    const session = await f.open();
+    try {
+      expect(f.start.mock.calls[0]?.[0]).toMatchObject({
+        workingDir: '/isolated', readOnlyTools: true, extraDirs: ['/project'], writableDirs: [],
+      });
+      await session.send('Edit project.txt');
+      expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({
+        content: expect.stringContaining('current files in the project directory'),
+      }), expect.anything());
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {}, source: 'codex' });
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      const launch = f.start.mock.calls[1]?.[0];
+      expect(launch?.workingDir).toBe('/isolated');
+      expect(launch?.extraDirs).not.toContain('/project');
+      expect(launch?.writableDirs ?? []).not.toContain('/project');
+      expect(launch?.readOnlyTools).toBeUndefined();
+    } finally { await f.maker.shutdown(); }
+  });
 
   const search = { operation: 'search_issues_and_prs', arguments_json: '{"owner":"owner","repo":"repo","q":"macOS in:title"}' };
 

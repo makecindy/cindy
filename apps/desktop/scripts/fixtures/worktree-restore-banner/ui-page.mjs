@@ -4,14 +4,19 @@ export default {
   name: 'worktree-restore-banner',
   entry: './worktree-restore-banner-fixture.tsx',
   viewport: { width: 720, height: 220 },
-  real: 'WorktreeRestoreBanner status handling, failure copy, restore action and translations',
+  real: 'Worktree restore and read-only recovery notices, actions, failure copy and translations',
   notCovered: 'Main-side send-time rebuild, git operations, device-link transport and attention dots; covered by targeted unit and git integration tests',
   stubs: {
-    'src/renderer/contexts/WorktreeContext': 'export const useRefreshWorktreeForSession=()=>async()=>{};',
+    'src/renderer/contexts/WorktreeContext': `export const useRefreshWorktreeForSession=()=>async()=>{};
+      export const useWorktreeForSession=()=>({pendingCommit:'a'.repeat(40),name:'demo',branch:'cindy/demo',
+        generation:'example',recoveryKey:'recovered-project-example'});`,
     'src/renderer/hooks/usePendingAlertAttention': 'export const refreshPendingAlerts=async()=>{};',
   },
   cases: {
     default: { about: 'A failed automatic rebuild explains why and offers retry', data: { autoRestoreFailed: true } },
+    recovered: { about: 'Keep reading or create the isolated worktree now', data: { recovered: true } },
+    'recovered-narrow': { about: 'Recovery actions wrap at 320px', viewport: { width: 320, height: 220 }, data: { recovered: true } },
+    'checkout-failed': { about: 'A failed checkout stays read-only and can be retried', data: { recovered: true, fail: true } },
     narrow: { about: 'Failure copy and retry stay legible at 320px', viewport: { width: 320, height: 260 }, data: { autoRestoreFailed: true } },
     'reference-check': { about: 'A manual retry explains the reference check and keeps the restore action available',
       data: { manualFailure: 'references-unverified' } },
@@ -26,6 +31,15 @@ export default {
   },
   async check(page, ui) {
     const slot = page.getByTestId('worktree-restore-banner-slot');
+    if (ui.data.recovered) {
+      const create = slot.getByRole('button', { name: await ui.t('chat.recoveredWorktree.create'), exact: true });
+      await create.waitFor();
+      assert.ok(await slot.getByRole('button', { name: await ui.t('chat.recoveredWorktree.dismiss'), exact: true }).isVisible());
+      if (ui.data.fail) await create.click();
+      await slot.getByText(await ui.t(ui.data.fail ? 'chat.recoveredWorktree.failed' : 'chat.recoveredWorktree.notice')).waitFor();
+      assert.ok(await create.isEnabled());
+      return;
+    }
     const restore = await ui.t('chat.worktreeRestoreBanner.restoreAction');
     if (ui.case === 'rebuildable') {
       await page.waitForTimeout(200);
