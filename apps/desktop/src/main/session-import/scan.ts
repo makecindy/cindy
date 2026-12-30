@@ -76,6 +76,7 @@ let inFlight: { scope: string; force: boolean; startBudget: ProbeStartBudget; pr
 
 export function invalidateImportScan(): void {
   cached = null;
+  inFlight = null;
 }
 
 function scope(): string {
@@ -361,7 +362,7 @@ async function snapshot(force: boolean, startBudget = scanStartBudget()): Promis
   const promise = runScan(s, force, startBudget).then((snap) => {
     if (scope() !== s) throw Error('account changed during import scan');
     importExecution.getStore()?.preSend();
-    cached = snap;
+    if (inFlight?.promise === promise) cached = snap;
     return snap;
   }).finally(() => {
     if (inFlight?.promise === promise) inFlight = null;
