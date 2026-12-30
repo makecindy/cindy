@@ -1,4 +1,5 @@
 import { SocketEvents } from './socketEvents.js';
+import { RelayHandoffDirectory } from './relayHandoffDirectory.js';
 import { concatBytes, decodeUtf8, keyHex, utf8 } from './portableBytes.js';
 import type { PeerDialReport, PeerRule, PortableSocketOptions, SocketClient, SocketDiscovery, SocketUplink } from './socketPorts.js';
 import {
@@ -114,6 +115,7 @@ function createChannelSendGuard(guard: WsWireGuard, replacement: Uint8Array | nu
 export class AgentNetSocket extends SocketEvents implements WsLike {
   private transport!: Transport;
   private uplink: SocketUplink | null = null;
+  private readonly handoffDirectory = new RelayHandoffDirectory();
   private handoff?: { controller: AbortController; timer: ReturnType<typeof setTimeout>; previous: SocketUplink };
   private receiveDatagram: ((id: string, data: Uint8Array) => void) | null = null;
   private early: { id: string; data: Uint8Array }[] | null = [];
@@ -241,7 +243,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         throw relayError ?? new Error('AGENT_NET_SOCKET_CLOSED');
       }
       const early = socket.early ?? []; socket.early = null;
-      for (const { id, data } of early) socket.receiveDatagram?.(id, data);
+      for (const { id, data } of early) if (socket.authorized(id)) socket.receiveDatagram?.(id, data);
       const dial = socket.transport.dial as { udp?: { port: number } };
       if (options.bindings.createDiscovery && options.lanDiscovery !== false && dial.udp && !options.client.delegation) {
         socket.lan = options.bindings.createDiscovery({ networkId: options.client.certificate.networkId, port: dial.udp.port,
@@ -756,7 +758,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private transportKey(id: string): string | undefined {
     return this.delegations.get(id)?.guestTransportKey ?? this.roster.get(id)?.certificate.transportKey;
   }
-  private updateDirectory(directory: DeviceView[], live = true, grants?: Delegation[]): void {
+  private updateDirectory(devices: DeviceView[], live = true, delegations?: Delegation[]): void {
+    const { devices: directory, delegations: grants } = this.handoffDirectory.restrict(devices, delegations);
     this.directoryRevision++;
     if (live) this.rosterValidUntil = Date.now() + CERT_LIFETIME_MS;
     const next = new Map<string, DeviceView>();
@@ -1044,6 +1047,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const handoff = this.handoff;
     if (!handoff) return;
     this.handoff = undefined;
+    this.handoffDirectory.end();
     clearTimeout(handoff.timer);
     handoff.controller.abort();
     if (handoff.previous !== this.uplink) handoff.previous.close();
@@ -1059,6 +1063,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const controller = new AbortController();
     const timer = setTimeout(() => this.finishHandoff(), Math.max(1, graceMs - Math.min(100, graceMs / 10)));
     unrefTimer(timer);
+    this.handoffDirectory.begin(previous);
     this.handoff = { controller, timer, previous };
     void this.connectRelay(controller.signal).catch(() => {
       if (this.handoff?.controller === controller) this.cancelHandoff();
@@ -1157,11 +1162,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.applyRelayDirectory(uplink);
       if (!handoff) this.recoverPeerPaths();
       uplink.onDatagram((id, data) => {
-        if (this.uplink === uplink || (this.retiringRelay() === uplink && this.authorized(id))) this.receive(id, data);
+        if ((this.uplink === uplink || this.retiringRelay() === uplink) && this.authorized(id)) this.receive(id, data);
       });
       uplink.on('directory', () => {
-        if (this.closed || this.uplink !== uplink) return;
-        this.applyRelayDirectory(uplink);
+        if (this.closed || !this.uplink) return;
+        const removed = this.handoff?.previous === uplink && this.handoffDirectory.observePrevious(uplink);
+        if (this.uplink === uplink || removed) this.applyRelayDirectory(this.uplink);
       });
       uplink.once('close', (code: number, serverReason?: string, localReason?: string) => {
         const retiring = this.retiringRelay() === uplink;

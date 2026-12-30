@@ -3135,3 +3135,108 @@ it.each(['success', 'failure', 'candidate-restart', 'timeout', 'restart', 'revok
     }
   },
 );
+
+it.each(['pending', 'retiring', 'timeout', 'current'] as const)(
+  'keeps member and guest removals effective across stale relay directories (%s)', async phase => {
+    vi.useFakeTimers();
+    const local = generateIdentity('local'), remote = generateIdentity('remote'), guest = generateIdentity('guest');
+    const { root, bootstrap } = createPrivateNetwork('Directory handoff', local);
+    const member = (identity: typeof remote, now = Date.now()): DeviceView => ({
+      certificate: issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity, role: 'member', now }),
+      name: identity.deviceId, online: false, remoteControlEnabled: true, capabilities: [],
+    });
+    const device = member(remote), added = member(generateIdentity('added')), retiredOnly = member(generateIdentity('retired-only'));
+    const grant = createDelegation(local, bootstrap.ownerCertificate, { guest, kind: 'provider-share', resourceId: 'share',
+      scope: { memberId: 'member', guestSubject: 'guest-account', memberVersion: 1 } });
+    const make = (devices: DeviceView[]) => Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const, goaway: new RelayGoaway(), devices, delegations: [grant],
+      send: vi.fn(), presence() {}, close: vi.fn(),
+      onDatagram(this: EventEmitter, receive: (id: string, data: Uint8Array) => void) { this.on('packet', receive); },
+    });
+    const old = make([member(remote, Date.now() - 1_000)]), candidate = make([device, added]);
+    old.delegations = [createDelegation(local, bootstrap.ownerCertificate, {
+      id: grant.id, guest, kind: grant.kind, resourceId: grant.resourceId, scope: grant.scope, now: Date.now() - 1_000,
+    })];
+    let promote!: (link: typeof candidate) => void, transport!: TransportOptions;
+    const pending = new Promise<typeof candidate>(resolve => { promote = resolve; });
+    const connect = vi.fn().mockResolvedValueOnce(old).mockReturnValueOnce(pending);
+    const received = vi.fn(), onDelegations = vi.fn(), onDirectory = vi.fn();
+    const socket = await AgentNetSocket.openWithBindings({
+      client: { identity: local, certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey,
+        base: 'https://relay.example.test', connect, directorySnapshot: async () => ({ devices: [device, added], delegations: [grant] }) },
+      userId: bootstrap.ownerCertificate.subject, scoped: true, onDelegations, onDirectory,
+      bindings: { verifyCertificate, verifyDelegation, createTransport: async options => {
+        transport = options;
+        options.relay!.uplink.onDatagram(received);
+        return { id: 'local', dial: {}, async close() {}, async connect() { throw new Error('UNUSED'); } };
+      } },
+    });
+    try {
+      const peers = [remote, guest].map((identity, i) => {
+        const remoteId = Buffer.from(identity.transportKey, 'base64url').toString('hex'), close = vi.fn();
+        const id = i ? 'guest:' + grant.id : identity.deviceId;
+        expect(transport.admit(remoteId)).toBe(true);
+        transport.onIncoming({ remoteId, close, send() {}, onData() {}, onClose() {}, path: () => 'direct' });
+        expect(socket.pathTo(id)).toBe('direct');
+        return { remoteId, close, id };
+      });
+      old.goaway.receive({ type: 'goaway', graceMs: 1_000 });
+      const remove = (link: typeof old) => {
+        link.devices = link === old ? [retiredOnly] : [added];
+        link.delegations = [];
+        link.emit('directory');
+      };
+      if (phase === 'pending') remove(old);
+      promote(candidate);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(socket.certificateFor('added')).toEqual(added.certificate);
+      if (phase === 'current') remove(candidate);
+      else if (phase !== 'pending') remove(old);
+      const checkRemoved = () => {
+        for (const { remoteId, close, id } of peers) {
+          expect(transport.admit(remoteId)).toBe(false);
+          expect(close).toHaveBeenCalledExactlyOnceWith({ drain: false });
+          transport.relay!.uplink.send(id, Uint8Array.of(1));
+          for (const link of [old, candidate]) link.emit('packet', id, Uint8Array.of(1));
+        }
+        expect(received).not.toHaveBeenCalled();
+        expect(old.send).not.toHaveBeenCalled();
+        expect(candidate.send).not.toHaveBeenCalled();
+        expect(onDelegations).toHaveBeenLastCalledWith([]);
+        expect(onDirectory).toHaveBeenLastCalledWith([added]);
+        expect(socket.certificateFor(remote.deviceId)).toBeUndefined();
+        expect(socket.certificateFor('retired-only')).toBeUndefined();
+        expect(socket.relayConnected()).toBe(true);
+      };
+      checkRemoved();
+      old.devices = [device, retiredOnly];
+      old.delegations = [grant];
+      old.emit('directory');
+      candidate.emit('directory');
+      checkRemoved();
+      if (phase === 'timeout') await vi.advanceTimersByTimeAsync(1_000);
+      else old.emit('close', 1012);
+      old.devices = [];
+      old.emit('directory');
+      candidate.emit('directory');
+      checkRemoved();
+      if (phase !== 'current') {
+        await socket.refreshDirectory();
+        checkRemoved();
+      }
+      const replacement = member(generateIdentity(remote.deviceId), Date.now() + 1);
+      candidate.devices = [replacement, added];
+      candidate.delegations = [];
+      candidate.emit('directory');
+      expect(socket.certificateFor(remote.deviceId)).toEqual(replacement.certificate);
+      expect(transport.admit(peers[0].remoteId)).toBe(false);
+      expect(transport.admit(Buffer.from(replacement.certificate.transportKey, 'base64url').toString('hex'))).toBe(true);
+      expect(connect).toHaveBeenCalledTimes(2);
+    } finally {
+      socket.close();
+      const count = vi.getTimerCount();
+      vi.useRealTimers();
+      expect(count).toBe(0);
+    }
+  },
+);
