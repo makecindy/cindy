@@ -152,7 +152,7 @@ function scanLeadingOptions(
       break;
     }
     if (!isOptionToken(token)) break;
-    if (spec === FLOCK_OPTIONS && (token === '-c' || token === '--command') && ids.includes('fd')) break;
+    if (spec === FLOCK_OPTIONS && (token === '-c' || token === '--command')) break;
     const scanned = scanOptionToken(token, args[index + 1], spec);
     for (const id of scanned.ids) ids.push(id);
     writes.targets.push(...scanned.writes);
@@ -194,9 +194,12 @@ function flockWrites(
   decodedArgs?: ReadonlyArray<string | null>,
 ): WrapperWrites {
   const { writes, ids, operands } = scanLeadingOptions(args, FLOCK_OPTIONS);
-  const command = ids.includes('fd') ? operands : operands.slice(1);
+  const commandBeforeLock = !ids.includes('fd') && (operands[0] === '-c' || operands[0] === '--command');
+  const command = ids.includes('fd') || commandBeforeLock
+    ? operands
+    : operands.slice(1);
   const [option, ...text] = command;
-  if (ids.some((id) => id === 'fd' || id === 'start' || id === 'length')) {
+  if (commandBeforeLock || ids.some((id) => id === 'fd' || id === 'start' || id === 'length')) {
     writes.unresolved = true;
     writes.flockCommandOffset = args.length - command.length;
   }

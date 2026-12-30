@@ -1672,7 +1672,7 @@ function isSystemProgram(token: string, systemPath = SYSTEM_BIN_PATH): boolean {
 
 type ShellSeparator = 'and' | 'or' | 'pipe' | 'sequence' | 'background' | 'end';
 type ExecutableSegment = { text: string; fromPipe: boolean; separatorAfter: ShellSeparator };
-type HeredocSplitMode = 'raw' | 'heredoc';
+type HeredocSplitMode = 'raw' | 'heredoc' | 'disabled';
 type InternalShellReviewOptions = ShellReviewOptions & { heredocMode?: HeredocSplitMode };
 type InternalCredentialCommandOptions = CredentialCommandOptions & { heredocMode?: HeredocSplitMode };
 type InternalReadOnlyShellInspectionOptions = ReadOnlyShellInspectionOptions & { heredocMode?: HeredocSplitMode };
@@ -1700,6 +1700,17 @@ function heredocModesFor(
 ): readonly HeredocSplitMode[] {
   if (activeMode) return [activeMode];
   return command.includes('<<') ? ['raw', 'heredoc'] : ['raw'];
+}
+
+function nestedHeredocMode(
+  outerHasHeredoc: boolean,
+  innerCommand: string,
+  activeMode: HeredocSplitMode,
+): HeredocSplitMode | undefined {
+  if (activeMode === 'raw' && !outerHasHeredoc && innerCommand.includes('<<')) {
+    return undefined;
+  }
+  return activeMode;
 }
 
 function splitNormalizedSegments(
@@ -1772,7 +1783,7 @@ function splitExecutableSegmentsWithMeta(
   splitOpts?: ShellQuoteOptions,
   heredocMode: HeredocSplitMode = 'raw',
 ): SplitExecutableResult {
-  if (heredocMode === 'raw' || !source.includes('<<')) {
+  if (heredocMode !== 'heredoc' || !source.includes('<<')) {
     return {
       segments: splitNormalizedSegments(source, splitOpts),
       hasHeredoc: false,
@@ -2436,7 +2447,10 @@ function commandRunsRemoteFetch(
     const tokens = unwrapped.tokens;
     const bin = executableName(tokens[0] ?? '');
     if (bin === 'curl' || bin === 'wget') return true;
-    if (shellPayloads(unwrapped).some((payload) => commandRunsRemoteFetch(payload.text, budget, depth + 1, heredocMode, seen))) return true;
+    if (shellPayloads(unwrapped).some((payload) => heredocModesFor(
+      payload.text,
+      nestedHeredocMode(command.includes('<<'), payload.text, heredocMode),
+    ).some((mode) => commandRunsRemoteFetch(payload.text, budget, depth + 1, mode, seen)))) return true;
     if (bin === 'xargs') {
       const nested = xargsCommandTokens(tokens);
       if (nested === null) {
@@ -2662,9 +2676,12 @@ function highImpactExecutionNeedsConsent(
     if (powerShellNeedsConsent(rawTokens)) return true;
     if (rawUnwrapped.shell && text.includes(rawUnwrapped.shell.text)
       && matchesAnyVariant(ALWAYS_ASK_PATTERNS, deterministicScanVariants(rawUnwrapped.shell.text))) return true;
-    if (shellPayloads(rawUnwrapped).some((payload) => substitutionRunsRemoteFetch(payload.text, 'command', budget, 0, heredocMode)
+    if (shellPayloads(rawUnwrapped).some((payload) => heredocModesFor(
+      payload.text,
+      nestedHeredocMode(command.includes('<<'), payload.text, heredocMode),
+    ).some((mode) => substitutionRunsRemoteFetch(payload.text, 'command', budget, 0, mode)
       || depth >= MAX_EXEC_REVIEW_DEPTH
-      || highImpactExecutionNeedsConsent(payload.text, budget, depth + 1, heredocMode, seen))) return true;
+      || highImpactExecutionNeedsConsent(payload.text, budget, depth + 1, mode, seen)))) return true;
     const cmdInner = cmdCommandPayload(rawTokens);
     if (cmdInner && (depth >= MAX_EXEC_REVIEW_DEPTH
       || highImpactExecutionNeedsConsent(cmdInner, budget, depth + 1, heredocMode, seen))) return true;
@@ -3583,7 +3600,13 @@ function scopedDestructionReadingNeedsConsent(
       destructiveTargetNeedsConsent(target, workspaceRoots, segmentOpts))) return true;
     if (shellPayloads(unwrapped).some(({ text, cwd, cwdUnknown }) => depth >= MAX_EXEC_REVIEW_DEPTH
       || scopedDestructionNeedsConsent(
-        text, workspaceRoots, { ...opts, cwd, cwdUnknown }, depth + 1, scanPowerShellDotNet, seen))) {
+        text,
+        workspaceRoots,
+        { ...opts, cwd, cwdUnknown, heredocMode: nestedHeredocMode(command.includes('<<'), text, heredocMode) },
+        depth + 1,
+        scanPowerShellDotNet,
+        seen,
+      ))) {
       return true;
     }
     const cmdPayload = cmdCommandPayload(tokens);
@@ -5772,15 +5795,30 @@ function shellReadingReadsDotenv(
 
     if (sharesGitCredentialChecks || opts.fileReadRequiresConsent) {
       const nestedOpts = split.hasHeredoc ? { ...opts, heredocMode: 'raw' as const } : opts;
+      const outerHasHeredoc = command.includes('<<');
       for (const payload of nestedCredentialPayloads) {
         if (inlinePayloadMentionsCredentialPath(opts.fileReadRequiresConsent ? payload : credentialText(payload))) {
           if (!collectAll) return true;
           matched = true;
         }
-        if (shellCommandReadsCredentials(payload, workspaceRoots, nestedOpts, depth + 1)) {
+        const payloadOpts = split.hasHeredoc
+          ? nestedOpts
+          : { ...opts, heredocMode: nestedHeredocMode(outerHasHeredoc, payload, heredocMode) };
+        if (shellCommandReadsCredentials(payload, workspaceRoots, payloadOpts, depth + 1)) {
           if (!collectAll || opts.budget.remaining < 0) return true;
           matched = true;
         }
+      }
+    } else if (unwrapped.shell || unwrapped.fallbackShell) {
+      const outerHasHeredoc = command.includes('<<');
+      for (const payload of [unwrapped.shell, unwrapped.fallbackShell]) {
+        if (!payload?.text || (payload === unwrapped.shell && !shellTextNeedsReview(payload.text))) continue;
+        if (payload === unwrapped.fallbackShell && payload.text === unwrapped.shell?.text) continue;
+        const payloadOpts = {
+          ...opts,
+          heredocMode: nestedHeredocMode(outerHasHeredoc, payload.text, heredocMode),
+        };
+        if (shellCommandReadsDotenv(payload.text, workspaceRoots, payloadOpts, depth + 1)) return true;
       }
     }
 
@@ -7218,12 +7256,19 @@ function scanShellTexts(
   workspaceRoots: readonly string[],
   opts: Parameters<typeof scanCatastrophicDeleteReading>[2],
   depth: number,
+  outerCommand: string,
 ): CatastrophicDeleteMatch | null {
+  const activeMode = opts.heredocMode ?? 'raw';
+  const outerHasHeredoc = outerCommand.includes('<<');
   for (const { text, cwd, cwdUnknown } of payloads) {
     opts.budget.remaining -= text.length;
     if (opts.budget.remaining < 0) return REVIEW_LIMIT_REACHED;
     const hit = scanCatastrophicDeleteCommand(
-      text, workspaceRoots, { ...opts, cwd, cwdUnknown, shellKind: 'posix' }, depth);
+      text,
+      workspaceRoots,
+      { ...opts, cwd, cwdUnknown, shellKind: 'posix', heredocMode: nestedHeredocMode(outerHasHeredoc, text, activeMode) },
+      depth,
+    );
     if (hit) return hit;
   }
   return null;
@@ -7662,7 +7707,7 @@ function scanCatastrophicDeleteReading(
           }
         }
       }
-      const nestedHit = scanShellTexts(nestedPayloads, workspaceRoots, opts, depth + 1);
+      const nestedHit = scanShellTexts(nestedPayloads, workspaceRoots, opts, depth + 1, command);
       if (nestedHit) return nestedHit;
       const nestedDelete = recursiveDeleteInvocation(nestedUnwrapped.tokens);
       if (nestedDelete.recursive) {
@@ -7698,7 +7743,7 @@ function scanCatastrophicDeleteReading(
       }
     }
     const textRunners = stripped === rawUnwrapped.tokens ? [unwrapped] : [rawUnwrapped, unwrapped];
-    const textHit = scanShellTexts(textRunners.flatMap(shellPayloads), workspaceRoots, opts, depth + 1);
+    const textHit = scanShellTexts(textRunners.flatMap(shellPayloads), workspaceRoots, opts, depth + 1, command);
     if (textHit) return textHit;
     const cmdPayload = cmdCommandPayload(tokens);
     if (cmdPayload) {
@@ -7834,17 +7879,17 @@ export function reviewShellCommandWithoutHeredocPreprocessing(
   const reviewOpts: InternalShellReviewOptions = {
     cwd: opts.cwd,
     platform: opts.platform,
-    heredocMode: 'raw',
+    heredocMode: 'disabled',
   };
   const credOpts: InternalCredentialCommandOptions = {
     cwd: opts.cwd,
     platform: opts.platform,
-    heredocMode: 'raw',
+    heredocMode: 'disabled',
   };
   const readOnlyOpts: InternalReadOnlyShellInspectionOptions = {
     cwd: opts.cwd,
     platform: opts.platform,
-    heredocMode: 'raw',
+    heredocMode: 'disabled',
   };
   const platform = opts.platform ?? process.platform;
   const homeDir = opts.homeDir ?? nodeOs.homedir();
@@ -7858,7 +7903,7 @@ export function reviewShellCommandWithoutHeredocPreprocessing(
       homeDir,
       shellKind: 'posix',
       budget: expansionBudget(command),
-      heredocMode: 'raw',
+      heredocMode: 'disabled',
     }, 0),
   };
 }
