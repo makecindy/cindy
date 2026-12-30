@@ -110,13 +110,17 @@ function resolveModelInterfaces(
       if (fallbackInvalid) fallbackMatch = undefined;
     }
   }
-  const inheritedBindings = fallbackMatch?.route.interfaces?.filter(binding => binding.wireModelId === undefined);
+  const profiles = registry.interfaceProfiles ?? [];
+  const inheritedBindings = fallbackMatch?.route.interfaces?.filter(binding => {
+    if (binding.wireModelId !== undefined) return false;
+    const profile = profiles.find(p => p.id === binding.profileId);
+    return !!profile && profile.providerId === presetId && (!profile.modelIds || profile.modelIds.includes(modelId));
+  });
   const useInheritedRoute = !match && !!fallbackMatch && (
     fallbackMatch.route.interfaces === undefined || (inheritedBindings?.length ?? 0) > 0
   );
   const inheritedSnapshotRoute = !match && useInheritedRoute;
   const effectiveMatch = match ?? (useInheritedRoute ? fallbackMatch : undefined);
-  const profiles = registry.interfaceProfiles ?? [];
   const bindings: ModelInterfaceBinding[] = (inheritedSnapshotRoute ? inheritedBindings : effectiveMatch?.route.interfaces) ?? profiles
     .filter(profile => profileMatches(profile, presetId, modelId, baseUrl))
     .map(profile => ({ profileId: profile.id }));

@@ -619,6 +619,20 @@ describe('dated snapshot interface inheritance', () => {
       'https://demo.example/v1',
       'claude-code',
     );
-    expect(restricted.map(choice => choice.profileId)).not.toContain('demo-restricted');
+    expect(restricted.map(choice => choice.profileId)).toEqual(['demo-chat', 'demo-responses']);
+
+    const restrictedRoute = providerInterfaceModelRoute<ProviderRuntimeModelConfig>(
+      { id: 'alpha-1-1214', name: 'Restricted Snapshot' },
+      'claude-code',
+      'demo',
+      'https://demo.example/v1',
+      false,
+      baseRegistry,
+    );
+    expect(restrictedRoute.interfaceUnavailable).toBeUndefined();
+    expect(restrictedRoute.selectedInterface).toMatchObject({
+      profileId: 'demo-chat',
+      wireModelId: 'alpha-1-1214',
+    });
   });
 });
