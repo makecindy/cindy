@@ -23,7 +23,6 @@ import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore
 import { captureClientWritablePick, recordClientWritablePick } from '../../../desktop/src/main/maker-ipc/clientWritableDirectoryPickCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getForSession, type CreateWorktreeOptions } from '../../../desktop/src/main/worktree/WorktreeManager.js';
-import { assertGitDirectoryReady } from '../../../desktop/src/main/utils/operationBudget.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import type { HostRuntimeSessionCreatePorts } from '../agent/create-runtime-session.js';
@@ -346,8 +345,7 @@ for (const failure of ['a missing branch', 'a refused row', 'a page closed after
     await refused;
     assert.equal(f.attempts.length, 1);
     await assert.rejects(f.attempts[0]);
-    const quarantined = (() => { try { assertGitDirectoryReady(f.repo); return false; } catch { return true; } })();
-    const left = { outcomes: f.outcomes, quarantined, ...f.residue(id), list: f.git('worktree', 'list', '--porcelain') };
+    const left = { outcomes: f.outcomes, ...f.residue(id), list: f.git('worktree', 'list', '--porcelain') };
     assert.deepEqual(trees, [failure === 'a refused row' || failure === 'a page closed after checkout' ? 1 : 0], JSON.stringify(left));
     assert.deepEqual(f.residue(id), CLEAN);
     assert.deepEqual(f.published, []);
