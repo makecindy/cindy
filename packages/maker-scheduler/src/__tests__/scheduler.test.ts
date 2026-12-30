@@ -12975,6 +12975,40 @@ describe('webhook dispatch when run records cannot be written', () => {
     expect(manySummary.length).toBeLessThanOrEqual(1024);
   });
 
+  it('logs database transport and worker error codes on deferred write failures', async () => {
+    const rescheduleFailure = Object.assign(
+      new Error('Authorization: Bearer TRANSPORT_MARKER_NOT_SENT'),
+      { code: 'DB_TRANSPORT_NOT_SENT' },
+    );
+    const rescheduleSummary = await dispatchFailure(rescheduleFailure, 'reschedule');
+    expect(rescheduleSummary).toContain('Error(code=DB_TRANSPORT_NOT_SENT, errno=UNKNOWN)');
+    expect(rescheduleSummary).not.toContain('TRANSPORT_MARKER_NOT_SENT');
+
+    const cleanupFailure = Object.assign(
+      new Error('cleanup marker DB_TRANSPORT_OUTCOME_UNKNOWN'),
+      { code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' },
+    );
+    const cleanupSummary = await dispatchFailure(cleanupFailure, 'delete-run');
+    expect(cleanupSummary).toContain('Error(code=DB_TRANSPORT_OUTCOME_UNKNOWN, errno=UNKNOWN)');
+    expect(cleanupSummary).not.toContain('cleanup marker');
+
+    for (const code of ['DB_RPC_CANCELLED', 'WORKER_RPC_ERROR']) {
+      const summary = await dispatchFailure(
+        Object.assign(new Error('worker marker ' + code), { code }),
+        'write',
+      );
+      expect(summary).toContain('Error(code=' + code + ', errno=UNKNOWN)');
+      expect(summary).not.toContain('worker marker');
+    }
+
+    const unknownSummary = await dispatchFailure(
+      Object.assign(new Error('unknown marker'), { code: 'CUSTOM_CODE_28798' }),
+      'write',
+    );
+    expect(unknownSummary).toContain('Error(code=UNKNOWN, errno=UNKNOWN)');
+    expect(unknownSummary).not.toContain('CUSTOM_CODE_28798');
+  });
+
   it('leaves the failure of a manual run as it was', async () => {
     const h = makeHarness();
     const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
