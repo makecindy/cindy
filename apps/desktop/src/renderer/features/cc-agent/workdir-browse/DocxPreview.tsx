@@ -11,6 +11,17 @@ import { joinPath } from './lib/fileMeta';
 import { UnrenderablePlaceholder } from './UnrenderablePlaceholder';
 
 const log = createLogger('DocxPreview');
+const MAX_QUEUE_RETRIES = 96;
+const QUEUE_RETRY_BASE_DELAY_MS = 100;
+const QUEUE_RETRY_MAX_DELAY_MS = 500;
+
+function isQueueBusyError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.includes('[PRECONDITION_FAILED]') &&
+    message.includes('too many concurrent document previews')
+  );
+}
 
 export interface DocxPreviewProps {
   workdir: string;
@@ -221,6 +232,7 @@ export function DocxPreview({
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const loadedRef = useRef<{ key: string; data: DocxPreviewData } | null>(null);
   const requestIdRef = useRef(0);
+  const retryWakeRef = useRef<(() => void) | null>(null);
   const showInitialSpinner = useDelayedFlag(state.kind === 'loading');
 
   useEffect(() => {
@@ -235,21 +247,69 @@ export function DocxPreview({
       return;
     }
     const requestId = ++requestIdRef.current;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryCount = 0;
+    let cancelled = false;
+    const clearRetryTimer = () => {
+      if (retryTimer === undefined) return;
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    };
+    const load = (): void => {
+      void api({ filePath: absPath })
+        .then((data) => {
+          if (cancelled || requestIdRef.current !== requestId) {
+            retryWakeRef.current?.();
+            return;
+          }
+          loadedRef.current = { key: fileKey, data };
+          setState({ kind: 'ready', key: fileKey, data });
+        })
+        .catch((error: unknown) => {
+          if (cancelled || requestIdRef.current !== requestId) {
+            retryWakeRef.current?.();
+            return;
+          }
+          const message = error instanceof Error ? error.message : String(error);
+          if (isQueueBusyError(error) && retryCount < MAX_QUEUE_RETRIES) {
+            const delay = Math.min(
+              QUEUE_RETRY_MAX_DELAY_MS,
+              QUEUE_RETRY_BASE_DELAY_MS * 2 ** retryCount,
+            );
+            retryCount += 1;
+            const wake = (): void => {
+              if (
+                cancelled ||
+                requestIdRef.current !== requestId ||
+                retryTimer === undefined
+              ) {
+                return;
+              }
+              clearTimeout(retryTimer);
+              retryTimer = undefined;
+              retryWakeRef.current = null;
+              load();
+            };
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined;
+              if (retryWakeRef.current === wake) retryWakeRef.current = null;
+              if (cancelled || requestIdRef.current !== requestId) return;
+              load();
+            }, delay);
+            retryWakeRef.current = wake;
+            return;
+          }
+          const invalidDocument = message.includes('[INVALID_PARAMS]');
+          log.warn('readDocxPreview failed', { invalidDocument });
+          setState({ kind: 'error', key: fileKey, invalidDocument });
+        });
+    };
     setState({ kind: 'loading' });
-    void api({ filePath: absPath })
-      .then((data) => {
-        if (requestIdRef.current !== requestId) return;
-        loadedRef.current = { key: fileKey, data };
-        setState({ kind: 'ready', key: fileKey, data });
-      })
-      .catch((error: unknown) => {
-        if (requestIdRef.current !== requestId) return;
-        const message = error instanceof Error ? error.message : String(error);
-        const invalidDocument = message.includes('[INVALID_PARAMS]');
-        log.warn('readDocxPreview failed', { invalidDocument });
-        setState({ kind: 'error', key: fileKey, invalidDocument });
-      });
+    load();
     return () => {
+      cancelled = true;
+      clearRetryTimer();
+      retryWakeRef.current = null;
       requestIdRef.current += 1;
     };
   }, [absPath, fileKey, relPath, visible]);

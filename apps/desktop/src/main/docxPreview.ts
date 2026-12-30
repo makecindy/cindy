@@ -11,6 +11,7 @@ import {
 } from './fileReadBytes.js';
 import {
   isDocxPreviewData,
+  parseDocxPreviewErrorDiagnostic,
   type DocxPreviewProcessRequest,
   type DocxPreviewProcessResponse,
 } from './docxPreviewProcessProtocol.js';
@@ -23,6 +24,18 @@ const SEND_ERROR_CODES = new Set(['EPIPE', 'ERR_IPC_CHANNEL_CLOSED', 'ERR_IPC_DI
 const WORKER_ERROR_TYPES = new Set(['FatalError']);
 const DOCX_READ_TIMEOUT_MS = 10_000;
 const MAX_QUEUED_TASKS = 4;
+const INFLATE_WARNING_INTERVAL_MS = 60_000;
+const lastInflateWarningAt = new Map<string, number>();
+
+function logInflateFailure(diagnostic: unknown): void {
+  const parsed = parseDocxPreviewErrorDiagnostic(diagnostic);
+  if (!parsed) return;
+  const now = Date.now();
+  const last = lastInflateWarningAt.get(parsed.code);
+  if (last !== undefined && now >= last && now - last < INFLATE_WARNING_INTERVAL_MS) return;
+  lastInflateWarningAt.set(parsed.code, now);
+  log.warn('docx preview failed', { stage: parsed.stage, code: parsed.code });
+}
 
 function logProcessFailure(stage: 'fork' | 'send' | 'error', diagnostic: unknown): void {
   const allowed =
@@ -149,10 +162,12 @@ export async function parseDocxBufferInWorker(
       }
 
       child.on('message', (message: unknown) => {
+        if (settled) return;
         if (!message || typeof message !== 'object' || Array.isArray(message)) return;
         const response = message as Partial<DocxPreviewProcessResponse>;
         if (response.id !== taskId) return;
         if (response.error) {
+          logInflateFailure((response.error as { diagnostic?: unknown }).diagnostic);
           const code =
             response.error.code === 'PRECONDITION_FAILED' ? 'PRECONDITION_FAILED' : 'INVALID_PARAMS';
           const errorMessage =
@@ -231,4 +246,7 @@ export async function readDocxPreview(
 
 export const _testHooks = {
   terminateActiveWorker,
+  resetInflateDiagnosticThrottle: () => {
+    lastInflateWarningAt.clear();
+  },
 };

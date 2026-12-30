@@ -3,7 +3,10 @@ import { inflateRawSync } from 'node:zlib';
 import type { DocxPreviewBlock, DocxPreviewData } from '../shared/docxPreview.js';
 import { createIpcError, isIpcError } from '../shared/ipc-errors.js';
 import {
+  createDocxPreviewInflateDiagnostic,
+  parseDocxPreviewErrorDiagnostic,
   parseDocxPreviewRequest,
+  type DocxPreviewProcessErrorDiagnostic,
   type DocxPreviewProcessResponse,
 } from './docxPreviewProcessProtocol.js';
 import { throwIpcError } from './utils/ipcValidate.js';
@@ -29,6 +32,7 @@ const MAX_DOCX_TABLE_CELLS = MAX_DOCX_TABLE_ROWS * MAX_DOCX_TABLE_COLUMNS;
 const MAX_HEADING_LEVEL = 6;
 const MAX_LIST_MARKER_LENGTH = 64;
 const MAX_NUMBERING_VALUE = 1_000_000;
+const inflateDiagnostics = new WeakMap<Error, DocxPreviewProcessErrorDiagnostic>();
 
 const EOCD_SIGNATURE = 0x06054b50;
 const CENTRAL_DIRECTORY_SIGNATURE = 0x02014b50;
@@ -277,7 +281,14 @@ function readZipEntryBytes(
           cause: error,
         });
       }
-      throwIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive', { cause: error });
+      const ipcError = createIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive', {
+        cause: error,
+      });
+      inflateDiagnostics.set(
+        ipcError,
+        createDocxPreviewInflateDiagnostic((error as { code?: unknown } | null)?.code),
+      );
+      throw ipcError;
     }
   } else {
     throwIpcError('PRECONDITION_FAILED', 'Document archive compression method is not supported');
@@ -967,6 +978,7 @@ interface ParagraphStyle {
   headingLevel?: number;
   numId?: string;
   ilvl?: string;
+  styleChain?: readonly string[];
 }
 
 interface RawParagraphStyle extends ParagraphStyle {
@@ -1049,6 +1061,21 @@ function parseParagraphStyles(xml: string): Map<string, ParagraphStyle> {
       }
     }
   }
+  for (const id of rawStyles.keys()) {
+    const resolved = styles.get(id);
+    if (!resolved) continue;
+    const styleChain: string[] = [];
+    const seen = new Set<string>();
+    let currentId: string | undefined = id;
+    while (currentId && !seen.has(currentId)) {
+      const current = rawStyles.get(currentId);
+      if (!current) break;
+      seen.add(currentId);
+      styleChain.push(currentId);
+      currentId = current.basedOn;
+    }
+    styles.set(id, { ...resolved, styleChain });
+  }
   return styles;
 }
 
@@ -1060,21 +1087,24 @@ function resolveParagraphNum(
 ): { numId: string; level: number } | null {
   const numId = direct.numId ?? style?.numId;
   if (!numId || numId === '0') return null;
-  if (direct.ilvl === undefined && styleId) {
+  const styleChain = style?.styleChain ?? (styleId ? [styleId] : []);
+  if (direct.ilvl === undefined && styleChain.length > 0) {
     const instance = ctx.numbering.instances.get(numId);
     const abstractDef = instance && ctx.numbering.abstracts.get(instance.abstractNumId);
     if (instance && abstractDef) {
-      let linkedLevel: number | undefined;
-      for (let level = 0; level <= 8; level += 1) {
-        const levelDef = getEffectiveNumberingLevel(instance, abstractDef, level);
-        if (levelDef?.paragraphStyleId !== styleId) continue;
-        if (linkedLevel !== undefined) {
-          ctx.numberingIncomplete = true;
-          return null;
+      for (const linkedStyleId of styleChain) {
+        let linkedLevel: number | undefined;
+        for (let level = 0; level <= 8; level += 1) {
+          const levelDef = getEffectiveNumberingLevel(instance, abstractDef, level);
+          if (levelDef?.paragraphStyleId !== linkedStyleId) continue;
+          if (linkedLevel !== undefined) {
+            ctx.numberingIncomplete = true;
+            return null;
+          }
+          linkedLevel = level;
         }
-        linkedLevel = level;
+        if (linkedLevel !== undefined) return { numId, level: linkedLevel };
       }
-      if (linkedLevel !== undefined) return { numId, level: linkedLevel };
     }
   }
   const rawIlvl =
@@ -1297,11 +1327,14 @@ export async function respondToDocxPreviewRequest(
     return { id: task.id, data: await parseDocxBuffer(task.archive) };
   } catch (error) {
     const record = error as { code?: unknown; message?: unknown } | null;
+    const diagnostic =
+      error instanceof Error ? parseDocxPreviewErrorDiagnostic(inflateDiagnostics.get(error)) : null;
     return {
       id: task.id,
       error: {
         code: record && record.code ? String(record.code) : 'INVALID_PARAMS',
         message: String((record && record.message) || record || 'Failed to parse document'),
+        ...(diagnostic ? { diagnostic } : {}),
       },
     };
   }

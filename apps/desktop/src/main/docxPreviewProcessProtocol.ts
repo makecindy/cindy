@@ -5,15 +5,42 @@ export interface DocxPreviewProcessRequest {
   archive: Uint8Array;
 }
 
+export type DocxPreviewInflateErrorCode = 'Z_DATA_ERROR' | 'Z_BUF_ERROR' | 'UNKNOWN';
+
+export interface DocxPreviewProcessErrorDiagnostic {
+  stage: 'inflate';
+  code: DocxPreviewInflateErrorCode;
+}
+
 export interface DocxPreviewProcessError {
   code: string;
   message: string;
+  diagnostic?: DocxPreviewProcessErrorDiagnostic;
 }
 
 export interface DocxPreviewProcessResponse {
   id: number;
   data?: DocxPreviewData;
   error?: DocxPreviewProcessError;
+}
+
+function normalizeDocxPreviewInflateErrorCode(value: unknown): DocxPreviewInflateErrorCode {
+  return value === 'Z_DATA_ERROR' || value === 'Z_BUF_ERROR' ? value : 'UNKNOWN';
+}
+
+export function createDocxPreviewInflateDiagnostic(
+  code: unknown,
+): DocxPreviewProcessErrorDiagnostic {
+  return { stage: 'inflate', code: normalizeDocxPreviewInflateErrorCode(code) };
+}
+
+export function parseDocxPreviewErrorDiagnostic(
+  value: unknown,
+): DocxPreviewProcessErrorDiagnostic | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const diagnostic = value as Record<string, unknown>;
+  if (diagnostic.stage !== 'inflate') return null;
+  return createDocxPreviewInflateDiagnostic(diagnostic.code);
 }
 
 export function parseDocxPreviewRequest(value: unknown): DocxPreviewProcessRequest | null {

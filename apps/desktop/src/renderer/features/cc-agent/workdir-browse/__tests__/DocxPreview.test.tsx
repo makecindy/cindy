@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DocxPreview } from '../DocxPreview';
@@ -116,6 +116,7 @@ describe('DocxPreview', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     (window as unknown as { electronAPI?: unknown }).electronAPI = origElectronApi;
   });
 
@@ -366,5 +367,146 @@ describe('DocxPreview', () => {
     expect(electronBridge.invoke).toHaveBeenCalledWith('read-docx-preview', {
       filePath: '/workspace/report.docx',
     });
+  });
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  const flushPromises = async () => {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
+
+  const queueBusyError = () =>
+    new Error('[PRECONDITION_FAILED] too many concurrent document previews');
+
+  it('retries the current document when earlier slow documents fill the preview queue', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const paths = ['one.docx', 'two.docx', 'three.docx', 'four.docx', 'five.docx'];
+    const early = paths.slice(0, 4).map(() => deferred<typeof sampleData>());
+    const current = deferred<typeof sampleData>();
+    let call = 0;
+    readDocxPreview.mockImplementation(({ filePath }: { filePath: string }) => {
+      const index = call;
+      call += 1;
+      if (index < 4) return early[index].promise;
+      if (index === 4) return Promise.reject(queueBusyError());
+      expect(filePath).toBe('/workspace/five.docx');
+      return current.promise;
+    });
+    const view = render(
+      <DocxPreview workdir="/workspace" relPath={paths[0]} size={1} mtimeMs={1} />,
+    );
+    for (const path of paths.slice(1)) {
+      view.rerender(<DocxPreview workdir="/workspace" relPath={path} size={1} mtimeMs={1} />);
+    }
+    await flushPromises();
+    expect(readDocxPreview).toHaveBeenCalledTimes(5);
+
+    const staleData = {
+      blocks: [{ kind: 'paragraph' as const, text: 'stale' }],
+      truncated: false,
+    };
+    await act(async () => {
+      for (const item of early) item.resolve(staleData);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByText('stale')).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(6);
+    await act(async () => {
+      current.resolve({
+        blocks: [{ kind: 'heading', level: 1, text: 'Current' }],
+        truncated: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: 'Current', level: 1 })).toBeTruthy();
+    expect(screen.queryByText('stale')).toBeNull();
+  });
+
+  it('cancels a pending queue retry when switching files', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    readDocxPreview
+      .mockImplementationOnce(() => Promise.reject(queueBusyError()))
+      .mockImplementationOnce(() => Promise.resolve(sampleData));
+    const view = render(
+      <DocxPreview workdir="/workspace" relPath="first.docx" size={1} mtimeMs={1} />,
+    );
+    await flushPromises();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="second.docx" size={1} mtimeMs={1} />,
+    );
+    await flushPromises();
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('heading', { name: '年度报告', level: 1 })).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    '[INVALID_PARAMS] Invalid or unsupported document archive',
+    '[PRECONDITION_FAILED] document content exceeds the size limit',
+  ])('does not retry non-queue failure %s', async (message) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    readDocxPreview.mockRejectedValue(new Error(message));
+    render(<DocxPreview workdir="/workspace" relPath="broken.docx" size={1} mtimeMs={1} />);
+    await flushPromises();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('此文件类型不支持在应用内预览')).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds queue retries and settles on the final failure', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    readDocxPreview.mockRejectedValue(queueBusyError());
+    render(<DocxPreview workdir="/workspace" relPath="busy.docx" size={1} mtimeMs={1} />);
+    await flushPromises();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    const calls = readDocxPreview.mock.calls.length;
+    expect(calls).toBeGreaterThan(1);
+    expect(calls).toBeLessThanOrEqual(100);
+    expect(screen.getByText('此文件类型不支持在应用内预览')).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(calls);
+  });
+
+  it('clears queue retry timers on unmount', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    readDocxPreview.mockRejectedValue(queueBusyError());
+    const view = render(
+      <DocxPreview workdir="/workspace" relPath="busy.docx" size={1} mtimeMs={1} />,
+    );
+    await flushPromises();
+    view.unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
   });
 });

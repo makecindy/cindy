@@ -139,12 +139,11 @@ async function buildSampleDocx(): Promise<Buffer> {
   });
 }
 
-function buildDocxWithForgedDocumentSize(actualXmlBytes: number, declaredUncompressed: number): Buffer {
-  const prefix = '<w:document><w:body><w:p><w:r><w:t>';
-  const suffix = '</w:t></w:r></w:p></w:body></w:document>';
-  const xml = prefix + 'A'.repeat(actualXmlBytes - prefix.length - suffix.length) + suffix;
+function buildDocxWithRawDeflatedDocument(
+  compressed: Buffer,
+  declaredUncompressed: number,
+): Buffer {
   const name = Buffer.from('word/document.xml', 'utf8');
-  const compressed = deflateRawSync(Buffer.from(xml));
   const localHeader = Buffer.alloc(30);
   localHeader.writeUInt32LE(0x04034b50, 0);
   localHeader.writeUInt16LE(20, 4);
@@ -169,6 +168,13 @@ function buildDocxWithForgedDocumentSize(actualXmlBytes: number, declaredUncompr
   eocd.writeUInt32LE(centralEntry.length, 12);
   eocd.writeUInt32LE(local.length, 16);
   return Buffer.concat([local, centralEntry, eocd]);
+}
+
+function buildDocxWithForgedDocumentSize(actualXmlBytes: number, declaredUncompressed: number): Buffer {
+  const prefix = '<w:document><w:body><w:p><w:r><w:t>';
+  const suffix = '</w:t></w:r></w:p></w:body></w:document>';
+  const xml = prefix + 'A'.repeat(actualXmlBytes - prefix.length - suffix.length) + suffix;
+  return buildDocxWithRawDeflatedDocument(deflateRawSync(Buffer.from(xml)), declaredUncompressed);
 }
 
 function fakeStat(size: number, isFile = true): FileIdentityStat {
@@ -387,6 +393,96 @@ describe('readDocxPreview', () => {
       expect(logged).not.toContain('private document text');
     },
   );
+
+  it('passes only an allowlisted inflate diagnostic for corrupt compressed XML', async () => {
+    warn.mockClear();
+    _testHooks.resetInflateDiagnosticThrottle();
+    const archive = buildDocxWithRawDeflatedDocument(Buffer.from([0xff, 0xff, 0xff, 0xff]), 64);
+    const response = await respondToDocxPreviewRequest({
+      id: 17,
+      archive: new Uint8Array(archive),
+    });
+    expect(response).toEqual({
+      id: 17,
+      error: {
+        code: 'INVALID_PARAMS',
+        message: '[INVALID_PARAMS] Invalid or unsupported document archive',
+        diagnostic: { stage: 'inflate', code: 'Z_DATA_ERROR' },
+      },
+    });
+    expect(Object.keys(response?.error ?? {}).sort()).toEqual(['code', 'diagnostic', 'message']);
+    const serialized = JSON.stringify(response);
+    expect(serialized).not.toContain(ABS);
+    expect(serialized).not.toContain('report.docx');
+    expect(serialized).not.toContain('Error');
+    expect(serialized).not.toContain('stack');
+
+    expect(await codeOf(parseDocxBufferInWorker(archive, { fork: inProcessFork }))).toBe(
+      'INVALID_PARAMS',
+    );
+    expect(warn.mock.calls).toEqual([
+      ['docx preview failed', { stage: 'inflate', code: 'Z_DATA_ERROR' }],
+    ]);
+  });
+
+  it('validates and throttles inflate diagnostics at the process boundary', async () => {
+    warn.mockClear();
+    _testHooks.resetInflateDiagnosticThrottle();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const buffer = await buildSampleDocx();
+      const sendFailure = async (diagnostic: unknown) => {
+        const child = new FakeChild(false);
+        const pending = parseDocxBufferInWorker(new Uint8Array(buffer), {
+          fork: () => asChild(child),
+        });
+        const outcome = codeOf(pending);
+        await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+        const posted = child.posted[0] as { id: number };
+        const message = {
+          id: posted.id,
+          error: {
+            code: 'INVALID_PARAMS',
+            message: '[INVALID_PARAMS] Invalid or unsupported document archive',
+            diagnostic,
+          },
+        };
+        child.emit('message', message);
+        child.emit('message', message);
+        expect(await outcome).toBe('INVALID_PARAMS');
+      };
+
+      await sendFailure({ stage: 'inflate', code: 'private-detail', path: ABS, stack: 'secret' });
+      expect(warn.mock.calls).toEqual([
+        ['docx preview failed', { stage: 'inflate', code: 'UNKNOWN' }],
+      ]);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('private-detail');
+      expect(logged).not.toContain('report.docx');
+      expect(logged).not.toContain('secret');
+
+      await sendFailure({ stage: 'inflate', code: 'another-private-code' });
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_059_999);
+      await sendFailure({ stage: 'inflate', code: 'Z_DATA_ERROR' });
+      expect(warn.mock.calls).toEqual([
+        ['docx preview failed', { stage: 'inflate', code: 'UNKNOWN' }],
+        ['docx preview failed', { stage: 'inflate', code: 'Z_DATA_ERROR' }],
+      ]);
+
+      now.mockReturnValue(1_060_000);
+      await sendFailure({ stage: 'inflate', code: 'private-detail' });
+      expect(warn.mock.calls).toEqual([
+        ['docx preview failed', { stage: 'inflate', code: 'UNKNOWN' }],
+        ['docx preview failed', { stage: 'inflate', code: 'Z_DATA_ERROR' }],
+        ['docx preview failed', { stage: 'inflate', code: 'UNKNOWN' }],
+      ]);
+    } finally {
+      now.mockRestore();
+      _testHooks.resetInflateDiagnosticThrottle();
+    }
+  });
 
   it('previews CDATA as literal character data mixed with text without decoding it twice', async () => {
     const buffer = await buildZip({
@@ -971,6 +1067,73 @@ describe('readDocxPreview', () => {
     ]);
   });
 
+  it('resolves style-linked numbering levels through basedOn chain with local style priority', async () => {
+    const paragraph = (id: string, text: string) =>
+      `<w:p><w:pPr><w:pStyle w:val="${id}"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Derived"><w:basedOn w:val="Heading2"/></w:style>
+        <w:style w:type="paragraph" w:styleId="OwnLinked"><w:basedOn w:val="Heading2"/></w:style>
+      </w:styles>`,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="7">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:pStyle w:val="Heading1"/><w:lvlText w:val="%1."/></w:lvl>
+          <w:lvl w:ilvl="1"><w:start w:val="1"/><w:pStyle w:val="Heading2"/><w:lvlText w:val="%1.%2."/></w:lvl>
+          <w:lvl w:ilvl="2"><w:start w:val="1"/><w:pStyle w:val="OwnLinked"/><w:lvlText w:val="%3)"/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="4"><w:abstractNumId w:val="7"/></w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('Heading1', 'Parent')}
+        ${paragraph('Derived', 'Child')}
+        ${paragraph('Heading1', 'Next')}
+        ${paragraph('OwnLinked', 'Local')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'heading', level: 1, text: '1. Parent' },
+      { kind: 'heading', level: 2, text: '1.1. Child' },
+      { kind: 'heading', level: 1, text: '2. Next' },
+      { kind: 'heading', level: 2, text: '1) Local' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
+  it('matches style-linked levels through cyclic chains and handles missing or unlinked parents', async () => {
+    const paragraph = (id: string, text: string) =>
+      `<w:p><w:pPr><w:pStyle w:val="${id}"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="CycleA"><w:basedOn w:val="CycleB"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="CycleB"><w:basedOn w:val="CycleA"/></w:style>
+        <w:style w:type="paragraph" w:styleId="MissingBase"><w:basedOn w:val="Absent"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="2">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:pStyle w:val="Heading1"/><w:lvlText w:val="%1."/></w:lvl>
+          <w:lvl w:ilvl="1"><w:start w:val="1"/><w:pStyle w:val="CycleB"/><w:lvlText w:val="%1.%2."/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="2"/></w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('Heading1', 'Root')}
+        ${paragraph('CycleA', 'Cyclic')}
+        ${paragraph('MissingBase', 'Missing')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'heading', level: 1, text: '1. Root' },
+      { kind: 'listItem', ordered: true, level: 1, text: 'Cyclic', marker: '1.1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Missing', marker: '2.' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
   it('resolves numeric heading styles and style-only numbering without guessing from IDs', async () => {
     const paragraph = (id: string, text: string, extra = '') =>
       `<w:p><w:pPr><w:pStyle w:val="${id}"/>${extra}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
@@ -1155,11 +1318,13 @@ describe('readDocxPreview', () => {
   });
 
   it('rejects forged size headers without inflating the document past its limit', async () => {
+    warn.mockClear();
     const bomb = buildDocxWithForgedDocumentSize(30 * 1024 * 1024, 1000);
     expect(bomb.byteLength).toBeLessThan(1024 * 1024);
     expect(await codeOf(parseDocxBufferInWorker(bomb, { fork: inProcessFork }))).toBe(
       'PRECONDITION_FAILED',
     );
+    expect(warn).not.toHaveBeenCalled();
   });
 
   async function previewBody(body: string) {
@@ -1289,6 +1454,41 @@ describe('readDocxPreview', () => {
         key,
       );
     }
+  });
+
+  it('keeps the worker queue capped at four previews and serves later documents after drain', async () => {
+    const buffer = await buildSampleDocx();
+    const children: FakeChild[] = [];
+    const fork = () => {
+      const child = new FakeChild(false);
+      children.push(child);
+      return asChild(child);
+    };
+    const pending = Array.from({ length: 4 }, () =>
+      parseDocxBufferInWorker(new Uint8Array(buffer), { fork }),
+    );
+    const outcomes = pending.map(codeOf);
+    expect(await codeOf(parseDocxBufferInWorker(new Uint8Array(buffer), { fork }))).toBe(
+      'PRECONDITION_FAILED',
+    );
+    for (let index = 0; index < 4; index += 1) {
+      await vi.waitFor(() => expect(children).toHaveLength(index + 1));
+      const child = children[index];
+      await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+      const posted = child.posted[0] as { id: number };
+      child.emit('message', {
+        id: posted.id,
+        error: { code: 'INVALID_PARAMS', message: '[INVALID_PARAMS] drained' },
+      });
+    }
+    expect(await Promise.all(outcomes)).toEqual([
+      'INVALID_PARAMS',
+      'INVALID_PARAMS',
+      'INVALID_PARAMS',
+      'INVALID_PARAMS',
+    ]);
+    const next = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(next.blocks[0]).toEqual({ kind: 'heading', level: 1, text: 'Project Report' });
   });
 
   it('fails the current preview on timeout, kills the child, and serves the next document', async () => {
