@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import type { IMHost, IMMessageEvent } from '../types.js';
 import { LocalWebhookReceiver } from '../localWebhook.js';
-import { BlueBubblesApi, BLUEBUBBLES_MAX_BYTES, type BlueBubblesMessage } from './api.js';
+import { BlueBubblesApi, BlueBubblesApiError, BLUEBUBBLES_MAX_BYTES, type BlueBubblesMessage } from './api.js';
 import { BLUEBUBBLES_SECRET_KEYS, BlueBubblesIM } from './index.js';
 import { UnsupportedInboundMediaError } from '../inboundKind.js';
 import { BlueBubblesReceipts, type BlueBubblesState } from './state.js';
@@ -1861,6 +1861,65 @@ describe('BlueBubbles local ingress', () => {
       { method: 'POST', afterPost: true },
       { method: 'DELETE', afterPost: true },
     ]);
+  });
+
+  it('records only controlled typing failure codes', async () => {
+    const f = await fixture();
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    const warn = vi.spyOn((f.im as unknown as { log: { warn: (message: string) => void } }).log, 'warn');
+    vi.spyOn(f.api, 'setTyping').mockRejectedValueOnce(new BlueBubblesApiError('BLUEBUBBLES_HTTP_401'))
+      .mockRejectedValueOnce(new BlueBubblesApiError('secret-url')).mockRejectedValueOnce(new Error('secret-message'));
+    await f.im.setTyping(f.chat.guid, true);
+    await f.im.setTyping(f.chat.guid, true);
+    await f.im.setTyping(f.chat.guid, true);
+    expect(warn.mock.calls).toEqual([
+      ['iMessage typing indicator update failed: BLUEBUBBLES_HTTP_401'],
+      ['iMessage typing indicator update failed: BLUEBUBBLES_REQUEST_FAILED'],
+      ['iMessage typing indicator update failed: BLUEBUBBLES_REQUEST_FAILED'],
+    ]);
+    warn.mockRestore();
+  });
+
+  it('drops queued typing rounds on disconnect and waits only for the active request and cleanup', async () => {
+    const f = await fixture();
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    vi.useFakeTimers();
+    try {
+      const setTyping = vi.spyOn(f.api, 'setTyping').mockImplementation(() =>
+        new Promise(resolve => setTimeout(() => resolve(true), 5_000)));
+      const chat = f.chat.guid;
+      const requests = [true, false, true, false, true, false].map(typing => f.im.setTyping(chat, typing));
+      let disposed = false;
+      const disposing = f.im.dispose().then(() => { disposed = true; });
+      requests.push(f.im.setTyping(chat, true));
+      await vi.advanceTimersByTimeAsync(10_000);
+      const finishedWithinTwoRequests = disposed;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await Promise.all([...requests, disposing]);
+      expect(finishedWithinTwoRequests).toBe(true);
+      expect(setTyping.mock.calls).toEqual([[chat, true], [chat, false]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not replay retired typing updates after reconnect', async () => {
+    const f = await fixture();
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    let release!: (sent: boolean) => void;
+    const pending = new Promise<boolean>(resolve => { release = resolve; });
+    const setTyping = vi.spyOn(f.api, 'setTyping').mockReturnValueOnce(pending).mockResolvedValue(true);
+    const chat = f.chat.guid;
+    const old = [true, false, true, false].map(typing => f.im.setTyping(chat, typing));
+    const reconnecting = f.im.init();
+    release(true);
+    await Promise.all([...old, reconnecting]);
+    await f.im.setTyping(chat, true);
+    await f.im.setTyping(chat, false);
+    expect(setTyping.mock.calls).toEqual([[chat, true], [chat, false], [chat, true], [chat, false]]);
   });
 
   it('sends a typing stop as soon as the start request settles', async () => {

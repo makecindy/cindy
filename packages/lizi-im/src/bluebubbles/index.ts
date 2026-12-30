@@ -396,6 +396,8 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
 
   async dispose(): Promise<void> {
     ++this.generation;
+    const api = this.api;
+    this.api = null;
     this.verifiedMentionAddress = undefined;
     if (this.timer) clearTimeout(this.timer);
     if (this.deferredTimer) clearTimeout(this.deferredTimer);
@@ -423,8 +425,6 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     const listener = this.listener;
     this.listener = null;
     await listener?.close();
-    const api = this.api;
-    this.api = null;
     if (api) {
       await Promise.allSettled(this.typingChains.values());
       await Promise.allSettled([...this.typingChats].map(chat => this.sendTyping(api, chat, false)));
@@ -1111,7 +1111,8 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     if (!api || !this.config?.chatGuids.includes(chatId) || this.isGroup(chatId)) return;
     const previous = this.typingChains.get(chatId);
     if (!api.typingAvailable && (typing || (!previous && !this.typingChats.has(chatId)))) return;
-    const send = () => this.sendTyping(api, chatId, typing);
+    const generation = this.generation;
+    const send = () => this.live(generation) ? this.sendTyping(api, chatId, typing) : Promise.resolve();
     const task = previous ? previous.then(send, send) : send();
     this.typingChains.set(chatId, task);
     try {
@@ -1125,8 +1126,12 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     try {
       const sent = await api.setTyping(chatId, typing);
       if (sent && !typing) this.typingChats.delete(chatId);
-    } catch {
-      this.log.warn('iMessage typing indicator update failed');
+    } catch (error) {
+      const allowed = new Set(['BLUEBUBBLES_AUTOMATION_DENIED', 'BLUEBUBBLES_EMPTY_RESPONSE',
+        'BLUEBUBBLES_RESPONSE_TOO_LARGE', 'BLUEBUBBLES_API_ERROR', 'BLUEBUBBLES_INVALID_RESPONSE',
+        'BLUEBUBBLES_REQUEST_FAILED', ...[400, 401, 403, 404, 405, 408, 429, 500, 502, 503, 504].map(status => `BLUEBUBBLES_HTTP_${status}`)]);
+      const code = error instanceof BlueBubblesApiError && allowed.has(error.code) ? error.code : 'BLUEBUBBLES_REQUEST_FAILED';
+      this.log.warn(`iMessage typing indicator update failed: ${code}`);
     }
   }
   sendText(chatId: string, text: string): Promise<{ messageId: string }> { return this.send(chatId, text, (api, id) => api.sendText(chatId, text, id)); }
