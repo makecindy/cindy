@@ -6807,6 +6807,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         resume.resolve();
         await vi.advanceTimersByTimeAsync(2_000);
         expect(setTyping.mock.calls).toHaveLength(4);
+        const next = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+        mocks.getMaker.mockReturnValue(createMakerHarness(next.session));
+        await localRunner.runAgentTurn({ botContextId: BOT_ID, userId: USER_ID, text: 'next', attachments: [], userMessageId: 'typing-next' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false], [USER_ID, true], [USER_ID, false], [USER_ID, true]]);
+        next.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false], [USER_ID, true], [USER_ID, false], [USER_ID, true], [USER_ID, false]]);
       } finally {
         resume.resolve();
         await localRunner.disposeAllSessions();
