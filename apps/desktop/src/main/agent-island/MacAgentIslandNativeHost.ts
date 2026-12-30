@@ -465,11 +465,20 @@ export class MacAgentIslandNativeHost {
     }
 
     if (payload.type === 'error') {
+      if (this.child !== child) return;
       const message = typeof payload.message === 'string'
         ? payload.message
         : 'Native agent island helper failed.';
       log.warn('native helper error', { message });
-      if (!this.ready) settle(false);
+      if (!this.ready) {
+        this.clearRestartHealthyTimer();
+        this.resetUpdateDeliveryState();
+        this.clearPointerZones();
+        settle(false);
+        if ((this.pendingUpdate || this.pendingSounds.length > 0) && !this.permanentlyFailed) {
+          this.scheduleRestart(null, null);
+        }
+      }
       return;
     }
 

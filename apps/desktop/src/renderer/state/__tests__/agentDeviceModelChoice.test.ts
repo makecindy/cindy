@@ -172,6 +172,46 @@ describe('applyAgentDeviceModelChoice', () => {
     expect(draft.applyAgentDeviceModelChoice({ ...choice, model: '' })).toBe(false);
     expect(draft.getDraft()).toBe(before);
   });
+
+  it('远端附着合并来源路由时解除单源锁定并保留代表来源（内置与 ACP）', async () => {
+    const { draft } = await loadStores();
+    draft.applyAgentDeviceModelChoice({
+      agentDeviceId: shareDeviceId,
+      agentDeviceName: '共享电脑 A',
+      agent: 'claude-code',
+      providerId: shareProviderId,
+      model: 'claude-opus-5-6',
+      effort: 'high',
+      fastMode: false,
+    });
+    expect(draft.getDraft().remoteModelChoice?.sourcePinned).toBe(true);
+
+    expect(draft.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'src:merged:opus' })).toBe(true);
+    expect(draft.getDraft().modelGroup).toEqual({ type: 'route', id: 'src:merged:opus' });
+    expect(draft.getDraft().sourcePinned).toBe(false);
+    expect(draft.getDraft().remoteModelChoice?.sourcePinned).toBe(false);
+    expect(draft.getDraft().remoteModelChoice?.deviceId).toBe(shareDeviceId);
+    expect(draft.getDraft().agentDeviceId).toBe(shareDeviceId);
+
+    draft.applyRemoteDraftPluginEnginePreference({
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+      deviceId: 'mac-studio',
+    });
+    expect(draft.getDraft().pluginEngineSourcePinned).toBe(true);
+
+    expect(draft.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'src:merged:neon' })).toBe(true);
+    expect(draft.getDraft().modelGroup).toEqual({ type: 'route', id: 'src:merged:neon' });
+    expect(draft.getDraft().pluginEngineSourcePinned).toBe(false);
+    expect(draft.getDraft().sourcePinned).toBe(false);
+    expect(draft.getDraft().pluginEngine?.modelId).toBe('gemini-4-neon');
+
+    expect(draft.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'custom-route-1' })).toBe(true);
+    expect(draft.getDraft().modelGroup).toEqual({ type: 'route', id: 'custom-route-1' });
+    expect(draft.getDraft().pluginEngine).toBeNull();
+    expect(draft.getDraft().remoteModelChoice).toBeUndefined();
+  });
 });
 
 describe('applyAgentDeviceModelPreference', () => {

@@ -834,6 +834,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     effectiveModelGroupsActive,
     activeSourceRouteAtOpen,
     sourceRoutesListed,
+    sourceRouteRemoteCatalogs,
     sourceRoutes,
     homeSourceRoutes,
     sourceRoutePluginEngines,

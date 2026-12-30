@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/c9000fc7e9c04f306a2544c754dd7c7419b3d3e4a18ef6cf5c983a1bd6c5b92e",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/93a023b72b5a8c941cacebc0566536b8dc830c8bcd49bbaecf5fe5c15b3975f0",
   "creationInfo": {
-    "created": "2026-12-22T05:19:28Z",
+    "created": "2026-12-29T10:41:26Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -7678,8 +7678,8 @@
     },
     {
       "name": "node-forge",
-      "SPDXID": "SPDXRef-Package-534cb60f87a316f1",
-      "versionInfo": "1.4.4",
+      "SPDXID": "SPDXRef-Package-d46a070fd0b8667a",
+      "versionInfo": "1.5.0",
       "downloadLocation": "https://github.com/digitalbazaar/forge",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
@@ -7689,7 +7689,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/node-forge@1.4.4"
+          "referenceLocator": "pkg:npm/node-forge@1.5.0"
         }
       ]
     },
@@ -9786,8 +9786,8 @@
     },
     {
       "name": "ua-parser-js",
-      "SPDXID": "SPDXRef-Package-f49709538bdf0866",
-      "versionInfo": "1.0.41",
+      "SPDXID": "SPDXRef-Package-53b4814b56dbf086",
+      "versionInfo": "1.0.42",
       "downloadLocation": "https://github.com/faisalman/ua-parser-js",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -9797,7 +9797,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ua-parser-js@1.0.41"
+          "referenceLocator": "pkg:npm/ua-parser-js@1.0.42"
         }
       ]
     },
@@ -12676,7 +12676,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-534cb60f87a316f1"
+      "relatedSpdxElement": "SPDXRef-Package-d46a070fd0b8667a"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -13296,7 +13296,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-f49709538bdf0866"
+      "relatedSpdxElement": "SPDXRef-Package-53b4814b56dbf086"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

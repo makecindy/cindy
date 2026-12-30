@@ -6,7 +6,9 @@ import type { SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-works
 import { Text } from '@/components/AppText';
 import { spacing, useThemedStyles, type ThemeColors } from '@/theme';
 import { compactMessageBubble, messageBubbleBase, userMessageBubble } from './messageBubbleStyles';
+import { TurnTopAnchorReleaseContext } from './disclosureMotion';
 import { ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
+import { ProcessDisclosureViewport } from './useProcessDisclosureViewport';
 
 type RenderMessage = (text: string, id: string) => ReactNode;
 
@@ -24,7 +26,7 @@ export function SubagentConversation({ entries, assignment, result, renderMessag
       {renderMessage?.(text, id) ?? <Text selectable>{text}</Text>}
     </View>
   );
-  return <View style={styles.body}>
+  return <ProcessDisclosureViewport.Provider value={null}><TurnTopAnchorReleaseContext.Provider value={null}><View style={styles.body}>
     {assignment && !items.some(item => item.kind === 'parent') ? message(assignment, 'assignment', true) : null}
     {items.map(item => {
       if (item.kind !== 'tool') return message(item.content, `message:${item.id}`, item.kind === 'parent');
@@ -38,7 +40,7 @@ export function SubagentConversation({ entries, assignment, result, renderMessag
     })}
     {result && !items.some(item => item.kind === 'subagent' && item.content.trim() === result.trim())
       ? message(result, 'returned-result', false) : null}
-  </View>;
+  </View></TurnTopAnchorReleaseContext.Provider></ProcessDisclosureViewport.Provider>;
 }
 
 const makeStyles = (colors: ThemeColors) => ({

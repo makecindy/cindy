@@ -852,7 +852,9 @@ export class GhostOauthAccountManager {
       : this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) !== false;
   }
 
-  private resolveReusableAccount(instanceKey: string, secretKey: string, decl: GhostOauthDecl, ref: GhostOauthAccountReference) {
+  private resolveReusableAccount(instanceKey: string, secretKey: string, decl: GhostOauthDecl, ref: GhostOauthAccountReference,
+    read: GhostOauthVault['read'] = (instance, key) => this.deps.vault.read(instance, key),
+  ) {
     if (instanceKey === ref.instanceKey && secretKey === ref.secretKey) return null;
     const target = this.connectionSecret(instanceKey, secretKey);
     const source = this.connectionSecret(ref.instanceKey, ref.secretKey);
@@ -863,11 +865,11 @@ export class GhostOauthAccountManager {
     const targetHosts = ghostSecretInjectHosts(target.secret.inject, target.source.manifest.network!.hosts);
     if (!targetHosts.length || !ghostSecretInjectionsWithinCap(target.secret.inject, target.source.manifest.network!.hosts,
       source.secret.inject, source.source.manifest.network!.hosts, sameHeaderName)) return null;
-    const row = parseManifest(this.deps.vault.read(ref.instanceKey, accountsKey(ref.secretKey))).accounts.find(item => item.id === ref.accountId);
+    const row = parseManifest(read(ref.instanceKey, accountsKey(ref.secretKey))).accounts.find(item => item.id === ref.accountId);
     if (!row || row.reused || row.status !== 'connected') return null;
     const scopes = row.authScopes ?? source.secret.oauth.scopes ?? [];
     if ((decl.scopes ?? []).some(scope => !scopes.includes(scope)) || accountMissingScopes(decl.scopes ?? [], row).length) return null;
-    if (!this.readClientConfig(ref.instanceKey, ref.secretKey, source.secret.oauth)) return null;
+    if (!this.readClientConfig(ref.instanceKey, ref.secretKey, source.secret.oauth, undefined, read)) return null;
     return { ...source, row, scopes, targetHosts };
   }
 
@@ -1268,7 +1270,7 @@ export class GhostOauthAccountManager {
         const currentDefault = manifest.accounts.find((a) => a.id === manifest.defaultAccountId);
         if (
           manifest.defaultAccountId !== existing.id &&
-          (!currentDefault || !this.isRowConnected(instanceKey, secretKey, currentDefault, decl))
+          (!currentDefault || !this.keepDefaultOnConnect(instanceKey, secretKey, currentDefault, decl))
         ) {
           manifest.defaultAccountId = existing.id;
           manifestDirty = true;
@@ -1327,7 +1329,7 @@ export class GhostOauthAccountManager {
       }
       const currentDefault = manifest.accounts.find((a) => a.id === manifest.defaultAccountId);
       const nextDefaultAccountId =
-        currentDefault && this.isRowConnected(instanceKey, secretKey, currentDefault, decl)
+        currentDefault && this.keepDefaultOnConnect(instanceKey, secretKey, currentDefault, decl)
           ? currentDefault.id
           : account.id;
       const nextManifest: AccountsManifest = {
@@ -1789,6 +1791,29 @@ export class GhostOauthAccountManager {
         err: String(err),
       });
     }
+  }
+
+  private keepDefaultOnConnect(
+    instanceKey: string,
+    secretKey: string,
+    row: AccountRow,
+    decl: GhostOauthDecl,
+  ): boolean {
+    if (!row.reused) return row.status === 'connected';
+    let unreadable = false;
+    const source = this.resolveReusableAccount(instanceKey, secretKey, decl, row.reused, (instance, key) => {
+      try {
+        return this.readVaultStrict(instance, key);
+      } catch {
+        unreadable = true;
+        this.deps.logger?.warn('ghost oauth 读取复用来源失败,保留默认账号', {
+          stage: 'reuse-read',
+          code: 'SOURCE_UNREADABLE',
+        });
+        return null;
+      }
+    });
+    return unreadable || source !== null;
   }
 
   private isRowConnected(

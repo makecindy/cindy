@@ -195,6 +195,8 @@
   "mailAttaching": "Adding attachment…",
   "mailAttachFailed": "Could not add the attachment. Check your connection and try again.",
   "mailAttachTooLarge": "Each email attachment must be 16 MB or smaller.",
+  "mailBodyTooLong": "Message exceeds the length limit. Shorten it before sending.",
+  "mailBodyInvalidCharacter": "Message contains unsupported control characters. Remove them before sending.",
   "mailRemoveAttachment": "Remove {{name}}",
   "management": {
     "checkResult": "Check result",

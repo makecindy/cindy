@@ -195,6 +195,8 @@
   "mailAttaching": "方增附件…",
   "mailAttachFailed": "附件未能增，请察连接后再试。",
   "mailAttachTooLarge": "单件邮件附件不得逾 16 MB。",
+  "mailBodyTooLong": "正文逾限，请删减后再遣。",
+  "mailBodyInvalidCharacter": "正文含不支持之控制字符，请移除后再遣。",
   "mailRemoveAttachment": "除 {{name}}",
   "management": {
     "checkResult": "核实之果",
