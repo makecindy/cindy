@@ -174,4 +174,38 @@ describe('legacy managed binary migration', () => {
     const target = run.mock.calls[0]![0].targetPath;
     expect([fs.existsSync(`${target}.part`), fs.existsSync(`${target}.meta.json`)]).toEqual([kept, kept]);
   });
+
+  it.each([
+    ['claude-code', 'parent directory'],
+    ['claude-code', 'install directory'],
+    ['claude-code', 'bin directory'],
+    ['codex', 'parent directory'],
+    ['codex', 'install directory'],
+  ] as const)('keeps using a linked directory without discarding files through it: %s %s', async (kind, linked) => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-outside-'));
+    try {
+      const bin = path.dirname(fallback.privateBinaryPath(tempDir, kind));
+      const link = {
+        'bin directory': bin,
+        'install directory': path.dirname(bin),
+        'parent directory': path.dirname(path.dirname(bin)),
+      }[linked];
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(outside, link, 'junction');
+      const { DownloadError } = await import('../../downloader/types');
+      let target = '';
+      const run = vi.fn(async (options: { targetPath: string }): Promise<never> => {
+        target = options.targetPath;
+        fs.writeFileSync(`${target}.part`, 'keep');
+        throw new DownloadError('HTTP_5XX', 'refused');
+      });
+
+      await expect(fallback.prepareLinuxRuntimeFallback(kind, { download: run })).rejects.toThrow('refused');
+      expect(run).toHaveBeenCalledOnce();
+      expect(fs.readFileSync(`${target}.part`, 'utf8')).toBe('keep');
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
 });

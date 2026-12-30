@@ -41,7 +41,7 @@ import {
 import { ProgressNormalizer } from '../updateProgressNormalizer.js';
 import { createDownloader } from '../downloader/index.js';
 import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
-import type { RunDownload } from './partial-download.js';
+import { warnPartialDownloadKept, type RunDownload } from './partial-download.js';
 import { createLogger } from '../logger.js';
 import { consumeStartupBinaryUpdateMarker, type StartupBinaryUpdateScope } from './startup-update.js';
 import { clearPreparedBinaryDownloads, hasPreparedBinaryDownload } from './download-cache.js';
@@ -893,6 +893,7 @@ async function prepareInternal(
         ...(reporter?.callbacks ?? {}),
       });
       if (fallback.ready) {
+        await getBase(kind).discardPartialDownloads().catch(warnPartialDownloadKept);
         if (broadcastProgress && fallback.installed) {
           broadcastBinaryDownloadProgress({
             progress: 100,

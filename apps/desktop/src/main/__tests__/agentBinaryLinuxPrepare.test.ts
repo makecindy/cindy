@@ -18,6 +18,7 @@ const {
     peekNeedsDownload: vi.fn(),
     getState: vi.fn(async () => ({ status: 'not_installed' })),
     cleanup: vi.fn(),
+    discardPartialDownloads: vi.fn(async () => undefined),
   };
   return {
     appMock: { isPackaged: true, getPath: vi.fn(() => '/tmp/xdt-userdata'), getVersion: () => '1.0.0' },
@@ -382,6 +383,18 @@ describe('packaged Linux agent binary prepare', () => {
     expect(reinstallDownload).toBeTypeOf('function');
     expect(reinstallDownload).not.toBe(download);
     expect(cdndProvisioner.prepare).toHaveBeenCalledWith(expect.objectContaining({ download: reinstallDownload }));
+  });
+
+  it.each([undefined, new Error('EACCES')])('drops the unfinished main download once the fallback is ready, even if that fails: %s', async (failure) => {
+    if (failure) cdndProvisioner.discardPartialDownloads.mockRejectedValueOnce(failure);
+    await expect(binaries.prepare('claude-code')).resolves.toMatchObject({ ready: true });
+    expect(cdndProvisioner.discardPartialDownloads).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the unfinished main download when the fallback fails too', async () => {
+    prepareLinuxRuntimeFallback.mockRejectedValueOnce(new Error('offline'));
+    await expect(binaries.prepare('claude-code')).resolves.toMatchObject({ ready: false });
+    expect(cdndProvisioner.discardPartialDownloads).not.toHaveBeenCalled();
   });
 
   it('waits for an earlier background fallback to stop before reinstalling', async () => {

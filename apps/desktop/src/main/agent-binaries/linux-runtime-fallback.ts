@@ -449,7 +449,7 @@ async function installClaudeFromOfficialAsset(
   const descriptor = pinnedOfficialAssetDescriptor('claude-code', version, claudeLatest);
   const binaryPath = privateBinaryPath(engineRoot(), 'claude-code');
   fs.mkdirSync(path.dirname(binaryPath), { recursive: true });
-  await downloadDiscardingRejected({
+  await downloadDiscardingRejected(engineRoot(), {
     url: descriptor.url,
     targetPath: binaryPath,
     sha256: descriptor.sha256,
@@ -478,7 +478,7 @@ async function installCodexFromOfficialAsset(
   const binaryPath = privateBinaryPath(engineRoot(), 'codex');
   fs.mkdirSync(root, { recursive: true });
   try {
-    await downloadDiscardingRejected({
+    await downloadDiscardingRejected(engineRoot(), {
       url: descriptor.url,
       targetPath: archivePath,
       sha256: descriptor.sha256,

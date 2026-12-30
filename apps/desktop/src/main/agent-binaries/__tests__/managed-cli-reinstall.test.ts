@@ -253,6 +253,21 @@ describe('reinstalling a managed CLI over a slow connection', () => {
     expect(ranges.at(-1)).toBeNull();
   });
 
+  it.each([
+    { etag: '"v1"\nx', lastModified: null },
+    { etag: null, lastModified: 'Wed, 30 Dec 2026\r\nx' },
+    { etag: '"\u7248"', lastModified: null },
+  ])('starts over when the saved resume record cannot be sent to the server: %j', async (validators) => {
+    const interruption = new AbortController();
+    const ranges = serve(stallAfterHalf(() => interruption.abort()));
+    await binaries.installManagedCli(kind, interruption.signal);
+    const metaFile = path.join(state.userData, kind, installRootEntries().find((entry) => entry.endsWith('.meta.json'))!);
+    fs.writeFileSync(metaFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(metaFile, 'utf8')), ...validators }));
+
+    expect((await binaries.installManagedCli(kind)).ready).toBe(true);
+    expect(ranges).toEqual([null, null]);
+  });
+
   it('removes everything when the downloaded archive cannot be extracted', async () => {
     setArchive(randomBytes(1024));
     serve((controller, bytes) => { controller.enqueue(new Uint8Array(bytes)); controller.close(); });

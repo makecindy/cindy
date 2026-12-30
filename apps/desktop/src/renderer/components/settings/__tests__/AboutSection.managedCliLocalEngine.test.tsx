@@ -328,6 +328,58 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
     await waitFor(() => expect(screen.queryByText('settings.about.harnessInstalling')).toBeNull());
   });
 
+  it('reports a failed install once when an uninstall confirmed right after it is refused', async () => {
+    disabledByKind.codex = true;
+    let failInstall!: () => void;
+    let releaseGet: (() => void) | undefined;
+    let installFailed = false;
+    const respond = managedCli.getMockImplementation()!;
+    managedCli.mockImplementation((kind: ManagedKind, action: string) => {
+      if (action === 'install') return new Promise((_resolve, reject) => { failInstall = () => { installFailed = true; reject(new Error('install failed')); }; });
+      if (action === 'uninstall') return Promise.reject(new Error('refused'));
+      if (kind === 'codex' && installFailed && !releaseGet) {
+        return new Promise((resolve) => { releaseGet = () => resolve(respond(kind, action)); });
+      }
+      return respond(kind, action);
+    });
+    renderAbout();
+    await openHarnessMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessInstallButton Codex' }));
+    await screen.findByText('settings.about.harnessInstalling');
+    await openHarnessMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessUninstallButton Codex' }));
+    const confirm = await screen.findByRole('button', { name: 'settings.about.harnessUninstallConfirm Codex' });
+    await act(async () => { failInstall(); });
+    await act(async () => { fireEvent.click(confirm); });
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.about.harnessUninstallFailed Codex'));
+    await act(async () => { releaseGet?.(); });
+
+    expect(toast.error.mock.calls.map(([message]) => message)).toEqual([
+      'settings.about.harnessInstallFailed Codex',
+      'settings.about.harnessUninstallFailed Codex',
+    ]);
+  });
+
+  it('records only a controlled code when the leftover state cannot be read after a failure', async () => {
+    disabledByKind.codex = true;
+    let installFailed = false;
+    const logToMain = vi.fn();
+    Object.assign(window.electronAPI, { logToMain });
+    const respond = managedCli.getMockImplementation()!;
+    managedCli.mockImplementation(async (kind: ManagedKind, action: string) => {
+      if (action === 'install') { installFailed = true; throw new Error('install failed'); }
+      if (kind === 'codex' && installFailed) throw new Error("Error invoking remote method 'engine-root:managed-cli': Error: [INTERNAL] /Users/someone/secret");
+      return respond(kind, action);
+    });
+    renderAbout();
+    await openHarnessMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessInstallButton Codex' }));
+
+    await waitFor(() => expect(logToMain).toHaveBeenCalledOnce());
+    expect(logToMain.mock.calls[0]!.join(' ')).toContain('"code":"INTERNAL"');
+    expect(logToMain.mock.calls[0]!.join(' ')).not.toContain('secret');
+  });
+
   it('asks before cleaning up an engine that is only disabled by the environment', async () => {
     disabledByKind.codex = true;
     lockedByEnvByKind.codex = true;

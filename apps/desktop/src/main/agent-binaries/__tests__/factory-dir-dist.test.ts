@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -272,5 +272,188 @@ describe('createBinaryProvisioner tar-gz-dir', () => {
     mocks.asset.current = undefined;
     expect(await makeProvisioner({ optionalAsset: true }).peekNeedsDownload()).toBe(false);
     expect(await makeProvisioner().peekNeedsDownload()).toBe(true);
+  });
+
+  describe.each(['version directory', 'bin directory'] as const)('when the %s is a link to another place', (linked) => {
+    const binaryName = path.join('bin', 'codex');
+    const partials = ['.part', '.meta.json'].map((suffix) => `codex.dist.tar.gz${suffix}`);
+    let outside = '';
+    let installRoot = '';
+    let installSubdir = '';
+
+    function linkVersion(version: string): void {
+      const versionDir = path.join(installRoot, version);
+      if (linked === 'version directory') {
+        fs.symlinkSync(outside, versionDir, 'junction');
+      } else {
+        fs.mkdirSync(versionDir);
+        fs.symlinkSync(path.join(outside, 'bin'), path.join(versionDir, 'bin'), 'junction');
+      }
+    }
+
+    beforeEach(() => {
+      outside = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-outside-'));
+      installSubdir = `linked-dist-${randomUUID()}`;
+      installRoot = path.join(app.getPath('userData'), installSubdir);
+      fs.mkdirSync(path.join(outside, 'bin'));
+      fs.mkdirSync(installRoot, { recursive: true });
+      for (const name of partials) fs.writeFileSync(path.join(outside, 'bin', name), 'keep');
+    });
+
+    afterEach(() => {
+      fs.rmSync(installRoot, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    });
+
+    it.each(['9.0.0', '9.9.9-test'])('never touches files outside the install directory (%s)', async (version) => {
+      linkVersion(version);
+      const { DownloadError } = await import('../../downloader/types.js');
+      mocks.download.mockRejectedValue(new DownloadError('HTTP_4XX', 'refused'));
+
+      const provisioner = createBinaryProvisioner({
+        vendorKey: 'codex', manifestField: 'codexPackage', installSubdir,
+        artifact: { kind: 'tar-gz-dir', binaryName },
+      });
+      await expect(provisioner.prepare()).resolves.toMatchObject({ ready: false });
+
+      expect(mocks.download).toHaveBeenCalledOnce();
+      expect(partials.map((name) => fs.readFileSync(path.join(outside, 'bin', name), 'utf8'))).toEqual(['keep', 'keep']);
+      expect(fs.existsSync(path.join(installRoot, '9.9.9-test'))).toBe(false);
+    });
+  });
+
+  describe('unusual install directories', () => {
+    const binaryName = path.join('bin', 'codex');
+    const partial = `${binaryName}.dist.tar.gz.part`;
+    let installSubdir = '';
+    let installRoot = '';
+
+    const provision = () => createBinaryProvisioner({
+      vendorKey: 'codex', manifestField: 'codexPackage', installSubdir,
+      artifact: { kind: 'tar-gz-dir', binaryName },
+    });
+
+    beforeEach(() => {
+      installSubdir = `unusual-dist-${randomUUID()}`;
+      installRoot = path.join(app.getPath('userData'), installSubdir);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      fs.rmSync(installRoot, { recursive: true, force: true });
+    });
+
+    it('leaves other versions alone when the whole install directory is a link', async () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-root-outside-'));
+      try {
+        fs.mkdirSync(path.join(outside, '9.0.0', 'bin'), { recursive: true });
+        fs.writeFileSync(path.join(outside, '9.0.0', partial), 'keep');
+        fs.mkdirSync(path.dirname(installRoot), { recursive: true });
+        fs.symlinkSync(outside, installRoot, 'junction');
+        await provision().discardPartialDownloads();
+        expect(fs.readFileSync(path.join(outside, '9.0.0', partial), 'utf8')).toBe('keep');
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
+    it('installs through a version link that the user placed inside a linked install directory', async () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-linked-version-'));
+      try {
+        const versionLink = path.join(outside, '9.9.9-test');
+        fs.mkdirSync(path.join(outside, 'elsewhere'));
+        fs.symlinkSync(path.join(outside, 'elsewhere'), versionLink, 'junction');
+        fs.mkdirSync(path.dirname(installRoot), { recursive: true });
+        fs.symlinkSync(outside, installRoot, 'junction');
+        let linkedDuringDownload = false;
+        mocks.download.mockImplementation(async () => {
+          linkedDuringDownload = fs.lstatSync(versionLink).isSymbolicLink();
+          throw new Error('stopped');
+        });
+
+        await expect(provision().prepare()).resolves.toMatchObject({ ready: false });
+
+        expect(linkedDuringDownload).toBe(true);
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
+    it('keeps the linked entry of a verified version when reinstalling it is refused', async () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-verified-outside-'));
+      try {
+        const versionDir = path.join(installRoot, '9.9.9-test');
+        fs.mkdirSync(versionDir, { recursive: true });
+        fs.writeFileSync(path.join(versionDir, '.verified'), '');
+        fs.symlinkSync(outside, path.join(versionDir, 'bin'), 'junction');
+        fs.writeFileSync(path.join(installRoot, '9.9.9-test', partial), 'keep');
+        const { DownloadError } = await import('../../downloader/types.js');
+        mocks.download.mockRejectedValue(new DownloadError('HTTP_4XX', 'refused'));
+        await expect(provision().prepare()).resolves.toMatchObject({ ready: false });
+        expect(mocks.download).toHaveBeenCalledOnce();
+        expect(fs.readFileSync(path.join(outside, path.basename(partial)), 'utf8')).toBe('keep');
+        expect(fs.lstatSync(path.join(versionDir, 'bin')).isSymbolicLink()).toBe(true);
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
+    it('installs the current version even when the install directory cannot be listed', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      fs.mkdirSync(installRoot, { recursive: true });
+      const readdir = fs.readdirSync;
+      vi.spyOn(fs, 'readdirSync').mockImplementation(((target: fs.PathLike, options?: never) => {
+        if (target === installRoot) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        return readdir(target, options);
+      }) as typeof fs.readdirSync);
+      mocks.download.mockRejectedValue(new Error('reached'));
+
+      await expect(provision().prepare()).resolves.toMatchObject({ ready: false });
+
+      expect(mocks.download).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith(expect.any(String), { code: 'EACCES' });
+    });
+
+    it('installs the current version even when an old unfinished download cannot be removed', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      for (const version of ['8.0.0', '9.0.0']) fs.mkdirSync(path.join(installRoot, version, 'bin'), { recursive: true });
+      fs.mkdirSync(path.join(installRoot, '9.0.0', partial));
+      const lstat = fs.lstatSync;
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+        if (target === path.join(installRoot, '8.0.0', 'bin')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        return lstat(target, options);
+      }) as typeof fs.lstatSync);
+      mocks.download.mockRejectedValue(new Error('reached'));
+
+      await expect(provision().prepare()).resolves.toMatchObject({ ready: false });
+
+      expect(mocks.download).toHaveBeenCalledOnce();
+      expect(warn.mock.calls.map(([, details]) => Object.keys(details as object))).toEqual([['code'], ['code']]);
+      expect(warn.mock.calls.map(([, details]) => (details as { code: string }).code)).toContain('EACCES');
+    });
+  });
+
+  it('drops unfinished downloads of every version on request but keeps installed files', async () => {
+    const binaryName = path.join('bin', 'codex');
+    const installSubdir = `partial-dist-${randomUUID()}`;
+    const installRoot = path.join(app.getPath('userData'), installSubdir);
+    try {
+      for (const version of ['9.0.0', '9.9.9-test']) {
+        fs.mkdirSync(path.join(installRoot, version, 'bin'), { recursive: true });
+        for (const suffix of ['', '.dist.tar.gz.part', '.dist.tar.gz.meta.json']) {
+          fs.writeFileSync(path.join(installRoot, version, `${binaryName}${suffix}`), 'x');
+        }
+      }
+      await createBinaryProvisioner({
+        vendorKey: 'codex', manifestField: 'codexPackage', installSubdir,
+        artifact: { kind: 'tar-gz-dir', binaryName },
+      }).discardPartialDownloads();
+
+      for (const version of ['9.0.0', '9.9.9-test']) {
+        expect(fs.readdirSync(path.join(installRoot, version, 'bin'))).toEqual(['codex']);
+      }
+    } finally {
+      fs.rmSync(installRoot, { recursive: true, force: true });
+    }
   });
 });

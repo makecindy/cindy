@@ -45,6 +45,8 @@ export interface BinaryProvisioner {
 
   peekNeedsDownload(opts?: { checkForUpdates?: boolean }): Promise<boolean>;
 
+  discardPartialDownloads(): Promise<void>;
+
   cleanup(keepVersion: string): Promise<void>;
 }
 

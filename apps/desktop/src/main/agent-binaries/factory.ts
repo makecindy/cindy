@@ -22,7 +22,7 @@ import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { DownloadError, type ProgressEvent } from '../downloader/index.js';
 import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
 import { decideResumeOffset } from '../downloader/resume.js';
-import { discardPartialDownload, downloadDiscardingRejected } from './partial-download.js';
+import { discardPartialDownload, downloadDiscardingRejected, warnPartialDownloadKept } from './partial-download.js';
 import {
   fetchManifest,
   getCachedManifest,
@@ -111,10 +111,14 @@ function cleanupOldVersions(installSubdir: string, keepVersion: string): void {
 }
 
 function removePartialDownloads(installSubdir: string, archiveName: string, keepVersion?: string): void {
-  const root = getInstallRoot(installSubdir);
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name === keepVersion) continue;
-    discardPartialDownload(path.join(root, entry.name, archiveName));
+  try {
+    const root = getInstallRoot(installSubdir);
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === keepVersion) continue;
+      discardPartialDownload(engineRoot(installSubdir), path.join(root, entry.name, archiveName));
+    }
+  } catch (error) {
+    warnPartialDownloadKept(error);
   }
 }
 
@@ -395,7 +399,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           },
         });
         if (!prepared) canResumeDownload = () => decideResumeOffset(downloadDest, url, asset.size, sha256) !== null;
-        if (!prepared) await downloadDiscardingRejected({
+        if (!prepared) await downloadDiscardingRejected(engineRoot(config.installSubdir), {
           url,
           targetPath: downloadDest,
           sha256,
@@ -509,6 +513,19 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
       } catch {
         return true;
       }
+    },
+
+    async discardPartialDownloads(): Promise<void> {
+      if (preparing) return;
+      await withCrossProcessLock(
+        path.join(getInstallRoot(config.installSubdir), 'install.lock'),
+        { label: 'agent-binary-install', waitMs: 0 },
+        async (status) => {
+          if (!status.held || preparing) return;
+          const extension = config.artifact.kind === 'tar-gz-dir' ? '.dist.tar.gz' : '.gz';
+          removePartialDownloads(config.installSubdir, `${deriveBinaryName()}${extension}`);
+        },
+      );
     },
 
     async cleanup(keepVersion: string): Promise<void> {

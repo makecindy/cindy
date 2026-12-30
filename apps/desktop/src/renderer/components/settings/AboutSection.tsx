@@ -45,6 +45,7 @@ import { OpenLogsRow, UploadLogsRow } from '@/components/log-support/LogSupportA
 import type { AutoUpdateWindow } from '@cindy/device-link';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
+import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { extractIpcError } from '@/utils/ipcError';
 import { PiKernelVersionRow } from './PiKernelVersionRow';
@@ -71,6 +72,8 @@ import {
   SCHEDULED_RELAUNCH_WEEKDAY_ORDER,
   type ScheduledRelaunchSetting,
 } from '../../../shared/scheduledRelaunch';
+
+const log = createLogger('settings/AboutSection');
 
 type ManagedCliKind = 'claude-code' | 'codex';
 type AgentKind = ManagedCliKind | 'pi';
@@ -535,7 +538,12 @@ function AgentVersionRow({
 
   const refreshResidualFiles = async (isLatestAction: () => boolean) => {
     if (!managedCliApi || kind === 'pi') return;
-    const current = await managedCliApi(kind, 'get').catch(() => null);
+    const current = await managedCliApi(kind, 'get').catch((error: unknown) => {
+      if (active.current && isLatestAction()) {
+        log.warn('Managed CLI state refresh failed', { kind, code: extractIpcError(error)?.code ?? 'UNKNOWN' });
+      }
+      return null;
+    });
     if (!current || !active.current || !isLatestAction()) return;
     setLockedByEnv(current.lockedByEnv);
     setHasResidualFiles(Boolean(current.hasResidualFiles));
@@ -544,9 +552,12 @@ function AgentVersionRow({
   const followInstall = async (request: Promise<unknown>) => {
     if (kind === 'pi') return;
     const isLatestAction = beginManagedAction('installing');
+    const releaseRequest = () => {
+      if (isLatestAction()) installRequestRef.current = null;
+    };
     onManagedCliAction?.(kind, true);
     try {
-      await request;
+      await request.finally(releaseRequest);
       if (!active.current || !isLatestAction()) return;
       setLockedByEnv(false);
       setHasResidualFiles(false);
@@ -558,7 +569,6 @@ function AgentVersionRow({
       toast.error(t('settings.about.harnessInstallFailed', { name }));
       await refreshResidualFiles(isLatestAction);
     } finally {
-      if (isLatestAction()) installRequestRef.current = null;
       endManagedAction(isLatestAction);
     }
   };
