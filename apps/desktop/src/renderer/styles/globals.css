@@ -1569,6 +1569,65 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
+[data-session-tint] {
+  --session-tint-strength: 12%;
+}
+.dark [data-session-tint] {
+  --session-tint-strength: 18%;
+}
+[data-session-tint='running'] {
+  --session-tint-color: var(--status-bar-accent);
+}
+[data-session-tint='awaiting'] {
+  --session-tint-color: var(--card-status-awaiting);
+  --session-reminder-animation: session-reminder-flash-awaiting;
+}
+[data-session-tint='error'] {
+  --session-tint-color: var(--card-status-error);
+  --session-reminder-animation: session-reminder-flash-error;
+}
+[data-session-tint='done'] {
+  --session-tint-color: var(--card-status-done);
+  --session-reminder-animation: session-reminder-flash-done;
+}
+.session-row-tint[data-session-tint] {
+  isolation: isolate;
+}
+.session-row-tint[data-session-tint]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background-color: color-mix(in srgb, var(--session-tint-color) var(--session-tint-strength), transparent);
+  pointer-events: none;
+}
+.session-row-tint[data-session-reminder]::before {
+  box-shadow: inset 0 0 0 1.5px var(--session-tint-color);
+}
+.session-reminder-frame {
+  box-shadow: inset 0 0 0 2px var(--session-tint-color);
+}
+.session-row-tint[data-session-reminder='flash']::before,
+.session-reminder-frame[data-session-reminder='flash'] {
+  animation: var(--session-reminder-animation) 0.9s ease-in-out var(--session-reminder-delay, 0ms) 3;
+}
+@keyframes session-reminder-flash-awaiting {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.1; }
+}
+@keyframes session-reminder-flash-error {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.1; }
+}
+@keyframes session-reminder-flash-done {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.1; }
+}
+.session-status-label {
+  color: color-mix(in srgb, var(--session-tint-color) 50%, var(--text-primary));
+}
+
 .session-card--settle {
   animation: session-card-settle 0.9s ease;
 }
@@ -1669,6 +1728,8 @@ body.resizing-pane [data-ghost-webview] {
   .plan-step-light-breathing,
   .session-status-breathing,
   .project-icon-running-ring,
+  .session-row-tint[data-session-reminder]::before,
+  .session-reminder-frame,
   .session-card--settle,
   .thinking-dot,
   .star-main,
@@ -1711,6 +1772,8 @@ body.resizing-pane [data-ghost-webview] {
 [data-app-hidden='true'] .plan-step-light-breathing,
 [data-app-hidden='true'] .session-status-breathing,
 [data-app-hidden='true'] .project-icon-running-ring,
+[data-app-hidden='true'] .session-row-tint[data-session-reminder]::before,
+[data-app-hidden='true'] .session-reminder-frame,
 [data-app-hidden='true'] .pr-glyph-breath,
 [data-app-hidden='true'] .thinking-dot,
 [data-app-hidden='true'] .star-main,
@@ -1853,7 +1916,7 @@ body.resizing-pane [data-ghost-webview] {
 }
 
 [data-message-scrolling] .msg-stream-items,
-[data-message-scrolling] .msg-stream-items * {
+[data-message-scrolling] .msg-stream-items *:not(.moves-while-scrolling) {
   transition-property: none;
 }
 
@@ -3979,19 +4042,19 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
 
 .teammate-unread-pill {
   position: absolute;
-  right: -1.5px;
-  bottom: -1.5px;
+  right: -0.5px;
+  bottom: -0.5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 11px;
-  min-width: 11px;
-  padding: 0 3px;
+  height: 13px;
+  min-width: 13px;
+  padding: 0 3.5px;
   border-radius: 9999px;
   background-color: var(--bot-avatar-unread-pill-bg);
   color: var(--bot-unread-fg);
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
-  font-size: 7.5px;
+  font-size: 9px;
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -4007,8 +4070,23 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
 }
 
 .teammate-unread-pill-single {
-  width: 11px;
+  width: 13px;
   padding: 0;
+  letter-spacing: 0;
+}
+
+.teammate-unread-pill-overflow {
+  padding: 0 3px;
+  font-size: 8.5px;
+  letter-spacing: -0.04em;
+}
+
+.teammate-unread-pill-plus {
+  position: relative;
+  top: -0.5px;
+  font-size: 0.85em;
+  line-height: 1;
+  margin-left: 0.2px;
 }
 
 .teammate-unread-pill-mention {

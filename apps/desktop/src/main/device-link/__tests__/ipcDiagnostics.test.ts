@@ -4,6 +4,7 @@ import { StructuredDiagnosticsReporter } from '@cindy/maker-shared/diagnostic-ev
 import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
 import type { DeviceLinkIpcDeps } from '../ipc';
 import { createDeviceLinkIpcDiagnostics } from '../ipcDiagnostics';
+import { noteMetadataScopeChange } from '../metadataScopeChange';
 import { createDeviceUnresponsiveError } from '../responsivenessTracker';
 
 beforeEach(() => vi.useFakeTimers());
@@ -330,6 +331,70 @@ describe('device-link IPC diagnostics', () => {
     }
   });
 
+  it('gives every uncoded local failure a closed-set reason, still once per bucket and without its text', async () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    try {
+      const emit = vi.fn();
+      const diagnostics = createDeviceLinkIpcDiagnostics(emit);
+      const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
+      const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+      const fenced = new Error('Metadata scope changed');
+      noteMetadataScopeChange(fenced, 'SOURCE');
+      const thrown: Array<[unknown, Record<string, string>]> = [
+        [fenced, { reason: 'METADATA_SCOPE_CHANGED', code: 'SOURCE' }],
+        [new Error('Metadata scope changed'), { reason: 'METADATA_SCOPE_CHANGED', code: 'UNKNOWN' }],
+        [Object.assign(new Error('private-host expired'), { code: 'MODEL_VISIBILITY_NOT_READY' }), { reason: 'MODEL_VISIBILITY_NOT_READY' }],
+        [new Error('[REMOTE_AGENT_UNAVAILABLE] private-host'), { reason: 'REMOTE_AGENT_UNAVAILABLE' }],
+        [new Error('[DEVICE_LINK_CONTROL_DISABLED] private-host'), { reason: 'DEVICE_LINK_CONTROL_DISABLED' }],
+        [new Error('[DEVICE_LINK_STANDBY] private-host'), { reason: 'DEVICE_LINK_STANDBY' }],
+        [Object.assign(new Error('private-host'), { code: 'PERMISSION_DENIED' }), { reason: 'PERMISSION_DENIED' }],
+        [new Error('FILE_PEER_CANCELLED'), { reason: 'FILE_PEER_CANCELLED' }],
+        [new Error('REMOTE_DAEMON_OUTBOUND_FAILED'), { reason: 'REMOTE_DAEMON_OUTBOUND_FAILED' }],
+        [new DOMException('private-host', 'AbortError'), { reason: 'ABORTED' }],
+        [new TypeError('private-host is not a function'), { reason: 'UNCLASSIFIED' }],
+        [Object.assign(new Error('[PRIVATE_HOST] x'), { code: 'PRIVATE_HOST' }), { reason: 'UNCLASSIFIED' }],
+        ['private-host', { reason: 'UNCLASSIFIED' }],
+      ];
+      const base = { service: 'device-link', action: 'invoke', channel: 'maker:get-capabilities', source: 'main' };
+      for (const [windowId, [error, expected]] of thrown.entries()) {
+        const observed = diagnostics.forWindow(deps, windowId);
+        invoke.mockRejectedValue(error);
+        for (let count = 0; count < 2; count++) {
+          await expect(observed.invoke('private-peer', 'maker:get-capabilities', [])).rejects.toBe(error);
+        }
+        expect(recorder).toHaveBeenCalledTimes(windowId + 1);
+        expect(recorder.mock.calls[windowId]?.[0]).toMatchObject({ code: 'SYNC_FAILED' });
+        expect(recorder.mock.calls[windowId]?.[0].meta).toEqual({ ...base, ...expected });
+      }
+      expect(new Set(emit.mock.calls.map(([, fields]) => fields.code))).toEqual(new Set(['UNKNOWN']));
+      diagnostics.flush();
+      expect(JSON.stringify(recorder.mock.calls)).not.toMatch(/private/i);
+    } finally {
+      setStructuredDiagnosticRecorder(null);
+    }
+  });
+
+  it.each(['MODEL_VISIBILITY_NOT_READY', 'REMOTE_AGENT_UNAVAILABLE'])('names %s when the peer returns it inside an IPC_ERROR envelope', async (reason) => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    try {
+      const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn());
+      const result = { ok: false as const, error: { code: 'IPC_ERROR' as const, message: `[${reason}] private-host` } };
+      const deps = {
+        invoke: vi.fn().mockResolvedValue(result), subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn(),
+      } as unknown as DeviceLinkIpcDeps;
+      await expect(diagnostics.forWindow(deps, 1).invoke('private-peer', 'maker:get-capabilities', [])).resolves.toBe(result);
+      expect(recorder).toHaveBeenCalledTimes(1);
+      expect(recorder.mock.calls[0]?.[0].meta).toEqual({
+        service: 'device-link', action: 'invoke', channel: 'maker:get-capabilities', source: 'main', reason, code: 'OTHER',
+      });
+      expect(JSON.stringify(recorder.mock.calls)).not.toMatch(/private/i);
+    } finally {
+      setStructuredDiagnosticRecorder(null);
+    }
+  });
+
   it('keeps transport results intact when the structured sink throws', async () => {
     const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), () => {
       throw new Error('sink down');
@@ -340,5 +405,31 @@ describe('device-link IPC diagnostics', () => {
     invoke.mockRejectedValueOnce(error);
     await expect(diagnostics.forWindow(deps, 4).invoke('peer', CHANNEL, [])).rejects.toBe(error);
     diagnostics.flush();
+  });
+
+  it('attaches dial evidence only to unconnected failures and survives a failing lookup', async () => {
+    const onFailure = vi.fn();
+    const dial = { reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 3, relay: 'udp', otherPeerLinked: true } as const;
+    const lookup = vi.fn().mockReturnValueOnce(dial).mockImplementation(() => { throw new Error('lookup failed'); });
+    const emit = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(emit, onFailure, lookup);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 5);
+    const error = new DeviceLinkError('NOT_CONNECTED', 'peer is listed online but could not be reached yet');
+    invoke.mockRejectedValueOnce(error).mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    await expect(observed.invoke('peer-a', CHANNEL, [])).rejects.toBe(error);
+    await expect(observed.invoke('peer-b', CHANNEL, [])).rejects.toBe(error);
+    await expect(observed.invoke('peer-c', CHANNEL, [])).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    diagnostics.flush();
+    expect(lookup.mock.calls).toEqual([['peer-a'], ['peer-b']]);
+    expect(emit.mock.calls.filter(([event]) => event === 'dial evidence unavailable'))
+      .toEqual([['dial evidence unavailable', { code: 'NOT_CONNECTED' }]]);
+    expect(onFailure).toHaveBeenCalledTimes(3);
+    expect(onFailure.mock.calls[0]?.[0]).toMatchObject({ dial });
+    expect(onFailure.mock.calls[1]?.[0]).not.toHaveProperty('dial');
+    expect(onFailure.mock.calls[2]?.[0]).not.toHaveProperty('dial');
+    expect(JSON.stringify(onFailure.mock.calls)).not.toMatch(/peer-[abc]/);
   });
 });

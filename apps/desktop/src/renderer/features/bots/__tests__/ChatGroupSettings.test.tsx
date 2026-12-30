@@ -226,6 +226,29 @@ it('explains how to select a folder that has not been added as a project', async
   expect(await screen.findByText('bots.groupChat.settings.projectDirNotRegistered')).toBeTruthy();
 });
 
+it.each(['stay', 'leave'] as const)('asks about trusting the selected folder again and only saves if the settings %s open', async (next) => {
+  const { installRepositoryTrustPrompt } = await import('@/lib/repositoryTrust');
+  let answer!: (trusted: boolean) => void;
+  const confirmTrust = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+  const uninstall = installRepositoryTrustPrompt({ confirm: confirmTrust, reportFailure: vi.fn() });
+  window.electronAPI.dialog = { ...window.electronAPI.dialog, showOpenDirectory: vi.fn().mockResolvedValue({ success: true, path: '/work/site' }) };
+  window.electronAPI.worktreeRepositoryTrust = vi.fn(async () => ({ status: 'confirm' as const, repository: '/work/site' }));
+  mocks.updateBotGroup.mockReset().mockResolvedValue({ ok: true });
+  try {
+    const view = renderAt({ ...group(true), projectDir: '/work/site' }, 'manage');
+    openMenu(screen.getByTitle('/work/site'));
+    fireEvent.click(await screen.findByText('bots.groupChat.settings.projectDirChange'));
+    await waitFor(() => expect(confirmTrust).toHaveBeenCalledExactlyOnceWith('/work/site'));
+    expect(mocks.updateBotGroup).not.toHaveBeenCalled();
+    if (next === 'leave') view.unmount();
+    await act(async () => answer(false));
+    expect(mocks.updateBotGroup).toHaveBeenCalledTimes(next === 'stay' ? 1 : 0);
+  } finally {
+    uninstall();
+    delete window.electronAPI.worktreeRepositoryTrust;
+  }
+});
+
 it('keeps saved fields until a newer snapshot arrives and retries the read without repeating the write', async () => {
   const initial = { ...group(true), topic: 'Old topic', description: 'Old description' };
   const view = renderAt(initial, 'edit');

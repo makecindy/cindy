@@ -14,7 +14,7 @@ import { captureChannelAccount } from '../im/shared/openChannelSession.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import { app, ipcMain, BrowserWindow, shell, type IpcMainInvokeEvent } from 'electron';
 
@@ -178,6 +178,8 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { setLifecycleAnnouncementFromIpc } from './lifecycleAnnouncementIpc.js';
 import { setSlackCommunicationsFromIpc } from './slackCommunicationsIpc.js';
 import { inspectOfficialHookSettings } from './store.js';
+import { officialAccountFingerprint } from './accountFingerprint.js';
+import { prefsBindingKey, prefsProjectionTeams, prefsTeamIsCurrent } from './prefsChannelBinding.js';
 
 const log = createLogger('hook-control');
 
@@ -410,11 +412,7 @@ function broadcastSharedPrefs(): void {
 }
 
 function channelProjectionTeams(channel: HookPrefsChannel): Array<string | null> {
-  if (channel !== 'slack') return [null];
-  const snap = ensureInstances().manager.snapshot();
-  if (!snap.serverMultiTeam) return [null];
-  const teamIds = snap.bindings.filter((binding) => !binding.displaced).map((binding) => binding.teamId);
-  return teamIds.length > 0 ? teamIds : [null];
+  return prefsProjectionTeams(ensureInstances().manager.snapshot(), channel);
 }
 
 function syncSharedProjectPrefs(): void {
@@ -471,37 +469,12 @@ function persistUnsolicitedServerPrefs(channel: HookPrefsChannel, prefs: HookWor
 }
 
 function channelLiveBindingKey(channel: HookPrefsChannel): string | null {
-  if (!hookControlAvailable()) return null;
-  const snap = ensureInstances().manager.snapshot();
-  if (channel === 'slack') {
-    if (snap.serverMultiTeam) {
-      const teamIds = snap.bindings
-        .filter((binding) => !binding.displaced)
-        .map((binding) => binding.teamId)
-        .sort();
-      return teamIds.length > 0 ? `slack:multi:${teamIds.join(',')}` : null;
-    }
-    const binding = snap.binding;
-    return binding?.state === 'confirmed'
-      ? `slack:single:${binding.slackUserId ?? ''}:${binding.teamName ?? ''}`
-      : null;
-  }
-  if (channel === 'feishu' && snap.feishu.multiBindAvailable) {
-    const ids = (snap.feishu.bindings ?? []).map((row) => row.bindingId).sort();
-    return ids.length > 0 ? `feishu:multi:${ids.join(',')}` : null;
-  }
-  const binding = snap[channel].binding;
-  return binding?.state === 'confirmed'
-    ? `${channel}:${binding.bindingId}:${binding.scopeId ?? ''}`
-    : null;
+  return hookControlAvailable() ? prefsBindingKey(ensureInstances().manager.snapshot(), channel) : null;
 }
 
 function channelMirrorTargetCurrent(channel: HookPrefsChannel, teamId: string | null): boolean {
-  if (channelLiveBindingKey(channel) === null) return false;
-  if (channel !== 'slack' || teamId === null) return true;
-  const snap = ensureInstances().manager.snapshot();
-  if (!snap.serverMultiTeam) return true;
-  return snap.bindings.some((binding) => binding.teamId === teamId && !binding.displaced);
+  return channelLiveBindingKey(channel) !== null
+    && prefsTeamIsCurrent(ensureInstances().manager.snapshot(), channel, teamId);
 }
 
 const mirrorWorkspacePrefs = createWorkspacePrefsMirror({
@@ -628,8 +601,7 @@ function broadcastTelegramBehavior(view: TelegramHookBehaviorState): void {
 function currentAccountFingerprint(): string | null {
   const userId = authManager.getCurrentUserId();
   if (!userId) return null;
-  const fingerprintSource = `${CURRENT_CINDY_REGION}\0${userId}`;
-  return createHash('sha256').update(fingerprintSource).digest('base64url').slice(0, 22);
+  return officialAccountFingerprint(CURRENT_CINDY_REGION, userId);
 }
 
 const officialBinding = createOfficialBindingControl({

@@ -16,6 +16,7 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import type { InteractionDecision } from '../../../../../../packages/maker-core/src/types/events.js';
 import { createLiziMcpProviders, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { readAcpSendToSessionHint } from '../../maker-host/acpSendToSessionHint.js';
+import { routinePermissionSnapshot, settledRoutinePermissionMismatch } from '../../maker-host/routinePermission.js';
 import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -4985,6 +4986,48 @@ describe('maker SEND transaction', () => {
     expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
   });
 
+  it('aborts and cleans direct OSS materializations when signal aborts during materialization before persistence', async () => {
+    const controller = new AbortController();
+    const cleanupBeforeAcceptance = vi.fn(async () => {});
+    const materializeDirectSendOssAttachments = vi.fn(async () => {
+      controller.abort();
+      return {
+        message: { type: 'user', content: 'materialized' },
+        sendOpts: undefined,
+        cleanupBeforeAcceptance,
+      };
+    });
+    const session = createSession();
+    const { deps } = createDeps({
+      getSession: vi.fn(() => session),
+      materializeDirectSendOssAttachments,
+    });
+    const transaction = createMakerSendTransaction(deps);
+
+    await expect(
+      transaction.sendToAgentAccepted(
+        'session-1',
+        { type: 'user', content: 'hello' },
+        undefined,
+        {
+          signal: controller.signal,
+          persistUserMessage: {
+            clientId: 'client-oss-abort',
+            content: 'hello',
+          },
+        },
+      ),
+    ).resolves.toMatchObject({
+      accepted: false,
+      reason: 'cancelled-before-dispatch',
+    });
+
+    expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
+    expect(deps.prepareSendUserMessage).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
   it('preserves local media when onAccepted persisted the row before a late abort returns accepted=false', async () => {
     const cleanupBeforeAcceptance = vi.fn(async () => {});
     const cleanupAfterAcceptance = vi.fn();
@@ -9091,6 +9134,98 @@ describe('session-agent-switch handoff injection', () => {
       expect(vendor).not.toHaveBeenCalled();
     },
   );
+
+  it('allows scheduled vendor dispatch on an idle Codex session with Plan armed while execution plan mode is false', async () => {
+    const { deps, session } = createDeps();
+    let turnRunning = false;
+    Object.assign(session, {
+      stablePermissionModeState: { mode: 'ask', generation: 0 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+      getPlanMode: () => true,
+      isTurnRunning: () => turnRunning,
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    expect(routinePermissionSnapshot(session, stored)).toEqual({ permissionMode: 'ask', planMode: true });
+    expect(settledRoutinePermissionMismatch(session, stored)).toBeNull();
+    expect(routinePermissionSnapshot(session, { permissionMode: 'ask', planModeEnabled: false })).toBeNull();
+
+    turnRunning = true;
+    expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    turnRunning = false;
+
+    vi.mocked(deps.readScheduledPermissions!).mockResolvedValue(stored);
+    const vendor = vi.fn();
+    deps.readAutoReviewHistory = vi.fn(async () => []);
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      await opts?.resolveAutoReviewUserIntent?.();
+      opts?.onDispatching?.();
+      vendor();
+      return { accepted: true };
+    });
+
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Follow up', undefined, {
+      origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+    })).resolves.toMatchObject({ accepted: true });
+    expect(vendor).toHaveBeenCalledOnce();
+  });
+
+  it('allows scheduled vendor dispatch on a real Codex Session with Plan armed during send reservation and onDispatching', async () => {
+    const id = 'scheduled-codex-real-session-plan-armed';
+    const logger = createConsoleLogger('scheduled-codex-plan-armed');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    const stopped = Promise.withResolvers<void>();
+    let handleTurnRunning = false;
+    const send = vi.fn(async () => {
+      handleTurnRunning = true;
+    });
+    const session = new Session({
+      id,
+      agentKind: 'codex',
+      workDir: process.cwd(),
+      permissionMode: 'ask',
+      turnStallMs: 0,
+      logger,
+      capabilities: agent.capabilities,
+      handle: {
+        id,
+        agentKind: 'codex',
+        model: 'test-model',
+        send,
+        steer: vi.fn(),
+        abort: vi.fn(),
+        getUsageSnapshot: vi.fn(),
+        setInteractionResolver: vi.fn(),
+        getPlanMode: () => true,
+        getExecutionPlanMode: () => false,
+        isTurnRunning: () => handleTurnRunning,
+        events: async function* () {
+          await stopped.promise;
+        },
+        close: async () => stopped.resolve(),
+      },
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    const { deps } = createDeps({
+      getSession: () => session,
+      readScheduledPermissions: vi.fn(async () => stored),
+      readAutoReviewHistory: vi.fn(async () => []),
+    });
+    try {
+      await expect(
+        createMakerSendTransaction(deps).sendToAgentAccepted(id, 'Follow up', undefined, {
+          origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+        }),
+      ).resolves.toMatchObject({ accepted: true });
+      expect(send).toHaveBeenCalledOnce();
+      expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    } finally {
+      await session.close();
+    }
+  });
 
   it.each([false, true])('restores owner intent independently of a handoff (pending=%s)', async (handoff) => {
     const { deps, session } = createDeps({

@@ -71,33 +71,48 @@ export interface DomAgentNetRtcRuntimeOptions {
   gatherTimeoutMs?: number;
 }
 
-async function detectSelectedRoute(pc: RTCPeerConnection): Promise<AgentNetRtcRoute> {
-  if (typeof pc.getStats !== 'function') return 'direct';
+function formatCandidatePairType(localType?: string, remoteType?: string): string | undefined {
+  const valid = (value?: string) => value === 'host' || value === 'srflx' || value === 'prflx' || value === 'relay';
+  return valid(localType) && valid(remoteType) ? `${localType}-${remoteType}` : undefined;
+}
+
+async function detectSelectedRoute(pc: RTCPeerConnection): Promise<{ route: AgentNetRtcRoute; pairType?: string; pairId?: string }> {
+  if (typeof pc.getStats !== 'function') return { route: 'direct' };
   try {
     const stats = await pc.getStats();
     let selectedPairId: string | null = null;
     const pairs = new Map<string, { state?: string; selected?: boolean; nominated?: boolean; localCandidateId?: string; remoteCandidateId?: string }>();
     const candidates = new Map<string, { candidateType?: string }>();
-    stats.forEach((report: Record<string, unknown>) => {
+    stats.forEach((report: Record<string, unknown>, key: string) => {
       const type = report.type;
-      if (type === 'transport' && typeof report.selectedCandidatePairId === 'string') {
+      const reportId =
+        typeof report.id === 'string' && report.id.length > 0
+          ? report.id
+          : typeof key === 'string' && key.length > 0
+            ? key
+            : null;
+      if (type === 'transport' && typeof report.selectedCandidatePairId === 'string' && report.selectedCandidatePairId.length > 0) {
         selectedPairId = report.selectedCandidatePairId;
-      } else if (type === 'candidate-pair' && typeof report.id === 'string') {
-        pairs.set(report.id, report as { state?: string; selected?: boolean; nominated?: boolean; localCandidateId?: string; remoteCandidateId?: string });
-      } else if ((type === 'local-candidate' || type === 'remote-candidate') && typeof report.id === 'string') {
-        candidates.set(report.id, report as { candidateType?: string });
+      } else if (type === 'candidate-pair' && reportId) {
+        pairs.set(reportId, report as { state?: string; selected?: boolean; nominated?: boolean; localCandidateId?: string; remoteCandidateId?: string });
+      } else if ((type === 'local-candidate' || type === 'remote-candidate') && reportId) {
+        candidates.set(reportId, report as { candidateType?: string });
       }
     });
-    const pair =
-      (selectedPairId ? pairs.get(selectedPairId) : undefined) ??
-      [...pairs.values()].find((p) => p.selected || (p.state === 'succeeded' && p.nominated)) ??
-      [...pairs.values()].find((p) => p.state === 'succeeded');
-    if (!pair) return 'direct';
+    const fallbackPairId =
+      [...pairs.entries()].find(([, p]) => p.selected)?.[0] ??
+      [...pairs.entries()].find(([, p]) => p.state === 'succeeded' && p.nominated)?.[0] ??
+      [...pairs.entries()].find(([, p]) => p.state === 'succeeded')?.[0];
+    const pairId = selectedPairId && pairs.has(selectedPairId) ? selectedPairId : fallbackPairId;
+    const pair = pairId ? pairs.get(pairId) : undefined;
+    if (!pair) return { route: 'direct' };
     const localType = pair.localCandidateId ? candidates.get(pair.localCandidateId)?.candidateType : undefined;
     const remoteType = pair.remoteCandidateId ? candidates.get(pair.remoteCandidateId)?.candidateType : undefined;
-    return localType === 'relay' || remoteType === 'relay' ? 'turn' : 'direct';
+    const route: AgentNetRtcRoute = localType === 'relay' || remoteType === 'relay' ? 'turn' : 'direct';
+    const pairType = formatCandidatePairType(localType, remoteType);
+    return { route, pairId, ...(pairType ? { pairType } : {}) };
   } catch {
-    return 'direct';
+    return { route: 'direct' };
   }
 }
 
@@ -112,6 +127,9 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
       let closed = false;
       let congested = false;
       let lastRoute: AgentNetRtcRoute = 'direct';
+      let lastPairType: string | undefined;
+      let lastPairId: string | undefined;
+      let pairGeneration = 0;
       let forcedTurnRoute = false;
       let detachIceListener: (() => void) | undefined;
       let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -157,21 +175,33 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
           const peer = pc;
           events.open({ route: lastRoute });
           if (!peer || forcedTurnRoute) return;
-          void detectSelectedRoute(peer).then((route) => {
+          void detectSelectedRoute(peer).then(({ route, pairType, pairId }) => {
             if (closed || pc !== peer || dc !== channel) return;
-            if (route !== lastRoute) {
+            if (pairId && pairId !== lastPairId) {
+              lastPairId = pairId;
+              pairGeneration += 1;
+            }
+            if (route !== lastRoute || (pairType && pairType !== lastPairType) || pairGeneration > 0) {
               lastRoute = route;
-              events.routeChanged?.(route);
+              if (pairType) lastPairType = pairType;
+              events.routeChanged?.(route, { ...(pairType ? { pairType } : {}), ...(pairGeneration ? { pairGeneration } : {}) });
             }
             const iceTransport = (peer as { sctp?: { transport?: { iceTransport?: EventTarget } } })
               .sctp?.transport?.iceTransport;
             if (iceTransport && typeof iceTransport.addEventListener === 'function') {
               const onPairChange = () => {
                 if (closed || pc !== peer || dc !== channel) return;
-                void detectSelectedRoute(peer).then((nextRoute) => {
-                  if (closed || pc !== peer || dc !== channel || nextRoute === lastRoute) return;
+                void detectSelectedRoute(peer).then(({ route: nextRoute, pairType: nextPairType, pairId: nextPairId }) => {
+                  if (closed || pc !== peer || dc !== channel) return;
+                  const pairChanged = Boolean(nextPairId && nextPairId !== lastPairId);
+                  const pairMetadataChanged = Boolean(nextPairType && nextPairType !== lastPairType);
+                  const selectedPairChanged = pairChanged || (!nextPairId && (nextRoute !== lastRoute || pairMetadataChanged));
+                  if (nextRoute === lastRoute && !pairMetadataChanged && !selectedPairChanged) return;
+                  if (pairChanged) lastPairId = nextPairId;
+                  if (selectedPairChanged) pairGeneration += 1;
                   lastRoute = nextRoute;
-                  events.routeChanged?.(nextRoute);
+                  if (nextPairType) lastPairType = nextPairType;
+                  events.routeChanged?.(nextRoute, { ...(nextPairType ? { pairType: nextPairType } : {}), ...(pairGeneration ? { pairGeneration } : {}) });
                 });
               };
               iceTransport.addEventListener('selectedcandidatepairchange', onPairChange);

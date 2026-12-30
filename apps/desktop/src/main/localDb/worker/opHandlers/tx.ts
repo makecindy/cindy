@@ -54,6 +54,7 @@ import type {
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
 import { runPruneCompanionHotWindow } from './companionHotWindowPruneTx.js';
 import {
+  compactStoredToolResult,
   isBotGroupIdleArchiveEligible,
   runCompactSessionToolResultsExtended,
 } from './toolResultCompactionTx.js';
@@ -3238,7 +3239,7 @@ function compactSessionToolResults(
   });
 
   const selectSession = db.prepare(`
-    SELECT id
+    SELECT id, status
       FROM sessions
      WHERE id = ?
        AND status IN ('archived', 'deleted')
@@ -3279,9 +3280,64 @@ function compactSessionToolResults(
   `);
 
   return db.transaction(() => {
-    const session = selectSession.get(sessionId) as { id: string } | undefined;
+    const session = selectSession.get(sessionId) as { id: string; status: string } | undefined;
     if (!session) {
       return { compactedRows: 0, originalBytes: 0 };
+    }
+
+    if (session.status === 'archived') {
+      const hasCreatedAt = (
+        db.prepare("PRAGMA table_info('messages')").all() as Array<{ name: string }>
+      ).some((col) => col.name === 'created_at');
+      const selectArchivedBatch = hasCreatedAt
+        ? db.prepare(`
+            SELECT rowid, created_at AS createdAt, content
+              FROM messages
+             WHERE session_id = ?
+               AND created_at >= ?
+               AND (created_at > ? OR rowid > ?)
+               AND role = 'tool_result'
+               AND (${uncompactedContentPredicate}) = 1
+             ORDER BY created_at ASC, rowid ASC
+             LIMIT 100
+          `)
+        : db.prepare(`
+            SELECT rowid, content
+              FROM messages
+             WHERE session_id = ?
+               AND role = 'tool_result'
+               AND rowid > ?
+               AND (${uncompactedContentPredicate}) = 1
+             ORDER BY rowid ASC
+             LIMIT 100
+          `);
+      const updateArchivedMessage = db.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
+      let compactedRows = 0;
+      let originalBytes = 0;
+      let afterCreatedAt = Number.MIN_SAFE_INTEGER;
+      let afterRowid = 0;
+      for (;;) {
+        const batch = (
+          hasCreatedAt
+            ? selectArchivedBatch.all(session.id, afterCreatedAt, afterCreatedAt, afterRowid)
+            : selectArchivedBatch.all(session.id, afterRowid)
+        ) as Array<{ rowid: number; createdAt?: number; content: string }>;
+        if (batch.length === 0) break;
+        for (const row of batch) {
+          if (hasCreatedAt && typeof row.createdAt === 'number') afterCreatedAt = row.createdAt;
+          afterRowid = row.rowid;
+          const rowBytes = Buffer.byteLength(row.content, 'utf8');
+          const nextContent = compactStoredToolResult(
+            row.content, rowBytes, now, extractToolResultDiagnostics, true, compactToolCardResult,
+          );
+          if (nextContent === null) continue;
+          updateArchivedMessage.run(nextContent, row.rowid);
+          compactedRows += 1;
+          originalBytes += rowBytes;
+        }
+        if (batch.length < 100) break;
+      }
+      return { compactedRows, originalBytes };
     }
 
     const summary = summarizeCandidates.get(session.id) as { originalBytes: number };

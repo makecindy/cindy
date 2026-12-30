@@ -19,6 +19,7 @@ const app = {
     getSwitchValue: name => switches.get(name) ?? '',
   },
   getVersion: () => 'test', getPath: key => key === 'appData' ? path.dirname(defaultDir) : userData,
+  getName: () => appName,
   setName: name => { appName = name; },
   setPath: (key, dir) => { assert.equal(key, 'userData'); assert.equal(dir, admitted); userData = dir; },
   getAppPath() {
@@ -61,7 +62,7 @@ const boundaries = {
     attachUnattendedDesktop: noop, desktopServiceRelease: noop, rejectDirectServiceOpen: noop,
   },
 };
-const real = new Set(['./profileStartupDiagnostics.js', './desktopStartupLifecycle.js', './devCliFlags.js', './devKeychainName.js',
+const real = new Set(['./hostHandoverSwitchCore.js', './desktopCredentialKey.js', './profileStartupDiagnostics.js', './desktopStartupLifecycle.js', './devCliFlags.js', './devKeychainName.js',
   './devKeychainMarkerIo.js', './logger.js', './hostDelegationEnv.js', '@cindy/maker-shared/brand-identity']);
 if (scenario) {
   const gate = require('@cindy/maker-core/handover-gate');
@@ -119,13 +120,14 @@ if (scenario === 'open-url') {
   const startup = require(versionEntry);
   boundaries['@cindy/maker-core/handover-gate'] = { isHostProfileAdopted: () => true };
   boundaries['./host-cutover-launch.js'] = { attachAdoptedDesktop: noop, cutoverScope: noop };
-  boundaries['./attachedClientDataCore.js'] = { prepareAttachedClientDataDir: () => null };
+  boundaries['./attachedClientDataCore.js'] = { prepareAttachedClientDataDir: () => null, resolveAttachedClientDataPlan: () => null };
   boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => {
     await new Promise(resolve => setImmediate(resolve));
     events.emit('open-url', { preventDefault: noop }, 'cindy://session/task-1?device=desktop&message=m%202');
     return noop;
   };
   boundaries['./profileHandoverLauncher.js'] = {
+    managedHandoverStarted: () => true,
     async enterManagedDesktop(_input, _resources, verify) {
       await verify();
       return 'attach';
@@ -142,6 +144,42 @@ if (scenario === 'open-url') {
       writeFileSync(receipt, JSON.stringify(delivered), { flag: 'wx' });
       process.exit(0);
     },
+  };
+}
+if (scenario === 'handover-switch') {
+  const { packaged, argv = [], unused = false, broken = false } = JSON.parse(process.env.HANDOVER_SWITCH);
+  process.argv.push(...argv);
+  if (packaged) globalThis.__CINDY_PACKAGED_HANDOVER__ = packaged;
+  const launcher = require(path.join(path.dirname(entry), 'profileHandoverLauncher.ts'));
+  const { recoveryFailure, recoveryMessage } = require(path.join(path.dirname(entry), 'handoverFailureCore.ts'));
+  boundaries['./profileHandoverRecovery.js'].recoveryMessage = recoveryMessage;
+  const steps = [];
+  boundaries['./host-cutover-launch.js'] = { attachAdoptedDesktop: () => { steps.push('attached'); }, cutoverScope: noop };
+  boundaries['./attachedClientDataCore.js'] = { prepareAttachedClientDataDir: () => null, resolveAttachedClientDataPlan: () => null };
+  boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => unused ? undefined : async () => {
+    steps.push('checked');
+    return noop;
+  };
+  boundaries['./profileHandoverLauncher.js'] = {
+    managedHandoverStarted: launcher.managedHandoverStarted,
+    async enterManagedDesktop(_input, _resources, verify, result) {
+      await verify();
+      if (broken) {
+        steps.push('refused');
+        throw recoveryFailure(broken);
+      }
+      steps.push(result ?? 'entered');
+      return 'retire';
+    },
+  };
+  const finish = () => {
+    writeFileSync(receipt, JSON.stringify({ steps, argv: process.argv.slice(2) }), { flag: 'wx' });
+    process.exit(0);
+  };
+  boundaries['./cindy-make/versionStartup.js'].prepareCindyVersionStartup = finish;
+  boundaries.electron.dialog.showErrorBox = (_title, message) => {
+    steps.push(message.split('\n')[0].replace('profileHandover.', 'told '));
+    finish();
   };
 }
 require(entry);

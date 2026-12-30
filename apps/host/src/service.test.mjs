@@ -51,6 +51,21 @@ for (const role of ['assistant', 'user']) {
   }
 }
 
+test('review projections are restricted to native clients while the existing single-task card read stays compatible', async () => {
+  const calls = [];
+  const invoke = createHostService({ listPluginCards: async request => {
+    calls.push(request);
+    return typeof request === 'string' ? { cards: [] } : { taskPrs: [] };
+  } });
+  const route = '/api/ghosts/cards';
+  const query = { taskPrSessionIds: ['one', 'two'] };
+  const body = { sessionId: query };
+  await assert.rejects(invoke(route, body, { caller: 'device:test' }), { code: 'PERMISSION_DENIED' });
+  assert.deepEqual((await invoke(route, body, { caller: 'local-api:test', trustedNativeClient: true })).body, { taskPrs: [] });
+  assert.deepEqual((await invoke(route, { sessionId: 'one' }, { caller: 'device:test' })).body, { cards: [] });
+  assert.deepEqual(calls, [query, 'one']);
+});
+
 test('while held, reads, stops and answers to the running turn still reach their handlers', async () => {
   const { invoke, calls } = stubbedService(() => HELD);
   for (const [kind, paths] of Object.entries(HOST_PATHS_ALLOWED_WHILE_HELD)) {

@@ -316,7 +316,7 @@ function withPersonalChannelProject(channel: PersonalChannel, ns: ImSessionNames
     const own = ownDir ? await ownDir(botContextId, userId) : undefined;
     if (typeof own === 'string') return own;
     const projectDir = await personalChannelProjectDir(channel);
-    return typeof projectDir === 'string' ? projectDir : own;
+    return projectDir !== undefined ? projectDir : own;
   };
   wrapped.laneProjectDefaultsFor = (botContextId, userId, workingDir) =>
     ownDefaults?.(botContextId, userId, workingDir) ?? personalChannelProjectDefaults(channel, workingDir);
