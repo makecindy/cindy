@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import * as favs from '@/state/modelFavorites';
 import * as draft from '@/state/newMakerDraft';
 import * as memory from '@/state/providerModelMemory';
@@ -9,6 +10,13 @@ import {
   consumeHostDefaultsImportActions,
   runHostDefaultsImportReplay,
 } from '@/state/hostDefaultsImportReplay';
+import {
+  __resetHostNewMakerDefaultsSyncForTests,
+  canSendHostDefaultsSync,
+  hydrateHostNewMakerDefaults,
+  syncHostDefaultsRecordingForOwner,
+  syncNewMakerPrefs,
+} from '@/state/hostNewMakerDefaultsSync';
 
 class MemLocalStorage {
   private store = new Map<string, string>();
@@ -30,8 +38,10 @@ let memStorage: MemLocalStorage;
 
 beforeEach(() => {
   memStorage = new MemLocalStorage();
-  vi.stubGlobal('window', { localStorage: memStorage });
+  vi.stubGlobal('window', { localStorage: memStorage, location: { search: '' } });
   vi.stubGlobal('localStorage', memStorage);
+  dataOwnerGenerationTesting.reset();
+  __resetHostNewMakerDefaultsSyncForTests();
   favs.__resetForTest();
   draft.__resetForTest();
   memory.__resetForTest();
@@ -39,6 +49,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  dataOwnerGenerationTesting.reset();
+  __resetHostNewMakerDefaultsSyncForTests();
   favs.__resetForTest();
   draft.__resetForTest();
   memory.__resetForTest();
@@ -703,5 +715,309 @@ describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
     } finally {
       cancelHostDefaultsImportRecording();
     }
+  });
+
+  it('preserves active remote deviceLink task target and workspace fields when hydrating Host defaults', () => {
+    draft.setNewMakerDraftOwner('owner-a');
+    draft.patchDraft({
+      deviceLinkDeviceId: 'peer-mac-remote',
+      deviceLinkDeviceName: 'Studio Mac',
+      workingDir: '/Users/peer/project-a',
+      extraDirs: ['/Users/peer/extra'],
+      writableDirs: ['/Users/peer/writable'],
+    });
+    expect(draft.getDraft().deviceLinkDeviceId).toBe('peer-mac-remote');
+    expect(draft.getDraft().workingDir).toBe('/Users/peer/project-a');
+
+    draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: true },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: true },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      selectedModelGroup: null,
+      permissionMode: 'auto',
+      selectedPluginEngine: null,
+      lastByVendor: {
+        codex: { model: 'gpt-5-4', effort: 'high', permissionMode: 'auto', providerId: 'openai' },
+      },
+      modelChosenByVendor: { codex: true },
+      fastModeByModel: { 'gpt-5-4': true },
+      effortByModel: { 'gpt-5-4': 'high' },
+      worktreeEnabled: false,
+      worktreeMode: null,
+      worktreeCustomized: true,
+      windowImported: true,
+    });
+
+    const after = draft.getDraft();
+    expect(after.deviceLinkDeviceId).toBe('peer-mac-remote');
+    expect(after.deviceLinkDeviceName).toBe('Studio Mac');
+    expect(after.workingDir).toBe('/Users/peer/project-a');
+    expect(after.extraDirs).toEqual(['/Users/peer/extra']);
+    expect(after.writableDirs).toEqual(['/Users/peer/writable']);
+    expect(after.vendor).toBe('codex');
+    expect(after.worktreeEnabled).toBe(false);
+    expect(after.permissionMode).toBe('auto');
+  });
+
+  it('preserves edits made before, during, and after a failed importFromWindow and replays them onto an already-migrated Host snapshot on reconnect', async () => {
+    let rejectFirstImport: ((reason?: unknown) => void) | null = null;
+    let attempt = 0;
+    const hostSnapshot = {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'low', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'low', fastMode: false },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      selectedModelGroup: null,
+      permissionMode: 'default',
+      selectedPluginEngine: null,
+      lastByVendor: {
+        codex: { model: 'gpt-5-4', effort: 'low', permissionMode: 'default', providerId: 'openai' },
+      },
+      modelChosenByVendor: { codex: true },
+      fastModeByModel: { 'gpt-5-4': false },
+      effortByModel: { 'gpt-5-4': 'low' },
+      providerModelMemory: {},
+      agentDeviceModelMemory: {},
+      worktreeEnabled: true,
+      worktreeMode: 'on-demand',
+      worktreeCustomized: false,
+      windowImported: true,
+    };
+    const syncNewMakerDraft = vi.fn();
+    const syncDesktopCcPrefs = vi.fn();
+    const importFromWindow = vi.fn(() => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Promise<Record<string, unknown>>((_resolve, reject) => {
+          rejectFirstImport = reject;
+        });
+      }
+      return Promise.resolve(hostSnapshot);
+    });
+    const getSnapshot = vi.fn(async () => hostSnapshot);
+    vi.stubGlobal('window', {
+      localStorage: memStorage,
+      location: { search: '' },
+      electronAPI: {
+        hostClientMode: true,
+        hostNewMakerDefaults: { importFromWindow, getSnapshot, onChanged: vi.fn(() => () => {}) },
+        syncNewMakerDraft,
+        syncDesktopCcPrefs,
+      },
+    });
+
+    draft.setNewMakerDraftOwner('owner-a');
+    memory.setProviderModelMemoryOwner('owner-a');
+    deviceMemory.setAgentDeviceModelMemoryOwner('owner-a');
+    setDataOwnerGeneration('owner-a', 1);
+
+    draft.setWorktreePreference(false);
+    expect(canSendHostDefaultsSync({ dataOwnerId: 'owner-a', generation: 1 })).toBe(false);
+
+    const firstAttempt = hydrateHostNewMakerDefaults(true);
+    draft.setEffortForModel('gpt-5-4', 'high');
+    rejectFirstImport!(new Error('host offline'));
+    expect(await firstAttempt).toBe(false);
+    expect(syncNewMakerDraft).not.toHaveBeenCalled();
+
+    draft.setDraftPermissionMode('bypassPermissions');
+    syncNewMakerPrefs(undefined, true);
+    expect(syncNewMakerDraft).not.toHaveBeenCalled();
+
+    expect(await hydrateHostNewMakerDefaults(false)).toBe(true);
+    expect(importFromWindow).toHaveBeenCalledTimes(2);
+    expect(draft.getDraft().worktreeEnabled).toBe(false);
+    expect(draft.getDraft().effortByModel['gpt-5-4']).toBe('high');
+    expect(draft.getDraft().permissionMode).toBe('bypassPermissions');
+    expect(syncNewMakerDraft).toHaveBeenCalledTimes(1);
+    const syncedPayload = syncNewMakerDraft.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(syncedPayload.permissionMode).toBe('bypassPermissions');
+    expect(syncedPayload.worktreeEnabled).toBe(false);
+    expect((syncedPayload.effortByModel as Record<string, string>)['gpt-5-4']).toBe('high');
+  });
+
+  it('clears recorded pre-import edits when switching accounts before first hydration succeeds', async () => {
+    const ownerBSnapshot = {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'medium', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'medium', fastMode: false },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      selectedModelGroup: null,
+      permissionMode: 'auto',
+      selectedPluginEngine: null,
+      lastByVendor: {
+        codex: { model: 'gpt-5-4', effort: 'medium', permissionMode: 'auto', providerId: 'openai' },
+      },
+      modelChosenByVendor: { codex: true },
+      fastModeByModel: {},
+      effortByModel: { 'gpt-5-4': 'medium' },
+      providerModelMemory: {},
+      agentDeviceModelMemory: {},
+      worktreeEnabled: true,
+      worktreeMode: 'on-demand',
+      worktreeCustomized: true,
+      windowImported: true,
+    };
+    const syncNewMakerDraft = vi.fn();
+    const syncDesktopCcPrefs = vi.fn();
+    const importFromWindow = vi.fn()
+      .mockRejectedValueOnce(new Error('offline during owner-a'))
+      .mockResolvedValueOnce(ownerBSnapshot);
+    vi.stubGlobal('window', {
+      localStorage: memStorage,
+      location: { search: '' },
+      electronAPI: {
+        hostClientMode: true,
+        hostNewMakerDefaults: { importFromWindow, getSnapshot: vi.fn(async () => ownerBSnapshot), onChanged: vi.fn(() => () => {}) },
+        syncNewMakerDraft,
+        syncDesktopCcPrefs,
+      },
+    });
+
+    draft.setNewMakerDraftOwner('owner-a');
+    memory.setProviderModelMemoryOwner('owner-a');
+    deviceMemory.setAgentDeviceModelMemoryOwner('owner-a');
+    setDataOwnerGeneration('owner-a', 1);
+    draft.setWorktreePreference(false);
+    draft.setDraftPermissionMode('bypassPermissions');
+    draft.setEffortForModel('gpt-5-4', 'max');
+    expect(await hydrateHostNewMakerDefaults(true)).toBe(false);
+
+    draft.setNewMakerDraftOwner('owner-b');
+    memory.setProviderModelMemoryOwner('owner-b');
+    deviceMemory.setAgentDeviceModelMemoryOwner('owner-b');
+    setDataOwnerGeneration('owner-b', 2);
+
+    expect(await hydrateHostNewMakerDefaults(true)).toBe(true);
+    expect(draft.getDraft().worktreeEnabled).toBe(true);
+    expect(draft.getDraft().permissionMode).toBe('auto');
+    expect(draft.getDraft().effortByModel['gpt-5-4']).toBe('medium');
+    expect(syncNewMakerDraft).not.toHaveBeenCalled();
+  });
+
+  it('allows secondary and sidebar windows to hydrate via getSnapshot and sync local edits directly to Host without calling importFromWindow', async () => {
+    for (const search of ['?secondaryWindow=1', '?sidebarWindow=1']) {
+      __resetHostNewMakerDefaultsSyncForTests();
+      dataOwnerGenerationTesting.reset();
+      draft.__resetForTest();
+      memory.__resetForTest();
+      deviceMemory.__resetForTest();
+      memStorage.clear();
+
+      const hostSnapshot = {
+        selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'medium', fastMode: false },
+        selectedAppDefaultRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'medium', fastMode: false },
+        selectedOverlay: { modelGroupId: null, pluginModel: null },
+        selectedModelGroup: null,
+        permissionMode: 'auto',
+        selectedPluginEngine: null,
+        lastByVendor: {
+          codex: { model: 'gpt-5-4', effort: 'medium', permissionMode: 'auto', providerId: 'openai' },
+        },
+        modelChosenByVendor: { codex: true },
+        fastModeByModel: {},
+        effortByModel: { 'gpt-5-4': 'medium' },
+        providerModelMemory: {},
+        agentDeviceModelMemory: {},
+        worktreeEnabled: true,
+        worktreeMode: 'on-demand',
+        worktreeCustomized: false,
+        windowImported: true,
+      };
+      const importFromWindow = vi.fn(async () => hostSnapshot);
+      const getSnapshot = vi.fn(async () => hostSnapshot);
+      const syncNewMakerDraft = vi.fn();
+      const syncDesktopCcPrefs = vi.fn();
+      vi.stubGlobal('window', {
+        localStorage: memStorage,
+        location: { search },
+        electronAPI: {
+          hostClientMode: true,
+          hostNewMakerDefaults: { importFromWindow, getSnapshot, onChanged: vi.fn(() => () => {}) },
+          syncNewMakerDraft,
+          syncDesktopCcPrefs,
+        },
+      });
+
+      draft.setNewMakerDraftOwner('owner-a');
+      memory.setProviderModelMemoryOwner('owner-a');
+      deviceMemory.setAgentDeviceModelMemoryOwner('owner-a');
+      setDataOwnerGeneration('owner-a', 1);
+      syncHostDefaultsRecordingForOwner();
+
+      expect(await hydrateHostNewMakerDefaults(true)).toBe(true);
+      expect(importFromWindow).not.toHaveBeenCalled();
+      expect(getSnapshot).toHaveBeenCalledTimes(1);
+      expect(canSendHostDefaultsSync({ dataOwnerId: 'owner-a', generation: 1 })).toBe(true);
+
+      draft.setDraftPermissionMode('bypassPermissions');
+      syncNewMakerPrefs(undefined, true);
+      expect(syncNewMakerDraft).toHaveBeenCalledTimes(1);
+      expect((syncNewMakerDraft.mock.calls[0]?.[0] as Record<string, unknown>).permissionMode).toBe('bypassPermissions');
+    }
+  });
+
+  it('secondary window waits for primary window migration before adopting Host snapshot, then replays its edits and syncs to Host', async () => {
+    let migrated = false;
+    const emptyUnimportedSnapshot = {
+      selectedRoute: null,
+      selectedAppDefaultRoute: null,
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      selectedModelGroup: null,
+      permissionMode: null,
+      selectedPluginEngine: null,
+      lastByVendor: {},
+      modelChosenByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      providerModelMemory: {},
+      agentDeviceModelMemory: {},
+      worktreeEnabled: true,
+      worktreeMode: 'on-demand',
+      worktreeCustomized: false,
+      windowImported: false,
+    };
+    const migratedSnapshot = {
+      ...emptyUnimportedSnapshot,
+      permissionMode: 'auto',
+      worktreeEnabled: false,
+      worktreeMode: null,
+      worktreeCustomized: true,
+      windowImported: true,
+    };
+    const importFromWindow = vi.fn();
+    const getSnapshot = vi.fn(async () => (migrated ? migratedSnapshot : emptyUnimportedSnapshot));
+    const syncNewMakerDraft = vi.fn();
+    const syncDesktopCcPrefs = vi.fn();
+    vi.stubGlobal('window', {
+      localStorage: memStorage,
+      location: { search: '?secondaryWindow=1' },
+      electronAPI: {
+        hostClientMode: true,
+        hostNewMakerDefaults: { importFromWindow, getSnapshot, onChanged: vi.fn(() => () => {}) },
+        syncNewMakerDraft,
+        syncDesktopCcPrefs,
+      },
+    });
+
+    draft.setNewMakerDraftOwner('owner-a');
+    memory.setProviderModelMemoryOwner('owner-a');
+    deviceMemory.setAgentDeviceModelMemoryOwner('owner-a');
+    draft.setWorktreePreference(false);
+    setDataOwnerGeneration('owner-a', 1);
+
+    draft.setEffortForModel('gpt-5-4', 'max');
+    expect(await hydrateHostNewMakerDefaults(true)).toBe(false);
+    expect(importFromWindow).not.toHaveBeenCalled();
+    expect(draft.getDraft().worktreeEnabled).toBe(false);
+    expect(canSendHostDefaultsSync({ dataOwnerId: 'owner-a', generation: 1 })).toBe(false);
+    expect(syncNewMakerDraft).not.toHaveBeenCalled();
+
+    migrated = true;
+    expect(await hydrateHostNewMakerDefaults(false)).toBe(true);
+    expect(canSendHostDefaultsSync({ dataOwnerId: 'owner-a', generation: 1 })).toBe(true);
+    expect(draft.getDraft().worktreeEnabled).toBe(false);
+    expect(draft.getDraft().permissionMode).toBe('auto');
+    expect(draft.getDraft().effortByModel['gpt-5-4']).toBe('max');
+    expect(syncNewMakerDraft).toHaveBeenCalledTimes(1);
+    expect((syncNewMakerDraft.mock.calls[0]?.[0] as Record<string, unknown>).effortByModel).toMatchObject({ 'gpt-5-4': 'max' });
   });
 });

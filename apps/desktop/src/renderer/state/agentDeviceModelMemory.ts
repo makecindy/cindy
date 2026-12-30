@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from 'react';
-import { recordHostDefaultsImportAction } from './hostDefaultsImportReplay';
+import {
+  recordHostDefaultsImportAction,
+  runAsStorageEventSync,
+} from './hostDefaultsImportReplay';
 
 import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
@@ -208,7 +211,7 @@ const removeStorageListener = (() => {
     if (event.storageArea && event.storageArea !== window.localStorage) return;
     if (event.key !== null && event.key !== storageKey()) return;
     cache = replayPendingOps(storageKey(), loadFromStorage());
-    emit();
+    runAsStorageEventSync(emit);
   };
   window.addEventListener('storage', onStorage);
   return () => window.removeEventListener('storage', onStorage);

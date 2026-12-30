@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import {
   recordHostDefaultsImportAction,
+  runAsStorageEventSync,
   runWithHostDefaultsImportRecord,
 } from './hostDefaultsImportReplay';
 
@@ -594,7 +595,7 @@ const removeStorageListener = (() => {
     const next = applyPendingOps(storageKey(), loadFromStorage());
     if (cache !== null && sameMap(cache, next)) return;
     cache = next;
-    emit();
+    runAsStorageEventSync(emit);
   };
   window.addEventListener('storage', onStorage);
   return () => window.removeEventListener('storage', onStorage);

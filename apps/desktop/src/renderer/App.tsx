@@ -94,8 +94,6 @@ import {
 import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSettings';
 import {
   getDraft,
-  getDraftForOwnerPreferenceSync,
-  applyHostNewMakerDefaultsSnapshot,
   applyLocalBuiltinDraftRoute,
   applyPluginEngineDraftRoute,
   applyRemoteDraftModelGroupPreference,
@@ -112,20 +110,18 @@ import {
 import {
   applyAgentDeviceModelPreference,
   applyAppDefaultModelSelectionAndSyncMemory,
-  buildNewMakerDraftMirrorPayload,
 } from '@/state/appDefaultModelMirror';
 import {
-  beginHostDefaultsImportRecording,
-  cancelHostDefaultsImportRecording,
-  consumeHostDefaultsImportActions,
-  runHostDefaultsImportReplay,
-} from '@/state/hostDefaultsImportReplay';
+  canSendHostDefaultsSync,
+  hydrateHostNewMakerDefaults,
+  syncHostDefaultsRecordingForOwner,
+  syncNewMakerPrefs,
+} from '@/state/hostNewMakerDefaultsSync';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { listenForSessionModelPreferences } from '@/state/sessionModelPreference';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
 import {
-  applyHostProviderModelMemory,
   snapshotForSeed,
   setProviderModelChoice,
   setProviderModelEffort,
@@ -134,7 +130,6 @@ import {
   subscribeProviderModelMemory,
 } from '@/state/providerModelMemory';
 import {
-  applyHostAgentDeviceModelMemory,
   subscribeAgentDeviceModelMemory,
 } from '@/state/agentDeviceModelMemory';
 import {
@@ -189,140 +184,6 @@ function applyRemoteWorkerRolesMutation(payload: {
   );
 }
 
-let hostDefaultsHydratedKey: string | null = null;
-let inFlightDefaultsImportKey: string | null = null;
-let hostDefaultsHydrationSeq = 0;
-let hostDefaultsLocalDirtySeq = 0;
-let lastHostDefaultsPayloadSignature: string | null = null;
-let inFlightHostDefaultsRefreshCount = 0;
-let applyingHostDefaults = false;
-
-function isHostDefaultsPrimaryWindow(): boolean {
-  return !isSecondaryWindow() && !isSidebarWindow();
-}
-
-function hostDefaultsOwnerKey(owner: { dataOwnerId: string | null; generation: number }): string | null {
-  return owner.dataOwnerId ? `${owner.dataOwnerId}:${owner.generation}` : null;
-}
-
-function serializeHostDefaultsPayload(payload: Record<string, unknown>): string {
-  const { ownerStamp: _ownerStamp, appDefaultModelRequestId: _reqId, ...rest } = payload;
-  return JSON.stringify(rest);
-}
-
-function computeCurrentHostDefaultsSignature(owner: { dataOwnerId: string | null; generation: number }): string | null {
-  const built = buildNewMakerDraftMirrorPayload({
-    ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
-  });
-  return built ? serializeHostDefaultsPayload(built.payload as unknown as Record<string, unknown>) : null;
-}
-
-function noteLocalDefaultsMutationIfChanged(): void {
-  if (applyingHostDefaults || !isHostDefaultsPrimaryWindow()) return;
-  if (window.electronAPI?.hostClientMode !== true || !window.electronAPI.hostNewMakerDefaults) return;
-  const owner = getDataOwnerGeneration();
-  const signature = computeCurrentHostDefaultsSignature(owner);
-  if (signature !== null && signature !== lastHostDefaultsPayloadSignature) {
-    hostDefaultsLocalDirtySeq += 1;
-  }
-}
-
-function canSendHostDefaultsSync(owner: { dataOwnerId: string | null; generation: number }): boolean {
-  if (window.electronAPI?.hostClientMode !== true || !window.electronAPI.hostNewMakerDefaults) return true;
-  if (!isHostDefaultsPrimaryWindow() || applyingHostDefaults) return false;
-  const key = hostDefaultsOwnerKey(owner);
-  return key !== null && hostDefaultsHydratedKey === key;
-}
-
-async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise<boolean> {
-  const hostApi = window.electronAPI?.hostClientMode === true ? window.electronAPI.hostNewMakerDefaults : undefined;
-  if (!hostApi) return false;
-  const owner = getDataOwnerGeneration();
-  const key = hostDefaultsOwnerKey(owner);
-  if (!key || !owner.dataOwnerId) return false;
-  const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
-  const primary = isHostDefaultsPrimaryWindow();
-  const needsImport = primary && (forceImport || hostDefaultsHydratedKey !== key);
-  if (inFlightDefaultsImportKey === key) return false;
-  const seq = ++hostDefaultsHydrationSeq;
-  const dirtyAtStart = hostDefaultsLocalDirtySeq;
-  if (needsImport) inFlightDefaultsImportKey = key;
-  else inFlightHostDefaultsRefreshCount += 1;
-  try {
-    let snapshot: Record<string, unknown>;
-    if (needsImport) {
-      const built = buildNewMakerDraftMirrorPayload({ ownerStamp: stamp });
-      if (!built) return false;
-      const preImportPayload = built.payload as unknown as Record<string, unknown>;
-      lastHostDefaultsPayloadSignature = serializeHostDefaultsPayload(preImportPayload);
-      beginHostDefaultsImportRecording(key);
-      snapshot = await hostApi.importFromWindow(preImportPayload);
-    } else {
-      snapshot = await hostApi.getSnapshot();
-    }
-    if (!isDataOwnerPushStampCurrent(stamp)) {
-      if (needsImport) cancelHostDefaultsImportRecording(key);
-      return false;
-    }
-    const replayedActions = needsImport ? consumeHostDefaultsImportActions(key) : [];
-    if (needsImport) hostDefaultsHydratedKey = key;
-    if (!needsImport && (seq !== hostDefaultsHydrationSeq || hostDefaultsLocalDirtySeq !== dirtyAtStart)) return false;
-    applyingHostDefaults = true;
-    try {
-      applyHostProviderModelMemory(owner.dataOwnerId, snapshot.providerModelMemory);
-      applyHostAgentDeviceModelMemory(owner.dataOwnerId, snapshot.agentDeviceModelMemory);
-      applyHostNewMakerDefaultsSnapshot(owner.dataOwnerId, snapshot);
-      if (replayedActions.length > 0) runHostDefaultsImportReplay(replayedActions);
-    } finally {
-      applyingHostDefaults = false;
-    }
-    if (replayedActions.length > 0) {
-      lastHostDefaultsPayloadSignature = null;
-      syncNewMakerPrefs();
-      return true;
-    }
-    lastHostDefaultsPayloadSignature = computeCurrentHostDefaultsSignature(owner);
-    return true;
-  } catch {
-    if (needsImport) cancelHostDefaultsImportRecording(key);
-    return false;
-  } finally {
-    if (needsImport && inFlightDefaultsImportKey === key) inFlightDefaultsImportKey = null;
-    if (!needsImport) inFlightHostDefaultsRefreshCount = Math.max(0, inFlightHostDefaultsRefreshCount - 1);
-  }
-}
-
-function syncNewMakerPrefs(appDefaultModelRequestId?: string, fromLocalEdit = false) {
-  const owner = getDataOwnerGeneration();
-  const isHostMode = window.electronAPI?.hostClientMode === true && Boolean(window.electronAPI.hostNewMakerDefaults);
-  if (isHostMode && fromLocalEdit) noteLocalDefaultsMutationIfChanged();
-  if (!canSendHostDefaultsSync(owner)) return;
-  const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);
-  if (!draft) return;
-  const built = buildNewMakerDraftMirrorPayload({
-    ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
-    draft,
-    appDefaultModelRequestId,
-  });
-  if (!built) return;
-  const { payload } = built;
-  if (isHostMode) {
-    const signature = serializeHostDefaultsPayload(payload as unknown as Record<string, unknown>);
-    if (!appDefaultModelRequestId && signature === lastHostDefaultsPayloadSignature) return;
-    if (inFlightHostDefaultsRefreshCount > 0 && signature === lastHostDefaultsPayloadSignature) return;
-    lastHostDefaultsPayloadSignature = signature;
-  }
-  const cc = draft.lastByVendor.cc;
-  window.electronAPI.syncDesktopCcPrefs({
-    model: cc.model,
-    effort: cc.effort,
-    permissionMode: draft.newChatDefaultPermissionMode ?? cc.permissionMode,
-    fastMode: (draft.fastModeByModel[cc.model] ?? false),
-    providerId: cc.providerId ?? null,
-  }, payload.ownerStamp);
-  window.electronAPI.syncNewMakerDraft(payload);
-}
-
 function MakerBootstrap() {
   const { isAuthenticated, dataOwnerId, dataOwnerRecoveryEpoch, canEnterApp, mode, dataOwnerGeneration } = useAuth();
   const { effectiveLocale } = useLocale();
@@ -369,6 +230,7 @@ function MakerBootstrap() {
   useNewMakerPrefsOwnerResync(syncNewMakerPrefs, syncWorkerPrefs);
   useEffect(() => {
     if (window.electronAPI?.hostClientMode !== true) return;
+    syncHostDefaultsRecordingForOwner();
     void syncHostModelFavoritesForActiveOwner(true);
     void hydrateHostNewMakerDefaults(true);
   }, [dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration]);
@@ -458,6 +320,7 @@ export function App() {
   useEffect(() => {
     const hostApi = window.electronAPI?.hostClientMode === true ? window.electronAPI.hostNewMakerDefaults : undefined;
     if (!hostApi) return;
+    syncHostDefaultsRecordingForOwner();
     queueMicrotask(() => {
       void hydrateHostNewMakerDefaults(true);
     });

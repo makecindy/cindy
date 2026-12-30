@@ -29,6 +29,7 @@ import type { BotModelRoute } from '../../shared/botModelChain';
 import type { ModelRoute } from '@cindy/maker-shared/model-route';
 import {
   recordHostDefaultsImportAction,
+  runAsStorageEventSync,
   runWithHostDefaultsImportRecord,
 } from './hostDefaultsImportReplay';
 
@@ -991,7 +992,7 @@ const removeStorageListener = (() => {
       const team = readStoredTeamCollab();
       if (team || currentDraft.collab.team) {
         currentDraft = { ...currentDraft, collab: team ?? sanitize(readStoredDraftRecord() ?? {}).collab };
-        emit();
+        runAsStorageEventSync(emit);
       }
       return;
     }
@@ -1045,7 +1046,7 @@ const removeStorageListener = (() => {
     currentDraft = worktreeChanged && nextWorktreePreference
       ? mergeStoredWorktreePreference(baseDraft, nextWorktreePreference)
       : baseDraft;
-    emit();
+    runAsStorageEventSync(emit);
   };
   window.addEventListener('storage', onStorage);
   return () => window.removeEventListener('storage', onStorage);
@@ -1099,15 +1100,16 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
   const snap = raw as Record<string, unknown>;
   const hasField = (key: string) => key in snap && snap[key] !== undefined;
-  const stored = readStoredDraftRecord();
-  const base = stored ? sanitize(stored) : currentDraft;
+  const base = currentDraft;
+  const isRemoteDraftTarget = Boolean(base.remoteHostId || base.deviceLinkDeviceId);
   let permissionMode: PermissionMode | null = hasField('permissionMode') ? null : base.permissionMode;
   let newChatDefaultPermissionMode: 'auto' | 'bypassPermissions' | null =
     hasField('permissionMode') ? null : (base.newChatDefaultPermissionMode ?? null);
   if (typeof snap.permissionMode === 'string' && isSharedPermissionMode(snap.permissionMode) && snap.permissionMode !== 'plan') {
     permissionMode = snap.permissionMode as PermissionMode;
     newChatDefaultPermissionMode =
-      snap.permissionMode === 'auto' || snap.permissionMode === 'bypassPermissions'
+      base.newChatDefaultPermissionMode != null
+      && (snap.permissionMode === 'auto' || snap.permissionMode === 'bypassPermissions')
         ? snap.permissionMode
         : null;
   }
@@ -1189,8 +1191,8 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
   let remoteModelChoice: NewMakerDraft['remoteModelChoice'] = hasField('selectedAppDefaultRoute')
     ? undefined
     : base.remoteModelChoice;
-  let agentDeviceId: string | null = hasField('selectedAppDefaultRoute') ? null : base.agentDeviceId;
-  let agentDeviceName: string | null = hasField('selectedAppDefaultRoute') ? null : base.agentDeviceName;
+  let agentDeviceId: string | null = hasField('selectedAppDefaultRoute') && !isRemoteDraftTarget ? null : base.agentDeviceId;
+  let agentDeviceName: string | null = hasField('selectedAppDefaultRoute') && !isRemoteDraftTarget ? null : base.agentDeviceName;
   let remoteTargetSourcePinned = hasField('selectedAppDefaultRoute') ? false : base.remoteTargetSourcePinned;
   const applyLocalBuiltInRoute = (route: Record<string, unknown>) => {
     const routeVendor: SelectableVendor | null =
@@ -1239,8 +1241,8 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
         const preservedName = base.remoteModelChoice?.deviceId === rawDeviceId
           ? base.remoteModelChoice.deviceName
           : (base.agentDeviceId === rawDeviceId ? base.agentDeviceName ?? undefined : undefined);
-        agentDeviceId = base.remoteHostId ? null : rawDeviceId;
-        agentDeviceName = base.remoteHostId ? null : (preservedName ?? null);
+        agentDeviceId = isRemoteDraftTarget ? base.agentDeviceId : rawDeviceId;
+        agentDeviceName = isRemoteDraftTarget ? base.agentDeviceName : (preservedName ?? null);
         remoteModelChoice = {
           deviceId: rawDeviceId,
           ...(preservedName ? { deviceName: preservedName } : {}),
@@ -1331,11 +1333,12 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
   if (worktreeMode === undefined) delete next.worktreeMode;
   if (typeof window !== 'undefined') {
     try {
-      writeLegacyDraft(next);
+      const { remoteTargetSourcePinned: _windowLocalPinned, ...persistedDraft } = next;
+      writeLegacyDraft({ ...persistedDraft, vendor: persistedDraftVendor(activeDataOwnerId, next.vendor) });
     } catch {
     }
   }
-  currentDraft = withStoredTeam(next);
+  currentDraft = next;
   preferenceSyncFallback = null;
   emit();
 }

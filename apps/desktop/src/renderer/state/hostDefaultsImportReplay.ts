@@ -3,15 +3,30 @@ type RecordedImportAction = () => void;
 let recordingKey: string | null = null;
 let recordingDepth = 0;
 let replaying = false;
+let storageEventDepth = 0;
 let recorded: RecordedImportAction[] = [];
 
 export function beginHostDefaultsImportRecording(key: string): void {
+  if (recordingKey === key) return;
   recordingKey = key;
   recorded = [];
 }
 
 export function isHostDefaultsImportRecording(): boolean {
   return recordingKey !== null && !replaying;
+}
+
+export function isApplyingCrossWindowStorageEvent(): boolean {
+  return storageEventDepth > 0;
+}
+
+export function runAsStorageEventSync(body: () => void): void {
+  storageEventDepth += 1;
+  try {
+    body();
+  } finally {
+    storageEventDepth -= 1;
+  }
 }
 
 export function recordHostDefaultsImportAction(action: RecordedImportAction): void {
