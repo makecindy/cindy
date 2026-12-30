@@ -1275,6 +1275,97 @@ describe('Ghost plugin detail sections', () => {
     expect(onUse).toHaveBeenCalledTimes(1);
   });
 
+  it('renders both chat and panel toggle buttons when a plugin declares command and tab panel', () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const onUse = vi.fn();
+    const onTogglePanel = vi.fn();
+    const view = render(
+      <GhostPluginDetailView
+        ghost={null}
+        detail={{ ...detail, canUse: true, tabPanel: true }}
+        panelStatus={null}
+        onBack={vi.fn()}
+        onToggle={vi.fn()}
+        onUse={onUse}
+        onTogglePanel={onTogglePanel}
+        panelOpen={false}
+        onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()}
+        onUninstall={vi.fn()}
+        toggleDisabled={false}
+      />,
+    );
+
+    const chat = screen.getByRole('button', { name: 'settings.ghosts.detail.chatAction' });
+    const openPanel = screen.getByRole('button', { name: 'settings.ghosts.detail.openPanelAction' });
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.useAction' })).toBeNull();
+    fireEvent.click(chat);
+    fireEvent.click(openPanel);
+    expect(onUse).toHaveBeenCalledTimes(1);
+    expect(onTogglePanel).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      <GhostPluginDetailView
+        ghost={null}
+        detail={{ ...detail, canUse: true, tabPanel: true }}
+        panelStatus={null}
+        onBack={vi.fn()}
+        onToggle={vi.fn()}
+        onUse={onUse}
+        onTogglePanel={onTogglePanel}
+        panelOpen
+        onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()}
+        onUninstall={vi.fn()}
+        toggleDisabled={false}
+      />,
+    );
+
+    const closePanel = screen.getByRole('button', { name: 'settings.ghosts.detail.closePanelAction' });
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.openPanelAction' })).toBeNull();
+    fireEvent.click(closePanel);
+    expect(onTogglePanel).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders only the panel toggle button for a tab-panel plugin without a command', () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const onTogglePanel = vi.fn();
+    render(
+      <GhostPluginDetailView
+        ghost={null}
+        detail={{ ...detail, canUse: false, tabPanel: true }}
+        panelStatus={null}
+        onBack={vi.fn()}
+        onToggle={vi.fn()}
+        onUse={vi.fn()}
+        onTogglePanel={onTogglePanel}
+        panelOpen={false}
+        onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()}
+        onUninstall={vi.fn()}
+        toggleDisabled={false}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.chatAction' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.openPanelAction' }));
+    expect(onTogglePanel).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])('keeps the stale OAuth scope badge visible with authorization expired = %s', expired => {
     vi.stubGlobal(
       'ResizeObserver',

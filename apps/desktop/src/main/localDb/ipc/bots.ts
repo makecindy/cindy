@@ -2,7 +2,8 @@ import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
 import { ensureDmThread, listDmThreads, type EnsureBotDmThreadResult } from '../botDmThreadOperationsCore.js';
 import { emitSessionCreated } from './sessionCreatedBroadcast.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
-import { loadBotReadState, loadAcknowledgedBotReadState, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
+import { loadBotReadState, loadAcknowledgedBotReadState, readBotReadPosition, seedBotReadPositions } from '../../maker-ipc/botReadStateStore.js';
+import { seedTopicReadPositions } from '../../maker-ipc/botReadStateStoreCore.js';
 import { registerBotReadStateIpc } from '../../maker-ipc/botReadStateIpc.js';
 import { botLinkedProjectAccess } from '../../maker-ipc/botLinkedProjects.js';
 import { listBotSkillsForBot } from '../../maker-ipc/botSkillService.js';
@@ -334,20 +335,38 @@ function isBotTurnRunning(id: string): boolean {
 function createTopicActivityReader(
   client: ReturnType<typeof getDbClient>,
   knownPositions?: ReadonlyMap<string, number>,
+  rosterSeeds?: Record<string, number>,
 ) {
   let positions = knownPositions;
-  let unsettled: ReadonlySet<string> | undefined;
   const readPositions = () => positions ??= mergeHostReadPositions(new Map());
   return {
     readPositions,
     async read(topicSessionIds: readonly string[], assertCurrent: () => void): Promise<ReadonlyMap<string, BotTopicActivity>> {
       if (!topicSessionIds.length) return new Map();
-      unsettled ??= new Set(assistantSamplingSettlements.list().map(entry => entry.sessionId));
-      for (const id of topicSessionIds) if (unsettled.has(id)) await flushAssistantSamplingMetadata(id);
+      const positionSnapshot = readPositions();
+      const pendingItemIdsByTopic = Object.fromEntries(
+        topicSessionIds.map(id => [id, getPendingAssistantSamplingItemIds(id)]),
+      );
+      const topicIds = new Set(topicSessionIds);
+      const settlements = assistantSamplingSettlements.list().filter(entry => topicIds.has(entry.sessionId));
+      const unsettledClientIdsByTopic: Record<string, string[]> = {};
+      for (const entry of settlements) (unsettledClientIdsByTopic[entry.sessionId] ??= []).push(entry.persistId);
+      for (const id of new Set(settlements.map(entry => entry.sessionId))) {
+        if (await flushAssistantSamplingMetadata(id)) delete unsettledClientIdsByTopic[id];
+      }
       assertCurrent();
-      return readBotTopicActivity(client.drizzle, topicSessionIds, {
-        readPositions: readPositions(), isTurnRunning: isBotTurnRunning, assertCurrent,
+      const missingReadPositions = rosterSeeds ?? {};
+      const activity = await readBotTopicActivity(client.drizzle, topicSessionIds, {
+        readPositions: positionSnapshot, isTurnRunning: isBotTurnRunning,
+        pendingItemIds: id => pendingItemIdsByTopic[id] ?? [],
+        unsettledClientIdsByTopic,
+        assertCurrent, missingReadPositions,
       });
+      if (!rosterSeeds) {
+        assertCurrent();
+        seedTopicReadPositions(missingReadPositions, seedBotReadPositions);
+      }
+      return activity;
     },
   };
 }
@@ -606,13 +625,15 @@ export async function listBotRemoteResourceSources(): Promise<BotRemoteResourceS
   const profiles = await client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
     .where(isNull(botProfiles.hiddenAt)).orderBy(desc(botProfiles.updatedAt));
   owner.assertCurrent();
-  const topicReader = createTopicActivityReader(client);
+  const rosterSeeds = {};
+  const topicReader = createTopicActivityReader(client, undefined, rosterSeeds);
   const sources = await collectPresentBotRemoteResourceSources(
     profiles.map((profile) => profile.id),
     (id) => readBotRemoteResourceSource(client, id, topicReader),
     () => owner.assertCurrent(),
   );
   owner.assertCurrent();
+  seedTopicReadPositions(rosterSeeds, seedBotReadPositions);
   return sources;
 }
 
@@ -658,7 +679,7 @@ function hostReadPosition(botId: string): number {
 export async function resolveBotTopicReadAt(topicSessionId: string, at: number): Promise<number> {
   const lastReadAt = hostReadPosition(botTopicReadKey(topicSessionId));
   const pendingItemIds = getPendingAssistantSamplingItemIds(topicSessionId);
-  if (!await flushAssistantSamplingMetadata(topicSessionId)) return lastReadAt;
+  if (!await flushAssistantSamplingMetadata(topicSessionId)) return 0;
   return clampBotTopicReadAt(getDbClient().drizzle, topicSessionId, at, lastReadAt,
     { running: isBotTurnRunning(topicSessionId), pendingItemIds });
 }
@@ -981,7 +1002,8 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       }
     }
     const results = [];
-    const topics = createTopicActivityReader(client, remote ? undefined : lastReadAtByBotId);
+    const rosterSeeds = {};
+    const topics = createTopicActivityReader(client, remote ? undefined : lastReadAtByBotId, rosterSeeds);
     for (const { id } of profiles) {
       owner.assertCurrent();
       results.push(await (remote
@@ -989,6 +1011,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
         : readProfile(client, id, lastReadAtByBotId.get(id) ?? null, topics)));
     }
     owner.assertCurrent();
+    seedTopicReadPositions(rosterSeeds, seedBotReadPositions);
     return results.filter((profile) => profile !== null);
   });
 

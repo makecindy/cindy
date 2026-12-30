@@ -16,7 +16,12 @@ import type {
 import { releasePreparedContribution, type PreparedEntry } from '../prepared';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { PluginMarketLedger } from '../../plugin-market/ledger';
-import { createPutLocalFile, type PutLocalFileOptions, type PutRequestInit } from '../../plugin-publisher/putObjectCore';
+import {
+  createPutLocalFile,
+  PluginPublisherPutError,
+  type PutLocalFileOptions,
+  type PutRequestInit,
+} from '../../plugin-publisher/putObjectCore';
 
 const harness = vi.hoisted(() => ({
   owner: 'A:1',
@@ -432,7 +437,7 @@ describe('community submission', () => {
       put(handle, { ...options, requestImpl }));
     await host.prepareContribution('hello', 'manual');
     await host.submitContribution('prepared-1');
-    expect((await finished()).errorCode).toBeTruthy();
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
     expect(requestImpl).toHaveBeenCalledTimes(failure === 'dispatcher' ? 0 : 1);
     expect(harness.commit).not.toHaveBeenCalled();
     expect(harness.operation).not.toHaveBeenCalled();
@@ -446,7 +451,7 @@ describe('community submission', () => {
     expect(harness.commit).toHaveBeenCalledExactlyOnceWith('operation-1');
   });
 
-  it.each([409, 503, 'lost response'])('confirms the original upload once after %s', async outcome => {
+  it.each([409, 503, 'lost response'])('does not repeat the PUT after %s and commits only for 409', async outcome => {
     const put = createPutLocalFile(async () => undefined);
     let received: Buffer | undefined;
     const requestImpl = async (_url: string, { body }: PutRequestInit) => {
@@ -458,35 +463,46 @@ describe('community submission', () => {
       put(handle, { ...options, requestImpl }));
     await host.prepareContribution('hello', 'manual');
     await host.submitContribution('prepared-1');
-    expect((await finished()).operation?.status).toBe('succeeded');
+    const result = await finished();
     expect(received).toEqual(bytes);
     expect(harness.put).toHaveBeenCalledTimes(1);
-    expect(harness.commit).toHaveBeenCalledExactlyOnceWith('operation-1');
-    expect(pendingRows()).toEqual([]);
+    if (outcome === 409) {
+      expect(result.operation?.status).toBe('succeeded');
+      expect(result.errorCode).toBeNull();
+      expect(harness.commit).toHaveBeenCalledExactlyOnceWith('operation-1');
+      expect(pendingRows()).toEqual([]);
+    } else {
+      expect(result.errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
+      expect(result.operation?.status).toBe('awaiting_upload');
+      expect(harness.commit).not.toHaveBeenCalled();
+      expect(harness.operation).not.toHaveBeenCalled();
+      expect(pendingFile()).toBeUndefined();
+    }
   });
 
-  it.each(['commit_same_upload', 'retry_same_url'] as const)('handles PUT disposition %s without another upload', async disposition => {
-    harness.put.mockRejectedValueOnce(Object.assign(new Error('upload response lost'), { disposition }));
+  it.each([
+    ['connect timeout', 'commit_same_upload', 0],
+    ['connection interrupted', 'commit_same_upload', 0],
+    ['upload service unavailable', 'commit_same_upload', 503],
+    ['upload rejected', 'retry_same_url', 403],
+  ] as const)('stops before confirming after %s', async (message, disposition, status) => {
+    harness.put.mockRejectedValueOnce(new PluginPublisherPutError(message, disposition, status));
     await host.prepareContribution('hello', 'manual');
     await host.submitContribution('prepared-1');
     const result = await finished();
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(harness.put).toHaveBeenCalledTimes(1);
-    if (disposition === 'commit_same_upload') {
-      expect(result.operation?.status).toBe('succeeded');
-      expect(result.errorCode).toBeNull();
-      expect(harness.commit).toHaveBeenCalledTimes(1);
-    } else {
-      expect(result.errorCode).toBe('INTERNAL');
-      expect(harness.commit).not.toHaveBeenCalled();
-    }
+    expect(result.errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
+    expect(result.operation?.status).toBe('awaiting_upload');
+    expect(harness.commit).not.toHaveBeenCalled();
+    expect(harness.operation).not.toHaveBeenCalled();
     expect(pendingRows()).toEqual([]);
   });
   it('resolves a lost commit through the normal submit action without re-uploading or saving terminal history', async () => {
     harness.commit.mockRejectedValueOnce(new Error('commit response lost'));
     await host.prepareContribution('hello', 'manual');
     await host.submitContribution('prepared-1');
-    await finished();
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_RESULT_UNCONFIRMED');
     expect(pendingRows()).toEqual([expect.objectContaining({ operationId: 'operation-1', contentSha256: sha })]);
     expect(JSON.stringify(pendingRows())).not.toContain('plugin.cindy');
     expect(JSON.stringify(pendingRows())).not.toContain('receipt');
