@@ -36,7 +36,16 @@ node --import tsx scripts/host-signing/release.mts mac "$CONFIG"
 }
 ```
 
-qa 可省略，默认使用签名机绝对路径。脚本按内容识别 Mach-O，在嵌套 bundle 之前签署各文件。当前 cindy-host 是 shell 启动器，受目录摘要保护。独立 Host ZIP 走 Apple 日志逐切片核对，保留实际提交的 host.zip、notary-submission.json、notary-log.json 和 releasePolicy.json。交付这四件及摘要、匹配的 Desktop 原件。QA 用 ditto -x -k 还原 host/，保留执行位和相对链接。将 releasePolicy.json 的 SHA-256 从独立受信发布记录提供给 [macOS 验收](../macos-qualification/README.md)，Aqua 配置中 original 指向还原的 host/。
+qa 可省略，默认使用签名机绝对路径。脚本按内容识别 Mach-O，在嵌套 bundle 之前签署各文件。
+
+重签会清掉程序原有的系统权限，所以脚本按下面的规则补回，签完逐个读回核对，多一项或少一项都停，不提交公证：
+
+- bin/node：即时编译、允许加载第三方模块，与 Desktop 运行插件时一致。
+- Claude Code 和 Codex 目录里的程序：照厂商原有的权限重签，只认即时编译、未签名可执行内存、允许加载第三方模块、自动化和麦克风。厂商新增了别的权限，或主程序没有即时编译，都在签名前停下，先确认用途再改脚本。
+- pi 和各 .app 的主程序：即时编译。
+- 其他程序：没有额外权限。
+
+当前 cindy-host 是 shell 启动器，受目录摘要保护。独立 Host ZIP 走 Apple 日志逐切片核对，保留实际提交的 host.zip、notary-submission.json、notary-log.json 和 releasePolicy.json。交付这四件及摘要、匹配的 Desktop 原件。QA 用 ditto -x -k 还原 host/，保留执行位和相对链接。将 releasePolicy.json 的 SHA-256 从独立受信发布记录提供给 [macOS 验收](../macos-qualification/README.md)，Aqua 配置中 original 指向还原的 host/。
 
 ### 内嵌进 Desktop（只供隔离验收）
 
@@ -63,7 +72,7 @@ node --import tsx scripts/host-signing/release.mts mac "$CONFIG"
 | host.zip、notary-submission.json、notary-log.json | 实际提交公证的原件和 Apple 的结果 |
 | acceptance-only.json | 交付单，含签后清单摘要 inventorySha256、公钥摘要和版本信息，标明只供隔离验收 |
 
-每个文件另有同名的 .sha256。目录里还有签名用的 jit.plist，不必交付。
+每个文件另有同名的 .sha256。目录里还有签名用的 jit.plist 和 node.plist，不必交付。
 
 **这套输出只供隔离验收，不得用于正式发布，不得放进任何更新渠道。** 一次性密钥只证明打包时用的是刚签好的这份 Host。正式发布用哪把密钥、由谁保管另行决定。
 
