@@ -1748,6 +1748,26 @@ it('retries a controlled locations read that failed after resuming', async () =>
   }
 });
 
+it('keeps a retained source settled unavailable when a locations read omits it', async () => {
+  setMobileAuthOwner('settled-absence-owner');
+  try {
+    const host = 'settled-absence-host';
+    const source = 'share:settled-absence';
+    const failingInvoke = vi.fn(async () => {
+      throw Object.assign(new Error('[REMOTE_AGENT_SHARE_PAUSED] share unavailable'), { code: 'REMOTE_AGENT_SHARE_PAUSED' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines(host, source, failingInvoke, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+    const locationsInvoke = vi.fn(async () => ({
+      locations: [{ agentDeviceId: 'other', name: 'Other' }],
+    })) as unknown as RemoteInvoke;
+    await loadControlledPluginEngineLocations(host, locationsInvoke, true);
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
 it('settles a source catalogue only after a successful read', async () => {
   setMobileAuthOwner('settled-owner');
   try {

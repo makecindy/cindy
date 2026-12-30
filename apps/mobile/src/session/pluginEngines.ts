@@ -1657,6 +1657,7 @@ function evictMissingControlledCatalogs(
     const agentDeviceId = typeof pair[1] === 'string' ? pair[1] : '';
     if (allowedAgentDeviceIds.has(agentDeviceId)) continue;
     const entry = controlledCache.get(key);
+    if (entry?.settledUnavailable === true) continue;
     controlledCache.delete(key);
     controlledCatalogFreshUntil.delete(key);
     controlledFailureBackoff.delete(key);
