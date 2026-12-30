@@ -119,7 +119,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       }
       const layout = () => {
         if (!live() || !anchor.isConnected) return;
-        const box = anchor.getBoundingClientRect(), bounds = area.getBoundingClientRect();
+        const box = anchor.getBoundingClientRect(), bounds = (anchor.closest('[data-pet-bounds]') ?? area).getBoundingClientRect();
         const { width, height } = element.getBoundingClientRect();
         const parent = anchor === stack ? box : stack.getBoundingClientRect();
         offset = box.left - parent.left;

@@ -56,6 +56,10 @@ vi.mock('@/components/chat/FileLightbox', () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  pet: vi.fn(),
+  petTyping: vi.fn(),
+  mountPet: vi.fn(),
+  releasePet: vi.fn(),
   renderGroupMentions: false,
   voiceBusy: false,
   startVoice: vi.fn(() => false),
@@ -116,6 +120,20 @@ vi.mock('react-i18next', async (original) => ({
   }),
 }));
 vi.mock('@/features/cc-agent/hooks/useRemoteSessionSync', () => ({ useRemoteSessionSync: () => {} }));
+vi.mock('@/cindy-brain/PluginUiContributions', async importOriginal => ({
+  ...await importOriginal<typeof import('@/cindy-brain/PluginUiContributions')>(),
+  useComposerPet: mocks.pet,
+}));
+vi.mock('@/cindy-brain/PluginUiView', () => ({
+  PluginUiView: ({ petSurface }: { petSurface: { typing: (caret: number | null) => void } }) => {
+    useLayoutEffect(() => {
+      vi.spyOn(petSurface, 'typing').mockImplementation(mocks.petTyping);
+      mocks.mountPet();
+      return () => { mocks.releasePet(); };
+    }, []);
+    return <iframe title="group pet" />;
+  },
+}));
 vi.mock('react-router-dom', async (original) => ({
   ...(await original<typeof import('react-router-dom')>()),
   useLocation: () => ({ pathname: `/bots/groups/${mocks.groupId}`, search: mocks.locationSearch, key: mocks.locationKey, state: mocks.locationState }),
@@ -3469,6 +3487,37 @@ describe('BotGroupChatView', () => {
       await waitFor(() => expect(getBotGroupListSnapshot().loaded).toBe(true));
     }
     afterEach(() => resetBotGroupStoreForTests());
+
+    it('keeps the pet mounted while switching groups and reconnects it to the new composer', async () => {
+      const second = deferred<{ ok: true; group: BotGroupDetail }>();
+      mocks.getBotGroup.mockImplementation((id: string) => id === 'g1' ? Promise.resolve({ ok: true, group: detail() }) : second.promise);
+      mocks.pet.mockReturnValue({ instanceId: 'pet', ghost: { approval: { state: 'approved', revision: 'one' },
+        manifest: { name: 'Buddy' } }, pet: { view: 'buddy', width: 48, height: 60, overhang: 12 } });
+      mocks.mountPet.mockClear();
+      mocks.releasePet.mockClear();
+      onTestFinished(() => { mocks.pet.mockReset(); });
+      const view = renderView();
+      const firstInput = await screen.findByRole('textbox');
+      const frame = await screen.findByTitle('group pet');
+      mocks.groupId = 'g2';
+      view.rerender(groupView());
+      expect(firstInput.isConnected).toBe(false);
+      expect(frame.isConnected).toBe(true);
+      expect(frame.closest('[inert]')).toBeTruthy();
+      expect(mocks.releasePet).not.toHaveBeenCalled();
+      await act(async () => second.resolve({ ok: true, group: detail({ id: 'g2' }) }));
+      const secondInput = await screen.findByRole('textbox');
+      expect(secondInput).not.toBe(firstInput);
+      mocks.petTyping.mockClear();
+      fireEvent(secondInput, new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+      expect(mocks.petTyping).toHaveBeenCalledOnce();
+      expect(screen.getByTitle('group pet')).toBe(frame);
+      expect(frame.closest('[inert]')).toBeNull();
+      expect(mocks.mountPet).toHaveBeenCalledOnce();
+      expect(mocks.releasePet).not.toHaveBeenCalled();
+      view.unmount();
+      expect(mocks.releasePet).toHaveBeenCalledOnce();
+    });
 
     it('applies a newer restored roster while preserving the loaded history', async () => {
       const archived = detail({ serverBacked: true, revision: 6, archived: true,

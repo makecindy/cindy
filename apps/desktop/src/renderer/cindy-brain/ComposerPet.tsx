@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { GhostComposerPet } from '@cindy/plugin-protocol';
 import type { InstalledGhost } from '../../shared/ghost';
@@ -36,12 +37,13 @@ export default function ComposerPet({ scope, ghost, pet, editor, field, anchor, 
     surface.activity(activity);
   }, [surface, scope, activity]);
   useLayoutEffect(() => failed ? undefined : typing?.listen(() => surface.typing(typing.caretLeft())), [surface, typing, failed]);
-  if (failed) return (
-    <div role="alert" className="absolute bottom-full right-0 z-page-float mb-1 flex max-w-full items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-12 text-[var(--text-secondary)]">
+  if (failed) {
+    const notice = <div role="alert" className="absolute bottom-full right-0 z-page-float mb-1 flex max-w-full items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-12 text-[var(--text-secondary)]">
       <span className="truncate" title={ghost.manifest.name}>{ghost.manifest.name} · {t('mcpApps.loadFailed')}</span>
       <Button variant="secondary" size="sm" onClick={() => setFailed(false)}>{t('mcpApps.retry')}</Button>
-    </div>
-  );
+    </div>;
+    return field ? createPortal(notice, field) : notice;
+  }
   return <>
     <div ref={root} aria-hidden="true" className="pointer-events-none absolute bottom-full left-0 z-page-float flex select-none overflow-hidden"
       style={{ width: pet.width, height: pet.height }}>

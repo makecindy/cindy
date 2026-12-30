@@ -73,7 +73,8 @@ import { useRegisterContentHeader } from '../feature-context';
 import { BotGroupAvatarStack } from './BotGroupAvatars';
 import { botGroupAttachmentScope, refreshPendingBotGroupAttachments } from './botGroupAttachments';
 import { BOT_GROUP_BOT_BROADCAST_LABELS } from './BotGroupMentionCard';
-import { BotGroupComposer, type BotGroupComposerHandle } from './BotGroupComposer';
+import { ComposerPetSlot } from '@/cindy-brain/ComposerPetSlot';
+import { BotGroupComposer, type BotGroupComposerHandle, type GroupPetTarget } from './BotGroupComposer';
 import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
 import { focusBotGroupComposer } from './botGroupTextInput';
 import { BotGroupThreadHint } from './BotGroupThreadHint';
@@ -286,13 +287,27 @@ export function BotGroupChatView() {
     navigate(location.pathname + location.search, { replace: true, state: { ...location.state, createdGroupInvite: null } });
   }, [groupId, direct, location.state, location.pathname, location.search, navigate]);
   return <>
-    <BotGroupChatContent key={JSON.stringify([owner.dataOwnerId, owner.generation, groupId, direct])} groupId={groupId ?? ''} direct={direct} />
+    <BotGroupChatPane key={JSON.stringify([owner.dataOwnerId, owner.generation, direct])} groupId={groupId ?? ''} direct={direct} />
     {createdInvite !== null && createdInvite.groupId === groupId && !direct && isDataOwnerGenerationCurrent(createdInvite.owner)
       ? <ChatInviteDialog key={groupId} groupId={groupId} created members={createdGroup?.members} onClose={() => setCreatedInvite(null)} /> : null}
   </>;
 }
 
-function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boolean }) {
+type GroupRoute = { groupId: string; direct: boolean };
+
+function BotGroupChatPane({ groupId, direct }: GroupRoute) {
+  const [pet, setPet] = useState<GroupPetTarget | null>(null);
+  return <div data-pet-bounds="" className="relative h-full min-w-0 flex-1 overflow-hidden">
+    <BotGroupChatContent key={groupId} groupId={groupId} direct={direct} onPetChange={setPet} />
+    {pet && <div className="pointer-events-none absolute inset-0" inert={!pet.field} style={{ opacity: pet.field ? 1 : 0 }}>
+      <ComposerPetSlot {...pet} anchor={pet.field} />
+    </div>}
+  </div>;
+}
+
+function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
+  onPetChange: React.Dispatch<React.SetStateAction<GroupPetTarget | null>>;
+}) {
   const pluginUi = usePluginUiMessageCandidates();
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -1689,6 +1704,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   useRegisterContentHeader(header);
 
   const running = group?.round.status === 'running';
+  useLayoutEffect(() => {
+    if (state.kind === 'loading') onPetChange(previous => previous && { ...previous, field: null });
+    else if (!group || sharing || group.archived || group.dissolvedAt) onPetChange(null);
+  }, [state.kind, group, sharing, onPetChange]);
   const speakingKey = running && group ? group.round.speakers.map((speaker) => (speaker.executionId ?? `${speaker.botId}:${speaker.activity}`)).join(',') : '';
   const lastRowKey = rows[rows.length - 1]?.id ?? '';
   const firstRealSequence = realMessages[0]?.sequence ?? 0;
@@ -2633,7 +2652,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   message={t(group.dissolvedAt ? 'bots.groupChat.lifecycle.dissolved' : 'bots.groupChat.server.settings.archived')}
                 />
               </div>
-            ) : <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            ) : <BotGroupComposer ref={composerRef} onPetChange={onPetChange} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
             mentionContext={mentionContext}
             groupId={group.id}
             conversationKind={direct ? 'direct' : undefined}

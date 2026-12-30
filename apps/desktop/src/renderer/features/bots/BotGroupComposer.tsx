@@ -19,7 +19,7 @@ import { useTranslation } from 'react-i18next';
 import { AttachmentRejectionStrip, ThumbnailStrip } from '@/components/new-chat/ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from '@/components/new-chat/ComposerCard';
 import { SendButton } from '@/components/new-chat/SendButton';
-import { ComposerPetSlot } from '@/cindy-brain/ComposerPetSlot';
+import type { PetActivity } from '@/cindy-brain/ComposerPetSlot';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -178,8 +178,15 @@ export interface BotGroupComposerHandle {
   focus(): void;
 }
 
+export interface GroupPetTarget {
+  scope: string;
+  field: HTMLDivElement | null;
+  activity: PetActivity;
+}
+
 export function BotGroupComposer({
   ref,
+  onPetChange,
   groupId,
   mode = 'group',
   assistantEnabled,
@@ -217,6 +224,7 @@ export function BotGroupComposer({
   aboveCard,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
+  onPetChange?: (target: GroupPetTarget) => void;
   groupId: string;
   assistantEnabled?: boolean;
   conversationKind?: 'direct';
@@ -256,7 +264,6 @@ export function BotGroupComposer({
   const { t } = useTranslation();
   const { preference: sendShortcutPreference } = useComposerSendShortcutPreference();
   const thread = mode === 'thread';
-  const [petField, setPetField] = useState<HTMLDivElement | null>(null);
   const threadAttempt = useBotGroupThreadReplyAttempt(thread ? draftKey : null);
   const groupMask = useGroupMaskControls(groupId);
   const savedDraft = threadAttempt?.sending ? undefined : getDraft(draftKey);
@@ -285,6 +292,10 @@ export function BotGroupComposer({
   const selectionQuotesRef = useRef(selectionQuotes);
   selectionQuotesRef.current = selectionQuotes;
   const [error, setError] = useState('');
+  const activity = running ? 'running' : error ? 'failed' : 'idle';
+  const registerPetField = useCallback((field: HTMLDivElement | null) => {
+    if (field && !thread) onPetChange?.({ scope: groupId, field, activity });
+  }, [thread, onPetChange, groupId, activity]);
   const [stopping, setStopping] = useState(false);
   const [groupSending, setSending] = useState(false);
   const sending = groupSending || (thread && threadAttempt?.sending === true);
@@ -1052,8 +1063,7 @@ export function BotGroupComposer({
         {rejectionStrip}
         {aboveCard}
         {mention.list}
-        <div ref={setPetField} className="relative w-full">
-          <ComposerPetSlot scope={thread ? null : groupId} field={petField} activity={running ? 'running' : error ? 'failed' : 'idle'} />
+        <div ref={registerPetField} className="relative w-full">
           <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
           {dragOver ? (
             <div

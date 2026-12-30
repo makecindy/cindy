@@ -72,6 +72,20 @@ it('only sends relative coordinates and coalesces pointer moves without exposing
   disconnect();
 });
 
+it('uses the current group pane for drag bounds when the pet lives outside the keyed chat', () => {
+  const { pet, surface, send, disconnect } = fixture();
+  const pane = document.createElement('main');
+  pane.dataset.petBounds = '';
+  pane.getBoundingClientRect = () => new DOMRect(100, 20, 480, 480);
+  const field = document.createElement('div');
+  field.getBoundingClientRect = () => new DOMRect(180, 420, 320, 80);
+  pet.closest('[data-pet-bounds]')!.append(pane);
+  pane.append(field);
+  surface.anchor(field);
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'layout', maxDragLeft: 360, maxLeft: 280 }));
+  disconnect();
+});
+
 it('keeps the same surface and perch when the composer is replaced by a confirmation card', () => {
   const onMenu = vi.fn();
   const { pet, send, surface, disconnect } = fixture({ overhang: 12, onMenu });
