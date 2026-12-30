@@ -538,4 +538,79 @@ describe('VoiceInputSection refinement instructions editor', () => {
     });
     expect(persistedSettings.refinementInstructions).toBe('去掉语气词');
   });
+
+  it('continues saving pending and subsequent edits when the same owner bumps generation', async () => {
+    const { view, textarea } = await renderAndExpandEditor();
+    textarea.focus();
+
+    fireEvent.change(textarea, { target: { value: '代际变更前草稿' } });
+    setDataOwnerGeneration('owner-a', 2);
+
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    await flushAllUpdates();
+
+    expect(updateSettingsMock).toHaveBeenCalledExactlyOnceWith({
+      refinementInstructions: '代际变更前草稿',
+    });
+    expect(persistedSettings.refinementInstructions).toBe('代际变更前草稿');
+
+    fireEvent.change(textarea, { target: { value: '代际变更后草稿' } });
+    fireEvent.blur(textarea);
+    await flushAllUpdates();
+
+    expect(updateSettingsMock).toHaveBeenCalledTimes(2);
+    expect(updateSettingsMock).toHaveBeenLastCalledWith({
+      refinementInstructions: '代际变更后草稿',
+    });
+    expect(persistedSettings.refinementInstructions).toBe('代际变更后草稿');
+
+    fireEvent.change(textarea, { target: { value: '换号前残留草稿' } });
+    setDataOwnerGeneration('owner-b', 3);
+    setDataOwnerGeneration('owner-a', 4);
+    view.unmount();
+
+    expect(updateSettingsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a failed collapse save on unmount without duplicating a succeeded collapse save', async () => {
+    const first = await renderAndExpandEditor();
+    first.textarea.focus();
+
+    fireEvent.change(first.textarea, { target: { value: '收起失败待重试' } });
+    const collapseButton = screen
+      .getAllByRole('button', { name: 'settings.voiceInput.refinement.instructions.collapse' })
+      .find((button) => button.getAttribute('aria-controls') === 'voice-input-refinement-instructions');
+    expect(collapseButton).toBeTruthy();
+    fireEvent.click(collapseButton!);
+    expect(updateSettingsMock).toHaveBeenCalledTimes(1);
+
+    await rejectNextUpdate('transient io error');
+    expect(persistedSettings.refinementInstructions).toBe('去掉语气词');
+
+    first.view.unmount();
+    await flushAllUpdates();
+
+    expect(updateSettingsMock).toHaveBeenCalledTimes(2);
+    expect(updateSettingsMock).toHaveBeenLastCalledWith({
+      refinementInstructions: '收起失败待重试',
+    });
+    expect(persistedSettings.refinementInstructions).toBe('收起失败待重试');
+
+    updateSettingsMock.mockClear();
+    const second = await renderAndExpandEditor();
+    second.textarea.focus();
+    fireEvent.change(second.textarea, { target: { value: '收起已成功' } });
+    const secondCollapseButton = screen
+      .getAllByRole('button', { name: 'settings.voiceInput.refinement.instructions.collapse' })
+      .find((button) => button.getAttribute('aria-controls') === 'voice-input-refinement-instructions');
+    fireEvent.click(secondCollapseButton!);
+    await flushAllUpdates();
+    expect(updateSettingsMock).toHaveBeenCalledTimes(1);
+
+    second.view.unmount();
+    await flushAllUpdates();
+    expect(updateSettingsMock).toHaveBeenCalledTimes(1);
+  });
 });

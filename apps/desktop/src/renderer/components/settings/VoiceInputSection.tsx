@@ -21,7 +21,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   getDataOwnerGeneration,
-  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
@@ -1159,6 +1159,7 @@ function VoiceInputCollapsibleTextarea({
 }: VoiceInputCollapsibleTextareaProps) {
   const [draft, setDraft] = useState(value);
   const ownerRef = useRef(getDataOwnerGeneration());
+  const ownerRevokedRef = useRef(false);
   const draftRef = useRef(value);
   const persistedValueRef = useRef(value);
   const hasUnsavedEditRef = useRef(false);
@@ -1172,6 +1173,15 @@ function VoiceInputCollapsibleTextarea({
   maxLengthRef.current = maxLength;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+
+  const isOwnerCurrent = useCallback(() => {
+    if (ownerRevokedRef.current) return false;
+    if (!isDataOwnerIdCurrent(ownerRef.current)) {
+      ownerRevokedRef.current = true;
+      return false;
+    }
+    return true;
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -1188,14 +1198,14 @@ function VoiceInputCollapsibleTextarea({
   }, []);
 
   useEffect(() => subscribeDataOwnerGeneration(() => {
-    if (isDataOwnerGenerationCurrent(ownerRef.current)) return;
+    if (isOwnerCurrent()) return;
     clearSaveTimer();
     hasUnsavedEditRef.current = false;
-  }), [clearSaveTimer]);
+  }), [clearSaveTimer, isOwnerCurrent]);
 
   const flushDraft = useCallback((reason: 'debounce' | 'blur' | 'commit'): Promise<void> => {
     clearSaveTimer();
-    if (!isDataOwnerGenerationCurrent(ownerRef.current)) {
+    if (!isOwnerCurrent()) {
       hasUnsavedEditRef.current = false;
       return Promise.resolve();
     }
@@ -1231,7 +1241,7 @@ function VoiceInputCollapsibleTextarea({
       if (saveAttemptRef.current !== attemptId) return;
       inFlightSaveRef.current = null;
       inFlightTargetRef.current = null;
-      if (!isDataOwnerGenerationCurrent(ownerRef.current)) {
+      if (!isOwnerCurrent()) {
         hasUnsavedEditRef.current = false;
         return;
       }
@@ -1260,22 +1270,22 @@ function VoiceInputCollapsibleTextarea({
     });
     inFlightSaveRef.current = pending;
     return pending;
-  }, [clearSaveTimer]);
+  }, [clearSaveTimer, isOwnerCurrent]);
 
   const scheduleSave = useCallback(() => {
     clearSaveTimer();
-    if (!isDataOwnerGenerationCurrent(ownerRef.current) || isComposingRef.current) return;
+    if (!isOwnerCurrent() || isComposingRef.current) return;
     if (draftRef.current.trim().length === 0) return;
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
       void flushDraft('debounce');
     }, VOICE_INPUT_TEXTAREA_SAVE_DELAY_MS);
-  }, [clearSaveTimer, flushDraft]);
+  }, [clearSaveTimer, flushDraft, isOwnerCurrent]);
 
   useEffect(() => {
     persistedValueRef.current = value;
     if (
-      !isDataOwnerGenerationCurrent(ownerRef.current) ||
+      !isOwnerCurrent() ||
       hasUnsavedEditRef.current ||
       isComposingRef.current
     ) {
@@ -1293,7 +1303,7 @@ function VoiceInputCollapsibleTextarea({
       draftRef.current = value;
       setDraft(value);
     }
-  }, [value, maxLength]);
+  }, [value, maxLength, isOwnerCurrent]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -1315,13 +1325,14 @@ function VoiceInputCollapsibleTextarea({
       window.removeEventListener('pagehide', handleUnloadFlush);
       window.removeEventListener('beforeunload', handleUnloadFlush);
       unsubscribeQuitFlush?.();
+      void flushDraft('commit');
     };
   }, [flushDraft]);
 
   const applyDraft = useCallback((next: string, composing: boolean) => {
     draftRef.current = next;
     setDraft(next);
-    if (!isDataOwnerGenerationCurrent(ownerRef.current)) {
+    if (!isOwnerCurrent()) {
       hasUnsavedEditRef.current = false;
       clearSaveTimer();
       return;
@@ -1340,7 +1351,7 @@ function VoiceInputCollapsibleTextarea({
     } else {
       clearSaveTimer();
     }
-  }, [clearSaveTimer, scheduleSave]);
+  }, [clearSaveTimer, isOwnerCurrent, scheduleSave]);
 
   return (
     <SettingsField
