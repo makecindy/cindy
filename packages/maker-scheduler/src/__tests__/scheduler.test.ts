@@ -13018,4 +13018,362 @@ describe('webhook dispatch when run records cannot be written', () => {
     await expect(h.scheduler.runNow(schedule.id)).rejects.toBe(failure);
     expect(h.storage.runs.size).toBe(1);
   });
+
+  const dispatchDeferredWebhook = (
+    h: ReturnType<typeof makeHarness>,
+    scheduleId: string,
+  ) => h.scheduler.dispatchEvent(scheduleId, {
+    kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+  });
+
+  const warningsFor = (warn: ReturnType<typeof vi.fn>, message: string) =>
+    warn.mock.calls.filter(([text]) => text === message);
+
+  it('throttles repeated deferred webhook write and cleanup warnings on a five minute heartbeat', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const updateFailure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const cleanupFailure = Object.assign(new Error('cannot delete'), { code: 'SQLITE_IOERR_DELETE', errno: 10 });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw updateFailure;
+      return update(id, patch, expected);
+    };
+    vi.spyOn(h.storage, 'deleteRun').mockRejectedValue(cleanupFailure);
+
+    const results = [];
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      if (attempt > 0) h.clock.advance(30_000);
+      const result = await dispatchDeferredWebhook(h, schedule.id);
+      expect(result.deferred).toBe(true);
+      results.push(result);
+    }
+
+    const writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    const cleanupCalls = warningsFor(warn, 'webhook run not started, deferred cleanup failed');
+    expect(writeCalls).toHaveLength(2);
+    expect(cleanupCalls).toHaveLength(2);
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(writeCalls[0]![1]).toMatchObject({
+      scheduleId: schedule.id, runId: results[0]!.runId, stage: 'write',
+    });
+    expect(writeCalls[0]![1]).not.toHaveProperty('suppressedCount');
+    expect(writeCalls[1]![1]).toMatchObject({
+      scheduleId: schedule.id, runId: results[10]!.runId, stage: 'write', suppressedCount: 9,
+    });
+    expect(cleanupCalls[0]![1]).toMatchObject({
+      scheduleId: schedule.id, runId: results[0]!.runId, stage: 'delete-run',
+    });
+    expect(cleanupCalls[0]![1]).not.toHaveProperty('suppressedCount');
+    expect(cleanupCalls[1]![1]).toMatchObject({
+      scheduleId: schedule.id, runId: results[10]!.runId, stage: 'delete-run', suppressedCount: 9,
+    });
+  });
+
+  it('keeps warning windows per safe error summary and reports again on heartbeat or clock rollback', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const failureA = Object.assign(new Error('database is locked'), {
+      code: 'SQLITE_BUSY', errno: 5,
+    });
+    const failureB = Object.assign(new Error('cannot delete'), {
+      code: 'SQLITE_IOERR_DELETE', errno: 10,
+    });
+    let failure: unknown = failureA;
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw failure;
+      return update(id, patch, expected);
+    };
+
+    await dispatchDeferredWebhook(h, schedule.id);
+    h.clock.advance(30_001);
+    await dispatchDeferredWebhook(h, schedule.id);
+    let writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(1);
+
+    failure = failureB;
+    h.clock.advance(30_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(2);
+    expect(writeCalls[1]![1]).not.toHaveProperty('suppressedCount');
+
+    failure = failureA;
+    h.clock.advance(30_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(2);
+
+    h.clock.advance(210_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(3);
+    expect(writeCalls[2]![1]).toMatchObject({ suppressedCount: 2 });
+    const lastLogAt = h.clock.now();
+
+    h.clock.advance(30_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(3);
+    h.clock.setTo(lastLogAt - 1);
+    await dispatchDeferredWebhook(h, schedule.id);
+    writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(4);
+    expect(writeCalls[3]![1]).toMatchObject({ suppressedCount: 1 });
+  });
+
+  it('does not clear the write throttle for a null fire-record update and clears it after a successful write', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const failure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    let mode: 'fail' | 'null' | 'ok' = 'fail';
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) {
+        if (mode === 'fail') throw failure;
+        if (mode === 'null') return null;
+      }
+      return update(id, patch, expected);
+    };
+
+    await dispatchDeferredWebhook(h, schedule.id);
+    h.clock.advance(30_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    mode = 'null';
+    const nullResult = await dispatchDeferredWebhook(h, schedule.id);
+    expect(nullResult.deferred).toBeUndefined();
+    h.clock.advance(30_000);
+    mode = 'fail';
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+
+    h.clock.advance(210_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    let writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(2);
+    expect(writeCalls[1]![1]).toMatchObject({ suppressedCount: 2 });
+
+    h.clock.advance(30_000);
+    mode = 'ok';
+    const recovered = await dispatchDeferredWebhook(h, schedule.id);
+    expect(recovered.deferred).toBeUndefined();
+    h.clock.advance(30_000);
+    mode = 'fail';
+    await dispatchDeferredWebhook(h, schedule.id);
+    writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(3);
+    expect(writeCalls[2]![1]).not.toHaveProperty('suppressedCount');
+  });
+
+  it('keeps the reschedule throttle across null snapshots and clears it after a committed update', async () => {
+    const warn = vi.fn();
+    let mode: 'throw' | 'null' | 'ok' = 'throw';
+    let returnNullGet = false;
+    let reschedule = false;
+    const failure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const h = makeHarness({
+      logger: { warn },
+      runnerImpl: async () => {
+        reschedule = true;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (reschedule) {
+        reschedule = false;
+        if (mode === 'throw') throw failure;
+        if (mode === 'null') {
+          returnNullGet = true;
+          return null;
+        }
+      }
+      return update(id, patch, expected);
+    };
+    const get = h.storage.get.bind(h.storage);
+    h.storage.get = async (id) => {
+      if (returnNullGet) {
+        returnNullGet = false;
+        return null;
+      }
+      return get(id);
+    };
+
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run deferred, reschedule not saved')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    mode = 'null';
+    expect((await dispatchDeferredWebhook(h, schedule.id)).deferred).toBe(true);
+    expect(warningsFor(warn, 'webhook run deferred, reschedule not saved')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    mode = 'throw';
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run deferred, reschedule not saved')).toHaveLength(1);
+
+    h.clock.advance(240_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    let rescheduleCalls = warningsFor(warn, 'webhook run deferred, reschedule not saved');
+    expect(rescheduleCalls).toHaveLength(2);
+    expect(rescheduleCalls[1]![1]).toMatchObject({ suppressedCount: 1 });
+
+    h.clock.advance(30_000);
+    mode = 'ok';
+    await dispatchDeferredWebhook(h, schedule.id);
+    h.clock.advance(30_000);
+    mode = 'throw';
+    await dispatchDeferredWebhook(h, schedule.id);
+    rescheduleCalls = warningsFor(warn, 'webhook run deferred, reschedule not saved');
+    expect(rescheduleCalls).toHaveLength(3);
+    expect(rescheduleCalls[2]![1]).not.toHaveProperty('suppressedCount');
+  });
+
+  it('resets the cleanup throttle only after the run-record cleanup succeeds', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const writeFailure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const cleanupFailure = Object.assign(new Error('cannot delete'), {
+      code: 'SQLITE_IOERR_DELETE', errno: 10,
+    });
+    let failCleanup = true;
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw writeFailure;
+      return update(id, patch, expected);
+    };
+    const deleteRun = h.storage.deleteRun.bind(h.storage);
+    h.storage.deleteRun = async (id, options) => {
+      if (failCleanup) throw cleanupFailure;
+      return deleteRun(id, options);
+    };
+
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+    expect(warningsFor(warn, 'webhook run not started, deferred cleanup failed')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    failCleanup = false;
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+    expect(warningsFor(warn, 'webhook run not started, deferred cleanup failed')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    failCleanup = true;
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+    const cleanupCalls = warningsFor(warn, 'webhook run not started, deferred cleanup failed');
+    expect(cleanupCalls).toHaveLength(2);
+    expect(cleanupCalls[1]![1]).not.toHaveProperty('suppressedCount');
+  });
+
+  it('drops old throttle state when a schedule is recreated or deleted', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const failure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw failure;
+      return update(id, patch, expected);
+    };
+
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    await h.storage.delete(schedule.id);
+    await h.scheduler.restoreMovedSchedule(
+      { ...baseInput, targetSessionId: 'moved-session', webhookTrigger: {} },
+      { id: schedule.id, paused: false },
+    );
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(2);
+
+    h.clock.advance(30_000);
+    await h.scheduler.delete(schedule.id);
+    await h.storage.insert({ ...schedule, targetSessionId: 'moved-session' });
+    await dispatchDeferredWebhook(h, schedule.id);
+    const writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(3);
+    expect(writeCalls[2]![1]).not.toHaveProperty('suppressedCount');
+  });
+
+  it('bounds throttle state to 64 keys and always logs a new key immediately', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const failure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw failure;
+      return update(id, patch, expected);
+    };
+    const schedules = [];
+    for (let index = 0; index < 65; index += 1) {
+      schedules.push(await h.scheduler.create({
+        ...baseInput, name: `test-${index}`, webhookTrigger: {},
+      }));
+    }
+    for (const schedule of schedules) await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(65);
+
+    await dispatchDeferredWebhook(h, schedules[0]!.id);
+    let writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(66);
+    expect(writeCalls[65]![1]).not.toHaveProperty('suppressedCount');
+
+    await dispatchDeferredWebhook(h, schedules[64]!.id);
+    writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(66);
+  });
+
+  it('keeps deferred dispatch results and cleanup working when logging or throttle state throws', async () => {
+    let throwLogging = true;
+    const warn = vi.fn(() => {
+      if (throwLogging) throw new Error('logger broken');
+    });
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const failure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    let failWrite = true;
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (failWrite && !expected && patch && 'lastFiredAt' in patch) throw failure;
+      return update(id, patch, expected);
+    };
+
+    const logged = await dispatchDeferredWebhook(h, schedule.id);
+    expect(logged.deferred).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(h.storage.runs.size).toBe(0);
+
+    const internal = h.scheduler as unknown as {
+      webhookDeferredFailureLogs: Map<string, unknown>;
+    };
+    const originalGet = internal.webhookDeferredFailureLogs.get;
+    internal.webhookDeferredFailureLogs.get = () => {
+      throw new Error('throttle map broken');
+    };
+    const mapBroken = await dispatchDeferredWebhook(h, schedule.id);
+    expect(mapBroken.deferred).toBe(true);
+    internal.webhookDeferredFailureLogs.get = originalGet;
+
+    throwLogging = false;
+    await dispatchDeferredWebhook(h, schedule.id);
+    failWrite = false;
+    const originalDelete = internal.webhookDeferredFailureLogs.delete;
+    internal.webhookDeferredFailureLogs.delete = () => {
+      throw new Error('throttle cleanup broken');
+    };
+    const recovered = await dispatchDeferredWebhook(h, schedule.id);
+    expect(recovered.deferred).toBeUndefined();
+    internal.webhookDeferredFailureLogs.delete = originalDelete;
+  });
 });

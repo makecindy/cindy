@@ -541,6 +541,17 @@ const DEFAULT_PRE_GATE_STORAGE_TIMEOUT_MS = 5_000;
 
 const PRE_GATE_TIMEOUT_LOG_THROTTLE_MS = 30_000;
 
+const MAX_WEBHOOK_DEFERRED_FAILURE_LOG_KEYS = 64;
+
+type WebhookDeferredFailureStage = 'write' | 'delete-run' | 'reschedule';
+
+interface WebhookDeferredFailureLogEntry {
+  scheduleId: string;
+  stage: WebhookDeferredFailureStage;
+  lastLogAt: number;
+  suppressed: number;
+}
+
 class StorageAwaitTimeoutError extends Error {
   constructor(readonly phase: string) {
     super(`storage await timed out in pre-gate phase: ${phase}`);
@@ -771,6 +782,7 @@ export class Scheduler extends EventEmitter {
   private lastGateLogSignature: string | null = null;
   private gateLogSuppressedCount = 0;
   private lastGateLogSuppressedAt: number | null = null;
+  private readonly webhookDeferredFailureLogs = new Map<string, WebhookDeferredFailureLogEntry>();
   private readonly abandonedRuns = new Set<string>();
   private readonly schedulesWithKnownCleanCheck = new Set<string>();
   private readonly pendingReplans = new Map<string, StalledClaimPlan>();
@@ -1187,6 +1199,58 @@ export class Scheduler extends EventEmitter {
     }
     if (firePromises.length === 0) return;
     await Promise.all(firePromises);
+  }
+
+  private logWebhookDeferredFailure(
+    scheduleId: string,
+    runId: string,
+    stage: WebhookDeferredFailureStage,
+    message: string,
+    error: unknown,
+  ): void {
+    try {
+      const summary = formatSafeErrorSummary(error);
+      const key = JSON.stringify([scheduleId, stage, summary]);
+      const now = this.clock.now();
+      const entry = this.webhookDeferredFailureLogs.get(key);
+      if (entry) {
+        if (now >= entry.lastLogAt && now - entry.lastLogAt < GATE_LOG_HEARTBEAT_MS) {
+          entry.suppressed += 1;
+          return;
+        }
+        const suppressedCount = entry.suppressed;
+        this.logger?.warn?.(message, {
+          scheduleId,
+          runId,
+          stage,
+          error: summary,
+          ...(suppressedCount > 0 ? { suppressedCount } : {}),
+        });
+        entry.lastLogAt = now;
+        entry.suppressed = 0;
+        return;
+      }
+      this.logger?.warn?.(message, { scheduleId, runId, stage, error: summary });
+      if (this.webhookDeferredFailureLogs.size >= MAX_WEBHOOK_DEFERRED_FAILURE_LOG_KEYS) {
+        const oldestKey = this.webhookDeferredFailureLogs.keys().next().value;
+        if (oldestKey !== undefined) this.webhookDeferredFailureLogs.delete(oldestKey);
+      }
+      this.webhookDeferredFailureLogs.set(key, { scheduleId, stage, lastLogAt: now, suppressed: 0 });
+    } catch {
+      return;
+    }
+  }
+
+  private clearWebhookDeferredFailureLogs(scheduleId: string, stage?: WebhookDeferredFailureStage): void {
+    try {
+      for (const [key, entry] of this.webhookDeferredFailureLogs) {
+        if (entry.scheduleId === scheduleId && (stage === undefined || entry.stage === stage)) {
+          this.webhookDeferredFailureLogs.delete(key);
+        }
+      }
+    } catch {
+      return;
+    }
   }
 
   private resetGateLogState(options?: { resetThrottle?: boolean }): void {
@@ -1924,6 +1988,7 @@ export class Scheduler extends EventEmitter {
       }
       try {
         await this.storage.deleteRun(runId);
+        this.clearWebhookDeferredFailureLogs(schedule.id, 'delete-run');
       } catch (err) {
         this.logger?.warn?.('deleteRun on defer failed', { scheduleId: schedule.id, runId, error: String(err) });
       }
@@ -1945,9 +2010,13 @@ export class Scheduler extends EventEmitter {
         }));
       } catch (error) {
         if (!options?.webhook) throw error;
-        this.logger?.warn?.('webhook run deferred, reschedule not saved', {
-          scheduleId: schedule.id, runId, stage: 'reschedule', error: formatSafeErrorSummary(error),
-        });
+        this.logWebhookDeferredFailure(
+          schedule.id,
+          runId,
+          'reschedule',
+          'webhook run deferred, reschedule not saved',
+          error,
+        );
       }
       if (updated && updated.status === 'active') {
         this.activeSchedules.set(updated.id, updated);
@@ -2216,7 +2285,10 @@ export class Scheduler extends EventEmitter {
       const current = await this.storage.get(id);
       if (!current) return null;
       const updated = await this.storage.update(id, buildPatch(current), current);
-      if (updated) return updated;
+      if (updated) {
+        this.clearWebhookDeferredFailureLogs(id, 'reschedule');
+        return updated;
+      }
     }
   }
 
@@ -2582,17 +2654,27 @@ export class Scheduler extends EventEmitter {
     if (!recovery) {
       try {
         firedSnapshot = await this.storage.update(schedule.id, { lastFiredAt: firedAt });
+        if (firedSnapshot) this.clearWebhookDeferredFailureLogs(schedule.id, 'write');
       } catch (error) {
         if (!options?.webhook) throw error;
-        this.logger?.warn?.('webhook run not started, deferred', {
-          scheduleId: schedule.id, runId, stage: 'write', error: formatSafeErrorSummary(error),
-        });
+        this.logWebhookDeferredFailure(
+          schedule.id,
+          runId,
+          'write',
+          'webhook run not started, deferred',
+          error,
+        );
         try {
           await this.storage.deleteRun(runId);
+          this.clearWebhookDeferredFailureLogs(schedule.id, 'delete-run');
         } catch (cleanupError) {
-          this.logger?.warn?.('webhook run not started, deferred cleanup failed', {
-            scheduleId: schedule.id, runId, stage: 'delete-run', error: formatSafeErrorSummary(cleanupError),
-          });
+          this.logWebhookDeferredFailure(
+            schedule.id,
+            runId,
+            'delete-run',
+            'webhook run not started, deferred cleanup failed',
+            cleanupError,
+          );
         }
         return { runId, deferred: true };
       }
@@ -2695,6 +2777,7 @@ export class Scheduler extends EventEmitter {
     input = this.normalizeManagedWorkingDir(input);
     const now = this.clock.now();
     const id = move?.id ?? this.generateId();
+    this.clearWebhookDeferredFailureLogs(id);
     const manual = input.manual ?? false;
     nextCronOrMonthlyFire(input.cronExpr, now, input.timezone);
     let firstFireAt: number | undefined;
@@ -3178,6 +3261,7 @@ export class Scheduler extends EventEmitter {
   }
 
   private forgetDeletedSchedule(id: string, schedule?: Schedule): void {
+    this.clearWebhookDeferredFailureLogs(id);
     this.invalidScheduleIds.delete(id);
     this.schedulesWithKnownCleanCheck.delete(id);
     this.resetPersistentPrecheck(id, { deleteEntry: true });
