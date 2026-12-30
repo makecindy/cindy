@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, linkSync, lstatSync, mkdirSync, renameSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { acquireHostAdmission, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
+import { flushMainLogSync, initLogger } from '../../../desktop/src/main/logger.js';
+import { configureAppDataDir, getAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { relinkSharedCodexAuth } from '../../../desktop/src/main/maker-host/codex-auth-link.js';
+import { prepareCodexGlobalPluginsBridge } from '../../../desktop/src/main/maker-host/codex-global-plugins.js';
+import { prepareCodexGlobalSkillsLinks } from '../../../desktop/src/main/maker-host/codex-global-skills.js';
+import { isSafeManagedCodexTarget, readManagedCodexLinks } from './managedCodexLinksCore.js';
 import { createRecoveryStore, grantPath, removedScopePath, stopRequestPath } from '../../../remote-daemon/src/credentials/recovery.js';
 import { RemoteDaemonServer } from '../../../remote-daemon/src/edge/daemonServer.js';
 import { RemoteDaemonEdgeManager } from '../../../remote-daemon/src/edge/edgeManager.js';
@@ -752,4 +758,756 @@ test('recovery file stays fingerprinted outside valid authorization and rejects 
     ...changeAuth.settings, revokedControllers: ['revoked-phone'],
   }));
   assert.notEqual(await sharedProfileFingerprint(changeAuthRoot), authBefore, 'settings change');
+});
+
+function withCodexLinkEnv(t: TestContext, home: string, appData: string, codexHomeEnv?: string) {
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  const previousCodexHome = process.env.CODEX_HOME;
+  let previousAppData: string | undefined;
+  try { previousAppData = getAppDataDir(); } catch {}
+  process.env.HOME = home;
+  if (process.platform === 'win32') process.env.USERPROFILE = home;
+  if (codexHomeEnv === undefined) delete process.env.CODEX_HOME;
+  else process.env.CODEX_HOME = codexHomeEnv;
+  configureAppDataDir(appData);
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (process.platform === 'win32') {
+      if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = previousUserProfile;
+    }
+    if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousCodexHome;
+    if (previousAppData) configureAppDataDir(previousAppData);
+  });
+}
+
+test('managed codex-home auth and skill symlinks pass handover fingerprinting without following external targets', async t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-codex-links-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const appData = join(base, 'app-data');
+  const profile = join(appData, 'CindyGlobal');
+  const codexHome = join(profile, 'codex-home');
+  const skillsDir = join(codexHome, 'skills');
+  const homeCodexDir = join(home, '.codex');
+  const homeCodexAuth = join(homeCodexDir, 'auth.json');
+  const homeCodexSkills = join(homeCodexDir, 'skills');
+  const homeAgentsSkills = join(home, '.agents', 'skills');
+  const sharedSkillDir = join(appData, 'Cindy', 'shared-system-skills', '.versions', 'v108-abc', 'learn');
+  const pluginSkillDir = join(profile, 'owners', 'owner-a', 'ghost-install-state', 'skill-snapshots', 'rev', 'skills', 'demo');
+  const siblingSkillDir = join(appData, 'CindyDev', 'owners', 'owner-a', 'ghost-install-state', 'agent-skills', 'helper');
+  const customCodexDir = join(base, 'custom-codex');
+  const customCodexAuth = join(customCodexDir, 'auth.json');
+  const customCodexSkills = join(customCodexDir, 'skills');
+
+  for (const dir of [skillsDir, homeCodexSkills, homeAgentsSkills, sharedSkillDir, pluginSkillDir, siblingSkillDir, customCodexSkills]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(homeCodexAuth, '{"tokens":{"access_token":"home-token"}}');
+  writeFileSync(customCodexAuth, '{"tokens":{"access_token":"custom-token"}}');
+  writeFileSync(join(sharedSkillDir, 'SKILL.md'), '# learn\n');
+  writeFileSync(join(pluginSkillDir, 'SKILL.md'), '# demo\n');
+  writeFileSync(join(siblingSkillDir, 'SKILL.md'), '# helper\n');
+
+  symlinkSync(homeCodexAuth, join(codexHome, 'auth.json'), 'file');
+  symlinkSync(homeCodexSkills, join(skillsDir, 'xdt-codex'), directoryLinkType);
+  symlinkSync(homeAgentsSkills, join(skillsDir, 'xdt-agents'), directoryLinkType);
+  symlinkSync(sharedSkillDir, join(skillsDir, 'cindy-cindy%3Alearn'), directoryLinkType);
+  symlinkSync(pluginSkillDir, join(skillsDir, 'cindy-cindy-plugin-_root__demo%3Ademo'), directoryLinkType);
+  symlinkSync(siblingSkillDir, join(skillsDir, 'cindy-cindy-plugin-_root__helper%3Ahelper'), directoryLinkType);
+
+  withCodexLinkEnv(t, home, appData);
+
+  const initial = await sharedProfileFingerprint(profile);
+  assert.equal(await sharedProfileFingerprint(profile), initial);
+
+  writeFileSync(homeCodexAuth, '{"tokens":{"access_token":"rotated-home-token"}}');
+  writeFileSync(join(homeCodexSkills, 'extra.txt'), 'external change');
+  assert.equal(await sharedProfileFingerprint(profile), initial);
+
+  process.env.CODEX_HOME = customCodexDir;
+  unlinkSync(join(codexHome, 'auth.json'));
+  symlinkSync(customCodexAuth, join(codexHome, 'auth.json'), 'file');
+  const withCustomAuth = await sharedProfileFingerprint(profile);
+  assert.notEqual(withCustomAuth, initial);
+
+  unlinkSync(join(skillsDir, 'xdt-codex'));
+  symlinkSync(customCodexSkills, join(skillsDir, 'xdt-codex'), directoryLinkType);
+  const withCustomSkills = await sharedProfileFingerprint(profile);
+  assert.notEqual(withCustomSkills, withCustomAuth);
+
+  unlinkSync(customCodexAuth);
+  assert.equal(await sharedProfileFingerprint(profile), withCustomSkills);
+
+  unlinkSync(join(codexHome, 'auth.json'));
+  writeFileSync(join(codexHome, 'auth.json'), '{"tokens":{"access_token":"local-file"}}');
+  assert.notEqual(await sharedProfileFingerprint(profile), withCustomSkills);
+});
+
+test('untrusted targets, dot-dot relative links, and symlinks outside codex-home stay rejected', async t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-codex-reject-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const appData = join(base, 'app-data');
+  const outside = join(base, 'outside');
+  const outsideFile = join(outside, 'secret.json');
+  const homeCodexDir = join(home, '.codex');
+  const homeCodexAuth = join(homeCodexDir, 'auth.json');
+  const homeCodexOther = join(homeCodexDir, 'other.json');
+  const homeCodexSkills = join(homeCodexDir, 'skills');
+  const homeAgentsSkills = join(home, '.agents', 'skills');
+  const sharedSkillsRoot = join(appData, 'Cindy', 'shared-system-skills');
+  const sharedSkillDir = join(sharedSkillsRoot, '.versions', 'v108-abc', 'learn');
+  const escapedSharedSkill = join(sharedSkillsRoot, 'escaped-skill');
+  const nonCindySiblingSkill = join(appData, 'OtherApp', 'owners', 'owner-a', 'ghost-install-state', 'skill-snapshots', 'rev', 'skills', 'x');
+
+  for (const dir of [outside, homeCodexSkills, homeAgentsSkills, sharedSkillDir, nonCindySiblingSkill]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(outsideFile, '{}');
+  writeFileSync(homeCodexAuth, '{}');
+  writeFileSync(homeCodexOther, '{}');
+  symlinkSync(outside, escapedSharedSkill, directoryLinkType);
+
+  withCodexLinkEnv(t, home, appData);
+
+  const cases: Array<[string, (profile: string) => void]> = [
+    ['codex-home/auth.json pointing outside', (profile) => {
+      mkdirSync(join(profile, 'codex-home'), { recursive: true });
+      symlinkSync(outsideFile, join(profile, 'codex-home', 'auth.json'), 'file');
+    }],
+    ['codex-home/auth.json pointing to other file in .codex', (profile) => {
+      mkdirSync(join(profile, 'codex-home'), { recursive: true });
+      symlinkSync(homeCodexOther, join(profile, 'codex-home', 'auth.json'), 'file');
+    }],
+    ['codex-home/auth.json with relative dot-dot target', (profile) => {
+      const codexHome = join(profile, 'codex-home');
+      mkdirSync(codexHome, { recursive: true });
+      symlinkSync(relative(codexHome, homeCodexAuth), join(codexHome, 'auth.json'), 'file');
+    }],
+    ['codex-home/auth.json pointing to directory', (profile) => {
+      const dirCodexHome = join(base, 'dir-auth-codex');
+      mkdirSync(join(dirCodexHome, 'auth.json'), { recursive: true });
+      process.env.CODEX_HOME = dirCodexHome;
+      mkdirSync(join(profile, 'codex-home'), { recursive: true });
+      symlinkSync(join(dirCodexHome, 'auth.json'), join(profile, 'codex-home', 'auth.json'), directoryLinkType);
+    }],
+    ['codex-home/auth.json self-link via CODEX_HOME', (profile) => {
+      const codexHome = join(profile, 'codex-home');
+      mkdirSync(codexHome, { recursive: true });
+      process.env.CODEX_HOME = codexHome;
+      symlinkSync(join(codexHome, 'auth.json'), join(codexHome, 'auth.json'), 'file');
+    }],
+    ['codex-home/skills/cindy-* pointing outside', (profile) => {
+      mkdirSync(join(profile, 'codex-home', 'skills'), { recursive: true });
+      symlinkSync(outside, join(profile, 'codex-home', 'skills', 'cindy-cindy%3Aevil'), directoryLinkType);
+    }],
+    ['codex-home/skills/cindy-* with relative dot-dot target', (profile) => {
+      const skillsDir = join(profile, 'codex-home', 'skills');
+      mkdirSync(skillsDir, { recursive: true });
+      symlinkSync(relative(skillsDir, sharedSkillDir), join(skillsDir, 'cindy-cindy%3Alearn'), 'dir');
+    }],
+    ['codex-home/skills/cindy-* pointing to forged dialogues layout', (profile) => {
+      const forged = join(profile, 'dialogues', 'chat-1', 'ghost-install-state', 'skill-snapshots', 'rev');
+      mkdirSync(forged, { recursive: true });
+      mkdirSync(join(profile, 'codex-home', 'skills'), { recursive: true });
+      symlinkSync(forged, join(profile, 'codex-home', 'skills', 'cindy-cindy%3Aforged'), directoryLinkType);
+    }],
+    ['codex-home/skills/cindy-* pointing to non-Cindy sibling app', (profile) => {
+      mkdirSync(join(profile, 'codex-home', 'skills'), { recursive: true });
+      symlinkSync(nonCindySiblingSkill, join(profile, 'codex-home', 'skills', 'cindy-cindy%3Aother'), directoryLinkType);
+    }],
+    ['codex-home/skills/cindy-* escaping via symlink inside shared-system-skills', (profile) => {
+      mkdirSync(join(profile, 'codex-home', 'skills'), { recursive: true });
+      symlinkSync(escapedSharedSkill, join(profile, 'codex-home', 'skills', 'cindy-cindy%3Aescape'), directoryLinkType);
+    }],
+    ['codex-home/skills/cindy-* pointing to regular file', (profile) => {
+      const fileTarget = join(sharedSkillsRoot, 'not-a-dir');
+      writeFileSync(fileTarget, 'file');
+      mkdirSync(join(profile, 'codex-home', 'skills'), { recursive: true });
+      symlinkSync(fileTarget, join(profile, 'codex-home', 'skills', 'cindy-cindy%3Afile'), 'file');
+    }],
+    ['codex-home/skills/xdt-codex pointing outside', (profile) => {
+      mkdirSync(join(profile, 'codex-home', 'skills'), { recursive: true });
+      symlinkSync(outside, join(profile, 'codex-home', 'skills', 'xdt-codex'), directoryLinkType);
+    }],
+    ['codex-home/skills/xdt-codex pointing to ~/.agents/skills', (profile) => {
+      mkdirSync(join(profile, 'codex-home', 'skills'), { recursive: true });
+      symlinkSync(homeAgentsSkills, join(profile, 'codex-home', 'skills', 'xdt-codex'), directoryLinkType);
+    }],
+    ['codex-home/skills/xdt-codex pointing to codex-home/skills cycle', (profile) => {
+      const codexHome = join(profile, 'codex-home');
+      const skillsDir = join(codexHome, 'skills');
+      mkdirSync(skillsDir, { recursive: true });
+      process.env.CODEX_HOME = codexHome;
+      symlinkSync(skillsDir, join(skillsDir, 'xdt-codex'), directoryLinkType);
+    }],
+    ['codex-home/skills/xdt-agents pointing to ~/.codex/skills', (profile) => {
+      mkdirSync(join(profile, 'codex-home', 'skills'), { recursive: true });
+      symlinkSync(homeCodexSkills, join(profile, 'codex-home', 'skills', 'xdt-agents'), directoryLinkType);
+    }],
+    ['unknown symlink name inside codex-home/skills', (profile) => {
+      mkdirSync(join(profile, 'codex-home', 'skills'), { recursive: true });
+      symlinkSync(homeCodexSkills, join(profile, 'codex-home', 'skills', 'stray-link'), directoryLinkType);
+    }],
+    ['unknown symlink in codex-home root', (profile) => {
+      mkdirSync(join(profile, 'codex-home'), { recursive: true });
+      symlinkSync(homeCodexAuth, join(profile, 'codex-home', 'other.json'), 'file');
+    }],
+    ['symlink nested under codex-home/skills subdirectory', (profile) => {
+      mkdirSync(join(profile, 'codex-home', 'skills', 'nested'), { recursive: true });
+      symlinkSync(sharedSkillDir, join(profile, 'codex-home', 'skills', 'nested', 'cindy-cindy%3Alearn'), directoryLinkType);
+    }],
+    ['auth.json symlink outside codex-home at profile root', (profile) => {
+      symlinkSync(homeCodexAuth, join(profile, 'auth.json'), 'file');
+    }],
+    ['forged nested owners/owner-a/codex-home/auth.json', (profile) => {
+      mkdirSync(join(profile, 'owners', 'owner-a', 'codex-home'), { recursive: true });
+      symlinkSync(homeCodexAuth, join(profile, 'owners', 'owner-a', 'codex-home', 'auth.json'), 'file');
+    }],
+    ['codex-home itself as a symlink', (profile) => {
+      symlinkSync(homeCodexDir, join(profile, 'codex-home'), directoryLinkType);
+    }],
+    ['codex-home/skills itself as a symlink', (profile) => {
+      mkdirSync(join(profile, 'codex-home'), { recursive: true });
+      symlinkSync(homeCodexSkills, join(profile, 'codex-home', 'skills'), directoryLinkType);
+    }],
+  ];
+
+  for (let i = 0; i < cases.length; i++) {
+    const [label, setup] = cases[i];
+    delete process.env.CODEX_HOME;
+    const profile = join(appData, `Cindy-reject-${i}`);
+    mkdirSync(profile, { recursive: true });
+    setup(profile);
+    await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, label);
+  }
+});
+
+test('links created by relinkSharedCodexAuth and prepareCodexGlobalSkillsLinks pass fingerprinting and reject mid-scan swaps', async t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-codex-e2e-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const appData = join(base, 'app-data');
+  const profile = join(appData, 'Cindy');
+  const codexHome = join(profile, 'codex-home');
+  const homeCodexAuth = join(home, '.codex', 'auth.json');
+  const homeCodexSkills = join(home, '.codex', 'skills');
+  const homeAgentsSkills = join(home, '.agents', 'skills');
+  const sharedSkillDir = join(appData, 'Cindy', 'shared-system-skills', '.versions', 'v108-abc', 'learn');
+  const sharedSkillFile = join(sharedSkillDir, 'SKILL.md');
+
+  for (const dir of [codexHome, homeCodexSkills, homeAgentsSkills, sharedSkillDir]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(homeCodexAuth, '{"tokens":{"access_token":"system-token"}}');
+  writeFileSync(sharedSkillFile, '# learn\n');
+
+  const authLink = join(codexHome, 'auth.json');
+  const relinked = await relinkSharedCodexAuth(homeCodexAuth, authLink);
+  assert.equal(relinked.kind, 'linked');
+
+  await prepareCodexGlobalSkillsLinks(codexHome, {
+    homeDir: home,
+    appDataDir: appData,
+    managedRoots: [profile, join(appData, 'Cindy', 'shared-system-skills')],
+    managedSkills: [{ claudeCommandName: 'cindy:learn', path: sharedSkillFile }],
+  });
+
+  withCodexLinkEnv(t, home, appData);
+
+  const fingerprint = await sharedProfileFingerprint(profile);
+  assert.equal(await sharedProfileFingerprint(profile), fingerprint);
+
+  const checker = await readManagedCodexLinks(profile, { appDataDir: appData, homeDir: home, env: {} });
+  const staleStat = lstatSync(authLink, { bigint: true });
+  assert.equal(await checker.verify(authLink, staleStat), homeCodexAuth);
+  renameSync(authLink, join(base, 'parked-auth-link'));
+  symlinkSync(homeCodexAuth, authLink, 'file');
+  await assert.rejects(checker.verify(authLink, staleStat), handoverUnverified);
+});
+
+test('managed codex-accounts skill links and codex-global-plugins cache links pass handover fingerprinting', async t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-codex-accounts-plugins-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const appData = join(base, 'app-data');
+  const profile = join(appData, 'Cindy');
+  const ownerHash = 'a'.repeat(64);
+  const providerId = 'openai_extra-1';
+  const codexHome = join(profile, 'codex-home');
+  const accountHome = join(profile, 'codex-accounts', ownerHash, providerId);
+  const homeCodexSkills = join(home, '.codex', 'skills');
+  const homeAgentsSkills = join(home, '.agents', 'skills');
+  const directSourceMarket = join(home, '.codex', 'plugins', 'cache', 'community-market');
+  const overlaySourceMarket = join(home, '.codex', 'plugins', 'cache', 'routed-market');
+  const unchangedPlugin = join(overlaySourceMarket, 'unchanged-plugin');
+  const overlaidPlugin = join(overlaySourceMarket, 'guarded-plugin');
+  const overlaidSkillDir = join(overlaidPlugin, '1.0.0', 'skills', 'guarded-skill');
+  const sharedSkillDir = join(appData, 'Cindy', 'shared-system-skills', '.versions', 'v108-abc', 'learn');
+  const sharedSkillFile = join(sharedSkillDir, 'SKILL.md');
+  const customCodexDir = join(base, 'custom-codex');
+  const customDirectMarket = join(customCodexDir, 'plugins', 'cache', 'community-market');
+
+  for (const dir of [
+    codexHome,
+    accountHome,
+    homeCodexSkills,
+    homeAgentsSkills,
+    directSourceMarket,
+    unchangedPlugin,
+    overlaidSkillDir,
+    sharedSkillDir,
+    customDirectMarket,
+  ]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(sharedSkillFile, '# learn\n');
+  writeFileSync(join(directSourceMarket, 'marker.txt'), 'v1');
+  writeFileSync(join(unchangedPlugin, 'README.md'), 'unchanged');
+  writeFileSync(join(overlaidSkillDir, 'SKILL.md'), '---\nname: guarded-skill\ndescription: fixture\n---\nbody\n');
+  writeFileSync(join(accountHome, 'auth.json'), '{"tokens":{"access_token":"acct-token"}}');
+
+  const overlayRouting = {
+    overrides: [
+      {
+        capabilityId: 'demo-capability',
+        source: {
+          kind: 'harness-plugin' as const,
+          harness: 'codex' as const,
+          surface: 'skill' as const,
+          id: 'guarded-plugin:guarded-skill',
+          artifactId: 'guarded-skill',
+          containerId: 'guarded-plugin@routed-market',
+        },
+        invocation: 'explicit-only' as const,
+        replacement: {
+          kind: 'cindy-plugin' as const,
+          id: 'demo-plugin',
+        },
+      },
+    ],
+  };
+
+  for (const targetHome of [codexHome, accountHome]) {
+    await prepareCodexGlobalSkillsLinks(targetHome, {
+      homeDir: home,
+      appDataDir: appData,
+      managedRoots: [profile, join(appData, 'Cindy', 'shared-system-skills')],
+      managedSkills: [{ claudeCommandName: 'cindy:learn', path: sharedSkillFile }],
+    });
+    const bridged = await prepareCodexGlobalPluginsBridge(targetHome, {
+      homeDir: home,
+      capabilityRouting: overlayRouting,
+    });
+    assert.deepEqual(bridged.routingFailures, []);
+  }
+
+  const directMarketLink = join(codexHome, 'plugins', 'cache', 'community-market');
+  const overlayPluginLink = join(codexHome, 'plugins', 'cache', 'routed-market', 'unchanged-plugin');
+  assert.equal(lstatSync(directMarketLink).isSymbolicLink(), true);
+  assert.equal(lstatSync(overlayPluginLink).isSymbolicLink(), true);
+  assert.equal(lstatSync(join(accountHome, 'skills', 'cindy-cindy%3Alearn')).isSymbolicLink(), true);
+  assert.equal(lstatSync(join(accountHome, 'plugins', 'cache', 'community-market')).isSymbolicLink(), true);
+
+  withCodexLinkEnv(t, home, appData);
+
+  const initial = await sharedProfileFingerprint(profile);
+  assert.equal(await sharedProfileFingerprint(profile), initial);
+
+  writeFileSync(join(directSourceMarket, 'external-change.txt'), 'outside');
+  writeFileSync(join(unchangedPlugin, 'external-change.txt'), 'outside');
+  assert.equal(await sharedProfileFingerprint(profile), initial);
+
+  process.env.CODEX_HOME = customCodexDir;
+  unlinkSync(directMarketLink);
+  symlinkSync(customDirectMarket, directMarketLink, directoryLinkType);
+  const withCustomMarket = await sharedProfileFingerprint(profile);
+  assert.notEqual(withCustomMarket, initial);
+
+  rmSync(customDirectMarket, { recursive: true, force: true });
+  assert.equal(await sharedProfileFingerprint(profile), withCustomMarket);
+
+  const checker = await readManagedCodexLinks(profile, { appDataDir: appData, homeDir: home, env: {} });
+  const stalePluginStat = lstatSync(overlayPluginLink, { bigint: true });
+  assert.equal(await checker.verify(overlayPluginLink, stalePluginStat), unchangedPlugin);
+  renameSync(overlayPluginLink, join(base, 'parked-plugin-link'));
+  symlinkSync(unchangedPlugin, overlayPluginLink, directoryLinkType);
+  await assert.rejects(checker.verify(overlayPluginLink, stalePluginStat), handoverUnverified);
+});
+
+test('untrusted codex-accounts and codex-global-plugins symlinks stay rejected', async t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-codex-accounts-plugins-reject-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const appData = join(base, 'app-data');
+  const outside = join(base, 'outside');
+  const ownerHash = 'b'.repeat(64);
+  const providerId = 'acct-1';
+  const homeCodexAuth = join(home, '.codex', 'auth.json');
+  const homeCodexSkills = join(home, '.codex', 'skills');
+  const sourceCache = join(home, '.codex', 'plugins', 'cache');
+  const marketA = join(sourceCache, 'market-a');
+  const marketB = join(sourceCache, 'market-b');
+  const hiddenMarket = join(sourceCache, '.hidden');
+  const pluginOne = join(marketA, 'plugin-one');
+  const pluginTwo = join(marketA, 'plugin-two');
+  const fileMarket = join(sourceCache, 'file-market');
+
+  for (const dir of [outside, homeCodexSkills, pluginOne, pluginTwo, marketB, hiddenMarket]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(homeCodexAuth, '{}');
+  writeFileSync(fileMarket, 'not-a-dir');
+
+  withCodexLinkEnv(t, home, appData);
+
+  const cases: Array<[string, (profile: string) => void]> = [
+    ['codex-accounts auth.json symlink is rejected', (profile) => {
+      const accountHome = join(profile, 'codex-accounts', ownerHash, providerId);
+      mkdirSync(accountHome, { recursive: true });
+      symlinkSync(homeCodexAuth, join(accountHome, 'auth.json'), 'file');
+    }],
+    ['codex-accounts invalid owner segment is rejected', (profile) => {
+      const skillsDir = join(profile, 'codex-accounts', 'short-owner', providerId, 'skills');
+      mkdirSync(skillsDir, { recursive: true });
+      symlinkSync(homeCodexSkills, join(skillsDir, 'xdt-codex'), directoryLinkType);
+    }],
+    ['codex-accounts invalid provider segment is rejected', (profile) => {
+      const skillsDir = join(profile, 'codex-accounts', ownerHash, 'INVALID_ID', 'skills');
+      mkdirSync(skillsDir, { recursive: true });
+      symlinkSync(homeCodexSkills, join(skillsDir, 'xdt-codex'), directoryLinkType);
+    }],
+    ['codex-accounts skill link pointing outside is rejected', (profile) => {
+      const skillsDir = join(profile, 'codex-accounts', ownerHash, providerId, 'skills');
+      mkdirSync(skillsDir, { recursive: true });
+      symlinkSync(outside, join(skillsDir, 'cindy-cindy%3Aevil'), directoryLinkType);
+    }],
+    ['codex-accounts skill link with relative dot-dot is rejected', (profile) => {
+      const skillsDir = join(profile, 'codex-accounts', ownerHash, providerId, 'skills');
+      mkdirSync(skillsDir, { recursive: true });
+      symlinkSync(relative(skillsDir, homeCodexSkills), join(skillsDir, 'xdt-codex'), 'dir');
+    }],
+    ['codex-accounts skill link cycle via CODEX_HOME is rejected', (profile) => {
+      const accountHome = join(profile, 'codex-accounts', ownerHash, providerId);
+      const skillsDir = join(accountHome, 'skills');
+      mkdirSync(skillsDir, { recursive: true });
+      process.env.CODEX_HOME = accountHome;
+      symlinkSync(skillsDir, join(skillsDir, 'xdt-codex'), directoryLinkType);
+    }],
+    ['codex-accounts home directory as symlink is rejected', (profile) => {
+      mkdirSync(join(profile, 'codex-accounts', ownerHash), { recursive: true });
+      symlinkSync(outside, join(profile, 'codex-accounts', ownerHash, providerId), directoryLinkType);
+    }],
+    ['forged nested owners/codex-accounts skill link is rejected', (profile) => {
+      const skillsDir = join(profile, 'owners', 'owner-a', 'codex-accounts', ownerHash, providerId, 'skills');
+      mkdirSync(skillsDir, { recursive: true });
+      symlinkSync(homeCodexSkills, join(skillsDir, 'xdt-codex'), directoryLinkType);
+    }],
+    ['plugins/cache marketplace pointing outside is rejected', (profile) => {
+      const cacheDir = join(profile, 'codex-home', 'plugins', 'cache');
+      mkdirSync(cacheDir, { recursive: true });
+      symlinkSync(outside, join(cacheDir, 'market-a'), directoryLinkType);
+    }],
+    ['plugins/cache marketplace pointing to mismatched marketplace name is rejected', (profile) => {
+      const cacheDir = join(profile, 'codex-home', 'plugins', 'cache');
+      mkdirSync(cacheDir, { recursive: true });
+      symlinkSync(marketB, join(cacheDir, 'market-a'), directoryLinkType);
+    }],
+    ['plugins/cache marketplace with relative dot-dot is rejected', (profile) => {
+      const cacheDir = join(profile, 'codex-home', 'plugins', 'cache');
+      mkdirSync(cacheDir, { recursive: true });
+      symlinkSync(relative(cacheDir, marketA), join(cacheDir, 'market-a'), 'dir');
+    }],
+    ['plugins/cache marketplace pointing to regular file is rejected', (profile) => {
+      const cacheDir = join(profile, 'codex-home', 'plugins', 'cache');
+      mkdirSync(cacheDir, { recursive: true });
+      symlinkSync(fileMarket, join(cacheDir, 'file-market'), 'file');
+    }],
+    ['plugins/cache marketplace cycle via CODEX_HOME is rejected', (profile) => {
+      const codexHome = join(profile, 'codex-home');
+      const cacheDir = join(codexHome, 'plugins', 'cache');
+      mkdirSync(cacheDir, { recursive: true });
+      process.env.CODEX_HOME = codexHome;
+      symlinkSync(join(cacheDir, 'market-a'), join(cacheDir, 'market-a'), directoryLinkType);
+    }],
+    ['plugins/cache hidden dot-prefixed marketplace link is rejected', (profile) => {
+      const cacheDir = join(profile, 'codex-home', 'plugins', 'cache');
+      mkdirSync(cacheDir, { recursive: true });
+      symlinkSync(hiddenMarket, join(cacheDir, '.hidden'), directoryLinkType);
+    }],
+    ['plugins/cache overlay plugin link without marker file is rejected', (profile) => {
+      const marketDir = join(profile, 'codex-home', 'plugins', 'cache', 'market-a');
+      mkdirSync(marketDir, { recursive: true });
+      symlinkSync(pluginOne, join(marketDir, 'plugin-one'), directoryLinkType);
+    }],
+    ['plugins/cache overlay plugin link with symlinked marker file is rejected', (profile) => {
+      const marketDir = join(profile, 'codex-home', 'plugins', 'cache', 'market-a');
+      mkdirSync(marketDir, { recursive: true });
+      symlinkSync(homeCodexAuth, join(marketDir, '.cindy-capability-routing.json'), 'file');
+      symlinkSync(pluginOne, join(marketDir, 'plugin-one'), directoryLinkType);
+    }],
+    ['plugins/cache overlay plugin link pointing to mismatched plugin name is rejected', (profile) => {
+      const marketDir = join(profile, 'codex-home', 'plugins', 'cache', 'market-a');
+      mkdirSync(marketDir, { recursive: true });
+      writeFileSync(join(marketDir, '.cindy-capability-routing.json'), '{"schemaVersion":1}');
+      symlinkSync(pluginTwo, join(marketDir, 'plugin-one'), directoryLinkType);
+    }],
+    ['plugins/cache overlay plugin link with relative dot-dot is rejected', (profile) => {
+      const marketDir = join(profile, 'codex-home', 'plugins', 'cache', 'market-a');
+      mkdirSync(marketDir, { recursive: true });
+      writeFileSync(join(marketDir, '.cindy-capability-routing.json'), '{"schemaVersion":1}');
+      symlinkSync(relative(marketDir, pluginOne), join(marketDir, 'plugin-one'), 'dir');
+    }],
+    ['plugins/cache symlink nested deeper than plugin level is rejected', (profile) => {
+      const nestedDir = join(profile, 'codex-home', 'plugins', 'cache', 'market-a', 'plugin-one');
+      mkdirSync(nestedDir, { recursive: true });
+      writeFileSync(join(profile, 'codex-home', 'plugins', 'cache', 'market-a', '.cindy-capability-routing.json'), '{"schemaVersion":1}');
+      symlinkSync(pluginOne, join(nestedDir, 'nested'), directoryLinkType);
+    }],
+    ['plugins/cache directory itself as symlink is rejected', (profile) => {
+      mkdirSync(join(profile, 'codex-home', 'plugins'), { recursive: true });
+      symlinkSync(sourceCache, join(profile, 'codex-home', 'plugins', 'cache'), directoryLinkType);
+    }],
+    ['symlink directly under codex-home/plugins is rejected', (profile) => {
+      mkdirSync(join(profile, 'codex-home', 'plugins'), { recursive: true });
+      symlinkSync(marketA, join(profile, 'codex-home', 'plugins', 'market-a'), directoryLinkType);
+    }],
+  ];
+
+  for (let i = 0; i < cases.length; i++) {
+    const [label, setup] = cases[i];
+    delete process.env.CODEX_HOME;
+    const profile = join(appData, `Cindy-extra-reject-${i}`);
+    mkdirSync(profile, { recursive: true });
+    setup(profile);
+    await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, label);
+  }
+});
+
+test('managed codex link filesystem errors log only whitelisted diagnostic fields without paths or raw errors', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-codex-diag-')));
+  const logDir = join(base, 'logs');
+  mkdirSync(logDir, { recursive: true });
+  initLogger({ logDir, level: 'warn', isPackaged: true, version: 'retirement-coordinator-test' });
+  flushMainLogSync({ enterSyncMode: true });
+  process.once('exit', () => rmSync(base, { recursive: true, force: true }));
+
+  const home = join(base, 'home');
+  const appData = join(base, 'app-data');
+  const profile = join(appData, 'Cindy');
+  const codexHome = join(profile, 'codex-home');
+  const skillsDir = join(codexHome, 'skills');
+  const homeCodexAuth = join(home, '.codex', 'auth.json');
+  const homeCodexSkills = join(home, '.codex', 'skills');
+
+  mkdirSync(skillsDir, { recursive: true });
+  mkdirSync(homeCodexSkills, { recursive: true });
+  writeFileSync(homeCodexAuth, '{"tokens":{"access_token":"secret-token"}}');
+
+  const authLink = join(codexHome, 'auth.json');
+  const skillLink = join(skillsDir, 'xdt-codex');
+  symlinkSync(homeCodexAuth, authLink, 'file');
+  symlinkSync(homeCodexSkills, skillLink, directoryLinkType);
+
+  const authStat = lstatSync(authLink, { bigint: true });
+  const skillStat = lstatSync(skillLink, { bigint: true });
+
+  const readAllLogs = () => {
+    flushMainLogSync({ enterSyncMode: true });
+    return readdirSync(logDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => readFileSync(join(logDir, entry.name), 'utf8'))
+      .join('');
+  };
+  const readLines = () =>
+    readAllLogs()
+      .split('\n')
+      .filter((line) => line.includes('managed codex link verification failed'));
+
+  const before = readLines().length;
+
+  const accessDenied = await readManagedCodexLinks(profile, {
+    appDataDir: appData,
+    homeDir: home,
+    env: {},
+    io: {
+      stat: async () => {
+        throw Object.assign(new Error(`EACCES: permission denied, stat '${homeCodexAuth}' raw-auth-secret-marker`), {
+          code: 'EACCES',
+        });
+      },
+    },
+  });
+  await assert.rejects(accessDenied.verify(authLink, authStat), handoverUnverified);
+
+  const unwhitelisted = await readManagedCodexLinks(profile, {
+    appDataDir: appData,
+    homeDir: home,
+    env: {},
+    io: {
+      stat: async () => {
+        throw Object.assign(new Error(`EXDEV: custom failure '${homeCodexAuth}' raw-unlisted-marker`), {
+          code: 'EXDEV',
+        });
+      },
+    },
+  });
+  await assert.rejects(unwhitelisted.verify(authLink, authStat), handoverUnverified);
+
+  const skillIoError = await readManagedCodexLinks(profile, {
+    appDataDir: appData,
+    homeDir: home,
+    env: {},
+    io: {
+      realpath: async (target) => {
+        if (target === skillLink) {
+          throw Object.assign(new Error(`EIO: i/o error '${homeCodexSkills}' raw-skill-marker`), {
+            code: 'EIO',
+          });
+        }
+        return realpathSync(target);
+      },
+    },
+  });
+  await assert.rejects(skillIoError.verify(skillLink, skillStat), handoverUnverified);
+
+  const danglingAuth = await readManagedCodexLinks(profile, {
+    appDataDir: appData,
+    homeDir: home,
+    env: {},
+    io: {
+      stat: async () => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+    },
+  });
+  assert.equal(await danglingAuth.verify(authLink, authStat), homeCodexAuth);
+
+  const added = readLines().slice(before);
+  assert.equal(added.length, 3);
+  const parsed = added.map((line) => {
+    const match = /managed codex link verification failed (\{.+\})$/.exec(line);
+    assert.ok(match, line);
+    return JSON.parse(match[1]!) as Record<string, unknown>;
+  });
+  assert.deepEqual(parsed, [
+    { operation: 'verify-managed-codex-link', stage: 'auth-stat', code: 'EACCES' },
+    { operation: 'verify-managed-codex-link', stage: 'auth-stat', code: 'UNKNOWN' },
+    { operation: 'verify-managed-codex-link', stage: 'directory-realpath', code: 'EIO' },
+  ]);
+  const fullLog = readAllLogs();
+  assert.equal(fullLog.includes(homeCodexAuth), false);
+  assert.equal(fullLog.includes(homeCodexSkills), false);
+  assert.equal(fullLog.includes('auth.json'), false);
+  assert.equal(fullLog.includes('raw-auth-secret-marker'), false);
+  assert.equal(fullLog.includes('raw-unlisted-marker'), false);
+  assert.equal(fullLog.includes('raw-skill-marker'), false);
+  assert.equal(fullLog.includes('EXDEV'), false);
+});
+
+test('Windows path rules reject relative dot-dot, drive-relative, and untrusted targets while accepting canonical Windows targets', async t => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-win32-rules-')));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const sampleDir = join(scratch, 'dir');
+  const sampleFile = join(scratch, 'file');
+  const sampleLink = join(scratch, 'link');
+  mkdirSync(sampleDir);
+  writeFileSync(sampleFile, 'ok');
+  symlinkSync(sampleDir, sampleLink, directoryLinkType);
+  const linkStat = lstatSync(sampleLink, { bigint: true });
+  const dirStat = lstatSync(sampleDir, { bigint: true });
+  const fileStat = lstatSync(sampleFile, { bigint: true });
+
+  assert.equal(isSafeManagedCodexTarget('C:\\Users\\Alice\\.codex\\auth.json', 'win32'), true);
+  assert.equal(isSafeManagedCodexTarget('C:/Users/Alice/.codex/auth.json', 'win32'), true);
+  assert.equal(isSafeManagedCodexTarget('\\\\?\\C:\\Users\\Alice\\.codex\\skills\\', 'win32'), true);
+  assert.equal(isSafeManagedCodexTarget('\\\\server\\share\\codex\\skills', 'win32'), true);
+  assert.equal(isSafeManagedCodexTarget('\\\\?\\UNC\\server\\share\\codex\\skills', 'win32'), true);
+  assert.equal(isSafeManagedCodexTarget('..\\..\\home\\.codex\\skills', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('../../home/.codex/skills', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('C:\\Users\\Alice\\.codex\\..\\other\\auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('C:/Users/Alice/.codex/../other/auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('\\\\?\\C:\\Users\\Alice\\.codex\\..\\auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('\\Users\\Alice\\.codex\\auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('/Users/Alice/.codex/auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('C:relative\\.codex\\auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\auth.json', 'win32'), false);
+
+  const home = 'C:\\Users\\Alice';
+  const appData = 'C:\\Users\\Alice\\AppData\\Roaming';
+  const profile = 'C:\\Users\\Alice\\AppData\\Roaming\\CindyGlobal';
+  const ownerHash = 'c'.repeat(64);
+  const authLink = `${profile}\\codex-home\\auth.json`;
+  const cindySkillLink = `${profile}\\codex-home\\skills\\cindy-cindy%3Alearn`;
+  const accountSkillLink = `${profile}\\codex-accounts\\${ownerHash}\\acct-1\\skills\\xdt-codex`;
+  const marketLink = `${profile}\\codex-home\\plugins\\cache\\community-market`;
+  const overlayMarker = `${profile}\\codex-home\\plugins\\cache\\routed-market\\.cindy-capability-routing.json`;
+  const overlayPluginLink = `${profile}\\codex-home\\plugins\\cache\\routed-market\\unchanged-plugin`;
+
+  const authTarget = '\\\\?\\C:\\Users\\Alice\\.codex\\auth.json';
+  const sharedSkillTarget = '\\\\?\\C:\\Users\\Alice\\AppData\\Roaming\\Cindy\\shared-system-skills\\.versions\\v108-abc\\learn\\';
+  const codexSkillsTarget = 'C:\\Users\\Alice\\.codex\\skills\\';
+  const marketTarget = 'C:/Users/Alice/.codex/plugins/cache/community-market/';
+  const overlayPluginTarget = '\\\\?\\C:\\Users\\Alice\\.codex\\plugins\\cache\\routed-market\\unchanged-plugin\\';
+
+  const makeWinChecker = (targets: Record<string, string>) =>
+    readManagedCodexLinks(profile, {
+      platform: 'win32',
+      appDataDir: appData,
+      homeDir: home,
+      env: {},
+      io: {
+        readlink: async (target) => {
+          const mapped = targets[target];
+          if (mapped === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          return mapped;
+        },
+        realpath: async (target) => {
+          const mapped = targets[target];
+          if (mapped !== undefined) return mapped.replace(/^\\\\\?\\/, '').replace(/[\\/]+$/, '');
+          return target;
+        },
+        stat: async () => fileStat,
+        lstat: async (target) => {
+          if (target === overlayMarker) return fileStat;
+          if (targets[target] !== undefined) return linkStat;
+          return dirStat;
+        },
+      },
+    });
+
+  const validChecker = await makeWinChecker({
+    [authLink]: authTarget,
+    [cindySkillLink]: sharedSkillTarget,
+    [accountSkillLink]: codexSkillsTarget,
+    [marketLink]: marketTarget,
+    [overlayPluginLink]: overlayPluginTarget,
+  });
+
+  assert.equal(await validChecker.verify(authLink, linkStat), authTarget);
+  assert.equal(await validChecker.verify(cindySkillLink, linkStat), sharedSkillTarget);
+  assert.equal(await validChecker.verify(accountSkillLink, linkStat), codexSkillsTarget);
+  assert.equal(await validChecker.verify(marketLink, linkStat), marketTarget);
+  assert.equal(await validChecker.verify(overlayPluginLink, linkStat), overlayPluginTarget);
+
+  const rejectedPairs: Array<[string, string, string]> = [
+    ['win32 cindy skill backslash dot-dot', cindySkillLink, '..\\..\\..\\Cindy\\shared-system-skills\\.versions\\v108-abc\\learn'],
+    ['win32 cindy skill forward-slash dot-dot', cindySkillLink, '../../../Cindy/shared-system-skills/.versions/v108-abc/learn'],
+    ['win32 cindy skill absolute embedded dot-dot', cindySkillLink, 'C:\\Users\\Alice\\AppData\\Roaming\\Cindy\\shared-system-skills\\..\\shared-system-skills\\.versions\\v108-abc\\learn'],
+    ['win32 account skill backslash dot-dot', accountSkillLink, '..\\..\\..\\..\\..\\..\\.codex\\skills'],
+    ['win32 marketplace backslash dot-dot', marketLink, '..\\..\\..\\..\\..\\..\\.codex\\plugins\\cache\\community-market'],
+    ['win32 overlay plugin backslash dot-dot', overlayPluginLink, '..\\..\\..\\..\\..\\..\\..\\.codex\\plugins\\cache\\routed-market\\unchanged-plugin'],
+    ['win32 auth drive-relative target', authLink, '\\Users\\Alice\\.codex\\auth.json'],
+    ['win32 cindy skill untrusted drive target', cindySkillLink, 'D:\\outside\\evil'],
+    ['win32 account skill untrusted target', accountSkillLink, 'C:\\Windows\\System32'],
+  ];
+
+  for (const [label, linkPath, badTarget] of rejectedPairs) {
+    const checker = await makeWinChecker({ [linkPath]: badTarget });
+    await assert.rejects(checker.verify(linkPath, linkStat), handoverUnverified, label);
+  }
 });
