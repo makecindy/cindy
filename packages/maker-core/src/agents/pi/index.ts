@@ -5188,10 +5188,29 @@ export class PiAgent extends BaseAgent {
       }
       return wireModel;
     };
-    const sourceProviderForObservedModel = (provider: string, model: string): string | null | undefined =>
-      provider !== PI_PROVIDER_ID
-        ? resolveSourceProvider(provider)
-        : opts.providerId ?? (model.startsWith('chatgpt/') ? 'openai' : model.startsWith('xai/') ? 'xai' : null);
+    const sourceProviderForObservedModel = (provider: string, model: string): string | null => {
+      if (provider !== PI_PROVIDER_ID) return resolveSourceProvider(provider);
+      if (model.startsWith('chatgpt/')) return 'openai';
+      if (model.startsWith('xai/')) return 'xai';
+      if (isExplicitPiGatewayProviderId(mutableProviderId)) return mutableProviderId ?? null;
+      if (isExplicitPiGatewayProviderId(opts.providerId)) return opts.providerId ?? null;
+      return null;
+    };
+    const modelRouteReconciledListeners = new Set<
+      (route: { model: string; providerId: string | null }) => void
+    >();
+    const notifyModelRouteReconciled = (): void => {
+      const route = { model: mutableModel, providerId: mutableProviderId ?? null };
+      for (const listener of modelRouteReconciledListeners) {
+        try {
+          listener(route);
+        } catch (error) {
+          deps.logger.warn('pi: model route reconciliation listener failed', {
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    };
     const resolveCatalogPiModelLimits = (
       provider: string,
       wireModel: string,
@@ -5264,14 +5283,17 @@ export class PiAgent extends BaseAgent {
         }
         return false;
       }
-      const previous = { model: mutableModel, wireModel: mutableWireModel, provider: mutablePiProviderId };
+      const previous = {
+        model: mutableModel,
+        wireModel: mutableWireModel,
+        provider: mutablePiProviderId,
+        providerId: mutableProviderId ?? null,
+      };
       const model = catalogModelForObservedWire(observed.provider, observed.wireModel);
       mutableModel = model;
       mutableWireModel = observed.wireModel;
       mutablePiProviderId = observed.provider;
-      if (observed.provider !== previous.provider) {
-        mutableProviderId = sourceProviderForObservedModel(observed.provider, model);
-      }
+      mutableProviderId = sourceProviderForObservedModel(observed.provider, model);
       activeEffortSnapshot = resolveAppliedEffortSnapshot(observed.provider, model);
       setPiTranslateModel(ctx, observed.wireModel);
       const catalogLimits = resolveCatalogPiModelLimits(observed.provider, observed.wireModel);
@@ -5300,10 +5322,54 @@ export class PiAgent extends BaseAgent {
             }
           });
       }
+      notifyModelRouteReconciled();
       deps.logger.warn('pi: reconciled model shadow state with the live runtime model', {
-        previous, model, wireModel: observed.wireModel, provider: observed.provider,
+        previous, model, wireModel: observed.wireModel, provider: observed.provider, providerId: mutableProviderId ?? null,
       });
       return true;
+    };
+    const ensureActivePiRoute = async (stage: 'branch' | 'abort'): Promise<void> => {
+      const observed = await readObservedLiveModel();
+      if (!observed || (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel)) {
+        return;
+      }
+      const reapplied = await proc.request({
+        type: 'set_model',
+        provider: mutablePiProviderId,
+        modelId: mutableWireModel,
+      });
+      if (!reapplied.success) {
+        if (stage === 'abort') {
+          deps.logger.warn('pi: model restoration rejected after explicit stop', {
+            operation: 'set_model',
+            stage: 'before_prompt',
+            code: 'PI_MODEL_RESTORE_REJECTED',
+          });
+          throw new TurnDispatchRejectedError('Pi failed to reapply the active model after stopping');
+        }
+        throw new Error(
+          `pi failed to reapply the active model after branch navigation: ${reapplied.error ?? 'unknown'}`,
+        );
+      }
+      const level = thinkingExplicitlyOff
+        ? 'off'
+        : mutableEffort && activeEffortSnapshot?.includes(mutableEffort)
+          ? effortToPiThinkingLevel(mutableEffort)
+          : undefined;
+      if (level) {
+        const resp = await proc.request({ type: 'set_thinking_level', level });
+        if (!resp.success) {
+          deps.logger.warn(
+            stage === 'abort'
+              ? 'pi set_thinking_level after explicit stop rejected'
+              : 'pi set_thinking_level after branch navigation rejected',
+            {
+              level,
+              error: resp.error,
+            },
+          );
+        }
+      }
     };
     const readObservedLiveModel = async (): Promise<ObservedPiModel | undefined> => {
       try {
@@ -5330,9 +5396,10 @@ export class PiAgent extends BaseAgent {
     };
     const observePiMessageModel = (message: unknown): void => {
       if (activeModelRequestControl || ctx.activeCompaction) return;
-      const candidate = message as { role?: unknown; provider?: unknown; model?: unknown } | undefined;
+      const candidate = message as { role?: unknown; provider?: unknown; model?: unknown; stopReason?: unknown } | undefined;
       if (!candidate || candidate.role !== 'assistant' ||
           typeof candidate.provider !== 'string' || typeof candidate.model !== 'string') return;
+      if (!remote && !hostedGuest && candidate.stopReason === 'aborted' && isCurrentTurnHostAbortRequested(ctx)) return;
       const observed = parseObservedPiModel({ model: { provider: candidate.provider, id: candidate.model } });
       if (observed) reconcileObservedPiModel(observed);
     };
@@ -6234,6 +6301,7 @@ export class PiAgent extends BaseAgent {
           runtimeCapabilityGeneration++;
           publishRuntimeCapabilities(undefined);
           runtimeCapabilityListeners.clear();
+          modelRouteReconciledListeners.clear();
           if (!closed) {
             if (!rpcDisconnected) pushPiTerminal(queue, ctx, hostAbortRequested ? {
               type: 'done',
@@ -6812,8 +6880,8 @@ export class PiAgent extends BaseAgent {
           : undefined;
         if (
           restored.success &&
-          restoredModel &&
-          (restoredModel.provider !== initialProvider || restoredModel.id !== initialWireModel)
+          restoredModel !== undefined &&
+          (restoredModel === null || restoredModel.provider !== initialProvider || restoredModel.id !== initialWireModel)
         ) {
           const reapplied = await proc.request({
             type: 'set_model',
@@ -7662,6 +7730,7 @@ export class PiAgent extends BaseAgent {
         }
         await sessionTransport.ensureHostProxyForward(hostProxyForward);
       }
+      let reconciledBeforeSetModel = false;
       if (routeUnchanged && preview.action === 'hot' && !pendingCurrentDescriptorRefresh) {
         const observed = await readObservedLiveModel();
         if (!observed || (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel)) {
@@ -7677,7 +7746,7 @@ export class PiAgent extends BaseAgent {
           }
           return;
         }
-        reconcileObservedPiModel(observed);
+        reconciledBeforeSetModel = reconcileObservedPiModel(observed);
       }
       const previousSnapshot = {
         model: mutableWireModel,
@@ -7776,6 +7845,9 @@ export class PiAgent extends BaseAgent {
       mutablePiProviderId = provider;
       activeEffortSnapshot = nextEffortSnapshot;
       mutableProviderId = effectiveProviderId;
+      if (reconciledBeforeSetModel) {
+        notifyModelRouteReconciled();
+      }
       const explicitThinking = requiresThinking ? true : setOpts?.thinkingEnabled;
       const keepThinkingOff = explicitThinking === false
         || (explicitThinking === undefined && thinkingExplicitlyOff);
@@ -7921,6 +7993,15 @@ export class PiAgent extends BaseAgent {
       agentKind,
       get model() {
         return mutableModel;
+      },
+      getProviderId() {
+        return mutableProviderId ?? null;
+      },
+      onModelRouteReconciled(listener: (route: { model: string; providerId: string | null }) => void) {
+        modelRouteReconciledListeners.add(listener);
+        return () => {
+          modelRouteReconciledListeners.delete(listener);
+        };
       },
       retryFailedRuntimeCapabilityCapture: () => {
         const manifest = runtimeCapabilityManifest;
@@ -8262,7 +8343,10 @@ export class PiAgent extends BaseAgent {
                 return;
               }
               rejectIfCancelled(sendOpts, 'send');
-              const payload = encodeURIComponent(JSON.stringify({ entryId: sendOpts.retryTranscriptUserEntryId }));
+              const payload = encodeURIComponent(JSON.stringify({
+                entryId: sendOpts.retryTranscriptUserEntryId,
+                preserveModel: false,
+              }));
               const switched = await proc.request({ type: 'prompt', message: `/cindy-branch-switch ${payload}` });
               if (switched.success) {
                 invalidateDirectoryContext();
@@ -8272,6 +8356,7 @@ export class PiAgent extends BaseAgent {
               if (!switched.success || after.leafId !== branch.parentId) {
                 throw new TurnDispatchRejectedError('Pi retry branch navigation was not confirmed');
               }
+              await ensureActivePiRoute('branch');
               rejectIfCancelled(sendOpts, 'send');
               if (branch.requestTooLarge) {
                 try {
@@ -8307,6 +8392,19 @@ export class PiAgent extends BaseAgent {
               }
               if (!managedPackageRoute.accepted) {
                 await applyRequestedPlanMode();
+                rejectIfCancelled(sendOpts, 'send');
+              }
+              if (
+                !remote &&
+                !hostedGuest &&
+                !activeModelRequestControl &&
+                !managedPackageRoute.accepted &&
+                !managedExtensionCommand &&
+                !ctx.isStreaming &&
+                ctx.pendingHostTurnStartToken === null &&
+                ctx.finalAssistantStopReason === 'aborted'
+              ) {
+                await ensureActivePiRoute('abort');
                 rejectIfCancelled(sendOpts, 'send');
               }
               if (!managedPackageRoute.accepted && !managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())
@@ -8747,6 +8845,7 @@ export class PiAgent extends BaseAgent {
         runtimeCapabilityGeneration++;
         publishRuntimeCapabilities(undefined);
         runtimeCapabilityListeners.clear();
+        modelRouteReconciledListeners.clear();
         clearActiveTurnPermissionPolicy('session_closed', { dismissPending: true, surfaceLost: true });
         if (accountBoundary) accountBoundaryTeardown = true;
         await piSubagentResumeTail;
@@ -9055,12 +9154,16 @@ export class PiAgent extends BaseAgent {
             ...(label ? { label } : {}),
           }),
         );
-        const switched = await runExclusivePiRpc(() => {
+        const switched = await runExclusivePiRpc(async () => {
           beforeDispatch?.();
-          return proc.request(
+          const result = await proc.request(
             { type: 'prompt', message: `/cindy-branch-switch ${payload}` },
             { timeoutMs: PI_BRANCH_NAVIGATION_TIMEOUT_MS },
           );
+          if (result.success) {
+            await ensureActivePiRoute('branch');
+          }
+          return result;
         });
         if (!switched.success) {
           throw new Error(`pi branch navigation failed: ${switched.error ?? 'unknown'}`);

@@ -5256,3 +5256,58 @@ it('persists direct ghost-call disablement when mcp-sync omits the flag', async 
   mcpGateway.register(pi, { directGhostCall: JSON.parse(env.CINDY_PI_MCP_BRIDGE).directGhostCall });
   expect(registered).not.toContain('mcp__cindy__ghost_call');
 });
+
+it('restores the active model and thinking level when cindy-branch-switch navigates to an earlier branch', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf("pi.registerCommand('cindy-branch-switch'");
+  const end = source.indexOf('registerCindyHostedTools(', start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const compiled = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let handler: ((args: string, ctx: any) => Promise<void>) | undefined;
+  const setModel = vi.fn(async (model: any) => {
+    ctx.model = model;
+    return true;
+  });
+  const setThinkingLevel = vi.fn((level: string) => {
+    ctx.thinkingLevel = level;
+  });
+  const pi = {
+    registerCommand: (name: string, def: { handler: (args: string, ctx: any) => Promise<void> }) => {
+      if (name === 'cindy-branch-switch') handler = def.handler;
+    },
+    setModel,
+    setThinkingLevel,
+  };
+  runInNewContext(compiled, { pi });
+  expect(handler).toBeTypeOf('function');
+
+  const modelA = { provider: 'byom-a', id: 'model-a' };
+  const modelB = { provider: 'byom-b', id: 'model-b' };
+  const ctx: any = {
+    model: modelB,
+    thinkingLevel: 'high',
+    waitForIdle: vi.fn(async () => undefined),
+    navigateTree: vi.fn(async () => {
+      ctx.model = modelA;
+      ctx.thinkingLevel = 'low';
+      return { cancelled: false };
+    }),
+  };
+  await handler!(encodeURIComponent(JSON.stringify({ entryId: 'entry-1' })), ctx);
+  expect(setModel).toHaveBeenCalledTimes(1);
+  expect(setModel).toHaveBeenCalledWith(modelB);
+  expect(setThinkingLevel).toHaveBeenCalledTimes(1);
+  expect(setThinkingLevel).toHaveBeenCalledWith('high');
+  expect(ctx.model).toEqual(modelB);
+  expect(ctx.thinkingLevel).toBe('high');
+
+  setModel.mockClear();
+  setThinkingLevel.mockClear();
+  ctx.navigateTree = vi.fn(async () => ({ cancelled: false }));
+  await handler!(encodeURIComponent(JSON.stringify({ entryId: 'entry-2' })), ctx);
+  expect(setModel).not.toHaveBeenCalled();
+  expect(setThinkingLevel).not.toHaveBeenCalled();
+});
