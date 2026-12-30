@@ -98,6 +98,7 @@ describe('messageHandler !stop routing', () => {
       companionBotIdFor?: (botContextId: string) => string | null;
       companionLane?: ImChannelAdapter['companionLane'];
       channelToolScopeFor?: ImChannelAdapter['channelToolScopeFor'];
+      persistInboundUserMessageEarly?: ImTurnRunner['persistInboundUserMessageEarly'];
     } = {},
   ): void {
     stopActiveTurn = vi.fn(async () => ({ stopped: true, droppedQueued: 0 }));
@@ -141,6 +142,7 @@ describe('messageHandler !stop routing', () => {
       {
         stopActiveTurn,
         runAgentTurn,
+        persistInboundUserMessageEarly: options.persistInboundUserMessageEarly,
         ...(options.companionBotIdFor ? { companionBotIdFor: options.companionBotIdFor } : {}),
       } as unknown as ImTurnRunner,
     );
@@ -369,6 +371,50 @@ describe('messageHandler !stop routing', () => {
     expect(current).toBe(false);
     expect(runAgentTurn).not.toHaveBeenCalled();
     expect(sendText).not.toHaveBeenCalled();
+  });
+
+  it.each(['persistence', 'quoted attachments'])('drops voice on reconnect during %s', async phase => {
+    const voice = voiceEvent();
+    const started = deferred();
+    const release = deferred();
+    let current = true;
+    voice.feishuVoice!.current = () => current;
+    transcribe.mockResolvedValueOnce('会议记录');
+    const pause = async () => {
+      started.resolve();
+      await release.promise;
+      return null;
+    };
+    const prepare = vi.fn(phase === 'quoted attachments' ? pause : async () => null);
+    const scope = vi.fn(() => undefined);
+    wire(false, undefined, prepare, undefined, {
+      channel: 'feishu', channelToolScopeFor: scope,
+      persistInboundUserMessageEarly: phase === 'persistence' ? pause : undefined,
+    });
+    const work = deliver(voice);
+    await started.promise;
+    current = false;
+    release.resolve();
+    await work;
+    expect(prepare).toHaveBeenCalledTimes(phase === 'persistence' ? 0 : 1);
+    expect(scope).not.toHaveBeenCalled();
+    expect(runAgentTurn).not.toHaveBeenCalled();
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original voice binding through runner registration and provider start', async () => {
+    const voice = voiceEvent();
+    let current = true;
+    voice.feishuVoice!.current = () => current;
+    transcribe.mockResolvedValueOnce('会议记录');
+    await deliver(voice);
+    const turn = runAgentTurn.mock.calls[0][0];
+    expect(turn.isInputCurrent()).toBe(true);
+    turn.onInputRegistered();
+    await expect(turn.beforeProviderStart()).resolves.toBeUndefined();
+    current = false;
+    expect(turn.isInputCurrent()).toBe(false);
+    await expect(turn.beforeProviderStart()).rejects.toThrow('IM_INPUT_CANCELLED');
   });
 
   it('reports recognition failure without sharing diagnostics or starting a turn', async () => {

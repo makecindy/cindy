@@ -109,7 +109,10 @@ export function createMessageHandler(
     pending: PendingFeishuInput | undefined,
     stopTargets: PendingFeishuInput[],
   ): Promise<void> {
-    if (event.delivery?.isCancelled?.() || pending?.controller.signal.aborted) return;
+    const voice = event.feishuVoice;
+    const current = () => !pending?.controller.signal.aborted &&
+      (!voice || (isImAccountGenerationCurrent(accountGeneration) && voice.current()));
+    if (event.delivery?.isCancelled?.() || !current()) return;
     event.assertCurrent?.();
     log.info(
       `processOne sender=...${event.senderId.slice(-8)} chat=...${event.chatId.slice(-8)} ` +
@@ -329,12 +332,9 @@ export function createMessageHandler(
 
     if (channel === 'imessage' && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
 
-    if (event.feishuVoice) {
-      if (!pending) return;
+    if (voice) {
+      if (!pending || !current()) return;
       const { signal } = pending.controller;
-      const voice = event.feishuVoice;
-      const current = () => !signal.aborted && isImAccountGenerationCurrent(accountGeneration) && voice.current();
-      if (!current()) return;
       let stage = 'download';
       let text: string;
       try {
@@ -365,7 +365,14 @@ export function createMessageHandler(
         await im.sendText(event.senderId, imText('imBot.text.feishu.agent.voiceCommand'), { threadTs: event.scopeKey });
         return;
       }
-      event = { ...event, text };
+      const assertCurrent = event.assertCurrent;
+      event = {
+        ...event, text,
+        assertCurrent() {
+          assertCurrent?.();
+          if (!current()) throw new Error('IM_INPUT_CANCELLED');
+        },
+      };
     }
 
     const content = hasContent(event);
@@ -453,7 +460,7 @@ export function createMessageHandler(
     const requesterIsOwner = turnPermissionPolicy?.autoReviewContext
       ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
       : isCommandAuthorized(event);
-    if (pending?.controller.signal.aborted) return;
+    if (!current()) return;
     if (adapter.prepareAgentTurnText) {
       if (!adapter.queuedEmoji) handedOverAck = event.messageId ? ackProcessingEarly(im, event.messageId) : null;
       try {
@@ -478,6 +485,7 @@ export function createMessageHandler(
         const msg = err instanceof Error ? err.message : String(err);
         log.warn(`early user-message persist failed (non-fatal): ${msg}`);
       }
+      if (!current()) return;
       try {
         prepared = await adapter.prepareAgentTurnText(event);
       } catch (err) {
@@ -486,7 +494,7 @@ export function createMessageHandler(
       }
     }
     const channelNoteSource = await channelNoteSourcePromise;
-    if (pending?.controller.signal.aborted) return;
+    if (!current()) return;
     const messageOrigin = imMessageOriginFor(event, channelNoteSource);
     try {
       event.assertCurrent?.();
