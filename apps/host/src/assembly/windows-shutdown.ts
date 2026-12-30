@@ -251,10 +251,13 @@ export function attachHostWindowsShutdown(options: HostShutdownControllerOptions
     return closeFlight;
   };
 
+  const hasPendingShutdownWork = (): boolean =>
+    (drainFlight !== undefined && !drainSettled) || (recordCleanFlight !== undefined && !recordCleanSettled);
+
   const closeOrDeferUntilDrainSettled = async (): Promise<void> => {
     dispose();
     closeRequested = true;
-    if ((drainFlight && !drainSettled) || (recordCleanFlight && !recordCleanSettled)) return;
+    if (hasPendingShutdownWork()) return;
     await runCloseOnce();
   };
 
@@ -376,7 +379,7 @@ export function attachHostWindowsShutdown(options: HostShutdownControllerOptions
 
   const requestStop = (): Promise<void> => {
     if (stopFlight) return stopFlight;
-    if (!activeConfirmFlight && drainFlight && !drainSettled) {
+    if (!activeConfirmFlight && hasPendingShutdownWork()) {
       dispose();
       closeRequested = true;
       const err = drainPendingError(stopDrainTimedOut ? 'drain-timeout' : coordinator.lifecycle.failureReason());
@@ -392,7 +395,7 @@ export function attachHostWindowsShutdown(options: HostShutdownControllerOptions
           confirmFailure = result.failureReason;
         } catch (error) {
           reportErrorOnce(error);
-          if (drainFlight && !drainSettled) {
+          if (hasPendingShutdownWork()) {
             dispose();
             closeRequested = true;
             if (stopFlight === pendingStop) stopFlight = undefined;
@@ -401,7 +404,7 @@ export function attachHostWindowsShutdown(options: HostShutdownControllerOptions
           await runCloseOnce();
           return;
         }
-        if (drainFlight && !drainSettled) {
+        if (hasPendingShutdownWork()) {
           dispose();
           closeRequested = true;
           const err = drainPendingError(confirmFailure);
@@ -434,7 +437,7 @@ export function attachHostWindowsShutdown(options: HostShutdownControllerOptions
         }
       } catch (error) {
         reportErrorOnce(error);
-        if (drainFlight && !drainSettled) {
+        if (hasPendingShutdownWork()) {
           closeRequested = true;
           if (stopFlight === pendingStop) stopFlight = undefined;
           throw error;
@@ -510,7 +513,11 @@ export function attachHostWindowsShutdown(options: HostShutdownControllerOptions
 
 export interface ManagedHostStopOccupancy {
   readonly signal?: AbortSignal;
-  finishCleanShutdown(removeEndpoint?: () => void, assertCanPublish?: () => void): Promise<void>;
+  finishCleanShutdown(
+    removeEndpoint?: () => void,
+    assertCanPublish?: () => void,
+    onIntentionalBarrierRelease?: () => void,
+  ): Promise<void>;
   closeAfterShutdown(release: () => void): Promise<void>;
 }
 
@@ -538,7 +545,11 @@ export function createManagedHostStop(options: ManagedHostStopOptions): (() => v
     scheduleTimeout: options.scheduleTimeout,
     isBarrierCurrent: () => !options.profileOccupancy.signal?.aborted,
     drainHost: options.drain,
-    recordCleanExit: guard => options.profileOccupancy.finishCleanShutdown(options.removeEndpoint, guard.assertCanPublish),
+    recordCleanExit: guard => options.profileOccupancy.finishCleanShutdown(
+      options.removeEndpoint,
+      guard.assertCanPublish,
+      guard.markBarrierReleased,
+    ),
     closeHost: () => options.profileOccupancy.closeAfterShutdown(options.releaseService),
     onError: options.onError ?? ((error: unknown) => {
       console.error('cindy-host shutdown failed:', error instanceof Error ? error.message : String(error));

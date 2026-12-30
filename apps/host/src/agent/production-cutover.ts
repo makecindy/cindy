@@ -380,11 +380,16 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
           .run(snapshot.boot.boot, snapshot.retired.id, ledgerId(), fingerprint, JSON.stringify([...cohort]), id);
         checkpoint = { id, cohort };
       },
-      async finishClean(releaseLocks: () => void, assertCanPublish?: () => void) {
+      async finishClean(
+        releaseLocks: () => void,
+        assertCanPublish?: () => void,
+        onIntentionalBarrierRelease?: () => void,
+      ) {
         const exit = checkpoint;
         if (!exit) throw new AdmissionError('HANDOVER_UNVERIFIED');
         verifyReceipt();
         assertCanPublish?.();
+        onIntentionalBarrierRelease?.();
         await barrier.release();
         releaseLocks();
         const check = () => {
@@ -460,12 +465,20 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
     async drainClients(stopProxy: () => Promise<unknown>) {
       try { await stopProxy(); } finally { if (opening) await (await opening)(); }
     },
-    async finishCleanShutdown(removeEndpoint?: () => void, assertCanPublish?: () => void) {
+    async finishCleanShutdown(
+      removeEndpoint?: () => void,
+      assertCanPublish?: () => void,
+      onIntentionalBarrierRelease?: () => void,
+    ) {
       if (!cutover || !('checkpoint' in cutover) || cutover.signal.aborted) return;
       removeEndpoint?.();
       assertCanPublish?.();
       await cutover.checkpoint(assertCanPublish);
-      await cutover.finishClean(() => { try { occupancy.release(); } finally { releaseServiceLease(); } }, assertCanPublish);
+      await cutover.finishClean(
+        () => { try { occupancy.release(); } finally { releaseServiceLease(); } },
+        assertCanPublish,
+        onIntentionalBarrierRelease,
+      );
     },
     async closeAfterShutdown(release: () => void) {
       try { await cutover?.release(); } finally { release(); }

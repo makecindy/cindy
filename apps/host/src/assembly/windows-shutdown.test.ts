@@ -1111,3 +1111,52 @@ test('S14: source loss arriving while recordCleanExit is in flight waits for pub
   assert.equal(errors.length, 1);
   attachment.dispose();
 });
+
+test('S15: overlapping requestStop waits for in-flight recordCleanExit to settle before closing Host', async () => {
+  const ch = new MemoryShutdownIpcChannel();
+  const recordEntered = Promise.withResolvers<void>();
+  const releaseRecord = Promise.withResolvers<void>();
+  const closeDone = Promise.withResolvers<void>();
+  const events: string[] = [];
+
+  const attachment = attachHostWindowsShutdown({
+    source: createIpcWindowsShutdownSource(ch),
+    isBarrierCurrent: () => true,
+    async drainHost() {
+      events.push('drain');
+    },
+    async recordCleanExit(guard) {
+      events.push('record-enter');
+      recordEntered.resolve();
+      await releaseRecord.promise;
+      try {
+        guard.assertCanPublish();
+      } catch (error) {
+        events.push('record-aborted');
+        throw error;
+      }
+    },
+    closeHost() {
+      events.push('close');
+      closeDone.resolve();
+    },
+    onError() {},
+  });
+
+  await ch.emitAndAwaitAck({ type: 'query', queryId: 'q-stop-race', endsSession: false }, 'r-q-sr', 'S15-q');
+  const confirmAckP = ch.waitAck('r-c-sr');
+  ch.emit('message', { type: 'confirm', queryId: 'q-stop-race', replyId: 'r-c-sr' });
+  await boundedWait(recordEntered.promise, 'S15-record-enter');
+
+  const stopP = attachment.requestStop();
+  await ch.emitAndAwaitAck({ type: 'source-closed' }, 'r-loss-sr', 'S15-loss');
+  await assert.rejects(() => stopP, /WINDOWS_SHUTDOWN_DRAIN_PENDING/);
+  await tick();
+  assert.equal(events.includes('close'), false);
+
+  releaseRecord.resolve();
+  await boundedWait(confirmAckP, 'S15-confirm');
+  await boundedWait(closeDone.promise, 'S15-close');
+  assert.deepEqual(events, ['drain', 'record-enter', 'record-aborted', 'close']);
+  attachment.dispose();
+});

@@ -19,6 +19,7 @@ import { acquireDesktopStartupBarrier, captureSingletonLock } from './platform-s
 import { openRebootWitness } from './reboot-witness.js';
 import { prepareRetirementCutover } from './retirement-coordinator.js';
 import { admitHostProfile } from './handover-admission.js';
+import { createManagedHostStop } from '../assembly/windows-shutdown.js';
 import { captureCutoverStartup, startHostProfileCutover, openProductionCutover, listenForCutoverClient, monitorOriginalRegistration } from './production-cutover.js';
 
 test('only the current Host holding this physical profile authorizes the separate client singleton', async t => {
@@ -639,5 +640,58 @@ test('checkpoint re-checks assertCanPublish after inventory await before inserti
   const rebootDb = new DatabaseSync(join(profile, 'handover-reboot.sqlite'), { readOnly: true });
   try {
     assert.equal(rebootDb.prepare('SELECT COUNT(*) AS n FROM clean_exit').get()?.n, 0);
+  } finally { rebootDb.close(); }
+});
+
+test('macOS managed host stop writes clean_exit revision even though finishClean intentionally releases the startup barrier', {
+  skip: process.platform !== 'darwin', timeout: 20_000,
+}, async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'macos-managed-clean-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const profile = join(root, 'profile');
+  const drizzle = join(root, 'drizzle');
+  mkdirSync(profile);
+  mkdirSync(drizzle);
+  await writeFile(join(drizzle, '0000_fixture.sql'), 'SELECT 1');
+  await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+  const snapshot = await captureCutoverStartup(profile, true);
+  assert.ok(snapshot && !('linux' in snapshot));
+  const inventory = new Map([[process.pid, snapshot.before.get(process.pid)!]]);
+  const open = async (startup: typeof snapshot) => (await openProductionCutover(profile, startup, async () => {
+    const lock = new AbortController();
+    return { signal: lock.signal, assertCurrent: () => lock.signal.throwIfAborted(), async release() { lock.abort(); } };
+  }, async () => inventory))!;
+  const prior = await open(snapshot);
+  try { await assert.rejects(admitHostProfile(profile, drizzle, prior.cutover), { code: 'WRITER_RESTART_REQUIRED' }); }
+  finally { await prior.release(); }
+  const boot = { ...snapshot.boot, boot: 'darwin:' + randomUUID() };
+  const live = await open({ ...snapshot, boot, quietSinceBoot: true, revision: String(lstatSync(profile, { bigint: true }).ctimeNs) });
+  const occupancy = await admitHostProfile(profile, drizzle, live.cutover);
+  const errors: unknown[] = [];
+  const stop = createManagedHostStop({
+    profileOccupancy: {
+      signal: live.signal,
+      async finishCleanShutdown(removeEndpoint, assertCanPublish, onIntentionalBarrierRelease) {
+        removeEndpoint?.();
+        assertCanPublish?.();
+        await live.checkpoint(assertCanPublish);
+        await live.finishClean(() => occupancy.release(), assertCanPublish, onIntentionalBarrierRelease);
+      },
+      async closeAfterShutdown(release) {
+        try { await live.release(); } finally { release(); }
+      },
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async drain() {},
+    onError(error) { errors.push(error); },
+  });
+  await stop.attachment.requestStop();
+  assert.deepEqual(errors, []);
+  const rebootDb = new DatabaseSync(join(profile, 'handover-reboot.sqlite'), { readOnly: true });
+  try {
+    const row = rebootDb.prepare('SELECT revision FROM clean_exit WHERE id=1').get() as { revision?: string | null } | undefined;
+    assert.equal(typeof row?.revision, 'string');
+    assert.ok((row?.revision?.length ?? 0) > 0);
   } finally { rebootDb.close(); }
 });

@@ -22,6 +22,7 @@ export interface WindowsShutdownCommitGuard {
   remainingBudgetMs(nowMs?: number): number;
   isCurrent(nowMs?: number): boolean;
   assertCanPublish(nowMs?: number): void;
+  markBarrierReleased?(): void;
 }
 
 export interface WindowsShutdownDispatchResult {
@@ -209,6 +210,7 @@ export function createWindowsShutdownLifecycle(ports: WindowsShutdownLifecyclePo
 
       drainFlight = new Promise<boolean>(resolve => {
         let settled = false;
+        let barrierReleasedIntentionally = false;
         let cancelTimer: (() => void) | undefined;
         const finish = (ok: boolean, reason?: WindowsShutdownFailureReason) => {
           if (settled) return;
@@ -219,7 +221,7 @@ export function createWindowsShutdownLifecycle(ports: WindowsShutdownLifecyclePo
           cancelTimer = undefined;
           cancel?.();
           if (ok && !sourceLossLatched && !postQuerySourceLossLatched &&
-              boundGeneration === generationCounter && ports.isBarrierCurrent()) {
+              boundGeneration === generationCounter && (barrierReleasedIntentionally || ports.isBarrierCurrent())) {
             current = 'drained';
             failure = null;
             resolve(true);
@@ -242,7 +244,7 @@ export function createWindowsShutdownLifecycle(ports: WindowsShutdownLifecyclePo
           }
           if (sourceLossLatched || postQuerySourceLossLatched) return 'source-lost';
           if (remainingBudgetMs(nowMs) <= 0) return 'drain-timeout';
-          if (!ports.isBarrierCurrent()) return 'barrier-aborted';
+          if (!barrierReleasedIntentionally && !ports.isBarrierCurrent()) return 'barrier-aborted';
           return null;
         };
 
@@ -259,6 +261,14 @@ export function createWindowsShutdownLifecycle(ports: WindowsShutdownLifecyclePo
               finish(false, reason);
               throw new Error(`WINDOWS_SHUTDOWN_COMMIT_ABORTED:${reason}`);
             }
+          },
+          markBarrierReleased() {
+            const reason = failureForGuard();
+            if (reason !== null) {
+              finish(false, reason);
+              throw new Error(`WINDOWS_SHUTDOWN_COMMIT_ABORTED:${reason}`);
+            }
+            barrierReleasedIntentionally = true;
           },
         };
 
@@ -399,8 +409,24 @@ export function createWindowsShutdownCoordinator(ports: WindowsShutdownLifecycle
     createHostStopCommitGuard(): WindowsShutdownCommitGuard {
       const boundGeneration = lifecycle.sourceGeneration();
       const deadlineMs = clock() + ports.drainTimeoutMs;
-      const isCurrent = (): boolean =>
-        boundGeneration === lifecycle.sourceGeneration() && shouldAllowCleanExitForHostStop();
+      let barrierReleasedIntentionally = false;
+      const isCurrent = (): boolean => {
+        if (boundGeneration !== lifecycle.sourceGeneration()) return false;
+        if (lifecycle.isSourceLossLatched() || lifecycle.isPostQuerySourceLossLatched()) return false;
+        if (!sessionEndConfirmed && lifecycle.phase() === 'running' && lifecycle.failureReason() === null) {
+          return barrierReleasedIntentionally || ports.isBarrierCurrent();
+        }
+        return lifecycle.phase() === 'drained' && (barrierReleasedIntentionally || ports.isBarrierCurrent());
+      };
+      const assertCanPublish = (): void => {
+        if (!isCurrent()) {
+          const reason = lifecycle.failureReason()
+            ?? (lifecycle.isSourceLossLatched() || lifecycle.isPostQuerySourceLossLatched()
+              ? 'source-lost'
+              : 'barrier-aborted');
+          throw new Error(`WINDOWS_SHUTDOWN_COMMIT_ABORTED:${reason}`);
+        }
+      };
       return {
         roundId: 0,
         sourceGeneration: boundGeneration,
@@ -412,14 +438,10 @@ export function createWindowsShutdownCoordinator(ports: WindowsShutdownLifecycle
           return left > 0 ? left : 0;
         },
         isCurrent,
-        assertCanPublish() {
-          if (!isCurrent()) {
-            const reason = lifecycle.failureReason()
-              ?? (lifecycle.isSourceLossLatched() || lifecycle.isPostQuerySourceLossLatched()
-                ? 'source-lost'
-                : 'barrier-aborted');
-            throw new Error(`WINDOWS_SHUTDOWN_COMMIT_ABORTED:${reason}`);
-          }
+        assertCanPublish,
+        markBarrierReleased() {
+          assertCanPublish();
+          barrierReleasedIntentionally = true;
         },
       };
     },
