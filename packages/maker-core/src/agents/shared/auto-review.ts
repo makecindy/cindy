@@ -3841,22 +3841,29 @@ function endsWithTokens(tokens: readonly string[], tail: readonly string[]): boo
   return offset >= 0 && tail.every((token, index) => token === tokens[offset + index]);
 }
 
+const QUOTED_SHELL_SPAN = /\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g;
+
 function quotedShellText(word: string): string | undefined {
   const single = /^'([^']*)'$/.exec(word)?.[1];
   const text = single ?? /^"((?:[^"\\$`]|\\[\s\S])*)"$/.exec(word)?.[1]?.replace(/\\([$`"\\])/g, '$1');
-  return text === undefined || /[#\n]/.test(text) ? undefined : text;
+  return text === undefined || text.includes('\n') || text.includes("$'") || text.replace(QUOTED_SHELL_SPAN, '').includes('#')
+    ? undefined
+    : text;
 }
 
 const LITERAL_TEXT = /\\[\s\S]|(?<!\$)'[^']*'|(?<!\$)"(?:[^"\\$`]|\\[\s\S])*"/g;
 
 function expansionsAreInputs(segment: string, commandTokens: readonly string[]): boolean {
-  const words = segment.replace(/(?:\s+[)}]+)+\s*$/, '').match(SHELL_WORDS) ?? [];
-  const start = words.length - commandTokens.length + 1;
-  const count = argumentsBeforeInputs(executableName(commandTokens[0]!), commandTokens.slice(1));
+  const cleaned = stripSafeOutputRedirections(segment);
+  const tokens = cleaned === segment ? commandTokens : unwrapCommand(tokenize(cleaned)).tokens;
+  if (executableName(tokens[0] ?? '') !== executableName(commandTokens[0] ?? '')) return false;
+  const words = cleaned.replace(/(?:\s+[)}]+)+\s*$/, '').match(SHELL_WORDS) ?? [];
+  const start = words.length - tokens.length + 1;
+  const count = argumentsBeforeInputs(executableName(tokens[0]!), tokens.slice(1));
   if (start < 1 || count === null) return false;
   const before = words.slice(0, start + count);
   return before.every((word) => !/[$`*?[{<>]/.test(word.replace(LITERAL_TEXT, '')))
-    && before.slice(start).every((word, index) => tokenize(word)[0] === commandTokens[index + 1]);
+    && before.slice(start).every((word, index) => tokenize(word)[0] === tokens[index + 1]);
 }
 
 function withoutLeadingAssignments(segment: string): string {
@@ -4006,6 +4013,21 @@ function argumentsMayGainOptions(segment: string, commandTokens: readonly string
 
 type RescannedText = { text: string; exact: boolean };
 
+function segmentInvokesRescanningWrapper(segment: string): boolean {
+  let current = stripShellControlTokens(tokenize(segment));
+  for (let depth = 0; depth < MAX_WRAPPER_UNWRAP_DEPTH; depth += 1) {
+    const start = current.findIndex((token) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token));
+    const head = current[start] ?? '';
+    const wrapper = executableName(head.replace(/\\/g, ''));
+    if (RESCANNING_WRAPPERS.has(wrapper) || EXPANDABLE_TEXT.test(head)) return true;
+    if (!COMMAND_WRAPPERS.has(wrapper)) return false;
+    const next = unwrapCommand(current, undefined, false, 1);
+    if (next.wrapperExpands || next.wrapperUnresolved) return true;
+    current = next.tokens;
+  }
+  return true;
+}
+
 function textRescannedByShell(
   segment: string,
   rawTokens: readonly string[],
@@ -4029,8 +4051,8 @@ function textRescannedByShell(
   const text = sources.length === 1 && texts === 1 && !joinsArguments
     ? quotedShellText(sources[0]!.replace(COMMAND_OPTION_PREFIX, ''))
     : undefined;
-  const wrapsLaterCommand = /[;&|]/.test(text ?? '')
-    && tokenize(text ?? '').some((token) => RESCANNING_WRAPPERS.has(executableName(token)));
+  const parts = text === undefined ? [] : splitTopLevelSegments(text);
+  const wrapsLaterCommand = parts.length > 1 && parts.some(segmentInvokesRescanningWrapper);
   return text !== undefined && !wrapsLaterCommand
     ? { text, exact: true }
     : { text: commandTokens.join(' ').replace(/['"\\]/g, ''), exact: false };

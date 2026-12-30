@@ -369,6 +369,71 @@ describe('here-string 操作数不参与命令行参数展开检查', () => {
   });
 });
 
+describe('引号内字面量与无害重定向位置不引起多余送审', () => {
+  it.each([
+    `flock /dev/null -c 'rg "#TODO" "./$DIR"'`,
+    `watch 'rg "#TODO" "./$DIR"'`,
+    `watch 'sed -n "s#a#b#" "./$FILE"'`,
+    `flock /dev/null -c "rg '#TODO' './\\$DIR'"`,
+    `watch 'sort \\# "$FILE"'`,
+    `flock /dev/null -c 'rg -e "watch" -e "foo|bar" "./$DIR"'`,
+    `watch 'rg -e "flock" -e "a;b" "./$DIR"'`,
+    `flock /dev/null -c 'rg -e "watch" "./$DIR" | cat'`,
+    'timeout 5 sort 2>/dev/null -- $FILE',
+    "watch 'sort 2>/dev/null -- $FILE'",
+  ])('%s 保持直接放行', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).toBe('auto-approve');
+  });
+
+  it.each([
+    'sort 2>/dev/null -- $FILE',
+    'sort 2> /dev/null -- $FILE',
+    'sort 2>&1 -- $FILE',
+    'sort -r 2>/dev/null -- $FILE',
+    'sed -n 1p 2>/dev/null -- $f',
+  ])('%s 的 -- 前无害重定向两处入口均放行', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).toBe('auto-approve');
+    expect(isReadOnlyShellInspectionCommand(command, roots, opts)).toBe(true);
+  });
+
+  it.each([
+    `watch 'rg "#TODO" $DIR'`,
+    `watch 'rg "#TODO" "./$DIR" # comment'`,
+    `watch 'sort "unclosed # $FILE'`,
+    `watch 'sort "\\\\"# $FILE"'`,
+    `watch 'sort \\\\# "$FILE"'`,
+    `watch "sort \\"#$FILE\\""`,
+    `watch 'sort "#$(pwd)"'`,
+    "watch 'sort \"#a\nb\" \"$FILE\"'",
+    `flock /dev/null -c 'rg -e "watch" -e "foo|bar" $DIR'`,
+    `watch 'sort a.txt; timeout 5 watch sort "$FILE"'`,
+    `watch 'sort a.txt; (LC_ALL=C flock lock.txt -c "sort $FILE")'`,
+    `watch 'sort a.txt && sg staff sort "$FILE"'`,
+    `watch 'sort a.txt | /usr/bin/watch sort "$FILE"'`,
+    `watch 'sort a.txt; \\watch sort "$FILE"'`,
+    `watch 'sort a.txt; env $X watch sort "$FILE"'`,
+    'flock 2>/dev/null lock.txt sort -- $FILE',
+    "watch 'sort -k 2>/dev/null -- $FILE'",
+    'watch sort 2>/dev/null -- $FILE',
+  ])('%s 含未引用注释、后续包装命令或危险写法时仍送审', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).toBe('prompt');
+  });
+
+  it.each([
+    'sort -k 2> /dev/null -- $FILE',
+    'sort 2>/dev/null -k -- $FILE',
+    'sort 2>/tmp/out -- $FILE',
+    'sort 2>/dev/null $OTHER -- $FILE',
+    'sed -n 2>/dev/null -- $p in.txt',
+    'sed 2>/dev/null -- $p in.txt',
+    'awk 2>/dev/null $p in.txt',
+    'uniq 2>/dev/null -- $FILE',
+  ])('%s 含不安全选项或重定向时两处入口均送审', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).not.toBe('auto-approve');
+    expect(isReadOnlyShellInspectionCommand(command, roots, opts)).toBe(false);
+  });
+});
+
 describe('参数展开不会多出选项时保持直接放行', () => {
   it.each([
     'ls "$HOME/x"', 'cat "$FILE"', 'ls $HOME/x', 'grep foo $HOME/a.txt', 'cat $FILE', 'grep $PATTERN notes.txt',
