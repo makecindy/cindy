@@ -236,7 +236,19 @@ describe('import completion notifications without an import page', () => {
       : run(async () => true, () => true));
     const job = await startImport(['a', 'b', 'c', 'd'].map(id => source(id, true, false, path.resolve('missing-project', id))));
     await done.promise;
-    expect(job.items.map(item => item.issue)).toEqual(['directory-unconfirmed', null, null, null]);
+    expect(job.items.map(item => [item.status, item.issue])).toEqual([
+      ['action', 'directory-unconfirmed'], ['ready', null], ['ready', null], ['ready', null],
+    ]);
+  });
+
+  it('keeps importing in the last worker after the other one fails unexpectedly', async () => {
+    const failed = deferred();
+    let workers = 0;
+    h.runWorker.mockImplementation(run => workers++ === 0
+      ? run(async () => true, () => { throw new Error('worker failed'); }).finally(failed.resolve)
+      : run(async () => { await failed.promise; return true; }, () => false));
+    const job = await startImport(['a', 'b', 'c', 'd'].map(id => source(id, true, false, path.resolve('missing-project', id))));
+    await vi.waitFor(() => expect(job.items.map(item => item.status)).toEqual(['ready', 'ready', 'ready', 'ready']));
   });
 
   it('still notifies for successful tasks when the rest of the batch is cancelled', async () => {

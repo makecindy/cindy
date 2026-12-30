@@ -346,3 +346,15 @@ it('confirms the remaining folders with the healthy helper when the other never 
   const { value } = await elapsed(() => scanImportSources());
   expect(value.candidates.map(c => c.missingDir)).toEqual([null, false, false, false, false, false]);
 });
+
+it('counts the time spent creating helpers that fail to launch', async () => {
+  vi.useFakeTimers();
+  folders(40);
+  const fork = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
+    vi.advanceTimersByTime(3000);
+    throw new Error('launch failed');
+  });
+  const { value } = await elapsed(() => scanImportSources());
+  expect(value.candidates.map(c => c.missingDir)).toEqual(Array(40).fill(null));
+  expect(fork).toHaveBeenCalledTimes(4);
+});

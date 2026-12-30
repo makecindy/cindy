@@ -595,13 +595,14 @@ async function runJob(job: Job): Promise<void> {
       directories.set(cwd, pending);
       return pending;
     };
-    for (let key = queue.shift(); key; key = queue.shift()) {
-      if (signal.aborted || !importAdmitted(job)) return;
-      await importOne(job, key, sources.get(key)!, checkDirectory);
-      if (activeWorkers > 1 && !available()) {
-        activeWorkers -= 1;
-        return;
+    try {
+      for (let key = queue.shift(); key; key = queue.shift()) {
+        if (signal.aborted || !importAdmitted(job)) return;
+        await importOne(job, key, sources.get(key)!, checkDirectory);
+        if (activeWorkers > 1 && !available()) return;
       }
+    } finally {
+      activeWorkers -= 1;
     }
   }));
   const settled = await Promise.allSettled(workers);

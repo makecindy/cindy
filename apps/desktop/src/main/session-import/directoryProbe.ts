@@ -71,6 +71,13 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
     if (childFailed) await closeChild();
     if (signal?.aborted || !available()) return null;
     let partial: ProbeResponse<Request> | null = null;
+    const requestedAt = performance.now();
+    let coldStart = !child || !childReady;
+    const endColdStart = () => {
+      if (coldStart) startBudget.endWait();
+      coldStart = false;
+    };
+    if (coldStart) startBudget.beginWait();
     try {
       try {
         child ??= startChild();
@@ -80,12 +87,6 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
       }
       const current = child;
       return await new Promise<ProbeResponse<Request> | null>((resolve, reject) => {
-        const requestedAt = performance.now();
-        let coldStart = !childReady;
-        const endColdStart = () => {
-          if (coldStart) startBudget.endWait();
-          coldStart = false;
-        };
         const finish = () => {
           clearTimeout(timer);
           endColdStart();
@@ -126,7 +127,6 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
           failed();
         };
         let timer = setTimeout(startTimedOut, coldStart ? startBudget.remainingMs : DIRECTORY_TIMEOUT_MS);
-        if (coldStart) startBudget.beginWait();
         interrupt = failed;
         current.once('error', failed);
         current.once('exit', failed);
@@ -139,6 +139,7 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
         }
       });
     } catch {
+      endColdStart();
       await closeChild();
       return partial;
     }
