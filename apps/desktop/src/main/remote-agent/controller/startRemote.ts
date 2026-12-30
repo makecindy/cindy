@@ -1558,7 +1558,7 @@ async function prepareAndStartRemoteAgentSession(
       .catch(() => undefined);
     requireOpen();
     const managedSkillDigests = caps.managedSkills
-      ? (skipSkillCache ? {} : caps.managedSkills.digests)
+      ? caps.managedSkills.digests
       : undefined;
     const collectedPersonal = await timing
       .measure(

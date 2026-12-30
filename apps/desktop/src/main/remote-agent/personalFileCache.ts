@@ -410,8 +410,13 @@ export function createRemoteSkillCache(cacheRoot: string, now: () => number = Da
               ]
             : []);
           const writtenBlobs: string[] = [];
-          const rollbackIfRevoked = async (): Promise<boolean> => {
-            if (canPersist()) return false;
+          let ownerIndexWritten = existing !== null && existing.controller === controller;
+          const ensureOwnerIndex = async (): Promise<void> => {
+            if (ownerIndexWritten) return;
+            await writeAtomicJsonFile(indexPath(scopeDir), JSON.stringify(emptyIndex(controller)));
+            ownerIndexWritten = true;
+          };
+          const rollbackWritten = async (): Promise<void> => {
             if (!existing) {
               await fsp.rm(path.join(cacheRoot, scopeDir), { recursive: true, force: true }).catch(() => undefined);
             } else {
@@ -419,89 +424,100 @@ export function createRemoteSkillCache(cacheRoot: string, now: () => number = Da
                 await fsp.rm(file, { force: true }).catch(() => undefined);
               }
             }
+          };
+          const rollbackIfRevoked = async (): Promise<boolean> => {
+            if (canPersist()) return false;
+            await rollbackWritten();
             return true;
           };
           const timestamp = now();
           let dirty = false;
 
-          for (const key of input.usedPersonalKeys ?? []) {
-            const entry = index.personal[key];
-            if (entry && entry.usedAt !== timestamp) {
-              entry.usedAt = timestamp;
-              dirty = true;
+          try {
+            for (const key of input.usedPersonalKeys ?? []) {
+              const entry = index.personal[key];
+              if (entry && entry.usedAt !== timestamp) {
+                entry.usedAt = timestamp;
+                dirty = true;
+              }
             }
-          }
-          for (const command of input.usedManagedCommands ?? []) {
-            const entry = index.managed[command];
-            if (entry && entry.usedAt !== timestamp) {
-              entry.usedAt = timestamp;
-              dirty = true;
+            for (const command of input.usedManagedCommands ?? []) {
+              const entry = index.managed[command];
+              if (entry && entry.usedAt !== timestamp) {
+                entry.usedAt = timestamp;
+                dirty = true;
+              }
             }
-          }
 
-          const { bundles } = groupPersonalFilesByBundle(input.personalFiles);
-          for (const [key, group] of bundles) {
-            if (await rollbackIfRevoked()) return;
-            const bytes = group.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
-            if (bytes > MAX_CACHE_BYTES_PER_CONTROLLER) continue;
-            const digest = computePersonalBundleDigest(group);
-            const prev = index.personal[key];
-            if (prev?.digest === digest && await readValidPersonalBlob(scopeDir, key, digest)) {
-              prev.usedAt = timestamp;
-              dirty = true;
-              continue;
-            }
-            if (await rollbackIfRevoked()) return;
-            const target = blobPath(scopeDir, 'p', digest);
-            await writeAtomicJsonFile(target, JSON.stringify(group));
-            if (!existingBlobs.has(path.basename(target))) writtenBlobs.push(target);
-            index.personal[key] = { digest, bytes, usedAt: timestamp };
-            dirty = true;
-          }
-
-          if (input.managedSkills?.length && input.managedFiles?.length) {
-            const filesByDir = new Map<string, RemoteAgentWireFile[]>();
-            for (const file of input.managedFiles) {
-              const skill = input.managedSkills.find((item) => !item.reuse && item.digest && file.path.startsWith(`${item.dir}/`));
-              if (!skill) continue;
-              const list = filesByDir.get(skill.dir);
-              if (list) list.push(file);
-              else filesByDir.set(skill.dir, [file]);
-            }
-            for (const skill of input.managedSkills) {
+            const { bundles } = groupPersonalFilesByBundle(input.personalFiles);
+            for (const [key, group] of bundles) {
               if (await rollbackIfRevoked()) return;
-              if (skill.reuse || !skill.digest || !SHA256_HEX.test(skill.digest)) continue;
-              const group = filesByDir.get(skill.dir);
-              if (!group?.length) continue;
-              if (computeManagedFilesDigest(skill.dir, group) !== skill.digest) continue;
               const bytes = group.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
               if (bytes > MAX_CACHE_BYTES_PER_CONTROLLER) continue;
-              const prev = index.managed[skill.command];
-              if (prev?.digest === skill.digest && await readValidManagedBlob(scopeDir, skill.digest)) {
+              const digest = computePersonalBundleDigest(group);
+              const prev = index.personal[key];
+              if (prev?.digest === digest && await readValidPersonalBlob(scopeDir, key, digest)) {
                 prev.usedAt = timestamp;
                 dirty = true;
                 continue;
               }
               if (await rollbackIfRevoked()) return;
-              const prefix = `${skill.dir}/`;
-              const relativeFiles: StoredBlobFile[] = group.map((file) => ({
-                path: file.path.slice(prefix.length),
-                data: file.data,
-              }));
-              const target = blobPath(scopeDir, 'm', skill.digest);
-              await writeAtomicJsonFile(target, JSON.stringify(relativeFiles));
+              await ensureOwnerIndex();
+              const target = blobPath(scopeDir, 'p', digest);
+              await writeAtomicJsonFile(target, JSON.stringify(group));
               if (!existingBlobs.has(path.basename(target))) writtenBlobs.push(target);
-              index.managed[skill.command] = { digest: skill.digest, bytes, usedAt: timestamp };
+              index.personal[key] = { digest, bytes, usedAt: timestamp };
               dirty = true;
             }
-          }
 
-          if (await rollbackIfRevoked()) return;
-          if (dirty) {
-            await saveIndexAndPrune(scopeDir, index);
-            if (!canPersist() && !existing) {
-              await fsp.rm(path.join(cacheRoot, scopeDir), { recursive: true, force: true }).catch(() => undefined);
+            if (input.managedSkills?.length && input.managedFiles?.length) {
+              const filesByDir = new Map<string, RemoteAgentWireFile[]>();
+              for (const file of input.managedFiles) {
+                const skill = input.managedSkills.find((item) => !item.reuse && item.digest && file.path.startsWith(`${item.dir}/`));
+                if (!skill) continue;
+                const list = filesByDir.get(skill.dir);
+                if (list) list.push(file);
+                else filesByDir.set(skill.dir, [file]);
+              }
+              for (const skill of input.managedSkills) {
+                if (await rollbackIfRevoked()) return;
+                if (skill.reuse || !skill.digest || !SHA256_HEX.test(skill.digest)) continue;
+                const group = filesByDir.get(skill.dir);
+                if (!group?.length) continue;
+                if (computeManagedFilesDigest(skill.dir, group) !== skill.digest) continue;
+                const bytes = group.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
+                if (bytes > MAX_CACHE_BYTES_PER_CONTROLLER) continue;
+                const prev = index.managed[skill.command];
+                if (prev?.digest === skill.digest && await readValidManagedBlob(scopeDir, skill.digest)) {
+                  prev.usedAt = timestamp;
+                  dirty = true;
+                  continue;
+                }
+                if (await rollbackIfRevoked()) return;
+                await ensureOwnerIndex();
+                const prefix = `${skill.dir}/`;
+                const relativeFiles: StoredBlobFile[] = group.map((file) => ({
+                  path: file.path.slice(prefix.length),
+                  data: file.data,
+                }));
+                const target = blobPath(scopeDir, 'm', skill.digest);
+                await writeAtomicJsonFile(target, JSON.stringify(relativeFiles));
+                if (!existingBlobs.has(path.basename(target))) writtenBlobs.push(target);
+                index.managed[skill.command] = { digest: skill.digest, bytes, usedAt: timestamp };
+                dirty = true;
+              }
             }
+
+            if (await rollbackIfRevoked()) return;
+            if (dirty) {
+              await saveIndexAndPrune(scopeDir, index);
+              if (!canPersist() && !existing) {
+                await rollbackWritten();
+              }
+            }
+          } catch (error) {
+            await rollbackWritten();
+            throw error;
           }
         });
       } finally {

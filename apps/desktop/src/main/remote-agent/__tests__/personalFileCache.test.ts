@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 import { providerShareGuestPeer, type RemoteAgentRequest } from '@cindy/device-link';
 import type { AgentEvent, AgentSessionHandle } from '@cindy/maker-core';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectPersonalConfig, collectProjectInstructionFiles } from '../controller/projectFiles';
 import { startRemoteAgentSession } from '../controller/startRemote';
@@ -660,6 +661,114 @@ describe('remote-agent personal and managed skill cache', () => {
       expect(unhandled).toEqual([]);
     } finally {
       process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('persists controller ownership before writing blobs and rolls back failed initial index commits so cleanup stays complete', async () => {
+    const cacheRoot = path.join(root, 'enospc-cache');
+    const cache = createRemoteSkillCache(cacheRoot);
+    const personalFiles = [{ path: '.claude/skills/private/SKILL.md', data: Buffer.from('private payload').toString('base64') }];
+    const realRename = fsp.rename.bind(fsp);
+    let indexRenames = 0;
+    const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (String(newPath).endsWith(`${path.sep}index.json`)) {
+        indexRenames += 1;
+        if (indexRenames === 2) {
+          const err = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+          throw err;
+        }
+      }
+      return realRename(oldPath, newPath);
+    });
+    try {
+      await expect(cache.store('scope-enospc', 'guest-enospc', { personalFiles })).rejects.toThrow('no space left on device');
+      expect(indexRenames).toBe(2);
+      expect(fs.existsSync(path.join(cacheRoot, 'scope-enospc'))).toBe(false);
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    const indexOrder: string[] = [];
+    const orderSpy = vi.spyOn(fsp, 'rename').mockImplementation(async (oldPath, newPath) => {
+      indexOrder.push(path.basename(String(newPath)));
+      return realRename(oldPath, newPath);
+    });
+    try {
+      await cache.store('scope-order', 'guest-order', { personalFiles });
+      expect(indexOrder[0]).toBe('index.json');
+      expect(indexOrder[1]?.startsWith('p-')).toBe(true);
+      await cache.purgeMatching((controller) => controller === 'guest-order', true);
+      expect(fs.existsSync(path.join(cacheRoot, 'scope-order'))).toBe(false);
+    } finally {
+      orderSpy.mockRestore();
+    }
+  });
+
+  it('preserves host-installed managed skill digests during cache-miss fallback so large cached skills are not dropped', async () => {
+    const home = path.join(root, 'home-installed');
+    const project = path.join(root, 'project-installed');
+    const runsRoot = path.join(root, 'runs-installed');
+    const installedDir = path.join(root, 'managed-installed', 'cindy-installed');
+    const cachedOnlyDir = path.join(root, 'managed-installed', 'cindy-cached');
+    write(path.join(project, 'README.md'), 'hello');
+    write(path.join(installedDir, 'SKILL.md'), 'host installed skill');
+    write(path.join(cachedOnlyDir, 'SKILL.md'), 'cached only skill');
+    const chunk = Buffer.alloc(500 * 1024, 0x62);
+    for (let i = 0; i < 20; i += 1) {
+      fs.writeFileSync(path.join(installedDir, `i-${i}.bin`), chunk);
+      fs.writeFileSync(path.join(cachedOnlyDir, `c-${i}.bin`), chunk);
+    }
+
+    const observed: string[][] = [];
+    const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
+      runsRoot,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        observed.push(fs.readdirSync(path.join(input.shadowDir, '.agents/skills')).sort());
+        return idleHandle(input);
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      managedSkills: async () => [{ command: 'cindy:installed', dir: installedDir }],
+    });
+
+    const openOnce = async (sessionId: string) => {
+      const handle = await startRemoteAgentSession(
+        'codex',
+        { sessionId, workingDir: project, model: 'gpt-5' },
+        {
+          ...baseStartDeps(project, home, (args) => host.handle('controller-installed', args[0] as RemoteAgentRequest)),
+          collectPersonal: (kind, projectFiles, extra) =>
+            collectPersonalConfig(kind, projectFiles, {
+              env: {},
+              home,
+              managedSkills: [
+                { command: 'cindy:installed', dir: installedDir },
+                { command: 'cindy:cached', dir: cachedOnlyDir },
+              ],
+              ...(extra?.managedSkillDigests ? { agentDigests: extra.managedSkillDigests } : {}),
+            }),
+        },
+      );
+      await handle.close();
+    };
+
+    try {
+      await openOnce('installed-1');
+      const [scopeDir] = fs.readdirSync(path.join(runsRoot, 'skill-cache'));
+      const blobsDir = path.join(runsRoot, 'skill-cache', scopeDir!, 'blobs');
+      for (const name of fs.readdirSync(blobsDir)) {
+        if (name.startsWith('m-')) fs.rmSync(path.join(blobsDir, name));
+      }
+
+      await openOnce('installed-2');
+      expect(observed[0]?.some((name) => name.startsWith('cindy-installed'))).toBe(true);
+      expect(observed[0]?.some((name) => name.startsWith('cindy-cached'))).toBe(true);
+      expect(observed[1]).toEqual(observed[0]);
+    } finally {
+      await host.dispose();
     }
   });
 });
