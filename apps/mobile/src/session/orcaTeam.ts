@@ -264,7 +264,6 @@ function isDefinitelyUnsentDeviceLinkError(error: unknown): boolean {
 }
 
 export function isOrcaDispatchOutcomeUnconfirmed(error: unknown): boolean {
-  if (isDefinitelyUnsentDeviceLinkError(error)) return false;
   if (isInFlightDeviceLinkError(error) || isAmbiguousTimeout(error)) return true;
   if (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error)) return true;
   const text = formatRemoteError(error);
@@ -406,7 +405,7 @@ export async function enableOrcaTeam(
     return { workerSessionId: typeof result?.workerSessionId === 'string' ? result.workerSessionId : null };
   } catch (error) {
     const alreadyExists = formatRemoteError(error).includes('ALREADY_EXISTS');
-    if (!alreadyExists && !isOrcaDispatchOutcomeUnconfirmed(error)) throw error;
+    if (!alreadyExists && (isDefinitelyUnsentDeviceLinkError(error) || !isOrcaDispatchOutcomeUnconfirmed(error))) throw error;
     const committed = await probeCommittedWorker(maker, leadSessionId, () => true);
     if (committed) return { workerSessionId: committed.sessionId };
     if (alreadyExists || isAmbiguousTimeout(error)) throw error;
@@ -434,7 +433,7 @@ export async function createOrcaWorker(
       });
       return typeof result?.workerSessionId === 'string' ? result.workerSessionId : null;
     } catch (error) {
-      if (!isOrcaDispatchOutcomeUnconfirmed(error)) throw error;
+      if (isDefinitelyUnsentDeviceLinkError(error) || !isOrcaDispatchOutcomeUnconfirmed(error)) throw error;
       const committed = await probeCommittedWorker(
         maker,
         leadSessionId,

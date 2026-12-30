@@ -781,15 +781,11 @@ describe('mobile Orca collaboration mutations', () => {
       new DeviceLinkError('DEVICE_UNRESPONSIVE' as DeviceLinkErrorCode, 'device unresponsive'),
       Object.assign(new DeviceLinkError('INTERNAL', 'dropped while in-flight'), { inFlight: true }),
       Object.assign(new DeviceLinkError('NOT_CONNECTED', 'client stopped'), { inFlight: true }),
-    ]) {
-      expect(isOrcaDispatchOutcomeUnconfirmed(err)).toBe(true);
-    }
-    for (const err of [
       Object.assign(new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 15000ms'), { inFlight: false }),
       Object.assign(new DeviceLinkError('NOT_CONNECTED', 'client stopped'), { inFlight: false }),
       Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'request expired before delivery'), { inFlight: true, expiredBeforeDelivery: true }),
     ]) {
-      expect(isOrcaDispatchOutcomeUnconfirmed(err)).toBe(false);
+      expect(isOrcaDispatchOutcomeUnconfirmed(err)).toBe(true);
     }
     for (const msg of [
       '[WORKER_NOT_FOUND] gone',
