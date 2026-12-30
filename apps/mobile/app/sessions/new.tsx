@@ -163,6 +163,7 @@ import {
   type HoldToTalkHybridDriver,
 } from '@/session/useComposerHoldToTalk';
 import { useComposerImageExpansion } from '@/session/useComposerImageExpansion';
+import { KeyboardSpacer } from '@/session/chatKeyboardFollow';
 import { DockKeyboardBottomSpacer } from '@/session/ComposerDockKeyboardFollow';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { composerGeometry } from '@/session/composerGeometry';
@@ -6992,7 +6993,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       <ComposerKeyboardAvoidingView
         keyboard={keyboardState}
         bottomInset={safeAreaInsets.bottom}
-        enabled={!composerDock.enabled}
+        enabled={!composerDock.enabled && Platform.OS !== 'android'}
         behavior={keyboardAvoidingBehaviorForPlatform(
           Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web',
         )}
@@ -7560,7 +7561,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             </View>
           {composerDock.enabled ? (
             <DockKeyboardBottomSpacer active={pluginScreenFocused} restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap} />
-          ) : null}
+          ) : <KeyboardSpacer active={pluginScreenFocused} bottomInset={safeAreaInsets.bottom} />}
           {!nativeSelectionSheet && workspacePickerOpen && workspacePickerFrame ? (
             <View style={[styles.workspacePickerPanel, workspacePickerFrame]} testID="newSession.workspacePickerPanel">
               <ScrollView

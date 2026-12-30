@@ -1,0 +1,125 @@
+import { createContext, useContext, useEffect, useMemo, useRef, type ComponentProps, type ReactNode, type RefObject } from 'react';
+import { Keyboard, Platform, StyleSheet, type KeyboardMetrics, type ViewInstance } from 'react-native';
+import Reanimated, {
+  KeyboardState,
+  useAnimatedKeyboard,
+  useAnimatedReaction,
+  useAnimatedRef,
+  useAnimatedStyle,
+  useDerivedValue,
+  useSharedValue,
+  type AnimatedRef,
+  type SharedValue,
+} from 'react-native-reanimated';
+
+const KEYBOARD_ANIMATION_GRACE_MS = 100;
+const KEYBOARD_ROUNDING = 2;
+const NOT_REPORTED = -1;
+const NO_HEIGHT = { height: 0 };
+
+export type KeyboardHeight = Readonly<Pick<SharedValue<number>, 'value'>>;
+
+export interface ChatKeyboardFollow {
+  height: KeyboardHeight;
+  settled: Readonly<Pick<SharedValue<boolean>, 'value'>>;
+  followsLatest: SharedValue<boolean>;
+  bottomAligned: SharedValue<boolean>;
+  emptyBelow: SharedValue<number>;
+  contentTop: AnimatedRef<ViewInstance>;
+  listResized: RefObject<boolean>;
+}
+
+export const ChatKeyboardContext = createContext<ChatKeyboardFollow | null>(null);
+
+export function resolveKeyboardHeight(live: number, reported: number, moving: boolean): number {
+  'worklet';
+  return !moving && reported >= 0 && Math.abs(reported - live) > KEYBOARD_ROUNDING ? reported : live;
+}
+
+export function useAndroidKeyboard(enabled: boolean, bottomInset: number) {
+  const keyboard = useAnimatedKeyboard();
+  const reported = useSharedValue(NOT_REPORTED);
+  useEffect(() => {
+    if (!enabled) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const report = (frame: KeyboardMetrics | null | undefined) => {
+      reported.value = frame ? Math.max(0, frame.height + bottomInset) : 0;
+    };
+    const reportSettled = (frame: KeyboardMetrics | undefined) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => report(frame), KEYBOARD_ANIMATION_GRACE_MS);
+    };
+    report(Keyboard.isVisible() ? Keyboard.metrics() : undefined);
+    const subscriptions = [
+      Keyboard.addListener('keyboardDidShow', event => reportSettled(event.endCoordinates)),
+      Keyboard.addListener('keyboardDidHide', () => reportSettled(undefined)),
+    ];
+    return () => {
+      clearTimeout(timer);
+      for (const subscription of subscriptions) subscription.remove();
+    };
+  }, [bottomInset, enabled, reported]);
+  useAnimatedReaction(
+    () => [keyboard.height.value, keyboard.state.value],
+    (_, previous) => {
+      if (previous) reported.value = NOT_REPORTED;
+    },
+  );
+  const moving = useDerivedValue(() =>
+    keyboard.state.value === KeyboardState.OPENING || keyboard.state.value === KeyboardState.CLOSING);
+  const height = useDerivedValue(
+    () => enabled ? resolveKeyboardHeight(keyboard.height.value, reported.value, moving.value) : 0, [enabled]);
+  const settled = useDerivedValue(() => height.value > 0 && !moving.value);
+  return useMemo(() => ({ height, settled }), [height, settled]);
+}
+
+function useAndroidChatKeyboardFollow(enabled: boolean, bottomInset: number): ChatKeyboardFollow {
+  const { height, settled } = useAndroidKeyboard(enabled, bottomInset);
+  const followsLatest = useSharedValue(true);
+  const bottomAligned = useSharedValue(true);
+  const emptyBelow = useSharedValue(0);
+  const contentTop = useAnimatedRef<ViewInstance>();
+  const listResized = useRef(false);
+  return useMemo(() => ({ height, settled, followsLatest, bottomAligned, emptyBelow, contentTop, listResized }),
+    [height, settled, followsLatest, bottomAligned, emptyBelow, contentTop]);
+}
+
+export const useChatKeyboardFollow: (enabled: boolean, bottomInset: number) => ChatKeyboardFollow | null =
+  Platform.OS === 'android' ? useAndroidChatKeyboardFollow : () => null;
+
+type ViewProps = ComponentProps<typeof Reanimated.View>;
+
+export function KeyboardRise({ height, style, children, ...props }: ViewProps & { height: KeyboardHeight; children?: ReactNode }) {
+  const rise = useAnimatedStyle(() => ({ transform: [{ translateY: -height.value }] }));
+  return <Reanimated.View {...props} style={[style, rise]}>{children}</Reanimated.View>;
+}
+
+function AndroidKeyboardSpacer({ active, bottomInset }: { active: boolean; bottomInset: number }) {
+  const { height } = useAndroidKeyboard(active, bottomInset);
+  const space = useAnimatedStyle(() => ({ height: Math.max(0, height.value - bottomInset) }), [bottomInset]);
+  return <Reanimated.View pointerEvents="none" style={space} />;
+}
+
+export const KeyboardSpacer: (props: { active: boolean; bottomInset: number }) => ReactNode =
+  Platform.OS === 'android' ? AndroidKeyboardSpacer : () => null;
+
+export function KeyboardClip({ height, style, contentStyle, children, ...props }: ViewProps & {
+  height: KeyboardHeight; contentStyle: ViewProps['style']; children?: ReactNode;
+}) {
+  const content = useAnimatedStyle(() => ({ transform: [{ translateY: height.value }] }));
+  return <KeyboardRise collapsable={false} {...props} height={height} style={style}>
+    <Reanimated.View collapsable={false} style={[contentStyle, content]}>{children}</Reanimated.View>
+  </KeyboardRise>;
+}
+
+export function ChatKeyboardRise({ children }: { children: ReactNode }) {
+  const keyboard = useContext(ChatKeyboardContext);
+  return keyboard
+    ? <KeyboardRise height={keyboard.height} pointerEvents="box-none" style={StyleSheet.absoluteFill}>{children}</KeyboardRise>
+    : <>{children}</>;
+}
+
+export function ChatContentTop() {
+  const keyboard = useContext(ChatKeyboardContext);
+  return keyboard ? <Reanimated.View ref={keyboard.contentTop} collapsable={false} pointerEvents="none" style={NO_HEIGHT} /> : null;
+}

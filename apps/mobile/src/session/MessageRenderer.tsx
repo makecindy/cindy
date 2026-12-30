@@ -372,6 +372,7 @@ import {
   classifyChatPathLinkTarget,
   classifyInlineCodePathCandidate,
 } from '@/session/chatPathCandidate';
+import { ChatContentTop, ChatKeyboardContext, ChatKeyboardRise } from '@/session/chatKeyboardFollow';
 import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActivation } from '@/session/chatFilePathContext';
 import { messageSenderDisplay } from '@cindy/maker-shared/message-sender';
 import { AgentMessageView } from '@/session/AgentMessageView';
@@ -949,6 +950,7 @@ export function MessageRenderer(incomingProps: {
   isReadingPositionActive?: () => boolean;
   bottomOverlayHeight?: number;
   renderScrollComponent?: (props: ScrollViewProps) => ReactElement<ScrollViewProps>;
+  onInlineEditingChange?: (editing: boolean) => void;
   contentBottomInset?: number;
   topOverlayHeight?: number;
   focusedItemKey?: string | null;
@@ -1077,6 +1079,7 @@ export function MessageRenderer(incomingProps: {
   bottomOverlayHeight,
   contentBottomInset,
   renderScrollComponent,
+  onInlineEditingChange,
   isSessionStreaming,
   makerTurnRunning,
   continuationTurnClientId,
@@ -2945,6 +2948,22 @@ export function MessageRenderer(incomingProps: {
       setInlineEditorCount(count => count - 1);
     };
   }, [setIsAwayFromBottom]);
+  const inlineEditing = inlineEditorCount > 0;
+  useLayoutEffect(() => { onInlineEditingChange?.(inlineEditing); }, [inlineEditing, onInlineEditingChange]);
+  const chatKeyboard = useContext(ChatKeyboardContext);
+  const bottomAligned = !conversationHeader && processLeadingSpace === null;
+  const measureSpaceBelowMessages = useCallback(() => {
+    if (!chatKeyboard || chatKeyboard.listResized.current) return;
+    const state = bottomAligned ? undefined : listRef.current?.getState();
+    chatKeyboard.emptyBelow.value = state && state.scrollLength > 0 && state.contentLength > 0
+      ? Math.max(0, state.scrollLength - state.contentLength + spacing.lg) : 0;
+  }, [bottomAligned, chatKeyboard]);
+  useLayoutEffect(() => {
+    if (!chatKeyboard) return;
+    chatKeyboard.followsLatest.value = !isAwayFromBottom;
+    chatKeyboard.bottomAligned.value = bottomAligned;
+    measureSpaceBelowMessages();
+  }, [bottomAligned, bottomPadding, chatKeyboard, isAwayFromBottom, listData, measureSpaceBelowMessages]);
   const [stickyShareClientId, setStickyShareClientId] = useState<string | null>(null);
   const stickyCheckSeqRef = useRef(0);
   const stickyCheckLastRunAtRef = useRef(0);
@@ -4133,6 +4152,13 @@ export function MessageRenderer(incomingProps: {
     setIsAwayFromBottom,
   ]);
 
+  const handleMessageListLayout = useCallback((event: LayoutChangeEvent) => {
+    if (chatKeyboard?.listResized.current && nearBottomRef.current && !anchoredTurnTopKeyRef.current) {
+      explicitBottomOverrideKeyRef.current = findMobileLatestTurnReply(listDataRef.current)?.key ?? null;
+    }
+    handleListLayout(event);
+  }, [chatKeyboard, handleListLayout]);
+
   const { restore: restoreSidebarPosition, settle: settleSidebarPosition, registry: sidebarReplies } = useSidebarReadingPosition({
     paneEdge: detachedReading ? undefined : paneEdge,
     replyKey: assistantReplyKey,
@@ -4223,6 +4249,11 @@ export function MessageRenderer(incomingProps: {
     runStickToLatestVerify,
     setIsAwayFromBottom,
   ]);
+
+  const handleRowSizeChanged = useCallback((change: Parameters<typeof handleItemSizeChanged>[0]) => {
+    measureSpaceBelowMessages();
+    handleItemSizeChanged(change);
+  }, [handleItemSizeChanged, measureSpaceBelowMessages]);
 
   const handleListMetricsChange = useCallback((metrics: LegendListMetrics) => {
     listMetricsRef.current = metrics;
@@ -4918,6 +4949,7 @@ export function MessageRenderer(incomingProps: {
   const foldsSilentTurns = silentTurns !== undefined;
   const listHeaderElement = useMemo(() => (
     <>
+      <ChatContentTop />
       {foldsSilentTurns && <ListSizeHold holdRef={holdListSizeRef} />}
       {processLeadingSpace !== null && processLeadingSpace > 0 && <View style={{ height: processLeadingSpace }} />}
       {conversationHeader}
@@ -4991,7 +5023,7 @@ export function MessageRenderer(incomingProps: {
         data={listData}
         extraData={messageListExtraData}
         getItemType={mobileMessageListItemType}
-        onItemSizeChanged={handleItemSizeChanged}
+        onItemSizeChanged={handleRowSizeChanged}
         keyExtractor={(item) => item.key}
         renderItem={renderMessageItem}
         recycleItems={recycleItems}
@@ -5000,14 +5032,14 @@ export function MessageRenderer(incomingProps: {
         viewabilityConfigCallbackPairs={tableDocuments.viewability}
         estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
-        alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
+        alignItemsAtEnd={bottomAligned}
         maintainScrollAtEnd={false}
         maintainVisibleContentPosition={historyPrependNativeMvcpDisabled
           ? false
           : { data: anchorVisibleRowsOnDataChange, size: true }}
         contentContainerStyle={[
           styles.messages,
-          conversationHeader || processLeadingSpace !== null ? styles.messagesWithRoot : undefined,
+          bottomAligned ? undefined : styles.messagesWithRoot,
           { paddingBottom: bottomPadding, paddingTop: topPadding },
           viewportLayout.wideViewport && styles.messagesWide,
           viewportLayout.wideViewport && { maxWidth: viewportLayout.contentMaxWidth },
@@ -5020,9 +5052,9 @@ export function MessageRenderer(incomingProps: {
                       )
                     }
         ListHeaderComponent={listHeaderElement}
-        ListHeaderComponentStyle={conversationHeader || processLeadingSpace !== null ? undefined : styles.messagesAtEnd}
+        ListHeaderComponentStyle={bottomAligned ? styles.messagesAtEnd : undefined}
         ListFooterComponent={listFooterElement}
-        onLayout={handleListLayout}
+        onLayout={handleMessageListLayout}
         onMetricsChange={handleListMetricsChange}
         onContentSizeChange={handleContentSize}
         onScroll={handleListScroll}
@@ -5069,7 +5101,8 @@ export function MessageRenderer(incomingProps: {
           </View>
         </View>
       ) : null}
-      {inlineEditorCount === 0 && (detachedReading || hasNewMessages || showJumpToLatest) ? (
+      {!inlineEditing && (detachedReading || hasNewMessages || showJumpToLatest) ? (
+        <ChatKeyboardRise>
         <PaneRightAnchor style={styles.jumpAnchor} pointerEvents="box-none">
         <MessageScrollToBottomButton hasNewMessages={!detachedReading && hasNewMessages}
           onPress={detachedReading ? onExitDetachedReading ?? handleJumpToBottom : handleJumpToBottom}
@@ -5077,6 +5110,7 @@ export function MessageRenderer(incomingProps: {
           testID={!detachedReading && hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />
         </PaneRightAnchor>
+        </ChatKeyboardRise>
       ) : null}
       {subagentDetailTarget ? <Suspense fallback={null}><PiSubagentControlSheet
         key={`${accountGeneration}:${subagentDetailTarget.deviceId}:${subagentDetailTarget.sessionId}:${subagentDetailTarget.provider}:${subagentDetailTarget.runIdOrAlias}`}
