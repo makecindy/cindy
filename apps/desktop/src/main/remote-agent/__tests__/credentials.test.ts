@@ -326,6 +326,10 @@ describe('long development commands', () => {
     expect(isShareCredentialCommand("node <<'JS'\nconsole.log(1 << 4)\nJS", roots)).toBe(false);
     expect(isShareCredentialCommand("cat <<'EOF' > a.py\nx = 1 << 2\nEOF", roots)).toBe(false);
     expect(isShareCredentialCommand("cat <<'EOF' > a.cpp\nstd::cout << 1;\nEOF", roots)).toBe(false);
+    expect(isShareCredentialCommand("git commit -F - <<'EOF'\nfix: handle 1 << 2\nEOF", roots)).toBe(false);
+    expect(isShareCredentialCommand("git commit -m \"$(cat <<'EOF'\nfix: handle 1 << 2\nEOF\n)\"", roots)).toBe(false);
+    expect(isShareCredentialCommand('cat <<EOF\necho $((1 << 2))\nEOF', roots)).toBe(false);
+    expect(isShareCredentialCommand("cat <<'EOF'\nUse `<<EOF` here.\nEOF", roots)).toBe(false);
     expect(isShareCredentialCommand("{\ncat <<'EOF'\ncat .env\nEOF\n} | sh", roots)).toBe(true);
     expect(isShareCredentialCommand("bash -c \"$(cat <<'EOF'\ncat .env\nEOF\n)\"", roots)).toBe(true);
     expect(isShareCredentialCommand("cat <<EOF > a.md\nunterminated", roots)).toBe(true);

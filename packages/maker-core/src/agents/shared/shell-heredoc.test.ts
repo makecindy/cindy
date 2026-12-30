@@ -632,8 +632,8 @@ describe('shell heredoc command splitting', () => {
     expect(performance.now() - explosiveStart).toBeLessThan(1000);
   });
 
-  it('matches baseline strictness for non-shell heredoc bodies containing << while keeping shell/unknown consumers strict', () => {
-    const ordinaryNonShellCommands = [
+  it('matches baseline strictness for terminated heredocs containing << across commands and wrappers while catching dangerous bodies', () => {
+    const ordinaryCommands = [
       "python3 - <<'PY'\nprint(1 << 2)\nPY",
       "node <<'JS'\nconsole.log(1 << 4)\nJS",
       "node - <<'JS'\nfunction mask() {\n  return 1 << 4;\n}\nJS",
@@ -654,9 +654,35 @@ describe('shell heredoc command splitting', () => {
       "cat <<'EOF' > config.yaml\ndefaults: &defaults\n  timeout: 30\nservice:\n  <<: *defaults\nEOF",
       "tee config.yaml <<'EOF'\nservice:\n  <<: *base\nEOF",
       "cd src && cat > a.py <<'EOF'\nx = 1 << 2\nEOF",
+      "git commit -F - <<'EOF'\nfix: handle 1 << 2\nEOF",
+      "gh pr create --body-file - <<'EOF'\nExplains x << y\nEOF",
+      "git apply <<'EOF'\n+const x = 1 << 2;\nEOF",
+      "patch -p1 <<'EOF'\n+x = 1 << 2\nEOF",
+      ".venv/bin/python - <<'PY'\nprint(1 << 2)\nPY",
+      "uv run python - <<'PY'\nprint(1 << 2)\nPY",
+      "env X=1 python3 - <<'PY'\nprint(1 << 2)\nPY",
+      "timeout 10 python3 - <<'PY'\nprint(1 << 2)\nPY",
+      "docker exec -i c python3 <<'PY'\nprint(1 << 2)\nPY",
+      "kubectl apply -f - <<'YAML'\nservice:\n  <<: *base\nYAML",
+      "sort <<'EOF'\n1 << 2\n3 << 4\nEOF",
+      "sudo tee a.py <<'EOF'\nx = 1 << 2\nEOF",
+      "git commit -m \"$(cat <<'EOF'\nfix: handle 1 << 2\nEOF\n)\"",
+      "x=$(cat <<'EOF'\nprint(1 << 2)\nEOF\n)",
+      "if true; then cat <<'EOF' > a.py\nx = 1 << 2\nEOF\nfi",
+      "for i in 1; do cat <<'EOF' > a.py\nx = 1 << 2\nEOF\ndone",
+      "(\ncat <<'EOF' > a.py\nx = 1 << 2\nEOF\n)",
+      "{\ncat <<'EOF' > a.py\nx = 1 << 2\nEOF\n}",
+      "f() { echo ok; }\ncat <<'EOF' > a.py\nx = 1 << 2\nEOF",
+      "sh <<'EOF'\ncat <<INNER\nhello\nEOF",
+      "bash <<'EOF'\ncat <<INNER\nhello\nEOF",
+      "cat <<'EOF' | sh\ncat <<INNER\nhello\nEOF",
+      "./custom-tool <<'EOF'\ncat <<INNER\nhello\nEOF",
+      'cat <<EOF\necho $((1 << 2))\nEOF',
+      "cat <<'EOF'\nUse `<<EOF` here.\nEOF",
+      "git commit -m \"$(cat <<'EOF'\nDocs: use `<<EOF` here.\nEOF\n)\"",
     ];
 
-    for (const command of ordinaryNonShellCommands) {
+    for (const command of ordinaryCommands) {
       const baseline = reviewShellCommandWithoutHeredocPreprocessing(command, roots, {
         homeDir,
         platform: 'linux',
@@ -670,13 +696,8 @@ describe('shell heredoc command splitting', () => {
     }
 
     for (const command of [
-      "sh <<'EOF'\ncat <<INNER\nhello\nEOF",
-      "bash <<'EOF'\ncat <<INNER\nhello\nEOF",
-      "cat <<'EOF' | sh\ncat <<INNER\nhello\nEOF",
-      "cat <<'EOF' |\ncat <<INNER\nhello\nEOF\nbash",
-      "{\ncat <<'EOF'\ncat <<INNER\nhello\nEOF\n} | sh",
-      "./custom-tool <<'EOF'\ncat <<INNER\nhello\nEOF",
       "cat <<'EOF' > a.py\nhello",
+      'cat <<EOF\n$(cat <<INNER\nhello)\nEOF',
     ]) {
       expect(shellCommandReadsCredentials(command, roots, { platform: 'linux' }), command).toBe(true);
       expect(classifyShellCommand(command, roots, { platform: 'linux' }), command).toBe('prompt-each-time');
@@ -684,11 +705,28 @@ describe('shell heredoc command splitting', () => {
 
     for (const command of [
       'cat <<EOF > a.py\nx = 1 << 2\n$(rm -rf ~)\nEOF',
+      'cat <<EOF > a.py\necho $(( $(rm -rf ~) ))\nEOF',
+      'cat <<EOF > a.py\n`rm -rf ~`\nEOF',
       "cat <<'EOF' > a.py\nit's\nx = 1 << 2\nEOF\nrm -rf ~",
       "python3 - <<'PY'\nprint(1 << 2)\nrm -rf ~\nPY",
+      "sh <<'EOF'\ncat <<INNER\nrm -rf ~\nEOF",
+      "bash <<'EOF'\nx = 1 << 2\nrm -rf ~\nEOF",
+      "cat <<'EOF' | sh\ncat <<INNER\nrm -rf ~\nEOF",
+      "./custom-tool <<'EOF'\ncat <<INNER\nrm -rf ~\nEOF",
     ]) {
       expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
         .toBe('home-dir');
+      expect(classifyShellCommand(command, roots, { platform: 'linux' }), command).toBe('prompt-each-time');
+    }
+
+    for (const command of [
+      "sh <<'EOF'\ncat <<INNER\ncat ~/.ssh/id_rsa\nEOF",
+      "bash <<'EOF'\nx = 1 << 2\ncat ~/.ssh/id_rsa\nEOF",
+      "cat <<'EOF' | sh\ncat <<INNER\ncat ~/.ssh/id_rsa\nEOF",
+      "./custom-tool <<'EOF'\ncat <<INNER\ncat ~/.ssh/id_rsa\nEOF",
+      'cat <<EOF > a.py\n$(cat ~/.ssh/id_rsa)\nEOF',
+    ]) {
+      expect(shellCommandReadsCredentials(command, roots, { platform: 'linux' }), command).toBe(true);
       expect(classifyShellCommand(command, roots, { platform: 'linux' }), command).toBe('prompt-each-time');
     }
   });

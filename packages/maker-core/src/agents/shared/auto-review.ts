@@ -2369,9 +2369,10 @@ function highImpactExecutionNeedsConsent(
     }
     if (bin === 'eval' || rawBin === 'eval') return true;
     if (dumpsFullEnvironmentCommand(rawTokens)) return true;
+    const subHeredocMode: HeredocSplitMode = split.hasHeredoc ? 'raw' : heredocMode;
     if (substitutionBodies(text).some(
       (body) => depth + 1 >= MAX_EXEC_REVIEW_DEPTH
-        || highImpactExecutionNeedsConsent(body, budget, depth + 1, heredocMode))) return true;
+        || highImpactExecutionNeedsConsent(body, budget, depth + 1, subHeredocMode))) return true;
     if (powerShellNeedsConsent(rawTokens)) return true;
     const payload = shellCommandPayload(rawTokens);
     if (payload && (substitutionRunsRemoteFetch(payload, 'command', budget, 0, heredocMode)
@@ -5359,12 +5360,13 @@ function shellReadingReadsDotenv(
       && (hasNestedGitInvocation || nestedCredentialPayloads.size > 0)) return true;
 
     if (sharesGitCredentialChecks || opts.fileReadRequiresConsent) {
+      const nestedOpts = split.hasHeredoc ? { ...opts, heredocMode: 'raw' as const } : opts;
       for (const payload of nestedCredentialPayloads) {
         if (inlinePayloadMentionsCredentialPath(opts.fileReadRequiresConsent ? payload : credentialText(payload))) {
           if (!collectAll) return true;
           matched = true;
         }
-        if (shellCommandReadsCredentials(payload, workspaceRoots, opts, depth + 1)) {
+        if (shellCommandReadsCredentials(payload, workspaceRoots, nestedOpts, depth + 1)) {
           if (!collectAll || opts.budget.remaining < 0) return true;
           matched = true;
         }
