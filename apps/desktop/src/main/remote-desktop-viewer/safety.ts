@@ -96,7 +96,7 @@ export class ViewerSafety {
       return;
     }
     this.baseline = {
-      local: pasted.local, remote: this.baseline.remote,
+      local: pasted.local, remote: this.baseline.remote, initial: 'manual-paste',
       ...clipboardWriteDigests(pasted.json, clipboardDigest, 'darwin'),
     };
     this.shareClipboardBaseline('manual');

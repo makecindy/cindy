@@ -128,7 +128,7 @@ describe('standalone remote viewer authority', () => {
       vi.unstubAllGlobals();
     }
   });
-  const pasteScenarios = ['echo', 'large', 'rich echo', 'new local', 'new remote', 'failed'];
+  const pasteScenarios = ['echo', 'large', 'rich echo', 'cleared local', 'new local', 'new remote', 'failed'];
   const recopyScenarios = [
     'recopy local', 'recopy remote', 'recopy on both', 'recopy before both polls',
     'version unavailable', 'early copy shortcut', 'early paste shortcut',
@@ -151,7 +151,10 @@ describe('standalone remote viewer authority', () => {
       let localVersion = '1', remoteVersion = '1';
       let remote = scenario === 'rich echo' ? local : JSON.stringify({ text });
       const write = vi.fn(async () => '3');
-      clipboard.read = async () => local;
+      clipboard.read = async () => {
+        if (scenario === 'cleared local' && localVersion === '2') throw new Error('CLIPBOARD_EMPTY');
+        return local;
+      };
       clipboard.version = async () => localVersion;
       clipboard.write = write;
       const original = request.getMockImplementation()!;
@@ -164,6 +167,7 @@ describe('standalone remote viewer authority', () => {
           if (message.action === 'begin') return { id: 'paste' };
           if (message.action === 'commit') {
             if (scenario === 'failed') throw new Error('DESKTOP_CLIPBOARD_CHANGED');
+            if (scenario === 'cleared local') localVersion = '2';
             remoteVersion = '2';
             if (scenario === 'during commit') await sibling.connection.focusChanged();
           }
@@ -255,6 +259,11 @@ describe('standalone remote viewer authority', () => {
       if (scenario === 'new remote' || scenario === 'failed' || scenario === 'other device')
         expect(write.mock.calls).toEqual([[remote, localVersion, expect.any(Function)]]);
       else expect(write).not.toHaveBeenCalled();
+      if (scenario === 'cleared local') {
+        remoteVersion = '3';
+        await connection.focusChanged();
+        expect(write.mock.calls).toEqual([[remote, '2', expect.any(Function)]]);
+      }
       if (firstPollScenarios.includes(scenario)) {
         remote = JSON.stringify({ text: 'new on Mac' });
         remoteVersion = '5';

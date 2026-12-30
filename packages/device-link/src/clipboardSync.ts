@@ -108,7 +108,7 @@ export interface ClipboardSyncBaseline {
   localDenied?: boolean;
   localConcealed?: boolean;
   syncedCopy?: { side: "local" | "remote"; lease: string };
-  initial?: boolean | "partial";
+  initial?: boolean | "partial" | "manual-paste";
 }
 
 export function clipboardWriteDigests(
@@ -412,10 +412,11 @@ export class ClipboardSync {
       let remoteChanged = initialized
         ? remote !== this.baseline.remote
         : intent === "copy";
+      const manualPaste = this.baseline.initial === "manual-paste";
       const initialPaste =
         intent === "paste" &&
         (!initialized ||
-          (!!this.baseline.initial && !remoteChanged));
+          (!!this.baseline.initial && !manualPaste && !remoteChanged));
       const retryDeniedPaste =
         intent === "paste" && this.baseline.localDenied === true;
       const concealedPaste =
@@ -551,7 +552,7 @@ export class ClipboardSync {
         : this.baseline.remoteDigest;
       if (!localContent || (!cleared && isLocalUnchanged(localContent)))
         localChanged = false;
-      if (!remoteContent || (!cleared && isRemoteUnchanged(remoteContent)))
+      if (!remoteContent || ((!cleared || manualPaste) && isRemoteUnchanged(remoteContent)))
         remoteChanged = false;
       const keepWrite = !cleared && !localChanged && !remoteChanged;
       if (localDigest && localDigest === remoteDigest) {
@@ -643,7 +644,8 @@ export class ClipboardSync {
           syncedCopy: undefined,
           initial: false,
         });
-        if (!localDenied) this.deps.trace?.("unchanged-content");
+        if (!localDenied)
+          this.deps.trace?.(cleared && manualPaste ? "content-cleared" : "unchanged-content");
       }
     } catch (error) {
       if (

@@ -393,7 +393,7 @@ export function useRemoteDesktopSafety(
           localDenied: undefined,
           localConcealed: undefined,
           syncedCopy: undefined,
-          initial: undefined,
+          initial: digests ? "manual-paste" : undefined,
         });
       } finally {
         manualDepth.current = Math.max(0, manualDepth.current - 1);

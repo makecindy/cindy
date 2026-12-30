@@ -6777,6 +6777,10 @@ describe("remote desktop controls", () => {
     ["darwin", "plain", 1, 0],
     ["darwin", "plain", 40 * 1024, 0],
     ["darwin", "rich", 1, 0],
+    ["darwin", "cleared plain", 1, 0],
+    ["darwin", "cleared plain", 40 * 1024, 0],
+    ["darwin", "cleared rich", 1, 0],
+    ["darwin", "cleared new", 1, 1],
     ["darwin", "failed", 1, 1],
     ["darwin", "other device", 1, 1],
     ["win32", "plain", 1, 1],
@@ -6786,11 +6790,15 @@ describe("remote desktop controls", () => {
     const native = remotePresentation as Record<string, unknown>;
     const text = "a".repeat(length);
     const rich = JSON.stringify({ text, html: `<b>${text}</b>`, rtf: "styled" });
-    const read = vi.fn(async () => rich);
-    const sync = vi.fn(async () => "1");
-    Object.assign(native, { clipboardVersion: async () => "1", readClipboard: read, writeClipboard: vi.fn(), syncClipboard: sync });
+    let localVersion = "1";
+    const read = vi.fn(async () => {
+      if (localVersion === "2") throw new Error("CLIPBOARD_EMPTY");
+      return rich;
+    });
+    const sync = vi.fn(async () => localVersion);
+    Object.assign(native, { clipboardVersion: async () => localVersion, readClipboard: read, writeClipboard: vi.fn(), syncClipboard: sync });
     let version = 1;
-    let remote = scenario === "rich" ? rich : JSON.stringify({ text });
+    let remote = scenario.endsWith("rich") ? rich : JSON.stringify({ text });
     const chunks: string[] = [];
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation(async (...args) => {
@@ -6806,6 +6814,8 @@ describe("remote desktop controls", () => {
       if (op.action === "write") chunks.push(op.data);
       if (op.action === "commit") {
         if (scenario === "failed") throw new Error("CLIPBOARD_CHANGED");
+        if (scenario.startsWith("cleared")) localVersion = "2";
+        if (scenario === "cleared new") remote = JSON.stringify({ text: "new during commit" });
         version++;
       }
       if (op.action === "copy") return { length: remote.length, data: remote };
@@ -6816,10 +6826,24 @@ describe("remote desktop controls", () => {
       await connect();
       act(() => button("keyboard").click());
       act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+      if (scenario.startsWith("cleared")) {
+        await act(async () => vi.advanceTimersByTimeAsync(1000));
+        expect(fixture.invoke.mock.calls.some(([, , args]) => args[0].op === "clipboardVersion")).toBe(true);
+      }
       await act(async () => button("pasteFromPhone").click());
       expect(chunks.join("")).toBe(rich);
       expect(chunks).toHaveLength(length === 1 ? 1 : 2);
       expect(version).toBe(scenario === "failed" ? 1 : 2);
+      if (scenario.startsWith("cleared")) {
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(sync).toHaveBeenCalledTimes(writes);
+        if (!writes) {
+          version++;
+          await act(async () => vi.advanceTimersByTimeAsync(1000));
+        }
+        expect(sync).toHaveBeenCalledExactlyOnceWith(remote, localVersion);
+        return;
+      }
       expect(read).toHaveBeenCalledOnce();
       expect(sync).not.toHaveBeenCalled();
       if (scenario === "other device") {
