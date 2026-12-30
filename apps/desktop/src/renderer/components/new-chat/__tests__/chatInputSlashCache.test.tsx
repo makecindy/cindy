@@ -11,12 +11,26 @@ import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import type { PiPackageCommandRuntimeStatus } from '../../../../shared/piPackages';
 import type { UnifiedCommand } from '@/lib/slashCommands';
 import { invalidateSlashCommandCache } from '@/lib/slashCommands';
+import * as makeCommands from '@/lib/cindyMakeCommand';
 import { getSlashCommandRoster } from '../SlashCommandDecoration';
 import { ChatInput } from '../ChatInput';
 import type { SlashCommandPalette } from '../SlashCommandPalette';
 import { useAttachments } from '@/hooks/useAttachments';
-import { clearDraft, plainTextToTiptapDoc, saveDraft, setComposerDraftOwner } from '@/lib/composerDraftStore';
+import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft, setComposerDraftOwner } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+
+vi.mock('@cindy/maker-shared/cindy-make-feature', async (original) => ({
+  ...await original<typeof import('@cindy/maker-shared/cindy-make-feature')>(),
+  CINDY_MAKE_ENABLED: true,
+}));
+vi.mock('@/components/cindy-make/CindyMakePreflightDialog', () => ({
+  CindyMakePreflightDialog: ({ onOpenChange }: { onOpenChange: (open: boolean, result?: 'created') => void }) => (
+    <div>
+      <button onClick={() => onOpenChange(false)}>cancel make</button>
+      <button onClick={() => onOpenChange(false, 'created')}>create make</button>
+    </div>
+  ),
+}));
 
 const h = vi.hoisted(() => ({
   t: (key: string) => key,
@@ -251,6 +265,33 @@ describe('ChatInput local slash command cache, SWR disk refresh, and IME safety'
   ) {
     return { element: <ComposerHost props={props} onCommit={onCommit} /> };
   }
+
+  it.each(['cancel', 'create', 'edit'] as const)('keeps the Make command until creation: %s', async (action) => {
+    h.listDesktopCommands.mockResolvedValue({ success: true, commands: [
+      { kind: 'desktop', name: 'cindy-make', description: 'Make' },
+    ] });
+    const onSend = vi.fn();
+    const start = vi.spyOn(makeCommands, 'tryStartCindyMakeCommand');
+    render(renderComposer({ deviceLinkDeviceId: null, initialModel: 'test-model', onSend }).element);
+    await waitFor(() => expect(getSlashCommandRoster(h.editor!.state).some(c => c.name === 'cindy-make')).toBe(true));
+    const raw = '/cindy-make  Keep this request';
+    act(() => { h.editor!.view.dispatch(h.editor!.state.tr.insertText(raw)); });
+    const original = h.editor!.getJSON();
+    const send = await screen.findByRole('button', { name: 'newChat.sendButton.send' });
+    await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(send);
+    await screen.findByText('cancel make');
+    await act(async () => { fireEvent.click(send); });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(h.editor!.getJSON()).toEqual(original);
+    expect(getDraft('sess-a1')?.text).toEqual(original);
+    if (action === 'edit') act(() => { h.editor!.commands.setContent('<p>new draft</p>'); });
+    fireEvent.click(screen.getByText(action === 'cancel' ? 'cancel make' : 'create make'));
+    expect(h.editor!.getText()).toBe(action === 'create' ? '' : action === 'edit' ? 'new draft' : raw);
+    if (action === 'create') expect(getDraft('sess-a1')).toBeUndefined();
+    if (action === 'cancel') expect(getDraft('sess-a1')?.text).toEqual(original);
+    expect(onSend).not.toHaveBeenCalled();
+  });
 
   it('hydrates warm session revisits synchronously with zero IPC calls, zero empty roster flash, and strict sessionId/dir isolation', async () => {
     const commits: string[] = [];

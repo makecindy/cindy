@@ -65,7 +65,7 @@ async function apply(input: ApplyInput) {
       return bytes === null ? null : digestHistoryBytes(bytes);
     });
   }
-  input.workspace.verifyOperationParents(intent.roots, intent.paths);
+  const retained = input.workspace.verifyOperationParents(intent.roots, intent.paths);
   const current = observe();
   const matches = (state: 'before' | 'after', values: (string | null)[]) =>
     intent!.paths.length > 0 && intent!.paths.every((entry, i) => entry[state] === values[i]);
@@ -76,7 +76,8 @@ async function apply(input: ApplyInput) {
       check();
       if (!matches('before', observe())) throw new Error('Workspace changed before applying patch');
     };
-    await input.apply(beforeSend);
+    if (retained.length) check();
+    await input.workspace.withRetainedParents(retained, () => input.apply(beforeSend));
     changed = true;
   }
   const beforeRename = () => {

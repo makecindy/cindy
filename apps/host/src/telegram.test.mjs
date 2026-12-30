@@ -26,6 +26,8 @@ import { createPersistedInboxBinding } from '../../desktop/src/main/hook-control
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
+import { createMaintenanceDrain } from './maintenance-drain.ts';
+import { idleMaintenanceSources } from './test-support/maintenance-activity.ts';
 import { createHostToolService } from './agent/host-tools.ts';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
@@ -98,6 +100,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const hookCanary = 'synthetic_official_telegram_test_link'.padEnd(43, '_');
   const discordPlatform = await createDiscordPlatformFixture();
   const discordInputs = [];
+  const imRoute = [];
   const hookLink = 'https://t.me/cindy_fixture_bot?start=' + hookCanary;
   const hookUnbound = {
     provider: 'telegram', replyTo: null, state: 'none', attemptId: null, bindingId: null,
@@ -576,6 +579,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     const createMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: hub.publish });
     const interactions = createInteractionBroker({ hub });
     queue = createInputQueue({
+      maintenance: createMaintenanceDrain(idleMaintenanceSources(), () => {}),
       getMaker: () => maker, hub, interactions, getOwner: getCurrentDbClientSnapshot,
       readSession: async id => (await client.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1))[0],
       admitLocalRoute: async () => {},
@@ -599,7 +603,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
           registerSwitchedSessionVendorOptionsResolver: () => () => {},
           readPendingAgentSwitchRoute: () => undefined,
         },
-        async applyPendingAgentSwitch() {},
+        async restoreScheduledModel(id) { imRoute.push(['restore', id]); },
+        async applyPendingAgentSwitch(id) { imRoute.push(['apply', id]); },
       },
       autoReview: { oneShot: {} },
       listProviders: async () => [{
@@ -892,6 +897,20 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(feishuSessions.length, 1);
     assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_0000000000000003'));
     await until(() => !queue.isTurnRunning(feishuSessions[0].id), readTestLog);
+    const taskId = feishuSessions[0].id;
+    const setPaused = paused => queue.sessionControlCommand(taskId, coordinator => coordinator.setExecutionPaused(taskId, paused));
+    await setPaused(true);
+    const routesBeforePause = imRoute.length;
+    await emit('Lark paused input');
+    assert.equal(queue.isTurnRunning(taskId), false);
+    assert.equal(imRoute.length, routesBeforePause);
+    const pausedReplies = () => feishuDelivered.filter(value => value.includes('Fixture reply for') && value.includes('Lark paused input'));
+    assert.equal(pausedReplies().length, 0);
+    await setPaused(false);
+    await until(() => pausedReplies().length && !queue.isTurnRunning(taskId), readTestLog);
+    assert.equal(pausedReplies().length, 1);
+    assert.equal(opened.db.prepare("SELECT count(*) AS count FROM messages WHERE session_id = ? AND role = 'user' AND content LIKE ?")
+      .get(taskId, '%Lark paused input%').count, 1);
     const deliveredBeforeFailure = feishuDelivered.length;
     sendFailure = 'throw';
     await emit('Lark startup failure');
@@ -1056,6 +1075,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.deepEqual(dmMessages.filter(row => row.role === 'user').map(row => row.content), [request]);
     const delivered = platform.terminal.filter(text => text.includes(request));
     assert.deepEqual([desktopInputs, discordInputs.length, delivered.length], [1, 1, 1]);
+    assert.deepEqual(imRoute.slice(0, 2).map(([step]) => step), ['restore', 'apply'], 'an IM message returns the task to its own model before anything else');
     assert.doesNotMatch(discordInputs[0], /cindy_discord/);
     const guildRequest = 'Discord allowed channel proof';
     platform.addHistoryMessage(platform.allowedChannelId, 'Discord history proof', [{

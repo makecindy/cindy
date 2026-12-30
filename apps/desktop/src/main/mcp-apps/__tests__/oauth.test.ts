@@ -126,3 +126,89 @@ it.each(['http', 'sse'] as const)('authorizes %s once, renews credentials and re
     server.close();
   }
 });
+
+it('preserves Accept: text/event-stream and custom headers during SSE OAuth authorization and connection', async () => {
+  let origin = '';
+  let saved = '';
+  let challenge = '';
+  let stream: ServerResponse | undefined;
+  const seenAccepts: Array<string | undefined> = [];
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const json = (value: unknown) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(value));
+    };
+    if (req.url === '/metadata') return json({ resource: origin + '/mcp', authorization_servers: [origin] });
+    if (req.url === '/.well-known/oauth-authorization-server') return json({
+      issuer: origin, authorization_endpoint: origin + '/authorize', token_endpoint: origin + '/token',
+      registration_endpoint: origin + '/register', response_types_supported: ['code'],
+      code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'],
+    });
+    if (req.url === '/register') return json({ ...JSON.parse(body), client_id: 'public' });
+    if (req.url === '/token') {
+      const params = new URLSearchParams(body);
+      if (params.get('resource') !== origin + '/mcp' ||
+          createHash('sha256').update(params.get('code_verifier') ?? '').digest('base64url') !== challenge) {
+        res.statusCode = 400;
+        return json({ error: 'invalid_grant' });
+      }
+      return json({ access_token: 'access', token_type: 'Bearer', refresh_token: 'renew', expires_in: 3600 });
+    }
+    if (req.method === 'GET') {
+      seenAccepts.push(req.headers.accept);
+      if (!(req.headers.accept ?? '').includes('text/event-stream')) {
+        res.writeHead(406).end('Not Acceptable');
+        return;
+      }
+    }
+    if (req.headers['x-tenant'] !== 'example') return void res.writeHead(403).end();
+    if (req.headers.authorization !== 'Bearer access') {
+      res.writeHead(401, { 'WWW-Authenticate': 'Bearer resource_metadata="' + origin + '/metadata"' }).end();
+      return;
+    }
+    if (req.method === 'GET') {
+      stream = res;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('event: endpoint\ndata: /messages\n\n');
+      return;
+    }
+    if (req.method !== 'POST') return void res.writeHead(405).end();
+    const { method, id } = JSON.parse(body);
+    if (id == null) return void res.writeHead(202).end();
+    const result = method === 'initialize'
+      ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1' } }
+      : method === 'tools/list' ? { tools: [{ name: 'list_models', inputSchema: { type: 'object' } }] }
+      : { content: [] };
+    const reply = { jsonrpc: '2.0', id, result };
+    if (!stream) return json(reply);
+    stream.write('event: message\ndata: ' + JSON.stringify(reply) + '\n\n');
+    res.writeHead(202).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  origin = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  const oauth = {
+    login, fetch: authorizedFetch,
+    read: () => saved, write: (value: string) => { saved = value; }, now: () => Date.now(),
+    open: async (url: URL) => {
+      challenge = url.searchParams.get('code_challenge')!;
+      const callback = url.searchParams.get('redirect_uri')!;
+      expect((await fetch(callback + '?state=' + url.searchParams.get('state') + '&code=valid')).ok).toBe(true);
+    },
+  };
+  const connection = new AppConnection({
+    id: 'sse_strict', transport: 'sse', url: origin + '/mcp', headers: { 'X-Tenant': 'example' }, oauth,
+  });
+  try {
+    await connection.authorize();
+    expect((await connection.tools()).map(tool => tool.name)).toEqual(['list_models']);
+    expect(seenAccepts.length).toBeGreaterThanOrEqual(2);
+    expect(seenAccepts.every(accept => accept?.includes('text/event-stream'))).toBe(true);
+  } finally {
+    await connection.close();
+    server.closeAllConnections();
+    server.close();
+  }
+});

@@ -6,6 +6,7 @@ import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
 import { modelGroupSourceKey, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupTraceEntry } from '../../../../shared/modelGroups';
 import type { SubscriptionAccountView } from '../../../../shared/subscriptionAccounts';
 import {
+  accountQuotaExhaustedResetMs,
   accountQuotaUnavailableReason,
   candidateStatus,
   quotaResetText,
@@ -278,6 +279,14 @@ describe('quotaWindowsExhaustedReason and accountQuotaUnavailableReason', () => 
       t,
       true,
     )).toBe(quotaResetText(liveNow + 2 * 3_600_000, t));
+
+    const shortened = {
+      ...pluginAccount,
+      usage: { plugin: { ...bothPoolsExhausted.usage!.plugin!, windowsTruncated: true as const } },
+    } as SubscriptionAccountView;
+    const models = [{ id: 'gemini-4-neon' }];
+    expect(accountQuotaExhaustedResetMs(bothPoolsExhausted, { models, nowMs: liveNow })).toBe(liveNow + 2 * 3_600_000);
+    expect(accountQuotaExhaustedResetMs(shortened, { models, nowMs: liveNow })).toBeNull();
 
     const accountWideExhaustedPlugin = {
       ...pluginAccount,

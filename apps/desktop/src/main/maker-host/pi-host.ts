@@ -24,6 +24,7 @@ import { createPiModelResolvers } from './engineModelResolvers.js';
 
 import {
   PiAgent,
+  PiLocalSignInRequiredError,
   type AgentDeps,
   type AuthAdapter,
   type AuthState,
@@ -173,7 +174,11 @@ export async function resolvePiNativeProviders(
 ): ReturnType<typeof piNativeProviderResolver.resolvePiNativeProviders> {
   const [ctx] = args;
   if (ctx.providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) {
-    const auth = ctx.remoteHostId ? undefined : resolvePiGoogleAiUltraAuth();
+    if (ctx.remoteHostId) {
+      if (ctx.purpose === undefined || ctx.purpose === 'startup') throw new PiLocalSignInRequiredError();
+      return { providers: [], env: {} };
+    }
+    const auth = resolvePiGoogleAiUltraAuth();
     const piBinaryPath = ctx.runtimeBinaryPath ?? resolvePiBinaryPath();
     const bundledModels = auth && piBinaryPath
       ? await readPiGoogleAiUltraModels(piBinaryPath, { cachedOnly: ctx.purpose === 'preview' })

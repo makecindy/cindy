@@ -21,17 +21,18 @@ const detection: HostIpcSchema = { type: 'oneOf', variants: [
   { type: 'object', properties: { requestId: request, cancel: { type: 'boolean', literal: true } } },
   { type: 'object', properties: { ...catalog, requestId: request, authMethod: { type: 'string', enum: ['apiKey', 'none'] } } },
 ] };
-const connection: HostIpcSchema = { type: 'oneOf', variants: [
+const connection = (savedHeaders: boolean): HostIpcSchema => ({ type: 'oneOf', variants: [
   { type: 'object', properties: { kind: { type: 'string', enum: ['cancel'] }, requestId: request } },
   { type: 'object', properties: { kind: { type: 'string', enum: ['saved'] }, requestId: { ...request, optional: true }, providerId: id, agent } },
   { type: 'object', properties: {
     kind: { type: 'string', enum: ['adhoc'] }, requestId: { ...request, optional: true },
     strategy: { type: 'string', optional: true, enum: ['auto'] },
+    ...(savedHeaders ? { savedProviderId: { ...id, optional: true }, savedModelsUrl: { ...endpoint.baseUrl, optional: true } } : {}),
     spec: { type: 'object', properties: { ...endpoint, modelId: { ...id, maxLength: 1024 },
       api: { ...id, optional: true }, catalogPresetId: { ...id, optional: true },
       requestPath: { type: 'string', optional: true } } },
   } },
-] };
+] });
 const text = { ...id, maxLength: 512 };
 const optionalText = { ...text, optional: true };
 const flag = { type: 'boolean', optional: true } as const;
@@ -159,7 +160,8 @@ export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
   ] },
   { ...local, channel: 'maker:provider:qianfan-quota-connection', result: quotaReply,
     params: [object({ providerId: id, action: choice('connect', 'disconnect') }), quotaTarget] },
-  { ...local, channel: 'maker:provider:test-connection', result: tested, params: [connection] },
+  { ...local, channel: 'maker:provider:test-connection', result: tested, params: [connection(false)] },
+  { ...local, channel: 'maker:provider:test-connection:v2', result: tested, params: [connection(true)] },
   { ...local, channel: 'maker:sync-provider-model-memory', ipcKind: 'event', params: [json], result: { type: 'void' } },
   { ...local, channel: 'model-access:rotate', result: rotation, params: [] },
   { ...local, channel: 'model-groups:apply-switch-offer', params: [switchRequest],

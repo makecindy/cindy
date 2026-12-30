@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
+import { createChatMediaCore } from '../../../desktop/src/main/maker-ipc/chatServerMediaCore.ts';
 import { createCompanionHomeRegistry } from '../../../desktop/src/main/companion-cloud/homes.ts';
 import { createCompanionCloudHostCore, createCompanionValuesReader } from '../../../desktop/src/main/companion-cloud/hostCore.ts';
 import { COMPANION_SESSION_CLEAR_KEY } from '../../../desktop/src/main/companion-cloud/uploader.ts';
@@ -429,6 +430,36 @@ test('a mirror that was uploading an attachment when sync was switched off does 
   assert.deepEqual(uploads, [`cindy:${SESSION}:private-photo`]);
   assert.deepEqual(importedSources(f.writes), []);
 });
+
+for (const stage of ['read', 'prepare', 'put']) {
+  test(`switching sync off during attachment ${stage} stops the next media request`, async t => {
+    const gate = held();
+    const steps = [];
+    const visit = async step => {
+      steps.push(step);
+      if (step === stage) await gate.gate;
+    };
+    const media = createChatMediaCore({
+      captureCacheValidity: () => () => {},
+      readMedia: async () => { await visit('read'); return { buffer: Buffer.from('photo') }; },
+      fetch: async () => { await visit('put'); return { ok: true }; },
+      supportedMime: () => false,
+    }, async route => {
+      await visit(route.endsWith('/complete') ? 'complete' : 'prepare');
+      return { id: 'photo', uploadUrl: 'https://media.invalid/photo' };
+    }, () => true, 'https://chat.invalid');
+    const f = await switchOffWhileMirroring(t, { uploadMedia: media.upload }, [{
+      ...rowAt('photo', 'user', RESUMED_AT, ''),
+      content: JSON.stringify({ images: [{ url: 'cindy-media://photo', name: 'photo.png', size: 5 }] }),
+    }]);
+    await f.waitFor(stage, () => steps.includes(stage));
+    await f.switchOff();
+    gate.release();
+    await f.settle();
+    assert.deepEqual(steps, ['read', 'prepare', 'put'].slice(0, steps.indexOf(stage) + 1));
+    assert.deepEqual(importedSources(f.writes), []);
+  });
+}
 
 test('a mirror that was finding the conversation when sync was switched off does not create a cloud room', async t => {
   const session = held();

@@ -154,4 +154,100 @@ describe('remote model settings', () => {
     expect(local).toHaveBeenLastCalledWith({ action: 'set-model-access', providerId: 'p', memberId: 'alice', models: null,
       memberBudget: { ...memberBudget, recommendedModel: 'large', rules: [{ ...memberBudget.rules[0], maxPercent: 25 }] } });
   });
+
+  it('shows share quota reserve controls when supported and saves preset, off, custom, and follow modes', async () => {
+    let currentReserve: number | null = null;
+    local.mockImplementation(async (cmd) => {
+      if (cmd.action === 'set-model-access' && 'shareReservePercent' in cmd) {
+        currentReserve = cmd.shareReservePercent;
+      }
+      return {
+        ...value(),
+        models: ['small'],
+        shareReserveSupported: true,
+        shareReservePercent: currentReserve,
+        inheritedReservePercent: 5,
+      };
+    });
+    render(<RemoteModelAccessSection providerId="anthropic" />);
+    const row = await screen.findByTestId('remote-share-reserve-row');
+    expect(row.textContent).toContain('providerShare.modelAccess.shareReserve.hintFollowActive 5');
+
+    fireEvent.click(within(row).getByRole('button', { name: '20%' }));
+    await waitFor(() => expect(local).toHaveBeenLastCalledWith({
+      action: 'set-model-access',
+      providerId: 'anthropic',
+      models: ['small'],
+      shareReservePercent: 20,
+    }));
+
+    fireEvent.click(within(row).getByRole('button', { name: 'modelGroups.settings.reservePercent.presetOff' }));
+    await waitFor(() => expect(local).toHaveBeenLastCalledWith({
+      action: 'set-model-access',
+      providerId: 'anthropic',
+      models: ['small'],
+      shareReservePercent: 0,
+    }));
+
+    fireEvent.click(within(row).getByRole('button', { name: 'providerShare.modelAccess.shareReserve.followRoutingValue 5' }));
+    await waitFor(() => expect(local).toHaveBeenLastCalledWith({
+      action: 'set-model-access',
+      providerId: 'anthropic',
+      models: ['small'],
+      shareReservePercent: null,
+    }));
+
+    const callsBeforeEscape = local.mock.calls.length;
+    const input = within(row).getByTestId('remote-share-reserve-input') as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '0' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    fireEvent.blur(input);
+    expect(input.value).toBe('5');
+    expect(local.mock.calls.length).toBe(callsBeforeEscape);
+  });
+
+  it('hides share quota reserve controls when host does not advertise shareReserveSupported', async () => {
+    render(<RemoteModelAccessSection providerId="anthropic" />);
+    await waitFor(() => expect((screen.getByRole('button', { name: 'providerShare.modelAccess.choose' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByTestId('remote-share-reserve-row')).toBeNull();
+  });
+});
+
+describe('member budget percentage drafts', () => {
+  const memberBudget = {
+    rules: [{ id: 'premium', models: ['large'], maxPercent: 30 }],
+    recommendedModel: 'small', basis: 'member-input-output-7d' as const, enabled: true,
+  };
+  async function start() {
+    local.mockResolvedValue({ ...value(), budgetSupported: true, budgetAvailable: true, memberBudget });
+    render(<RemoteModelAccessDialog providerId="p" memberId="alice" onClose={() => {}} />);
+    return await screen.findByLabelText('providerShare.memberBudget.maxPercent') as HTMLInputElement;
+  }
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+
+  it('keeps the decimal while typing and never saves 1.05 as 15', async () => {
+    const input = await start();
+    for (const value of ['', '1', '1.0']) fireEvent.change(input, { target: { value } });
+    fireEvent.change(input, { target: { value: input.value + '5' } });
+    fireEvent.blur(input);
+    save();
+    expect(local).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'set-model-access' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('providerShare.memberBudget.invalid');
+    expect(input.value).toBe('1.05');
+  });
+
+  it.each(['', '0', '101', 'not-a-number'])('rejects an invalid percentage (%s) and accepts a corrected integer', async raw => {
+    const input = await start();
+    fireEvent.change(input, { target: { value: raw } });
+    save();
+    expect((await screen.findByRole('alert')).textContent).toContain('providerShare.memberBudget.invalid');
+    expect(local).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'set-model-access' }));
+    fireEvent.change(input, { target: { value: '1.0' } });
+    save();
+    await waitFor(() => expect(local).toHaveBeenLastCalledWith(expect.objectContaining({
+      action: 'set-model-access',
+      memberBudget: { ...memberBudget, rules: [{ ...memberBudget.rules[0], maxPercent: 1 }] },
+    })));
+  });
 });

@@ -155,7 +155,12 @@ export const WAVE4_GROUP_ROOMS_IPC: readonly HostIpcEntry[] = [
     ...read, channel: 'maker:chat-server:readers',
     params: [object(message)],
     result: result({ readers: object({ messageId: id, eligibleCount: integer, readCount: integer, listed: flag,
-      readers: array(object({ ...member, readAt: { ...integer, nullable: true } })) }) }),
+      readers: array(object({ ...member, readAt: { ...integer, nullable: true } })),
+      relevant: optional(object({
+        readers: array(object({ ...member, readAt: { ...integer, nullable: true } })),
+        unread: array(object({ ...member, readAt: { ...integer, nullable: true } })),
+        truncated: optional(flag),
+      })) }) }),
   },
   {
     ...write, channel: 'maker:chat-server:reply',

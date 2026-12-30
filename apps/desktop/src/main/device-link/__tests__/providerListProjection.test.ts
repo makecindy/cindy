@@ -213,6 +213,27 @@ function xdProviderWithFullRouting() {
 }
 
 
+describe('plugin usage sent to another device', () => {
+  const windows = [{ label: 'Claude and GPT models · weekly', remainingPercent: 0 }];
+  const balances = [{ currency: 'USD', amount: '1.50' }];
+  const complete = { updatedAt: 1, windows, balances };
+  const shortened = { ...complete, windowsTruncated: true };
+
+  it('leaves out the windows of a shortened report, which older versions would route on', () => {
+    const project = (usage: unknown) => __testing.projectInvokeResultForTunnel('maker:get-plugin-engine-usage', usage);
+    expect(project(complete)).toEqual(complete);
+    expect(project(shortened)).toEqual({ updatedAt: 1, balances });
+    expect(project(null)).toBeNull();
+  });
+
+  it('does the same for each account of a pool and keeps the other accounts', () => {
+    const pool = (usage: unknown) => ({ providerId: 'acp-plugin:agy:agy', accounts: [
+      { id: 'a', usage: { plugin: usage } }, { id: 'b', usage: { plugin: complete } }, { id: 'c' },
+    ] });
+    expect(__testing.projectInvokeResultForTunnel('maker:subscription-accounts', pool(shortened))).toEqual(pool({ updatedAt: 1, balances }));
+  });
+});
+
 describe('allowed object-form read stamps', () => {
   it.each(['maker:get-capabilities', 'maker:agent:status'] as const)(
     'adds the host first-hop stamp to %s and keeps a shorter upstream budget',

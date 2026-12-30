@@ -74,6 +74,21 @@ function makeSlot(params: {
 const API_URL = 'https://api.example.com/v1/data';
 
 describe('networkSlot · oauth 凭证注入', () => {
+  it.each([
+    [{}, '刷新令牌失败,请稍后重试'],
+    [{ reauthorizationSuggested: true }, '可能需要重新连接，请到主界面侧边栏「插件」的本插件详情页重新连接，也可稍后重试'],
+    [{ reauthorizationSuggested: true, reused: true }, '可能需要重新连接，请在提供该账号的插件中操作，也可稍后重试'],
+  ] as const)('续期失败 %o 时说明下一步,不发出请求', async (suggestion, message) => {
+    const { slot, fetchImpl } = makeSlot({ oauthTokens: {
+      getFreshAccessToken: async () => ({ ok: false, error: 'REFRESH_FAILED', ...suggestion }),
+      invalidateAccessToken: () => {},
+    } });
+    const result = await slot.handleFetchRequest('g-oauth', { url: API_URL });
+    expect(result).toMatchObject({ ok: false });
+    expect(JSON.stringify(result)).toContain(message);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it.each(['refreshed', 'cached'] as const)('closes a stream after its directly owned %s OAuth account disconnects', async mode => {
     const values = new Map([
       ['acct-client-id', 'synthetic-client'], ['acct-client-secret', 'synthetic-client-secret'],

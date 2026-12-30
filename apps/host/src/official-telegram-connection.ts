@@ -664,12 +664,15 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       listening && ports.isCurrent()
         ? resolveOfficialOwnerDisplayName(manager.snapshot(), externalKey)
         : null,
-    projectsChanged({ mappingChanged, releasedNames }: { mappingChanged: boolean; releasedNames: readonly string[] }) {
+    projectsChanged(
+      { mappingChanged, releasedNames }: { mappingChanged: boolean; releasedNames: readonly string[] },
+      options?: { notify?: boolean },
+    ) {
       assertCurrent();
       try {
         if (reconcileProjectNames(releasedNames) && liveBindingKey()) void mirrorPrefs(telegram);
       } catch { log.warn(); }
-      if (mappingChanged) manager.refreshHello();
+      if (mappingChanged && options?.notify !== false) manager.refreshHello();
     },
     async readGroupImage(lane: { provider: string }, downloadToken: string) {
       assertCurrent();

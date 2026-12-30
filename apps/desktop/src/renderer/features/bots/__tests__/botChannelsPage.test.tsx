@@ -591,7 +591,10 @@ describe('BotChannelsPage', () => {
       expect(lanesApi.resetLane).toHaveBeenCalledWith({ id: 'a1b2c3d4e5f6', sessionId: 's-group' }),
     );
     expect(mocks.confirm).toHaveBeenCalledWith(
-      expect.objectContaining({ description: 'bots.channels.lanes.resetConfirm.description:{"name":"Mia"}' }),
+      expect.objectContaining({
+        layer: 'modal-nested',
+        description: 'bots.channels.lanes.resetConfirm.description:{"name":"Mia"}',
+      }),
     );
     expect(await screen.findByRole('status')).toBeTruthy();
     expect(lanesApi.resetLane).toHaveBeenCalledTimes(1);
@@ -615,7 +618,10 @@ describe('BotChannelsPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.lanes.resetAria:{"lane":"bots.channels.lanes.ownerName"}' }));
     await waitFor(() =>
       expect(mocks.confirm).toHaveBeenCalledWith(
-        expect.objectContaining({ description: 'bots.channels.lanes.resetConfirm.ownerDescription:{"name":"Mia"}' }),
+        expect.objectContaining({
+          layer: 'modal-nested',
+          description: 'bots.channels.lanes.resetConfirm.ownerDescription:{"name":"Mia"}',
+        }),
       ),
     );
     expect(lanesApi.resetLane).not.toHaveBeenCalled();

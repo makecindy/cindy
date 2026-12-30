@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Schema } from '@tiptap/pm/model';
-import { EditorState } from '@tiptap/pm/state';
+import { EditorState, type Transaction } from '@tiptap/pm/state';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PcmChunk } from '../WebMicAudioEngine';
 import type { VoiceInputRendererEvent } from '@cindy/voice-input-core';
@@ -127,7 +127,7 @@ function chunk(index: number, amplitude = 512): PcmChunk {
   };
 }
 
-function mount() {
+function mount(options: { shouldApplyToEditor?: () => boolean } = {}) {
   const connection = deferred<{ ok: true; runId: string }>();
   const mute = deferred<{ ok: true }>();
   const permissionRequired = vi.fn();
@@ -151,10 +151,13 @@ function mount() {
   const schema = new Schema({
     nodes: { doc: { content: 'paragraph+' }, paragraph: { content: 'text*' }, text: {} },
   });
-  const state = EditorState.create({ doc: schema.node('doc', null, [schema.node('paragraph')]) });
+  let state = EditorState.create({ doc: schema.node('doc', null, [schema.node('paragraph')]) });
   const editor = {
-    state,
-    view: { state },
+    get state() { return state; },
+    view: {
+      get state() { return state; },
+      dispatch: (transaction: Transaction) => { state = state.apply(transaction); },
+    },
     isDestroyed: false,
     isEditable: true,
     commands: { focus: vi.fn() },
@@ -162,9 +165,9 @@ function mount() {
     off: vi.fn(),
   } as unknown as Editor;
   const hook = renderHook(() =>
-    useVoiceInput(editor, false, undefined, { onMicrophonePermissionRequired: permissionRequired }),
+    useVoiceInput(editor, false, undefined, { onMicrophonePermissionRequired: permissionRequired, ...options }),
   );
-  return { ...hook, api, connection, mute, permissionRequired };
+  return { ...hook, api, connection, mute, permissionRequired, editorText: () => state.doc.textContent };
 }
 
 beforeEach(() => {
@@ -1209,5 +1212,74 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.result.current.state).toBe('error');
     expect(h.result.current.lastError).toBe('Microphone input stopped unexpectedly. Please try again.');
     expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'capture-failed-run' });
+  });
+});
+
+describe('system interruption while dictating', () => {
+  const INTERRUPTED = 'Microphone input stopped unexpectedly. Please try again.';
+  const RECOGNIZED = 'First point. Second point is';
+  const segment = { id: 'segment', source: 'mic' as const, status: 'draft' as const, text: RECOGNIZED, updatedAt: 0 };
+
+  async function listen(options?: Parameters<typeof mount>[0]) {
+    const h = mount(options);
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'interrupted-run' });
+      h.result.current.start();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const receive = (event: VoiceInputRendererEvent) => act(() => h.api.onEvent.mock.calls.at(-1)![0](event));
+    const interrupt = () => act(async () => {
+      mocks.engines[0].options.onInterrupted?.(INTERRUPTED);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const recognize = () => receive({ type: 'draft', runId: 'interrupted-run', text: RECOGNIZED, segment, source: 'partial' });
+    return { ...h, receive, recognize, interrupt };
+  }
+
+  it('keeps the recognized text in the composer without submitting or sending it', async () => {
+    const h = await listen();
+    h.recognize();
+    await h.interrupt();
+    expect(h.editorText()).toBe(RECOGNIZED);
+    expect(h.result.current.state).toBe('error');
+    expect(h.result.current.draftText).toBe('');
+    expect(h.result.current.lastError).toBe('voiceInputOverlay.transcriptKept');
+    expect(h.result.current.canRetryRecognition).toBe(false);
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'interrupted-run' });
+    expect(h.api.stop).not.toHaveBeenCalled();
+  });
+
+  it('still discards the recognized text when the user cancels', async () => {
+    const h = await listen();
+    h.recognize();
+    await act(async () => { await h.result.current.cancel(); });
+    await h.interrupt();
+    expect(h.editorText()).toBe('');
+  });
+
+  it('keeps the original notice when nothing was recognized', async () => {
+    const h = await listen();
+    await h.interrupt();
+    expect(h.editorText()).toBe('');
+    expect(h.result.current.lastError).toBe(INTERRUPTED);
+  });
+
+  it('does not write into a composer that no longer owns the recording', async () => {
+    let owns = true;
+    const h = await listen({ shouldApplyToEditor: () => owns });
+    h.recognize();
+    owns = false;
+    await h.interrupt();
+    expect(h.editorText()).toBe('');
+    expect(h.result.current.lastError).toBe(INTERRUPTED);
+  });
+
+  it('does not insert already submitted text a second time', async () => {
+    const h = await listen();
+    h.recognize();
+    h.receive({ type: 'submitted', runId: 'interrupted-run', text: RECOGNIZED, segment: { ...segment, status: 'submitted' } });
+    await h.interrupt();
+    expect(h.editorText()).toBe(RECOGNIZED);
   });
 });

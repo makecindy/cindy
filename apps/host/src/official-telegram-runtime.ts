@@ -1,11 +1,13 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
+import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.js';
+import { RECENT_WORKDIRS_CHANGED_CHANNEL } from './agent/session-move.js';
 import { listHookAgentModels } from '../../desktop/src/main/hook-control/agentModels.js';
 import { createHookBindingStore } from '../../desktop/src/main/hook-control/bindings.js';
 import { createHookDispatcher, type HookDispatcherDeps } from '../../desktop/src/main/hook-control/dispatcher.js';
 import { collectOfficialGroupHistoryImages } from '../../desktop/src/main/hook-control/groupHistoryImages.js';
-import { readImProjectCatalog } from '../../desktop/src/main/hook-control/projectCatalogCore.js';
+import { readImProjectCatalog, withoutRemovedProjects } from '../../desktop/src/main/hook-control/projectCatalogCore.js';
 import { createProjectWorkspaceSync, type ProjectWorkspaceSync } from '../../desktop/src/main/hook-control/projectWorkspaceSync.js';
 import { lookupWorkspaces } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
 import type { HookConnectionConfig, SlackHookConfigState } from '../../desktop/src/main/hook-control/store.js';
@@ -26,6 +28,9 @@ import {
   dialogueWorkspaceRootDir, dialogueWorkspaceRoots, ensureDialogueWorkspaceDir,
 } from '../../desktop/src/main/localDb/dialogueWorkspace.js';
 import type { CurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
+import { registrationGeneration, upsertRecentWorkdir } from '../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import { validateExistingLocalProjectDirectory, validateLocalProjectDirectory } from '../../desktop/src/main/projectDirectoryRoot.js';
+import { projectKeyComparisonKey } from '../../desktop/src/shared/projectKeys.js';
 import { sessions } from '../../desktop/src/main/localDb/schema.js';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
@@ -88,11 +93,13 @@ export function hostOfficialHookConnection(
     retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
       name => !Object.hasOwn(config.workspaces, name),
     ),
+    removedProjectRoots: Object.values(config.removedProjects ?? {}),
     createdAt: 0,
   };
 }
 
 export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntimePorts) {
+  const admission = ports.admission;
   const localLog = createLogger('host:official-hook-dispatch');
   const log = { info() {}, warn() { localLog.warn('Official hook dispatch operation failed'); } };
   const assertCurrent = () => {
@@ -110,6 +117,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
   const unsupportedRemote = async (): Promise<never> => {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote execution is unavailable');
   };
+  let migrationStart: ReturnType<typeof registrationGeneration> | undefined = registrationGeneration(ports.owner.client);
   let projectSync: ProjectWorkspaceSync | undefined;
   let initialProjectsSynced = false;
   let runtimeClosed = false;
@@ -150,26 +158,82 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
     },
     listAgentModels: listHookAgentModels,
     assemble: store => {
-      const currentStore = () => {
+      const activeStore = () => {
         if (runtimeClosed || projectSyncPaused) return null;
         try {
           assertCurrent();
-          const config = store.get();
-          return config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ||
-            config.dingtalkEnabled ? store : null;
+          return store;
         } catch { return null; }
       };
+      const currentStore = () => {
+        const active = activeStore();
+        if (!active) return null;
+        const config = active.get();
+        return config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ||
+          config.dingtalkEnabled ? active : null;
+      };
       const workspaceSync = createProjectWorkspaceSync({
-        getStore: currentStore,
+        getStore: activeStore,
         loadCatalog: () => trackProjectSync(readImProjectCatalog(ports.readHiddenProjects)),
-        async registerDirectory() {},
-        onSynced: result => connection.projectsChanged(result),
+        async registerDirectory(directory) {
+          const lexical = validateLocalProjectDirectory(directory);
+          if (!lexical.ok) return;
+          const catalog = await trackProjectSync(readImProjectCatalog(ports.readHiddenProjects));
+          if (!catalog || !catalog.isCurrent() || !activeStore()) {
+            throwIpcError('NOT_FOUND', 'Account changed');
+          }
+          if (catalog.isRemoved(lexical.workingDir)) return;
+          const keyOf = (dir: string) => projectKeyComparisonKey(`local:${dir}`, process.platform) ?? dir;
+          const key = keyOf(lexical.workingDir);
+          const removedSinceStart = () => {
+            let generation = migrationStart;
+            while (generation?.removal) {
+              if (keyOf(generation.removal.path) === key) return true;
+              generation = generation.removal.next;
+            }
+            return false;
+          };
+          if (removedSinceStart()) return;
+          if (catalog.projects.some(project => keyOf(project.path) === key)) return;
+          try {
+            const physical = await validateExistingLocalProjectDirectory(lexical.workingDir);
+            if (!physical.ok) return;
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException)?.code;
+            if (typeof code !== 'string') throw error;
+            localLog.warn('Skipping directory check during legacy IM project registration', { code });
+          }
+          const check = () => {
+            admission?.assertCurrent();
+            if (removedSinceStart()) throwIpcError('NOT_FOUND', 'Project removed');
+            if (!catalog.isCurrent() || !activeStore()) throwIpcError('NOT_FOUND', 'Account changed');
+          };
+          if (removedSinceStart()) return;
+          check();
+          const ownerStamp = getActiveDataOwnerPushStamp();
+          if (!await upsertRecentWorkdir(lexical.workingDir, Date.now(), process.platform, ports.owner.client, check)) {
+            throw new Error('Could not register the configured IM project');
+          }
+          if (catalog.isCurrent() && ports.isCurrent()) {
+            ports.publish({ type: 'plugin_push', channel: RECENT_WORKDIRS_CHANGED_CHANNEL, ownerStamp, payload: {} });
+          }
+        },
+        onSynced: result => {
+          migrationStart = undefined;
+          if (!activeStore()) return;
+          connection.projectsChanged(result, { notify: Boolean(currentStore()) });
+        },
         log,
       });
       projectSync = workspaceSync;
       projectPorts = createHostImProjectPorts({
         workspaces: () => store.get().workspaces,
+        removedProjects: () => store.get().removedProjects ?? {},
         syncWorkspaces: () => trackProjectSync(workspaceSync.run()),
+        async loadCatalog() {
+          const catalog = await readImProjectCatalog(ports.readHiddenProjects);
+          return catalog && withoutRemovedProjects(catalog, store.get().removedProjects ?? {});
+        },
         routePorts,
         listProviders: allowSideEffects => ports.listProviders(allowSideEffects),
         isCurrent: () => { try { projectPortsCurrent(); return true; } catch { return false; } },
@@ -179,7 +243,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       syncProjectPorts();
       return {
         syncProjectWorkspaces: () => trackProjectSync(workspaceSync.run()),
-        listRecentSessions: () => { assertCurrent(); return listRecentHookSessions(store.get().workspaces); },
+        listRecentSessions: () => { assertCurrent(); const { workspaces, removedProjects } = store.get(); return listRecentHookSessions(workspaces, removedProjects); },
         dispatcher: createHookDispatcher({
           resolveCompanionTarget: ports.resolveCompanionTarget,
           getConnection: id => ports.isCurrent() ? hostOfficialHookConnection(id, store.get(), ports) : null,
@@ -312,6 +376,10 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
   });
   return {
     ...connection,
+    async setProjectRemoved(directory: string, removed: boolean, assertRequest?: () => void) {
+      if (!projectSync) throwIpcError('PRECONDITION_FAILED', 'Official IM projects are not ready');
+      await trackProjectSync(projectSync.setProjectRemoved(directory, removed, assertRequest));
+    },
     start() {
       if (runtimeClosed) return;
       projectSyncPaused = false;

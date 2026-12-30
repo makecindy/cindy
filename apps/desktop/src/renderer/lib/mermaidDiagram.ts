@@ -3,6 +3,8 @@ import type { FlowDB } from 'mermaid/dist/diagrams/flowchart/flowDb.js';
 
 import { UI_TEXT_TOKEN_SIZES } from '../styles/generated/token-mappings';
 
+export const PREVIEW_BACKGROUND_ATTR = 'data-cindy-export-preview-background';
+
 const nodeFontSize = `${UI_TEXT_TOKEN_SIZES[15]}px`;
 const branchFontSize = `${UI_TEXT_TOKEN_SIZES[13]}px`;
 
@@ -100,14 +102,16 @@ export function inlineFlowchartColors(svg: SVGSVGElement): void {
   }
 }
 
+function hasCustomTheme(config: MermaidConfig): boolean {
+  return Boolean(config.theme || config.themeVariables || config.themeCSS);
+}
+
 function shouldStyleFlowchart({ diagramType, config }: ParseResult): boolean {
   return (
     (diagramType === 'flowchart-v2' ||
       diagramType === 'flowchart' ||
       diagramType === 'flowchart-elk') &&
-    !config.theme &&
-    !config.themeVariables &&
-    !config.themeCSS &&
+    !hasCustomTheme(config) &&
     !config.look
   );
 }
@@ -134,7 +138,7 @@ async function databaseLayout(
         ['cylinder', 'cyl', 'db', 'database'].includes(type) &&
         !icon &&
         !img &&
-        /^[\p{L}\p{N}\p{M}_.-]+$/u.test(id),
+        /^[\p{L}\p{N}\p{M}_.:/-]+$/u.test(id),
     )
     .map(({ id }) => id);
   if (!ids.length) return source;
@@ -326,6 +330,9 @@ export function renderMermaidDiagram(
       svg = (await mermaid.render(stagingId, source)).svg;
     }
     if (isCancelled()) return null;
+    if (parsed.diagramType === 'sequence' && !hasCustomTheme(parsed.config)) {
+      svg = svg.replace(/^<svg\b/, `<svg ${PREVIEW_BACKGROUND_ATTR}=""`);
+    }
     if (!styled) return svg.replaceAll(stagingId, id);
     const smooth =
       !horizontal &&

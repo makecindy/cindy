@@ -179,6 +179,15 @@ describe('bot im connection store', () => {
     expect(await setBotImConnectionDiscordChannelAccess('nope', { channels: [] })).toBeNull();
   });
 
+  it('opts into direct topics per Feishu connection', async () => {
+    const { id } = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' });
+    for (const enabled of [true, false]) {
+      expect(await setBotImConnectionFeishuReplySetting({ id, setting: 'directTopics', enabled })).toBe(true);
+      expect(readBotImConnection(id)?.feishuReply).toEqual(enabled ? { directTopics: true } : undefined);
+      expect(personalFeishuReply()).toBeUndefined();
+    }
+  });
+
   it('isolates Feishu preferences by account and connection and merges simultaneous writes', async () => {
     const change = (id: string, setting: 'progressCard' | 'reactions', enabled: boolean) =>
       setBotImConnectionFeishuReplySetting({ id, setting, enabled });

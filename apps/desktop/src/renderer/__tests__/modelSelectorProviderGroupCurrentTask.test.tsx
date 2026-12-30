@@ -128,6 +128,7 @@ vi.mock('@/hooks/useDevicesProviders', () => ({
 }));
 vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({
   useLocalProviderGroups: () => ({}),
+  useLocalProviderGroupsState: () => ({ groups: {}, ready: true, loading: false, failed: false }),
 }));
 vi.mock('@/state/modelVisibilityPrefs', () => ({
   isModelEnabled: () => true,

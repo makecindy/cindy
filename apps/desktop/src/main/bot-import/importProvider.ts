@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { McpProvider } from '@cindy/maker-core';
 import { resolveLiziMcpSessionContext } from '@cindy/mcps';
-import { listCompanionImportSources, previewCompanionImport, startCompanionImport, getCompanionImportResult } from './host.js';
+import { listCompanionImportSources, previewCompanionImport, startCompanionImport, getCompanionImportResult } from './companionImportCore.js';
 import { eq } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions, sharedTaskEvents } from '../localDb/schema.js';

@@ -173,6 +173,7 @@ export function createHostPluginCindyVideos(
           ...context,
           assertActive,
           assertProfileWritable: writable,
+          ...(operation.action === 'request' ? { assertLedgerWritable: writable } : {}),
           ...(call?.signal ? { signal: call.signal } : {}),
         }, sessionId, value => {
           response = value;

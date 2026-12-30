@@ -2,13 +2,13 @@ import { CandidateExchange, normalizeCandidates, type LocalCandidate } from './c
 import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_EARLY_SESSION_BYTES,
   SESSION_BODY_HEADER_BYTES, SESSION_BODY_KIND,
-  SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, classifyNatMapping, formatPeerRelayDiagnosticsLog,
+  SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, classifyNatMapping, dialTimeoutMs, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
   type PeerChannel, type PeerChannelResetItem, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason, type NetworkChangedOptions,
 } from './types.js';
 import { selectRelayServerAddress } from './doh.js';
-import { PathRouter, PROBES_PER_ROUND, prioritizeVpn, type PathRouteEvent } from './pathRouter.js';
+import { PathRouter, PROBES_PER_ROUND, pickNextCandidates, prioritizeVpn, sameCandidateOrder, type LocalNetworkInfo, type PathRouteEvent } from './pathRouter.js';
 import { concatBytes, decodeUtf8, fromBase64Url, keyHex, toBase64Url, utf8 } from './portableBytes.js';
 import { AGENT_NET_WEBRTC_CONTROL_MAX_BYTES, AgentNetWebRtcOverlay, type AgentNetRtcPeerPort } from './webrtcOverlay.js';
 
@@ -97,8 +97,26 @@ function readRoute(value: unknown): RelayRoute | null {
 }
 interface NativeIdentity { deviceId: string; transportKey: string; udpPort: number | null; udpPortV6?: number | null; features?: string[]; }
 interface Waiting { resolve(channel: PeerChannel): void; reject(error: Error): void; deadline: number; }
-type InterfaceAddress = string | { address: string; interfaceName: string };
+type InterfaceAddress = string | { address: string; interfaceName?: string; netmask?: string };
+function interfaceAddressKey(item: InterfaceAddress): string {
+  return typeof item === 'string' ? item : `${item.interfaceName ?? ''}|${item.address}`;
+}
 export type NativeAddresses = InterfaceAddress[] | (() => Promise<InterfaceAddress[]>);
+function sameLocalAddresses(a: readonly InterfaceAddress[], b: readonly InterfaceAddress[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (typeof left === 'string' || typeof right === 'string') {
+      if (left !== right) return false;
+      continue;
+    }
+    if (left.address !== right.address
+      || (left.interfaceName ?? '') !== (right.interfaceName ?? '')
+      || (left.netmask ?? '') !== (right.netmask ?? '')) return false;
+  }
+  return true;
+}
 const MAX_PENDING = 16 * 1024 * 1024;
 const NATIVE_REPROBE_MS = 10_000;
 const MAX_STUN_SERVERS = 4;
@@ -154,6 +172,7 @@ export class NativeTransport implements Transport {
   private pendingBytes = 0;
   private readonly features: Set<string>;
   private localAddresses: InterfaceAddress[];
+  private lastNonemptyLocalAddresses: readonly string[];
   private mapped: Address[] = [];
   private stunObservations: Address[] | null = null;
   private portMapped: PortMappingEntry | null = null;
@@ -176,6 +195,7 @@ export class NativeTransport implements Transport {
   private route: RelayRoute | null = null;
   private lastRebindGen = 0;
   private addressRefreshGeneration = 0;
+  private pendingNetworkChangeNotify = false;
   readonly webrtcOverlay: AgentNetWebRtcOverlay | null;
   private webrtcRevision = 0;
   private mirroredWebRtcRevision = 0;
@@ -210,6 +230,7 @@ export class NativeTransport implements Transport {
     this.relayUdpName = options.relayUdpServer;
     this.stunServers = (options.stunServers ?? []).slice(0, MAX_STUN_SERVERS);
     this.localAddresses = addresses;
+    this.lastNonemptyLocalAddresses = [...new Set(addresses.map(interfaceAddressKey))];
     if (enhanced && identity.udpPort && !options.publicCandidatesOnly && options.createPortMap) {
       this.portMapper = options.createPortMap((mapping) => {
         if (this.closed) return;
@@ -302,13 +323,24 @@ export class NativeTransport implements Transport {
     if (!this.options.onLog) return;
     this.options.onLog('info', formatPeerRouteEventLog(this.options.relayIdOf?.(remoteId) ?? remoteId, event));
   }
+  localNetworkInfo(): LocalNetworkInfo {
+    return {
+      interfaces: this.localAddresses.map((item) => typeof item === 'string' ? { address: item } : {
+        address: item.address,
+        ...(item.interfaceName ? { interfaceName: item.interfaceName } : {}),
+        ...(item.netmask ? { netmask: item.netmask } : {}),
+      }),
+      ...(this.options.hasRoute ? { hasRoute: this.options.hasRoute } : {}),
+      ...(this.options.routes ? { routes: this.options.routes } : {}),
+    };
+  }
   private computeCandidates(): Address[] {
     const port = this.identity.udpPort;
     const portV6 = typeof this.identity.udpPortV6 === 'number' && this.identity.udpPortV6 > 0 ? this.identity.udpPortV6 : null;
     if (!port && !portV6) return [];
     const found: LocalCandidate[] = [];
     for (const item of this.localAddresses) {
-      const { address, interfaceName } = typeof item === 'string' ? { address: item, interfaceName: '' } : item;
+      const { address, interfaceName = '' } = typeof item === 'string' ? { address: item, interfaceName: '' } : item;
       const v6 = address.includes(':');
       const localPort = v6 ? portV6 : port;
       if (localPort && (!v6 || isUsableIpv6Candidate(address))) found.push({ address, port: localPort, interfaceName });
@@ -550,9 +582,7 @@ export class NativeTransport implements Transport {
     if ('link' in address) await this.relayUdpSettled();
     const key = toBase64Url(Uint8Array.from(entry.id.match(/../g)!, part => parseInt(part, 16)));
     const id = await this.call<number>({ op: 'connect', key, address });
-    const budgetMs = typeof dial.timeoutMs === 'number' && Number.isFinite(dial.timeoutMs) && dial.timeoutMs > 0
-      ? Math.min(12_000, Math.max(100, Math.round(dial.timeoutMs)))
-      : 3_000;
+    const budgetMs = dialTimeoutMs(dial.timeoutMs);
     return new Promise((resolve, reject) => {
       if (this.closed) { reject(new Error('NATIVE_TRANSPORT_CLOSED')); return; }
       this.waiting.set(id, { resolve, reject, deadline: now() + budgetMs });
@@ -593,7 +623,13 @@ export class NativeTransport implements Transport {
       void migrate.catch(() => undefined);
       if (this.identity.udpPort) this.refreshPortMap(this.identity.udpPort, true);
     }
-    for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
+    if (!this.readAddresses) {
+      for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
+      this.wake();
+      void this.refreshUdpServer(true);
+      return;
+    }
+    this.pendingNetworkChangeNotify = true;
     this.wake();
     void this.refreshUdpServer(true);
     this.refreshLocalCandidates();
@@ -601,11 +637,34 @@ export class NativeTransport implements Transport {
   refreshLocalCandidates(): void {
     if (this.closed || !this.readAddresses) return;
     const generation = ++this.addressRefreshGeneration;
+    const flushPendingNetworkChange = () => {
+      if (!this.pendingNetworkChangeNotify) return;
+      this.pendingNetworkChangeNotify = false;
+      for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
+    };
     void this.readAddresses().then(addresses => {
       if (this.closed || generation !== this.addressRefreshGeneration) return;
+      if (addresses.length > 0) {
+        const previous = this.lastNonemptyLocalAddresses;
+        const unique = [...new Set(addresses.map(interfaceAddressKey))];
+        this.lastNonemptyLocalAddresses = unique;
+        if (previous.length > 0 && (unique.length !== previous.length || unique.some(address => !previous.includes(address)))) {
+          this.webrtcOverlay?.networkChanged();
+        }
+      }
+      const changed = !sameLocalAddresses(this.localAddresses, addresses);
       this.localAddresses = addresses;
       this.updateCandidates();
-    }).catch(() => undefined);
+      if (this.pendingNetworkChangeNotify) {
+        flushPendingNetworkChange();
+      } else if (changed) {
+        for (const channel of this.channels.values()) channel.rerankCandidates();
+      }
+    }).catch(() => {
+      if (!this.closed && generation === this.addressRefreshGeneration) {
+        flushPendingNetworkChange();
+      }
+    });
   }
   reserve(bytes: number): void {
     if (this.pendingBytes + bytes > MAX_PENDING) throw new Error('NATIVE_TRANSPORT_BACKPRESSURE');
@@ -1064,7 +1123,7 @@ class NativeChannel implements PeerChannel {
   private state: Pick<NativeState, 'path' | 'rttUs' | 'sent' | 'received' | 'rotations'> | null = null;
   private readonly exchange = new CandidateExchange();
   private candidates: Address[] = [];
-  private candidateCursor = 0;
+  private probedCandidates = new Set<string>();
   private nextProbe = 0;
   private disposed = false;
   private closeDeadline = 0;
@@ -1121,7 +1180,7 @@ class NativeChannel implements PeerChannel {
       onRelayDiagnostics: (info) => owner.logPeerRelayDiagnostics(remoteId, info),
       wireBytes: () => (this.state ? this.state.sent + this.state.received : null),
       onRouteEvent: (event) => owner.logPeerRouteEvent(remoteId, event),
-    }, NATIVE_REPROBE_MS) : null;
+    }, NATIVE_REPROBE_MS, undefined, undefined, () => owner.localNetworkInfo()) : null;
     this.router?.start();
   }
   async initialize(): Promise<void> {
@@ -1186,7 +1245,27 @@ class NativeChannel implements PeerChannel {
     this.control.push(utf8(JSON.stringify({ candidates: this.exchange.start(this.owner.candidates()) }) + '\n'));
     this.owner.wake();
   }
-  onLocalNetworkChanged(): void { this.router?.onLocalNetworkChanged(); }
+  rerankCandidates(): void {
+    if (this.router) {
+      this.router.rerankCandidates();
+      return;
+    }
+    if (this.candidates.length === 0) return;
+    const reranked = prioritizeVpn(this.candidates, this.owner.localNetworkInfo());
+    if (sameCandidateOrder(this.candidates, reranked)) return;
+    this.candidates = reranked;
+  }
+  onLocalNetworkChanged(): void {
+    if (this.router) {
+      this.router.onLocalNetworkChanged();
+      return;
+    }
+    if (this.candidates.length === 0) return;
+    this.candidates = prioritizeVpn(this.candidates, this.owner.localNetworkInfo());
+    this.probedCandidates.clear();
+    this.nextProbe = 0;
+    this.owner.wake();
+  }
   directStalled(): void {
     if (this.events.closed || this.disposed) return;
     this.router?.onDirectStalled();
@@ -1735,12 +1814,10 @@ class NativeChannel implements PeerChannel {
     if (!this.router && !this.events.closed && now() >= this.nextProbe) {
       if (this.nextProbe && this.path() === 'relay') this.sendSupplement();
       this.nextProbe = now() + NATIVE_REPROBE_MS;
-      const count = Math.min(PROBES_PER_ROUND, this.candidates.length);
-      for (let index = 0; index < count; index++) {
-        const address = this.candidates[(this.candidateCursor + index) % this.candidates.length];
+      const targets = pickNextCandidates(this.candidates, this.probedCandidates, PROBES_PER_ROUND);
+      for (const address of targets) {
         void this.owner.call({ op: 'probe', id: this.id, address }).catch(() => undefined);
       }
-      this.candidateCursor = (this.candidateCursor + count) % Math.max(1, this.candidates.length);
     }
   }
   private hasPendingInboundData(): boolean {
@@ -1782,11 +1859,10 @@ class NativeChannel implements PeerChannel {
         if (append) this.router.appendCandidates(candidates);
         else this.router.setCandidates(candidates);
       } else if (append) {
-        if (this.nextProbe !== 0 && this.candidateCursor === 0) this.candidateCursor = this.candidates.length;
         this.candidates.push(...candidates);
       } else {
-        this.candidates = prioritizeVpn(candidates);
-        this.candidateCursor = 0;
+        this.candidates = prioritizeVpn(candidates, this.owner.localNetworkInfo());
+        this.probedCandidates.clear();
         this.nextProbe = 0;
       }
     }
@@ -1832,7 +1908,7 @@ class NativeChannel implements PeerChannel {
     if (rtcRoute === 'turn') return { ...base, peerRelayVia: 'webrtc', webrtcRttMs };
     return base;
   }
-  setPathPreference(preference: PathPreference): void {
+  setPathPreference(preference: PathPreference, retryWebRtc = false): void {
     this.router?.setPathPreference(preference);
     if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort && this.router) {
       this.owner.webrtcOverlay?.setRelayPreferred(
@@ -1844,6 +1920,7 @@ class NativeChannel implements PeerChannel {
         this.webrtcDeviceId,
         this.router.effectivePreferDirect(),
         this.webrtcPort,
+        retryWebRtc,
       );
     }
   }

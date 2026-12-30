@@ -890,6 +890,21 @@ describe('direct Chat Server client', () => {
     expect(view.messages[0]).toMatchObject({ content: '100', authorKind: 'user', isSelf: false });
     expect(view.members[0].actorKind).toBe('human');
   });
+  it('continues a reading page from its newest sequence when the server lists newest first and from its oldest for older pages', async () => {
+    const messages = Array.from({ length: 50 }, (_, n) => message(250 - n));
+    const request = vi.fn(async (path: string) => {
+      if (path.includes('/messages?')) return messages;
+      if (path.includes('/plans')) return [];
+      if (path.includes('/execution-failures?')) return [];
+      throw new Error(`unexpected route: ${path}`);
+    });
+    const client = createChatServerClient(request as never);
+    const page: ChatPage = { snapshot: snapshot(), messages: [], before: null };
+    const forward = await client.readingPage(id(1), page, '200', 'after');
+    expect(forward.next).toBe(messages[0]!.seq);
+    const backward = await client.readingPage(id(1), page, '300', 'before');
+    expect(backward.next).toBe(messages.at(-1)!.seq);
+  });
   it('preserves public, preset and emoji avatars while rejecting private or credentialed addresses', () => {
     const data = snapshot();
     const avatars = ['https://avatars.example.invalid/a.png', 'cindy://avatar/preset/cindy', '🐱',

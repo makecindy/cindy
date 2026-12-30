@@ -8,6 +8,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResumeHooks.ts';
 import {
   createUserMessageDurableWrite,
+  type UserMessageDurableWrite,
   type UserMessageDurableWritePorts,
 } from '../../../desktop/src/main/maker-ipc/userMessageDurableWrite.ts';
 import type { RuntimeFallbackResult } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.ts';
@@ -51,6 +52,7 @@ export interface HostAutoResumePorts {
   maybeApplySessionRuntimeFallback?: InterruptedTurnAutoResumeHookPorts<Session>['maybeApplySessionRuntimeFallback'];
   pendingSessionRuntimeFallbackRebuilds?: InterruptedTurnAutoResumeHookPorts<Session>['pendingSessionRuntimeFallbackRebuilds'];
   rearmScheduledModelPreparation: InterruptedTurnAutoResumeHookPorts<Session>['rearmScheduledModelPreparation'];
+  onScheduledStartupRejected?: InterruptedTurnAutoResumeHookPorts<Session>['onScheduledStartupRejected'];
   readModelGroupInputMode?: (createOpts: object) => 'enabled' | 'disabled' | undefined;
   onTakeoverReleased?(sessionId: string, reason?: 'error-surfaced' | 'abandoned'): void;
   onSuppressedErrorSurfaced?(sessionId: string, detail?: unknown): void;
@@ -270,6 +272,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     workerInputs: ports.workerInputs,
     scheduledQuotaInputs: recovery.scheduledQuotaInputs,
     rearmScheduledModelPreparation: ports.rearmScheduledModelPreparation,
+    onScheduledStartupRejected: ports.onScheduledStartupRejected,
     observeSleepDecision: undefined,
     sleepGate: OFF_SLEEP_WORK_GATE,
     isLocalSleepExecution: undefined,
@@ -299,7 +302,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     autoResumeAttemptToken,
     log: ports.log,
   }));
-  const createUserMessage: CreateDbMessage = (sessionId, message, opts) => {
+  const createUserMessage: UserMessageDurableWrite = (sessionId, message, opts) => {
     const history = ports.history(sessionId);
     return createUserMessageDurableWrite(explicitPorts<UserMessageDurableWritePorts>({
       autoResumeBookkeeping, silentStopAutoResumeGuard, interruptedTurnAutoResumeGuard,

@@ -1,3 +1,4 @@
+import { isSamePluginEngine } from '../../../shared/pluginEngineProviderId';
 import { listImProviders, readImRuntimePorts } from './runtimePorts.js';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentKind } from '@cindy/maker-core';
@@ -307,11 +308,12 @@ export function createDefaultRouteFollower(deps: {
       ...(rev !== undefined ? { rev } : {}),
     });
     await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route, pendingFor(e.target)));
+    const leavesPluginSpeed = e.current.agentKind === 'acp' && !isSamePluginEngine(e.current.providerId, e.target.providerId);
     let outcome: 'applied' | 'staged';
     try {
       outcome = await readImRuntimePorts().sessionControl.applySessionRouteUnderSendLock(
         sessionId,
-        { ...e.target, agentDeviceId: e.target.agentDeviceId ?? null, fastMode: e.currentFastMode },
+        { ...e.target, agentDeviceId: e.target.agentDeviceId ?? null, fastMode: leavesPluginSpeed ? false : e.currentFastMode },
         e.current.agentKind,
         e.current.providerId,
       );

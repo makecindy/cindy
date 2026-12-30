@@ -4098,6 +4098,20 @@ function discordLaneHarness(
 }
 
 describe('官方 Discord provider lane', () => {
+  it('网络断开与主动停用分开通知 dispatcher', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports } = discordLaneHarness({ dispatcher }, { enabled: true, discordEnabled: true });
+    manager.sync();
+    expect(transports).toHaveLength(2);
+    vi.mocked(dispatcher.onDisconnected).mockClear();
+    for (const opts of transports) opts.onStatus('connecting', null);
+    expect(vi.mocked(dispatcher.onDisconnected).mock.calls.map(([, retired]) => retired)).toEqual([undefined, undefined]);
+    vi.mocked(dispatcher.onDisconnected).mockClear();
+    manager.setProviderEnabled('slack', false);
+    manager.setProviderEnabled('discord', false);
+    expect(vi.mocked(dispatcher.onDisconnected).mock.calls.map(([, retired]) => retired)).toEqual([true, true]);
+  });
+
   it.each(['connecting', 'error', 'standby'] as const)('失租后的 %s 只清理连接，不推进绑定', (status) => {
     let admitted = true;
     const dispatcher = stubDispatcher();

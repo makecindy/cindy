@@ -3,7 +3,7 @@ import fc from 'fast-check';
 import { hasVisibleHistoryResult, isHistoryDetailTool, projectHistoryView, resolveHistoryToolName } from '../historyViewProjection.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
 import { withToolProcessMedia } from '../toolProcessMedia.js';
-import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type DeferredHistoryWork, type HistoryMessageSource } from '../historyView.js';
+import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type DeferredHistoryWork, type HistoryMessageSource, type HistoryViewPage } from '../historyView.js';
 
 function row(id: number, role: string, content: unknown): HistoryMessageSource {
   return { id: String(id), clientId: `c${id}`, role, content,
@@ -111,6 +111,30 @@ describe('history reading projection', () => {
       { ...row(4, 'assistant', 'Started it.'), agentMeta: { turnCompleted: true } }];
     const visible = projectHistoryView(rows, false, true).flatMap(item => item.type === 'messages' ? item.messages : []).map(message => message.id);
     expect(visible).toEqual(expect.arrayContaining(['2', '3']));
+  });
+  it.each([
+    ['a refused send', { name: 'send_to_session' }, JSON.stringify({ ok: false, errorCode: 'NOT_FOUND' }), true],
+    ['an outlined failure', { name: 'send_to_session' }, '<tool_use_error>', true],
+    ['an outcome the outline left out', { name: 'send_to_session' }, '', true],
+    ['a send without a result', { name: 'send_to_session' }, null, true],
+    ['another failed tool', { name: 'memory_read' }, JSON.stringify({ ok: false, errorCode: 'NOT_FOUND' }), false],
+  ])('keeps %s outside deferred work only when it was not confirmed', (_name, input, content, shown) => {
+    const rows = [row(0, 'user', 'Pass it on'), row(1, 'thinking', 'plan'),
+      row(2, 'tool_use', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 'send', input }),
+      ...(content === null ? [] : [{ ...row(3, 'tool_result', content), toolUseId: 'send' }]),
+      { ...row(4, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    const visible = historyViewLeaves(projectHistoryView(rows, false, true))
+      .flatMap(item => item.type === 'messages' ? item.messages : []).map(message => message.id);
+    expect(visible.includes('2')).toBe(shown);
+    expect(visible.includes('3')).toBe(shown && content !== null);
+  });
+  it('waits for the result of a send while its turn is running, and keeps it once a later turn runs', () => {
+    const rows = [row(0, 'user', 'Pass it on'), row(1, 'thinking', 'plan'),
+      row(2, 'tool_use', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 'send', input: { name: 'send_to_session' } })];
+    const shows = (items: HistoryMessageSource[]) => historyViewLeaves(projectHistoryView(items, true, true))
+      .some(item => item.type === 'messages' && item.messages.some(message => message.id === '2'));
+    expect(shows(rows)).toBe(false);
+    expect(shows([...rows, row(3, 'user', 'And now?'), row(4, 'thinking', 'look')])).toBe(true);
   });
   it.each([false, true])('archives interrupted progress in recoverable history ranges (streaming=%s)', (streaming) => {
     const rows = [row(0, 'user', 'Work'), row(1, 'assistant', 'Checking the build'),
@@ -377,7 +401,7 @@ it('does not bind subagent detail fetching to a desktop summary-only enclosing g
   expect(details).not.toHaveBeenCalled();
   view.setActive(false);
 });
-import type { DeferredHistoryWork, HistoryViewPage } from '../historyView.js';
+
 const ungroupedStructure = {
   placeholder: (summary: import('../historyView.js').HistoryWorkSummary) => ({ ...row(1, 'thinking', ''),
     clientId: summary.anchorClientId ?? summary.key.slice(5) }),

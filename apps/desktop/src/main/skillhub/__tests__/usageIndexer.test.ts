@@ -19,7 +19,7 @@ vi.mock('../../localDb/client/current', () => ({
   getCurrentDbClientSnapshot: currentDbClientMocks.getCurrentDbClientSnapshot,
 }));
 
-import { discoverTranscriptSources, refreshLocalSkillUsageAnalytics } from '../usageIndexer';
+import { discoverTranscriptSources, localSkillUsageCompletedAt, refreshLocalSkillUsageAnalytics } from '../usageIndexer';
 
 const codexThreadId = '019ed672-e5d3-70b0-a160-8bb7e8f3a0b1';
 const desktopCodexThreadId = '019ed672-e5d3-70b0-a160-8bb7e8f3a0b2';
@@ -119,6 +119,23 @@ function createUsageDb(): Database.Database {
       command_call_count INTEGER NOT NULL DEFAULT 0,
       command_failure_count INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      agent_kind TEXT NOT NULL,
+      sdk_session_id TEXT,
+      remote_host_id TEXT,
+      agent_device_id TEXT
+    );
+    CREATE TABLE messages (
+      id INTEGER PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      tool_use_id TEXT,
+      agent_kind TEXT,
+      agent_meta TEXT,
+      created_at INTEGER NOT NULL
+    );
   `);
   return db;
 }
@@ -135,7 +152,7 @@ function insertUsageExposure(
   rawFilePath: string,
   options: { analyzerVersion?: string; seenAt?: number; sourceMtimeMs?: number } = {},
 ): void {
-  const analyzerVersion = options.analyzerVersion ?? '6';
+  const analyzerVersion = options.analyzerVersion ?? '7';
   db.prepare(`
     INSERT INTO skill_usage_sources (
       raw_file_path, analyzer_version, agent_kind, session_id, sdk_session_id,
@@ -205,7 +222,7 @@ describe('discoverTranscriptSources', () => {
     insertUsageExposure(db, firstPath, { sourceMtimeMs: 100 });
     insertUsageExposure(db, secondPath, { sourceMtimeMs: 200 });
     db.prepare(
-      "INSERT INTO migration_meta (key, value) VALUES ('skill_usage_analyzer_version', '6')",
+      "INSERT INTO migration_meta (key, value) VALUES ('skill_usage_analyzer_version', '7')",
     ).run();
 
     const query = vi.fn(async (sql: string, params: unknown[] = []) => (
@@ -492,8 +509,8 @@ describe('discoverTranscriptSources', () => {
       const activeVersion = db.prepare(`
         SELECT value FROM migration_meta WHERE key = 'skill_usage_analyzer_version'
       `).pluck().get();
-      expect(row).toEqual({ analyzerVersion: '6', skillName: 'word-doc' });
-      expect(activeVersion).toBe('6');
+      expect(row).toEqual({ analyzerVersion: '7', skillName: 'word-doc' });
+      expect(activeVersion).toBe('7');
     } finally {
       db.close();
     }
@@ -641,7 +658,7 @@ describe('discoverTranscriptSources', () => {
       nowMs,
     );
     const db = createUsageDb();
-    insertUsageExposure(db, rawFilePath, { analyzerVersion: '6', sourceMtimeMs: 1 });
+    insertUsageExposure(db, rawFilePath, { analyzerVersion: '7', sourceMtimeMs: 1 });
 
     try {
       await refreshLocalSkillUsageAnalytics(db, {
@@ -710,7 +727,7 @@ describe('discoverTranscriptSources', () => {
       seenAt: nowMs - dayMs,
     });
     insertUsageExposure(db, path.join(codexHome, 'sessions', 'partial-current.jsonl'), {
-      analyzerVersion: '6',
+      analyzerVersion: '7',
       seenAt: nowMs,
     });
 
@@ -722,6 +739,7 @@ describe('discoverTranscriptSources', () => {
         platform: 'win32',
         env: { CODEX_HOME: codexHome },
         nowMs,
+        statSource: async () => null,
       });
 
       const activeVersion = db.prepare(`
@@ -778,7 +796,31 @@ describe('discoverTranscriptSources', () => {
       `).pluck().get();
       expect(readCallCount).toBe(3);
       expect(row.count).toBe(0);
-      expect(activeVersion).toBe('6');
+      expect(activeVersion).toBe('7');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('reports completion only while the latest refresh read every transcript', async () => {
+    const root = await makeTempRoot();
+    const homeDir = path.join(root, 'home');
+    const codexHome = path.join(homeDir, '.codex');
+    await writeJsonl(path.join(codexHome, 'sessions', '2026', '06', '20', 'rollout-0000.jsonl'));
+    const db = createUsageDb();
+    let sizeBytes = 1;
+    const run = (readTranscriptFile: () => Promise<string>) => refreshLocalSkillUsageAnalytics(db, {
+      homeDir, appDataDir: path.join(root, 'roaming'), userDataDir: path.join(root, 'userData'),
+      env: { CODEX_HOME: codexHome }, nowMs,
+      statSource: async () => ({ mtimeMs: nowMs, sizeBytes: sizeBytes++ }),
+      readTranscriptFile,
+    });
+    try {
+      expect(localSkillUsageCompletedAt(db)).toBeNull();
+      await run(async () => '{}\n');
+      expect(localSkillUsageCompletedAt(db)).toEqual(expect.any(Number));
+      await run(async () => { throw new Error('unreadable'); });
+      expect(localSkillUsageCompletedAt(db)).toBeNull();
     } finally {
       db.close();
     }
@@ -823,6 +865,50 @@ describe('discoverTranscriptSources', () => {
       expect(readCallCount).toBeGreaterThan(0);
       expect(row.count).toBe(1);
       expect(activeVersion).toBe('5');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('preserves skill usage from JSONL lines containing U+2028/U+2029, CRLF, malformed lines, and long unterminated tail lines', async () => {
+    const root = await makeTempRoot();
+    const homeDir = path.join(root, 'home');
+    const codexHome = path.join(homeDir, '.codex');
+    const transcriptFile = path.join(codexHome, 'sessions', '2026', '06', '20', 'rollout-unicode-sep.jsonl');
+    await mkdir(path.dirname(transcriptFile), { recursive: true });
+    const makeLine = (name: string, body: string) => codexLine({
+      type: 'response_item',
+      payload: {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: codexSkillInjection(name, path.join(root, 'skills', name), skillDocument(name, body)) }],
+      },
+    });
+    const content = [
+      makeLine('line-sep-skill', 'before\u2028after'),
+      makeLine('para-sep-skill', 'before\u2029after') + '\r',
+      '{malformed-json',
+      makeLine('long-tail-skill', 'x'.repeat(70_000) + '\u2028tail'),
+    ].join('\n');
+    await writeFile(transcriptFile, content, 'utf-8');
+    const time = new Date(nowMs);
+    await utimes(transcriptFile, time, time);
+    const db = createUsageDb();
+
+    try {
+      await refreshLocalSkillUsageAnalytics(db, {
+        homeDir,
+        appDataDir: path.join(root, 'roaming'),
+        userDataDir: path.join(root, 'userData'),
+        platform: 'win32',
+        env: { CODEX_HOME: codexHome },
+        nowMs,
+      });
+
+      const names = db.prepare(`
+        SELECT skill_name FROM skill_usage_exposures ORDER BY skill_name
+      `).pluck().all();
+      expect(names).toEqual(['line-sep-skill', 'long-tail-skill', 'para-sep-skill']);
     } finally {
       db.close();
     }

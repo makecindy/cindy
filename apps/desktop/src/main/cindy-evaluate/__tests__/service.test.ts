@@ -27,7 +27,10 @@ vi.mock('../../usage/auxiliaryUsage.js', () => ({
 }));
 vi.mock('../../maker-host/anthropic-responses-bridge-host.js', () => ({ getChatgptBridgeAuthForDispatch: mocks.oauth }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomProviderKey: mocks.useKey }));
-vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: mocks.acquire }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({
+  acquireSubscriptionAccount: mocks.acquire,
+  readLegacySubscriptionBelowReserve: vi.fn(async () => undefined),
+}));
 vi.mock('../remoteDecisions.js', () => ({ listRemoteDecisionModels: mocks.remoteList, callRemoteDecisions: mocks.remoteCall }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: mocks.utility }));
 vi.mock('../../maker-host/index.js', () => ({ getMaker: () => ({}) }));

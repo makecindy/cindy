@@ -83,7 +83,7 @@ export function DeviceTerminalWindow() {
         })
         .then(() => {
           if (generation !== generationRef.current) return;
-          setPhase({ kind: 'running' });
+          setPhase((current) => (current.kind === 'starting' ? { kind: 'running' } : current));
           entry.terminal.focus();
         })
         .catch((error: unknown) => {

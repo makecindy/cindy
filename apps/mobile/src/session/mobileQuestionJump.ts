@@ -1,6 +1,11 @@
+import { findAskQuestionContextTarget, type AskQuestion } from '@cindy/maker-shared/interaction';
 import { isSteerUserRow } from '@cindy/maker-shared/message-render';
-import { historyViewLeaves, type HistoryViewController } from '@cindy/maker-shared/message-window';
+import { historyLoadedItems, historyViewLeaves, type HistoryViewController } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '../device-link/mobileMakerTransport';
+import {
+  hasMobileAskQuestionAnchor,
+  toMobileAskQuestionContextMessages,
+} from './askUserContextMessages';
 import type { RemoteMessage } from './types';
 
 type HistoryView = HistoryViewController<RemoteMessage>;
@@ -69,7 +74,7 @@ export async function locateMobileQuestion({
       && (clearedAtMs === null || ms > clearedAtMs);
   };
   const inTailSnapshot = (snapshot: ReturnType<HistoryView['getSnapshot']>) => snapshot.ready
-    && (historyViewLeaves(snapshot.items).some(item => item.type === 'messages' && item.messages.some(visible))
+    && (historyViewLeaves(historyLoadedItems(snapshot)).some(item => item.type === 'messages' && item.messages.some(visible))
       || [...snapshot.details.entries()].some(([key, detail]) => snapshot.expanded.has(key) && detail.messages.some(visible)));
   const initialSnapshot = tail.getSnapshot();
   if (detachedReading && inTailSnapshot(initialSnapshot)) {
@@ -139,4 +144,48 @@ export async function extendMobileQuestionLocation({
   if (!isCurrent()) return null;
   if (successor && await section.appendFollowingPage(successor.id, isCurrent)) return 'extended';
   return isCurrent() ? connect() : null;
+}
+
+export async function resolveMobileAskQuestionSourceTarget({
+  anchorClientId,
+  requestId,
+  questions,
+  sessionId,
+  sideChatBoundary,
+  clearedAtMs,
+  around,
+  isCurrent,
+}: {
+  anchorClientId: string;
+  requestId?: string;
+  questions?: readonly AskQuestion[];
+  sessionId: string;
+  sideChatBoundary?: number;
+  clearedAtMs: number | null;
+  around: MobileMakerTransport['aroundMessagesByClientId'];
+  isCurrent: () => boolean;
+}): Promise<string | null> {
+  if (!isCurrent()) return null;
+  const rows = await around(sessionId, anchorClientId, { radius: 20 });
+  if (!isCurrent() || !Array.isArray(rows)) return null;
+  const visibleRows = rows.filter((row) => {
+    if (row.sessionId !== sessionId) return false;
+    const ms = Date.parse(row.createdAt);
+    return (sideChatBoundary === undefined || Number.isNaN(ms) || ms >= sideChatBoundary)
+      && (clearedAtMs === null || Number.isNaN(ms) || ms > clearedAtMs);
+  });
+  const contextMessages = toMobileAskQuestionContextMessages(visibleRows);
+  if (!hasMobileAskQuestionAnchor(contextMessages, { persistId: anchorClientId, requestId })) {
+    return null;
+  }
+  const resolved = findAskQuestionContextTarget(contextMessages, {
+    persistId: anchorClientId,
+    requestId,
+    questions,
+    isPending: true,
+    assumeNewerMessages: true,
+    allowPendingAnchorTarget: false,
+  });
+  if (!resolved || resolved.resolveAroundAnchor) return null;
+  return resolved.clientId;
 }

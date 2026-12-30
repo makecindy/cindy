@@ -1,4 +1,5 @@
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 
 import type { OutputLimitDetails } from '@cindy/maker-shared';
@@ -9,7 +10,8 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { extractUsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
-import { ErrorBanner, type ErrorRecoverySwitchOffer } from './ErrorBanner';
+import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
+import { ErrorBanner, type ErrorRecoverySwitchOffer, type PendingModelSwitch } from './ErrorBanner';
 import { errorReasonI18nKey, isInputLimitGuidance } from './errorReasonI18n';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -69,6 +71,8 @@ export function InterruptedTurnBanner({
 export const ERROR_TAIL_RETRY_TOKEN = '__xdt_error_tail_continue__';
 
 export function ErrorTailErrorBanner({
+  failureId,
+  pendingModelSwitch,
   onReselectFailedModel,
   onSwitchModelAndRetry,
   modelSwitchedSinceRefusal,
@@ -86,6 +90,7 @@ export function ErrorTailErrorBanner({
   agentDeviceId,
   deviceLinkDeviceId,
   modelId,
+  pendingModelId,
   providerId,
   onSwitchToClaudeSubscription,
   onViewBalance,
@@ -100,6 +105,7 @@ export function ErrorTailErrorBanner({
   errorCreatedAt,
   usageResetAt,
   reconnectHandoff,
+  modelGroupRecoveryStop,
   toolLoop,
   outputLimit,
   actionRequired,
@@ -109,6 +115,8 @@ export function ErrorTailErrorBanner({
   style,
 }: {
   errorText: string;
+  failureId?: string;
+  pendingModelSwitch?: PendingModelSwitch | null;
   onReselectFailedModel?: () => void;
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
@@ -125,6 +133,7 @@ export function ErrorTailErrorBanner({
   remoteHostId?: string;
   deviceLinkDeviceId?: string | null;
   modelId?: string;
+  pendingModelId?: string;
   providerId?: string | null;
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
@@ -139,6 +148,7 @@ export function ErrorTailErrorBanner({
   errorCreatedAt?: string | number | null;
   usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   actionRequired?: AcpActionRequiredDetails;
@@ -175,15 +185,19 @@ export function ErrorTailErrorBanner({
       modelGroupSwitch={modelGroupSwitch}
       providerGroupSwitch={providerGroupSwitch}
       error={errorText}
+      failureId={failureId}
+      pendingModelSwitch={pendingModelSwitch}
       savedInterruptedReply={savedInterruptedReply}
       retryAsContinuation
       errorReason={errorReason}
       reconnectHandoff={reconnectHandoff}
+      modelGroupRecoveryStop={modelGroupRecoveryStop}
       toolLoop={toolLoop}
       outputLimit={outputLimit}
       actionRequired={actionRequired}
       retryText={isInputLimitGuidance(errorKey) ? undefined : ERROR_TAIL_RETRY_TOKEN}
-      onContinueAfterError={errorKey === 'chat.errorBanner.acpInlineMediaLimit' ? async () => onContinue() : undefined}
+      onContinueAfterError={errorKey === 'chat.errorBanner.acpInlineMediaLimit' || (agentKind === 'codex' && codexCompactProxyLimit(errorText))
+        ? async () => onContinue() : undefined}
       onRetry={() => void onContinue()}
       onCompactAndRecover={onCompactAndRecover}
       onCancel={onDismiss}
@@ -195,6 +209,7 @@ export function ErrorTailErrorBanner({
       remoteHostId={remoteHostId}
       deviceLinkDeviceId={deviceLinkDeviceId}
       modelId={modelId}
+      pendingModelId={pendingModelId}
       providerId={providerId}
       onSwitchToClaudeSubscription={onSwitchToClaudeSubscription}
       onViewBalance={onViewBalance}

@@ -197,6 +197,7 @@ function isMacPlatform(): boolean {
 
 interface ImageLightboxProps {
   trackPresence?: boolean;
+  openingId?: string;
   src: string;
   resolveOpeningSource?: () => Promise<string>;
   filename?: string;
@@ -305,7 +306,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       }),
     onOpened: props.onClose,
   });
-  const items = useOpeningCollection(props.annotationFallbackSrc ?? props.src);
+  const items = useOpeningCollection(props.annotationFallbackSrc ?? props.src, props.openingId);
   const sessionImages = useContext(ImageGalleryContext);
   const scope = useContext(ImageGalleryScopeContext);
   const [browsesSession] = useState(
@@ -442,6 +443,8 @@ function ImageLightboxContent({
   const previewRetryRef = useRef<symbol | null>(null);
   useLayoutEffect(() => () => { previewRetryRef.current = null; }, [index, baseLoad]);
   const isClosingRef = useRef(false);
+  const isSendingToChatRef = useRef(false);
+  const [isSendingToChat, setIsSendingToChat] = useState(false);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const lastMenuCloseAt = useRef(0);
 
@@ -1225,8 +1228,12 @@ function ImageLightboxContent({
 
   async function handleSendToChat(afterSave = handleClose): Promise<void> {
     if (!chatSessionId) return;
+    if (isSendingToChatRef.current || isClosingRef.current) return;
     const composerDraftKey = composerDraftKeyForRightSidebarSession(chatSessionId);
     const pending = trackPendingDraftAttachment(composerDraftKey);
+    isSendingToChatRef.current = true;
+    setIsSendingToChat(true);
+    let sent = false;
     setMenuPos(null);
     try {
       const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
@@ -1320,9 +1327,14 @@ function ImageLightboxContent({
       );
       toast.success(t('chat.media.sentToChat'));
       afterSave();
+      sent = true;
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.sendToChatFailed'));
     } finally {
+      if (!sent) {
+        isSendingToChatRef.current = false;
+        setIsSendingToChat(false);
+      }
       pending.release();
     }
   }
@@ -1728,6 +1740,7 @@ function ImageLightboxContent({
                   size="md"
                   compact
                   className="ml-1"
+                  disabled={isSendingToChat}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={completeAnnotation}
                 >
@@ -1750,6 +1763,7 @@ function ImageLightboxContent({
                 <LightboxToolbarButton
                   onClick={() => void handleSendToChat()}
                   label={t('chat.media.sendToChat')}
+                  disabled={isSendingToChat}
                 >
                   <MessageSquarePlus className="h-4 w-4" />
                 </LightboxToolbarButton>

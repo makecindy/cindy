@@ -289,7 +289,8 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
     const route = getSelfHostedRelayRouteGeneration();
     const agentNetGeneration = getMobileAgentNetPreferences().generation;
     const directoryScopeKey = getHomeDeviceDirectoryScopeKey(owner.accountKey);
-    const accountDirectory = getActiveSelfHostedRelay() === null && !mobileAgentNetRequiresEncryption();
+    const homeDirectory = !mobileAgentNetRequiresEncryption();
+    const accountDirectory = getActiveSelfHostedRelay() === null && homeDirectory;
     const isScopeCurrent = () => isMobileAuthOwnerCurrent(owner)
       && getSelfHostedRelayRouteGeneration() === route;
     const isCurrent = () => lifetime.active && isScopeCurrent();
@@ -306,10 +307,11 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
         },
       );
       if (!isScopeCurrent()) return false;
-      const isAccountDirectoryCurrent = () => accountDirectory && isScopeCurrent()
+      const isHomeDirectoryCurrent = () => homeDirectory && isScopeCurrent()
         && getMobileAgentNetPreferences().generation === agentNetGeneration;
-      const removeFromAccountDirectory = isAccountDirectoryCurrent();
-      if (!lifetime.active && (!removeFromAccountDirectory || !owner.accountId)) return false;
+      const removeFromHomeDirectory = isHomeDirectoryCurrent();
+      const removeFromAccountDirectory = accountDirectory && removeFromHomeDirectory;
+      if (!lifetime.active && (!removeFromHomeDirectory || !owner.accountId)) return false;
       if (result.deleted !== true || result.deviceId !== target.deviceId)
         throw new Error(i18n.t('devices.management.deleteFailed'));
       if (lifetime.active) {
@@ -317,12 +319,12 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       }
       if (!isVisualMock) removeCachedDeviceDirectoryEntry(owner, route, target.deviceId);
       remoteSessionStore.removeDevice(target.deviceId);
+      if (removeFromAccountDirectory) remoteSessionStore.removeDeviceFromDirectory(target.deviceId);
       let clearHome: Promise<unknown> | undefined;
-      if (removeFromAccountDirectory) {
-        remoteSessionStore.removeDeviceFromDirectory(target.deviceId);
+      if (removeFromHomeDirectory) {
         clearHome = Promise.all([
           removeDeletedHomeDevice(owner.accountId, target.deviceId, directoryScopeKey),
-          clearHomeDeviceSelection(owner.accountKey, target.deviceId, isAccountDirectoryCurrent),
+          clearHomeDeviceSelection(owner.accountKey, target.deviceId, isHomeDirectoryCurrent, directoryScopeKey),
         ]);
       }
       remoteSessionStore.setDeviceIdentity(

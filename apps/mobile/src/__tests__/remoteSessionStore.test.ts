@@ -5584,6 +5584,27 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getMessages('s2')[0].agentMeta?.modelMismatch).toBeUndefined();
   });
 
+  it('reports every queue update of a task to its watcher, even inside one batch', () => {
+    const seen: string[][] = [];
+    const stop = remoteSessionStore.subscribeInputProjection('s1', projection => {
+      seen.push(projection.pendingQueue.map(item => item.clientId));
+    });
+    const push = (sessionId: string, ids: string[]) => {
+      const next = projection(sessionId);
+      const pendingQueue = ids.map(clientId => ({ ...next.pendingQueue[0]!, clientId }));
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:input:projection', { ...next, pendingQueue });
+    };
+    remoteSessionStore.batch(() => {
+      push('s1', ['q-1', 'q-2']);
+      push('s2', ['other']);
+      push('s1', ['q-2']);
+    });
+    expect(seen).toEqual([['q-1', 'q-2'], ['q-2']]);
+    stop();
+    push('s1', []);
+    expect(seen).toHaveLength(2);
+  });
+
   it('applies input projection push and exposes an empty stable fallback', () => {
     expect(remoteSessionStore.getInputProjection('missing')).toBe(
       remoteSessionStore.getInputProjection('missing'),
@@ -9230,3 +9251,93 @@ it('counts every kind of store subscriber and forgets the ones that left', () =>
   releases.forEach(release => release());
   expect(countRemoteSessionStoreSubscribers()).toBe(before);
 });
+
+describe('a task the computer still holds restored question cards for', () => {
+  beforeEach(() => remoteSessionStore.clear());
+  const waiting = (extra: Record<string, unknown> = {}) => ({ sessionId: 'restored', phase: 'needs-interaction', attention: true, compactDetail: '', ...extra });
+  const show = () => remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('restored')]);
+
+  it('is not running after a restart when it never ran, so a new message goes straight out', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ isTurnRunning: false }));
+    expect(remoteSessionStore.getSessionLiveActivity('restored')).toMatchObject({ phase: 'needs-interaction', attention: true });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(false);
+  });
+
+  it('stops counting as running once a turn ends with cards left, so a new message goes straight out', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'restored', phase: 'running', attention: false, compactDetail: '' });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(true);
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ isTurnRunning: false }));
+    expect(remoteSessionStore.getSessionLiveActivity('restored')).toMatchObject({ phase: 'needs-interaction', attention: true });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(false);
+  });
+
+  it('keeps a turn that really stopped to ask running', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'restored', phase: 'running', attention: false, compactDetail: '' });
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ interactionKind: 'ask_user_question' }));
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(true);
+  });
+
+  it('is not running once the cards are cleared', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ isTurnRunning: false }));
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'restored', phase: 'completed', attention: false, compactDetail: '' });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(false);
+    expect(remoteSessionStore.getSessionLiveActivity('restored')).toBeNull();
+  });
+});
+
+describe('restored question cards in the input projection', () => {
+  beforeEach(() => remoteSessionStore.clear());
+  const base = { sessionId: 'restored', pendingQueue: [], clearBoundaryMs: null };
+  const push = (extra: Record<string, unknown>) =>
+    remoteSessionStore.setInputProjection('restored', { ...base, ...extra }, { deviceId: 'dev-1', connectionEpoch: 1 });
+  const reply = (extra: Record<string, unknown> = {}) => remoteSessionStore.setInputProjection('restored', { ...base, ...extra });
+  const cards = () => remoteSessionStore.getInputProjection('restored').restoredQuestionClientIds;
+  const show = () => remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('restored')]);
+
+  it('keeps the remaining cards when an answer is sent while the queue is paused and no later push arrives', () => {
+    show();
+    push({ queuePaused: true, restoredQuestionClientIds: ['q1', 'q2', 'q3'], restoredQuestionBatch: 'b1' });
+    push({ queuePaused: true, restoredQuestionClientIds: ['q2', 'q3'], restoredQuestionBatch: 'b1' });
+    reply({ queuePaused: true });
+    expect(cards()).toEqual(['q2', 'q3']);
+    expect(remoteSessionStore.getInputProjection('restored').restoredQuestionBatch).toBe('b1');
+    reply({ queuePaused: true, steeringQueueClientIds: [] });
+    expect(cards()).toEqual(['q2', 'q3']);
+  });
+
+  it('keeps the cards when a reply without them lands right after a push that carried them', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1', 'q2'], restoredQuestionBatch: 'b1' });
+    reply();
+    expect(cards()).toEqual(['q1', 'q2']);
+  });
+
+  it('does not bring back a card that a push removed before a late reply arrived', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1', 'q2'], restoredQuestionBatch: 'b1' });
+    push({ restoredQuestionClientIds: ['q2'], restoredQuestionBatch: 'b1' });
+    reply();
+    expect(cards()).toEqual(['q2']);
+  });
+
+  it('clears the cards when a push says none are left', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1'], restoredQuestionBatch: 'b1' });
+    push({ restoredQuestionClientIds: [] });
+    reply();
+    expect(cards()).toEqual([]);
+  });
+
+  it('does not carry cards across going offline', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1'], restoredQuestionBatch: 'b1' });
+    remoteSessionStore.markDeviceOffline('dev-1');
+    reply();
+    expect(cards()).toBeUndefined();
+  });
+});
+

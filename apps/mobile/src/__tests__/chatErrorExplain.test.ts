@@ -23,6 +23,37 @@ describe('mobile chatErrorExplain & provider attribution', () => {
     })).toBe('Example Worker：请联系管理员关联组织。');
   });
 
+  it('does not attach heuristic error explanations for plugin action-required messages', () => {
+    const t = i18n.t.bind(i18n);
+    for (const message of [
+      'HTTP 529 overloaded_error. Open plugin settings to link this workspace.',
+      '550 status code (no body). Check proxy settings in the plugin.',
+      'insufficient_quota: link your organization billing in plugin settings.',
+      'Response API in-stream error. Re-authenticate in plugin settings.',
+      'invalid_encrypted_content. Reset plugin workspace state.',
+      'Usage limit reached for this workspace. Contact your admin.',
+    ]) {
+      expect(resolveMobileErrorExplain({
+        message,
+        reason: 'acp-action-required',
+        providerId: 'acp-plugin:example:droid',
+        hasUsageLimitWait: true,
+      }, t)).toBeNull();
+    }
+  });
+
+  it('keeps acp-policy-refusal message direct without heuristic error explanations', () => {
+    const t = i18n.t.bind(i18n);
+    expect(localizeAgentError('acp-policy-refusal', null, 'Shared guest turn declined.')).toBe('Shared guest turn declined.');
+    expect(localizeAgentError('acp-policy-refusal', null, '')).toBe('引擎根据其访问策略拒绝了本轮请求。');
+    expect(resolveMobileErrorExplain({
+      message: 'HTTP 529 overloaded_error. Policy blocked.',
+      reason: 'acp-policy-refusal',
+      providerId: 'acp-plugin:example:droid',
+      hasUsageLimitWait: true,
+    }, t)).toBeNull();
+  });
+
   it('resolves external provider names while keeping Cindy AI (xd) generic', () => {
     expect(resolveMobileExternalProviderName({ providerId: 'anthropic' })).toBe('Anthropic');
     expect(resolveMobileExternalProviderName({ providerId: 'openai' })).toBe('OpenAI');

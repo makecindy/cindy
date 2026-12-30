@@ -48,6 +48,7 @@ let inflight: {
   promise: Promise<CloudComputerEntry | null>;
 } | null = null;
 let storeGeneration = 0;
+let pendingStorageWrite: Promise<void> | null = null;
 let unsubscribeOwner: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
@@ -132,6 +133,17 @@ function parsePersistedEntry(
   }
 }
 
+function queueStorageWrite(write: () => Promise<void>): Promise<void> {
+  const run = pendingStorageWrite ? pendingStorageWrite.then(write) : write();
+  const tail: Promise<void> = run
+    .catch(() => undefined)
+    .then(() => {
+      if (pendingStorageWrite === tail) pendingStorageWrite = null;
+    });
+  pendingStorageWrite = tail;
+  return tail;
+}
+
 async function persistEntry(
   scope: CloudComputerScope,
   entry: CloudComputerEntry | null,
@@ -145,20 +157,17 @@ async function persistEntry(
   ) {
     return;
   }
-  try {
-    if (!entry) {
-      await AsyncStorage.removeItem(STORAGE_KEY);
-    } else {
-      await AsyncStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          scope: scope.key,
-          payload: toPersistedPayload(entry, scope),
-        }),
-      );
-    }
-  } catch {
-  }
+  await queueStorageWrite(() =>
+    entry
+      ? AsyncStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({
+            scope: scope.key,
+            payload: toPersistedPayload(entry, scope),
+          }),
+        )
+      : AsyncStorage.removeItem(STORAGE_KEY),
+  );
 }
 
 function writeCachedEntry(
@@ -208,7 +217,8 @@ async function hydrateForScope(
   }
   const generation = storeGeneration;
   const owner = authOwnerGeneration.getMobileAuthOwner();
-  const promise = AsyncStorage.getItem(STORAGE_KEY)
+  const read = () => AsyncStorage.getItem(STORAGE_KEY);
+  const promise = (pendingStorageWrite ? pendingStorageWrite.then(read) : read())
     .then((raw) => {
       if (
         storeGeneration !== generation ||
@@ -230,6 +240,11 @@ async function hydrateForScope(
   return promise;
 }
 
+function isEntryUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('status' in error)) return false;
+  return error.status === 403 || error.status === 404;
+}
+
 async function refreshForScope(
   apiFetch: CloudComputerApiFetch,
   scope: CloudComputerScope,
@@ -243,13 +258,13 @@ async function refreshForScope(
   const generation = storeGeneration;
   const owner = authOwnerGeneration.getMobileAuthOwner();
   const controller = new AbortController();
+  const isCurrent = () =>
+    !controller.signal.aborted &&
+    storeGeneration === generation &&
+    authOwnerGeneration.isMobileAuthOwnerCurrent(owner) &&
+    getActiveMobileSessionRealm() === scope.realm;
   const check = () => {
-    if (
-      controller.signal.aborted ||
-      storeGeneration !== generation ||
-      !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
-      getActiveMobileSessionRealm() !== scope.realm
-    ) {
+    if (!isCurrent()) {
       throw new Error('OWNER_CHANGED');
     }
   };
@@ -269,7 +284,13 @@ async function refreshForScope(
       writeCachedEntry(scope.key, next, 'network');
       void persistEntry(scope, next, generation, owner);
       return next;
-    } catch {
+    } catch (error) {
+      if (isCurrent() && isEntryUnavailableError(error)) {
+        hydratedScopeKey = scope.key;
+        writeCachedEntry(scope.key, null, 'network');
+        void persistEntry(scope, null, generation, owner);
+        return null;
+      }
       return readCachedEntryForScope(scope.key);
     } finally {
       if (inflight?.controller === controller) inflight = null;
@@ -311,7 +332,9 @@ export function prefetchCloudComputerEntry(
 
 export async function clearCloudComputerEntryCache(): Promise<void> {
   resetInMemoryCache();
-  await AsyncStorage.removeItem(STORAGE_KEY).catch(() => undefined);
+  const behindOlderWrite = pendingStorageWrite !== null;
+  const removal = queueStorageWrite(() => AsyncStorage.removeItem(STORAGE_KEY));
+  if (!behindOlderWrite) await removal;
 }
 
 export function useCloudComputerEntry({
@@ -370,6 +393,7 @@ export function useCloudComputerEntry({
 export const __testing = {
   reset(): void {
     resetInMemoryCache();
+    pendingStorageWrite = null;
     unsubscribeOwner?.();
     unsubscribeOwner = null;
   },

@@ -105,6 +105,16 @@ describe('pi session tree adapter', () => {
   });
 
   it.each([
+    { spelling: 'the proxy fallback', errorMessage: 'Upstream rejected this request as too large.', requestTooLarge: true },
+    { spelling: 'a JSON error detail', errorMessage: 'Request body too large', requestTooLarge: true },
+    { spelling: 'a gzip 413 detail', errorMessage: 'The upstream request is too large.', requestTooLarge: true },
+    { spelling: 'a request size error', errorMessage: 'request too large', requestTooLarge: true },
+    { spelling: 'a plain response', errorMessage: 'Payload Too Large', requestTooLarge: true },
+    { spelling: 'the post-recovery budget', errorMessage: 'Request text exceeds the local 32 MiB request budget after image recovery.', requestTooLarge: true },
+    { spelling: 'an unrelated upload', errorMessage: 'upload failed: Payload Too Large', requestTooLarge: false },
+    { spelling: 'a below-limit proxy message', errorMessage: 'request body too large: 10 bytes exceeds proxy limit of 100 bytes', requestTooLarge: false },
+    { spelling: 'an exact byte count at the proxy limit', errorMessage: 'request body too large: 100 bytes exceeds proxy limit of 100 bytes', requestTooLarge: false },
+    { spelling: 'a strict lower bound at the proxy limit', errorMessage: 'request body too large: >100 bytes exceeds proxy limit of 100 bytes', requestTooLarge: true },
     { spelling: 'the BadRequest.TooLarge error type', errorMessage: '400 {"error":{"message":"Bad Request","type":"BadRequest.TooLarge"}}', requestTooLarge: true },
     { spelling: 'the max-bytes request-body wording', errorMessage: '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216"}}', requestTooLarge: true },
     { spelling: 'the decoded body exceeds bytes wording', errorMessage: '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}', requestTooLarge: true },
@@ -311,6 +321,34 @@ describe('pi session tree adapter', () => {
 
   it('restores context usage from the last active assistant call', () => {
     expect(piContextTokensFromTree(treeData)).toBe(69);
+  });
+
+  it('retains the last positive usage across failed empty responses on the active branch', () => {
+    const usage = { type: 'message', message: { role: 'assistant', usage: { input: 180_000 } } };
+    const failed = { ...emptyFailure, message: { ...emptyFailure.message, usage: { input: 0, cacheRead: 0, cacheWrite: 0 } } };
+    expect(piContextTokensFromTree(retryTree([usage, failed, failed]))).toBe(180_000);
+    expect(piContextTokensFromTree(retryTree([failed]))).toBe(0);
+    expect(piContextTokensFromTree(retryTree([usage, { type: 'compaction' }, failed]))).toBe(0);
+    expect(piContextTokensFromTree(retryTree([usage, { type: 'compaction' },
+      { type: 'message', message: { role: 'assistant', usage: { input: 12_000 } } }, failed]))).toBe(12_000);
+  });
+
+  it.each([
+    { format: 'text', errorMessage: 'request (47011 tokens) exceeds the available context size (40960 tokens)' },
+    { format: 'json', errorMessage: JSON.stringify({ error: {
+      type: 'exceed_context_size_error', n_prompt_tokens: 47_011, n_ctx: 40_960,
+    } }) },
+  ])('restores a newer $format rejection measurement within the active compaction boundary', ({ errorMessage }) => {
+    const usage = { type: 'message', message: { role: 'assistant', usage: { input: 33_375 } } };
+    const rejection = { type: 'message', message: { role: 'assistant', stopReason: 'error', errorMessage, usage: { input: 0 } } };
+    expect(piContextTokensFromTree(retryTree([usage, rejection, emptyFailure]))).toBe(47_011);
+    for (const type of ['compaction', 'branch_summary']) {
+      expect(piContextTokensFromTree(retryTree([usage, rejection, { type }, emptyFailure]))).toBe(0);
+    }
+    const smaller = { type: 'message', message: { role: 'assistant', usage: { input: 12_000 } } };
+    expect(piContextTokensFromTree(retryTree([usage, rejection, smaller, emptyFailure]))).toBe(12_000);
+    expect(piContextTokensFromTree(retryTree([usage, { ...rejection,
+      message: { ...rejection.message, stopReason: 'stop' } }]))).toBe(33_375);
   });
 
   it('drops malformed nodes rather than exposing arbitrary raw entry data', () => {

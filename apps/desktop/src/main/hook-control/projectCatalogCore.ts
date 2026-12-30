@@ -40,7 +40,20 @@ export function readImProjectCatalogInTransaction(member: Database.Database, hid
   const db = drizzle(member);
   const rows = db.select().from(recentWorkdirs).orderBy(desc(recentWorkdirs.lastUsedAt)).all();
   const aliases = db.select().from(projectAliases).orderBy(desc(projectAliases.updatedAt)).all();
-  return projectCatalog(rows, aliases, hiddenProjects, () => true).projects;
+  return projectCatalog(rows, aliases, hiddenProjects, () => true);
+}
+
+export function withoutRemovedProjects(
+  catalog: ProjectCatalogSnapshot,
+  removedProjects: Readonly<Record<string, string>>,
+): ProjectCatalogSnapshot {
+  const removed = new Set(Object.values(removedProjects).map(identity));
+  if (removed.size === 0) return catalog;
+  return {
+    ...catalog,
+    projects: catalog.projects.filter((project) => !removed.has(identity(project.path))),
+    isRemoved: (directory) => removed.has(identity(directory)) || catalog.isRemoved(directory),
+  };
 }
 
 function projectCatalog(rows: { path: string; lastUsedAt: number }[], aliases: { projectKey: string; alias: string }[],
@@ -62,5 +75,11 @@ function projectCatalog(rows: { path: string; lastUsedAt: number }[], aliases: {
       name: names.get(identity(row.path)) ?? (path.basename(row.path) || row.path),
       lastUsedAtMs: row.lastUsedAt,
     }));
-  return { projects, isCurrent, isRemoved: (directory) => hidden.has(identity(directory)) };
+  const registered = new Set(rows.map((row) => identity(row.path)));
+  return {
+    projects,
+    isCurrent,
+    isRemoved: (directory) => hidden.has(identity(directory)),
+    isRegistered: (directory) => registered.has(identity(directory)),
+  };
 }

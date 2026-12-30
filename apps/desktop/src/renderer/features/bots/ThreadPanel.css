@@ -18,7 +18,7 @@
     justify-items: start;
   }
 
-  .thread-panel .chat-bubble-layout:has(> .chat-thread-author) > :not(.chat-thread-author) {
+  .thread-panel .chat-bubble-layout > :not(.chat-thread-author) {
     grid-column: 1 / -1;
   }
 

@@ -268,3 +268,58 @@ test('losing profile ownership during a requested stop is an aborted stop, not a
     assert.equal(calls.failed, failed, source);
   }
 });
+
+test('a stop that waits for idle starts only after the requests already running have finished', { timeout: 5000 }, async t => {
+  const host = await businessInFlight(t);
+  let answered = 0;
+  const stops = [1, 2].map(() => host.stop({ upgrade: true, whenIdle: true }).finally(() => { answered++; }));
+  assert.equal((await fetch(host.origin + '/me', { headers: { authorization: 'Bearer ' + token } })).status, 500);
+  assert.deepEqual([host.owners.length, answered, host.server.listening], [0, 0, true]);
+  host.release();
+  assert.equal((await host.business).status, 200);
+  for (const reply of await Promise.all(stops)) assert.equal(reply.status, 202);
+  assert.deepEqual(await host.started, { source: 'control', intent: 'upgrade', handoff: false });
+  assert.deepEqual(await host.server.stopAccepting(), { drained: true });
+});
+
+test('a stop that waits for idle gives up after its limit without stopping anything', { timeout: 5000 }, async t => {
+  const host = await businessInFlight(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const waiting = Promise.withResolvers<void>();
+  const schedule = globalThis.setTimeout;
+  const watched = t.mock.method(globalThis, 'setTimeout', (run: () => void, delay?: number) => {
+    if (delay === 30_000) waiting.resolve();
+    return schedule(run, delay);
+  });
+  const refused = host.stop({ upgrade: true, whenIdle: true });
+  await waiting.promise;
+  t.mock.timers.tick(29_999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.owners.length, 0);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await refused, { status: 409, body: { error: 'host_requests_active' } });
+  watched.mock.restore();
+  t.mock.timers.reset();
+  assert.equal(host.owners.length, 0);
+  assert.equal(host.server.listening, true);
+  host.release();
+  assert.equal((await host.business).status, 200);
+  assert.equal((await host.stop({ upgrade: true, whenIdle: true })).status, 202);
+  assert.deepEqual(await host.started, { source: 'control', intent: 'upgrade', handoff: false });
+});
+
+test('a stop that must not interrupt tasks is refused while one runs or cannot be ruled out', async t => {
+  let activity: { busy: boolean } | undefined = { busy: true };
+  const host = await receiver(t, { relaunchActivity: { blockingActivity: async () => activity } });
+  const request = { reason: 'uninstall', whenIdle: true, unlessBusy: true };
+  assert.deepEqual(await host.stop(request), { status: 409, body: { error: 'host_tasks_running' } });
+  activity = undefined;
+  assert.deepEqual(await host.stop(request), { status: 409, body: { error: 'host_tasks_running' } });
+  assert.equal(host.owners.length, 0);
+  activity = { busy: false };
+  assert.equal((await host.stop(request)).status, 202);
+  assert.deepEqual(await host.started, { source: 'control', intent: 'uninstall', handoff: false });
+
+  const signedOut = await receiver(t, { isCleanlySignedOutIdle: () => true });
+  assert.equal((await signedOut.stop(request)).status, 202);
+});

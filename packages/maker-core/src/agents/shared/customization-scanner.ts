@@ -1,6 +1,6 @@
 import fs, { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 import type {
   AgentCustomization,
@@ -97,7 +97,7 @@ export function parseFrontmatter(raw: string): {
   parseError?: string;
 } {
   try {
-    const parsed = matter(raw);
+    const parsed = parseFrontmatterDocument(raw);
     if (parsed.data && typeof parsed.data === 'object') {
       const fm = parsed.data as Record<string, unknown>;
       const desc = fm.description;

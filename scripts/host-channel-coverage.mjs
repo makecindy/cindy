@@ -84,6 +84,8 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', kind: 'invoke', reason: '受信任桌面窗口断开本机 MCP 的 OAuth 授权，只清除本机凭据', channel: /^desktop:mcp:disconnect$/ },
   { owner: 'W', reason: '受信任桌面窗口打开本机设置，不经 Host', channel: /^maker:settings:open-local$/ },
   { owner: 'W', kind: 'invoke', reason: '仅桌面本机选择和保存托管引擎目录，连接 Host 时不注册', channel: /^engine-root:(get|choose|reset)$/ },
+  { owner: 'W', kind: 'invoke', reason: '仅 Windows 桌面本机选择引擎来源，连接 Host 时不注册', channel: /^engine-root:source$/ },
+  { owner: 'W', kind: 'invoke', reason: '仅桌面本机卸载或安装托管 CLI 引擎，连接 Host 时不注册', channel: /^engine-root:managed-cli$/ },
   { owner: 'W', reason: '客户端登记窗口启动服务并跳过本机引擎检查，引擎就绪由 Host 管理', channel: /^check-environment$/ },
   { owner: 'W', reason: '窗口读取 Desktop 存量迁移执行进程的阶段和进度', channel: /^legacy-migration:get-state$/ },
   { owner: 'W', reason: '窗口刷新选中的本机主题，与桌面主题目录监视共用刷新器', channel: /^local-themes:list$/ },
@@ -264,6 +266,11 @@ export const OWNERSHIP_RULES = [
     owner: 'C', sub: 'backend',
     reason: '任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时',
     channel: /^(maker:file-browser|maker:chat-file|maker:chat-folder|maker:html-preview|maker:search:|file-browser:remote-op$)/,
+  },
+  {
+    owner: 'C', sub: 'window',
+    reason: '在本机打开用户装好的另一个应用：窗口直接处理，客户端模式下照常注册',
+    channel: /^companion-import:open-grok-bot$/,
   },
   {
     owner: 'C', sub: 'window',

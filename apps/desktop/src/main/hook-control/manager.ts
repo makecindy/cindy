@@ -1616,6 +1616,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         config.lifecycleAnnouncementOverride ?? DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT,
       url: store.effectiveUrl(),
       workspaces: { ...config.workspaces },
+      removedProjects: { ...config.removedProjects },
       status: toViewStatus(status, config.enabled),
       lastError: config.enabled ? lastError : null,
       binding: multiTeamKnown() ? legacyBindingView() : binding,
@@ -3190,7 +3191,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     transport = null;
     status = null;
     lastError = null;
-    dispatcher?.onDisconnected(dispatchId('slack'));
+    dispatcher?.onDisconnected(dispatchId('slack'), true);
     drainPendingPrefs();
     drainPendingTools();
     t.dispose();
@@ -3226,7 +3227,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     lane.transport = null;
     lane.status = null;
     lane.lastError = null;
-    dispatcher?.onDisconnected(dispatchId(lane.config.provider));
+    dispatcher?.onDisconnected(dispatchId(lane.config.provider), true);
     lane.serverFeatures = [];
     lane.serverWelcomeReceived = false;
     drainLanePendingRequests(lane);

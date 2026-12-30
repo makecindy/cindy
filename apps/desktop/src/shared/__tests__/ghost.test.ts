@@ -4236,7 +4236,7 @@ describe('ghost · 交互卡 action id 形状(v2)', () => {
 });
 
 describe('ghost · settingsHtml 自绘设置区 + settingsHeight', () => {
-  it.each([2, 3])('showTaskPreferences 在 schema v%s 中只声明卡片显示，不改变任务能力或权限', (schemaVersion) => {
+  it.each([2, 3])('showTaskPreferences 在 schema v%s 中只接受布尔值，单看清单时能力声明与权限项不变', (schemaVersion) => {
     const base = {
       ...goodManifest(),
       schemaVersion,

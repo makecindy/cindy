@@ -137,10 +137,13 @@ function main() {
 
   console.log('');
   console.log('=== Sign complete ===');
-  for (const f of JSON.parse(fs.readFileSync(buildInfoPath, 'utf8')).files) {
+  for (const f of JSON.parse(fs.readFileSync(buildInfoPath, 'utf8')).unverifiedFiles) {
     console.log(`  [${f.role}] ${f.name}  ${(f.size / 1024 / 1024).toFixed(1)} MB  sha256=${f.sha256.slice(0, 12)}…`);
   }
   console.log(`Build info: ${buildInfoPath}`);
+  console.log('');
+  console.log(`还不能发布:签名机不启动 App。把整个 ${path.basename(artifactDir)} 目录拷到能启动 ${arch} 包的 Mac,`);
+  console.log('在同一提交的仓库里执行 pnpm --dir apps/desktop release:verify-startup --build-info <build-info.json>。');
 }
 
 try {

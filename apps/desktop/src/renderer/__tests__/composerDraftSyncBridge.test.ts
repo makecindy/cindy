@@ -1048,6 +1048,105 @@ describe('composerDraftSyncBridge', () => {
     });
   });
 
+  it.each(['startup', 'reconnect'])('hydrates missed text when an attachment push beats the %s list', async (phase) => {
+    setDataOwnerGeneration(ownerId, 1);
+    let notify!: (state: { status: string; connection: number }) => void;
+    Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
+      onStateChanged(cb: typeof notify) { notify = cb; return () => {}; },
+    } });
+    const sessionKey = 'sess-missed-text';
+    const revision = phase === 'startup' ? 2 : 3;
+    const draft = {
+      sessionKey, revision, updatedAt: 3000, text: 'words typed on phone',
+      attachments: [{
+        id: 'shot', name: 'shot.png', mimeType: 'image/png', size: 10, ext: '.png',
+        category: 'image' as const, mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 3000,
+      }],
+    };
+    if (phase === 'reconnect') {
+      localList.mockResolvedValueOnce({
+        revision: 1, clearedBySessionKey: {},
+        drafts: [{ sessionKey, text: 'old words', attachments: [], revision: 1, updatedAt: 1000 }],
+      });
+    }
+    let finishList!: () => void;
+    localList.mockImplementationOnce(() => new Promise((resolve) => {
+      finishList = () => resolve({ revision, drafts: [draft], clearedBySessionKey: {} });
+    }));
+    try {
+      setComposerDraftOwner(ownerId);
+      if (phase === 'reconnect') {
+        await waitForComposerDraftHydration();
+        notify({ status: 'connected', connection: 1 });
+        notify({ status: 'disconnected', connection: 1 });
+        notify({ status: 'connected', connection: 2 });
+      }
+      await vi.waitFor(() => expect(finishList).toBeDefined());
+      localPushCb?.({ sessionKey, revision, op: 'addAttachment', updatedAt: 3000, draft },
+        { dataOwnerId: ownerId, ownerGeneration: 1 });
+      expect(getDraft(sessionKey)?.attachments.map((att) => att.id)).toEqual(['shot']);
+      finishList();
+      await vi.waitFor(() => expect(composerDocumentToPlainText(getDraft(sessionKey)?.text ?? null)).toBe(draft.text));
+      expect(getDraft(sessionKey)?.attachments.map((att) => att.id)).toEqual(['shot']);
+    } finally {
+      resetComposerDraftSyncForTest();
+    }
+  });
+
+  it('does not resurrect a locally removed attachment when refresh sees the same revision after an attachment push', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    let notify!: (state: { status: string; connection: number }) => void;
+    Object.assign(window.electronAPI!, {
+      hostClientMode: true,
+      hostConnection: {
+        onStateChanged(cb: typeof notify) { notify = cb; return () => {}; },
+      },
+    });
+    const sessionKey = 'sess-remove-att-refresh';
+    const mediaUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    const hostAtt = {
+      id: 'att-removed', name: 'shot.png', mimeType: 'image/png', size: 10, ext: '.png',
+      category: 'image' as const, mediaUrl, addedAt: 2000,
+    };
+    localList.mockResolvedValueOnce({
+      revision: 1, clearedBySessionKey: {},
+      drafts: [{ sessionKey, text: 'hello', attachments: [], revision: 1, updatedAt: 1000 }],
+    });
+    let finishRemove!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise((resolve) => { finishRemove = resolve; }));
+    try {
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      notify({ status: 'connected', connection: 1 });
+
+      localPushCb?.({
+        sessionKey, op: 'addAttachment', revision: 2, updatedAt: 2000,
+        draft: { sessionKey, text: 'hello', attachments: [hostAtt], revision: 2, updatedAt: 2000 },
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+      expect(getDraft(sessionKey)?.attachments.map((att) => att.id)).toEqual(['att-removed']);
+
+      saveDraft(sessionKey, { text: plainTextToComposerDocument('hello'), attachments: [] });
+      expect(getDraft(sessionKey)?.attachments).toEqual([]);
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(1));
+
+      localList.mockResolvedValueOnce({
+        revision: 2, clearedBySessionKey: {},
+        drafts: [{ sessionKey, text: 'hello', attachments: [hostAtt], revision: 2, updatedAt: 2000 }],
+      });
+      notify({ status: 'disconnected', connection: 1 });
+      notify({ status: 'connected', connection: 2 });
+      await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(getDraft(sessionKey)?.attachments).toEqual([]);
+      finishRemove({ applied: true, draft: { sessionKey, text: 'hello', attachments: [], revision: 3, updatedAt: 3000 }, revision: 3 });
+      await Promise.resolve();
+    } finally {
+      resetComposerDraftSyncForTest();
+    }
+  });
+
   it('keeps a new edit after an already seen Host clear when reconnect reports a newer global revision', async () => {
     setDataOwnerGeneration(ownerId, 1);
     const bridge = createBridge();

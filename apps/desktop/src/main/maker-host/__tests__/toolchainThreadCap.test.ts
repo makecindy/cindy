@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createCpuPressureReader, heavyCommandLimit } from '../cpu-pressure';
 
 vi.mock('electron', () => ({
   app: {
@@ -34,6 +35,53 @@ describe('recommendedToolchainThreads', () => {
 });
 
 describe('computeToolchainThreadCapEnv', () => {
+  it('applies the smaller budget only to new capped work and respects explicit limits', () => {
+    const settings = { capToolchainThreads: true, processPriority: 'low' as const };
+    const env = { MAKEFLAGS: '-j3', GOMAXPROCS: '4' };
+    const normal = computeToolchainThreadCapEnv(settings, env, 36, 'darwin');
+    const busy = computeToolchainThreadCapEnv(settings, env, 36, 'darwin', true);
+    expect(normal.CARGO_BUILD_JOBS).toBe('18');
+    expect(busy).toEqual({ VITEST_MAX_FORKS: '9', VITEST_MAX_THREADS: '9', CARGO_BUILD_JOBS: '9', RAYON_NUM_THREADS: '9' });
+    expect(computeToolchainThreadCapEnv({ ...settings, capToolchainThreads: false }, {}, 36, 'darwin', true)).toEqual({});
+    expect(heavyCommandLimit(0, true)).toBe(0);
+    expect(heavyCommandLimit(2, false)).toBe(2);
+  });
+
+  it('requires sustained pressure and cooling, and retires the sampler when demand stops', () => {
+    vi.useFakeTimers();
+    try {
+      let idle = 0;
+      let total = 0;
+      let idleDelta = 5;
+      const read = vi.fn(() => ({ cores: 8, idle: idle += idleDelta, total: total += 100 }));
+      const pressure = createCpuPressureReader(read);
+      expect(pressure()).toBe(false);
+      vi.advanceTimersByTime(2_000);
+      expect(pressure()).toBe(false);
+      expect(pressure()).toBe(false);
+      expect(read).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(2_000);
+      expect(pressure()).toBe(true);
+      idleDelta = 20;
+      vi.advanceTimersByTime(4_000);
+      expect(pressure()).toBe(true);
+      idleDelta = 30;
+      vi.advanceTimersByTime(2_000);
+      expect(pressure()).toBe(true);
+      vi.advanceTimersByTime(2_000);
+      expect(pressure()).toBe(false);
+      idleDelta = 0;
+      vi.advanceTimersByTime(4_000);
+      expect(pressure()).toBe(true);
+      vi.advanceTimersByTime(16_000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(pressure()).toBe(false);
+      vi.advanceTimersByTime(16_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('returns an empty object when the cap is disabled', () => {
     expect(
       computeToolchainThreadCapEnv(

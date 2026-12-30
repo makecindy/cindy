@@ -92,6 +92,8 @@ export interface ThemeColors {
   statusDone: string;
   permAutoAccent: string;
   botUnread: string;
+  botAvatarUnreadPillBg: string;
+  botAvatarUnreadPillFallback: string;
   prMerged: string;
   errorText: string;
   destructive: string;
@@ -345,6 +347,8 @@ export const lightColors: ThemeColors = {
   statusDone: '#2AAE5B',
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
+  botAvatarUnreadPillBg: 'rgba(48, 48, 54, 0.52)',
+  botAvatarUnreadPillFallback: 'rgba(112, 106, 113, 0.93)',
   prMerged: '#417CDD',
   errorText: '#0F0F0F',
   destructive: '#f43d3f',
@@ -458,6 +462,8 @@ export const darkColors: ThemeColors = {
   statusDone: '#2AAE5B',
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
+  botAvatarUnreadPillBg: 'rgba(66, 66, 72, 0.71)',
+  botAvatarUnreadPillFallback: 'rgba(55, 54, 60, 0.94)',
   prMerged: '#417CDD',
   errorText: '#EDEDED',
   destructive: '#f43d3f',
@@ -583,6 +589,7 @@ export const READING_SCALE_VALUES = { xs: 0.88, sm: 0.94, md: 1, lg: 1.12, xl: 1
 export type ReadingScale = keyof typeof READING_SCALE_VALUES;
 export const READING_SCALES = Object.keys(READING_SCALE_VALUES) as ReadingScale[];
 export const DEFAULT_READING_SCALE: ReadingScale = 'md';
+export const MAX_SYSTEM_FONT_SCALE = 1.2;
 
 export const retroKeyboardMaterials = {
   iceblue: {
@@ -738,6 +745,12 @@ export const textStyles = {
   headline: { fontSize: typeScale.headline, lineHeight: lineHeight.headline },
   largeTitle: { fontSize: typeScale.largeTitle, lineHeight: lineHeight.largeTitle },
   hero: { fontSize: typeScale.hero, lineHeight: lineHeight.hero },
+} as const;
+
+export const teammateAvatarBadgeText = {
+  fontSize: 8,
+  lineHeight: 9,
+  fontWeight: fontWeight.semibold,
 } as const;
 
 export const iconSize = {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DeviceAccessState, DeviceListDeviceLike, DeviceListItem } from '@cindy/maker-shared/device-list';
-import { buildDeviceManagementSections } from '@/session/deviceManagementSections';
+import { buildDeviceManagementSections, deviceManagementStatusText, withSlowConnectionStatus } from '@/session/deviceManagementSections';
 
 function row(id: string, online: boolean, state: DeviceAccessState, lastSeenAt: string | null = null): DeviceListItem {
   const device: DeviceListDeviceLike = {
@@ -28,5 +28,19 @@ describe('buildDeviceManagementSections', () => {
       row('new', false, 'offline', '2026-09-28T00:00:00Z'),
     ]);
     expect(sections.offline.map((r) => r.device.deviceId)).toEqual(['new', 'old', 'never']);
+  });
+});
+
+describe('withSlowConnectionStatus', () => {
+  it('replaces only an unconfirmed offline label, never an access or online state', () => {
+    const rows = withSlowConnectionStatus([
+      { ...row('slow', false, 'offline'), statusLabel: 'Offline', statusDetail: 'Yesterday' },
+      { ...row('off', false, 'offline'), statusLabel: 'Offline', statusDetail: 'Yesterday' },
+      { ...row('revoked', false, 'access_revoked'), statusLabel: 'Revoked', statusDetail: 'Restore access' },
+      { ...row('ready', true, 'ready'), statusLabel: 'Ready', statusDetail: 'Allowed' },
+    ], new Set(['slow', 'revoked', 'ready']), 'Slow connection');
+    expect(rows.map(deviceManagementStatusText)).toEqual([
+      'Slow connection', 'Yesterday', 'Revoked · Restore access', 'Ready · Allowed',
+    ]);
   });
 });

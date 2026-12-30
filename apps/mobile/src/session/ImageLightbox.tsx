@@ -1321,10 +1321,11 @@ const LightboxPage = memo(function LightboxPage({
   const resolvedUnsupported = resolveState?.status === 'ready' && !resolveState.media.previewable;
   const originalFailed = resolveState?.status === 'error' || resolvedUnsupported
     || (!retryable && fullFailed) || (!uri && !retryable && !media.previewable);
+  const fullLoaded = !!uri && loadedUri === uri && !fullFailed;
   const layers = lightboxImageLayers({
     fullUri: uri,
     previewUri,
-    fullLoaded: !!uri && loadedUri === uri && !fullFailed,
+    fullLoaded,
     previewFailed: !!previewUri && failedPreviewUri === previewUri,
     fullFailedTerminally: originalFailed,
   });
@@ -2009,6 +2010,13 @@ const LightboxPage = memo(function LightboxPage({
           ) : null}
         </Pressable>
       )}
+      {active && chromeVisible && fullLoaded && resolveState?.media?.cachedOriginalFallback ? (
+        <View pointerEvents="none" style={[styles.originalNotice, styles.cachedNotice, {
+          top: insets.top + 64, left: insets.left + 16, right: insets.right + 16,
+        }]}>
+          <Text accessibilityLiveRegion="polite" style={styles.stateText}>{t('message.lightbox.cachedOriginal')}</Text>
+        </View>
+      ) : null}
       {showOriginalNotice ? (
         <View pointerEvents="box-none" style={[styles.originalNotice, {
           top: insets.top + 64, left: insets.left + 16, right: insets.right + 16,
@@ -2213,6 +2221,7 @@ const makeStyles = (colors: ThemeColors) =>
   pagePreviewLayer: { ...absoluteFill },
   pageSpinnerLayer: { ...absoluteFill, alignItems: 'center', justifyContent: 'center' },
   originalNotice: { position: 'absolute' },
+  cachedNotice: { backgroundColor: colors.surface, paddingVertical: spacing.sm, borderRadius: radius.container },
   stateText: {
     color: colors.textSecondary,
     fontSize: typeScale.bodySmall,

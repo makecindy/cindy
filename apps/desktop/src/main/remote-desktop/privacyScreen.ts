@@ -156,14 +156,18 @@ export class PrivacyScreen {
     const timeoutMs = this.options.confirmTimeoutMs ?? PRIVACY_CONFIRM_TIMEOUT_MS;
     let confirmTimer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
+    let masks: BrowserWindow[] = [];
     try {
       resumeInput = await this.suspendInput();
       if (generation !== this.generation || !this.monitor) return;
       await this.monitor.confirm();
       if (generation !== this.generation || window.isDestroyed()) return;
+      masks = this.windows.filter((candidate) => !candidate.isDestroyed());
       window.setFocusable(true);
-      window.setIgnoreMouseEvents(false);
-      app.focus({ steal: true });
+      for (const mask of masks) {
+        if (!mask.isDestroyed()) mask.setIgnoreMouseEvents(false);
+      }
+      if (process.platform !== 'win32') app.focus({ steal: true });
       window.focus();
       window.once('closed', cancelDialog);
       if (timeoutMs > 0) {
@@ -208,7 +212,6 @@ export class PrivacyScreen {
       if (generation === this.generation) {
         try {
           if (!window.isDestroyed()) {
-            window.setIgnoreMouseEvents(true);
             window.setFocusable(false);
             configureMacPrivacyMask(window, this.lowered);
           }
@@ -217,6 +220,15 @@ export class PrivacyScreen {
           if (generation === this.generation) {
             this.confirming = false;
             await this.monitor?.resume();
+          }
+          if (generation === this.generation && !this.confirming && !this.holdingInput) {
+            const taskbar = windowsTaskbarWorkaround();
+            for (const mask of masks) {
+              if (!mask.isDestroyed()) {
+                mask.setIgnoreMouseEvents(true);
+                if (taskbar) mask.setOpacity(1);
+              }
+            }
           }
         } catch {
           if (generation === this.generation) {

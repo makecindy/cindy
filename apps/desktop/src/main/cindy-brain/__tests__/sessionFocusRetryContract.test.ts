@@ -41,9 +41,14 @@ describe('session focus retry wiring', () => {
   });
 
   it('releases raw focus when session-switch eligibility is temporarily unavailable', () => {
-    const start = mainSource.indexOf('export function notifyGhostSessionEvent(');
-    const end = mainSource.indexOf('\n}\n\n/**\n * 会话切换上报入口', start);
-    const body = mainSource.slice(start, end);
+    const coreSource = readFileSync(
+      resolve(process.cwd(), 'src/main/cindy-brain/ghostTaskObserversCore.ts'),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const start = coreSource.indexOf('return function notifyGhostSessionEvent(');
+    const body = coreSource.slice(start, coreSource.indexOf('\n  };\n}', start));
+    expect(start).toBeGreaterThan(-1);
+    expect(mainSource).toContain('export const notifyGhostSessionEvent = createGhostSessionNotifier({');
 
     expect(body).toContain('onRetry: (resetPrimary?: boolean) => void = () => {}');
     expect(body).toContain("if (info.outcome === 'retry') onRetry();");
