@@ -1790,6 +1790,8 @@
     "PRECONDITION_FAILED": "今之狀態下不能行此操作，請稍後再試。",
     "PROVIDER_GROUP_CHANGED": "機組已於他處修改，此番操作未行。請察最新設定而後重為之",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：今差事已用上下文之長短未明，故不知所欲用者能否容之。請留今模型，或新開差事後再擇",
+    "MODEL_CONTEXT_LIMIT_SMALLER_WINDOW": "未存。用此模型之差事，縮窗則上下文將滿或已逾限。請先於該差事壓縮上下文，再試。",
+    "MODEL_CONTEXT_LIMIT_HIGH_USAGE": "未存。用此模型之差事，上下文將滿。請先於該差事壓縮上下文，再試。",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未易：不能確知今模型之上下文視窗。請察自訂模型之視窗設定；若不能改，請留今模型或新開差事",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未易：不能確知目標模型之上下文視窗。若為自訂模型，請於設此連接之機，往「規制 → 模型供方」，擇其連接，於該模型之「進階之設」中，以模型實有之視窗填「上下文上限」，再擇該模型。若不能改，請另擇模型或新開差事",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未易：遠端差事不能為較小之上下文視窗安全整理上下文。請留今模型，或新開差事後擇目標模型",
