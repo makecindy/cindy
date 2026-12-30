@@ -27,7 +27,10 @@ const saveDialog = vi.hoisted(() => vi.fn());
 const windowRouting = vi.hoisted(() => ({
   windows: [] as BrowserWindow[], focusMain: vi.fn(), notifications: [] as EventEmitter[],
 }));
-vi.mock('../../deepLink.js', () => ({ focusMainWindow: windowRouting.focusMain }));
+vi.mock('../../deepLink.js', () => ({
+  focusMainWindow: windowRouting.focusMain,
+  openMainWindowVoiceSettings: vi.fn(),
+}));
 const received = vi.hoisted(() => ({ shares: [] as ProviderShareReceived[], ready: true }));
 vi.mock('electron', () => ({
   app: { getPath: () => 'test-provider-share-user-data' },
@@ -56,7 +59,7 @@ const usageStores = vi.hoisted(() => ({ ownHistory: vi.fn(), memberQuery: vi.fn(
 const memberNotes = vi.hoisted(() => ({ read: vi.fn(), readStrict: vi.fn(), set: vi.fn() }));
 const reshareList = vi.hoisted(() => vi.fn());
 const reshareDecision = vi.hoisted(() => vi.fn());
-vi.mock('../providerShareQuota.js', () => ({ readProviderShareQuota: vi.fn(), readProviderShareQuotaAccount: vi.fn() }));
+vi.mock('../providerShareQuota.js', () => ({ createDesktopShareQuotaReader: () => vi.fn(), readProviderShareQuotaAccount: vi.fn() }));
 const visibility = vi.hoisted(() => ({ read: vi.fn(), set: vi.fn() }));
 const modelAccess = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
@@ -81,6 +84,7 @@ vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (file: string) => path.join(state.noteRoot, state.owner, file),
   isAppSessionBoundaryPending: () => state.boundaryPending,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.owner, ownerGeneration: 1 }),
+  getDataOwnerLifetime: () => 1,
 }));
 vi.mock('../../authManager.js', () => ({
   getDeviceId: () => 'host-device',
@@ -158,6 +162,7 @@ vi.mock('../agentNetSharing.js', () => ({
   legacyProviderShareSource: () => 'legacy',
   reachableProviderShareSources: () => legacyAvailability.allowed ? ['legacy'] : [],
   providerShareSourceConfirmed: () => true,
+  onAgentNetProviderShareRecovered: () => () => {},
 }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://share.example.test' }));
 vi.mock('../../serverApiClient.desktop.js', () => ({
@@ -2260,6 +2265,31 @@ describe('sharing of a deleted connection', () => {
     start();
     await vi.waitFor(() => expect(pendingRevocations.size).toBe(0));
     expect(api.setMember).toHaveBeenCalledExactlyOnceWith('member-old', 'remove');
+  });
+
+  it('leaves withdrawal to the Host once it has taken over sharing, whatever used to start it here', async () => {
+    stopProviderShareRuntime();
+    // reset-modules: simulate a process whose legacy sharing is retired by the Host
+    vi.resetModules();
+    const runtime = await import('../providerShareRuntime');
+    vi.useFakeTimers();
+    try {
+      runtime.startProviderShareRuntime(vi.fn());
+      owned();
+      await runtime.retireLegacyProviderShareRuntime();
+      pendingRevocations.add('anthropic');
+      runtime.startProviderShareRuntime(vi.fn());
+      for (const listener of remoteAccessListeners) listener('anthropic');
+      for (const listener of settingListeners) listener('agentNetOnlyEncrypted');
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(api.setMember).not.toHaveBeenCalled();
+      expect(api.reject).not.toHaveBeenCalled();
+      expect(api.revokeLink).not.toHaveBeenCalled();
+      expect(pendingRevocations.has('anthropic')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      runtime.stopProviderShareRuntime();
+    }
   });
 
   it('creates a new link only after earlier sharing is withdrawn', async () => {

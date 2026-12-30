@@ -4,6 +4,7 @@ import { ArrowUpRight, Camera, Check, ChevronDown, Folder, Reply, SlidersHorizon
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useAskRepositoryTrust } from '@/hooks/useAskRepositoryTrust';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { FormField } from '@/components/ui/form-field';
@@ -470,11 +471,13 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     } catch { if (isDataOwnerGenerationCurrent(generation)) setError(t(chatErrorKey('REQUEST_FAILED'))); }
     finally { busyRef.current = false; if (mounted.current) setBusy(false); }
   }
+  const askTrust = useAskRepositoryTrust();
   async function chooseProjectDir() {
     const generation = getDataOwnerGeneration();
     try {
       const result = await window.electronAPI.dialog.showOpenDirectory(group.projectDir ? { defaultPath: group.projectDir } : undefined);
-      if (result.success && result.path && isDataOwnerGenerationCurrent(generation)) await updateWorkSettings({ projectDir: result.path });
+      if (!result.success || !result.path || !(await askTrust(result.path)) || !isDataOwnerGenerationCurrent(generation)) return;
+      await updateWorkSettings({ projectDir: result.path });
     } catch { if (isDataOwnerGenerationCurrent(generation)) setError(t('bots.groupChat.settings.projectDirSaveFailed')); }
   }
   function saveEdit(event: FormEvent) {

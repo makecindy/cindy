@@ -1,6 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { accountVaultKey } from '@cindy/auth-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  invalidateMobileAuthOwnerForSwitch,
+  setMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
 import {
   clearSyncedComposerDrafts,
   hasSyncedComposerDraft,
@@ -331,5 +335,348 @@ describe('synced draft presence after a cold load', () => {
     expect(await reading).toBeUndefined();
     expect(readSyncedComposerDraftSync('desktop-b', 'delayed-clear')).toBeUndefined();
     expect(await hasSyncedComposerDraft('delayed-clear', 'desktop-b')).toBe(false);
+  });
+
+  it('flushes the latest debounced draft on account switch via switching state and direct switch while isolating B', async () => {
+    const storageKeyFor = (accountId: string, deviceId: string, sessionKey: string) => {
+      const accountKey = accountVaultKey('global', accountId);
+      return `@cindy/synced-composer-drafts:v1:${encodeURIComponent(accountKey)}:${encodeURIComponent(deviceId)}:${encodeURIComponent(sessionKey)}`;
+    };
+    const indexKeyFor = (accountId: string) =>
+      `@cindy/synced-composer-drafts-index:v1:${encodeURIComponent(accountVaultKey('global', accountId))}`;
+    const attachment = {
+      id: 'att-1',
+      name: 'note.txt',
+      mimeType: 'text/plain',
+      size: 12,
+      ext: '.txt',
+      category: 'text' as const,
+      addedAt: 2000,
+    };
+
+    for (const mode of ['with-switching', 'direct'] as const) {
+      disk.clear();
+      resetSyncedComposerDraftStoreForTest();
+      vi.mocked(AsyncStorage.setItem).mockClear();
+      setMobileAuthOwner(`acct-a-${mode}`);
+      const acctA = `acct-a-${mode}`;
+      const acctB = `acct-b-${mode}`;
+      const keyA = storageKeyFor(acctA, 'mac-1', 'sess-1');
+      const keyB = storageKeyFor(acctB, 'mac-1', 'sess-1');
+
+      writeSyncedComposerDraft('mac-1', 'sess-1', {
+        deviceId: 'mac-1',
+        sessionKey: 'sess-1',
+        text: 'draft-v1',
+        attachments: [],
+        revision: 1,
+        updatedAt: 1000,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      writeSyncedComposerDraft('mac-1', 'sess-1', {
+        deviceId: 'mac-1',
+        sessionKey: 'sess-1',
+        text: 'draft-v2',
+        attachments: [attachment],
+        revision: 4,
+        updatedAt: 2000,
+        dirtyText: true,
+      });
+      await vi.advanceTimersByTimeAsync(249);
+      expect(disk.has(keyA)).toBe(false);
+
+      if (mode === 'with-switching') {
+        invalidateMobileAuthOwnerForSwitch();
+      }
+      setMobileAuthOwner(acctB);
+
+      expect(readSyncedComposerDraftSync('mac-1', 'sess-1')).toBeUndefined();
+      expect(hasSyncedComposerDraftSync('sess-1')).toBe(false);
+      expect(await readSyncedComposerDraft('mac-1', 'sess-1')).toBeUndefined();
+      expect(await hasSyncedComposerDraft('sess-1')).toBe(false);
+
+      writeSyncedComposerDraft('mac-1', 'sess-1', {
+        deviceId: 'mac-1',
+        sessionKey: 'sess-1',
+        text: 'draft-b-only',
+        attachments: [],
+        revision: 2,
+        updatedAt: 3000,
+      }, { immediate: true });
+
+      await vi.advanceTimersByTimeAsync(0);
+
+      const writesToKeyA = vi.mocked(AsyncStorage.setItem).mock.calls.filter(([k]) => k === keyA);
+      expect(writesToKeyA).toHaveLength(1);
+      expect(JSON.parse(disk.get(keyA) ?? 'null')).toMatchObject({
+        text: 'draft-v2',
+        dirtyText: true,
+        revision: 4,
+        attachments: [attachment],
+      });
+      expect(JSON.parse(disk.get(keyB) ?? 'null')).toMatchObject({
+        text: 'draft-b-only',
+        revision: 2,
+      });
+      expect(JSON.parse(disk.get(indexKeyFor(acctA)) ?? '[]')).toEqual(['mac-1\u0000sess-1']);
+      expect(JSON.parse(disk.get(indexKeyFor(acctB)) ?? '[]')).toEqual(['mac-1\u0000sess-1']);
+
+      resetSyncedComposerDraftStoreForTest();
+      setMobileAuthOwner(acctA);
+      const recovered = await readSyncedComposerDraft('mac-1', 'sess-1');
+      expect(recovered).toMatchObject({
+        text: 'draft-v2',
+        dirtyText: true,
+        revision: 4,
+        attachments: [attachment],
+      });
+      resetSyncedComposerDraftStoreForTest();
+      expect(await hasSyncedComposerDraft('sess-1')).toBe(true);
+    }
+  });
+
+  it('serializes same-key removeItem and immediate setItem so a delayed or failing removal never wipes a newer draft', async () => {
+    const accountKey = accountVaultKey('global', 'first');
+    const sKey = `@cindy/synced-composer-drafts:v1:${encodeURIComponent(accountKey)}:${encodeURIComponent('phone')}:${encodeURIComponent('race-s')}`;
+    const idxKey = `@cindy/synced-composer-drafts-index:v1:${encodeURIComponent(accountKey)}`;
+
+    for (const mode of ['delayed-resolve', 'delayed-reject'] as const) {
+      disk.clear();
+      resetSyncedComposerDraftStoreForTest();
+      setMobileAuthOwner('first');
+      writeSyncedComposerDraft('phone', 'race-s', {
+        deviceId: 'phone',
+        sessionKey: 'race-s',
+        text: 'old-draft',
+        attachments: [],
+        revision: 1,
+        updatedAt: 1000,
+      }, { immediate: true });
+      await reload();
+
+      let markRemoveEntered!: () => void;
+      const removeEntered = new Promise<void>((resolve) => { markRemoveEntered = resolve; });
+      let releaseRemove!: () => void;
+      let rejectRemove!: (err: Error) => void;
+      const removeGate = new Promise<void>((resolve, reject) => {
+        releaseRemove = resolve;
+        rejectRemove = reject;
+      });
+      vi.mocked(AsyncStorage.removeItem).mockImplementationOnce(async (key: string) => {
+        markRemoveEntered();
+        await removeGate;
+        disk.delete(key);
+      });
+
+      writeSyncedComposerDraft('phone', 'race-s', null);
+      await removeEntered;
+
+      writeSyncedComposerDraft('phone', 'race-s', {
+        deviceId: 'phone',
+        sessionKey: 'race-s',
+        text: `new-draft-${mode}`,
+        attachments: [],
+        revision: 2,
+        updatedAt: 2000,
+      }, { immediate: true });
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      if (mode === 'delayed-resolve') {
+        releaseRemove();
+      } else {
+        rejectRemove(new Error('storage busy'));
+      }
+
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(JSON.parse(disk.get(sKey) ?? 'null')).toMatchObject({
+        text: `new-draft-${mode}`,
+        revision: 2,
+      });
+      expect(JSON.parse(disk.get(idxKey) ?? '[]')).toEqual(['phone\u0000race-s']);
+
+      resetSyncedComposerDraftStoreForTest();
+      expect((await readSyncedComposerDraft('phone', 'race-s'))?.text).toBe(`new-draft-${mode}`);
+      resetSyncedComposerDraftStoreForTest();
+      expect(await hasSyncedComposerDraft('race-s')).toBe(true);
+    }
+  });
+
+  it('never resurrects an unsaved private draft on direct logout and prevents pre-logout clears from clobbering a post-relogin draft', async () => {
+    const accountKey = accountVaultKey('global', 'logout-a');
+    const sKey = `@cindy/synced-composer-drafts:v1:${encodeURIComponent(accountKey)}:${encodeURIComponent('phone')}:${encodeURIComponent('priv-1')}`;
+    const idxKey = `@cindy/synced-composer-drafts-index:v1:${encodeURIComponent(accountKey)}`;
+
+    setMobileAuthOwner('logout-a');
+    writeSyncedComposerDraft('phone', 'priv-1', {
+      deviceId: 'phone',
+      sessionKey: 'priv-1',
+      text: 'private-unsaved',
+      attachments: [],
+      revision: 1,
+      updatedAt: 1000,
+      dirtyText: true,
+    });
+    await vi.advanceTimersByTimeAsync(249);
+    setMobileAuthOwner(null);
+    disk.delete(sKey);
+    disk.delete(idxKey);
+
+    await vi.advanceTimersByTimeAsync(300);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(disk.has(sKey)).toBe(false);
+    expect(disk.has(idxKey)).toBe(false);
+
+    setMobileAuthOwner('logout-a');
+    expect(await readSyncedComposerDraft('phone', 'priv-1')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('priv-1')).toBe(false);
+
+    writeSyncedComposerDraft('phone', 'priv-1', {
+      deviceId: 'phone',
+      sessionKey: 'priv-1',
+      text: 'before-clear',
+      attachments: [],
+      revision: 1,
+      updatedAt: 1500,
+    });
+    await vi.advanceTimersByTimeAsync(100);
+
+    let markClearEntered!: () => void;
+    const clearEntered = new Promise<void>((resolve) => { markClearEntered = resolve; });
+    let releaseClear!: () => void;
+    const clearGate = new Promise<void>((resolve) => { releaseClear = resolve; });
+    vi.mocked(AsyncStorage.removeItem).mockImplementationOnce(async (key: string) => {
+      markClearEntered();
+      await clearGate;
+      disk.delete(key);
+    });
+
+    writeSyncedComposerDraft('phone', 'priv-1', null);
+    await clearEntered;
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('logout-a');
+
+    writeSyncedComposerDraft('phone', 'priv-1', {
+      deviceId: 'phone',
+      sessionKey: 'priv-1',
+      text: 'after-relogin',
+      attachments: [],
+      revision: 3,
+      updatedAt: 3000,
+    }, { immediate: true });
+
+    await Promise.resolve();
+    releaseClear();
+    await vi.advanceTimersByTimeAsync(300);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(JSON.parse(disk.get(sKey) ?? 'null')).toMatchObject({
+      text: 'after-relogin',
+      revision: 3,
+    });
+    expect(JSON.parse(disk.get(idxKey) ?? '[]')).toEqual(['phone\u0000priv-1']);
+
+    resetSyncedComposerDraftStoreForTest();
+    expect((await readSyncedComposerDraft('phone', 'priv-1'))?.text).toBe('after-relogin');
+    resetSyncedComposerDraftStoreForTest();
+    expect(await hasSyncedComposerDraft('priv-1')).toBe(true);
+  });
+
+  it('waits for an in-flight owner index write on device-less hasSyncedComposerDraft while isolating B and guarding account switch', async () => {
+    const indexKeyFor = (accountId: string) =>
+      `@cindy/synced-composer-drafts-index:v1:${encodeURIComponent(accountVaultKey('global', accountId))}`;
+    const idxKeyA = indexKeyFor('idx-wait-a');
+
+    let markIdxEntered!: () => void;
+    const idxEntered = new Promise<void>((resolve) => { markIdxEntered = resolve; });
+    let releaseIdx!: () => void;
+    const idxGate = new Promise<void>((resolve) => { releaseIdx = resolve; });
+    let gatedOnce = false;
+    vi.mocked(AsyncStorage.setItem).mockImplementation(async (key: string, value: string) => {
+      if (!gatedOnce && key === idxKeyA) {
+        gatedOnce = true;
+        markIdxEntered();
+        await idxGate;
+      }
+      disk.set(key, value);
+    });
+
+    try {
+      setMobileAuthOwner('idx-wait-a');
+      writeSyncedComposerDraft('mac-1', 'shared-sess', {
+        deviceId: 'mac-1',
+        sessionKey: 'shared-sess',
+        text: 'pending-index-draft',
+        attachments: [],
+        revision: 1,
+        updatedAt: 1000,
+        dirtyText: true,
+      });
+      await vi.advanceTimersByTimeAsync(249);
+      setMobileAuthOwner('idx-wait-b');
+      await idxEntered;
+
+      expect(await hasSyncedComposerDraft('shared-sess')).toBe(false);
+
+      setMobileAuthOwner('idx-wait-a');
+      const queryA = hasSyncedComposerDraft('shared-sess');
+      await Promise.resolve();
+      releaseIdx();
+      expect(await queryA).toBe(true);
+
+      const idxKeyA2 = indexKeyFor('idx-wait-a2');
+      let markIdx2Entered!: () => void;
+      const idx2Entered = new Promise<void>((resolve) => { markIdx2Entered = resolve; });
+      let releaseIdx2!: () => void;
+      const idx2Gate = new Promise<void>((resolve) => { releaseIdx2 = resolve; });
+      let gatedSecond = false;
+      vi.mocked(AsyncStorage.setItem).mockImplementation(async (key: string, value: string) => {
+        if (!gatedSecond && key === idxKeyA2) {
+          gatedSecond = true;
+          markIdx2Entered();
+          await idx2Gate;
+        }
+        disk.set(key, value);
+      });
+
+      try {
+        setMobileAuthOwner('idx-wait-a2');
+        writeSyncedComposerDraft('mac-1', 'shared-sess-2', {
+          deviceId: 'mac-1',
+          sessionKey: 'shared-sess-2',
+          text: 'must-not-leak-to-b2',
+          attachments: [],
+          revision: 1,
+          updatedAt: 2000,
+        });
+        await vi.advanceTimersByTimeAsync(249);
+        setMobileAuthOwner('idx-wait-b2');
+        await idx2Entered;
+
+        setMobileAuthOwner('idx-wait-a2');
+        const staleQueryA2 = hasSyncedComposerDraft('shared-sess-2');
+        await Promise.resolve();
+        setMobileAuthOwner('idx-wait-b2');
+        releaseIdx2();
+
+        expect(await staleQueryA2).toBe(false);
+        expect(await hasSyncedComposerDraft('shared-sess-2')).toBe(false);
+        expect(readSyncedComposerDraftSync('mac-1', 'shared-sess-2')).toBeUndefined();
+      } finally {
+        releaseIdx2();
+      }
+    } finally {
+      releaseIdx();
+      vi.mocked(AsyncStorage.setItem).mockImplementation(async (key: string, value: string) => {
+        disk.set(key, value);
+      });
+    }
   });
 });

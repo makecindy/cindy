@@ -2,7 +2,12 @@ import { eq } from 'drizzle-orm';
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { sessions } from '../localDb/schema.js';
 import { broadcastWorktreeChanged, recycleSessionWorktreeForStatusChange } from '../localDb/ipc/sessions.js';
-import { prepareTaskWorktree } from '../maker-ipc/handoffWorktree.js';
+import {
+  prepareTaskWorktree,
+  sameTaskWorktreeRequest,
+  taskWorktreeRequestFingerprint,
+  type TaskWorktreeRequestFingerprint,
+} from '../maker-ipc/handoffWorktree.js';
 import { WorktreeManager } from '../worktree/index.js';
 import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { isInSystemTemporaryDirectory } from '../worktree/temporaryLocation.js';
@@ -12,7 +17,7 @@ type CreateTaskWorktree = NonNullable<XdtHelperMcpDeps['createTaskWorktree']>;
 type CreateTaskWorktreeResult = Awaited<ReturnType<CreateTaskWorktree>>;
 
 export function createTaskWorktreeHost(): CreateTaskWorktree {
-  const inFlight = new Map<string, Promise<CreateTaskWorktreeResult>>();
+  const inFlight = new Map<string, { request: TaskWorktreeRequestFingerprint; run: Promise<CreateTaskWorktreeResult> }>();
   const worktree = {
     getForSession: WorktreeManager.getForSession,
     listAll: WorktreeManager.listAll,
@@ -23,9 +28,20 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
     createWorktree: (req: Parameters<typeof WorktreeManager.createWorktree>[0]) => WorktreeManager.createWorktree(req, { awaitFullCheckout: true }),
     ...handoffSourceResolvers,
   };
-  return ({ callerSessionId, repoDir, baseRef }) => {
+  return ({ callerSessionId, repoDir, baseRef, sparseProfile }) => {
+    const request = taskWorktreeRequestFingerprint({ repoDir, baseRef, sparseProfile });
     const pending = inFlight.get(callerSessionId);
-    if (pending) return pending;
+    if (pending) {
+      if (!sameTaskWorktreeRequest(pending.request, request)) {
+        return Promise.resolve({
+          ok: false,
+          errorCode: 'WORKTREE_UNAVAILABLE',
+          message: 'Another worktree request is in progress with a different repository, base_ref, or sparse_profile.',
+        });
+      }
+      return pending.run;
+    }
+    let entry: { request: TaskWorktreeRequestFingerprint; run: Promise<CreateTaskWorktreeResult> };
     const run = withLocalProjectContext<Omit<Extract<CreateTaskWorktreeResult, { ok: true }>, 'ok'>>(
       callerSessionId,
       async ({ client, assertCurrent }) => {
@@ -42,6 +58,7 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
           sessionId: callerSessionId,
           caller,
           ...(repoDir ? { repoDir } : {}),
+          ...(sparseProfile !== undefined ? { sparseProfile } : {}),
           ...(baseRef ? { baseRef } : {}),
         });
         if (!result.ok) return result;
@@ -72,13 +89,17 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
           baseRepo: result.meta.baseRepo,
           sourceBranch: result.meta.sourceBranch,
           created: result.created,
+          ...(result.meta.sparseProfile ? { sparseProfile: result.meta.sparseProfile } : {}),
           ...(result.staleBaseReason ? { staleBaseReason: result.staleBaseReason } : {}),
           ...(await isInSystemTemporaryDirectory(result.meta.baseRepo) ? { temporaryLocation: true as const } : {}),
           ...(result.meta.multiboxWarnings?.length ? { multiboxWarnings: result.meta.multiboxWarnings } : {}),
         };
       },
-    ).finally(() => inFlight.delete(callerSessionId));
-    inFlight.set(callerSessionId, run);
+    ).finally(() => {
+      if (inFlight.get(callerSessionId) === entry) inFlight.delete(callerSessionId);
+    });
+    entry = { request, run };
+    inFlight.set(callerSessionId, entry);
     return run;
   };
 }

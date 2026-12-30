@@ -33,6 +33,7 @@ import type {
   ModelDescriptor,
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
+  ActiveNativeTurn,
   SessionTreeSnapshot,
 } from '../types/capabilities.js';
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
@@ -144,7 +145,10 @@ export interface McpToolResultQuery {
 
 export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
 
+export type ReadMcpCatalogFootprint = (serverNames: readonly string[]) => { bytes: number; trimmed: boolean } | undefined;
+
 export interface PiExtraSpawnConfig {
+  readMcpCatalogFootprint?: ReadMcpCatalogFootprint;
   mcpBridge?: {
     token: string;
     servers: PiMcpServerRef[];
@@ -779,6 +783,7 @@ export interface AgentDeps {
   resolveModelContextLimit?: (
     providerId: string | null | undefined,
     modelId: string,
+    options?: { hostedGuest: true },
   ) => number | null;
 
   resolveModelMaxOutputTokens?: (
@@ -1409,6 +1414,7 @@ export interface StartSessionOptions {
       captureFullAccess?(sessionId: string, sessionInstanceId: string): (() => boolean) | undefined;
       read(operation: string, args: Record<string, unknown>): Promise<string>;
       document?(args: Record<string, unknown>, current: () => boolean): Promise<string>;
+      acquireCheckoutLock?(signal: AbortSignal): Promise<() => void>;
       activate(signal: AbortSignal): Promise<void>;
     };
     invoke?: (config: unknown, tool: string, input: Record<string, unknown>, isCurrent: () => boolean) => Promise<string>;
@@ -1499,6 +1505,7 @@ export interface SendOptions {
   retryTranscriptUserEntryId?: string;
   userName?: string;
   planMode?: boolean;
+  preservePlanMode?: boolean;
   throwOnStartFailure?: boolean;
   signal?: AbortSignal;
   origin?: SendOrigin;
@@ -1770,6 +1777,9 @@ export interface AgentSessionHandle {
   exportSessionHtml?(outputPath?: string): Promise<string>;
 
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult>;
+
+  getActiveBranchUserEntryIds?(): Promise<string[]>;
+  getActiveNativeTurns?(): Promise<ActiveNativeTurn[]>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
   readonly navigationDispatchGuard?: boolean;
