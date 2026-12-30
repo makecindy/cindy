@@ -681,7 +681,7 @@ describe('createFreshSession 按配置切换目录并保留 /project 临时项�
       });
       expect(await kindOf(firstNew.current.id)).toBe('project');
       const firstStored = (await db.select({ imDefaultRoute: sessions.imDefaultRoute }).from(sessions).where(eq(sessions.id, firstNew.current.id)))[0]!;
-      expect(parseImDefaultRouteRecord(firstStored.imDefaultRoute)?.laneWorkingDir).toBeUndefined();
+      expect(parseImDefaultRouteRecord(firstStored.imDefaultRoute)?.workspaceOrigin).toBe('manual');
 
       const secondNew = await groupRepo.createFreshSession!(
         'bot1',
@@ -746,12 +746,12 @@ describe('createFreshSession 按配置切换目录并保留 /project 临时项�
     const inProject = await laneRepo.createSession('bot1', 'u1');
     const stored = (await db.select({ imDefaultRoute: sessions.imDefaultRoute }).from(sessions).where(eq(sessions.id, inProject.id)))[0]!;
     const parsed = parseImDefaultRouteRecord(stored.imDefaultRoute);
-    expect(parsed?.laneWorkingDir).toBe(true);
+    expect(parsed?.workspaceOrigin).toBe('settings');
 
     await db
       .update(sessions)
       .set({
-        imDefaultRoute: buildImManualRouteOverrideRecord(parsed!.route, { laneWorkingDir: true }),
+        imDefaultRoute: buildImManualRouteOverrideRecord(parsed!.route, { workspaceOrigin: 'settings' }),
       })
       .where(eq(sessions.id, inProject.id));
 
@@ -769,15 +769,15 @@ describe('createFreshSession 按配置切换目录并保留 /project 临时项�
     expect(await kindOf(reset.current.id)).toBe('dialogue');
   });
 
-  it('switchSessionWorkingDir 与默认路由同步并发时不覆盖新路由且串行移除 laneWorkingDir', async () => {
+  it('switchSessionWorkingDir 与默认路由同步并发时不覆盖新路由且串行写入 workspaceOrigin=manual', async () => {
     const { buildImDefaultRouteRecord, parseImDefaultRouteRecord } = await import('../channelDefaultRoute');
     const { setSessionRouteLockImplementation } = await import('../../../localDb/sessionRouteLock');
     const { withSendToSessionLock } = await import('../../../maker-ipc/sendToSessionLock');
     const routeA = { agentKind: 'claude-code' as const, model: 'claude-opus-4-8', providerId: null, effort: 'high' };
     const routeB = { agentKind: 'codex' as const, model: 'gpt-6.2-sol', providerId: 'openai', effort: 'low' };
     const created = await repo().createSession('bot1', 'u1');
-    const recordA = buildImDefaultRouteRecord('fp-a', routeA, undefined, { laneWorkingDir: true });
-    const recordB = buildImDefaultRouteRecord('fp-b', routeB, undefined, { laneWorkingDir: true });
+    const recordA = buildImDefaultRouteRecord('fp-a', routeA, undefined, { workspaceOrigin: 'settings' });
+    const recordB = buildImDefaultRouteRecord('fp-b', routeB, undefined, { workspaceOrigin: 'settings' });
     await db.update(sessions).set({ imDefaultRoute: recordA }).where(eq(sessions.id, created.id));
 
     const origSelect = db.select.bind(db);
@@ -822,6 +822,7 @@ describe('createFreshSession 按配置切换目录并保留 /project 临时项�
       v: 1,
       fp: concurrentWriteApplied ? 'fp-b' : 'fp-a',
       route: concurrentWriteApplied ? routeB : routeA,
+      workspaceOrigin: 'manual',
     });
 
     await db.update(sessions).set({ imDefaultRoute: recordA }).where(eq(sessions.id, created.id));
@@ -852,11 +853,253 @@ describe('createFreshSession 按配置切换目录并保留 /project 临时项�
       v: 1,
       fp: 'fp-b',
       route: routeB,
+      workspaceOrigin: 'manual',
     });
 
     await db.update(sessions).set({ imDefaultRoute: 'not-json' }).where(eq(sessions.id, created.id));
     await switchSessionWorkingDir(created.id, MANAGED_DIR, 'dialogue');
     const invalidJsonRow = (await db.select({ imDefaultRoute: sessions.imDefaultRoute }).from(sessions).where(eq(sessions.id, created.id)))[0]!;
     expect(invalidJsonRow.imDefaultRoute).toBe('not-json');
+  });
+
+  it('默认项目 A 始终配置时，私聊经 /project 选 B 后连续两次 /new 均留在 B', async () => {
+    initRotateTables();
+    const laneRepo = createImSessionRepo(
+      { agentKind: 'claude-code' } as ImOrchestratorConfig,
+      {
+        ...ns,
+        laneWorkingDirFor: async () => PROJECT_DIR,
+        laneProjectDefaultsFor: (_bot: string, _user: string, dir: string) =>
+          dir === PROJECT_DIR
+            ? makeProjectDefaults(PROJECT_DIR, 'claude-opus-project-a', 'bypassPermissions', 'telegram-channel-project:a')
+            : null,
+      } as unknown as ImSessionNamespace,
+      { projectSwitching: true },
+    );
+
+    const created = await laneRepo.createSession('bot1', 'u1');
+    expect(created.workingDir).toBe(PROJECT_DIR);
+
+    await switchSessionWorkingDir(created.id, PROJECT_DIR_B, 'project');
+
+    const firstNew = await laneRepo.createFreshSession!(
+      'bot1',
+      'u1',
+      undefined,
+      await laneRepo.prepareNewSession('bot1', 'u1'),
+    );
+    expect(firstNew.current).toMatchObject({
+      workingDir: PROJECT_DIR_B,
+      workspaceKind: 'project',
+    });
+    expect(await kindOf(firstNew.current.id)).toBe('project');
+
+    const secondNew = await laneRepo.createFreshSession!(
+      'bot1',
+      'u1',
+      undefined,
+      await laneRepo.prepareNewSession('bot1', 'u1'),
+    );
+    expect(secondNew.current).toMatchObject({
+      workingDir: PROJECT_DIR_B,
+      workspaceKind: 'project',
+    });
+    expect(await kindOf(secondNew.current.id)).toBe('project');
+  });
+
+  it('默认项目 A 始终配置时，群聊经 /project 选 B 后连续两次 /new 均留在 B', async () => {
+    initRotateTables();
+    const groupRepo = createImSessionRepo(
+      { agentKind: 'claude-code' } as ImOrchestratorConfig,
+      {
+        ...ns,
+        laneWorkingDirFor: async (_bot: string, user: string) => (user.startsWith('g/') ? PROJECT_DIR : undefined),
+        laneProjectDefaultsFor: (_bot: string, _user: string, dir: string) =>
+          dir === PROJECT_DIR
+            ? makeProjectDefaults(PROJECT_DIR, 'claude-opus-group', 'bypassPermissions', 'telegram-group-project:g1')
+            : null,
+      } as unknown as ImSessionNamespace,
+      { projectSwitching: true },
+    );
+
+    const created = await groupRepo.createSession('bot1', 'g/oc_1');
+    expect(created.workingDir).toBe(PROJECT_DIR);
+
+    await switchSessionWorkingDir(created.id, PROJECT_DIR_B, 'project');
+
+    const firstNew = await groupRepo.createFreshSession!(
+      'bot1',
+      'g/oc_1',
+      undefined,
+      await groupRepo.prepareNewSession('bot1', 'g/oc_1'),
+    );
+    expect(firstNew.current).toMatchObject({
+      workingDir: PROJECT_DIR_B,
+      workspaceKind: 'project',
+    });
+    expect(await kindOf(firstNew.current.id)).toBe('project');
+
+    const secondNew = await groupRepo.createFreshSession!(
+      'bot1',
+      'g/oc_1',
+      undefined,
+      await groupRepo.prepareNewSession('bot1', 'g/oc_1'),
+    );
+    expect(secondNew.current).toMatchObject({
+      workingDir: PROJECT_DIR_B,
+      workspaceKind: 'project',
+    });
+    expect(await kindOf(secondNew.current.id)).toBe('project');
+  });
+
+  it('默认项目 A 始终配置时，经 /project 选回对话目录后连续两次 /new 留在对话目录', async () => {
+    initRotateTables();
+    const laneRepo = createImSessionRepo(
+      { agentKind: 'claude-code' } as ImOrchestratorConfig,
+      {
+        ...ns,
+        laneWorkingDirFor: async () => PROJECT_DIR,
+        laneProjectDefaultsFor: (_bot: string, _user: string, dir: string) =>
+          dir === PROJECT_DIR
+            ? makeProjectDefaults(PROJECT_DIR, 'claude-opus-project-a', 'bypassPermissions', 'telegram-channel-project:a')
+            : null,
+      } as unknown as ImSessionNamespace,
+      { projectSwitching: true },
+    );
+
+    const created = await laneRepo.createSession('bot1', 'u1');
+    expect(created.workingDir).toBe(PROJECT_DIR);
+
+    await switchSessionWorkingDir(created.id, MANAGED_DIR, 'dialogue');
+
+    const firstNew = await laneRepo.createFreshSession!(
+      'bot1',
+      'u1',
+      undefined,
+      await laneRepo.prepareNewSession('bot1', 'u1'),
+    );
+    expect(firstNew.current).toMatchObject({
+      workingDir: MANAGED_DIR,
+      workspaceKind: 'dialogue',
+    });
+    expect(await kindOf(firstNew.current.id)).toBe('dialogue');
+
+    const secondNew = await laneRepo.createFreshSession!(
+      'bot1',
+      'u1',
+      undefined,
+      await laneRepo.prepareNewSession('bot1', 'u1'),
+    );
+    expect(secondNew.current).toMatchObject({
+      workingDir: MANAGED_DIR,
+      workspaceKind: 'dialogue',
+    });
+    expect(await kindOf(secondNew.current.id)).toBe('dialogue');
+  });
+
+  it('imDefaultRoute 为 null 的旧任务在默认项目 A 始终配置时，经 /project 选 B 后发 /new 仍留在 B', async () => {
+    initRotateTables();
+    const laneRepo = createImSessionRepo(
+      { agentKind: 'claude-code' } as ImOrchestratorConfig,
+      {
+        ...ns,
+        laneWorkingDirFor: async () => PROJECT_DIR,
+        laneProjectDefaultsFor: (_bot: string, _user: string, dir: string) =>
+          dir === PROJECT_DIR
+            ? makeProjectDefaults(PROJECT_DIR, 'claude-opus-project-a', 'bypassPermissions', 'telegram-channel-project:a')
+            : null,
+      } as unknown as ImSessionNamespace,
+      { projectSwitching: true },
+    );
+
+    const created = await laneRepo.createSession('bot1', 'u1');
+    await db.update(sessions).set({ imDefaultRoute: null }).where(eq(sessions.id, created.id));
+    await switchSessionWorkingDir(created.id, PROJECT_DIR_B, 'project');
+
+    const rotated = await laneRepo.createFreshSession!(
+      'bot1',
+      'u1',
+      undefined,
+      await laneRepo.prepareNewSession('bot1', 'u1'),
+    );
+    expect(rotated.current).toMatchObject({
+      workingDir: PROJECT_DIR_B,
+      workspaceKind: 'project',
+    });
+    expect(await kindOf(rotated.current.id)).toBe('project');
+  });
+
+  it('默认项目 A 始终配置时，经 /project 选 B 后再经历手动改模型或默认路由同步重写记录，/new 仍留在 B', async () => {
+    initRotateTables();
+    const {
+      buildImDefaultRouteRecord,
+      buildImManualRouteOverrideRecord,
+      parseImDefaultRouteRecord,
+      preserveImWorkspaceOrigin,
+    } = await import('../channelDefaultRoute');
+    const laneRepo = createImSessionRepo(
+      { agentKind: 'claude-code' } as ImOrchestratorConfig,
+      {
+        ...ns,
+        laneWorkingDirFor: async () => PROJECT_DIR,
+        laneProjectDefaultsFor: (_bot: string, _user: string, dir: string) =>
+          dir === PROJECT_DIR
+            ? makeProjectDefaults(PROJECT_DIR, 'claude-opus-project-a', 'bypassPermissions', 'telegram-channel-project:a')
+            : null,
+      } as unknown as ImSessionNamespace,
+      { projectSwitching: true },
+    );
+
+    const created = await laneRepo.createSession('bot1', 'u1');
+    await switchSessionWorkingDir(created.id, PROJECT_DIR_B, 'project');
+
+    const afterSwitch = (await db.select({ imDefaultRoute: sessions.imDefaultRoute }).from(sessions).where(eq(sessions.id, created.id)))[0]!;
+    const parsedAfterSwitch = parseImDefaultRouteRecord(afterSwitch.imDefaultRoute);
+    expect(parsedAfterSwitch?.workspaceOrigin).toBe('manual');
+
+    await db
+      .update(sessions)
+      .set({
+        imDefaultRoute: buildImDefaultRouteRecord(
+          'fp-synced',
+          { agentKind: 'codex', model: 'gpt-6.2-sol', providerId: 'openai', effort: 'high' },
+          undefined,
+          preserveImWorkspaceOrigin(parsedAfterSwitch),
+        ),
+      })
+      .where(eq(sessions.id, created.id));
+
+    const afterSyncNew = await laneRepo.createFreshSession!(
+      'bot1',
+      'u1',
+      undefined,
+      await laneRepo.prepareNewSession('bot1', 'u1'),
+    );
+    expect(afterSyncNew.current).toMatchObject({
+      workingDir: PROJECT_DIR_B,
+      workspaceKind: 'project',
+    });
+
+    const afterFirstNewRow = (await db.select({ imDefaultRoute: sessions.imDefaultRoute }).from(sessions).where(eq(sessions.id, afterSyncNew.current.id)))[0]!;
+    await db
+      .update(sessions)
+      .set({
+        imDefaultRoute: buildImManualRouteOverrideRecord(
+          { agentKind: 'claude-code', model: 'claude-sonnet-5', providerId: 'anthropic', effort: 'high' },
+          preserveImWorkspaceOrigin(afterFirstNewRow.imDefaultRoute),
+        ),
+      })
+      .where(eq(sessions.id, afterSyncNew.current.id));
+
+    const afterManualModelNew = await laneRepo.createFreshSession!(
+      'bot1',
+      'u1',
+      undefined,
+      await laneRepo.prepareNewSession('bot1', 'u1'),
+    );
+    expect(afterManualModelNew.current).toMatchObject({
+      workingDir: PROJECT_DIR_B,
+      workspaceKind: 'project',
+    });
   });
 });

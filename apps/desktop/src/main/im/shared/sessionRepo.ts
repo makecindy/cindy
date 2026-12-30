@@ -21,7 +21,8 @@ import {
 } from '../defaultSessionSettings';
 import {
   buildImDefaultRouteRecord,
-  parseImDefaultRouteRecord,
+  parseImWorkspaceOrigin,
+  type ImWorkspaceOrigin,
 } from './channelDefaultRoute';
 import { captureChannelAccount, openChannelSession } from './openChannelSession';
 import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
@@ -57,6 +58,7 @@ export interface ImSessionRow {
   workspaceKind?: 'project' | 'dialogue' | null;
   defaultRouteFingerprint?: string;
   laneWorkingDir?: boolean;
+  workspaceOrigin?: ImWorkspaceOrigin;
   modelGroupStart?: string;
 }
 
@@ -185,6 +187,7 @@ export function createImSessionRepo(
     async peekSession(botContextId, userId, scopeKey) {
       const row = await selectActiveChannelRow(botContextId, userId, scopeKey);
       if (!row) return null;
+      const workspaceOrigin = parseImWorkspaceOrigin(row.imDefaultRoute);
       return {
         id: row.id,
         agentKind: toCoreEngineKind(row.agentKind),
@@ -198,7 +201,7 @@ export function createImSessionRepo(
         providerId: row.providerId ?? null,
         agentDeviceId: row.agentDeviceId ?? null,
         workspaceKind: readWorkspaceKind(row.workingDir, row.workspaceKind ?? null, botContextId),
-        ...(parseImDefaultRouteRecord(row.imDefaultRoute)?.laneWorkingDir ? { laneWorkingDir: true } : {}),
+        ...(workspaceOrigin ? { workspaceOrigin } : {}),
       };
     },
 
@@ -445,10 +448,18 @@ export function createImSessionRepo(
         const defaults = prepared ?? (await this.prepareNewSession(botContextId, userId, scopeKey));
         const hasConfiguredLaneProject =
           defaults.laneWorkingDir === true && defaults.workspaceKind === 'project';
+        const manualWorkspace = pathImpliesProject && previous?.workspaceOrigin === 'manual';
         const useDefaultsWorkspace =
-          hasConfiguredLaneProject ||
-          !pathImpliesProject ||
-          previous?.laneWorkingDir === true;
+          !manualWorkspace && (
+            hasConfiguredLaneProject ||
+            !pathImpliesProject ||
+            previous?.workspaceOrigin === 'settings'
+          );
+        const workspaceOrigin: ImWorkspaceOrigin | undefined = manualWorkspace
+          ? 'manual'
+          : hasConfiguredLaneProject
+            ? 'settings'
+            : undefined;
         const fresh: ImSessionRow = {
           ...defaults,
           id: randomUUID(),
@@ -459,6 +470,7 @@ export function createImSessionRepo(
             ? (defaults.workspaceKind ?? ns.workspaceKind)
             : (previous?.workspaceKind ?? defaults.workspaceKind ?? ns.workspaceKind),
           laneWorkingDir: hasConfiguredLaneProject ? true : undefined,
+          ...(workspaceOrigin ? { workspaceOrigin } : {}),
           sdkSessionId: null,
         };
         const rotateAdmitted = async (): Promise<{
@@ -580,6 +592,8 @@ function defaultRouteRecordFor(
   workspaceKind: 'project' | 'dialogue' | null | undefined = row.workspaceKind,
 ): string | null {
   if (!row.defaultRouteFingerprint) return null;
+  const workspaceOrigin: ImWorkspaceOrigin | undefined =
+    row.workspaceOrigin ?? (row.laneWorkingDir && workspaceKind === 'project' ? 'settings' : undefined);
   return buildImDefaultRouteRecord(
     row.defaultRouteFingerprint,
     {
@@ -590,7 +604,7 @@ function defaultRouteRecordFor(
       effort: row.effort,
     },
     undefined,
-    row.laneWorkingDir && workspaceKind === 'project' ? { laneWorkingDir: true } : undefined,
+    workspaceOrigin ? { workspaceOrigin } : undefined,
   );
 }
 
@@ -680,7 +694,7 @@ export async function switchSessionWorkingDir(
       .set({
         workingDir,
         workspaceKind,
-        imDefaultRoute: sql`CASE WHEN json_valid(${sessions.imDefaultRoute}) AND json_type(${sessions.imDefaultRoute}) = 'object' THEN json_remove(${sessions.imDefaultRoute}, '$.laneWorkingDir') ELSE ${sessions.imDefaultRoute} END`,
+        imDefaultRoute: sql`CASE WHEN ${sessions.imDefaultRoute} IS NULL THEN '{"workspaceOrigin":"manual"}' WHEN json_valid(${sessions.imDefaultRoute}) AND json_type(${sessions.imDefaultRoute}) = 'object' THEN json_set(${sessions.imDefaultRoute}, '$.workspaceOrigin', 'manual') ELSE ${sessions.imDefaultRoute} END`,
         sdkSessionId: null,
         clearedAt: Date.now(),
         updatedAt: Date.now(),

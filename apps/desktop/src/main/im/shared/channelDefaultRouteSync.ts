@@ -29,6 +29,7 @@ import {
   defaultFingerprintUsesModelGroup,
   imDefaultRouteMayNeedSync,
   parseImDefaultRouteRecord,
+  preserveImWorkspaceOrigin,
   recordClaimsPendingIntent,
   sameImDefaultRoute,
   serializeImDefaultRouteRecord,
@@ -294,10 +295,6 @@ export function createDefaultRouteFollower(deps: {
       .where(eq(sessions.id, sessionId));
   }
 
-  function preservedWorkspaceOption(record: ImDefaultRouteRecord): { laneWorkingDir: true } | undefined {
-    return record.laneWorkingDir ? { laneWorkingDir: true } : undefined;
-  }
-
   async function switchRoute(sessionId: string, e: Evaluation): Promise<boolean> {
     if (!(await deps.isRouteUsable(e.target))) {
       log.warn(
@@ -306,7 +303,7 @@ export function createDefaultRouteFollower(deps: {
       );
       return false;
     }
-    const workspaceOpt = preservedWorkspaceOption(e.record);
+    const workspaceOpt = preserveImWorkspaceOrigin(e.record);
     const pendingFor = (route: ImDefaultRoute, rev?: number) => ({
       route,
       fp: e.targetFingerprint,
@@ -384,7 +381,7 @@ export function createDefaultRouteFollower(deps: {
     } catch (err) {
       await writeRecord(
         sessionId,
-        buildImDefaultRouteRecord(e.record.fp, e.record.route, undefined, preservedWorkspaceOption(e.record)),
+        buildImDefaultRouteRecord(e.record.fp, e.record.route, undefined, preserveImWorkspaceOrigin(e.record)),
       );
       throw err;
     }
@@ -418,7 +415,7 @@ export function createDefaultRouteFollower(deps: {
     }
     await writeRecord(
       sessionId,
-      buildImDefaultRouteRecord(e.targetFingerprint, applied, undefined, preservedWorkspaceOption(e.record)),
+      buildImDefaultRouteRecord(e.targetFingerprint, applied, undefined, preserveImWorkspaceOrigin(e.record)),
     );
     await settleModelGroup(sessionId, e);
     log.info(
@@ -459,7 +456,7 @@ export function createDefaultRouteFollower(deps: {
       const e = await evaluate(sessionId);
       if (e === 'defer-unknown') return await followClaimStillPending(sessionId);
       if (!e) return false;
-      const workspaceOpt = preservedWorkspaceOption(e.record);
+      const workspaceOpt = preserveImWorkspaceOrigin(e.record);
       switch (e.decision.kind) {
         case 'adopt':
           if (e.decision.cancelPendingIntent) readImRuntimePorts().sessionControl.cancelPendingAgentSwitchForSession(sessionId);

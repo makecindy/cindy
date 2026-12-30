@@ -9,7 +9,12 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessi
 import { getDbClient } from '../../localDb/client/current';
 import { sessions } from '../../localDb/schema';
 import { createLogger } from '../../logger';
-import { buildImManualRouteOverrideRecord, parseImDefaultRouteRecord, type ImDefaultRoute } from './channelDefaultRoute';
+import {
+  buildImManualRouteOverrideRecord,
+  parseImDefaultRouteRecord,
+  preserveImWorkspaceOrigin,
+  type ImDefaultRoute,
+} from './channelDefaultRoute';
 
 const log = createLogger('im:default-route');
 
@@ -56,7 +61,7 @@ export async function markImSessionManualRouteOverride(sessionId: string): Promi
     .set({
       imDefaultRoute: buildImManualRouteOverrideRecord(
         route,
-        existing?.laneWorkingDir ? { laneWorkingDir: true } : undefined,
+        preserveImWorkspaceOrigin(row.imDefaultRoute),
       ),
     })
     .where(eq(sessions.id, sessionId));

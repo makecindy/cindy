@@ -24,6 +24,7 @@ import { readModelGroupBindingForDispatch, unbindModelGroupSession } from '../..
 import {
   buildImDefaultRouteRecord,
   parseImDefaultRouteRecord,
+  preserveImWorkspaceOrigin,
   recordClaimsPendingIntent,
   sameImDefaultRoute,
   type ImDefaultRoute,
@@ -196,7 +197,6 @@ export async function followImDefaultsForTasks(
   for (const { row, task } of entries) {
     if (!wanted.has(task.sessionId) || task.followsDefault) continue;
     assertWrite();
-    const existing = parseImDefaultRouteRecord(row.imDefaultRoute);
     const result = await drizzleForWrite(dbClient, assertWrite)
       .update(sessions)
       .set({
@@ -204,7 +204,7 @@ export async function followImDefaultsForTasks(
           task.personal ? IM_REFOLLOW_FINGERPRINT : HOOK_REFOLLOW_FINGERPRINT,
           currentRouteOf(row),
           undefined,
-          existing?.laneWorkingDir ? { laneWorkingDir: true } : undefined,
+          preserveImWorkspaceOrigin(row.imDefaultRoute),
         ),
         pendingModelChoice: null,
       })
