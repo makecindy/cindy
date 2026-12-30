@@ -4022,7 +4022,6 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
   position: relative;
   top: -0.5px;
   font-size: 0.85em;
-  font-weight: 700;
   line-height: 1;
   margin-left: 0.2px;
 }
