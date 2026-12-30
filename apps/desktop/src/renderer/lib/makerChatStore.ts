@@ -2516,6 +2516,7 @@ export interface SessionChatState {
   errorInstanceId?: string;
   errorPersistId: string | null;
   liveErrorPersistedRow: ChatMessage | null;
+  liveErrorPersistedRowPending?: boolean;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   usageLimitWait: { resumeAt: number } | null;
@@ -2609,6 +2610,7 @@ export type SessionChatLightState = Pick<
   | 'errorInstanceId'
   | 'errorPersistId'
   | 'liveErrorPersistedRow'
+  | 'liveErrorPersistedRowPending'
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
   | 'usageLimitWait'
@@ -2738,6 +2740,7 @@ function createInitialState(): SessionChatState {
     errorRetryText: null,
     errorPersistId: null,
     liveErrorPersistedRow: null,
+    liveErrorPersistedRowPending: false,
     disposedErrorPersistId: null,
     credentialSwitchWait: null,
     usageLimitWait: null,
@@ -2832,6 +2835,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   errorRetryText: null,
   errorPersistId: null,
   liveErrorPersistedRow: null,
+  liveErrorPersistedRowPending: false,
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
@@ -3034,6 +3038,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.errorInstanceId !== next.errorInstanceId ||
     prev.errorPersistId !== next.errorPersistId ||
     prev.liveErrorPersistedRow !== next.liveErrorPersistedRow ||
+    prev.liveErrorPersistedRowPending !== next.liveErrorPersistedRowPending ||
     prev.disposedErrorPersistId !== next.disposedErrorPersistId ||
     prev.credentialSwitchWait !== next.credentialSwitchWait ||
     prev.usageLimitWait !== next.usageLimitWait ||
@@ -4521,8 +4526,7 @@ function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, i
 
 function loadActivePersistedErrorRow(sessionId: string, persistId: string, persisted = false): void {
   const state = sessions.get(sessionId);
-  if (!state || !_activeViewSessions.has(sessionId)
-    || state.remoteHostId || getStickySessionDeviceId(sessionId) || !state.error) return;
+  if (!state || state.remoteHostId || getStickySessionDeviceId(sessionId) || !state.error) return;
   if (state.errorPersistId !== persistId) {
     const pending = _deferredTurnErrorPersist.get(sessionId);
     if (pending && !state.errorPersistId) {
@@ -4533,6 +4537,12 @@ function loadActivePersistedErrorRow(sessionId: string, persistId: string, persi
     return;
   }
   if (state.liveErrorPersistedRow?.clientId === persistId) return;
+  if (!_activeViewSessions.has(sessionId)) {
+    setState(sessionId, s => s.errorPersistId === persistId
+      && s.liveErrorPersistedRow?.clientId !== persistId && !s.liveErrorPersistedRowPending
+      ? { ...s, liveErrorPersistedRowPending: true } : s);
+    return;
+  }
   const pending = _activeErrorReads.get(sessionId);
   if (pending?.isCurrent()) {
     pending.persisted ||= persisted;
@@ -4550,12 +4560,18 @@ function loadActivePersistedErrorRow(sessionId: string, persistId: string, persi
   };
   const read = { isCurrent, persisted };
   _activeErrorReads.set(sessionId, read);
+  setState(sessionId, s => s.errorPersistId === persistId
+    && s.liveErrorPersistedRow?.clientId !== persistId && !s.liveErrorPersistedRowPending
+    ? { ...s, liveErrorPersistedRowPending: true } : s);
   void messageService.aroundClientId(sessionId, persistId, { radius: 0 }).then(rows => {
     if (_activeErrorReads.get(sessionId) !== read || !isCurrent()) return;
     const row = rows.find(item => item.sessionId === sessionId && item.clientId === persistId && item.role === 'error');
     const mapped = row ? mapServerMessages([row])[0] : undefined;
-    if (!mapped || mapped.role !== 'error') return;
-    setState(sessionId, s => ({ ...s, liveErrorPersistedRow: mapped }));
+    setState(sessionId, s => {
+      if (s.errorPersistId !== persistId) return s;
+      if (!mapped || mapped.role !== 'error') return s;
+      return { ...s, liveErrorPersistedRow: mapped, liveErrorPersistedRowPending: false };
+    });
   }).catch((err: unknown) => log.warn('read active persisted error row failed:', err)).finally(() => {
     if (_activeErrorReads.get(sessionId) !== read) return;
     _activeErrorReads.delete(sessionId);
@@ -4954,8 +4970,8 @@ function setState(
   let disposedTailOnHistoryLoad: string | null = null;
   if ((prev.error !== next.error || prev.errorPersistId !== next.errorPersistId
     || prev.errorInstanceId !== next.errorInstanceId)
-    && next.liveErrorPersistedRow) {
-    next = { ...next, liveErrorPersistedRow: null };
+    && (next.liveErrorPersistedRow || next.liveErrorPersistedRowPending)) {
+    next = { ...next, liveErrorPersistedRow: null, liveErrorPersistedRowPending: false };
   }
   if (_disposedLiveErrorIntents.size > 0) {
     invalidateDisposedLiveErrorIntentOnTransition(sessionId, prev, next);
@@ -11258,6 +11274,7 @@ function selectLightState(state: SessionChatState, sessionId: string): SessionCh
     errorInstanceId: state.errorInstanceId,
     errorPersistId: state.errorPersistId,
     liveErrorPersistedRow: state.liveErrorPersistedRow,
+    liveErrorPersistedRowPending: state.liveErrorPersistedRowPending === true,
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
     usageLimitWait: state.usageLimitWait,
@@ -11332,6 +11349,7 @@ function lightStateEqualsExceptAgentStatus(
     a.errorInstanceId === b.errorInstanceId &&
     a.errorPersistId === b.errorPersistId &&
     a.liveErrorPersistedRow === b.liveErrorPersistedRow &&
+    a.liveErrorPersistedRowPending === b.liveErrorPersistedRowPending &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
     a.usageLimitWait === b.usageLimitWait &&

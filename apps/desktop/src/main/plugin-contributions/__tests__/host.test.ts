@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { buffer as readBody } from 'node:stream/consumers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { ghostInstallApprovalToken } from '../../../shared/ghost';
@@ -15,7 +16,12 @@ import type {
 import { releasePreparedContribution, type PreparedEntry } from '../prepared';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { PluginMarketLedger } from '../../plugin-market/ledger';
-import { createPutLocalFile, PluginPublisherPutError } from '../../plugin-publisher/putObjectCore';
+import {
+  createPutLocalFile,
+  PluginPublisherPutError,
+  type PutLocalFileOptions,
+  type PutRequestInit,
+} from '../../plugin-publisher/putObjectCore';
 
 const harness = vi.hoisted(() => ({
   owner: 'A:1',
@@ -399,10 +405,14 @@ describe('community submission', () => {
     expect(host.contributionTransferStatus('prepared-1').stage).toBe('complete');
   });
 
-  function pendingRows(): unknown[] {
+  function pendingFile() {
     const dir = path.join(harness.root, 'plugin-contributions');
     const file = fs.existsSync(dir) && fs.readdirSync(dir).find(name => name.startsWith('pending-'));
-    return file ? JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')) : [];
+    return file ? path.join(dir, file) : undefined;
+  }
+  function pendingRows(): unknown[] {
+    const file = pendingFile();
+    return file ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
   }
   async function prepareAgain(id = 'prepared-2') {
     harness.entry = { ...harness.entry!, owner: harness.owner, pinned: false,
@@ -424,6 +434,65 @@ describe('community submission', () => {
     expect(harness.commit).not.toHaveBeenCalled();
     expect(releasePreparedContribution).toHaveBeenCalledWith('prepared-1');
   });
+  it.each(['dispatcher', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT'])('leaves no pending commit after %s and accepts a fresh upload', async failure => {
+    let offline = true;
+    const put = createPutLocalFile(async () => {
+      if (offline && failure === 'dispatcher') throw new Error('dispatcher unavailable');
+      return undefined;
+    });
+    let received: Buffer | undefined;
+    const requestImpl = vi.fn(async (_url: string, { body }: PutRequestInit) => {
+      if (offline) throw Object.assign(new Error('connection failed'), { code: failure });
+      received = await readBody(body);
+      return { statusCode: 200, body: { dump: async () => undefined } };
+    });
+    harness.put.mockImplementation((handle: fsp.FileHandle, options: PutLocalFileOptions) =>
+      put(handle, { ...options, requestImpl }));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
+    expect(requestImpl).toHaveBeenCalledTimes(failure === 'dispatcher' ? 0 : 1);
+    expect(harness.commit).not.toHaveBeenCalled();
+    expect(harness.operation).not.toHaveBeenCalled();
+    expect(pendingFile()).toBeUndefined();
+
+    offline = false;
+    await prepareAgain();
+    await host.submitContribution('prepared-2');
+    expect((await finished('prepared-2')).operation?.status).toBe('succeeded');
+    expect(received).toEqual(bytes);
+    expect(harness.commit).toHaveBeenCalledExactlyOnceWith('operation-1');
+  });
+
+  it.each([409, 503, 'lost response'])('does not repeat the PUT after %s and commits only for 409', async outcome => {
+    const put = createPutLocalFile(async () => undefined);
+    let received: Buffer | undefined;
+    const requestImpl = async (_url: string, { body }: PutRequestInit) => {
+      received = await readBody(body);
+      if (typeof outcome === 'string') throw Object.assign(new Error('response lost'), { code: 'ECONNRESET' });
+      return { statusCode: outcome, body: { dump: async () => undefined } };
+    };
+    harness.put.mockImplementation((handle: fsp.FileHandle, options: PutLocalFileOptions) =>
+      put(handle, { ...options, requestImpl }));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    const result = await finished();
+    expect(received).toEqual(bytes);
+    expect(harness.put).toHaveBeenCalledTimes(1);
+    if (outcome === 409) {
+      expect(result.operation?.status).toBe('succeeded');
+      expect(result.errorCode).toBeNull();
+      expect(harness.commit).toHaveBeenCalledExactlyOnceWith('operation-1');
+      expect(pendingRows()).toEqual([]);
+    } else {
+      expect(result.errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
+      expect(result.operation?.status).toBe('awaiting_upload');
+      expect(harness.commit).not.toHaveBeenCalled();
+      expect(harness.operation).not.toHaveBeenCalled();
+      expect(pendingFile()).toBeUndefined();
+    }
+  });
+
   it.each([
     ['connect timeout', 'commit_same_upload', 0],
     ['connection interrupted', 'commit_same_upload', 0],

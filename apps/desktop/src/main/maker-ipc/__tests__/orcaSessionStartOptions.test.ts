@@ -292,7 +292,8 @@ describe('ordinary Orca discovery at session startup', () => {
     const resumed = await start(true);
     expect(hasDiscovery(fresh)).toBe(true);
     expect(fresh.userPrompt).toContain('My preferences\n\n');
-    expect(fresh.userPrompt).toContain('native subagent capability');
+    expect(fresh.userPrompt).toContain('engine-native subagents');
+    expect(fresh.userPrompt).not.toContain('When they ask for a subagent');
     expect(resumed.userPrompt).toBe(fresh.userPrompt);
   });
 
