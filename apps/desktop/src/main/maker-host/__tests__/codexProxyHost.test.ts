@@ -11514,6 +11514,145 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
     }
   });
 
+  it('applies endpoint request normalization to custom Provider WebSocket frames', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const provider = buildUserProvider({
+      id: 'xai-ws-provider', name: 'xAI WebSocket',
+      runtimes: { codex: {
+        baseUrl: 'https://api.x.ai/v1',
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: 'grok-code', name: 'Grok Code' }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-xai-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0] as {
+        prepareWebSocketRequest: (ctx: { url: string; headers: Record<string, string> }) => Promise<{
+          transforms?: () => { outbound: Transform };
+        }>;
+      };
+      const prepared = await proxyOpts.prepareWebSocketRequest({
+        url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: { 'thread-id': 'xai-ws-thread' },
+      });
+      const transforms = prepared.transforms?.();
+      if (!transforms) throw new Error('expected custom Provider WebSocket transforms');
+      const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      const payload = Buffer.from(JSON.stringify({
+        type: 'response.create',
+        model: 'grok-code',
+        tools: [
+          { type: 'web_search_preview', external_web_access: true, search_context_size: 'medium', search_content_types: ['image'] },
+          { type: 'web_search', external_web_access: false },
+        ],
+        tool_choice: { type: 'web_search_preview' },
+        input: 'hello',
+      }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      const forwarded: Buffer[] = [];
+      transforms.outbound.on('data', (chunk: Buffer) => forwarded.push(chunk));
+      const ended = once(transforms.outbound, 'end');
+      transforms.outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      const frame = JSON.parse(message.toString('utf8'));
+      expect(frame.tools).toEqual([
+        { type: 'web_search', search_content_types: ['image'], enable_image_search: true },
+      ]);
+      expect(frame.tool_choice).toEqual({ type: 'web_search' });
+    } finally {
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it('keeps custom Provider WebSocket frames free of stateless-provider continuation errors', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const provider = buildUserProvider({
+      id: 'opencode-ws-provider', name: 'OpenCode WebSocket',
+      runtimes: { codex: {
+        baseUrl: 'https://opencode.ai/zen/go/v1',
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: 'opencode/model', name: 'OpenCode model' }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-opencode-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0] as {
+        prepareWebSocketRequest: (ctx: { url: string; headers: Record<string, string> }) => Promise<{
+          transforms?: () => { outbound: Transform };
+        }>;
+      };
+      const prepared = await proxyOpts.prepareWebSocketRequest({
+        url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: { 'thread-id': 'opencode-ws-thread' },
+      });
+      const transforms = prepared.transforms?.();
+      if (!transforms) throw new Error('expected custom Provider WebSocket transforms');
+      const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      const payload = Buffer.from(JSON.stringify({
+        type: 'response.create',
+        model: 'opencode/model',
+        previous_response_id: 'resp_previous',
+        input: [{ type: 'additional_tools', tools: [{ type: 'function', name: 'lookup' }] }],
+      }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      const forwarded: Buffer[] = [];
+      transforms.outbound.on('data', (chunk: Buffer) => forwarded.push(chunk));
+      const ended = once(transforms.outbound, 'end');
+      transforms.outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      const frame = JSON.parse(message.toString('utf8'));
+      expect(frame.previous_response_id).toBe('resp_previous');
+      expect(frame.tools).toEqual([{ type: 'function', name: 'lookup' }]);
+      expect(frame.input).toEqual([]);
+    } finally {
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
   const sevenEfforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
   it.each([
     { efforts: [], requested: 'max', expected: undefined },

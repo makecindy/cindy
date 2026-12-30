@@ -37,7 +37,7 @@ import {
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, lunaChatToolPayload, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { compactOversizedCodexExec, deduplicateResponsesToolDeclarations, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
+import { compactOversizedCodexExec, deduplicateResponsesToolDeclarations, normalizeProviderRequest, normalizeResponsesEndpointRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, hasResponsesToolAudio, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools, replaceResponsesToolResultImagesWithNotice } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
@@ -5049,21 +5049,28 @@ async function createCodexProxyHandle(
         if (bound?.kind === 'custom-provider' && isPlainObject(next)) {
           const routeCtx = { reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers,
             upstreamBase: bound.routing.upstream } as RequestTransformCtx;
-          const subagentNext = isWebSocketCancelFrame(next)
+          const cancelFrame = isWebSocketCancelFrame(next);
+          const subagentNext = cancelFrame
             ? next
             : createForcedSubagentRequestTransform()(next, routeCtx) ?? next;
-          const historyRepaired = isWebSocketCancelFrame(next)
+          const historyRepaired = cancelFrame
             || bound.route.capabilities.websockets !== true
             || bound.route.capabilities.imageGeneration === true
             ? subagentNext
             : createCrossProviderCompactionCompatTransform()(subagentNext, routeCtx) ?? subagentNext;
-          const reconciled = createCustomProviderReasoningTransform([bound.route])(historyRepaired, routeCtx) ?? historyRepaired;
-          const searchNormalized = isPlainObject(reconciled)
-            ? normalizeAgnesResponsesSearch(reconciled, bound.routing.upstream)
+          const endpointNormalized = cancelFrame || !isPlainObject(historyRepaired)
+            ? historyRepaired
+            : normalizeResponsesEndpointRequest(historyRepaired, {
+                harness: 'codex', protocol: 'openai-responses',
+                upstreamBase: bound.routing.upstream,
+                model: String(historyRepaired.model ?? ''),
+              });
+          const reconciled = isPlainObject(endpointNormalized)
+            ? createCustomProviderReasoningTransform([bound.route])(endpointNormalized, routeCtx) ?? endpointNormalized
+            : endpointNormalized;
+          next = isPlainObject(reconciled)
+            ? normalizeResponsesToolItemIds(reconciled) ?? reconciled
             : reconciled;
-          next = isPlainObject(searchNormalized)
-            ? normalizeResponsesToolItemIds(searchNormalized) ?? searchNormalized
-            : searchNormalized;
         }
         const request = next === body ? message : Buffer.from(JSON.stringify(next));
         const fullReplay = isFullCodexWebSocketReplay(body);
