@@ -1,12 +1,18 @@
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import type { PrStatusKind } from '@cindy/maker-shared';
-import { isGhostCardCopyLinkAllowed } from './ghost.js';
+import { isGhostCardCopyLinkAllowed, type InstalledGhost } from './ghost.js';
+import { installedGhostStoragePart } from './pluginIdentity.js';
 
 export const TASK_PR_BATCH_SIZE = 100;
 export const TASK_PR_MARKER = '<a data-ghost-task-pr="';
 
 export interface TaskPrQuery {
   taskPrSessionIds: string[];
+}
+
+export function taskPrPlugins(ghosts: readonly InstalledGhost[]): [string, string][] {
+  return ghosts.filter(ghost => ghost.enabled && ghost.approval?.state === 'approved' && ghost.manifest.card?.externalLinks)
+    .map(ghost => [installedGhostStoragePart(ghost), ghost.manifest.name]);
 }
 
 export interface PluginTaskPr {

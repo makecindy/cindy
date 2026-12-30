@@ -50,6 +50,7 @@ import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonito
 import { handoffFolders, bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { withoutReconnectSuggestions } from './cindy-brain/ghostOauthReconnectHints.js';
 import type { InstalledGhost } from '../shared/ghost.js';
+import { taskPrPlugins } from '../shared/ghostCardTaskPr.js';
 import { getActiveGhostPanelGuestRegistry } from './cindy-brain/ghostPanelGuestRegistry.js';
 import { resolveGhostMediaHandoverTarget } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
 import { getGhostHandoffStore } from './cindy-brain/handoffStore.desktop.js';
@@ -2207,6 +2208,10 @@ function installHostClientMode(): boolean {
   }));
   const negotiatedChannels = ['ghosts:composer-list'];
   const delegatedIpcDeps: HostDelegatedIpcDeps = { client: hostClient, ipcMain,
+    readTaskPrPlugins: async () => {
+      const roster = await ghostsSync?.readCurrent() as { ghosts: InstalledGhost[] } | undefined;
+      return taskPrPlugins(roster?.ghosts ?? []);
+    },
     readOwner: () => { const state = authManager.getAuthState(); return { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration }; },
     forwardProjectWrite: (client, event, input) => forwardProjectWrite(client, event, input, projectWindowOwnerStamp),
     createWindowTask: async (event, body) => {

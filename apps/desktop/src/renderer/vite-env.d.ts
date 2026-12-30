@@ -1887,6 +1887,7 @@ interface ElectronAPI {
       }>;
       (query: import('../shared/ghostCardTaskPr').TaskPrQuery): Promise<{
         taskPrs: import('../shared/ghostCardTaskPr').PluginTaskPr[];
+        taskPrPlugins?: [string, string][];
       }>;
     };
     /** 会话切换上报(did-session-switched 数据源;单向 send,main 去重+资格门)。 */

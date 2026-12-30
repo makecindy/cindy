@@ -62,8 +62,11 @@ describe('SessionInfoMeta PR 徽标', () => {
     function host(connected = false) {
       setDataOwnerGeneration('owner');
       const stop = vi.fn();
+      const listSync = vi.fn(() => ({ ghosts: [plugin] }));
       const openExternal = vi.fn().mockResolvedValue({ success: true });
-      const listCardsBySession = vi.fn().mockResolvedValue({ taskPrs: [review] });
+      const listCardsBySession = vi.fn().mockResolvedValue({
+        taskPrs: [review], ...(connected && { taskPrPlugins: [['review', 'Reviews']] }),
+      });
       let push!: (payload: unknown) => void;
       let change!: (payload: unknown) => void;
       let notify!: (state: unknown) => void;
@@ -77,12 +80,12 @@ describe('SessionInfoMeta PR 徽标', () => {
         }),
       };
       vi.stubGlobal('electronAPI', { openExternal, hostClientMode: connected, hostConnection, ghosts: {
-        listCardsBySession, listSync: () => ({ ghosts: [plugin] }),
+        listCardsBySession, listSync,
         onCardUpdated: (fn: typeof push) => { push = fn; return stop; },
         onChanged: (fn: typeof change) => { change = fn; return () => {}; },
       } });
       return {
-        stop, openExternal, listCardsBySession, disconnect, hostConnection,
+        stop, openExternal, listCardsBySession, listSync, disconnect, hostConnection,
         recover: () => act(() => notify({ status: 'connected', recovery: 2, connection: 2, reason: 'history-lost' })),
         push: (html: string, overrides = {}) => act(() => push({ ...review, html, updatedAt: 12, ...overrides })),
         roster: (item: unknown) => act(() => change({ ghosts: [item] })),
@@ -154,11 +157,53 @@ describe('SessionInfoMeta PR 徽标', () => {
       expect(api.disconnect).toHaveBeenCalledOnce();
     });
 
+    it('drops a persisted link when recovery missed plugin disable and keeps later roster changes live', async () => {
+      const api = host(true);
+      render(link('one'));
+      await screen.findByText('#7');
+      api.listCardsBySession.mockResolvedValue({ taskPrs: [review], taskPrPlugins: [] });
+      await act(async () => { api.recover(); });
+      expect(api.listCardsBySession).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('button')).toBeNull();
+      api.push('<a data-ghost-task-pr="8:merged" data-ghost-link="https://reviews.example/8">Review</a>');
+      expect(screen.queryByRole('button')).toBeNull();
+      api.roster(plugin);
+      expect(screen.getByText('#8')).toBeTruthy();
+      api.roster({ ...plugin, approval: { state: 'invalid' } });
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(api.listCardsBySession).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not trust stale sync data before a Host snapshot and accepts a later grant', async () => {
+      const api = host(true);
+      api.listCardsBySession.mockResolvedValueOnce({ taskPrs: [review] });
+      await act(async () => { render(link('one')); });
+      expect(screen.queryByRole('button')).toBeNull();
+      api.recover();
+      await screen.findByText('#7');
+      api.roster({ ...plugin, manifest: { ...plugin.manifest, card: {} } });
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(api.listSync).not.toHaveBeenCalled();
+    });
+
+    it('keeps a newer revocation when the earlier recovery snapshot arrives late', async () => {
+      const api = host(true);
+      render(link('one'));
+      await screen.findByText('#7');
+      let resolve!: (value: unknown) => void;
+      api.listCardsBySession.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+      api.recover();
+      await waitFor(() => expect(api.listCardsBySession).toHaveBeenCalledTimes(2));
+      api.roster({ ...plugin, enabled: false });
+      await act(async () => resolve({ taskPrs: [review], taskPrPlugins: [['review', 'Reviews']] }));
+      expect(screen.queryByRole('button')).toBeNull();
+    });
+
     it('ignores a pre-recovery snapshot that finishes after the new read', async () => {
       const api = host(true);
       let resolve!: (value: unknown) => void;
       api.listCardsBySession.mockReturnValueOnce(new Promise(done => { resolve = done; }))
-        .mockResolvedValueOnce({ taskPrs: [{ ...review, number: 9, status: 'merged' }] });
+        .mockResolvedValueOnce({ taskPrs: [{ ...review, number: 9, status: 'merged' }], taskPrPlugins: [['review', 'Reviews']] });
       render(link('one'));
       await waitFor(() => expect(api.listCardsBySession).toHaveBeenCalledOnce());
       api.recover();

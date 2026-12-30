@@ -3,7 +3,7 @@ import {
   getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent,
   subscribeDataOwnerGeneration, type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import { readTaskPr, TASK_PR_BATCH_SIZE, type PluginTaskPr } from '../../shared/ghostCardTaskPr';
+import { readTaskPr, TASK_PR_BATCH_SIZE, taskPrPlugins, type PluginTaskPr } from '../../shared/ghostCardTaskPr';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts } from './useInstalledGhosts';
 
@@ -13,12 +13,14 @@ interface Task {
   cards: PluginTaskPr[];
   withdrawn: Map<string, number>;
   loading: boolean;
+  plugins?: ReadonlyMap<string, string>;
 }
 
 const tasks = new Map<string, Task>();
 const queued = new Set<string>();
 let off: (() => void) | undefined;
 let offConnection: (() => void) | undefined;
+let offRoster: (() => void) | undefined;
 let generation = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 const retry = new Set<string>();
@@ -52,6 +54,7 @@ function observeRecovery() {
     resetReads();
     for (const [id, task] of tasks) {
       task.loading = true;
+      task.plugins = undefined;
       task.withdrawn.clear();
       if (task.cards.length) publish(task, []);
       enqueue(id);
@@ -80,6 +83,7 @@ async function load(batch: Map<string, Task>, canRetry: boolean) {
     }, 1000);
     return;
   }
+  const plugins = result?.taskPrPlugins ? new Map(result.taskPrPlugins) : undefined;
   const history = new Map<string, PluginTaskPr[]>();
   for (const card of result?.taskPrs ?? []) {
     const task = batch.get(card.sessionId);
@@ -92,7 +96,8 @@ async function load(batch: Map<string, Task>, canRetry: boolean) {
     if (tasks.get(id) !== task || !isDataOwnerGenerationCurrent(task.owner)) continue;
     task.loading = false;
     const cards = history.get(id);
-    if (cards) publish(task, [...task.cards, ...cards]);
+    task.plugins ??= plugins;
+    if (cards || task.cards.length) publish(task, [...task.cards, ...(cards ?? [])]);
   }
 }
 
@@ -118,6 +123,21 @@ function subscribe(owner: DataOwnerGeneration, id: string, listener: () => void)
   }
   task.listeners.add(listener);
   offConnection ??= observeRecovery();
+  if (window.electronAPI?.hostClientMode) {
+    offRoster ??= window.electronAPI.ghosts?.onChanged?.(({ ghosts }, stamp?: unknown) => {
+      if (!isDataOwnerPushCurrent(stamp)) return;
+      const plugins = new Map(taskPrPlugins(ghosts));
+      for (const row of tasks.values()) {
+        if (!isDataOwnerGenerationCurrent(row.owner)) continue;
+        const previous = row.plugins;
+        row.plugins = plugins;
+        if (row.cards.some(card => plugins.get(card.ghostId) !== previous?.get(card.ghostId))) {
+          row.cards = [...row.cards];
+          for (const listener of row.listeners) listener();
+        }
+      }
+    });
+  }
   off ??= window.electronAPI?.ghosts?.onCardUpdated?.((card, stamp?: unknown) => {
     const { sessionId, ghostId, callId, updatedAt } = card;
     if (!sessionId || !isDataOwnerPushCurrent(stamp)) return;
@@ -146,6 +166,8 @@ function subscribe(owner: DataOwnerGeneration, id: string, listener: () => void)
       off = undefined;
       offConnection?.();
       offConnection = undefined;
+      offRoster?.();
+      offRoster = undefined;
       resetReads();
     }
   };
@@ -159,8 +181,14 @@ export function usePluginTaskPr(sessionId: string) {
     const task = tasks.get(sessionId);
     return task?.owner === owner && task.cards.length ? task.cards : undefined;
   });
-  const ghosts = useInstalledGhosts(!!cards?.length);
+  const delegated = window.electronAPI?.hostClientMode;
+  const ghosts = useInstalledGhosts(!delegated && !!cards?.length);
   for (const card of cards ?? []) {
+    if (delegated) {
+      const plugin = tasks.get(sessionId)?.plugins?.get(card.ghostId);
+      if (plugin) return { ...card, plugin };
+      continue;
+    }
     const ghost = ghosts.find(item => installedGhostStoragePart(item) === card.ghostId);
     if (ghost?.enabled && ghost.approval?.state === 'approved' && ghost.manifest.card?.externalLinks) {
       return { ...card, plugin: ghost.manifest.name };
