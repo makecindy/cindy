@@ -10319,6 +10319,54 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
+    it.each(['session', 'provider', 'stop'])('rechecks the parent pause across member preparation (%s)', async phase => {
+      let paused = false;
+      const { primary, member, local, send, permission, decisions } = groupQueueHarness({
+        prepareUnhealthySession: async id => { if (id === 'member-session' && phase !== 'provider') paused = true; },
+      });
+      await send('ou_a', 'om_a');
+      const waiting = permission(primary, 'a');
+      await waitForAssertion(() => expect(decisions.has('a')).toBe(true));
+      const runtime = readImRuntimePorts();
+      const previous = { isExecutionPaused: runtime.isExecutionPaused, prepareDirectTurn: runtime.prepareDirectTurn };
+      runtime.isExecutionPaused = id => paused && id === primary.session.id;
+      runtime.prepareDirectTurn = async id => { if (id === member.session.id && phase === 'provider') paused = true; };
+      const started = vi.fn();
+      member.send.mockImplementationOnce(async (_, opts) => {
+        await opts?.afterTurnReserved?.();
+        await opts?.beforeProviderStart?.();
+        await opts?.waitForDispatch?.(new AbortController().signal);
+        started();
+        opts?.onDispatching?.();
+        return { accepted: true };
+      });
+      try {
+        await send('ou_b', 'om_b');
+        await vi.waitFor(() => expect(paused).toBe(true));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(started).not.toHaveBeenCalled();
+        if (phase !== 'provider') expect(member.send).not.toHaveBeenCalled();
+        if (phase === 'stop') {
+          await local.stopActiveTurn({ botContextId: 'bot', userId: 'g/oc_group' });
+          primary.emit({ type: 'done', data: {} });
+        }
+        paused = false;
+        if (phase === 'stop') {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(started).not.toHaveBeenCalled();
+        } else {
+          await vi.waitFor(() => expect(started).toHaveBeenCalledOnce(), { timeout: 2000 });
+        }
+        expect(member.send).toHaveBeenCalledTimes(phase === 'stop' ? 0 : 1);
+        member.emit({ type: 'done', data: {} });
+        if (phase !== 'stop') decisions.get('a')!({ kind: 'permission', behavior: 'deny' });
+        await waiting;
+        if (phase !== 'stop') primary.emit({ type: 'done', data: {} });
+      } finally {
+        Object.assign(runtime, previous);
+      }
+    });
+
     it.each(['stop', 'dispose'])('drops a transferred input paused before claim (%s)', async action => {
       const { primary, member, local, send, permission, decisions } = groupQueueHarness();
       await send('ou_a', 'om_a');

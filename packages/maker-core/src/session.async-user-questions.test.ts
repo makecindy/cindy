@@ -143,7 +143,9 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
     let stop!: () => void;
     const blocked = new Promise<void>(resolve => { stop = resolve; });
     const dispatch = vi.fn().mockImplementationOnce(async () => { await blocked; throw new Error('stopped'); });
-    s.session.setAsyncQuestionAnswerDispatcher(dispatch, source => source === origin ? generation : undefined);
+    s.session.setOwnedAsyncQuestionAnswerDispatcher(dispatch, source => source === origin ? generation : undefined);
+    const fallback = vi.fn();
+    s.session.setAsyncQuestionAnswerDispatcher(fallback);
     try {
       const first = s.session.submitAsyncQuestionAnswer(s.ask(), answer);
       const id = s.ask();
@@ -156,6 +158,7 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
       expect(dispatch).toHaveBeenCalledOnce();
       await expect(s.session.submitAsyncQuestionAnswer(id, answer)).resolves.toBe(true);
       expect(dispatch).toHaveBeenCalledTimes(2);
+      expect(fallback).not.toHaveBeenCalled();
     } finally { stop(); await s.session.close(); }
   });
 

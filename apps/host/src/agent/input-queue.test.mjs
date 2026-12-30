@@ -1,3 +1,4 @@
+import { GuestQuestionOwner, guestImQuestionOrigin } from '../../../desktop/src/main/maker-ipc/telegramQuestionReply.ts';
 import { createMaintenanceDrain } from '../maintenance-drain.ts';
 import { idleMaintenanceSources } from '../test-support/maintenance-activity.ts';
 import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker-ipc/sessionSendHandler.ts';
@@ -585,6 +586,40 @@ test('task action facts follow accepted input and the live permission generation
     permission = { mode: 'plan', generation: 2 };
     assert.equal(active.permission.isCurrent(), false);
     assert.equal(h.queue.taskActionInput('s').permission.permissionMode, 'plan');
+  } finally { await h.queue.dispose(); }
+});
+
+test('a transferred Feishu answer waits for its group and stop cancels only that input', async () => {
+  const h = createHarness();
+  try {
+    const session = await h.maker.createSession({ id: 'member', agentKind: 'claude-code',
+      workingDir: '/tmp', model: 'stored-model', providerId: 'xd' });
+    let dispatch, generation;
+    session.setOwnedAsyncQuestionAnswerDispatcher = (send, current) => { dispatch = send; generation = current; };
+    h.queue.wireHostSession(session);
+    const owner = new GuestQuestionOwner(() => {});
+    const origin = guestImQuestionOrigin(undefined, owner, 'member-b');
+    assert.equal(generation(origin), 0);
+    assert.equal(generation({ kind: 'user' }), undefined);
+    const answer = id => dispatch('answer', new AbortController().signal, id, 'visible answer', origin);
+    const cancelled = answer('old');
+    assert.equal(owner.has('member-b'), true);
+    await owner.stopLive();
+    await assert.rejects(cancelled, /Question session changed/);
+    assert.equal(generation(origin), 1);
+    const pending = answer('fresh');
+    assert.deepEqual(session.sent, []);
+    owner.advance();
+    await pending;
+    await waitFor(() => session.sent.length === 1);
+    assert.deepEqual(session.sent, ['answer']);
+    assert.equal(owner.has('member-b'), true);
+    await h.queue.enqueue('member', { clientId: 'next', text: 'unrelated' });
+    await owner.stopLive();
+    assert.equal(session.aborted, 1);
+    await owner.stopLive();
+    assert.equal(session.aborted, 1);
+    assert.equal(owner.has(), false);
   } finally { await h.queue.dispose(); }
 });
 

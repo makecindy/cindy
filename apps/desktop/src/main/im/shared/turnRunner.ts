@@ -354,6 +354,7 @@ interface QueuedSend {
   memberContinuation?: string;
   groupPermissionMode?: PermissionMode;
   groupParent?: SessionState;
+  resumeMember?: () => void;
   groupQuote?: { messageId?: string };
   memberAttachments?: (sessionId: string) => Promise<Pick<QueuedSend, 'attachments' | 'userMessage' | 'autoReviewReferences'>>;
   queuedFor?: { session: MakerSession; account: ReturnType<typeof captureImAccountGeneration> };
@@ -693,6 +694,7 @@ export function createTurnRunner(
   ): Promise<T> {
     const prepared: { abandon?: (dispatched?: boolean) => Promise<void> } = {};
     let accepted = false;
+    if (item.groupParent) await waitForMemberAdmission(item, session);
     try {
       const dispatch = () => send(async () => {
         const claim = item.claim;
@@ -709,6 +711,22 @@ export function createTurnRunner(
         try { await prepared.abandon(item.claim?.phase === 'dispatched'); }
         catch { log.warn('Could not settle an undispatched IM turn'); }
       }
+    }
+  }
+
+  async function waitForMemberAdmission(item: QueuedSend, session: MakerSession, signal?: AbortSignal) {
+    const parent = item.groupParent;
+    if (!parent) return;
+    while (!signal?.aborted) {
+      if (parent.memberDispatch !== item || parent.disposalIntent || item.turn.stopRequested || !item.turn.resolveTerminal
+        || sessionStates.get(parent.makerSession.id) !== parent || sessionStates.get(item.rowId)?.makerSession !== session) {
+        throw new Error('SESSION_CLOSED');
+      }
+      if (!runtime.isExecutionPaused(parent.makerSession.id)) return;
+      await new Promise<void>(resolve => {
+        item.resumeMember = () => { item.resumeMember = undefined; resolve(); };
+        armDispatchRetry(parent, parent.userId);
+      });
     }
   }
 
@@ -2529,6 +2547,7 @@ export function createTurnRunner(
       failureSource = 'session.send';
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
+        waitForDispatch: item.groupParent ? signal => waitForMemberAdmission(item, state.makerSession, signal) : undefined,
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
@@ -3350,6 +3369,7 @@ export function createTurnRunner(
     const release = () => {
       if (state.memberDispatch !== next) return;
       state.memberDispatch = undefined;
+      next.resumeMember?.();
       const follow = next.groupParent && state.sendQueue.find(item => item.turn.questionRespondentId === memberId);
       if (follow?.independentMember === memberId && !follow.claim && sameGroupRoute(follow.channelToolScope, scope)) {
         follow.memberContinuation = next.rowId;
@@ -3491,6 +3511,7 @@ export function createTurnRunner(
     if (state.dispatchRetryTimer) return;
     state.dispatchRetryTimer = setTimeout(() => {
       state.dispatchRetryTimer = null;
+      state.memberDispatch?.resumeMember?.();
       maybeDispatchNextQueued(state, userId);
     }, DISPATCH_RETRY_MS);
   }
@@ -5896,6 +5917,7 @@ export function createTurnRunner(
       );
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
+        waitForDispatch: item.groupParent ? signal => waitForMemberAdmission(item, state.makerSession, signal) : undefined,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: turn.userMessageId ?? undefined },
@@ -6786,6 +6808,7 @@ export function createTurnRunner(
   function clearPendingSends(state: SessionState, retiring = false): void {
     if (state.dispatchRetryTimer) {
       clearTimeout(state.dispatchRetryTimer);
+      state.memberDispatch?.resumeMember?.();
       state.dispatchRetryTimer = null;
     }
     if (state.sendQueue.length === 0) return;
@@ -7052,6 +7075,7 @@ export function createTurnRunner(
   function cancelMemberDispatch(state: SessionState, action: 'stop' | 'dispose') {
     const dispatch = state.memberDispatch;
     if (!dispatch?.groupParent) return;
+    dispatch.resumeMember?.();
     const { turn, rowId } = dispatch;
     if (action === 'dispose') {
       turn.streamingOutputInvalidated = true;
