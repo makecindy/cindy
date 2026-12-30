@@ -770,14 +770,29 @@ function stripSkillArguments(text: string): string {
 function stripSkillFrontmatter(text: string): string {
   if (!/^---[ \t]*\n/.test(text)) return text;
   try {
-    const parsed = parseFrontmatterDocument(text);
+    const parsed = parseFrontmatterDocument(text, {});
     if (!isRecord(parsed.data)) return text;
     if (!('name' in parsed.data) && !('description' in parsed.data)) return text;
     const body = parsed.content.trim();
     return body || text;
   } catch {
-    return text;
+    return stripLooseSkillFrontmatter(text);
   }
+}
+
+function stripLooseSkillFrontmatter(text: string): string {
+  const match = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text);
+  if (!match) return text;
+  let hasSkillField = false;
+  for (const line of match[1].split('\n')) {
+    if (!line.trim() || /^[ \t]/.test(line) || /^#/.test(line) || /^-[ \t]/.test(line)) continue;
+    const keyMatch = /^([A-Za-z0-9_-]+)[ \t]*:/.exec(line);
+    if (!keyMatch) return text;
+    if (keyMatch[1] === 'name' || keyMatch[1] === 'description') hasSkillField = true;
+  }
+  if (!hasSkillField) return text;
+  const body = text.slice(match[0].length).trim();
+  return body || text;
 }
 
 function normalizeSkillContent(text: string): string {

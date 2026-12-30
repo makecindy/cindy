@@ -869,4 +869,16 @@ describe('analyzeSkillUsageTranscript', () => {
       skillDocumentHash: hashSkillContent(builtInBody),
     });
   });
+
+  it.each([
+    ['unquoted colon in description', 'Use when: the user asks'],
+    ['unquoted triggers colon in description', 'Review code. Triggers: x, y'],
+    ['leading bracket prefix in description', '[beta] do x'],
+  ])('matches full SKILL.md hash with stripped body when frontmatter has %s', (_label, description) => {
+    const bodyOnly = ['# loose-skill', '', 'Follow these steps.'].join('\n');
+    const document = ['---', 'name: loose-skill', `description: ${description}`, '---', bodyOnly].join('\n');
+    const expectedHash = hashSkillContent(bodyOnly);
+    expect(hashSkillContent(document)).toBe(expectedHash);
+    expect(hashSkillContent(document)).toBe(expectedHash);
+  });
 });
