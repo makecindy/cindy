@@ -166,6 +166,8 @@ interface DesktopPr4HarnessOptions {
     persistPrepRow: () => Promise<void>,
   ) => Promise<Awaited<ReturnType<ConstructorParameters<typeof AgentInputCoordinator>[0]['sendToAgent']>> | null>;
   hasSendToSessionLock?: (sessionId: string) => boolean;
+  wireReviewDiscardReconcile?: boolean;
+  skipPeerDiscardReconcile?: boolean;
   onCloseWorkerSessionIfIdle?: (sessionId: string) => Promise<boolean>;
 }
 
@@ -428,10 +430,30 @@ function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
     onDiscardedQueuedMessage: (sid, item, discardOpts) => {
       const sealPeer = Boolean(item.orcaPeerDelivery) && !discardOpts?.mergedInto && !discardOpts?.admissionFailed;
       if (sealPeer || ((item.durableDelivery === true || discardOpts?.sealDelivery) && !discardOpts?.mergedInto && !discardOpts?.admissionFailed)) {
-        const ids = new Set([item.clientId, ...(item.mergedDeliveryClientIds ?? [])]);
-        for (const cid of ids) {
-          void saveCancelledInputDelivery(sid, cid).catch(() => undefined);
+        const ids = new Set([
+          item.clientId,
+          ...(item.orcaPeerDelivery?.teamMessageId ? [item.orcaPeerDelivery.teamMessageId] : []),
+          ...(item.mergedDeliveryClientIds ?? []),
+        ]);
+        const sealPromises = [...ids].map((cid) =>
+          saveCancelledInputDelivery(sid, cid).then(
+            (sealed) => (sealed === true ? cid : null),
+            () => null,
+          ),
+        );
+        if (sealPeer && !opts?.skipPeerDiscardReconcile) {
+          void Promise.all(sealPromises)
+            .then((results) => {
+              const sealedIds = results.filter((id): id is string => typeof id === 'string' && id.length > 0);
+              if (sealedIds.length > 0) {
+                return hub.reconcileDiscardedPeerMessage({ sessionId: sid, item, messageIds: sealedIds });
+              }
+            })
+            .catch(() => undefined);
         }
+      }
+      if (opts?.wireReviewDiscardReconcile && !discardOpts?.mergedInto && !discardOpts?.admissionFailed) {
+        void hub.reconcileDiscardedReviewNotice({ sessionId: sid, item }).catch(() => undefined);
       }
     },
   });
