@@ -18,7 +18,11 @@ import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import {
+  candidateReservePercent,
+  isBelowReserveInTrace,
+  isLimitedInTrace,
   pickModelGroupCandidate,
+  quotaBelowReserve,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
 } from './pick.js';
@@ -97,11 +101,6 @@ function asModelGroupAgentKind(value: string | null | undefined): ModelGroupAgen
   if (value === 'cc' || value === 'claude-code') return 'cc';
   if (value === 'codex' || value === 'pi' || value === 'acp') return value;
   return null;
-}
-
-function isLimitedInTrace(traceEntry: { state: string; why: string; limitedUntilMs?: number | null } | undefined): boolean {
-  if (!traceEntry) return false;
-  return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
 }
 
 export async function resolveBoundScheduleModelGroup(
@@ -240,7 +239,9 @@ export async function resolveBoundScheduleModelGroup(
         const fact = facts[idx];
         const traceEntry = fullPick.trace[idx];
         const cooling = typeof fact?.coolingUntilMs === 'number' && fact.coolingUntilMs > now;
-        if (!fact || fact.available !== true || isLimitedInTrace(traceEntry) || cooling) continue;
+        const belowReserve = isBelowReserveInTrace(traceEntry)
+          || quotaBelowReserve(fact?.windows, fact?.inner, candidateReservePercent(constrainedRoute, candidate), now).hit;
+        if (!fact || fact.available !== true || isLimitedInTrace(traceEntry) || belowReserve || cooling) continue;
         const cacheTtlMs = promptCacheTtlMsForProvider({
           type: fact.providerType ?? null,
           id: candidate.providerId,

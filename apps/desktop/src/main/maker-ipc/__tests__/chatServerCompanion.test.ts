@@ -519,6 +519,25 @@ describe('Chat Server cloud companions', () => {
     );
   });
 
+  it('publishes the live black cat after chat registration advertises support', async () => {
+    const avatar = 'cindy://avatar/live/blackcat';
+    const cloudAvatar = 'https://cdn.example/old.png';
+    const name = 'Mia renamed';
+    fixture.profiles = [{ id: 'local-bot', displayName: name, avatar, status: 'active' }];
+    home = 'desk-1';
+    claimed = true;
+    fixture.handle.mockImplementation((route, method, body) => route === '/actors' && method === 'GET'
+      ? { body: [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', avatar: cloudAvatar, homeDeviceId: home }] }
+      : respond(route, method, body));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls(`/actors/${botActor}/profile`, 'POST').map(call => call[2])).toEqual([{ name, avatar: cloudAvatar, avatarSource: null }]);
+
+    me = { ...me, capabilities: { companionHome: true, directRoomClaim: true, companionLiveBlackCatAvatar: 1 } };
+    fixture.handle.mockClear();
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(calls(`/actors/${botActor}/profile`, 'POST').map(call => call[2])).toContainEqual({ name, avatar, avatarSource: null });
+  });
+
   it('publishes each companion\'s name on its own, so one broken avatar never blocks the others', async () => {
     const broken = '60000000-0000-4000-8000-0000000000b2';
     fixture.profiles = [{ id: 'broken-bot', displayName: 'Bad', avatar: 'cindy-media://missing', status: 'active' },

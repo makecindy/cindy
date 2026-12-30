@@ -8625,7 +8625,12 @@ export class AgentInputCoordinator {
         host: this.projectionHost,
         sequence: ++this.projectionSequence,
         ...(pendingSteers?.size ? { pendingSteerClientIds: [...pendingSteers.keys()] } : {}),
-        ...(this.isQueueRestored(sessionId) ? { dispatchClientId: state.activeTurn?.item?.clientId ?? null } : {}),
+        ...(this.isQueueRestored(sessionId)
+          ? {
+              dispatchClientId: state.activeTurn?.item?.clientId ?? null,
+              ...(state.activeTurn?.item ? { dispatchDelivery: state.activeTurn.delivery } : {}),
+            }
+          : {}),
       },
       ...(state.withdrawnQueueClientIds.length ? { withdrawnQueueClientIds: [...state.withdrawnQueueClientIds] } : {}),
       clearBoundaryMs: state.clearBoundaryMs,
