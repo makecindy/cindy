@@ -490,6 +490,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const consumedHostClearByRevKey = new Map<string, { revision: number; clearedAt: number }>();
   const liveHostDraftFloorByRevKey = new Map<string, number>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
+  const dirtyAnnotationIdsByKey = new Map<string, Set<string>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentAdds = new Map<string, Promise<void> | null>();
   const removedAttachmentAdds = new Set<string>();
@@ -1009,8 +1010,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const hasLocalStrokes = (localPrev.annotationStrokes?.length ?? 0) > 0;
       const localSig = attachmentSignature(localPrev, targetKind, false);
       const hasUnsyncableLocalStrokes = hasLocalStrokes && !signatureHasAnnotations(localSig);
+      const dirtySet = dirtyAnnotationIdsByKey.get(key);
+      if (
+        dirtySet?.has(att.id) &&
+        !inFlightForKey?.has(att.id) &&
+        annotationSignaturePart(att) === annotationSignaturePart(localPrev)
+      ) {
+        dirtySet.delete(att.id);
+        if (dirtySet.size === 0) dirtyAnnotationIdsByKey.delete(key);
+      }
       if (
         inFlightForKey?.has(att.id) ||
+        Boolean(dirtyAnnotationIdsByKey.get(key)?.has(att.id)) ||
         (ignoreAnnotations && hasLocalStrokes) ||
         hasUnsyncableLocalStrokes
       ) {
@@ -1143,6 +1154,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     pendingRemoteRemovedByKey.delete(key);
     uncertainRemoteAddsByKey.delete(key);
     inFlightAddIdsByKey.delete(key);
+    dirtyAnnotationIdsByKey.delete(key);
     cancelledAddIdsByKey.delete(key);
     clearLegacyConversionsForKey(key);
     if (remoteDeviceId) {
@@ -2195,6 +2207,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (removal.addedBack === 'shown' && !currentIds.has(removedId)) removal.addedBack = undefined;
     }
 
+    const dirtyAnnotations = dirtyAnnotationIdsByKey.get(key);
+    if (dirtyAnnotations) {
+      for (const dirtyId of [...dirtyAnnotations]) {
+        if (!currentIds.has(dirtyId)) dirtyAnnotations.delete(dirtyId);
+      }
+      if (dirtyAnnotations.size === 0) dirtyAnnotationIdsByKey.delete(key);
+    }
+
     const inFlightForKey = inFlightAddIdsByKey.get(key);
     if (inFlightForKey) {
       for (const pendingId of [...inFlightForKey]) {
@@ -2329,6 +2349,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         inFlightAddIdsByKey.set(key, activeIds);
       }
       activeIds.add(file.id);
+      const prevSyncedAnnotation = prevMap.get(file.id)?.split('\u0000')[3] ?? '';
+      if (
+        file.category === 'image' &&
+        !file.annotated &&
+        annotationSignaturePart(file) !== prevSyncedAnnotation
+      ) {
+        let dirtyIds = dirtyAnnotationIdsByKey.get(key);
+        if (!dirtyIds) {
+          dirtyIds = new Set();
+          dirtyAnnotationIdsByKey.set(key, dirtyIds);
+        }
+        dirtyIds.add(file.id);
+      }
       const replacedRemoval = pendingRemoteRemovedByKey.get(key)?.ids.get(file.id);
       const replacesPendingRemoval = target.kind === 'remote' && Boolean(replacedRemoval);
       const mayReplaceHostCopy = prevMap.has(file.id) || replacedRemoval?.awaitingLateAdd === false;
@@ -2360,6 +2393,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             Boolean(cancelledAddIdsByKey.get(key)?.has(file.id)) ||
             Boolean(pendingRemoteRemovedByKey.get(key)?.ids.has(file.id));
           if (wasCancelled) {
+            const dirtyIds = dirtyAnnotationIdsByKey.get(key);
+            if (dirtyIds) {
+              dirtyIds.delete(file.id);
+              if (dirtyIds.size === 0) dirtyAnnotationIdsByKey.delete(key);
+            }
             if (res?.applied) {
               void sendRemoveAttachment(file.id, res.revision);
             } else if (!res || !uncertainRemoteAddsByKey.get(key)?.has(file.id)) {
@@ -2438,6 +2476,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             attachmentSignature(latestFile, target.kind, ignoreLatestAnnotations) !== confirmedSignature
           ) {
             resyncAfterSettle = true;
+          } else {
+            const dirtyIds = dirtyAnnotationIdsByKey.get(key);
+            if (dirtyIds) {
+              dirtyIds.delete(file.id);
+              if (dirtyIds.size === 0) dirtyAnnotationIdsByKey.delete(key);
+            }
           }
         })
         .catch((err) => {
@@ -2507,6 +2551,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     pendingRemoteRemovedByKey.delete(key);
     uncertainRemoteAddsByKey.delete(key);
     inFlightAddIdsByKey.delete(key);
+    dirtyAnnotationIdsByKey.delete(key);
     cancelledAddIdsByKey.delete(key);
     clearLegacyConversionsForKey(key);
 
@@ -3019,6 +3064,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     inFlightTextByKey.clear();
     queuedLocalTextByKey.clear();
     inFlightAddIdsByKey.clear();
+    dirtyAnnotationIdsByKey.clear();
     cancelledAddIdsByKey.clear();
     inFlightAttachmentAdds.clear();
     removedAttachmentAdds.clear();

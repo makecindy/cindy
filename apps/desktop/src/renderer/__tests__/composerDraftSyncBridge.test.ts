@@ -9,6 +9,7 @@ import {
   COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
   type ComposerDraftAttachment,
   type ComposerDraftChangedEvent,
+  type ComposerDraftGetResult,
   type ComposerDraftMutateResult,
   type ComposerDraftMutation,
   type ComposerDraftRecord,
@@ -6110,6 +6111,150 @@ describe('composerDraftSyncBridge', () => {
     expect(afterPush?.annotationImageSize).toEqual(imageSize);
     expect(needsAnnotationMaterialize(afterPush ? [afterPush] : [])).toBe(true);
     expect(localMutate).toHaveBeenCalledTimes(1);
+    resetComposerDraftSyncForTest();
+  });
+
+  it('preserves dirty local image annotations after a failed remote update and retries on reconnect', async () => {
+    resetComposerDraftSyncForTest();
+    const deviceId = 'mac-offline-annot';
+    const remoteKey = remoteNewMakerDraftKey(deviceId);
+    const localBlob = `cindy-media://blobs/${'8'.repeat(64)}.png`;
+    const remoteBlob = `cindy-media://blobs/${'9'.repeat(64)}.png`;
+    const firstStrokes: ImageAnnotationStroke[] = [
+      { points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] },
+    ];
+    const updatedStrokes: ImageAnnotationStroke[] = [
+      { kind: 'crop', points: [{ x: 0.2, y: 0.2 }, { x: 0.7, y: 0.7 }] },
+    ];
+    const peerStrokes: ImageAnnotationStroke[] = [
+      { kind: 'rect', points: [{ x: 0.05, y: 0.05 }, { x: 0.4, y: 0.4 }] },
+    ];
+    let offline = false;
+    let rev = 0;
+    const remoteState: { draft: ComposerDraftRecord | null } = { draft: null };
+    const addMutations: Array<Extract<ComposerDraftMutation, { op: 'addAttachment' }>> = [];
+
+    remoteInvoke.mockImplementation(async (_devId: string, channel: string, args: unknown[]) => {
+      if (offline) throw new Error('[NOT_CONNECTED] offline');
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        const result: ComposerDraftGetResult = {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          draft: remoteState.draft,
+          revision: rev,
+        };
+        return result;
+      }
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
+      const mutation = args[0] as ComposerDraftMutation;
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: remoteState.draft, revision: ++rev };
+      addMutations.push(mutation);
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: remoteBlob,
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        ...(mutation.attachment.annotationImageSize ? { annotationImageSize: mutation.attachment.annotationImageSize } : {}),
+        addedAt: 1000 + rev,
+      };
+      remoteState.draft = {
+        sessionKey: mutation.sessionKey,
+        text: '',
+        attachments: [att],
+        revision: rev,
+        updatedAt: 1000 + rev,
+      };
+      return { applied: true, revision: rev, attachment: att, draft: remoteState.draft };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'remote-offline-img',
+      name: 'shot.png',
+      path: 'clipboard://shot.png',
+      ext: '.png',
+      size: 1024,
+      category: 'image',
+      mimeType: 'image/png',
+      url: localBlob,
+      annotationStrokes: firstStrokes,
+    };
+    saveDraft(remoteKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => expect(getDraft(remoteKey)?.attachments[0]?.remoteMediaUrl).toBe(remoteBlob));
+    expect(addMutations).toHaveLength(1);
+    expect(remoteState.draft?.attachments[0]?.annotationStrokes).toEqual(firstStrokes);
+
+    offline = true;
+    const materialized = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...materialized, annotationStrokes: updatedStrokes }],
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(updatedStrokes);
+    expect(remoteState.draft?.attachments[0]?.annotationStrokes).toEqual(firstStrokes);
+
+    offline = false;
+    markRemoteDraftDeviceReconnected(deviceId);
+    await vi.waitFor(() => expect(addMutations).toHaveLength(2));
+    expect(addMutations[1]?.attachment.mediaUrl).toBe(remoteBlob);
+    expect(addMutations[1]?.attachment.annotationStrokes).toEqual(updatedStrokes);
+    expect(remoteState.draft?.attachments[0]?.annotationStrokes).toEqual(updatedStrokes);
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(updatedStrokes);
+
+    offline = true;
+    const afterRetry = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...afterRetry, annotationStrokes: undefined, annotationImageSize: undefined }],
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+
+    offline = false;
+    markRemoteDraftDeviceReconnected(deviceId);
+    await vi.waitFor(() => expect(addMutations).toHaveLength(3));
+    expect(addMutations[2]?.attachment.mediaUrl).toBe(remoteBlob);
+    expect(addMutations[2]?.attachment.annotationStrokes).toBeUndefined();
+    expect(remoteState.draft?.attachments[0]?.annotationStrokes).toBeUndefined();
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+
+    remotePushCb?.({
+      deviceId,
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'addAttachment',
+        revision: rev + 1,
+        updatedAt: 5000,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: '',
+          attachments: [
+            {
+              id: 'remote-offline-img',
+              name: 'shot.png',
+              mimeType: 'image/png',
+              size: 1024,
+              ext: '.png',
+              category: 'image',
+              mediaUrl: remoteBlob,
+              annotationStrokes: peerStrokes,
+              addedAt: 5000,
+            },
+          ],
+          revision: rev + 1,
+          updatedAt: 5000,
+        },
+      },
+    });
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(peerStrokes);
     resetComposerDraftSyncForTest();
   });
 });
