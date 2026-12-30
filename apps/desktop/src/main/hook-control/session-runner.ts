@@ -1247,8 +1247,7 @@ export function createMakerHookSessionRunner(
         if (row) {
           persistedWorkingDir = row.workingDir;
           persistedProjectDir = row.projectDir ?? null;
-          isFirstTurn = row.sdkSessionId === null && row.activeTurnStartedAt === null &&
-            row.lastTurnEndedAt === null && row.clearedAt === null;
+          isFirstTurn = row.activeTurnStartedAt === null && row.lastTurnEndedAt === null && row.clearedAt === null;
         }
         if (meta) {
           workingDir = meta.workDir;

@@ -444,7 +444,7 @@ const fakeMaker = {
     workDir: 'D:/repo',
     model: 'meta-model',
     ...({ effort: 'high', fastMode: true } as { effort?: Effort; fastMode?: boolean }),
-    sdkSessionId: 'sdk-1',
+    sdkSessionId: 'sdk-1' as string | undefined,
     agentKind: 'claude-code' as const,
     permissionMode: undefined as 'ask' | 'bypassPermissions' | undefined,
     agentDeviceId: undefined as string | undefined,
@@ -8351,7 +8351,12 @@ describe('on-demand official project runner', () => {
     return row;
   }
 
-  it.each([null, 123])('loads rules for a pre-created draft only before its first turn (last turn %s)', async (endedAt) => {
+  it.each([
+    { state: 'new draft', sdkSessionId: null, startedAt: null, endedAt: null, loadsRules: true },
+    { state: 'prewarmed draft', sdkSessionId: 'prewarmed-sdk', startedAt: null, endedAt: null, loadsRules: true },
+    { state: 'previously started turn', sdkSessionId: null, startedAt: 123, endedAt: null, loadsRules: false },
+    { state: 'previously completed turn', sdkSessionId: null, startedAt: null, endedAt: 123, loadsRules: false },
+  ])('uses dispatch history to decide whether to load rules ($state)', async ({ sdkSessionId, startedAt, endedAt, loadsRules }) => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-draft-rules-')));
     try {
       const repo = path.join(root, 'repo');
@@ -8362,10 +8367,12 @@ describe('on-demand official project runner', () => {
       const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
       vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
         status: 'active', workingDir: scratch, workspaceKind: 'project', projectDir: repo,
-        title: null, userSendAt: 1, providerId: null, sdkSessionId: null, clearedAt: null,
-        activeTurnStartedAt: null, lastTurnEndedAt: endedAt,
+        title: null, userSendAt: 1, providerId: null, sdkSessionId, clearedAt: null,
+        activeTurnStartedAt: startedAt, lastTurnEndedAt: endedAt,
       });
-      fakeMaker.getSessionMeta.mockResolvedValueOnce({ ...await fakeMaker.getSessionMeta(), workDir: scratch });
+      fakeMaker.getSessionMeta.mockResolvedValueOnce({
+        ...await fakeMaker.getSessionMeta(), workDir: scratch, sdkSessionId: sdkSessionId ?? undefined,
+      });
       const projectAccess = { ...access(), root: repo, scratch: vi.fn(async () => scratch) };
       querySession(false, scratch);
       const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false, workingDir: repo, projectAccess }));
@@ -8377,7 +8384,7 @@ describe('on-demand official project runner', () => {
       const session = await fakeMaker.createSession.mock.results[0].value;
       expect(session.send).toHaveBeenCalledOnce();
       const input = JSON.stringify(session.send.mock.calls[0][0]);
-      expect(input.split(marker)).toHaveLength(endedAt === null ? 2 : 1);
+      expect(input.split(marker)).toHaveLength(loadsRules ? 2 : 1);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
