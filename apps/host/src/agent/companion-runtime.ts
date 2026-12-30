@@ -1052,7 +1052,9 @@ export function startHostCompanionRuntime(ports: {
         botId => runtime?.arrivalNotices(botId) ?? []);
     },
     async retire(botId: string, options: { keepLocalProject: boolean }): Promise<void> {
-      if (current() && !identityBlocked) await runtime?.retire(botId, options);
+      if (!current() || identityBlocked) return;
+      if (runtime) await runtime.retire(botId, options);
+      else ports.host.deferRetirement?.(botId, options);
     },
     async deleteHere(
       botId: string,

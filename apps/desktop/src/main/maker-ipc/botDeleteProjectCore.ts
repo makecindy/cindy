@@ -156,6 +156,7 @@ async function settleMove(source: string, project: RetainedProject, assertCurren
   }
   assertCurrent();
   if (!verified) return;
+  await whereSupported(syncDirectory(path.dirname(target)));
   await whereSupported(syncDirectory(path.dirname(source)));
   await fs.rm(original, { recursive: true, force: true });
   await whereSupported(syncDirectory(path.dirname(source)));

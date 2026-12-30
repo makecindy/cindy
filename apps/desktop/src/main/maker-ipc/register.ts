@@ -1044,6 +1044,7 @@ import { showDesktopChatMessage, getDesktopNotificationsEnabled, dismissSessionI
 import { companionHomes, isCompanionShadowed } from '../companion-cloud/homes.js';
 import { createCompanionCloudHost } from '../companion-cloud/host.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
+import { deferCompanionRetirement } from '../companion-cloud/state.js';
 import { companionCloudView } from '../companion-cloud/view.js';
 import { companionProfileUiMock } from '../companion-cloud/uiMock.js';
 import type { CompanionCloudActionResult, CompanionHomeChoices, CompanionSwitchOptions } from '../../shared/companionCloud.js';
@@ -18802,10 +18803,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       settleCompanionOwner();
       const keepLocalProject = context?.keepLocalProject === true;
       if (!context?.skipCloudRetire) {
-        void activeCompanionCloud()?.retire(botId, {
+        const retirement = {
           keepLocalProject,
           ...(context?.expectedActorId ? { expectedActorId: context.expectedActorId } : {}),
-        }).catch((error: unknown) => {
+        };
+        const cloud = activeCompanionCloud();
+        void (async () => cloud ? cloud.retire(botId, retirement) : deferCompanionRetirement(botId, retirement))().catch((error: unknown) => {
           log.warn('companion cloud retire failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' });
         });
       }

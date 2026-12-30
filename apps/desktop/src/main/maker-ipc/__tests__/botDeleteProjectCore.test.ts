@@ -20,11 +20,11 @@ async function openFilePrototype(dir: string) {
 }
 
 async function powerFailure(home: string, projects: string) {
-  const { cp, readdir, rm, stat, truncate } = fs;
+  const { cp, readdir, rename, rm, stat, truncate } = fs;
   const saved = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-promote-disk-'));
   const prototype = await openFilePrototype(saved);
   const { sync } = prototype;
-  const flushedFiles = new Set<bigint>(), flushedEntries = new Map<bigint, Set<bigint>>();
+  const flushedFiles = new Set<bigint>(), flushedEntries = new Map<bigint, Map<bigint, string>>();
   const inode = async (file: string) => (await stat(file, { bigint: true })).ino;
   const children = async (dir: string) => Promise.all((await readdir(dir)).map(async name => {
     const file = path.join(dir, name), info = await stat(file, { bigint: true });
@@ -36,7 +36,7 @@ async function powerFailure(home: string, projects: string) {
   };
   const saveEntries = async (dir: string, ino: bigint): Promise<void> => {
     const items = await children(dir);
-    if (await inode(dir) === ino) flushedEntries.set(ino, new Set(items.map(item => item.ino)));
+    if (await inode(dir) === ino) flushedEntries.set(ino, new Map(items.map(item => [item.ino, path.basename(item.file)])));
     else for (const item of items) if (item.directory) await saveEntries(item.file, ino);
   };
   await saveHome();
@@ -52,13 +52,18 @@ async function powerFailure(home: string, projects: string) {
   const drop = async (dir: string): Promise<void> => {
     const kept = flushedEntries.get(await inode(dir));
     for (const { file, ino, directory } of await children(dir)) {
-      if (!journaled && !kept?.has(ino)) await rm(file, { recursive: true });
-      else if (directory) await drop(file);
-      else if (!flushedFiles.has(ino)) await truncate(file);
+      const name = journaled ? path.basename(file) : kept?.get(ino);
+      if (!name) await rm(file, { recursive: true });
+      else {
+        const flushedFile = path.join(dir, name);
+        if (flushedFile !== file) await rename(file, flushedFile);
+        if (directory) await drop(flushedFile);
+        else if (!flushedFiles.has(ino)) await truncate(flushedFile);
+      }
     }
   };
-  return { async loseUnflushed() {
-    if (!journaled) {
+  return { async loseUnflushed(homeDrive: 'loses' | 'keeps') {
+    if (!journaled && homeDrive === 'loses') {
       await rm(home, { recursive: true });
       await cp(saved, home, { recursive: true });
     }
@@ -226,7 +231,11 @@ describe('botDeleteProjectCore', () => {
     expect(await fs.readdir(path.dirname(f.workspace))).toEqual(['.cindy-retained-project']);
   });
 
-  it.each(['install', 'remove originals', 'clear the mark'] as const)('keeps every file when a power loss at %s also drops what was never flushed to the drive', async (step) => {
+  it.each([
+    ['install', 'loses'], ['install', 'keeps'],
+    ['remove originals', 'loses'], ['remove originals', 'keeps'],
+    ['clear the mark', 'loses'], ['clear the mark', 'keeps'],
+  ] as const)('keeps every file when a power loss at %s drops unflushed project changes and the home drive %s its own', async (step, homeDrive) => {
     const f = await anotherDrive();
     await fs.mkdir(path.join(f.workspace, 'docs'));
     await fs.writeFile(path.join(f.workspace, 'docs', 'readonly.txt'), 'locked', { mode: 0o444 });
@@ -234,7 +243,7 @@ describe('botDeleteProjectCore', () => {
     f.power.cutAt = step;
     await expect(f.promote()).rejects.toThrow('power lost');
     f.power.lost = false;
-    await drives.loseUnflushed();
+    await drives.loseUnflushed(homeDrive);
 
     await expect(f.promote()).resolves.toEqual(f.moved);
     expect(await f.files(path.join(f.target, 'docs'))).toEqual({ 'readonly.txt': 'locked' });
