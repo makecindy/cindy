@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:xai-oauth:logout",
+  "row": "| `maker:xai-oauth:logout` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

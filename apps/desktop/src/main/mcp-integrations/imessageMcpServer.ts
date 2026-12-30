@@ -50,7 +50,7 @@ export function createIMessageMcpServer(deps: { getSessionContext(): LiziMcpSess
       if (scope.chatKind !== 'direct' || !scope.readDirectDelivery) throw new Error();
       return { document: scope.readDirectDelivery(after) };
     }, 'DIRECT_DELIVERY_UNAVAILABLE'));
-  server.tool('send_file', 'Send a local file through the active iMessage connection, up to 64 MiB.',
+  server.tool('send_file', 'Send a local file through the active iMessage connection. BlueBubbles and iMessage determine the maximum size.',
     { path: z.string().min(1), name: z.string().max(255).optional(), chat_id: chat },
     ({ path: file, name, chat_id }) => scoped(chat_id, async (scope, target) => {
       if (!path.isAbsolute(file)) throw new Error('PATH_NOT_ABSOLUTE');

@@ -96,7 +96,7 @@
     "favoriteChanged": "Este favorito foi alterado ou removido. Cancele a edição e abra-o novamente para tentar outra vez.",
     "favoriteExists": "Esta configuração já está nos Favoritos. Cancele a edição para usá-la.",
     "favorites": "Favoritos",
-    "favoritesEmpty": "Ainda não há favoritos. Abra “Mais ajustes” em um modelo e salve a configuração que você mais usa. Ela aparecerá aqui.",
+    "favoritesEmpty": "Ainda não há favoritos. Toque no botão à direita de um modelo e adicione a configuração que você mais usa. Ela aparecerá aqui.",
     "all": "Todos os modelos",
     "recommended": "Recomendado",
     "source": "Fonte",
@@ -108,6 +108,7 @@
     "harness": "Harness",
     "restoreRecommended": "Restaurar recomendadas",
     "saveFailed": "Não foi possível salvar. Tente novamente.",
+    "computerUnresponsive": "“{{device}}” não respondeu, então nada foi alterado. Verifique se está on-line e tente novamente.",
     "configure": "Configurar",
     "syncFailed": "Não foi possível sincronizar os favoritos. Abra o seletor novamente para tentar outra vez; o computador remoto pode precisar de uma atualização.",
     "timeUnit": {
@@ -116,7 +117,7 @@
       "minute": "m",
       "second": "s"
     },
-    "groupBadge_many": "Grupo de provedores · {{count}} computadores",
+    "groupBadge_many": "Grupo de computadores · {{count}} computadores",
     "quotaAverage": "Média restante {{percent}}%",
     "quotaUpdating": "Cota aguardando atualização",
     "quotaResetSoon": "Redefinição em breve",
@@ -180,6 +181,7 @@
       "off": "Desativada nesta rota",
       "unavailable": "Sem conexão, ou este modelo não pode ser escolhido agora",
       "limited": "Sem cota",
+      "limitedUntil": "Sem cota até {{reset}}",
       "belowReserve": "Atingiu a reserva mínima de cota",
       "belowReservePercent": "Atingiu a reserva mínima de cota de {{percent}}%",
       "tight": "A cota de 5 horas está quase cheia, por isso é ignorada por agora",

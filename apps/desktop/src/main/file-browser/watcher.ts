@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { BrowserWindow } from 'electron';
+import type { BrowserWindow, WebContents } from 'electron';
 
 import {
   loadIgnoreMatcher,
@@ -8,7 +8,9 @@ import {
   type Matcher,
 } from '@cindy/file-browser-core';
 
+import { REVEALABLE_IGNORE_DIR_NAMES } from '../../shared/ignoreNames.js';
 import { createLogger } from '../logger.js';
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import type { WatchedFsEvent } from '../watcher-host/protocol.js';
 import type {
   WatcherHostSubscription,
@@ -56,20 +58,8 @@ interface WatcherEntry {
   graceTimer: ReturnType<typeof setTimeout> | null;
 }
 
-const PREFILTER_ALWAYS: string[] = ['.git', '.svn', '.hg', ...WATCH_ALWAYS_IGNORE];
-
-const PREFILTER_REVEALABLE = [
-  'Temp',
-  'Logs',
-  'obj',
-  'bin',
-  '.vs',
-  '.idea',
-  'dist',
-  'build',
-  '.next',
-  '.turbo',
-];
+const PREFILTER_ALWAYS = ['.git', '.svn', '.hg', ...WATCH_ALWAYS_IGNORE].map((name) => name.toLowerCase());
+const PREFILTER_DEFAULT = [...new Set([...PREFILTER_ALWAYS, ...REVEALABLE_IGNORE_DIR_NAMES, '.turbo'])];
 
 const caseInsensitiveName = (name: string): string =>
   [...name]
@@ -83,10 +73,7 @@ const ignoreGlobsForDirs = (names: readonly string[]): string[] =>
   });
 
 function buildIgnoreList(opts: { showIgnoredDirs: boolean }): string[] {
-  const always = ignoreGlobsForDirs(PREFILTER_ALWAYS);
-  return opts.showIgnoredDirs
-    ? always
-    : [...always, ...ignoreGlobsForDirs(PREFILTER_REVEALABLE)];
+  return ignoreGlobsForDirs(opts.showIgnoredDirs ? PREFILTER_ALWAYS : PREFILTER_DEFAULT);
 }
 
 export class WatcherManager {
@@ -123,10 +110,20 @@ export class WatcherManager {
     opts: { hideMetaFiles?: boolean; showIgnoredDirs?: boolean },
     onEvent: (event: FileTreeEvent) => void,
   ): Promise<void> {
-    const k = this.key(window.id, workdir);
+    if (window.isDestroyed()) return;
+    const windowId = window.id;
+    const wc: WebContents | undefined = window.webContents;
+    if (wc?.isDestroyed?.()) return;
+    const k = this.key(windowId, workdir);
     const hideMetaFiles = opts.hideMetaFiles ?? true;
     const showIgnoredDirs = opts.showIgnoredDirs === true;
     await this.enqueue(k, async () => {
+      if (window.isDestroyed() || wc?.isDestroyed?.()) {
+        if (this.entries.has(k)) {
+          await this.doStop(k, { onlyIfScheduled: false });
+        }
+        return;
+      }
       const existing = this.entries.get(k);
       if (existing) {
         if (existing.state === 'stop-scheduled') {
@@ -144,7 +141,7 @@ export class WatcherManager {
         }
         await this.doStop(k, { onlyIfScheduled: false });
       }
-      await this.doStart(window, workdir, k, hideMetaFiles, showIgnoredDirs, onEvent);
+      await this.doStart(window, wc, workdir, k, hideMetaFiles, showIgnoredDirs, onEvent);
     });
   }
 
@@ -175,6 +172,7 @@ export class WatcherManager {
 
   private async doStart(
     window: BrowserWindow,
+    wc: WebContents | undefined,
     workdir: string,
     k: string,
     hideMetaFiles: boolean,
@@ -185,18 +183,58 @@ export class WatcherManager {
       log.debug(`watcher already running for ${k}`);
       return;
     }
-    const matcher = await loadIgnoreMatcher(workdir, {
-      hideMetaFiles,
-      honorVcsIgnore: false,
-      showIgnoredDirs,
-    });
+    if (window.isDestroyed() || wc?.isDestroyed?.()) {
+      return;
+    }
+
+    let retired = false;
+    let registered = false;
+    let entry!: WatcherEntry;
+    const retire = () => {
+      if (retired) return;
+      retired = true;
+      if (registered) {
+        void this.enqueue(k, () => this.doStop(k, { onlyIfScheduled: false, expectedEntry: entry }));
+      }
+    };
+    let offWebContents: () => void = () => {};
+    const detachLifecycle = () => {
+      try {
+        window.removeListener('closed', retire);
+      } catch {
+      }
+      offWebContents();
+      offWebContents = () => {};
+    };
+    window.once('closed', retire);
+    if (wc && typeof wc.on === 'function') {
+      offWebContents = subscribeWebContentsEvents(
+        wc,
+        ['render-process-gone', retire],
+        ['did-navigate', retire],
+        ['destroyed', retire, 'once'],
+      );
+    }
+
+    let matcher: Matcher;
+    try {
+      matcher = await loadIgnoreMatcher(workdir, {
+        hideMetaFiles,
+        honorVcsIgnore: false,
+        showIgnoredDirs,
+      });
+    } catch (err) {
+      detachLifecycle();
+      throw err;
+    }
+    if (retired || window.isDestroyed() || wc?.isDestroyed?.()) {
+      detachLifecycle();
+      return;
+    }
     const ignore = buildIgnoreList({ showIgnoredDirs });
 
-    const onClosed = () => {
-      void this.enqueue(k, () => this.scheduleStop(k));
-    };
-    const entry: WatcherEntry = {
-      offClosed: () => window.removeListener('closed', onClosed),
+    entry = {
+      offClosed: detachLifecycle,
       handle: null,
       matcher,
       hideMetaFiles,
@@ -213,9 +251,9 @@ export class WatcherManager {
         workdir,
         ignore,
         (events: WatchedFsEvent[]) => {
-          if (window.isDestroyed()) return;
+          if (retired || window.isDestroyed() || wc?.isDestroyed?.()) return;
           for (const event of events) {
-            const rel = path.relative(workdir, event.path).replace(/\\/g, '/');
+            const rel = path.relative(workdir, event.path).split(path.sep).join('/');
             if (rel === '' || rel.startsWith('..')) continue;
             if (rel.endsWith(XDT_TMP_SUFFIX)) continue;
             if (entry.matcher.ignores(rel, false) && entry.matcher.ignores(rel, true)) continue;
@@ -241,27 +279,37 @@ export class WatcherManager {
         },
       );
     } catch (err) {
+      detachLifecycle();
       log.error(`failed to subscribe ${k}:`, err);
       throw err;
     }
 
-    entry.handle = handle;
-    this.entries.set(k, entry);
-
-    if (window.isDestroyed()) {
-      await this.doStop(k, { onlyIfScheduled: false });
+    if (retired || window.isDestroyed() || wc?.isDestroyed?.()) {
+      detachLifecycle();
+      try {
+        await handle.unsubscribe();
+      } catch (err) {
+        log.warn(`watcher close failed for ${k}:`, err);
+      }
       return;
     }
-    window.once('closed', onClosed);
+
+    entry.handle = handle;
+    this.entries.set(k, entry);
+    registered = true;
 
     log.info(
       `watcher started: ${k} via=watcher-host subscribe=${Date.now() - startedAt}ms ignorePrefilter=${ignore.length}`,
     );
   }
 
-  private async doStop(k: string, opts: { onlyIfScheduled: boolean }): Promise<void> {
+  private async doStop(
+    k: string,
+    opts: { onlyIfScheduled: boolean; expectedEntry?: WatcherEntry },
+  ): Promise<void> {
     const entry = this.entries.get(k);
     if (!entry) return;
+    if (opts.expectedEntry && entry !== opts.expectedEntry) return;
     if (opts.onlyIfScheduled && entry.state !== 'stop-scheduled') return;
     this.entries.delete(k);
     entry.offClosed();

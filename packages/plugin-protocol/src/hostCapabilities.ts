@@ -24,6 +24,8 @@ const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
   'wechat',
   'dingtalk',
   'wecom',
+  'wecom-hook',
+  'dingtalk-hook',
   'imessage',
 ]);
 
@@ -44,6 +46,7 @@ export function deriveGhostSessionTaskKind(input: {
 
 export interface GhostSessionContextInjected {
   session_id: string | null;
+  device_id?: string;
   workdir: string | null;
   workdir_is_local: boolean;
   workdir_is_read_only: boolean;
@@ -61,6 +64,7 @@ export interface GhostSessionContextInjected {
 export interface GhostSessionContextSnapshotInput {
   workingDir: string | null;
   remoteHostId: string | null;
+  deviceId?: string | null;
   workdirIsReadOnly: boolean;
   goalActive?: boolean;
   workspaceKind?: 'project' | 'dialogue' | null;
@@ -76,6 +80,7 @@ export interface GhostSessionContextSnapshotInput {
 export interface GhostSessionRawSnapshot {
   workingDir: string | null;
   remoteHostId: string | null;
+  deviceId?: string | null;
   workspaceKind?: 'project' | 'dialogue' | null;
   status?: 'active' | 'archived' | 'deleted' | null;
   source?: string | null;
@@ -107,6 +112,7 @@ export function toGhostSessionContextSnapshot(
   return {
     workingDir: snapshot.workingDir ?? null,
     remoteHostId: snapshot.remoteHostId ?? null,
+    ...(typeof snapshot.deviceId === 'string' && snapshot.deviceId.trim() ? { deviceId: snapshot.deviceId } : {}),
     workdirIsReadOnly: extra.workdirIsReadOnly,
     ...(extra.goalActive === true ? { goalActive: true } : {}),
     ...(snapshot.workspaceKind === 'project' || snapshot.workspaceKind === 'dialogue'
@@ -138,7 +144,20 @@ export function deriveGhostSessionContext(
   sessionId: string | null,
   fallbackWorkdir: string | null,
   snapshot: GhostSessionContextSnapshotInput | null,
+  remoteDeviceId?: string | null,
 ): GhostSessionContextInjected {
+  const deviceId = typeof remoteDeviceId === 'string' && remoteDeviceId.trim()
+    ? remoteDeviceId
+    : typeof snapshot?.deviceId === 'string' && snapshot.deviceId.trim() ? snapshot.deviceId : undefined;
+  if (deviceId) {
+    return {
+      session_id: sessionId,
+      device_id: deviceId,
+      workdir: snapshot?.workingDir ?? fallbackWorkdir,
+      workdir_is_local: false,
+      workdir_is_read_only: true,
+    };
+  }
   if (!sessionId) {
     return {
       session_id: null,

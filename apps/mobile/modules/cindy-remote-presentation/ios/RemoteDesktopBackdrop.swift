@@ -39,3 +39,38 @@ enum RemoteDesktopBackdrop {
     return context.createCGImage(blurred, from: extent)
   }
 }
+
+final class RemoteDesktopBackdropRenderer {
+  private let queue = DispatchQueue(label: "cindy.remote-desktop.backdrop", qos: .utility)
+  private let context = CIContext(options: [.cacheIntermediates: false])
+  private var running = false
+  private var pending: (() -> Void)?
+  private var generation = 0
+
+  func invalidate() {
+    generation &+= 1
+    pending = nil
+  }
+
+  func render(source: CIImage, size: CGSize, fillHeight: Bool, apply: @escaping (CGImage?) -> Void) {
+    if running {
+      pending = { [weak self] in
+        self?.render(source: source, size: size, fillHeight: fillHeight, apply: apply)
+      }
+      return
+    }
+    running = true
+    let current = generation
+    queue.async { [weak self, context] in
+      let image = RemoteDesktopBackdrop.image(source: source, size: size, fillHeight: fillHeight, context: context)
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        if self.generation == current { apply(image) }
+        self.running = false
+        let next = self.pending
+        self.pending = nil
+        next?()
+      }
+    }
+  }
+}

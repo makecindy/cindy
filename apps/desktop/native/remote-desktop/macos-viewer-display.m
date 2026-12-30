@@ -13,9 +13,23 @@
 static id display;
 static CGDirectDisplayID sourceDisplay;
 static CGDisplayModeRef sourceMode;
+static BOOL headlessReplacement;
+
+static BOOL isDisplayOnline(CGDirectDisplayID target) {
+  if (!target) return NO;
+  uint32_t count = 0;
+  if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess || count == 0) return NO;
+  if (count > 64) count = 64;
+  CGDirectDisplayID list[64];
+  if (CGGetOnlineDisplayList(count, list, &count) != kCGErrorSuccess) return NO;
+  for (uint32_t i = 0; i < count; i++) {
+    if (list[i] == target) return YES;
+  }
+  return NO;
+}
 
 static void cleanup(void) {
-  if (sourceDisplay && CGDisplayIsOnline(sourceDisplay)) {
+  if (!headlessReplacement && sourceDisplay && isDisplayOnline(sourceDisplay)) {
     CGDisplayConfigRef config;
     if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess) {
       CGConfigureDisplayMirrorOfDisplay(config, sourceDisplay, kCGNullDirectDisplay);
@@ -26,6 +40,7 @@ static void cleanup(void) {
   display = nil;
   if (sourceMode) CGDisplayModeRelease(sourceMode);
   sourceMode = NULL;
+  headlessReplacement = NO;
 }
 static void emit(NSDictionary *value) {
   NSData *data = [NSJSONSerialization dataWithJSONObject:value options:0 error:nil];
@@ -94,7 +109,7 @@ int main(int argc, const char *argv[]) {
             }
             unsigned int source = (unsigned int)sourceNumber;
             if (!sourceDisplay) {
-              if (!source || !CGDisplayIsOnline(source) || CGDisplayIsInMirrorSet(source)) {
+              if (!source || !isDisplayOnline(source) || CGDisplayIsInMirrorSet(source)) {
                 emit(@{@"error": @"DISPLAY_SOURCE_UNAVAILABLE"}); return;
               }
               sourceDisplay = source;
@@ -102,26 +117,72 @@ int main(int argc, const char *argv[]) {
             } else if (source && source != sourceDisplay) {
               emit(@{@"error": @"DISPLAY_SOURCE_UNAVAILABLE"}); return;
             }
+            BOOL hadDisplay = (display != nil);
+            CGRect previousBounds = hadDisplay ? CGDisplayBounds([display displayID]) : CGRectZero;
             unsigned int width = [command[@"width"] unsignedIntValue];
             unsigned int height = [command[@"height"] unsignedIntValue];
             if (width < 320 || height < 320 || width > 4096 || height > 4096 || !setSize(width, height)) {
               emit(@{@"error": @"DISPLAY_SIZE_FAILED"});
               return;
             }
-            CGDisplayConfigRef config;
-            if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) {
-              emit(@{@"error": @"DISPLAY_MIRROR_FAILED"}); return;
+            CGDirectDisplayID virtualID = [display displayID];
+            CGRect bounds = CGDisplayBounds(virtualID);
+            for (int waitAttempt = 0; waitAttempt < 25; waitAttempt++) {
+              BOOL online = isDisplayOnline(virtualID);
+              BOOL positive = bounds.size.width > 0 && bounds.size.height > 0;
+              BOOL resized = !hadDisplay ||
+                (bounds.size.width == width && bounds.size.height == height) ||
+                bounds.size.width != previousBounds.size.width ||
+                bounds.size.height != previousBounds.size.height;
+              if (online && positive && resized) break;
+              usleep(20000);
+              bounds = CGDisplayBounds(virtualID);
             }
-            if (CGConfigureDisplayMirrorOfDisplay(config, sourceDisplay, [display displayID]) != kCGErrorSuccess) {
-              CGCancelDisplayConfiguration(config);
-              emit(@{@"error": @"DISPLAY_MIRROR_FAILED"}); return;
+            if (!isDisplayOnline(virtualID) || bounds.size.width <= 0 || bounds.size.height <= 0) {
+              emit(@{@"error": @"DISPLAY_SIZE_FAILED"});
+              return;
             }
-            if (CGCompleteDisplayConfiguration(config, kCGConfigureForSession) != kCGErrorSuccess) {
-              emit(@{@"error": @"DISPLAY_MIRROR_FAILED"}); return;
+            if (!isDisplayOnline(sourceDisplay)) {
+              headlessReplacement = YES;
+            } else {
+              headlessReplacement = NO;
+              CGDisplayConfigRef config;
+              if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) {
+                emit(@{@"error": @"DISPLAY_MIRROR_FAILED"}); return;
+              }
+              if (CGConfigureDisplayMirrorOfDisplay(config, sourceDisplay, virtualID) != kCGErrorSuccess) {
+                CGCancelDisplayConfiguration(config);
+                if (!isDisplayOnline(sourceDisplay)) {
+                  headlessReplacement = YES;
+                } else {
+                  emit(@{@"error": @"DISPLAY_MIRROR_FAILED"}); return;
+                }
+              } else if (CGCompleteDisplayConfiguration(config, kCGConfigureForSession) != kCGErrorSuccess) {
+                if (!isDisplayOnline(sourceDisplay)) {
+                  headlessReplacement = YES;
+                } else {
+                  emit(@{@"error": @"DISPLAY_MIRROR_FAILED"}); return;
+                }
+              }
             }
-            CGRect bounds = CGDisplayBounds([display displayID]);
-            emit(@{@"id": @([display displayID]), @"width": @(width), @"height": @(height),
-                   @"logicalWidth": @(bounds.size.width), @"logicalHeight": @(bounds.size.height)});
+            bounds = CGDisplayBounds(virtualID);
+            for (int waitAttempt = 0; waitAttempt < 10 && (bounds.size.width <= 0 || bounds.size.height <= 0); waitAttempt++) {
+              usleep(20000);
+              bounds = CGDisplayBounds(virtualID);
+            }
+            if (bounds.size.width <= 0 || bounds.size.height <= 0) {
+              emit(@{@"error": @"DISPLAY_SIZE_FAILED"});
+              return;
+            }
+            NSMutableDictionary *reply = [@{
+              @"id": @(virtualID),
+              @"width": @(width),
+              @"height": @(height),
+              @"logicalWidth": @(bounds.size.width),
+              @"logicalHeight": @(bounds.size.height),
+            } mutableCopy];
+            if (headlessReplacement) reply[@"headless"] = @YES;
+            emit(reply);
           } @catch (NSException *exception) {
             emit(@{@"error": @"DISPLAY_UNAVAILABLE"});
           }

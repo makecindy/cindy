@@ -1,17 +1,21 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
+import { pendingPrPublishFallback } from '../../../desktop/src/main/cindy-brain/prPublishFallback.js';
 import { createQuietRunArchive, type QuietRunArchivePorts } from '../../../desktop/src/main/scheduler-host/quietRunArchiveCore.js';
 
 type HostQuietArchivePorts = Pick<
   QuietRunArchivePorts,
+  | 'getLiveSession'
   | 'lastUserActionAt'
   | 'isBusy'
   | 'hasPendingInput'
   | 'hasInflightScheduledRun'
+  | 'pendingTurnEndWork'
   | 'flushQueueSnapshots'
   | 'afterDeleteUnused'
   | 'shouldKeepOpen'
+  | 'priorHeldClientIds'
 > & {
   assertOwner(): void;
   isProfileHeld?(): boolean;
@@ -27,12 +31,13 @@ export function createHostQuietRunArchive(ports: HostQuietArchivePorts) {
     }
   };
   return createQuietRunArchive({
+    pendingTurnEndWork: (id: string) => pendingPrPublishFallback(id),
     ...ports,
-    async waitForSettlement(id, since, excludeRunId) {
+    async waitForSettlement(id, isUnattended, excludeRunId) {
       for (let attempt = 0; attempt < 40; attempt++) {
         if (ports.isProfileHeld?.()) return;
         if (
-          (ports.lastUserActionAt(id) ?? 0) >= since ||
+          !isUnattended() ||
           ports.hasInflightScheduledRun(id, excludeRunId) ||
           (!ports.isBusy(id) && !ports.hasPendingInput(id))
         ) return;
@@ -43,9 +48,13 @@ export function createHostQuietRunArchive(ports: HostQuietArchivePorts) {
     async writeArchive(id, { beforeWrite, archivedAt }) {
       if (ports.isProfileHeld?.()) return;
       const db = getDbClient();
-      beforeWrite();
-      if (ports.isProfileHeld?.()) return;
-      const result = await db.tx('sessions.setTerminalStatus', { sessionId: id, status: 'archived', archivedAt });
+      const assertArchiveWrite = () => {
+        beforeWrite();
+        assertWritable();
+      };
+      assertArchiveWrite();
+      const result = await db.tx('sessions.setTerminalStatus', { sessionId: id, status: 'archived', archivedAt },
+        undefined, assertArchiveWrite);
       ports.assertOwner();
       cleanupSessionRuntimeForTerminalStatus(id, 'archived');
       ports.publish(id, result.archivedAt);

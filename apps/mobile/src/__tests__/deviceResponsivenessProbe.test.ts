@@ -10,6 +10,7 @@ import {
   acquireDeviceSendSlot,
   BREAKER_NEUTRAL_INVOKE_CHANNELS,
   buildDeviceResponsivenessProbeArgs,
+  classifyDeviceSendFailure,
   classifyDeviceSendSuccess,
   classifyLinkOpenFailure,
   DEVICE_RESPONSIVENESS_PROBE_CHANNEL,
@@ -35,6 +36,53 @@ describe('DEVICE_RESPONSIVENESS_PROBE_CHANNEL 契约', () => {
     expect(buildDeviceResponsivenessProbeArgs()).toEqual([1, 'all', { includePinned: false }]);
     expect(buildDeviceResponsivenessProbeArgs()).not.toBe(buildDeviceResponsivenessProbeArgs());
   });
+});
+
+it('does not count a pre-delivery rejection as silence or proof of a healthy business handler', () => {
+  const id = 'clock-skew';
+  const expired = new DeviceLinkError('INVOKE_TIMEOUT', 'expired');
+  expired.expiredBeforeDelivery = true;
+  for (let i = 0; i < 3; i++) {
+    settleDeviceSend(id, acquireDeviceSendSlot(id), classifyDeviceSendFailure(expired));
+  }
+  expect(unresponsiveDevicesStore.has(id)).toBe(false);
+  for (let i = 0; i < 3; i++) settleDeviceSend(id, acquireDeviceSendSlot(id), 'timeout');
+  expect(unresponsiveDevicesStore.has(id)).toBe(true);
+  expediteDeviceResponsivenessProbe(id);
+  const probe = acquireDeviceSendSlot(id, undefined, { allowProbe: true });
+  settleDeviceSend(id, probe, classifyDeviceSendFailure(expired));
+  expect(unresponsiveDevicesStore.has(id)).toBe(true);
+  resetDeviceResponsivenessTracking();
+});
+
+it('counts requests held before write by an unacknowledging peer once per shared failure', () => {
+  const id = 'held-by-peer';
+  const held = (sharedFailure?: object) => {
+    const error = new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 10000ms');
+    error.inFlight = false;
+    error.awaitingPeerAckMs = 30_000;
+    if (sharedFailure) error.sharedFailure = sharedFailure;
+    return error;
+  };
+  const settleFailure = (error: DeviceLinkError) => {
+    settleDeviceSend(id, acquireDeviceSendSlot(id), classifyDeviceSendFailure(error), error);
+  };
+  resetDeviceResponsivenessTracking();
+  try {
+    for (let i = 0; i < 4; i++) {
+      settleFailure(new DeviceLinkError('BACKPRESSURE', 'local remote invoke queue is full'));
+    }
+    expect(unresponsiveDevicesStore.has(id)).toBe(false);
+
+    const shared = held();
+    for (let i = 0; i < 4; i++) settleFailure(held(shared));
+    expect(unresponsiveDevicesStore.has(id)).toBe(false);
+
+    for (let i = 0; i < 2; i++) settleFailure(held());
+    expect(unresponsiveDevicesStore.has(id)).toBe(true);
+  } finally {
+    resetDeviceResponsivenessTracking();
+  }
 });
 
 describe('classifyDeviceSendSuccess(成功回包 → 熔断信号分类)', () => {

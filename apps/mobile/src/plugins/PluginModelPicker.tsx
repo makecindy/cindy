@@ -1,5 +1,5 @@
-import { usePluginPickerEngines } from "./usePluginPickerEngines";
-import { useEffect, useRef, useState } from "react";
+import { ALL_PLUGIN_PICKER_AGENTS, usePluginPickerEngines } from "./usePluginPickerEngines";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Platform } from "react-native";
 import { useTranslation } from "react-i18next";
 import type {
@@ -33,6 +33,8 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   type MobilePluginEngineSelection,
 } from "@/session/pluginEngines";
+
+const modelMemoryKey = (...parts: string[]) => JSON.stringify(parts);
 
 export function PluginModelPicker({
   request,
@@ -99,7 +101,12 @@ export function PluginModelPicker({
     alive = useRef(true),
     lock = useRef(false),
     finished = useRef(false);
-  const current = () => alive.current && isMobileAuthOwnerCurrent(owner);
+  const onAnswerRef = useRef(onAnswer);
+  onAnswerRef.current = onAnswer;
+  const current = useCallback(
+    () => alive.current && isMobileAuthOwnerCurrent(owner),
+    [owner],
+  );
   const agent =
     selection?.agent ?? "codex";
   useEffect(() => {
@@ -127,12 +134,12 @@ export function PluginModelPicker({
       cancelled = true;
     };
   }, [deviceId, link.openLink, maker, agent]);
-  const answer = async (route: PluginModelSelection | null) => {
+  const answer = useCallback(async (route: PluginModelSelection | null) => {
     if (lock.current || finished.current || !current()) return false;
     lock.current = true;
     setBusy(true);
     try {
-      const result = await onAnswer(route);
+      const result = await onAnswerRef.current(route);
       if (result.accepted) {
         finished.current = true;
         return true;
@@ -145,8 +152,8 @@ export function PluginModelPicker({
       if (current()) setBusy(false);
     }
     return false;
-  };
-  const pickModelGroupRoute = async (
+  }, [current, t]);
+  const pickModelGroupRoute = useCallback(async (
     id: string,
     overrides?: { effort?: string; fastMode?: boolean | "ultrafast" },
   ): Promise<boolean> => {
@@ -177,18 +184,58 @@ export function PluginModelPicker({
       setSelectedModelGroup(id);
     }
     return accepted;
-  };
+  }, [answer, current, maker, request.allowRemote, t]);
+  const pickerModelGroupExtras = useMemo(
+    () => ({
+      sourceRoutesPayload: hostModelGroupsPayload,
+      activeRouteId: selectedModelGroup,
+      onPickMerged: (routeId: string, config: MobileModelConfiguration) =>
+        pickModelGroupRoute(routeId, { effort: config.effort, fastMode: config.fast }),
+    }),
+    [hostModelGroupsPayload, pickModelGroupRoute, selectedModelGroup],
+  );
   const pickerModelGroupOptions = useHostModelGroupPickerOptions(
     hostModelGroupsPayload?.groups ?? null,
     selectedModelGroup,
-    (id) => pickModelGroupRoute(id),
+    pickModelGroupRoute,
     t,
-    {
-      sourceRoutesPayload: hostModelGroupsPayload,
-      activeRouteId: selectedModelGroup,
-      onPickMerged: (routeId, config) =>
-        pickModelGroupRoute(routeId, { effort: config.effort, fastMode: config.fast }),
-    },
+    pickerModelGroupExtras,
+  );
+  const configurePluginEngine = useCallback((next: MobilePluginEngineSelection) => {
+    setSelection(null);
+    setAgentDeviceId(null);
+    setSelectedModelGroup(null);
+    setPluginEngineSelection(next);
+    return true;
+  }, []);
+  const selectPluginEngine = useCallback(async (next: MobilePluginEngineSelection) => {
+    const accepted = await answer({
+      ...(request.allowRemote && next.deviceId ? { agentDeviceId: next.deviceId } : {}),
+      agentKind: "acp",
+      providerId: next.providerId,
+      model: next.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+      effort: next.effort ?? "",
+      fastMode: false,
+    });
+    if (accepted && current()) {
+      setSelection(null);
+      setAgentDeviceId(null);
+      setSelectedModelGroup(null);
+      setPluginEngineSelection(next);
+    }
+    return accepted;
+  }, [answer, current, request.allowRemote]);
+  const pluginEngineOptions = useMemo(
+    () => (pluginEngines.engines.length || pluginEngineSelection
+      ? {
+          engines: pluginEngines.engines,
+          active: pluginEngineSelection,
+          onConfigure: configurePluginEngine,
+          onSelect: selectPluginEngine,
+          onOpen: pluginEngines.refresh,
+        }
+      : undefined),
+    [configurePluginEngine, pluginEngines.engines, pluginEngines.refresh, pluginEngineSelection, selectPluginEngine],
   );
   return (
     <ModelPickerSheet
@@ -222,48 +269,16 @@ export function PluginModelPicker({
       unified={{
         preferenceScope: "request",
         scope: JSON.stringify([owner.accountKey, deviceId]),
-        agents: ["claude-code", "codex", "pi"],
-        loadCapabilities: (kind) => loadMobileAgentCapabilities({
+        agents: ALL_PLUGIN_PICKER_AGENTS,
+        loadCapabilities: (kind, isOpen) => loadMobileAgentCapabilities({
           deviceId,
           agentKind: kind,
           openLink: link.openLink,
           getCapabilities: (targetKind) => maker.getCapabilities(targetKind as typeof kind),
-          isCurrent: current,
+          isCurrent: () => isOpen() && current(),
         }),
         remote: remoteSupported,
-        ...(pluginEngines.engines.length || pluginEngineSelection
-          ? {
-              pluginEngines: {
-                engines: pluginEngines.engines,
-                active: pluginEngineSelection,
-                onConfigure: (next) => {
-                  setSelection(null);
-                  setAgentDeviceId(null);
-                  setSelectedModelGroup(null);
-                  setPluginEngineSelection(next);
-                  return true;
-                },
-                onSelect: async (next) => {
-                  const accepted = await answer({
-                    ...(request.allowRemote && next.deviceId ? { agentDeviceId: next.deviceId } : {}),
-                    agentKind: "acp",
-                    providerId: next.providerId,
-                    model: next.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                    effort: next.effort ?? "",
-                    fastMode: false,
-                  });
-                  if (accepted && current()) {
-                    setSelection(null);
-                    setAgentDeviceId(null);
-                    setSelectedModelGroup(null);
-                    setPluginEngineSelection(next);
-                  }
-                  return accepted;
-                },
-                onOpen: pluginEngines.refresh,
-              },
-            }
-          : {}),
+        ...(pluginEngineOptions ? { pluginEngines: pluginEngineOptions } : {}),
         ...(pickerModelGroupOptions ? { modelGroups: pickerModelGroupOptions } : {}),
         onConfigure: async (value, source) => {
           setPluginEngineSelection(null);
@@ -296,15 +311,16 @@ export function PluginModelPicker({
 
 function useRequestModelMemory(): MobileModelMemoryAccessors {
   const [memory, setMemory] = useState<Record<string, { effort?: string; fast?: boolean | "ultrafast" }>>({});
-  const key = (...parts: string[]) => JSON.stringify(parts);
-  const edit = (id: string, patch: { effort?: string; fast?: boolean | "ultrafast" }) =>
-    setMemory((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
-  return {
-    getEffort: (agent, provider, model) => memory[key(agent, provider, model)]?.effort,
-    setEffort: (agent, provider, model, effort) => edit(key(agent, provider, model), { effort }),
-    clearEffort: (agent, provider, model) => edit(key(agent, provider, model), { effort: undefined }),
-    getFast: (agent, provider, model) => memory[key(agent, provider, model)]?.fast,
-    setFast: (agent, provider, model, fast) => edit(key(agent, provider, model), { fast }),
-    clearFast: (agent, provider, model) => edit(key(agent, provider, model), { fast: undefined }),
-  };
+  return useMemo<MobileModelMemoryAccessors>(() => {
+    const edit = (id: string, patch: { effort?: string; fast?: boolean | "ultrafast" }) =>
+      setMemory((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
+    return {
+      getEffort: (agent, provider, model) => memory[modelMemoryKey(agent, provider, model)]?.effort,
+      setEffort: (agent, provider, model, effort) => edit(modelMemoryKey(agent, provider, model), { effort }),
+      clearEffort: (agent, provider, model) => edit(modelMemoryKey(agent, provider, model), { effort: undefined }),
+      getFast: (agent, provider, model) => memory[modelMemoryKey(agent, provider, model)]?.fast,
+      setFast: (agent, provider, model, fast) => edit(modelMemoryKey(agent, provider, model), { fast }),
+      clearFast: (agent, provider, model) => edit(modelMemoryKey(agent, provider, model), { fast: undefined }),
+    };
+  }, [memory]);
 }

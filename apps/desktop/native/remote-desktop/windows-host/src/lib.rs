@@ -1,4 +1,7 @@
 mod capture_protocol;
+#[allow(dead_code)]
+mod consent;
+mod gpu_capture;
 mod naming;
 mod pipe;
 mod win;

@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
+import { OwnedSharedTasksContext } from './ownedSharedTasks';
+import { isSharedHomeSession } from './sharedHomeGroup';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Check } from 'lucide-react-native';
@@ -9,15 +11,12 @@ import {
   parseRecommendedOptionLabel,
   presentAskAnswerItem,
   type AskQuestion,
-  type AskQuestionContextMessage,
   type AskQuestionContextTarget,
   type AskUserCardClassification,
   type AskUserFollowUpEntry,
 } from '@cindy/maker-shared/interaction';
-import { questionToolImageRefs } from '@cindy/maker-shared/payload-summary';
 import { Text, TextInput } from '@/components/AppText';
 import { AskOptionTitle } from './AskOptionRecommendation';
-import type { RemoteMessage } from '@/session/types';
 import {
   fontWeight,
   iconSize,
@@ -31,95 +30,49 @@ import {
   type ThemeColors,
 } from '@/theme';
 
+export {
+  collectMobileAskContextSourceMessages,
+  toMobileAskQuestionContextMessages,
+} from './askUserContextMessages';
+
 export interface AskUserFollowUpSubmission {
   requestId?: string;
   questions: AskQuestion[];
   answers: Record<string, string>;
 }
 
-function readMessageContentText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (content && typeof content === 'object' && !Array.isArray(content)) {
-    const text = (content as { text?: unknown }).text;
-    if (typeof text === 'string') return text;
-  }
-  return '';
-}
-
-function readAskUserRequestId(content: unknown): string | undefined {
-  let obj: unknown = content;
-  if (typeof content === 'string') {
-    try {
-      obj = JSON.parse(content);
-    } catch {
-      return undefined;
-    }
-  }
-  if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-    const reqId = (obj as { requestId?: unknown }).requestId;
-    if (typeof reqId === 'string' && reqId.trim()) return reqId.trim();
-  }
-  return undefined;
-}
-
-const mobileAskQuestionContextCache = new WeakMap<RemoteMessage, AskQuestionContextMessage>();
-
-function toMobileAskQuestionContextMessage(msg: RemoteMessage): AskQuestionContextMessage {
-  const cached = mobileAskQuestionContextCache.get(msg);
-  if (cached) return cached;
-  const clientId = msg.clientId || msg.id;
-  let result: AskQuestionContextMessage;
-  if (msg.role === 'tool_result') {
-    const imageRefs = questionToolImageRefs(msg.content);
-    result = {
-      clientId,
-      id: msg.id,
-      role: msg.role,
-      ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
-      hasImage: imageRefs.length > 0,
-      ...(imageRefs.length > 0 ? { imageRefs } : {}),
-    };
-  } else {
-    result = {
-      clientId,
-      id: msg.id,
-      role: msg.role,
-      ...(msg.role === 'assistant' ? { text: readMessageContentText(msg.content) } : {}),
-      ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
-      ...(msg.role === 'ask_user' ? { askUserRequestId: readAskUserRequestId(msg.content) } : {}),
-    };
-  }
-  mobileAskQuestionContextCache.set(msg, result);
-  return result;
-}
-
-export function toMobileAskQuestionContextMessages(
-  messages: readonly RemoteMessage[],
-): AskQuestionContextMessage[] {
-  return messages.map(toMobileAskQuestionContextMessage);
-}
-
 interface AskUserHistoryCardProps {
+  sessionId?: string;
+  deviceId?: string;
   requestId?: string;
   classification: AskUserCardClassification;
   followUpEntry?: AskUserFollowUpEntry | null;
   sourceContextTarget?: AskQuestionContextTarget | null;
   onJumpToMessage?: (clientId: string) => void;
   onFollowUp?: (submission: AskUserFollowUpSubmission) => Promise<boolean> | boolean | void;
+  restored?: boolean;
+  notice?: string | null;
+  onAnswerChange?: () => void;
 }
 
 export function AskUserHistoryCard({
+  sessionId,
+  deviceId,
   requestId,
   classification,
   followUpEntry,
   sourceContextTarget,
   onJumpToMessage,
   onFollowUp,
+  restored = false,
+  notice = null,
+  onAnswerChange,
 }: AskUserHistoryCardProps) {
+  const { sessions } = useContext(OwnedSharedTasksContext);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const [followUpOpen, setFollowUpOpen] = useState(false);
+  const [followUpOpen, setFollowUpOpen] = useState(restored);
   const [submitting, setSubmitting] = useState(false);
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
   const [multiSelections, setMultiSelections] = useState<Record<string, string[]>>({});
@@ -129,6 +82,7 @@ export function AskUserHistoryCard({
 
   const allowFollowUp = Boolean(onFollowUp) && classification.canFollowUp;
 
+  const shared = sessionId && isSharedHomeSession({ id: sessionId, deviceLinkDeviceId: deviceId }, sessions);
   const collaboratorLabel =
     classification.answeredCount > 0 && classification.answeredBy?.kind === 'shared_member'
       ? classification.answeredBy.displayName
@@ -136,7 +90,7 @@ export function AskUserHistoryCard({
             name: classification.answeredBy.displayName,
           })
         : t('interaction.panel.answeredByCollaborator')
-      : classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
+      : shared && classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
         ? t('interaction.panel.answeredByOwner')
         : null;
 
@@ -194,7 +148,7 @@ export function AskUserHistoryCard({
   const hasHeaderBadges = Boolean(collaboratorLabel || partialLabel || followUpEntry || showSourceLink);
   const inlineFirstFollowUp = !hasHeaderBadges && allowFollowUp && classification.items.length > 0;
 
-  const followUpToggle = allowFollowUp ? (
+  const followUpToggle = allowFollowUp && !restored ? (
     <Pressable
       accessibilityRole="button"
       hitSlop={4}
@@ -217,7 +171,7 @@ export function AskUserHistoryCard({
 
   return (
     <View style={styles.card} testID="message.askUserCard">
-      {(hasHeaderBadges || (allowFollowUp && !inlineFirstFollowUp)) ? (
+      {!restored && (hasHeaderBadges || (allowFollowUp && !inlineFirstFollowUp)) ? (
         <View style={[styles.headerRow, classification.items.length > 0 && styles.headerRowBorder]}>
           <View style={styles.badges}>
             {partialLabel ? (
@@ -289,7 +243,7 @@ export function AskUserHistoryCard({
               </View>
             ) : null}
 
-            <View style={styles.row}>
+            {restored && item.status === 'unanswered' ? null : <View style={styles.row}>
               <Text style={[styles.prefix, item.status === 'answered' && styles.answeredPrefix]}>
                 {item.status === 'answered' ? '✓' : '–'}
               </Text>
@@ -320,10 +274,10 @@ export function AskUserHistoryCard({
                 )}
               </View>
               {showInlineToggleOnAnswer ? followUpToggle : null}
-            </View>
+            </View>}
 
             {followUpOpen && item.status === 'unanswered' ? (
-              <View style={styles.followUpEditor} testID={`message.askUserCard.editor.${index}`}>
+              <View style={restored ? styles.restoredEditor : styles.followUpEditor} testID={`message.askUserCard.editor.${index}`}>
                 {options.map((opt, optIdx) => {
                   const { displayLabel, recommended } = parseRecommendedOptionLabel(opt.label, opt.recommended);
                   const selected = item.question.multiSelect
@@ -339,6 +293,7 @@ export function AskUserHistoryCard({
                         : undefined}
                       disabled={submitting}
                       onPress={() => {
+                        onAnswerChange?.();
                         if (item.question.multiSelect) {
                           setMultiSelections((prev) => {
                             const next = new Set(prev[item.key] ?? []);
@@ -378,6 +333,7 @@ export function AskUserHistoryCard({
                 <TextInput
                   editable={!submitting}
                   onChangeText={(value) => {
+                    onAnswerChange?.();
                     setCustomTexts((prev) => ({ ...prev, [item.key]: value }));
                     if (!item.question.multiSelect && value.trim()) {
                       setDraftAnswers((prev) => {
@@ -401,16 +357,19 @@ export function AskUserHistoryCard({
 
       {followUpOpen && allowFollowUp ? (
         <View style={styles.followUpFooter}>
-          <Text style={styles.disclaimer}>{t('interaction.panel.followUpDisclaimer')}</Text>
+          <Text style={styles.disclaimer}>
+            {t(restored ? 'interaction.panel.restoredFollowUpDisclaimer' : 'interaction.panel.followUpDisclaimer')}
+          </Text>
+          {notice ? <Text style={styles.notice} testID="message.askUserCard.notice">{notice}</Text> : null}
           <View style={styles.footerActions}>
-            <Pressable
+            {restored ? null : <Pressable
               accessibilityRole="button"
               disabled={submitting}
               onPress={() => setFollowUpOpen(false)}
               style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
             >
               <Text style={styles.secondaryBtnText}>{t('interaction.panel.cancelFollowUp')}</Text>
-            </Pressable>
+            </Pressable>}
             <Pressable
               accessibilityRole="button"
               disabled={submitting || !hasDraft}
@@ -598,6 +557,7 @@ const makeStyles = (colors: ThemeColors) =>
       paddingHorizontal: spacing.sm,
       paddingVertical: spacing.xs,
     },
+    restoredEditor: { gap: spacing.sm },
     followUpFooter: {
       borderTopColor: colors.border,
       borderTopWidth: StyleSheet.hairlineWidth,
@@ -609,6 +569,7 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,
     },
+    notice: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
     footerActions: {
       flexDirection: 'row',
       justifyContent: 'flex-end',

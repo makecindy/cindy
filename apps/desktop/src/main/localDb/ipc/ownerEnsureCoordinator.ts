@@ -1,17 +1,29 @@
 import { isSqliteCorruption } from '../client/sqliteCorruption.js';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
+import type { GuestAdoptionOffer, GuestAdoptionRequest } from '../../../shared/guestAdoption.js';
 
 export type OwnerEnsureResult =
   | { ready: true }
   | {
       ready: false;
       error: { code: string; message: string };
-    };
+    }
+  | { ready: false; guestAdoption: GuestAdoptionOffer };
+
+export type OwnerEnsureBlock = Exclude<OwnerEnsureResult, { ready: true }>;
+
+export interface OwnerEnsureRequest {
+  guestAdoption?: GuestAdoptionRequest;
+}
 
 interface OwnerEnsureCoordinatorDeps {
   isOwnerCurrent(ownerId: string, recovery?: DataOwnerPushStamp): boolean;
-  beforeEnsureReady?(ownerId: string, recovery?: DataOwnerPushStamp): void | Promise<void>;
-  ensureReady(ownerId: string): Promise<OwnerEnsureResult>;
+  beforeEnsureReady?(
+    ownerId: string,
+    recovery?: DataOwnerPushStamp,
+    request?: OwnerEnsureRequest,
+  ): void | OwnerEnsureBlock | Promise<void | OwnerEnsureBlock>;
+  ensureReady(ownerId: string, isCurrent: () => boolean): Promise<OwnerEnsureResult>;
   onReady?(ownerId: string): void | Promise<void>;
   onReadyError?(ownerId: string, error: unknown): void;
   getCorruptionError?(ownerId: string): Error | null;
@@ -39,15 +51,20 @@ const readyHookFailureResult = (error: unknown): OwnerEnsureResult => ({
 export function createOwnerEnsureCoordinator(deps: OwnerEnsureCoordinatorDeps) {
   let tail: Promise<void> = Promise.resolve();
 
-  return (ownerId: string, recovery?: DataOwnerPushStamp): Promise<OwnerEnsureResult> => {
+  return (
+    ownerId: string,
+    recovery?: DataOwnerPushStamp,
+    request?: OwnerEnsureRequest,
+  ): Promise<OwnerEnsureResult> => {
     const isCurrent = () => deps.isOwnerCurrent(ownerId, recovery);
-    const operation = tail.then(async () => {
+    const operation = tail.then(async (): Promise<OwnerEnsureResult> => {
       if (!isCurrent()) return staleResult();
 
-      await deps.beforeEnsureReady?.(ownerId, recovery);
+      const blocked = await deps.beforeEnsureReady?.(ownerId, recovery, request);
       if (!isCurrent()) return staleResult();
+      if (blocked) return blocked;
 
-      const result = await deps.ensureReady(ownerId);
+      const result = await deps.ensureReady(ownerId, isCurrent);
       if (!isCurrent()) {
         await deps.discardReadyOwner(ownerId);
         return staleResult();

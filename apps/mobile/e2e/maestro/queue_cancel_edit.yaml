@@ -1,0 +1,28 @@
+appId: ${APP_ID}
+---
+- assertVisible:
+    id: "pendingSend.bubble.${QUEUE_CLIENT_ID}"
+- assertVisible:
+    text: '^${QUEUED_TEXT}$'
+- assertNotVisible: ".*QPROBE.*"
+- runFlow: queue_begin_edit.yaml
+- runFlow:
+    file: queue_composer_value.yaml
+    env:
+      COMPOSER_TEXT: '^${QUEUED_TEXT}$'
+- inputText: QPROBE
+- runFlow:
+    file: queue_composer_value.yaml
+    env:
+      COMPOSER_TEXT: '.*QPROBE.*'
+- tapOn:
+    id: "session.queueEditCancel"
+- extendedWaitUntil:
+    notVisible:
+      id: "session.queueEditBar"
+    timeout: 5000
+- assertNotVisible: ".*QPROBE.*"
+- assertVisible:
+    text: '^${QUEUED_TEXT}$'
+- assertVisible:
+    id: '^pendingSend\.(queueMenu|queueStatus)\.${QUEUE_CLIENT_ID}$'

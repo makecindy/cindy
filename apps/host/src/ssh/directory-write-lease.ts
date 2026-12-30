@@ -85,13 +85,33 @@ type LocationChains = ReturnType<typeof locationChains>;
 export async function checkSshDirectoryLocation(
   { homeDir, profileDir, accountInfo, captureLaunchFence }: Pick<TakeoverOptions, 'homeDir' | 'profileDir' | 'accountInfo' | 'captureLaunchFence'>,
   platform: NodeJS.Platform = process.platform,
+  options?: { allowMissingSshDir?: boolean },
 ) {
   const sshPath = path.dirname(defaultSshConfigPath(homeDir));
+  const sshParentPath = path.dirname(sshPath);
+  const sshBase = path.basename(sshPath);
   let sshDir: string;
+  let sshParentDir: string | null = null;
   try {
     sshDir = fs.realpathSync(sshPath);
-  } catch {
-    throw new SshDirectoryWriteUnavailableError('unavailable');
+  } catch (error) {
+    if (!options?.allowMissingSshDir || (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new SshDirectoryWriteUnavailableError('unavailable');
+    }
+    try {
+      fs.lstatSync(sshPath, { bigint: true });
+      throw new SshDirectoryWriteUnavailableError('unavailable');
+    } catch (lstatError) {
+      if ((lstatError as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new SshDirectoryWriteUnavailableError('unavailable');
+      }
+    }
+    try {
+      sshParentDir = fs.realpathSync(sshParentPath);
+      sshDir = path.join(sshParentDir, sshBase);
+    } catch {
+      throw new SshDirectoryWriteUnavailableError('unavailable');
+    }
   }
   const fence = captureLaunchFence?.(sshDir);
   if (!fence) throw new SshDirectoryWriteUnavailableError('disabled');
@@ -111,24 +131,40 @@ export async function checkSshDirectoryLocation(
         stateDir = path.dirname(stateDir);
       }
     }
-    const capture = () => locationChains(sshPath, profileDir, stateDir);
+    let sshDirExists = sshParentDir === null;
+    const captureState = (dir: string) => locationChains(sshDirExists ? sshPath : sshParentPath, profileDir, dir);
+    const capture = () => captureState(stateDir);
     const initial = capture();
+    if (!sshDirExists && initial[0][0].path !== sshParentDir) {
+      throw new SshDirectoryWriteUnavailableError('unavailable');
+    }
     const local = platform === 'win32' ? await prepareWindowsVolumeCheck(initial)
       : (chains: LocationChains) => directoryChainsAreLocal(chains, platform);
     const verify = (chains: LocationChains) => {
       const [ssh, profile, state] = chains;
-      if (!local(chains) || [state, profile].some(chain => chain.some(dir => sameDirectory(dir, ssh[0])))) {
+      if (!local(chains) || (sshDirExists && [state, profile].some(chain => chain.some(dir => sameDirectory(dir, ssh[0]))))) {
         throw new SshDirectoryWriteUnavailableError('unavailable');
       }
     };
     verify(initial);
-    const [ssh, profile] = initial;
+    let ssh = initial[0];
+    const profile = initial[1];
     let state = initial[2];
     const assertCurrent = () => {
       try {
+        let missingNow = true;
+        if (!sshDirExists) {
+          try {
+            fs.lstatSync(sshPath, { bigint: true });
+            missingNow = false;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          }
+        }
         const current = capture();
         verify(current);
-        if (sameDirectory(current[0][0], ssh[0]) && sameDirectory(current[1][0], profile[0])
+        if (missingNow && (sshDirExists || current[0][0].path === ssh[0].path)
+            && sameDirectory(current[0][0], ssh[0]) && sameDirectory(current[1][0], profile[0])
             && sameDirectory(current[2][0], state[0]) && current[2][0].path === state[0].path) return;
       } catch {
         throw new SshDirectoryWriteUnavailableError('unavailable');
@@ -136,31 +172,58 @@ export async function checkSshDirectoryLocation(
       throw new SshDirectoryWriteUnavailableError('expired');
     };
     if (platform === 'win32') assertCurrent();
-    return { assertCurrent, withWriteLease<T>(assertWritable: () => void, run: (lease: DirectoryWriteLease) => Promise<T>) {
-      while (missing.length) {
-        const name = missing[0]!;
-        assertWritable();
-        fence.assertCurrent();
-        assertCurrent();
-        const child = path.join(state[0].path, name);
-        try {
-          fs.mkdirSync(child, { mode: 0o700 });
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        }
-        const nextDir = path.join(stateDir, name);
-        const current = locationChains(sshPath, profileDir, nextDir);
-        verify(current);
-        const parent = current[2][1];
-        if (current[2][0].path !== child || !parent || !sameDirectory(parent, state[0])) {
-          throw new SshDirectoryWriteUnavailableError('unavailable');
-        }
-        stateDir = nextDir;
-        state = current[2];
-        missing.shift();
+    const assertDeliveryCurrent = () => { fence.assertCurrent(); assertCurrent(); };
+    const ensureSshDir = (assertBeforeCreate: () => void, onMkdirError: (error: unknown) => never) => {
+      if (sshDirExists) return;
+      assertBeforeCreate();
+      const child = path.join(ssh[0].path, sshBase);
+      try {
+        fs.mkdirSync(child, { mode: 0o700 });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'EEXIST') throw new SshDirectoryWriteUnavailableError('unavailable');
+        return onMkdirError(error);
       }
-      return withVerifiedWriteLease(profileDir, fence, domain.lockPath, assertCurrent, assertWritable, run);
-    } };
+      sshDirExists = true;
+      const current = capture();
+      verify(current);
+      const parent = current[0][1];
+      if (current[0][0].path !== child || !parent || !sameDirectory(parent, ssh[0])) {
+        throw new SshDirectoryWriteUnavailableError('unavailable');
+      }
+      ssh = current[0];
+    };
+    return {
+      assertCurrent,
+      assertDeliveryCurrent,
+      ensureSshDir,
+      get sshDirMissing() { return !sshDirExists; },
+      withWriteLease<T>(assertWritable: () => void, run: (lease: DirectoryWriteLease) => Promise<T>) {
+        while (missing.length) {
+          const name = missing[0]!;
+          assertWritable();
+          fence.assertCurrent();
+          assertCurrent();
+          const child = path.join(state[0].path, name);
+          try {
+            fs.mkdirSync(child, { mode: 0o700 });
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          }
+          const nextDir = path.join(stateDir, name);
+          const current = captureState(nextDir);
+          verify(current);
+          const parent = current[2][1];
+          if (current[2][0].path !== child || !parent || !sameDirectory(parent, state[0])) {
+            throw new SshDirectoryWriteUnavailableError('unavailable');
+          }
+          stateDir = nextDir;
+          state = current[2];
+          missing.shift();
+        }
+        return withVerifiedWriteLease(profileDir, fence, domain.lockPath, assertCurrent, assertWritable, run);
+      },
+    };
   } catch {
     throw new SshDirectoryWriteUnavailableError('unavailable');
   }

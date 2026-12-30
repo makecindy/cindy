@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:remote-ssh:stat-remote-path",
+  "row": "| `maker:remote-ssh:stat-remote-path` | invoke | contract | — | 0 | `remote-ssh/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

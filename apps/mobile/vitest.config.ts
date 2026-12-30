@@ -36,13 +36,16 @@ export default defineConfig({
         new URL('./src/__tests__/expo-application.mock.ts', import.meta.url),
       ),
       'expo-constants': fileURLToPath(new URL('./src/__tests__/expo-constants.mock.ts', import.meta.url)),
+      'expo-localization/build/ExpoLocalization': fileURLToPath(
+        new URL('./src/__tests__/expo-localization-locale-listener.mock.ts', import.meta.url),
+      ),
       'expo-localization': fileURLToPath(new URL('./src/__tests__/expo-localization.mock.ts', import.meta.url)),
       'expo-file-system/legacy': fileURLToPath(new URL('./src/__tests__/expo-file-system-legacy.mock.ts', import.meta.url)),
     },
   },
   test: {
     ...(localMaxWorkers !== undefined ? { maxWorkers: localMaxWorkers } : {}),
-    server: { deps: { inline: ['react-i18next', '@testing-library/react'] } },
+    server: { deps: { inline: ['react-i18next', '@testing-library/react', /@legendapp\/list/] } },
     environment: 'node',
     testTimeout: process.platform === 'win32' ? 20_000 : 5_000,
     env: {

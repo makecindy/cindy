@@ -298,8 +298,8 @@ describe('MessageStream focus cancellation wiring', () => {
 
   it('cancels the old focus before the portaled previous-message chip starts smooth scrolling', () => {
     const previousMessageJump = sourceBetween(
-      'const handleJumpToPrevUserMsg = useCallback(() => {',
-      'const prevPreview =',
+      'const handlePrevUserMsgJump = useCallback((clientId: string) => {',
+      'const navRailEntries = useMemo(',
     );
     const cancelIndex = previousMessageJump.indexOf(
       'cancelFocusJump({ consumeDeferredDelete: true });',
@@ -313,7 +313,7 @@ describe('MessageStream focus cancellation wiring', () => {
     expect(smoothScrollIndex).toBeGreaterThanOrEqual(0);
     expect(cancelIndex).toBeLessThan(beginIndex);
     expect(beginIndex).toBeLessThan(smoothScrollIndex);
-    expect(previousMessageJump).toContain('clientId: prevUserMsgId');
+    expect(previousMessageJump).toContain('data-user-msg-id=');
     expect(previousMessageJump).toContain("selector: 'user-message'");
   });
 
@@ -323,13 +323,18 @@ describe('MessageStream focus cancellation wiring', () => {
       'useLayoutEffect(() => {\n    if (!railJumpRequest) return;',
     );
     const cancelIndex = railJump.indexOf('cancelFocusJump();');
-    const requestIndex = railJump.indexOf(
-      'setRailJumpRequest({ id: clientId, seq: railJumpSeqRef.current });',
+    const unloadedRequestIndex = railJump.indexOf(
+      'setRailJumpRequest({ id: clientId, seq, loading: true });',
+    );
+    const loadedRequestIndex = railJump.indexOf(
+      'setRailJumpRequest({ id: clientId, seq, loading: false });',
     );
     expect(cancelIndex).toBeGreaterThanOrEqual(0);
     expect(railJump).not.toContain('consumeDeferredDelete: true');
-    expect(requestIndex).toBeGreaterThanOrEqual(0);
-    expect(cancelIndex).toBeLessThan(requestIndex);
+    expect(unloadedRequestIndex).toBeGreaterThanOrEqual(0);
+    expect(loadedRequestIndex).toBeGreaterThanOrEqual(0);
+    expect(cancelIndex).toBeLessThan(unloadedRequestIndex);
+    expect(cancelIndex).toBeLessThan(loadedRequestIndex);
   });
 
   it('tracks the message navigation rail smooth scroll before moving to its target', () => {
@@ -354,11 +359,25 @@ describe('MessageStream focus cancellation wiring', () => {
       'useLayoutEffect(() => {\n    if (!railJumpRequest) return;',
     );
     const unpinIndex = railJump.indexOf('isNearBottomRef.current = false;');
-    const requestIndex = railJump.indexOf(
-      'setRailJumpRequest({ id: clientId, seq: railJumpSeqRef.current });',
+    const unloadedRequestIndex = railJump.indexOf(
+      'setRailJumpRequest({ id: clientId, seq, loading: true });',
+    );
+    const loadedRequestIndex = railJump.indexOf(
+      'setRailJumpRequest({ id: clientId, seq, loading: false });',
     );
     expect(unpinIndex).toBeGreaterThanOrEqual(0);
-    expect(requestIndex).toBeGreaterThan(unpinIndex);
+    expect(unloadedRequestIndex).toBeGreaterThan(unpinIndex);
+    expect(loadedRequestIndex).toBeGreaterThan(unpinIndex);
+  });
+
+  it('invalidates the nav index via makerChatStore.subscribeToMessageRemovals', () => {
+    const navIndexBlock = sourceBetween(
+      'const [navIndexRefreshTick, setNavIndexRefreshTick] = useState(0);',
+      'const navRailEntries = useMemo(',
+    );
+    expect(navIndexBlock).toContain('makerChatStore.subscribeToMessageRemovals(sessionId');
+    expect(navIndexBlock).toContain('setIndexedNavRailEntries');
+    expect(navIndexBlock).toContain('setNavIndexRefreshTick');
   });
 
   it('re-resolves the saved target before consuming an earlier deferred deletion', () => {

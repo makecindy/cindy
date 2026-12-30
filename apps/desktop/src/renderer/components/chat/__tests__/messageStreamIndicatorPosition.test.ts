@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   getMessageStreamIndicatorResizeTargets,
-  measureMessageStreamIndicatorClearanceOffset,
+  measureMessageStreamInsets,
   resolveMessageStreamIndicatorBottomOffset,
 } from '../messageStreamIndicatorPosition';
 
@@ -45,7 +45,7 @@ describe('resolveMessageStreamIndicatorBottomOffset', () => {
       getBoundingClientRect: () => ({ bottom: 800 }),
     } as unknown as HTMLElement;
 
-    expect(measureMessageStreamIndicatorClearanceOffset(overlay)).toBe(180);
+    expect(measureMessageStreamInsets(overlay).bottomCenterClearanceOffset).toBe(180);
     expect(querySelector).toHaveBeenCalledWith('[data-chat-composer-stack]');
     expect(querySelector).toHaveBeenCalledWith('[data-composer-center-group]');
   });
@@ -68,7 +68,7 @@ describe('resolveMessageStreamIndicatorBottomOffset', () => {
       getBoundingClientRect: () => ({ bottom: 800 }),
     } as unknown as HTMLElement;
 
-    const clearanceOffset = measureMessageStreamIndicatorClearanceOffset(overlay);
+    const clearanceOffset = measureMessageStreamInsets(overlay).bottomCenterClearanceOffset;
     expect(clearanceOffset).toBe(220);
     const indicatorBottomOffset = resolveMessageStreamIndicatorBottomOffset({
       bottomPadding: 206,
@@ -101,7 +101,7 @@ describe('resolveMessageStreamIndicatorBottomOffset', () => {
       getBoundingClientRect: () => ({ bottom: 800 }),
     } as unknown as HTMLElement;
 
-    const clearanceOffset = measureMessageStreamIndicatorClearanceOffset(overlay);
+    const clearanceOffset = measureMessageStreamInsets(overlay).bottomCenterClearanceOffset;
     expect(clearanceOffset).toBe(500);
     const indicatorBottomOffset = resolveMessageStreamIndicatorBottomOffset({
       bottomPadding: 206,

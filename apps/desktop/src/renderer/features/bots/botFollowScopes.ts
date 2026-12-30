@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react';
+import { isGroupChatSidebarSession } from '@cindy/maker-shared/session-list';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
@@ -187,7 +188,7 @@ export function useTaskCreatorOptions(): TaskBotIdentity[] {
       const member = taskBotKey(bot);
       if (option && !option.filterMemberKeys?.includes(member)) option.filterMemberKeys = [...(option.filterMemberKeys ?? []), member];
     }
-    return [...grouped.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return [...grouped.values()].sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
   }, [profiles, remote, cloud, cindyIds]);
 }
 
@@ -367,6 +368,15 @@ export function isSessionOwnedByAnyPartner(
 ): boolean {
   if (hasPartnerOwnership(session, index, true)) return true;
   if (session.createdBySession?.groupId) return true;
+  const groupAssistant = index.get(groupAssistantSessionIndexKey(session.id, session.deviceLinkDeviceId));
+  return Boolean(groupAssistant && groupAssistant.size > 0);
+}
+
+export function isGroupChatTaskSession(
+  session: Session,
+  index: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  if (isGroupChatSidebarSession(session)) return true;
   const groupAssistant = index.get(groupAssistantSessionIndexKey(session.id, session.deviceLinkDeviceId));
   return Boolean(groupAssistant && groupAssistant.size > 0);
 }

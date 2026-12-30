@@ -7,7 +7,8 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 import { readWorktreeCandidates } from '@/lib/worktreeStorageReads';
-import type { WorktreeCleanupCandidatesResponse, WorktreeStoragePageRequest } from '../../../shared/worktreeWorkspaceClutter';
+import type { WorktreeCandidateSize, WorktreeCleanupCandidatesResponse, WorktreeStoragePageRequest } from '../../../shared/worktreeWorkspaceClutter';
+import { applyCandidateSize, measureCandidateSizes } from './worktreeCandidateSizes';
 import { normalizeWorktreePathKey } from './worktreeStorageModel';
 
 const SNAPSHOT_CACHE_TTL_MS = 45_000;
@@ -308,6 +309,16 @@ async function fetchSnapshot(
   return promise;
 }
 
+function writeCandidateSize(cacheKey: string, directory: string, size: WorktreeCandidateSize): void {
+  const current = snapshotCache.get(cacheKey)?.data;
+  if (!current) return;
+  const next = applyCandidateSize(current, directory, size);
+  for (const [key, entry] of snapshotCache) {
+    if (entry.data === current) snapshotCache.set(key, { ...entry, data: next });
+  }
+  emitStoreChange();
+}
+
 function markSnapshotStale(cacheKey: string): void {
   const entry = snapshotCache.get(cacheKey);
   if (entry) entry.invalidated = true;
@@ -474,6 +485,7 @@ export function useWorktreeStorageSnapshot(params: {
   const mainBranchRef = useRef<string | null>(cachedData?.mainBranch ?? null);
   mainBranchRef.current = cachedData?.mainBranch ?? null;
   const visible = useWorktreeStorageVisibility();
+  const [measuringSeq, setMeasuringSeq] = useState<number | null>(null);
   const demandRef = useRef<string | null>(null);
   const pageRef = useRef<string | undefined>(undefined);
   const [viewPage, setViewPage] = useState<{ id: string; data: WorktreeCleanupCandidatesResponse } | null>(null);
@@ -518,6 +530,23 @@ export function useWorktreeStorageSnapshot(params: {
     }
   }, [sessionId, repoKey, resolvedRepoKey]);
 
+  const measureSizes = useCallback(async (viewId: string, seq: number, listing: WorktreeCleanupCandidatesResponse, refreshBefore?: number) => {
+    setMeasuringSeq(seq);
+    try {
+      await measureCandidateSizes(listing.items, {
+        viewId, refreshBefore,
+        isLive: () => demandRef.current === viewId && requestSeqRef.current === seq && !isCurrentlyCleaning(),
+        onSize: (directory, size) => {
+          setViewPage(page => page?.id === viewId ? { ...page, data: applyCandidateSize(page.data, directory, size) } : page);
+          writeCandidateSize(cacheKey, directory, size);
+        },
+      });
+    } catch {
+    } finally {
+      setMeasuringSeq(current => current === seq ? null : current);
+    }
+  }, [cacheKey, isCurrentlyCleaning]);
+
   const refresh = useCallback(
     async (options?: { force?: boolean; refreshSizes?: boolean; nextCursor?: string }): Promise<WorktreeCleanupCandidatesResponse | null> => {
       if (!activeRepo || !cacheKey) return null;
@@ -532,16 +561,18 @@ export function useWorktreeStorageSnapshot(params: {
       setPendingState({ key: cacheKey, loading: !hasCached, refreshing: hasCached });
       const cursor = options?.nextCursor ?? pageRef.current;
       const forceRefresh = options?.refreshSizes === true && !options.nextCursor;
+      const requestedAt = Date.now();
       const next = await fetchSnapshot(activeRepo, options?.force === true, undefined, forceRefresh, viewId, {
         cursor, ...(currentPath ? { currentPath } : {}), ...(forceRefresh ? { forceRefresh } : {}),
       });
       if (activeKeyRef.current === cacheKey && seq === requestSeqRef.current) {
         if (next) { pageRef.current = cursor; setViewPage(cursor ? { id: viewId, data: next } : null); }
         setPendingState({ key: cacheKey, loading: false, refreshing: false });
+        if (next) void measureSizes(viewId, seq, next, forceRefresh ? requestedAt : undefined);
       }
       return next;
     },
-    [activeRepo, cacheKey, currentPath],
+    [activeRepo, cacheKey, currentPath, measureSizes],
   );
 
   useEffect(() => {
@@ -634,5 +665,5 @@ export function useWorktreeStorageSnapshot(params: {
     ...(volume?.mainBranch && volume.defaultBranch
       ? { mainBranch: volume.mainBranch, defaultBranch: volume.defaultBranch } : {}),
   } : null, [activeRepo, displayed, volume]);
-  return { data, hasLiveBranchState: Boolean(volume?.mainBranch && volume.defaultBranch), hasSnapshot: cachedData !== null, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh };
+  return { data, hasLiveBranchState: Boolean(volume?.mainBranch && volume.defaultBranch), hasSnapshot: cachedData !== null, isInitialLoading, isRefreshing, isMeasuring: popoverOpen && measuringSeq !== null, isStale, activeCleanAction, refresh };
 }

@@ -13,6 +13,7 @@ import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { acquireApprovalLockSync } from '../../../desktop/src/main/cindy-brain/ghostApprovalLock.ts';
+import { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
 import { isGhostInstallLockHeld } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.ts';
 import { acquireSqliteWriteLock, LedgerBusy } from '../../../desktop/src/main/plugin-market/ledgerWriteLock.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
@@ -202,17 +203,21 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
   let packages = 0;
   const writePackage = (version: string, more: Record<string, unknown> = {}) =>
     writeTestCindyPackage(path.join(profile, `defer-${++packages}.cindy`), manifest(version, { ...extra, ...more }),
-      { 'main.js': '', 'worker.cjs': worker(version), ...(extra.badge ? { 'panel.html': '<body></body>' } : {}) });
+      { 'main.js': '', 'worker.cjs': worker(version), ...(extra.badge ? { 'panel.html': '<body></body>' } : {}),
+        ...(extra.settingsHtml ? { 'settings.html': '<body></body>' } : {}) });
   const assets = await prepareHostPluginAssets();
   cleanup.after(() => assets.close());
   const failedWorker = path.join(profile, 'failed-worker.cjs');
   if (failNodeStartup) await fs.writeFile(failedWorker, 'process.exit(1)');
   const checks: Array<() => void> = [];
   let cancelled = 0;
+  const files = new GhostGrantConfirmBridge({ broadcast() {} });
   const runtimeFor = (manager: ReturnType<typeof createHostGhostManager>) => createHostPluginRuntime({
     profileDir: profile, ownerId, manager, assets: failNodeStartup ? { ...assets, nodeWorker: failedWorker } : assets, log: silentLog as never,
     credentials: { read: () => null, write: () => {}, remove: () => true },
-    getLoginEmail: () => null, getUser: () => user ?? null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
+    getLoginEmail: () => null, getUser: () => user ?? null, getSession: () => undefined,
+    invalidateFileConfirmations: files.invalidate.bind(files), requestFileConfirmation: files.request.bind(files),
+    hasPendingFileConfirmation: files.hasPendingForGhost.bind(files),
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish: () => {}, hostToolRequest,
@@ -237,7 +242,7 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
     return release;
   };
   return {
-    profile, writePackage, manager, runtimeFor, runtime: created, id, checks, cancelled: () => cancelled, current, engineTurn,
+    profile, writePackage, manager, runtimeFor, runtime: created, id, checks, cancelled: () => cancelled, current, engineTurn, files,
     async update(version: string, more: Record<string, unknown> = {}): Promise<InstalledGhost> {
       const result = await manager.update(await writePackage(version, more), {
         namespace: null, uiCapabilityApproved: true, expectedInstalledApproval: ghostInstallApprovalToken(current().approval),
@@ -417,6 +422,62 @@ test('pausing for Desktop drops a pending deferral', bounded, async t => {
   assert.equal(f.cancelled(), 1);
 });
 
+test('a message waiting for a plugin reply holds only its installation', bounded, async t => {
+  const pages = installBrowserSubstitute(t);
+  const f = await fixture(t, { launch: 'resident', subscribe: { hooks: ['will-user-message'] } });
+  await f.started();
+  while (f.runtime.runtimeStates().states[f.id] !== 'running') {
+    t.signal.throwIfAborted();
+    await nextTurn();
+  }
+  const gateway = f.runtime.taskPlugins.getGhostSubscriptionGateway();
+  const result = gateway.screenUserMessage({ sessionId: 'review', text: 'hello' });
+  try {
+    assert.equal(f.runtime.isPluginBusy(f.id), true);
+    assert.equal(f.runtime.isPluginBusy('unrelated'), false);
+    assert.ok(pages.length);
+  } finally {
+    gateway.dropGhost(f.id);
+    await result;
+  }
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
+});
+
+test('a pending file confirmation holds only its plugin until answered', bounded, async t => {
+  const f = await fixture(t);
+  await f.started();
+  const reply = f.files.request('session', { ghostId: f.id, ghostName: 'Test', lane: 'handoff', items: [] });
+  try {
+    assert.equal(f.runtime.isPluginBusy(f.id), true);
+    assert.equal(f.runtime.isPluginBusy('unrelated'), false);
+  } finally {
+    f.files.resolve(f.files.pendingSnapshots()[0]!.request.requestId, { confirmed: true });
+    await reply;
+  }
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
+});
+
+test('an open setup card holds the plugin until cancellation', bounded, async t => {
+  const f = await fixture(t, { settingsHtml: 'settings.html',
+    network: { hosts: ['example.invalid'], secrets: [{ key: 'token', label: 'Token',
+      inject: { header: 'Authorization', format: 'Bearer {value}' } }] },
+    setup: { requires: [{ anyOf: ['secret:token'] }] } });
+  await f.started();
+  const abort = new AbortController();
+  const { coordinator, bridge } = f.runtime.authorization;
+  const result = coordinator.ensureReady({ sessionId: 'review', ghostId: f.id, tool: 'echo', signal: abort.signal });
+  try {
+    await nextTurn();
+    assert.equal(bridge.pendingSnapshots().length, 1);
+    assert.equal(f.runtime.isPluginBusy(f.id), true);
+    assert.equal(f.runtime.isPluginBusy('unrelated'), false);
+  } finally {
+    abort.abort();
+    await result;
+  }
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
+});
+
 test('a pending dispatcher call makes the plugin busy', bounded, async t => {
   let busyDuringCall: boolean | undefined;
   let answer!: () => void;
@@ -443,6 +504,7 @@ test('a pending dispatcher call makes the plugin busy', bounded, async t => {
 test('restoring the running revision cancels periodic scans and coalesces queued checks', bounded, async t => {
   const f = await fixture(t);
   const v1 = await f.started();
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
   const release = f.engineTurn();
   await f.update('2.0.0');
   await f.runtime.reconcile();

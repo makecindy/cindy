@@ -36,22 +36,28 @@ export class MainProcessWorkdirProbeError extends Error {
   }
 }
 
-interface ProbeEntry {
+interface ProbeOperation {
   kind: WorkdirProbeRequest['kind'];
-  id: number;
   dir: string;
   key: string | symbol;
   isCurrent?: () => boolean;
   customWork?: () => Promise<unknown>;
+}
+
+interface ProbeCaller {
   deadline: number;
   enqueuedAt: number;
-  startedAt?: number;
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
-  queueTimer?: ReturnType<typeof setTimeout>;
-  probeTimer?: ReturnType<typeof setTimeout>;
-  inFlightPromise?: Promise<unknown>;
-  settled?: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+interface ProbeEntry extends ProbeOperation {
+  id: number;
+  startedAt?: number;
+  inFlightPromise: Promise<unknown>;
+  callers: Set<ProbeCaller>;
+  timeoutLogged?: boolean;
 }
 
 const DEFAULT_MAX_IN_FLIGHT = 2;
@@ -72,7 +78,7 @@ export class MainProcessWorkdirProbeClient {
   private readonly fs: MainProcessWorkdirProbeFs;
   private readonly queue: ProbeEntry[] = [];
   private readonly activeEntries = new Set<ProbeEntry>();
-  private readonly inFlightByPath = new Map<string | symbol, Promise<unknown>>();
+  private readonly inFlightByPath = new Map<string | symbol, ProbeEntry>();
   private active = 0;
   private nextId = 1;
   private disposed = false;
@@ -94,33 +100,7 @@ export class MainProcessWorkdirProbeClient {
       return Promise.reject(this.unavailable('probe host is disposed', dir, kind, 'disposed'));
     }
     const dedupeKey = kind === 'mkdir' && isCurrent ? Symbol(key) : `${kind}:${key}`;
-    const existing = this.inFlightByPath.get(dedupeKey);
-    if (existing) return existing as Promise<WorkdirProbeResult>;
-    if (this.queue.length >= this.maxQueued) {
-      return Promise.reject(this.unavailable('probe queue is full', dir, kind, 'queue-full'));
-    }
-
-    let entry!: ProbeEntry;
-    const promise = new Promise<WorkdirProbeResult>((resolve, reject) => {
-      const enqueuedAt = Date.now();
-      entry = {
-        kind,
-        id: this.nextId++,
-        dir,
-        key: dedupeKey,
-        isCurrent,
-        deadline: enqueuedAt + timeoutMs,
-        enqueuedAt,
-        resolve: resolve as (result: unknown) => void,
-        reject,
-      };
-      this.queue.push(entry);
-      this.armQueueTimer(entry);
-      this.drain();
-    });
-    entry.inFlightPromise = promise;
-    this.inFlightByPath.set(dedupeKey, promise);
-    return promise;
+    return this.enqueue<WorkdirProbeResult>({ kind, dir, key: dedupeKey, isCurrent }, timeoutMs);
   }
 
   runBounded<T>(
@@ -132,37 +112,40 @@ export class MainProcessWorkdirProbeClient {
     if (this.disposed) {
       return Promise.reject(this.unavailable('probe host is disposed', dir, 'probe', 'disposed'));
     }
-    if (timeoutMs <= 0) {
-      return Promise.reject(this.timeout('directory probe deadline elapsed'));
-    }
     const dedupeKey = typeof key === 'string' ? `custom:${key}` : key;
-    const existing = this.inFlightByPath.get(dedupeKey);
-    if (existing) return existing as Promise<T>;
-    if (this.queue.length >= this.maxQueued) {
-      return Promise.reject(this.unavailable('probe queue is full', dir, 'probe', 'queue-full'));
+    return this.enqueue<T>({ kind: 'probe', dir, key: dedupeKey, customWork: work }, timeoutMs);
+  }
+
+  private enqueue<T>(operation: ProbeOperation, timeoutMs: number): Promise<T> {
+    if (timeoutMs <= 0) return Promise.reject(this.timeout('directory probe deadline elapsed'));
+    const existing = this.inFlightByPath.get(operation.key);
+    if (existing && (existing.kind === 'mkdir' || existing.customWork)) {
+      return existing.inFlightPromise as Promise<T>;
+    }
+    if (!existing && this.queue.length >= this.maxQueued) {
+      return Promise.reject(this.unavailable('probe queue is full', operation.dir, operation.kind, 'queue-full'));
     }
 
-    let entry!: ProbeEntry;
-    const promise = new Promise<T>((resolve, reject) => {
-      const enqueuedAt = Date.now();
-      entry = {
-        kind: 'probe',
-        id: this.nextId++,
-        dir,
-        key: dedupeKey,
-        customWork: work,
-        deadline: enqueuedAt + timeoutMs,
-        enqueuedAt,
-        resolve: resolve as (result: unknown) => void,
-        reject,
-      };
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    const entry: ProbeEntry = existing ?? {
+      ...operation, id: this.nextId++, inFlightPromise: promise, callers: new Set(),
+    };
+    const enqueuedAt = Date.now();
+    const caller: ProbeCaller = {
+      enqueuedAt,
+      deadline: enqueuedAt + timeoutMs,
+      resolve: resolve as (result: unknown) => void,
+      reject,
+    };
+    entry.callers.add(caller);
+    caller.timer = setTimeout(() => {
+      this.expireCaller(entry, caller, entry.startedAt === undefined ? 'queue-timeout' : 'response-timeout');
+    }, timeoutMs);
+    caller.timer.unref?.();
+    if (!existing) {
+      this.inFlightByPath.set(entry.key, entry);
       this.queue.push(entry);
-      this.armQueueTimer(entry);
       this.drain();
-    });
-    entry.inFlightPromise = promise;
-    if (!entry.settled) {
-      this.inFlightByPath.set(dedupeKey, promise);
     }
     return promise;
   }
@@ -172,68 +155,57 @@ export class MainProcessWorkdirProbeClient {
     this.disposed = true;
     const error = this.unavailable('probe host is disposed', '', 'probe', 'disposed');
     for (const entry of this.queue.splice(0)) {
-      if (entry.queueTimer) clearTimeout(entry.queueTimer);
       this.rejectEntry(entry, error, 'disposed');
+      this.inFlightByPath.delete(entry.key);
     }
-    for (const entry of this.activeEntries) {
-      this.rejectEntry(entry, error, 'disposed');
-    }
+    for (const entry of this.activeEntries) this.rejectEntry(entry, error, 'disposed');
   }
 
   private drain(): void {
     if (this.disposed) return;
     while (this.active < this.maxInFlight && this.queue.length > 0) {
       const entry = this.queue.shift()!;
-      if (entry.queueTimer) clearTimeout(entry.queueTimer);
-      if (this.remainingMs(entry) <= 0) {
-        this.rejectEntry(
-          entry,
-          this.timeout('directory probe deadline elapsed'),
-          'deadline-before-dispatch',
-        );
-        continue;
-      }
-      this.start(entry);
+      this.expireOverdue(entry, 'deadline-before-dispatch');
+      if (entry.callers.size) this.start(entry);
     }
   }
 
-  private armQueueTimer(entry: ProbeEntry): void {
-    entry.queueTimer = setTimeout(() => {
+  private expireOverdue(entry: ProbeEntry, reason: string): void {
+    const now = Date.now();
+    for (const caller of entry.callers) {
+      if (caller.deadline <= now) this.expireCaller(entry, caller, reason);
+    }
+  }
+
+  private expireCaller(entry: ProbeEntry, caller: ProbeCaller, reason: string): void {
+    if (!entry.callers.delete(caller)) return;
+    clearTimeout(caller.timer);
+    const error = this.timeout(entry.startedAt === undefined ? 'timed out waiting for a probe slot' : 'directory probe timed out');
+    if (!entry.timeoutLogged) {
+      entry.timeoutLogged = true;
+      this.logFailure(entry, caller, error, reason);
+    }
+    caller.reject(error);
+    if (!entry.callers.size && entry.startedAt === undefined) {
       const index = this.queue.indexOf(entry);
-      if (index < 0) return;
-      this.queue.splice(index, 1);
-      this.rejectEntry(entry, this.timeout('timed out waiting for a probe slot'), 'queue-timeout');
-    }, this.remainingMs(entry));
-    entry.queueTimer.unref?.();
+      if (index >= 0) this.queue.splice(index, 1);
+      this.inFlightByPath.delete(entry.key);
+    }
   }
 
   private start(entry: ProbeEntry): void {
     this.active += 1;
     this.activeEntries.add(entry);
     entry.startedAt = Date.now();
-    const remainingMs = this.remainingMs(entry);
-    entry.probeTimer = setTimeout(() => {
-      if (entry.settled) return;
-      this.rejectEntry(entry, this.timeout('directory probe timed out'), 'response-timeout');
-    }, remainingMs);
-    entry.probeTimer.unref?.();
 
     if (entry.customWork) {
       void Promise.resolve().then(entry.customWork).then(
         (result) => {
-          if (!entry.settled) {
-            this.clearProbeTimer(entry);
-            entry.settled = true;
-            entry.resolve(result);
-          }
+          this.resolveEntry(entry, result);
           this.finishActive(entry);
         },
         (error) => {
-          if (!entry.settled) {
-            this.clearProbeTimer(entry);
-            entry.settled = true;
-            entry.reject(error instanceof Error ? error : new Error(String(error)));
-          }
+          this.rejectEntry(entry, error instanceof Error ? error : new Error(String(error)));
           this.finishActive(entry);
         },
       );
@@ -242,35 +214,31 @@ export class MainProcessWorkdirProbeClient {
 
     void this.execute(entry.kind, entry.dir, entry.isCurrent).then(
       (result) => {
-        if (!entry.settled) {
-          this.clearProbeTimer(entry);
-          if (!result.ok) {
-            this.deps.log.warn('workdir probe filesystem result', {
-              ...this.diagnostics(entry),
-              reason: 'filesystem-error',
-              code: workdirDiagnosticErrorCode({ code: result.code }),
-            });
-          }
-          entry.settled = true;
-          entry.resolve(result);
+        if (entry.kind !== 'mkdir') this.expireOverdue(entry, 'response-timeout');
+        const caller = entry.callers.values().next().value;
+        if (!result.ok && caller) {
+          this.deps.log.warn('workdir probe filesystem result', {
+            ...this.diagnostics(entry, caller),
+            reason: 'filesystem-error',
+            code: workdirDiagnosticErrorCode({ code: result.code }),
+          });
         }
+        this.resolveEntry(entry, result);
         this.finishActive(entry);
       },
       (error) => {
-        if (!entry.settled) {
-          this.clearProbeTimer(entry);
-          this.rejectEntry(
-            entry,
-            this.unavailable(
-              'probe filesystem operation failed',
-              entry.dir,
-              entry.kind,
-              'filesystem-failure',
-              error,
-            ),
+        if (!entry.callers.size) return this.finishActive(entry);
+        this.rejectEntry(
+          entry,
+          this.unavailable(
+            'probe filesystem operation failed',
+            entry.dir,
+            entry.kind,
             'filesystem-failure',
-          );
-        }
+            error,
+          ),
+          'filesystem-failure',
+        );
         this.finishActive(entry);
       },
     );
@@ -278,9 +246,7 @@ export class MainProcessWorkdirProbeClient {
 
   private finishActive(entry: ProbeEntry): void {
     this.activeEntries.delete(entry);
-    if (entry.inFlightPromise && this.inFlightByPath.get(entry.key) === entry.inFlightPromise) {
-      this.inFlightByPath.delete(entry.key);
-    }
+    this.inFlightByPath.delete(entry.key);
     this.release();
   }
 
@@ -320,50 +286,48 @@ export class MainProcessWorkdirProbeClient {
     this.drain();
   }
 
-  private clearProbeTimer(entry: ProbeEntry): void {
-    if (entry.probeTimer) {
-      clearTimeout(entry.probeTimer);
-      entry.probeTimer = undefined;
+  private resolveEntry(entry: ProbeEntry, result: unknown): void {
+    for (const caller of entry.callers) {
+      clearTimeout(caller.timer);
+      caller.resolve(result);
     }
+    entry.callers.clear();
   }
 
-  private rejectEntry(entry: ProbeEntry, error: Error, reason: string): void {
-    if (entry.settled) return;
-    this.clearProbeTimer(entry);
-    entry.settled = true;
+  private rejectEntry(entry: ProbeEntry, error: Error, reason?: string): void {
+    const first = entry.callers.values().next().value;
+    if (first && reason) this.logFailure(entry, first, error, reason);
+    for (const caller of entry.callers) {
+      clearTimeout(caller.timer);
+      caller.reject(error);
+    }
+    entry.callers.clear();
+  }
+
+  private logFailure(entry: ProbeEntry, caller: ProbeCaller, error: Error, reason: string): void {
     this.deps.log.warn('workdir probe failed', {
-      ...this.diagnostics(entry),
+      ...this.diagnostics(entry, caller),
       reason,
       code: workdirDiagnosticErrorCode(error),
     });
-    entry.reject(error);
-    if (!this.activeEntries.has(entry) && entry.inFlightPromise) {
-      if (this.inFlightByPath.get(entry.key) === entry.inFlightPromise) {
-        this.inFlightByPath.delete(entry.key);
-      }
-    }
   }
 
-  private diagnostics(entry: ProbeEntry) {
+  private diagnostics(entry: ProbeEntry, caller: ProbeCaller) {
     const now = Date.now();
     return {
       requestId: entry.id,
       operation: entry.kind,
       directoryRef: workdirDiagnosticId(entry.dir),
       phase: entry.startedAt === undefined ? 'before-dispatch' : 'waiting-result',
-      timeoutMs: entry.deadline - entry.enqueuedAt,
-      elapsedMs: now - entry.enqueuedAt,
-      queueWaitMs: (entry.startedAt ?? now) - entry.enqueuedAt,
-      responseWaitMs: entry.startedAt === undefined ? null : now - entry.startedAt,
+      timeoutMs: caller.deadline - caller.enqueuedAt,
+      elapsedMs: now - caller.enqueuedAt,
+      queueWaitMs: Math.max(0, (entry.startedAt ?? now) - caller.enqueuedAt),
+      responseWaitMs: entry.startedAt === undefined ? null : now - Math.max(entry.startedAt, caller.enqueuedAt),
       active: this.active,
       queued: this.queue.length,
       maxInFlight: this.maxInFlight,
       maxQueued: this.maxQueued,
     };
-  }
-
-  private remainingMs(entry: ProbeEntry): number {
-    return Math.max(0, entry.deadline - Date.now());
   }
 
   private timeout(message: string): MainProcessWorkdirProbeError {

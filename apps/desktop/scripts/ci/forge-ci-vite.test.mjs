@@ -2,8 +2,10 @@ import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { VitePlugin } from '@electron-forge/plugin-vite';
+import { getConfig as getForgePreloadConfig } from '@electron-forge/plugin-vite/dist/config/vite.preload.config.js';
+import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cindyRuntimeSourcePlugin } from '../../cindy-runtime-source';
 import {
@@ -208,6 +210,75 @@ describe('forge-ci-vite', () => {
     expect(configs[0].build?.rollupOptions?.external).not.toContain('better-sqlite3');
   });
 
+  it('rejects missing renderer defines in a lazy production main chunk while allowing maps and literals', async () => {
+    const dir = fs.mkdtempSync(path.join(tempRoot, 'capture-defines-'));
+    const entry = path.join(dir, 'main.ts');
+    fs.writeFileSync(entry, "export const load = () => import('./capture');");
+    fs.writeFileSync(path.join(dir, 'capture.ts'), [
+      "export const text = 'DESKTOP_CAPTURE_VITE_NAME';",
+      'export const url = () => DESKTOP_CAPTURE_VITE_DEV_SERVER_URL || DESKTOP_CAPTURE_VITE_NAME;',
+    ].join('\n'));
+    const bundle = async renderer => {
+      const plugin = new VitePlugin({
+        build: [{ entry, config: fileURLToPath(new URL('../../vite.main.config.ts', import.meta.url)) }],
+        renderer: renderer.map(name => ({ name })),
+      });
+      plugin.setDirectories(dir);
+      plugin.isProd = true;
+      const [cfg] = await plugin.configGenerator.getBuildConfigs();
+      return build({ ...cfg, configFile: false, logLevel: 'silent', build: { ...cfg.build, write: false, sourcemap: 'hidden' } });
+    };
+    await expect(bundle(['main_window'])).rejects.toThrow(/DESKTOP_CAPTURE_VITE_(DEV_SERVER_URL|NAME)/);
+    await expect(bundle(['main_window', 'desktop_capture'])).resolves.toBeDefined();
+  });
+
+  it('loads the production automation host when the server client imports it before initializing fetch', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot, 'automation-cycle-')));
+    const entry = path.join(root, 'client.ts');
+    const adapter = fileURLToPath(new URL('../../src/main/device-link/pluginAutomationHost.desktop.ts', import.meta.url));
+    fs.writeFileSync(entry, [
+      'import { pluginAutomationAccount } from "automation-adapter";',
+      'export const serverApiFetch = async (url, options) => [url, options.baseUrl()];',
+      'export function getClientEndpoint(key) { return key; }',
+      'export function getDeviceId() { return "device"; }',
+      'export const activeOwnerScopeKey = () => "owner";',
+      'export const getActiveAppSession = () => ({ mode: "cloud" });',
+      'export const isAppSessionBoundaryPending = () => false;',
+      'export const onAppSessionInvalidated = () => () => {};',
+      'export const read = () => pluginAutomationAccount("public/example").read();',
+    ].join('\n'));
+    const plugin = new VitePlugin({
+      build: [{ entry, target: 'main', config: fileURLToPath(new URL('../../vite.main.config.ts', import.meta.url)) }],
+      renderer: [],
+    });
+    plugin.setDirectories(root);
+    plugin.isProd = true;
+    const [cfg] = await plugin.configGenerator.getBuildConfigs();
+    await build({
+      ...cfg,
+      configFile: false,
+      logLevel: 'silent',
+      resolve: {
+        ...cfg.resolve,
+        alias: [
+          ...cfg.resolve.alias,
+          { find: 'automation-adapter', replacement: adapter },
+          { find: /^\.\.\/(serverApiClient\.desktop|clientEndpointsService|authManager|appSessionState)\.js$/, replacement: entry },
+        ],
+      },
+      build: { ...cfg.build, outDir: path.join(root, 'out') },
+    });
+    const requireEntry = createRequire(import.meta.url);
+    const output = path.join(root, 'out', 'client.js');
+    try {
+      await expect(requireEntry(output).read()).resolves.toEqual([
+        '/api/device-link/plugin-automation-host?key=public%2Fexample', 'deviceLinkApiBaseUrl',
+      ]);
+    } finally {
+      delete requireEntry.cache[output];
+    }
+  });
+
   it.each([false, true])('loads the same Node entry, CommonJS dependency and lazy module (isProd=%s)', async (isProd) => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot, 'main-')));
     const entry = path.join(root, 'entry.ts');
@@ -290,6 +361,28 @@ describe('forge-ci-vite', () => {
       await Promise.all(plugin.watchers.map((watcher) => watcher.close()));
       delete requireEntry.cache[output];
     }
+  });
+
+  it('packages the Beta probe with runtime SQLite even when the build host omits it from builtinModules', async () => {
+    const root = fileURLToPath(new URL('../../', import.meta.url));
+    const config = getForgePreloadConfig({
+      command: 'build',
+      mode: 'production',
+      root,
+      forgeConfigSelf: { entry: path.join(root, 'src/main/localDb/betaProbeProcess.ts') },
+    });
+    const { rollupOptions } = config.build;
+    rollupOptions.external = rollupOptions.external.filter((id) => id !== 'node:sqlite');
+    const { output } = await build({
+      ...config,
+      configFile: path.join(root, 'vite.db-slimming-worker.config.ts'),
+      logLevel: 'silent',
+      build: { ...config.build, write: false },
+    });
+    expect(output.find((chunk) => chunk.isEntry)).toMatchObject({
+      fileName: 'betaProbeProcess.js',
+      imports: expect.arrayContaining(['node:sqlite']),
+    });
   });
 
   it.each([false, true])('keeps the Forge builder for preloads, renderers and packaging (isProd=%s)', async (isProd) => {

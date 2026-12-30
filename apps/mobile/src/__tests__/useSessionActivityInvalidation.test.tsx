@@ -20,6 +20,7 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
   const gate = { current: 1 };
   const loadGenerations: number[] = [];
   const load = vi.fn(async () => { loadGenerations.push(gate.current); });
+  const noteRemoteHistoryChange = vi.fn();
   let props: ActivityProps = {
     deviceId: 'd1', sessionId: 's1', notificationResponse,
     liveActivitySig: 'completed|1|old result', liveAttention: true,
@@ -50,6 +51,7 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
     useSessionActivityInvalidation({
       ...value, readAckGateGenRef: gate, setReadAckSyncedKey: setReadAck,
       setSessionMetadataSyncedKey: setMetadata, setMessageHistoryRead: setHistoryRead,
+      noteRemoteHistoryChange,
     });
     state = { historyRead, readAck, metadata, setHistoryRead, emptyState: presentation(historyRead) };
     return null;
@@ -61,7 +63,7 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
   };
   cleanups.push(() => act(() => root.unmount()));
   rerender();
-  return { gate, load, loadGenerations, rerender, get state() { return state; },
+  return { gate, load, loadGenerations, noteRemoteHistoryChange, rerender, get state() { return state; },
     offline: () => presentation(state.historyRead, false),
   };
 }
@@ -93,6 +95,7 @@ describe('useSessionActivityInvalidation', () => {
     expect(h.state.readAck).toBe('read');
     expect(h.state.metadata).toBe('metadata');
     expect(h.gate.current).toBe(1);
+    expect(h.noteRemoteHistoryChange).not.toHaveBeenCalled();
     expect(h.load).not.toHaveBeenCalled();
   });
 
@@ -104,6 +107,8 @@ describe('useSessionActivityInvalidation', () => {
     expect(h.state.readAck).toBeNull();
     expect(h.state.metadata).toBeNull();
     expect(h.loadGenerations).toEqual([2]);
+    expect(h.noteRemoteHistoryChange).toHaveBeenCalledTimes(1);
+    expect(h.noteRemoteHistoryChange.mock.invocationCallOrder[0]).toBeLessThan(h.load.mock.invocationCallOrder[0]);
     act(() => h.state.setHistoryRead({ key: initialIdentity, synced: true }));
     expect(h.state.emptyState).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
   });
@@ -113,6 +118,7 @@ describe('useSessionActivityInvalidation', () => {
     h.rerender({ liveActivitySig: 'completed|0|acknowledged', liveAttention: false });
     expect(h.state.emptyState).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
     expect(h.gate.current).toBe(1);
+    expect(h.noteRemoteHistoryChange).not.toHaveBeenCalled();
     expect(h.load).not.toHaveBeenCalled();
   });
 

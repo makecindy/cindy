@@ -1,3 +1,6 @@
+import {
+  isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_HINT, ORCA_WORKER_USER_QUESTION_NOT_ALLOWED,
+} from '@cindy/maker-shared/session-identity';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { taskModelOptions } from './xdt-helper/taskModelOptions.js';
@@ -36,8 +39,9 @@ import { registerReadSessionAttachmentTool } from './xdt-helper/read_session_att
 import { registerDeleteSessionTool, type DeleteSessionCallback } from './xdt-helper/delete_session.js';
 import { registerSessionHistoryTools, type SessionHistoryCallback } from './xdt-helper/session_history_control.js';
 import { registerSessionShareTools, type SessionShareCallbacks } from './xdt-helper/session_share.js';
-import { sessionDeliveryScope } from './xdt-helper/send_to_session.js';
+import { parseQualifiedSessionId, sessionDeliveryScope } from './xdt-helper/send_to_session.js';
 import type { SendToSessionCreateDeduplicator } from './xdt-helper/sendToSessionCreateIdempotency.js';
+import type { SendToSessionCreateBreaker } from './xdt-helper/sendToSessionCreateBreaker.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -128,6 +132,7 @@ import {
   registerTeammateProjectTools,
   type TeammateProjectsCallback,
 } from './xdt-helper/teammate_projects.js';
+import { BOT_DM_THREAD_TOOLS, registerBotDmThreadTools, type BotDmThreadCallbacks } from './xdt-helper/bot_dm_threads.js';
 import { registerRemoteControlRequestTool, registerListMachinesTool, registerWakeMachineTool, type ListMachinesCallbacks } from './xdt-helper/list_machines.js';
 import { registerTeammateHomeTools, type TeammateHomeCallbacks } from './xdt-helper/teammate_home.js';
 import { registerWorkspaceMigrationTool, type WorkspaceMigrationCallbacks } from './xdt-helper/workspace_migration.js';
@@ -152,6 +157,11 @@ import {
   registerCreateTeammateTool,
   type CreateTeammateCallbacks,
 } from './xdt-helper/create_teammate.js';
+import {
+  registerTeammateManagementTools,
+  TEAMMATE_MANAGEMENT_TOOL_NAMES,
+  type TeammateManagementCallbacks,
+} from './xdt-helper/teammate_management.js';
 
 export type {
   ControlOkResult,
@@ -169,10 +179,11 @@ const D_LIST_TOOLS =
 const D_CALL_TOOL =
   '调用 list_tools 或 get_capabilities 为当前任务返回的具体工具；args 为 JSON 对象。查设置可先 list_tools({query:需求})；不执行任意命令。';
 
-const TASK_DISCOVERY = '新建普通任务可用 list_tools({name:"send_to_session"})（可带 device 和 provider_device_id）查看 create_options，每个 select 可与 message 合入 args。';
+const taskDiscovery = (supportsRemote: boolean) =>
+  `新建普通任务可用 list_tools({name:"send_to_session"})（${supportsRemote ? '可带 device 和 provider_device_id' : '仅本机新建，可带 provider_device_id'}）查看 create_options，每个 select 可与 message 合入 args。`;
 const LIST_TOOLS_INPUT = {
   provider_device_id: z.string().trim().min(1).max(128).optional().describe('新建普通任务的供应商位置，省略为任务电脑本机。'),
-  device: z.string().trim().min(1).max(128).optional().describe('查询新建普通任务的模型时指定目标电脑，省略为本机。'),
+  device: z.string().trim().min(1).max(128).optional().describe('查询新建普通任务的模型时指定目标电脑，省略为本机。仅支持跨电脑新建的宿主可指定其它电脑。'),
   query: z.string().trim().min(1).max(200).optional().describe('自然语言查 Cindy 控制能力，直接返回下一步调用。'),
   key: z.string().min(1).max(160).optional().describe('搜索返回的能力 key，读取具体说明。'),
   name: z.string().min(1).max(160).optional().describe('已发现工具名，只读返回完整参数 schema。'),
@@ -194,6 +205,21 @@ const DEFAULT_ENTRY_TOOLS: readonly Tool[] = [
 ];
 
 const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage', 'groups'] as const;
+
+const describeHistoryCategory = (supportsRemote: boolean) => [
+  '按话题查找跨渠道聊天，支持伙伴归属（teammate_id）、最近活动时间与真实来源；',
+  '不要默认限制当前工作目录或创建日期。',
+  'list_tasks 查看收件箱待处理 / 进行中 / 需关注 / 稍后处理视图及实时状态（可按 teammate_id 查指定伙伴' + (supportsRemote ? '，可跨电脑 device=all' : '') + '）；',
+  'list_teammates 枚举伙伴及已保存的任务关系（含隐藏与暂停），list_sessions 包含隐藏任务并返回 hiddenAt。',
+  '查询任务、工作目录、聊天记录、任务摘要与输入队列；',
+  '任务结果附带可直接引用的 sessionUrl，已知 id 要链接用 get_task_digest。',
+  '分析或跟进同事共享给你的任务，用 get_shared_task_progress 传入复制的完整任务链接，每次查询最新进展。',
+  ...(supportsRemote ? ['伙伴目录、任务列表、搜索、读取聊天记录、任务摘要（get_task_digest）与输入队列（list_session_queue）可跨电脑（device 参数 / deviceId::sessionId）；'] : []),
+  '任务附件（read_session_attachment）仅支持已有宿主授权的本机媒体和交接引用，历史文件路径与跨电脑附件返回 UNSUPPORTED_CAPABILITY，只返回分块字节和引用，不返回宿主路径。',
+  '原生任务包导出（export_session）仅本机；插件按安装授权调用，Agent 运行时遵循自身权限流程；Agent 导出存到用户在设置 → 存储空间中设定的导出位置（不覆盖同名文件），未设定时由用户在原生保存对话框中选择位置，再返回最终路径，不接受 output_path。插件只收到本实例 attachment_ref。',
+  '搜索还能查到主力电脑离线的伙伴的云端对话；',
+  '其余本机。',
+].join('');
 
 export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number], string> = {
   cindy: [
@@ -228,24 +254,11 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     '本机与同账号跨电脑；',
     '查询不会关联任务或启动跟进。',
   ].join(''),
-  history: [
-    '按话题查找跨渠道聊天，支持伙伴归属（teammate_id）、最近活动时间与真实来源；',
-    '不要默认限制当前工作目录或创建日期。',
-    'list_tasks 查看收件箱待处理 / 进行中 / 需关注 / 稍后处理视图及实时状态（可按 teammate_id 查指定伙伴，可跨电脑 device=all）；',
-    'list_teammates 枚举伙伴及已保存的任务关系（含隐藏与暂停），list_sessions 包含隐藏任务并返回 hiddenAt。',
-    '查询任务、工作目录、聊天记录、任务摘要与输入队列；',
-    '任务结果附带可直接引用的 sessionUrl，已知 id 要链接用 get_task_digest。',
-    '分析或跟进同事共享给你的任务，用 get_shared_task_progress 传入复制的完整任务链接，每次查询最新进展。',
-    '伙伴目录、任务列表、搜索、读取聊天记录、任务摘要（get_task_digest）与输入队列（list_session_queue）可跨电脑（device 参数 / deviceId::sessionId）；',
-    '任务附件（read_session_attachment）仅支持已有宿主授权的本机媒体和交接引用，历史文件路径与跨电脑附件返回 UNSUPPORTED_CAPABILITY，只返回分块字节和引用，不返回宿主路径。',
-    '原生任务包导出（export_session）仅本机；插件按安装授权调用，Agent 运行时遵循自身权限流程；Agent 导出存到用户在设置 → 存储空间中设定的导出位置（不覆盖同名文件），未设定时由用户在原生保存对话框中选择位置，再返回最终路径，不接受 output_path。插件只收到本实例 attachment_ref。',
-    '搜索还能查到主力电脑离线的伙伴的云端对话；',
-    '其余本机。',
-  ].join(''),
+  history: describeHistoryCategory(true),
   terminal: '启动、列举、输入、续读和停止当前调用方的宿主终端与后台作业。仅执行电脑本机，作业独立于读取连接；SSH 工作区不在本机代跑远程命令。',
   files: '通过同一宿主文件服务访问真实任务工作目录或用户亲选的插件目录；读、写、列举、删除与有界监听。',
   storage: '插件自身 KV、私有文件、作品库、媒体与交接文件的统一调用接口；跨插件快照分享每次经宿主确认，仅同账号本机和同一组织范围。',
-  discovery: '只读发现执行宿主实际提供的服务与本插件的批准事实；仅本机，不安装、启停或撤销其他插件。',
+  discovery: '只读发现执行宿主实际提供的服务、本插件的批准事实与当前账号下的 Cindy 电脑列表（host_services、host_devices）；不开启远程控制，不安装、启停或撤销其他插件。',
   usage: '只读查询订阅额度、任务额度、已记录供应商用量与供应组状态。get_subscription_usage、供应商历史与组状态均可用 device 指定同账号已授权电脑，缺省本机；get_session_quota 按任务读取实际执行来源的额度，包含已授权的同账号电脑和供应商分享。插件需声明 usage 组。',
   feedback: `向 ${BRAND_NAME} 官方提交反馈。`,
   handoff: [
@@ -267,15 +280,27 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     `本机。`,
   ].join(''),
   bots: [
-    '伙伴：资料、能力、关联项目（list_teammate_projects / set_teammate_project，仅自身）、发现伙伴与主力电脑，以及本机工作区迁移（teammate_workspace_migration）。',
-    '发现伙伴（list_agents，返回伙伴主对话的 session_id，发消息用 handoff 类的 send_to_session）与主力电脑（get_teammate_home / move_teammate_home）可跨电脑；',
-    '其余本机。',
+    '伙伴：发现伙伴（list_agents，返回主对话 session_id，发消息用 handoff 类的 send_to_session）与主力电脑（get_teammate_home / move_teammate_home）可跨电脑；',
+    '创建（create_teammate）、删除（delete_teammate，支持本机与云端离线伙伴）、生命周期与云同步（control_teammate：暂停/恢复/重启/重试邀请/云同步开关/项目仓库）、',
+    '本机工作区迁移（teammate_workspace_migration）、资料与模型/壁纸（manage_teammate_profile）、能力/技能/关联项目（manage_teammate_capabilities）、',
+    '记忆（manage_teammate_memory）、音色（manage_teammate_voice）与消息平台渠道（manage_teammate_channels）。写删与高风险操作逐次确认。',
   ].join(''),
   groups: [
     GROUP_MESSAGE_GUIDE,
     '共用宿主云端群聊连接（群内任务可省略 group_id）。查普通任务、老对话或伙伴私聊记录请用 history。',
   ].join(''),
 };
+
+function helperLocalOnlyNotes(deps: XdtHelperMcpDeps): Partial<Record<(typeof CATEGORY_ENUM)[number], string>> {
+  const note = (scope: string) => `【仅本机】当前宿主尚不支持作为发起端${scope}（其它电脑在线也一样）；重连或升级其它电脑均无效。`;
+  return {
+    ...(deps.hostDiagnostics?.crossDeviceAvailable === false ? { cindy: note('跨电脑查询宿主诊断') } : {}),
+    ...(deps.projectManagement?.crossDeviceAvailable === false ? { control: note('跨电脑操作项目') } : {}),
+    ...(!deps.sendToRemoteSession && !deps.sendToSharedTask ? { handoff: note('在其它电脑上新建任务或向其已有任务发消息') } : {}),
+    ...(deps.history && !deps.history.remote ? { history: note('跨设备查询历史') } : {}),
+    ...(deps.hostServices?.crossDeviceAvailable === false ? { discovery: note('发现其它电脑') } : {}),
+  };
+}
 
 interface BotMessagingCallbacks {
   sendToUser?(params: { callerSessionId: string; message: string; idempotencyKey: string }): Promise<
@@ -312,6 +337,7 @@ function registerListToolsEntry(
   shared: SharedXdtHelperBundle,
   sessionCtx: XdtHelperMcpSessionCtx,
   sendToSessionScope: string,
+  localOnlyNotes: Partial<Record<string, string>>,
 ): void {
   const { registry, discoverySurface: allowedSurface, taskOptions } = shared.core;
   server.registerTool(
@@ -385,7 +411,8 @@ function registerListToolsEntry(
               categories: registry.listCategories().filter((c) => (counts[c] ?? 0) > 0).map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
-                description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + HELPER_CATEGORY_DESCRIPTIONS[c],
+                description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + (localOnlyNotes[c] ?? '') +
+                  (c === 'history' && localOnlyNotes.history ? describeHistoryCategory(false) : HELPER_CATEGORY_DESCRIPTIONS[c]),
               })),
               hint: '用 list_tools({category}) 查看某类目下的工具列表',
             }),
@@ -549,6 +576,7 @@ export interface XdtHelperMcpDeps {
   sessionToolCatalog?: SessionToolCatalogCallbacks;
   sendToSession?: SendToSessionCallback;
   sendToSessionCreateDeduplicator?: SendToSessionCreateDeduplicator;
+  sendToSessionCreateBreaker?: SendToSessionCreateBreaker;
   supportsFileHandoff?: boolean;
   sessionUrl?: (sessionId: string) => string;
   isLocalTaskDevice?: (device: string) => boolean;
@@ -567,7 +595,9 @@ export interface XdtHelperMcpDeps {
   sessionTags?: SessionTagsCallback;
   projectManagement?: ProjectManagementCallbacks;
   botMessaging?: BotMessagingCallbacks;
+  botDmThreads?: BotDmThreadCallbacks;
   botProfiles?: CreateTeammateCallbacks;
+  teammateManagement?: TeammateManagementCallbacks;
   botSkills?: BotSkillCallbacks;
   teammateProjects?: TeammateProjectsCallback;
   appSettings?: AppSettingsCallbacks;
@@ -636,14 +666,32 @@ function createXdtHelperCore(
     const defaultCategories = context.remoteHostId ? DEFAULT_REMOTE_CATEGORIES : DEFAULT_LOCAL_CATEGORIES;
     const allow = (categories: ReadonlySet<string>): HelperSurfaceAllow => ({
       categories,
-      ...(sessionId && !remoteBotOnly ? { tools: new Set(['list_agents', ...(!context.remoteHostId ? ['teammate_workspace_migration'] : [])]) } : {}),
+      ...(sessionId && !remoteBotOnly
+        ? {
+            tools: new Set([
+              'list_agents',
+              ...(!context.remoteHostId
+                ? [
+                    'create_teammate',
+                    'get_teammate_home',
+                    'move_teammate_home',
+                    'teammate_workspace_migration',
+                    ...TEAMMATE_MANAGEMENT_TOOL_NAMES,
+                  ]
+                : []),
+            ]),
+          }
+        : {}),
     });
     if (!sessionId) return allow(remoteBotOnly ? EMPTY_CATEGORIES : defaultCategories);
     if (!deps.resolveSurface) return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
     const surface = await deps.resolveSurface({ sessionId }).catch(() => 'restricted' as const);
     if (surface === 'bot' || surface === 'bot-main') {
       const categories = remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories;
-      return allow(new Set([...categories, 'bots']));
+      const botAllow = allow(new Set([...categories, 'bots']));
+      const topicsAllowed = surface === 'bot-main' && !context.hostCaller && !context.remoteHostId &&
+        await deps.botDmThreads?.canUse(context).catch(() => false);
+      return topicsAllowed ? botAllow : { ...botAllow, excludedTools: BOT_DM_THREAD_TOOLS };
     }
     if (surface === 'restricted') return NONE_ALLOW;
     return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
@@ -652,7 +700,7 @@ function createXdtHelperCore(
   const discoverySurface = async (): Promise<HelperSurfaceAllow> => {
     const allowed = await allowedSurface();
     return resolveLiziMcpSessionContext(sessionCtx).remoteHostId
-      ? { ...allowed, excludedTools: OWNER_INTERACTION_TOOL_NAMES }
+      ? { ...allowed, excludedTools: new Set([...OWNER_INTERACTION_TOOL_NAMES, ...allowed.excludedTools ?? []]) }
       : allowed;
   };
 
@@ -743,6 +791,7 @@ function createXdtHelperCore(
     registerCreateProjectTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       createProject: deps.createProject,
+      crossDeviceAvailable: deps.projectManagement?.crossDeviceAvailable,
     });
   }
   if (deps.projectManagement) {
@@ -909,6 +958,8 @@ function createXdtHelperCore(
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
       ...(deps.sendToSessionCreateDeduplicator ? { createDeduplicator: deps.sendToSessionCreateDeduplicator } : {}),
+      ...(deps.sendToSessionCreateBreaker ? { createBreaker: deps.sendToSessionCreateBreaker } : {}),
+      ...(deps.isLocalTaskDevice ? { isLocalDevice: deps.isLocalTaskDevice } : {}),
       supportsFileHandoff: deps.supportsFileHandoff,
       supportsExpiry: !!deps.sessionQueue?.readExpiredSessionInput,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
@@ -956,6 +1007,9 @@ function createXdtHelperCore(
       projects: deps.teammateProjects,
     });
   }
+  if (deps.botDmThreads) registerBotDmThreadTools(registry, deps.botDmThreads,
+    () => resolveLiziMcpSessionContext(sessionCtx),
+    deps.botDmThreads.sessionUrl ?? deps.sessionUrl ?? (id => `cindy://session/${encodeURIComponent(id)}`));
 
   if (deps.teammateHome) {
     registerTeammateHomeTools(registry, {
@@ -999,6 +1053,12 @@ function createXdtHelperCore(
       callbacks: deps.botProfiles,
     });
   }
+  if (deps.teammateManagement) {
+    registerTeammateManagementTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      callbacks: deps.teammateManagement,
+    });
+  }
   if (deps.groupChat) registerGroupChatTools(registry, deps.groupChat, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.machines) {
     registerRemoteControlRequestTool(registry, {
@@ -1014,8 +1074,16 @@ function createXdtHelperCore(
     getHostCaller: () => resolveLiziMcpSessionContext(sessionCtx).hostCaller,
     ...(deps.authorizeCall ? { authorizeCall: deps.authorizeCall } : {}),
   }, allowedSurface);
-  const invoke: typeof call = (name, args, signal) => name === 'send_to_session' && deps.withInputAttempt
-    ? deps.withInputAttempt(() => call(name, args, signal)) : call(name, args, signal);
+  const invoke: typeof call = (name, args, signal) => {
+    if (name !== 'send_to_session') return call(name, args, signal);
+    const target = args?.target_session_id;
+    const qualified = typeof target === 'string' ? parseQualifiedSessionId(target) : null;
+    const normalizedArgs = qualified && qualified.deviceId !== 'local' && deps.isLocalTaskDevice?.(qualified.deviceId)
+      ? { ...args, target_session_id: `local::${qualified.sessionId}` }
+      : args;
+    const send = () => call(name, normalizedArgs, signal);
+    return deps.withInputAttempt ? deps.withInputAttempt(send) : send();
+  };
   return { registry, allowedSurface, discoverySurface, taskOptions, call: invoke };
 }
 
@@ -1194,10 +1262,18 @@ export function createXdtHelperMcpServer(
   const shared = getSharedXdtHelperBundle(deps, Boolean(sessionCtx.remoteHostId));
   const { registry, allowedSurface, discoverySurface, call } = shared.core;
   const scopedCall: HostToolRuntime['call'] = (name, args, signal) =>
-    runWithXdtHelperSessionContext(sessionCtx, () => call(name, args, signal));
+    runWithXdtHelperSessionContext(sessionCtx, async () => {
+      if (shared.questionDefinitions.some(tool => tool.name === name)) {
+        const context = resolveLiziMcpSessionContext(sessionCtx);
+        if (context.sessionId && context.sessionInstanceId && isOrcaWorkerVendorOptions(context.vendorOptions)) {
+          return errorPayload(ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT);
+        }
+      }
+      return call(name, args, signal);
+    });
   const sendToSessionScope = sessionDeliveryScope(!!deps.sendToRemoteSession, !!deps.sendToSharedTask);
   const sendToSession = shared.sendToSession;
-  registerListToolsEntry(server, shared, sessionCtx, sendToSessionScope);
+  registerListToolsEntry(server, shared, sessionCtx, sendToSessionScope, helperLocalOnlyNotes(deps));
   registerCallToolEntry(server, scopedCall);
 
   const pi = sessionCtx.agentKind === 'pi';
@@ -1240,6 +1316,7 @@ export function createXdtHelperMcpServer(
     const allowed = pi ? undefined : await allowedSurface();
     const context = resolveLiziMcpSessionContext(sessionCtx);
     if (allowed?.categories && !allowed.categories.has('cindy')) return [];
+    if (context.agentKind === 'claude-code' && isOrcaWorkerVendorOptions(context.vendorOptions)) return [];
     return shared.questionDefinitions.flatMap((definition) => {
       const { name } = definition;
       if (!pi && (name === 'ask_user_question_async' ? !supportsAsyncQuestionTool(context)
@@ -1277,7 +1354,7 @@ export function createXdtHelperMcpServer(
 
   const callListing = (allowed: HelperSurfaceAllow): Tool => ({
     name: 'call_tool',
-    description: sendToSession && toolAllowed(allowed, sendToSession) ? TASK_DISCOVERY + D_CALL_TOOL : D_CALL_TOOL,
+    description: sendToSession && toolAllowed(allowed, sendToSession) ? taskDiscovery(!!deps.sendToRemoteSession) + D_CALL_TOOL : D_CALL_TOOL,
     inputSchema: pi ? PI_CALL_TOOL_JSON_SCHEMA : CALL_TOOL_STRICT_JSON_SCHEMA,
     ...(pi ? { execution: { taskSupport: 'forbidden' as const } } : {}),
   });

@@ -1,9 +1,15 @@
 import { imText } from './imText';
-import type {
-  AskUserQuestionItem,
-  InteractionDecision,
-  InteractionRequest,
+import {
+  hasSessionPermissionUpdates,
+  type AskUserQuestionItem,
+  type InteractionDecision,
+  type InteractionRequest,
 } from '@cindy/maker-core';
+import {
+  hasPluginInstallAlwaysAllowForge,
+  isPluginInstallAlwaysAllowForge,
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
+} from '@cindy/maker-shared/interaction';
 import {
   hasProviderShareCredentialSessionApproval,
   PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
@@ -106,16 +112,35 @@ export function buildAskAnswerDecision(
   return { kind: 'ask_user_question', answers: { [questionText]: answerText } };
 }
 
+type ImQuestionDecision = Extract<InteractionDecision, { kind: 'ask_user_question' }>;
+
+export function attributeImQuestion(decision: ImQuestionDecision, isOwner?: boolean): ImQuestionDecision;
+export function attributeImQuestion(decision: InteractionDecision, isOwner?: boolean): InteractionDecision;
+export function attributeImQuestion(decision: InteractionDecision, isOwner?: boolean): InteractionDecision {
+  return decision.kind === 'ask_user_question' && isOwner !== undefined && Object.keys(decision.answers).length
+    ? { ...decision, answeredBy: { kind: isOwner ? 'owner' : 'im_guest' } } : decision;
+}
+
 export function buildAskNoAnswerDecision(): InteractionDecision {
-  return { kind: 'ask_user_question', answers: {} };
+  return { kind: 'ask_user_question', answers: {}, dismissed: true };
 }
 
 export function buildAskAnswersDecision(answers: Record<string, string>): InteractionDecision {
   return { kind: 'ask_user_question', answers };
 }
 
-export function isOneTimePermission(request: Pick<SessionPermissionRequest, 'metadata'>): boolean {
-  return request.metadata?.permissionScope === 'once';
+export function isOneTimePermission(request: Pick<SessionPermissionRequest, 'metadata' | 'suggestions'>): boolean {
+  if (request.metadata?.permissionScope === 'once') return true;
+  if (request.metadata?.hostOwnedConfirmation === 'plugin_install') {
+    return !hasPluginInstallAlwaysAllowForge(request.suggestions);
+  }
+  return false;
+}
+
+export function isAlwaysAllowPermissionDecision(decision: InteractionDecision): boolean {
+  return decision.kind === 'permission'
+    && decision.behavior === 'allow'
+    && (hasSessionPermissionUpdates(decision) || isPluginInstallAlwaysAllowForge(decision.permissionUpdates));
 }
 
 export function buildPermissionAllowOnceDecision(): InteractionDecision {
@@ -124,9 +149,28 @@ export function buildPermissionAllowOnceDecision(): InteractionDecision {
 
 export function buildPermissionAllowAlwaysDecision(request: SessionPermissionRequest): InteractionDecision {
   if (isOneTimePermission(request)) return buildPermissionAllowOnceDecision();
+  if (request.metadata?.hostOwnedConfirmation === 'plugin_install'
+    && hasPluginInstallAlwaysAllowForge(request.suggestions)) {
+    return { kind: 'permission', behavior: 'allow', permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE] };
+  }
   if (request.metadata?.hostOwnedConfirmation === 'shared_provider_credential'
     && hasProviderShareCredentialSessionApproval(request.suggestions)) {
     return { kind: 'permission', behavior: 'allow', permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL] };
+  }
+  const acpSessionSuggestion = request.suggestions?.find(
+    (entry): entry is Record<string, unknown> =>
+      !!entry
+      && typeof entry === 'object'
+      && !Array.isArray(entry)
+      && (entry as Record<string, unknown>).type === 'acpSessionApproval'
+      && (entry as Record<string, unknown>).destination === 'session',
+  );
+  if (acpSessionSuggestion) {
+    return {
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ type: 'acpSessionApproval', destination: 'session' }],
+    };
   }
   return {
     kind: 'permission',

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { measureWorktreeSize, WorktreeSizeQueue } from '../worktreeSizeQueue';
+import { measureWorktreeSize, preferredEstimate, WorktreeSizeQueue } from '../worktreeSizeQueue';
 import { shareWorktreeProbeScan } from '../worktreeProbeDemand';
 import { WorktreeProbeCache, WorktreeProbeQueue } from '../worktreeProbeQueue';
 
@@ -114,6 +114,104 @@ describe('worktree size measurements', () => {
     expect(measure).toHaveBeenCalledExactlyOnceWith('/cold', 'before-removal', undefined, undefined);
     expect(du).toHaveBeenCalledOnce();
     expect(walk).toHaveBeenCalledOnce();
+  });
+
+  it('replaces a complete size with a newer complete one but never with a partial quick scan', () => {
+    const measured = { bytes: 90, approximate: false, measuredAt: 10 };
+    expect(preferredEstimate(measured, { bytes: 95, approximate: false, measuredAt: 20 })?.bytes).toBe(95);
+    expect(preferredEstimate(measured, { bytes: 6, approximate: true, measuredAt: 20 })).toBe(measured);
+    expect(preferredEstimate(measured, { bytes: 80, approximate: false, measuredAt: 5 })).toBe(measured);
+    expect(preferredEstimate(measured, null)).toBe(measured);
+    expect(preferredEstimate(null, { bytes: 6, approximate: true, measuredAt: 20 })?.bytes).toBe(6);
+  });
+
+  it('measures Windows with the native listing, and walks only for quick and pre-removal reads', async () => {
+    const native = vi.fn(async () => ({ bytes: 90, approximate: false }));
+    const walk = vi.fn(async () => estimate);
+    await expect(measureWorktreeSize('background', 'win32', native, walk)).resolves.toMatchObject({ bytes: 90 });
+    expect(walk).not.toHaveBeenCalled();
+    await measureWorktreeSize('quick', 'win32', native, walk);
+    await measureWorktreeSize('before-removal', 'win32', native, walk);
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(walk).toHaveBeenCalledTimes(2);
+    await expect(measureWorktreeSize('background', 'win32', async () => null, walk)).resolves.toBeNull();
+    expect(walk).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets a visible request resume an interrupted scan at once but still backs off real failures', async () => {
+    let result: typeof estimate | null = estimate;
+    let release!: () => void;
+    const measure = vi.fn((_directory: string, _mode: unknown, signal?: AbortSignal, onStart?: () => void) => {
+      onStart?.();
+      return new Promise<typeof estimate | null>(resolve => {
+        release = () => resolve(result);
+        signal?.addEventListener('abort', () => resolve(null));
+      });
+    });
+    const queue = new WorktreeSizeQueue({ identify: async name => name, measure, isBusy: () => false });
+    const read = (retry: boolean, signal = new AbortController().signal) =>
+      queue.read('/a', '/a', 'background', undefined, signal, false, undefined, undefined, retry);
+    const first = new AbortController();
+    const interrupted = read(true, first.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    first.abort();
+    await expect(interrupted).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(read(false)).resolves.toBeNull();
+    expect(measure).toHaveBeenCalledTimes(1);
+
+    result = null;
+    const failed = read(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(measure).toHaveBeenCalledTimes(2);
+    release();
+    await expect(failed).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(read(true)).resolves.toBeNull();
+    expect(measure).toHaveBeenCalledTimes(2);
+  });
+
+  it('backs off longer each time a passive scan of the same directory is interrupted', async () => {
+    let completes = false;
+    const measure = vi.fn((_directory: string, _mode: unknown, signal?: AbortSignal, onStart?: () => void) => {
+      onStart?.();
+      if (completes) return Promise.resolve(estimate);
+      return new Promise<typeof estimate | null>(resolve => { signal?.addEventListener('abort', () => resolve(null)); });
+    });
+    const queue = new WorktreeSizeQueue({ identify: async name => name, measure, isBusy: () => false });
+    const glance = async () => {
+      const view = new AbortController();
+      const read = queue.read('/a', '/a', 'background', undefined, view.signal);
+      await vi.advanceTimersByTimeAsync(0);
+      view.abort();
+      await read;
+      await vi.advanceTimersByTimeAsync(250);
+    };
+    for (let visit = 0; visit < 60; visit += 1) {
+      await glance();
+      await vi.advanceTimersByTimeAsync(9_750);
+    }
+    expect(measure.mock.calls.length).toBeLessThanOrEqual(6);
+    completes = true;
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    await expect(queue.read('/a', '/a', 'background', undefined, new AbortController().signal)).resolves.toMatchObject(estimate);
+  });
+
+  it('spaces out passive scans that run out of time instead of rescanning a huge directory every few minutes', async () => {
+    const measure = vi.fn((_directory: string, _mode: unknown, signal?: AbortSignal, onStart?: () => void) => {
+      onStart?.();
+      return new Promise<typeof estimate | null>(resolve => { signal?.addEventListener('abort', () => resolve(null)); });
+    });
+    const queue = new WorktreeSizeQueue({ identify: async name => name, measure, isBusy: () => false });
+    for (let minute = 0; minute < 120; minute += 1) {
+      const view = new AbortController();
+      const read = queue.read('/huge', '/huge', 'background', undefined, view.signal);
+      await vi.advanceTimersByTimeAsync(15_000);
+      view.abort(new DOMException('Passive scan budget used', 'TimeoutError'));
+      await read;
+      await vi.advanceTimersByTimeAsync(45_000);
+    }
+    expect(measure.mock.calls.length).toBeLessThanOrEqual(5);
   });
 
   it('bounds the shared backlog and revokes unopened work on closing a storage view', async () => {

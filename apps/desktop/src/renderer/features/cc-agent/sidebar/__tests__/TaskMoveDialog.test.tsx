@@ -93,6 +93,7 @@ beforeEach(() => {
       device('codexOnly'),
       device('broken'),
       device('phone', { platform: 'ios' }),
+      device('harmony', { platform: 'harmonyos', remoteControlEnabled: false }),
       device('local', { isSelf: true }),
     ],
   });
@@ -127,6 +128,7 @@ it('lists the other computers with the reason each one cannot take the task', as
   await waitFor(() => expect(radio('B').getAttribute('aria-checked')).toBe('true'));
   expect(screen.queryByRole('radio', { name: /^A/ })).toBeNull();
   expect(screen.queryByRole('radio', { name: /^phone/ })).toBeNull();
+  expect(screen.queryByRole('radio', { name: /^harmony/ })).toBeNull();
   await waitFor(() => expect(radio('broken').textContent).toContain('unavailable.unreachable'));
   expect(radio('offline').textContent).toContain('taskMove.dialog.unavailable.offline');
   expect(radio('noControl').textContent).toContain('taskMove.dialog.unavailable.remoteControl');
@@ -307,9 +309,26 @@ it('counts only the code changes for a computer that rebuilds the rest from the 
   ]);
 });
 
-it('keeps the dialog open with the reason when the source refuses the move', async () => {
+it('shows a capability refusal separately from offline and outdated destinations', async () => {
+  caps.broken = new Error('[PRECONDITION_FAILED] MIGRATION_PEER_REJECTED');
+  mount();
+  await waitFor(() =>
+    expect(radio('broken').textContent).toContain('taskMigration.errors.MIGRATION_PEER_REJECTED'),
+  );
+  expect((radio('broken') as HTMLButtonElement).disabled).toBe(true);
+});
+
+it.each([
+  'MIGRATION_TASK_QUEUED',
+  'MIGRATION_PEER_REJECTED',
+  'MIGRATION_RELAY_BLOCKED',
+  'MIGRATION_NO_SPACE',
+  'MIGRATION_UNSUPPORTED',
+  'MIGRATION_TARGET_UNREACHABLE',
+  'MIGRATION_OUTCOME_UNKNOWN',
+])('keeps the dialog open with the move failure %s', async (code) => {
   h.request.mockImplementation(async (deviceId: string | null, command: { action: string }) => {
-    if (command.action === 'start') throw new Error('[PRECONDITION_FAILED] MIGRATION_TASK_QUEUED');
+    if (command.action === 'start') throw new Error('[PRECONDITION_FAILED] ' + code);
     const id = deviceId ?? 'local';
     return command.action === 'move-info'
       ? { supported: true, deviceId: id, moveInfo }
@@ -318,9 +337,7 @@ it('keeps the dialog open with the reason when the source refuses the move', asy
   mount();
   await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(startButton());
-  expect((await screen.findByRole('alert')).textContent).toBe(
-    'taskMigration.errors.MIGRATION_TASK_QUEUED',
-  );
+  expect((await screen.findByRole('alert')).textContent).toBe('taskMigration.errors.' + code);
   expect(h.dismiss).not.toHaveBeenCalled();
 });
 

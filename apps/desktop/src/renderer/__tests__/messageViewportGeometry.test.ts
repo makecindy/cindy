@@ -36,6 +36,27 @@ describe('indexed message geometry', () => {
     expect(geometry.invalid).toBe(true);
   });
 
+  it('keeps the row index rebuild pending across a refresh of stale pre-commit DOM', () => {
+    const geometry = new MessageViewportGeometry();
+    const row = (key: string, height: number) => {
+      const element = document.createElement('div');
+      element.dataset.renderItemKey = key;
+      element.getBoundingClientRect = () => new DOMRect(0, 0, 400, height);
+      return element;
+    };
+    const a = row('a', 10), b = row('b', 20);
+    const items = document.createElement('div');
+    const root = document.createElement('div');
+    items.replaceChildren(a);
+    geometry.refresh(root, items, new Map());
+    expect(geometry.keys).toEqual(['a']);
+    geometry.markStructurePending();
+    items.replaceChildren(a, b);
+    geometry.refresh(root, items, new Map());
+    expect(geometry.keys).toEqual(['a', 'b']);
+    expect(geometry.rows.length).toBe(2);
+  });
+
   it('matches intersecting rows including exact boundaries, gaps and zero-height rows', () => {
     const tops: number[] = [], bottoms: number[] = [];
     let cursor = 19;

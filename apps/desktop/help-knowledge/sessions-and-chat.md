@@ -22,6 +22,7 @@ Each **session** is a persistent chat thread run by a built-in agent engine (Cla
 
 - In Claude Code, Codex, and Pi sessions, click the context ring in the composer to see how much space is left. To free up space, choose **Compact context** when available and confirm. The summary may leave out some details.
 - The button is hidden in read-only sessions and until the first usage report. Codex and Pi also hide it during a turn and in SSH sessions. In Claude Code, you can also send **`/compact`** with optional instructions about what to keep.
+- If your session uses a plugin engine on this computer, wait for the current turn to finish. Then choose **Compact context** from the context ring or send **`/compact`** on its own. During a turn, the button is hidden and the command shows **Compaction failed**. Cindy uses the engine’s own command when available. Otherwise, it continues the conversation from a summary.
 - **`/clear`** — clears the current session's conversation context in place (resets messages and state without creating or switching to a new session). The session stays in the sidebar; only its content is wiped.
 
 **Message actions (hover a message):**

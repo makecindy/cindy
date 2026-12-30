@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
 
 import { feishuEvents } from '../events.js';
 import { createFeishuScope, runInScope } from '../moduleScope.js';
@@ -192,6 +193,7 @@ afterEach(async () => {
 });
 
 beforeAll(async () => {
+  await loadFeishuSdk();
   wsClient = await import('../wsClient.js');
 });
 
@@ -454,6 +456,17 @@ describe('feishu group inbound gate', () => {
     expect(mocks.pushReplyAnchor).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['media', 'file'])('standalone %s video does not invoke a group task or fetch resources', async (messageType) => {
+    await connect();
+    const events = collectEvents();
+    const raw = groupMessage({ mentions: [] });
+    raw.message.message_type = messageType;
+    raw.message.content = JSON.stringify({ file_key: 'file_clip', file_name: 'clip.mp4' });
+    await mocks.eventHandlers['im.message.receive_v1']!(raw);
+    expect(events).toHaveLength(0);
+    expect(mocks.resolveReplyMessage).not.toHaveBeenCalled();
+  });
+
   it('routes topic mentions unchanged even when Feishu also supplies parent_id', async () => {
     await connect();
     const events = collectEvents();
@@ -461,6 +474,7 @@ describe('feishu group inbound gate', () => {
       groupMessage({ threadId: 'omt_topic7', parentId: 'om_topic_parent' }),
     );
     expect(events[0]!.senderId).toBe('g/oc_chat1/omt_topic7');
+    expect(events[0]!.feishuTopicParentId).toBe('om_topic_parent');
     expect(events[0]!.groupContextLane).toBeUndefined();
     expect(events[0]!.replyContext).toBeUndefined();
     expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_topic7', 'om_msg1', undefined);
@@ -499,6 +513,7 @@ describe('feishu group inbound gate', () => {
     expect(events).toHaveLength(1);
     expect(events[0]!.senderId).toBe(OWNER);
     expect(events[0]!.speaker).toBeUndefined();
+    expect(events[0]!.verifiedOwnerRespondentId).toBe(OWNER);
     expect(mocks.pushReplyAnchor).not.toHaveBeenCalled();
   });
 
@@ -518,6 +533,7 @@ describe('feishu group inbound gate', () => {
         await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender: STRANGER, messageId: 'om_guest_group' }));
         expect(events.map((event) => event.senderId)).toEqual([OWNER, 'g/oc_chat1']);
         expect(events[1].speaker?.isOwner).toBe(false);
+        expect(events[1].verifiedOwnerRespondentId).toBeUndefined();
       } finally {
         await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
         feishuEvents.removeAllListeners('message');

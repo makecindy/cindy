@@ -1,3 +1,4 @@
+import type { OrcaWorkerFormValue } from './orcaTeam';
 import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { MobileAuthOwnerGeneration } from "@/auth/authOwnerGeneration";
@@ -68,6 +69,7 @@ export interface NewSessionCreationPreparationInput {
   authOwnerAtCreate: MobileAuthOwnerGeneration;
   worktreeAccountId: string;
   creatingWorktree: boolean;
+  collabDraft?: OrcaWorkerFormValue | null;
   allowDialogueRecovery?: boolean;
   requiresModelRouteResolution?: boolean;
   worktreeIntent: WorktreeCreateIntentSnapshot;
@@ -220,6 +222,7 @@ export async function reserveNewSessionCreation(
       uploads: [],
       creation: {
         draft: effectiveDraft,
+        ...(input.collabDraft ? { collabDraft: input.collabDraft } : {}),
         deviceName: selectedDeviceName,
         ...(keepEditable ? { editReady: true } : {}),
         ...(creatingWorktree

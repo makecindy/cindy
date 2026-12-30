@@ -1,4 +1,8 @@
-import { validateAdditionalSettingsOverrides } from '../shared/settingsEditableCatalog.js';
+import {
+  ANALYTICS_DEV_REPORTING_ENV, analyticsConsentGranted, applyAnalyticsSetting, createAnalyticsPreferenceStore, DEFAULTS,
+  isAnalyticsReportingBuild, MAX_SETTINGS_BYTES, normalize, type AnalyticsSettings,
+} from './analyticsPreferenceStoreCore.js';
+export type { AnalyticsSettings } from './analyticsPreferenceStoreCore.js';
 
 import { app } from 'electron';
 import fs from 'node:fs';
@@ -7,7 +11,6 @@ import { resolveAttachedServiceProfile } from './attachedClientDataCore.js';
 
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
 import {
-  createOverrideSettingsFile,
   type OverrideSettingsState,
 } from './maker-host/override-settings-file.js';
 
@@ -15,7 +18,6 @@ import { inspectSettingsFile } from './maker-host/settings-inspection.js';
 import { readBoundedFileNoFollowSync } from './utils/readBoundedFile.js';
 
 const log = desktopMakerLogger.child('analytics-settings-store');
-const MAX_SETTINGS_BYTES = 64 * 1024;
 
 export function inspectAnalyticsSettings() {
   return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, maxBytes: MAX_SETTINGS_BYTES,
@@ -25,53 +27,15 @@ export function inspectAnalyticsSettings() {
   });
 }
 
-export interface AnalyticsSettings {
-  privacyConsentAccepted: boolean;
-  analyticsEnabled: boolean;
-  legacyConsentMigrationClosed: boolean;
-}
-
-const DEFAULTS: AnalyticsSettings = {
-  privacyConsentAccepted: false,
-  analyticsEnabled: true,
-  legacyConsentMigrationClosed: false,
-};
-
 function settingsFilePath(): string {
   return path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'analytics-settings.json');
 }
 
-function normalize(raw: unknown): AnalyticsSettings {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
-  const r = raw as Record<string, unknown>;
-  return {
-    privacyConsentAccepted:
-      typeof r.privacyConsentAccepted === 'boolean'
-        ? r.privacyConsentAccepted
-        : DEFAULTS.privacyConsentAccepted,
-    analyticsEnabled:
-      typeof r.analyticsEnabled === 'boolean' ? r.analyticsEnabled : DEFAULTS.analyticsEnabled,
-    legacyConsentMigrationClosed:
-      typeof r.legacyConsentMigrationClosed === 'boolean'
-        ? r.legacyConsentMigrationClosed
-        : DEFAULTS.legacyConsentMigrationClosed,
-  };
-}
-
-const store = createOverrideSettingsFile<AnalyticsSettings>({
-  preserveUnreadableFile: 'until-write',
-  maxBytes: MAX_SETTINGS_BYTES,
-  logReadErrorDetails: false,
-  validateOverrides: raw => validateAdditionalSettingsOverrides('privacy', raw),
-  filePath: settingsFilePath,
-  defaults: DEFAULTS,
-  normalize,
-  log,
-  label: 'analytics',
-});
+const store = createAnalyticsPreferenceStore(settingsFilePath, log);
 
 type RecordProbe = 'none' | 'valid' | 'invalid';
 let recordProbe: RecordProbe | null = null;
+let lastRefreshInvalid = false;
 
 const BOOLEAN_FIELDS = [
   'privacyConsentAccepted',
@@ -86,8 +50,12 @@ function parseAnalyticsRecord(fileContent: string): Record<string, unknown> | nu
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  const obj = parsed as Record<string, unknown>;
+  return analyticsRecord(parsed);
+}
+
+function analyticsRecord(raw: unknown): Readonly<Record<string, unknown>> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
   if (Object.keys(obj).length === 0) return null;
   for (const field of BOOLEAN_FIELDS) {
     if (field in obj && typeof obj[field] !== 'boolean') return null;
@@ -133,6 +101,7 @@ function probeRecordOnce(): RecordProbe {
 
 function refreshProbeAfterWrite(): void {
   recordProbe = store.readState().isCustomized ? 'valid' : 'none';
+  lastRefreshInvalid = false;
 }
 
 export function isAnalyticsConsentRecordReadable(): boolean {
@@ -147,7 +116,15 @@ export function readAnalyticsSettings(): AnalyticsSettings {
 
 export function refreshAnalyticsSettingsFromDisk(): void {
   probeRecordOnce();
+  lastRefreshInvalid = probeSettingsFileNow() === 'invalid';
   store.invalidateIfChanged();
+}
+
+export function acknowledgeConsent(): void {
+  store.invalidateIfChanged();
+  recordProbe = probeSettingsFileNow();
+  lastRefreshInvalid = recordProbe === 'invalid';
+  if (recordProbe !== 'valid' || !store.read().privacyConsentAccepted) throw new Error('Consent receipt unavailable');
 }
 
 export function readAnalyticsSettingsState(): OverrideSettingsState<AnalyticsSettings> {
@@ -155,13 +132,13 @@ export function readAnalyticsSettingsState(): OverrideSettingsState<AnalyticsSet
   return store.readState();
 }
 
-const DEV_REPORTING_ENV = 'XDT_TAPDB_DEV';
+const DEV_REPORTING_ENV = ANALYTICS_DEV_REPORTING_ENV;
 
 let buildGateLogged = false;
 
-function isReportingBuild(): boolean {
+export function isReportingBuild(): boolean {
   if (app.isPackaged === true) return true;
-  const devOptIn = process.env[DEV_REPORTING_ENV] === '1';
+  const devOptIn = isAnalyticsReportingBuild(false, process.env);
   if (!buildGateLogged) {
     buildGateLogged = true;
     log.info('analytics build gate evaluated', { packaged: false, devOptIn });
@@ -170,10 +147,15 @@ function isReportingBuild(): boolean {
 }
 
 export function isAnalyticsAllowed(): boolean {
-  probeRecordOnce();
+  if (probeRecordOnce() === 'invalid' || lastRefreshInvalid) return false;
   if (!isReportingBuild()) return false;
-  const value = store.read();
-  return value.privacyConsentAccepted && value.analyticsEnabled;
+  return analyticsConsentGranted(store.read());
+}
+
+export function isAnalyticsAllowedInMemory(): boolean {
+  if (recordProbe !== 'valid' || lastRefreshInvalid || !isReportingBuild()) return false;
+  const record = analyticsRecord(store.readCachedOverrides());
+  return record?.privacyConsentAccepted === true && (record.analyticsEnabled ?? DEFAULTS.analyticsEnabled) === true;
 }
 
 export function readCompanyTokenReportingPreference(): boolean | null {
@@ -242,6 +224,7 @@ export function clearAnalyticsEnabledOverride(): AnalyticsSettings {
 export function resetAnalyticsSettings(): AnalyticsSettings {
   const value = store.reset();
   recordProbe = 'none';
+  lastRefreshInvalid = false;
   return value;
 }
 
@@ -253,6 +236,7 @@ export const __testing = {
   classifyAnalyticsContent,
   resetProbe(): void {
     recordProbe = null;
+    lastRefreshInvalid = false;
   },
   probe: () => recordProbe,
 };
@@ -260,12 +244,6 @@ export const __testing = {
 export function getAnalyticsSettingsStore() { return store; }
 
 export async function applyHandedOffSetting(action: 'accept' | 'reset' | 'enable' | 'disable', check: () => void) {
-  await store.updateAtomic(current => {
-    check();
-    if (action !== 'accept') return { analyticsEnabled: action === 'reset' ? DEFAULTS.analyticsEnabled : action === 'enable' };
-    if (current.value.privacyConsentAccepted) return null;
-    return isAnalyticsConsentRecordReadable() ? { privacyConsentAccepted: true }
-      : { privacyConsentAccepted: true, analyticsEnabled: false };
-  }, { preserveDefaults: action !== 'reset', assertWritable: check });
+  await applyAnalyticsSetting(store, isAnalyticsConsentRecordReadable, action, check);
   refreshProbeAfterWrite();
 }

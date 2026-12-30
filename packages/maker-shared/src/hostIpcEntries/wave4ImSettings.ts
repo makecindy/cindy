@@ -8,7 +8,7 @@ const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object',
 const text = { type: 'string', nonBlank: true, maxLength: 512 } as const;
 const flag = { type: 'boolean' } as const;
 const config = object({ token: text, ownerUserId: { ...text, maxLength: 20 } });
-const provider = { type: 'string', enum: ['telegram', 'x', 'feishu', 'discord'] } as const;
+const provider = { type: 'string', enum: ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] } as const;
 const bot = { ...text, nullable: true };
 const team = object({ teamId: text });
 
@@ -32,7 +32,7 @@ const discordResult = object({
     object({ kind: choice('idle', 'connecting', 'connected', 'conflict', 'offline'), appId: optional(string) }),
     object({ ...discordError.properties, appId: optional(string) }),
   ] },
-  ownerUserId: nullable, lifecycleAnnouncement: { ...flag, literal: false }, saveErrorStatus: optional(discordError),
+  ownerUserId: nullable, lifecycleAnnouncement: flag, saveErrorStatus: optional(discordError),
 });
 const connection = choice('disabled', 'connecting', 'connected', 'standby', 'error');
 const bindingStates = ['none', 'pending', 'confirmed', 'denied', 'expired', 'failed', 'revoked'];
@@ -52,19 +52,24 @@ const lane = object({
   companionBotId: optional(nullable), enabled: flag, url: string, status: connection, lastError: nullable,
   available: flag, capabilityPending: flag, behaviorAvailable: optional(flag), binding: { ...binding, nullable: true },
   bindings: optional(list(binding)), multiBindAvailable: optional(flag), defaultWorkspace: nullable,
+  feishuGroupSettingsAvailable: optional(flag),
+  feishuGroupSettings: optional({ type: 'record', values: object({
+    requireMention: flag, alwaysUseThread: flag, overrides: { type: 'record', values: choice('origin', 'thread') },
+  }) }),
 });
 const slackUser = { slackUserName: nullable, teamName: nullable };
 const pending = { message: nullable, authorizeUrl: nullable, reason: nullable, installUrl: nullable };
-const hookResult = object({ hook: object({
+export const hookResult = object({ hook: object({
   enabled: flag, companionBotId: optional(nullable), lifecycleAnnouncement: flag, url: string,
-  workspaces: { type: 'record', values: string }, status: connection, lastError: nullable,
+  workspaces: { type: 'record', values: string }, removedProjects: optional({ type: 'record', values: string }), status: connection, lastError: nullable,
   binding: { ...object({ state: choice(...bindingStates), slackUserId: nullable, ...slackUser, ...pending }), nullable: true },
   bindings: list(object({ ...slackUser, teamId: string, slackUserId: string, displaced: flag, communicationsEnabled: optional(flag) })),
   pendingBind: { ...object({
     purpose: optional(choice('communications')), state: choice('pending', 'denied', 'expired', 'failed'), ...pending,
     teamId: nullable, intent: choice('add', 'rebind'),
   }), nullable: true },
-  serverMultiTeam: flag, serverSlackCommunications: optional(flag), telegram: lane, x: lane, feishu: lane, discord: lane,
+  serverMultiTeam: flag, serverSlackCommunications: optional(flag), telegram: lane, x: lane, feishu: lane, discord: lane, wecom: lane,
+  dingtalk: lane,
 }) });
 
 export const WAVE4_IM_SETTINGS_IPC = [
@@ -77,6 +82,7 @@ export const WAVE4_IM_SETTINGS_IPC = [
   { ...local, channel: 'maker:hook-control:get', result: hookResult, access: 'read', params: [] },
   { ...local, channel: 'maker:hook-control:provider-bind-revoke', result: hookResult, params: [object({ provider, bindingId: { ...text, optional: true } })] },
   { ...local, channel: 'maker:hook-control:rebind-team', result: hookResult, params: [team] },
+  { ...local, channel: 'maker:hook-control:remove-project', result: hookResult, params: [object({ directory: { ...text, maxLength: 32768 } })] },
   { ...local, channel: 'maker:hook-control:revoke-team', result: hookResult, params: [team] },
   { ...local, channel: 'maker:hook-control:set-enabled', result: hookResult, params: [object({ enabled: flag })] },
   { ...local, channel: 'maker:hook-control:set-provider-companion', result: hookResult, params: [object({

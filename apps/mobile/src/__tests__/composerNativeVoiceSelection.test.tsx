@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { act, createElement, createRef, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ComposerNativeInput } from '@/session/ComposerNativeInput.ios';
 import type { ComposerRichInputHandle, ComposerRichInputProps } from '@/session/ComposerRichInput';
-import type { ComposerDocument } from '@/session/composerDocument';
+import { appendComposerNode, type ComposerDocument } from '@/session/composerDocument';
 
-const bridge = vi.hoisted(() => ({ props: {} as any, caretPosition: false, setDocument: vi.fn(), writeImage: vi.fn(), deleteImage: vi.fn() }));
+const bridge = vi.hoisted(() => ({ props: {} as any, setDocument: vi.fn(), writeImage: vi.fn(), deleteImage: vi.fn() }));
 vi.mock('expo', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
-    requireOptionalNativeModule: () => ({ get caretPosition() { return bridge.caretPosition; } }),
+    requireOptionalNativeModule: () => ({}),
     requireNativeView: () => forwardRef((props, ref) => {
       bridge.props = props;
       useImperativeHandle(ref, () => ({ setDocument: bridge.setDocument }));
@@ -28,7 +30,7 @@ vi.mock('expo-file-system/legacy', () => ({ EncodingType: { Base64: 'base64' }, 
 
 const cleanups: Array<() => void> = [];
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-afterEach(() => { cleanups.splice(0).forEach((cleanup) => cleanup()); vi.clearAllMocks(); bridge.caretPosition = false; });
+afterEach(() => { cleanups.splice(0).forEach((cleanup) => cleanup()); vi.clearAllMocks(); });
 function mount(text: string, initialProps: Partial<ComposerRichInputProps> = {}) {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -44,6 +46,40 @@ function mount(text: string, initialProps: Partial<ComposerRichInputProps> = {})
   cleanups.push(() => act(() => root.unmount()));
   return { input: ref, render };
 }
+
+function runSessionQuoteEffect(bindings: Record<string, unknown>) {
+  const page = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let effect: ts.Expression | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && node.expression.getText(page) === 'useEffect'
+      && node.arguments[1]?.getText(page) === '[applyComposerDocument, composerDraftHydrated, quotes, sessionId]') effect = node.arguments[0];
+    ts.forEachChild(node, visit);
+  };
+  visit(page);
+  if (!effect) throw new Error('Missing session quote effect');
+  const code = ts.transpileModule(`const effect = ${effect.getText(page)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  new Function(...Object.keys(bindings), `${code}\neffect();`)(...Object.values(bindings));
+}
+
+it.each<{ draft: ComposerDocument['nodes']; end: number }>([
+  { draft: [{ type: 'text', text: '帮我看看' }], end: 5 },
+  { draft: [{ type: 'quote', quote: { text: '第一段' } }], end: 2 },
+])('puts the caret after selected text added to a draft without raising the keyboard ($end)', ({ draft, end }) => {
+  const { input, render } = mount('');
+  const document: ComposerDocument = { version: 1, nodes: draft };
+  render('', [], { document });
+  const applied = vi.fn();
+  runSessionQuoteEffect({
+    appendComposerNode, applyComposerDocument: applied, clearQuotes: vi.fn(), composerDocumentRef: { current: document },
+    composerDraftHydrated: true, composerInputRef: input, messageEditingRef: { current: null }, queueEditingRef: { current: null },
+    quotes: [{ text: '选中的内容' }], sessionId: 's1',
+  });
+  const next = applied.mock.calls[0]![0] as ComposerDocument;
+  expect(next.nodes).toEqual([...draft, { type: 'quote', quote: { text: '选中的内容' } }]);
+  expect(bridge.setDocument).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ nodes: next.nodes.map((node) => expect.objectContaining({ node })) }), end, false,
+  );
+});
 
 it('keeps the final dictated caret across render and stale native selection echoes', () => {
   const { input, render } = mount('第一句');
@@ -129,25 +165,13 @@ it('hands native the dictation insertion point so it can scroll to new text', ()
   expect(bridge.props.document.caret).toBeUndefined();
 });
 
-it('opts into UIKit caret geometry on supported shells and never forwards hidden or stale positions', () => {
-  const onCaretPosition = vi.fn();
-  const { render } = mount('hello', { onCaretPosition });
-  expect(bridge.props).not.toHaveProperty('trackCaretPosition');
-
-  bridge.caretPosition = true;
-  const document = render('hello');
-  expect(bridge.props.trackCaretPosition).toBe(true);
-  const caret = { x: 38, y: 240 };
-  bridge.props.onDocumentChange({ nativeEvent: { document, revision: 2 } });
-  bridge.props.onSelectionChange({ nativeEvent: { start: 1, end: 1, revision: 1, caret, typing: true } });
-  expect(onCaretPosition).not.toHaveBeenCalled();
-  bridge.props.onSelectionChange({ nativeEvent: { start: 2, end: 2, revision: 2, caret, typing: true } });
-  expect(onCaretPosition).toHaveBeenCalledExactlyOnceWith(caret, true);
-
-  render('hello', [], { onCaretPosition, caretHidden: true });
-  expect(bridge.props.trackCaretPosition).toBe(false);
-  bridge.props.onSelectionChange({ nativeEvent: { start: 2, end: 2, revision: 2, caret, typing: true } });
-  expect(onCaretPosition).toHaveBeenCalledTimes(1);
+it('ignores late selection events from before a document edit', () => {
+  const { input, render } = mount('hello');
+  const document = render('hello!');
+  act(() => bridge.props.onDocumentChange({ nativeEvent: { document, revision: 2 } }));
+  bridge.props.onSelectionChange({ nativeEvent: { start: 2, end: 4, revision: 2 } });
+  bridge.props.onSelectionChange({ nativeEvent: { start: 1, end: 1, revision: 1 } });
+  expect(input.current!.getSelection('hello!')).toEqual({ start: 2, end: 4, atomRange: { start: 0, end: 0 } });
 });
 
 it('reuses the native payload for a height-only change but updates its revision on edits', () => {
@@ -161,4 +185,13 @@ it('reuses the native payload for a height-only change but updates its revision 
   render('', [], { document, height: 75 });
   expect(bridge.props.document.ack).toBe(2);
   expect(bridge.props.document.nodes[0].node.text).toBe('sample');
+});
+
+it('passes the tap round only with the traced voice edit', () => {
+  const { input, render } = mount('');
+  const document = render('abc');
+  input.current!.applyDocumentAndFocusSelection(document, 2, { showKeyboardIf: () => true, voiceKeyboardRound: 'ios-tap-4' });
+  expect(bridge.setDocument).toHaveBeenLastCalledWith(expect.objectContaining({ voiceKeyboardRound: 'ios-tap-4' }), 2, true);
+  input.current!.applyDocumentAndFocusSelection(document, 1);
+  expect(bridge.setDocument).toHaveBeenLastCalledWith(expect.not.objectContaining({ voiceKeyboardRound: expect.anything() }), 1, true);
 });

@@ -1,6 +1,6 @@
 import { assertRegionalDelivery, type RegionalIdentity } from '../../../../desktop/src/main/im/regionalOwnershipCore.js';
 import type { DomesticRuntimeLease } from '../../../../desktop/src/main/im/domesticImOwnershipCore.js';
-import type { createRequestDocumentRegistry } from '../../assembly/request-document.js';
+import type { createRequestDocumentRegistry, DocumentRegistration } from '../../assembly/request-document.js';
 import { createDomesticImSources, type DomesticImSources } from '../im-domestic-sources.js';
 import { assertHostTaskOwner } from '../provisional-session-commit.js';
 import type { createImRegionalHandover } from './imRegionalHandover.js';
@@ -18,6 +18,7 @@ export interface RegionalControllerPorts extends Omit<DomesticImSources, 'slots'
   isPackaged: boolean;
   captureDocument: ReturnType<typeof createRequestDocumentRegistry>['capture'];
   sendToDocument: SendToDocument;
+  canSendToDocument?(registration: DocumentRegistration, channel: string): boolean;
 }
 
 function retired(): never { throw new Error('[PRECONDITION_FAILED] Regional IM controller unavailable'); }
@@ -85,6 +86,7 @@ export function createImRegionalControllers(ports: RegionalControllerPorts) {
     broadcast: retired,
     regional: {
       push, isPackaged: ports.isPackaged,
+      canSendToDocument: ports.canSendToDocument,
       captureDocument(ctx) {
         write();
         if (!ready || ctx.nativeHostInstance !== instance) retired();

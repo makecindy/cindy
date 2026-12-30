@@ -10,6 +10,7 @@ export function projectScheduleSidebarIndex(
   const next = new Map<string, AutomationScheduleSessionInfo>();
   const activeFailures = activeScheduleFailures(runs.map((run) => ({ ...run, id: run.runId })));
   const latestUnreadFailedFiredAt = new Map<string, number>();
+  const failedScheduleIdsBySession = new Map<string, Set<string>>();
   for (const run of runs) {
     if (!run.sessionId) continue;
     const existing = next.get(run.sessionId);
@@ -20,6 +21,9 @@ export function projectScheduleSidebarIndex(
     if (isRunUnread) unreadRunIds.push(run.runId);
     let latestFailedRun = existing?.latestFailedRun;
     if (activeFailures.has(run.runId)) {
+      const failedIds = failedScheduleIdsBySession.get(run.sessionId) ?? new Set<string>();
+      failedIds.add(run.scheduleId);
+      failedScheduleIdsBySession.set(run.sessionId, failedIds);
       const candidate = {
         runId: run.runId, firedAt: run.firedAt ?? 0, scheduleId: run.scheduleId,
         ...(run.scheduleStatus ? { scheduleStatus: run.scheduleStatus } : {}),
@@ -47,6 +51,7 @@ export function projectScheduleSidebarIndex(
         latestUnreadFailedRunId = run.runId;
       }
     }
+    const failedScheduleIds = failedScheduleIdsBySession.get(run.sessionId);
     next.set(run.sessionId, {
       scheduleId: run.scheduleId,
       scheduleName: run.scheduleName,
@@ -58,6 +63,7 @@ export function projectScheduleSidebarIndex(
       ...(run.canSwitchPluginEngine && { canSwitchPluginEngine: true }),
       unreadRunIds,
       unreadFailedRunIds,
+      ...(failedScheduleIds?.size ? { failedScheduleIds: [...failedScheduleIds].sort() } : {}),
       latestUnreadFailedRunId,
       latestFailedRun,
       hasFailedRun: !!latestFailedRun,

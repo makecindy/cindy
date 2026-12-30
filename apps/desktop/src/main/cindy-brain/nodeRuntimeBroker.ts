@@ -10,8 +10,10 @@ import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/erro
 import { bindDeviceAuthorizationTarget, bindPluginAuthorizationTarget } from '../plugin-oauth/targetPolicy.js';
 
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { resolvePluginProcessCwd } from './nodeRuntimeProcessAdapter.js';
 
 
 import type {
@@ -32,6 +34,7 @@ import {
   isGhostNodeMcpReservedMethod,
   parseGhostNodeChildToHostMessage,
 } from '../../shared/ghost.js';
+import { formatOauthReconnectSuggestion } from './ghostOauthReconnectHints.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
 import {
   GHOST_HARNESS_ACCOUNT_DIR_ARG,
@@ -158,7 +161,7 @@ export interface GhostNodeRuntimeBrokerDeps {
   networkRequest?: (ghostId: string, payload: Record<string, unknown>) => Promise<unknown>;
   secretSaved?: (ghostId: string, secretKey: string) => boolean;
   resolveOauthSecret?: (ghostId: string, secretKey: string, accountId?: string) => Promise<
-    { ok: true; accessToken: string } | { ok: false; error: string }
+    { ok: true; accessToken: string } | { ok: false; error: string; reauthorizationSuggested?: true; reused?: true }
   >;
   spawnProcess: (entryPath: string, cwd: string, ghostId: string, inheritEnv?: boolean) => NodeWorkerProcess;
   spawnChildProcess: (
@@ -312,6 +315,7 @@ interface HarnessProcEntry {
   proc: NodeWorkerProcess;
   hardKillTimer: NodeJS.Timeout | null;
   stopping: boolean;
+  ready?: boolean;
 }
 
 const HARNESS_STDERR_LOG_CAP = 64 * 1024;
@@ -478,6 +482,40 @@ function clearHostSecrets(secrets: Record<string, string> | undefined): void {
   for (const key of Object.keys(secrets)) secrets[key] = '';
 }
 
+function normalizeDirForComparison(dir: string): string {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
+function isSameOrInsideDir(candidate: string, root: string): boolean {
+  const rel = path.relative(root, candidate);
+  return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
+export function resolvePluginChildCwd(
+  candidate: string | undefined,
+  disallowedRoot?: string,
+): string {
+  if (typeof candidate !== 'string' || !candidate.trim() || candidate.includes('\0') || !path.isAbsolute(candidate)) {
+    return resolvePluginProcessCwd();
+  }
+  try {
+    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory()) {
+      fs.accessSync(candidate, process.platform === 'win32' ? fs.constants.R_OK : fs.constants.R_OK | fs.constants.X_OK);
+      if (disallowedRoot && isSameOrInsideDir(normalizeDirForComparison(candidate), normalizeDirForComparison(disallowedRoot))) {
+        return resolvePluginProcessCwd();
+      }
+      return candidate;
+    }
+  } catch {
+    return resolvePluginProcessCwd();
+  }
+  return resolvePluginProcessCwd();
+}
+
 export class GhostNodeRuntimeBroker {
   private readonly secretInputCalls = new Set<string>();
   private readonly workers = new Map<string, WorkerEntry>();
@@ -583,6 +621,31 @@ export class GhostNodeRuntimeBroker {
     return false;
   }
 
+  maintenanceActiveCount(): number {
+    let count = this.startingWorkers.size + this.secretInputCalls.size;
+    for (const children of this.startingChildren.values()) {
+      count += children.size;
+    }
+    const idleProcs = new Set<NodeWorkerProcess>();
+    for (const entry of this.workers.values()) {
+      const busy = entry.pending.size + entry.hostToolRequests + entry.networkRequests
+        + (entry.startupPhase ? 1 : 0) + (entry.stopping || entry.stoppingStartedAt !== undefined ? 1 : 0);
+      count += busy;
+      if (busy === 0) idleProcs.add(entry.child);
+    }
+    for (const entries of this.harnessProcesses.values()) {
+      for (const entry of entries) {
+        if (entry.ready && !entry.stopping) idleProcs.add(entry.proc);
+      }
+    }
+    for (const processes of this.liveProcesses.values()) {
+      for (const proc of processes) {
+        if (!idleProcs.has(proc)) count += 1;
+      }
+    }
+    return count;
+  }
+
   private hasDifferentWorkerInstall(ghostId: string, identity: string): boolean {
     return [...this.workers.values()].some(entry =>
       GhostNodeRuntimeBroker.instanceId(entry.ghost) === ghostId && entry.installIdentity !== identity);
@@ -622,7 +685,7 @@ export class GhostNodeRuntimeBroker {
   async handleRequest(
     ghostId: string,
     payload: unknown,
-    options?: { recordActivity?: boolean; usageFeedback?: UsageRpcFeedback },
+    options?: { recordActivity?: boolean; usageFeedback?: UsageRpcFeedback; onDispatched?: (ghost: InstalledGhost) => void },
   ): Promise<GhostPipeNodeResult> {
     const recordActivity = options?.recordActivity !== false;
     const ghost = this.deps.getGhost(ghostId);
@@ -819,7 +882,8 @@ export class GhostNodeRuntimeBroker {
               clearHostSecrets(hostSecrets);
               if (resolved.error === 'HOST_INJECTION_REQUIRED') return errorResult('HOST_INJECTION_REQUIRED', 'Use cindy.fetch for reused accounts');
               if (resolved.error === 'NETWORK') return errorResult('INTERNAL', 'OAuth 令牌刷新网络连接失败或超时，请检查网络或代理后重试');
-              if (resolved.error === 'REFRESH_FAILED') return errorResult('INTERNAL', 'OAuth 令牌暂时刷新失败，请稍后重试');
+              if (resolved.error === 'REFRESH_FAILED') return errorResult('INTERNAL', resolved.reauthorizationSuggested
+                ? formatOauthReconnectSuggestion(resolved.reused === true) : 'OAuth 令牌暂时刷新失败，请稍后重试');
               return errorResult('PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权');
             }
             value = resolved.accessToken;
@@ -905,6 +969,7 @@ export class GhostNodeRuntimeBroker {
         signal ? request.callId as string : undefined,
         secretInputCompleted,
         options?.usageFeedback,
+        options?.onDispatched ? () => options.onDispatched?.(ghost) : undefined,
       );
       if (hostSecrets) {
         clearHostSecrets(hostSecrets);
@@ -1301,7 +1366,7 @@ export class GhostNodeRuntimeBroker {
     try {
       proc = this.deps.spawnChildProcess(
         entryPath,
-        root,
+        resolvePluginProcessCwd(),
         ghostId,
         message.args ?? [],
         entry.ghost.manifest.node?.inheritEnv === true,
@@ -1514,6 +1579,7 @@ export class GhostNodeRuntimeBroker {
       guestWorkspace?: boolean;
       hostToolsOnly?: boolean;
       accountDir?: string;
+      workingDir?: string;
       hostModelProxy?: import('./pluginHarnesses.js').PluginHarnessHostModelProxyConfig;
     },
   ): Promise<NodeWorkerProcess> {
@@ -1645,7 +1711,10 @@ export class GhostNodeRuntimeBroker {
         ...(hostModelProxy.maxOutputTokens !== undefined
           ? { [GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV]: String(hostModelProxy.maxOutputTokens) } : {}),
       } : {};
-      proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
+      const harnessCwd = isLocalWorkspace && !options?.hostToolsOnly
+        ? resolvePluginChildCwd(options?.workingDir, resolved.root)
+        : resolvePluginProcessCwd();
+      proc = this.deps.spawnChildProcess(resolved.entryPath, harnessCwd, ghostId, entryArgs,
         ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv, hostModelEnv);
     } catch (error) {
       if (openingGeneration.reason === 'plugin-update') {
@@ -1714,6 +1783,7 @@ export class GhostNodeRuntimeBroker {
         },
       });
     }
+    entry.ready = true;
     this.deps.log?.info('ghost harness spawned', { ghostId, harnessId, pid: proc.pid });
     return proc;
   }
@@ -2537,6 +2607,7 @@ export class GhostNodeRuntimeBroker {
     callId?: string,
     secretInputCompleted = false,
     usageFeedback?: UsageRpcFeedback,
+    onDispatched?: () => void,
   ): Promise<unknown> {
     this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), ownerScopeSnapshot);
     if (signal?.aborted) return Promise.reject(new NodeRpcError('cancelled', 'The tool call was cancelled'));
@@ -2602,6 +2673,7 @@ export class GhostNodeRuntimeBroker {
               } }
             : {}),
         });
+        try { onDispatched?.(); } catch { }
       } catch (error) {
         entry.pending.delete(id);
         this.clearTimer(pending.timer);

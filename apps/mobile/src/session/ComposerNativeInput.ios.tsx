@@ -11,6 +11,7 @@ import type {
 } from "./ComposerRichInput";
 import {
   composerDocumentProjectedText,
+  emptyComposerDocument,
   parseStoredComposerDocument,
   type ComposerDocument,
   type ComposerNode,
@@ -24,12 +25,17 @@ import { composerNodesForBoundedPlainTextPaste } from "./composerPaste";
 import { COMPOSER_PASTED_IMAGE_FILE_PREFIX } from "./pastedImageAttachment";
 import { useIosKeyboardFocusRecovery } from "./useIosKeyboardFocusRecovery";
 
-type Payload = { ack: number; nodes: ReturnType<typeof nativeComposerNodes>; caret?: number };
+type Payload = { ack: number; nodes: ReturnType<typeof nativeComposerNodes>; caret?: number; voiceKeyboardRound?: string };
 type NativeHandle = {
   resolveLink(href: string, semantic: object): Promise<void>;
   focus(): Promise<void>;
   blur(): Promise<void>;
   setDocument(document: Payload, offset: number, focus: boolean): Promise<void>;
+  detachDraftForSend(text: string, expectedRevision: number): Promise<number | null>;
+  detachDraftAfterEdits(text: string, expectedRevision: number): Promise<{
+    document: unknown;
+    revision: number;
+  } | null>;
   insertNodes(
     nodes: Payload["nodes"],
     revision: number,
@@ -51,10 +57,9 @@ type Props = ViewProps & {
   inputLabel: string;
   inputHint: string;
   inputID?: string;
-  trackCaretPosition?: boolean;
   onDocumentChange(event: Event<{ document: unknown; revision: number }>): void;
   onSelectionChange(
-    event: Event<{ start: number; end: number; revision: number; caret?: { x: number; y: number }; typing?: boolean }>,
+    event: Event<{ start: number; end: number; revision: number }>,
   ): void;
   onFocusChange(event: Event<{ focused: boolean }>): void;
   onContentHeight(event: Event<{ height: number }>): void;
@@ -71,10 +76,13 @@ type Props = ViewProps & {
 };
 const nativeComposerModule = requireOptionalNativeModule<{
   available?: boolean;
+  interruptedKeyboardRecovery?: boolean;
   keyboardRecovery?: boolean;
-  caretPosition?: boolean;
+  detachDraftForSend?: boolean;
+  detachDraftAfterEdits?: boolean;
 }>("CindyComposer");
 export const nativeComposerAvailable = !!nativeComposerModule;
+export const nativeComposerEarlyEditsAvailable = nativeComposerModule?.detachDraftAfterEdits === true;
 const nativeKeyboardRecoveryAvailable =
   nativeComposerModule?.keyboardRecovery === true;
 const NativeInput = nativeComposerAvailable
@@ -94,10 +102,13 @@ export const ComposerNativeInput = forwardRef<
   const rememberedSelection = useRef<{ draft: string; start: number; end: number } | null>(null);
   const mounted = useRef(true);
   const pendingImages = useRef(new Set<string>());
+  const onChangeDocumentRef = useRef(props.onChangeDocument);
+  onChangeDocumentRef.current = props.onChangeDocument;
   const onBlurRef = useRef(props.onBlur);
   onBlurRef.current = props.onBlur;
   const keyboardRecovery = useIosKeyboardFocusRecovery({
-    enabled: !nativeKeyboardRecoveryAvailable,
+    enabled: nativeComposerModule?.interruptedKeyboardRecovery !== true,
+    nativeHandlesHide: nativeKeyboardRecoveryAvailable,
     editable: props.editable !== false,
     blur: () => { void native.current?.blur(); },
     focus: () => { void native.current?.focus(); },
@@ -124,6 +135,41 @@ export const ComposerNativeInput = forwardRef<
     };
   }, []);
   useImperativeHandle(ref, () => ({
+    ...(nativeComposerEarlyEditsAvailable ? {
+      captureDraftDetachForSend(expected: ComposerDocument) {
+        const editor = native.current;
+        const expectedRevision = revision.current;
+        const text = composerDocumentProjectedText(expected);
+        return async () => {
+          const detached = await editor?.detachDraftAfterEdits(text, expectedRevision);
+          if (!detached) return false;
+          if (mounted.current && revision.current < detached.revision) {
+            const document = parseStoredComposerDocument(detached.document);
+            if (!document) return false;
+            rememberedSelection.current = null;
+            revision.current = detached.revision;
+            current.current = document;
+            onChangeDocumentRef.current(document);
+          }
+          return true;
+        };
+      },
+    } : {}),
+    ...(nativeComposerModule?.detachDraftForSend === true ? {
+      async detachDraftForSend(expected: ComposerDocument) {
+        const acknowledged = await native.current?.detachDraftForSend(
+          composerDocumentProjectedText(expected), revision.current,
+        );
+        if (typeof acknowledged !== 'number') return false;
+        if (mounted.current && revision.current < acknowledged) {
+          const empty = emptyComposerDocument();
+          revision.current = acknowledged;
+          current.current = empty;
+          onChangeDocumentRef.current(empty);
+        }
+        return true;
+      },
+    } : {}),
     getSelection(draft) {
       const remembered = rememberedSelection.current;
       if (remembered?.draft === draft)
@@ -148,7 +194,7 @@ export const ComposerNativeInput = forwardRef<
       keyboardRecoveryRef.current.reset();
       void native.current?.blur();
     },
-    applyDocumentAndSetSelectionToEnd(document) {
+    applyDocumentAndSetSelectionToEnd(document, options) {
       rememberedSelection.current = null;
       void native.current?.setDocument(
         payload(document),
@@ -156,13 +202,15 @@ export const ComposerNativeInput = forwardRef<
           (n, node) => n + (node.type === "text" ? node.text.length : 1),
           0,
         ),
-        true,
+        options?.focus !== false,
       );
     },
-    applyDocumentAndFocusSelection(document, offset) {
+    applyDocumentAndFocusSelection(document, offset, options) {
       rememberedSelection.current = null;
+      const value = payload(document);
+      if (options?.voiceKeyboardRound) value.voiceKeyboardRound = options.voiceKeyboardRound;
       void native.current?.setDocument(
-        payload(document),
+        value,
         composerOffsetToNative(document, offset),
         true,
       );
@@ -211,27 +259,21 @@ export const ComposerNativeInput = forwardRef<
         inputHint={props.accessibilityHint ?? ""}
         inputLabel={props.accessibilityLabel}
         inputID={props.testID}
-        {...(nativeComposerModule?.caretPosition ? {
-          trackCaretPosition: !!props.onCaretPosition && !props.hidden && !props.caretHidden,
-        } : {})}
         textColor={props.theme.text}
         caretColor={props.caretHidden ? "transparent" : props.theme.focus}
         chipColor={props.theme.chip}
         placeholderColor={props.theme.placeholder}
         onDocumentChange={({ nativeEvent }) => {
           const document = parseStoredComposerDocument(nativeEvent.document);
-          if (!document || nativeEvent.revision < revision.current) return;
+          if (!document || nativeEvent.revision <= revision.current) return;
           rememberedSelection.current = null;
           revision.current = nativeEvent.revision;
           current.current = document;
           props.onChangeDocument(document);
         }}
         onSelectionChange={({ nativeEvent }) => {
-          if (nativeEvent.revision < revision.current) return;
-          selection.current = { start: nativeEvent.start, end: nativeEvent.end };
-          if (nativeEvent.caret && !props.hidden && !props.caretHidden) {
-            props.onCaretPosition?.(nativeEvent.caret, nativeEvent.typing === true);
-          }
+          if (nativeEvent.revision >= revision.current)
+            selection.current = nativeEvent;
         }}
         onFocusChange={({ nativeEvent }) => {
           if (nativeEvent.focused) {

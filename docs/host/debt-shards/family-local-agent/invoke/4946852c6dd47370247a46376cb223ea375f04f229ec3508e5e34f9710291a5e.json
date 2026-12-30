@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-agent:confirmation:answer",
+  "row": "| `local-agent:confirmation:answer` | invoke | contract | — | 0 | `local-agent/confirmation.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

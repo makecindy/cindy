@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   DropdownMenuItem,
@@ -114,6 +115,7 @@ export async function moveRemoteTaskProjectWhenIdle(
 export function TaskMoveSubmenu({
   session,
   disabled,
+  onEscapeKeyDown,
   localProjects,
   onBrowseRemote,
   onContinueElsewhere,
@@ -121,6 +123,7 @@ export function TaskMoveSubmenu({
 }: {
   session: Session;
   disabled: boolean;
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
   localProjects: ReactNode;
   onBrowseRemote(): void;
   onContinueElsewhere?(deviceId: string): void;
@@ -166,7 +169,7 @@ export function TaskMoveSubmenu({
                     list.filter(
                       (d) =>
                         (source ? d.deviceId !== source : !d.isSelf) &&
-                        !['ios', 'android'].includes(d.platform ?? ''),
+                        !isMobilePlatform(d.platform),
                     ),
                   );
               });
@@ -206,7 +209,7 @@ export function TaskMoveSubmenu({
         <span className="flex-1">{t('ccAgent.sidebar.sessionMenu.moveToProject')}</span>
         <ChevronRight size={14} className="ml-2 shrink-0 text-[var(--cmd-palette-item-meta)]" />
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent sideOffset={4} className="w-[320px] overflow-hidden">
+      <DropdownMenuSubContent onEscapeKeyDown={onEscapeKeyDown} sideOffset={4} className="w-[320px] overflow-hidden">
         {session.deviceLinkDeviceId ? (
           <>
             {loading && <div className={LOADING_ROW_CLASS}>{t('taskMove.loading')}</div>}

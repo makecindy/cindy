@@ -3,7 +3,7 @@ import { modelPricePresentation, type ModelPricePresentation } from '@/lib/model
 
 import { getModel, isByokProviderId, type ProviderView } from '@cindy/model-providers';
 
-import { getModelPriceQuote, modelCostQuote } from '../../shared/modelPriceQuote';
+import { effectiveGatewayModelCost, getModelPriceQuote, modelCostQuote } from '../../shared/modelPriceQuote';
 import type { ModelPricingCatalog } from '../../shared/regionalMoney';
 
 export interface ModelPricePresentationInput {
@@ -31,6 +31,14 @@ export function resolveModelPricePresentation({
     const provider = providers.find((item) => item.id === providerId);
     const effectiveCost = provider && agent ? getModel(provider, modelId, agent)?.cost : undefined;
     return modelPricePresentation(quote ?? null, effectiveCost);
+  }
+  const media = providerId !== null && isByokProviderId(providerId)
+    ? providers.find(item => item.id === providerId)?.byokMediaModels?.find(model => model.id === modelId) : undefined;
+  if (providerId !== null && media) {
+    const cost = effectiveGatewayModelCost({ ...media, outputCostPerToken: media.inputCostPerToken });
+    const listCost = effectiveGatewayModelCost({ ...media, outputCostPerToken: media.inputCostPerToken, costDiscount: undefined });
+    const published = media.currency && listCost ? modelCostQuote(providerId, { ...media, cost: listCost }) : undefined;
+    return published ? modelPricePresentation({ ...published, currency: media.currency!, approximate: false }, cost) : null;
   }
   if (agent === null && isByokProviderId(providerId)) {
     const model = providers.find(item => item.id === providerId)?.byokPluginModels?.find(model => model.id === modelId);

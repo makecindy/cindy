@@ -1,3 +1,4 @@
+import { mergeCacheUsageRate, type CacheUsageRateBasis } from '../../shared/cacheUsageRate.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { BUNDLED_CATALOG, type Catalog } from '@cindy/model-providers';
@@ -29,6 +30,8 @@ import {
   getSubscriptionValuePriceFor,
   isSubscriptionUsageModel,
 } from './usageModelKeys.js';
+import { countYearlyProviders, type ProviderYears, type YearlyProviderCounts } from '@cindy/maker-shared/recap-connections';
+import { providerYears, usageYears } from './recapProviderYears.js';
 import { currentLedgerCurrency } from './ledgerCurrency.js';
 
 export {
@@ -109,6 +112,8 @@ export interface UsageHistoryPayload {
   };
   anomaly: { isAnomalous: boolean; trailing7DayAvg: RegionalMoney | null };
   devices?: UsageDeviceSummary[];
+  activeComputersByYear?: Record<string, number>;
+  providersByYear?: YearlyProviderCounts;
   devicesSyncing?: boolean;
   peerVersion?: number;
   taskDaily?: UsageHistoryTaskDay[];
@@ -182,6 +187,7 @@ export function combineUsageDeviceRows(sources: readonly UsageDeviceRows[]): Usa
       existing.money =
         addCompatibleRegionalMoney([existing.money, row.money], row.money.currency) ?? existing.money;
       if (row.requestCount !== undefined) existing.requestCount = (existing.requestCount ?? 0) + row.requestCount;
+      mergeCacheUsageRate(existing, row);
       existing.inputTokens += row.inputTokens;
       existing.outputTokens += row.outputTokens;
       existing.cacheReadTokens += row.cacheReadTokens;
@@ -269,6 +275,9 @@ export function computeAnomaly(
 }
 
 export interface UsageHistoryDeps {
+  readonly activeComputersByYear?: Record<string, number>;
+  getProviderYears?(): ProviderYears | undefined;
+  getProviderCounts?(): YearlyProviderCounts;
   getUsageCatalog?: () => Catalog;
   getAllSpendDays(): Promise<Array<{ day: string; monies: RegionalMoney[] }>>;
   getModelUsageSince(sinceDayKey: string): Promise<DailyModelUsageRow[]>;
@@ -352,6 +361,12 @@ export async function readUsageHistoryWith(
       ? heatmapCutoff
       : modelCutoff;
   const rawModels = await deps.getModelUsageSince(usageRowsSince);
+  const providersByYear = modelWindowDays === 'all'
+    ? deps.getProviderCounts?.() ?? countYearlyProviders([{
+        years: usageYears(rawModels, todayKey),
+        providers: providerYears(rawModels, todayKey, deps.getProviderYears?.()),
+      }])
+    : undefined;
   const priceOverrides = deps.getModelPriceOverridesSnapshot();
   const available = new Set<MoneyCurrency>();
   for (const row of spendDayRows) {
@@ -376,7 +391,7 @@ export async function readUsageHistoryWith(
       );
       money = computePriceQuoteTurnMoney(row, quote) ?? money;
     }
-    if (money.amount > 0) {
+    if (money.amount > 0 && (!modelCutoff || row.day >= modelCutoff)) {
       available.add(money.currency);
     }
     return { ...row, money };
@@ -500,6 +515,7 @@ export async function readUsageHistoryWith(
           ? (addCompatibleRegionalMoney([agg.money, row.money], ledgerCurrency) ?? row.money)
           : row.money;
     }
+    mergeCacheUsageRate(agg, row);
     agg.inputTokens += row.inputTokens;
     agg.outputTokens += row.outputTokens;
     agg.cacheReadTokens += row.cacheReadTokens;
@@ -535,6 +551,8 @@ export async function readUsageHistoryWith(
       estimateMonies: RegionalMoney[];
       acpHasEstimate: boolean;
       acpMissingPrice: boolean;
+      cacheUsageUnavailable?: true;
+      cacheRateBasis?: CacheUsageRateBasis;
       inputTokens: number;
       outputTokens: number;
       cacheReadTokens: number;
@@ -584,6 +602,7 @@ export async function readUsageHistoryWith(
     }
     if (row.acpHasEstimate) bucket.acpHasEstimate = true;
     if (row.acpMissingPrice) bucket.acpMissingPrice = true;
+    mergeCacheUsageRate(bucket, row);
     bucket.inputTokens += row.inputTokens;
     bucket.outputTokens += row.outputTokens;
     bucket.cacheReadTokens += row.cacheReadTokens;
@@ -619,6 +638,7 @@ export async function readUsageHistoryWith(
         bucket.outputTokens +
         bucket.cacheReadTokens +
         bucket.cacheCreateTokens,
+      ...(bucket.cacheUsageUnavailable ? { cacheUsageUnavailable: true, cacheRateBasis: bucket.cacheRateBasis } : {}),
       inputTokens: bucket.inputTokens,
       outputTokens: bucket.outputTokens,
       cacheReadTokens: bucket.cacheReadTokens,
@@ -701,6 +721,8 @@ export async function readUsageHistoryWith(
     days,
     modelDaily,
     models,
+    ...(providersByYear ? { providersByYear } : {}),
+    ...(modelWindowDays === 'all' && deps.activeComputersByYear ? { activeComputersByYear: deps.activeComputersByYear } : {}),
     ...(taskUsage
       ? {
           taskDaily: taskUsage.rows,
@@ -742,6 +764,7 @@ export function clampPeerRowsToToday(rows: UsageDeviceRows, todayKey: string): U
     modelRows: rows.modelRows.map((row) => ({ ...row, day: clamp(row.day) })),
     sessionRows: rows.sessionRows.map((row) => ({ ...row, day: clamp(row.day) })),
     tasks: rows.tasks,
+    ...(rows.providerYears ? { providerYears: rows.providerYears } : {}),
   };
 }
 
@@ -751,6 +774,8 @@ export function usageHistoryDepsForScope(
   snapshot: Pick<PeerUsageSnapshot, 'peerRows'>,
 ): UsageHistoryDeps {
   if (scope === 'local') return base;
+  const activeComputersByYear: Record<string, number> = {};
+  const sources: { years: Set<string>; rows: UsageDeviceRows; local?: boolean }[] = [];
   let combined: Promise<UsageDeviceRows> | null = null;
   const rows = (): Promise<UsageDeviceRows> => {
     combined ??= (async () => {
@@ -758,23 +783,35 @@ export function usageHistoryDepsForScope(
       const peer = (rows: UsageDeviceRows): UsageDeviceRows => clampPeerRowsToToday(rows, todayKey);
       if (scope !== 'all') {
         const one = snapshot.peerRows.get(scope);
-        return one
-          ? combineUsageDeviceRows([peer(one)])
-          : { spendDays: [], modelRows: [], sessionRows: [], tasks: [] };
+        if (!one) return { spendDays: [], modelRows: [], sessionRows: [], tasks: [] };
+        const selected = peer(one);
+        sources.push({ years: usageYears(selected.modelRows, todayKey), rows: selected });
+        return combineUsageDeviceRows([selected]);
       }
       const [spendDays, modelRows] = await Promise.all([
         base.getAllSpendDays(),
         base.getModelUsageSince('0000-01-01'),
       ]);
-      return combineUsageDeviceRows([
+      const parts = [
         { spendDays, modelRows, sessionRows: [], tasks: [] },
         ...[...snapshot.peerRows.values()].map(peer),
-      ]);
+      ];
+      for (const [index, part] of parts.entries()) {
+        const years = usageYears(part.modelRows, todayKey);
+        sources.push({ years, rows: part, local: index === 0 });
+        for (const year of years) activeComputersByYear[year] = (activeComputersByYear[year] ?? 0) + 1;
+      }
+      return combineUsageDeviceRows(parts);
     })();
     return combined;
   };
   return {
     ...base,
+    ...(scope === 'all' ? { activeComputersByYear } : {}),
+    getProviderCounts: () => countYearlyProviders(sources.map(({ years, rows, local }) => ({
+      years,
+      providers: providerYears(rows.modelRows, base.todayKey(), local ? base.getProviderYears?.() : rows.providerYears),
+    }))),
     getAllSpendDays: async () => (await rows()).spendDays,
     getModelUsageSince: async (sinceDayKey) =>
       (await rows()).modelRows.filter((row) => row.day >= sinceDayKey),
@@ -840,7 +877,7 @@ export function emptyUsageHistoryPayload(): UsageHistoryPayload {
   };
 }
 
-const DISK_CACHE_VERSION = 12;
+const DISK_CACHE_VERSION = 13;
 const MEMORY_FRESH_MS = 10_000;
 
 interface DiskCachePayload {
@@ -895,6 +932,8 @@ function validateUsageHistoryPayload(value: unknown): UsageHistoryPayload | null
     streak: payload.streak,
     totals: payload.totals,
     anomaly: payload.anomaly,
+    ...(payload.providersByYear ? { providersByYear: payload.providersByYear } : {}),
+    ...(payload.activeComputersByYear ? { activeComputersByYear: payload.activeComputersByYear } : {}),
     ...(Array.isArray(payload.devices) ? { devices: payload.devices } : {}),
     ...(Array.isArray(payload.taskDaily) && Array.isArray(payload.tasks)
       ? { taskDaily: payload.taskDaily, tasks: payload.tasks }

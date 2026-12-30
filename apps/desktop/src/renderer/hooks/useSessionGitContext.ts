@@ -26,6 +26,7 @@ import { getNativeWindowHidden, isWindowHidden } from '@/lib/hiddenAnimationGate
 import { MAX_STATUS_QUERIES, PR_STATUS_REFRESH_INTERVAL_MS, prStatusKey } from '@/lib/prStatus';
 import { isGitPermissionDenied } from '@/lib/remotePrReadGate';
 import { createLogger } from '@/lib/logger';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
@@ -69,6 +70,9 @@ interface ResolvedBranch {
 
 const LAST_BRANCH_LIMIT = 64;
 const lastBranchBySession = new Map<string, ResolvedBranch>();
+subscribeDataOwnerGeneration(() => {
+  lastBranchBySession.clear();
+});
 
 function rememberBranch(sessionId: string, value: ResolvedBranch): void {
   lastBranchBySession.delete(sessionId);

@@ -3,6 +3,7 @@ import { createId } from '@paralleldrive/cuid2';
 import { readInputDeliveryReceipts } from '../localDb/agentInputQueueSnapshots.js';
 import {
   DeviceLinkError,
+  isLegacyRemoteChannelDenial,
   parseOrcaArchiveTarget,
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL,
@@ -127,6 +128,10 @@ export async function invokeDeviceValue(
 function codeOf(err: unknown): string | null {
   const message = err instanceof Error ? err.message : String(err);
   return /^\[([A-Z_]+)\]/.exec(message)?.[1] ?? null;
+}
+
+function isLegacyChannelNotAllowedError(err: unknown): boolean {
+  return isLegacyRemoteChannelDenial(codeOf(err), err instanceof Error ? err.message : String(err));
 }
 
 class OwnedWorkerArchiveError extends Error {
@@ -286,7 +291,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       return caps && typeof caps === 'object' && 'version' in caps && caps.version === 1
         ? caps as OrcaRemoteWorkerCaps : false;
     } catch (err) {
-      return codeOf(err) === 'CHANNEL_NOT_ALLOWED' ? false : null;
+      return isLegacyChannelNotAllowedError(err) ? false : null;
     }
   }
 
@@ -928,7 +933,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             ...(input.agentDeviceId !== undefined && supported.agentDevice === true
               ? { agentDeviceId: nonLocalAgent ? input.agentDeviceId : null } : {}),
             ...(input.effort ? { effort: input.effort } : {}),
-            ...(input.fast !== undefined ? { fastMode: input.fast } : {}),
+            ...(input.fast !== undefined ? { fastMode: input.fast }
+              : input.carriedFast ? { fastMode: input.carriedFast, fastModeCarried: true as const } : {}),
             permissionMode: input.permissionMode,
             ...(input.workingDir ? { workingDir: input.workingDir } : {}),
             title: input.title,
@@ -1094,7 +1100,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         return {
           ok: false,
           errorCode:
-            (code === 'INVOKE_TIMEOUT' || code === 'DEVICE_OFFLINE' || code === 'LINK_NOT_OPEN')
+            (code === 'INVOKE_TIMEOUT' || code === 'DEVICE_OFFLINE' || code === 'NOT_CONNECTED' || code === 'LINK_NOT_OPEN')
               ? 'REMOTE_AGENT_DEVICE_UNREACHABLE'
               : 'INTERNAL',
           message: `在 ${name} 上创建 Worker 失败：${err instanceof Error ? err.message : String(err)}`,
@@ -1310,6 +1316,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
   async function archive(
     proxySessionId: string,
     beforeMutation?: () => Promise<void>,
+    assertCurrent?: () => void,
   ): Promise<void> {
     const owner = ownerToken();
     assertOwner(owner);
@@ -1329,8 +1336,11 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         return await invoke(row.deviceId, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, [{ sessionId: row.remoteSessionId, ...payload }]);
       } catch (err) {
         deps.log.warn('Orca Worker archive request failed', { deviceId: row.deviceId, channel: ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, code: codeOf(err) });
-        if (codeOf(err) === 'CHANNEL_NOT_ALLOWED') {
+        if (isLegacyChannelNotAllowedError(err)) {
           throw new Error('[UNSUPPORTED_CAPABILITY] 请更新 Worker 所在电脑上的 Cindy 后重试归档。');
+        }
+        if (codeOf(err) === 'CHANNEL_NOT_ALLOWED') {
+          throw new Error('[UNSUPPORTED_CAPABILITY] 暂时连不上 Worker 所在电脑，无法确认 Worker 已停止，Worker 已保留。请等它在线后重试归档。');
         }
         if (codeOf(err) === 'UNSUPPORTED_CAPABILITY' && err instanceof Error) {
           const caps = await probeSupported(row.deviceId);
@@ -1358,7 +1368,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     await archiveSingleWorkerSession(proxySessionId, async () => {
       await beforeMutation?.();
       assertOwner(owner);
-    });
+    }, ...(assertCurrent ? [assertCurrent] as const : []));
     assertOwner(owner);
     runtime.untrack(proxySessionId);
   }
@@ -1412,9 +1422,9 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         (await isRemoteWorker(sessionId))
           ? runtime.hasPendingReport(sessionId)
           : base.hasPendingWorkerInput(sessionId),
-      archiveWorkerSession: async (sessionId, beforeMutation) => {
-        if (!(await isRemoteWorker(sessionId))) return base.archiveWorkerSession(sessionId, beforeMutation);
-        await base.withSessionSendLock(sessionId, () => archive(sessionId, beforeMutation));
+      archiveWorkerSession: async (sessionId, beforeMutation, ...assertCurrent) => {
+        if (!(await isRemoteWorker(sessionId))) return base.archiveWorkerSession(sessionId, beforeMutation, ...assertCurrent);
+        await base.withSessionSendLock(sessionId, () => archive(sessionId, beforeMutation, ...assertCurrent));
       },
       dispatchWorkerMessage: async (params) => {
         if (!(await isRemoteWorker(params.targetSessionId))) return base.dispatchWorkerMessage(params);
@@ -1552,8 +1562,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       },
       getWorkerQueuePaused: (sessionId) =>
         remote(sessionId) ? false : base.getWorkerQueuePaused(sessionId),
-      getWorkerQueueHeld: (sessionId) =>
-        remote(sessionId) ? false : base.getWorkerQueueHeld(sessionId),
       getSessionQueueSnapshot: async (sessionId) =>
         (await isRemoteWorker(sessionId))
           ? unsupportedQueue

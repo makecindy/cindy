@@ -54,16 +54,18 @@ export function buildMessageEditAttachments(
 }
 
 export const MESSAGE_EDIT_RUNNING_RETRY = { attempts: 20, delayMs: 750 } as const;
+export const MESSAGE_EDIT_STOP_OPTIONS = { keepQueue: true, pauseQueue: true } as const;
 
 export async function commitMessageEditRewind<T>(input: {
   rewindCommit: (opts: { requireLatestUser: true; allowFileRestore?: false }) => Promise<T>;
   allowFileRestore?: false;
-  requestStop?: () => void;
+  requestStop?: () => Promise<unknown>;
+  hasPendingInput?: () => boolean;
   stillCurrent?: () => boolean;
   sleep?: (ms: number) => Promise<void>;
   attempts?: number;
   delayMs?: number;
-}): Promise<T> {
+}): Promise<T | null> {
   const attempts = input.attempts ?? MESSAGE_EDIT_RUNNING_RETRY.attempts;
   const delayMs = input.delayMs ?? MESSAGE_EDIT_RUNNING_RETRY.delayMs;
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -77,9 +79,12 @@ export async function commitMessageEditRewind<T>(input: {
     } catch (err) {
       if (!isMessageEditErrorCode(err, 'SESSION_RUNNING') || attempt >= attempts) throw err;
       if (input.stillCurrent && !input.stillCurrent()) throw err;
-      if (attempt === 0) input.requestStop?.();
+      if (attempt === 0) {
+        void input.requestStop?.().catch(() => undefined);
+      }
       await sleep(delayMs);
       if (input.stillCurrent && !input.stillCurrent()) throw err;
+      if (input.hasPendingInput?.()) return null;
     }
   }
 }

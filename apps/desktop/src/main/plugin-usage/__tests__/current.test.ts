@@ -43,15 +43,23 @@ vi.mock('../../analytics-settings-store', () => ({
 vi.mock('../../legal-terms-store', () => ({ readLegalTermsConsentStatus: () => 'current' }));
 vi.mock('../../maker-host/index', () => ({ getMakerIfReady: vi.fn() }));
 vi.mock('../reporting', () => ({
-  createPluginUsageReporting: (): PluginUsageReporting => ({
-    scope: state.reportingScope,
-    target: () => ({
+  createPluginUsageReporting: (): PluginUsageReporting => {
+    const target = () => ({
       serverRoot: 'https://plugins.example', ownerId: 'owner1', pluginId: `c${'a'.repeat(24)}`,
-      scope: 'public', organizationId: null,
-    }),
-    send: state.send,
-    operations: { supports: async () => true, send: state.sendOperations },
-  }),
+      scope: 'public' as const, organizationId: null,
+    });
+    return {
+      scope: state.reportingScope, target, send: state.send,
+      operations: {
+        scope: () => {
+          const key = state.reportingScope();
+          return key == null ? null : { key, organizationId: null };
+        },
+        allowed: () => state.analyticsAllowed,
+        target, supports: async () => 'legacy', installationPermission: () => 'legacy', send: state.sendOperations,
+      },
+    };
+  },
 }));
 const identity: PluginUsageIdentity = {
   ghostId: 'plugin',

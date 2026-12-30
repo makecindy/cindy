@@ -47,6 +47,12 @@
     "footer": "ログはスマホに最大 7 日間・8 MB まで保存され、自動ではアップロードされません。書き出したログに会話本文や認証情報は含まれず、アップロードではフィルタ済みの実行記録とバージョン情報のみを送信します。"
   },
   "title": "設定",
+  "newTaskPermission": {
+    "title": "新しいタスクのデフォルト権限",
+    "followLast": "前回の選択を使う",
+    "footer": "新しいタスクはこの権限で始まります。タスクごとに変更できます。このスマートフォンにのみ適用されます。",
+    "saveFailed": "保存できませんでした。もう一度お試しください。"
+  },
   "promptRecommendation": {
     "label": "次の入力候補",
     "description": "返信後に次の入力候補を表示します。このスマートフォンにのみ適用されます。",
@@ -54,8 +60,6 @@
     "reset": "初期設定に戻す"
   },
   "appearance": {
-    "chatSnow": "チャットの雪エフェクト",
-    "chatSnowSaveFailed": "雪エフェクトの設定を保存できませんでした。もう一度お試しください。",
     "title": "外観",
     "modeLabel": "表示モード",
     "options": {
@@ -90,6 +94,11 @@
       "followApp": "アプリに従う",
       "followAppHint": "この仲間を開いている間、アプリ全体に適用されます。現在はアプリの壁紙に従っています：{{name}}。",
       "companionHint": "この仲間を開いている間、アプリ全体に適用されます。「アプリに従う」を選ぶとアプリの壁紙に戻ります。"
+    },
+    "workerReports": {
+      "title": "Worker の報告",
+      "preview": "プレビュー",
+      "oneLine": "1 行のみ"
     },
     "userBubble": {
       "title": "自分のメッセージの吹き出しの色",
@@ -686,7 +695,9 @@
     "cameraNeeded": "スキャンにはカメラが必要です",
     "grantCamera": "カメラを許可",
     "openSettings": "設定を開く",
-    "wrongCode": "Cindy のログインコードではありません"
+    "wrongCode": "Cindy のログインコードではありません",
+    "switchMessage": "続けると、このスマホはその PC でログイン中のアカウントに切り替わります。自分の PC で始めた操作でなければ、キャンセルしてください。",
+    "switchDevice": "リンクに記載された PC 名（未確認）：{{name}}"
   },
   "voice": {
     "sectionTitle": "音声",

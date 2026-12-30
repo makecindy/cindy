@@ -7,6 +7,7 @@ import {
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import { aggregateDeviceLamps } from '../../sidebar/deviceChips';
 import { aggregateSessionLamps, dotToneOf, remoteLampOf } from '../sessionLampAggregation';
 
 const ctx = (over: {
@@ -109,6 +110,42 @@ describe('aggregateSessionLamps', () => {
 });
 
 describe('remoteLampOf', () => {
+  it('clears cached remote activity when the mirrored session is archived', () => {
+    const store = remoteProjectsStore;
+    const host = 'archive-host';
+    const worker = {
+      id: 'archive-worker',
+      status: 'active',
+      title: 'Worker',
+      orcaRemoteLead: {
+        leadDeviceId: 'lead-device',
+        leadDeviceName: 'Lead device',
+        leadSessionId: 'lead-session',
+        leadTitle: 'Lead',
+        workerLabel: 'developer',
+      },
+    } as Session;
+    store.setDeviceSessions(host, 'Host', [worker]);
+    try {
+      applyRemoteSessionActivity(host, {
+        sessionId: worker.id,
+        phase: 'completed',
+        attention: true,
+        compactDetail: '',
+      });
+      expect(remoteLampOf(worker.id, host)?.tone).toBe('done');
+      expect(aggregateDeviceLamps([
+        { id: worker.id, deviceLinkDeviceId: host, orcaRemoteLead: worker.orcaRemoteLead },
+      ], ctx({}))).toEqual(new Map());
+
+      store.applyPatch(host, worker.id, { status: 'archived' });
+
+      expect(remoteLampOf(worker.id, host)).toBeNull();
+    } finally {
+      store.removeDevice(host);
+    }
+  });
+
   it('keeps links for activity edits and updates the lead on reassignment, archive and disconnect', () => {
     const store = remoteProjectsStore;
     const host = 'worker-host';
@@ -127,6 +164,7 @@ describe('remoteLampOf', () => {
       store.applyPatch(host, worker.id, { status: 'archived' });
       expect(remoteLampOf('new-lead', host)).toBeNull();
       store.setDeviceSessions(host, 'Host', [worker]);
+      applyRemoteSessionActivity(host, { sessionId: worker.id, phase: 'running', compactDetail: '' });
       expect(remoteLampOf('lead', host)?.running).toBe(true);
       store.markDeviceDisconnected(host);
       expect(remoteLampOf('lead', host)).toBeNull();

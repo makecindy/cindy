@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -12,6 +12,7 @@ import { FormField } from '@/components/ui/form-field';
 import { Input, Textarea } from '@/components/ui/input';
 import {
   autoCompleteFor,
+  inputHandoffPlaceKind,
   inputModeFor,
   inputTypeFor,
   textFields,
@@ -19,10 +20,13 @@ import {
 } from './inputHandoffModel';
 
 export interface InputHandoffStepFormProps {
+  open: boolean;
   formId: string;
   snapshot: InputHandoffSnapshot;
   busy: boolean;
   inputBlocked: boolean;
+  plainDraft: InputHandoffValues;
+  onPlainChange: (id: string, value: string) => void;
   onSubmit: (draft: InputHandoffValues, action: InputHandoffAction) => Promise<boolean>;
   onStart?: () => void;
 }
@@ -31,21 +35,33 @@ const FIELD_ATTR = 'data-input-handoff-field';
 export const CONTINUE_ATTR = 'data-input-handoff-continue';
 
 export function InputHandoffStepForm({
+  open,
   formId,
   snapshot,
   busy,
   inputBlocked,
+  plainDraft,
+  onPlainChange,
   onSubmit,
   onStart,
 }: InputHandoffStepFormProps) {
-  const [draft, setDraft] = useState<InputHandoffValues>({});
+  const [transient, setTransient] = useState<InputHandoffValues>({});
   const started = useRef(false);
-  const set = (id: string, value: string) => {
+  useLayoutEffect(() => {
+    if (open) return;
+    started.current = false;
+    setTransient({});
+  }, [open]);
+  const isTerminal = inputHandoffPlaceKind(snapshot) === 'terminal';
+  const keepDraft = (control: InputHandoffTextControl) => !isTerminal && control.contentType === 'text';
+  const set = (control: InputHandoffTextControl, value: string) => {
+    if (!open) return;
     if (!started.current) {
       started.current = true;
       onStart?.();
     }
-    setDraft((d) => ({ ...d, [id]: value }));
+    if (keepDraft(control)) onPlainChange(control.id, value);
+    else setTransient((d) => ({ ...d, [control.id]: value }));
   };
   const disabled = busy || inputBlocked;
   const fields = textFields(snapshot);
@@ -60,8 +76,9 @@ export function InputHandoffStepForm({
       inputs[at + 1].focus();
       return;
     }
-    if (disabled || fields.length === 0) return;
-    if (await onSubmit(draft, { kind: 'submit' })) setDraft({});
+    if (!open || disabled || fields.length === 0) return;
+    const values = isTerminal ? transient : { ...transient, ...plainDraft };
+    if (await onSubmit(values, { kind: 'submit' })) setTransient({});
   };
 
   return (
@@ -74,11 +91,12 @@ export function InputHandoffStepForm({
             <InputHandoffTextField
               key={control.id}
               control={control}
-              value={draft[control.id] ?? ''}
+              open={open}
+              value={(keepDraft(control) ? plainDraft : transient)[control.id] ?? ''}
               disabled={disabled}
               last={control.id === lastField}
               autoFocus={control.id === fields[0]?.id}
-              onChange={(v) => set(control.id, v)}
+              onChange={(v) => set(control, v)}
             />
           ),
         )}
@@ -100,6 +118,7 @@ export function InputHandoffTextField({
   control,
   value,
   disabled,
+  open = true,
   last = true,
   autoFocus,
   onChange,
@@ -107,12 +126,14 @@ export function InputHandoffTextField({
   control: InputHandoffTextControl;
   value: string;
   disabled: boolean;
+  open?: boolean;
   last?: boolean;
   autoFocus?: boolean;
   onChange: (value: string) => void;
 }) {
   const { t } = useTranslation();
   const [revealed, setRevealed] = useState(false);
+  if (!open && revealed) setRevealed(false);
   const password = control.contentType === 'password';
   const label = control.label || t(
     control.contentType === 'password' ? 'inputHandoff.passwordField'

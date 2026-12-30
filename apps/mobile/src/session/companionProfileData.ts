@@ -24,27 +24,19 @@ export interface ProfilePanel {
   query?: string;
   placeholder?: RemoteText;
 }
-export interface CompanionProfileData { resource: RemoteResource; panels: ProfilePanel[] }
-export interface CompanionModelGroupCandidateEffort {
-  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
-  providerId: string;
-  model: string;
-  agentDeviceId?: string;
-  effort: string;
-  mergedId?: string;
-  mergedModel?: string;
-}
-
-export interface CompanionModelGroup {
-  id: string; name: string; note?: string; sources: number; effort?: string;
-  mixedEffort?: boolean;
-  routeEffort?: string;
-  candidateEfforts?: CompanionModelGroupCandidateEffort[];
-  strategy?: CompanionModelGroupStrategy;
-  fallback?: { harness: 'claude' | 'codex' | 'pi'; model: string; providerId: string; agentDeviceId?: string };
-}
-const GROUP_STRATEGIES = ['expiring', 'order', 'rotate', 'cheapest', 'drain', 'headroom', 'weighted'] as const;
-export type CompanionModelGroupStrategy = (typeof GROUP_STRATEGIES)[number];
+export interface CompanionProfileData { resource: RemoteResource; panels: ProfilePanel[]; stale?: true }
+import {
+  COMPANION_MODEL_GROUP_STRATEGIES,
+  type CompanionModelGroup,
+  type CompanionModelGroupCandidateEffort,
+  type CompanionModelGroupStrategy,
+} from './coldStartProjectionTypes';
+export type {
+  CompanionModelGroup,
+  CompanionModelGroupCandidateEffort,
+  CompanionModelGroupStrategy,
+} from './coldStartProjectionTypes';
+const GROUP_STRATEGIES = COMPANION_MODEL_GROUP_STRATEGIES;
 function sanitizeGroupNote(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const cleaned = value
@@ -261,6 +253,22 @@ export function companionEditorSections(panels: readonly ProfilePanel[]): Compan
     else sections.push({ key: panel.id, panels: [panel] });
   }
   return sections;
+}
+
+export function applySavedProfile(data: CompanionProfileData, panelId: string, input: ProfileValues): CompanionProfileData {
+  const { avatarImageBase64: _writeOnly, ...saved } = input;
+  const name = typeof saved.name === 'string' ? saved.name.trim() : '';
+  return {
+    ...data,
+    stale: true,
+    resource: name ? { ...data.resource, display: { ...data.resource.display, title: name } } : data.resource,
+    panels: data.panels.map(panel => panel.id === panelId ? { ...panel, values: { ...panel.values, ...saved } } : panel),
+  };
+}
+
+export function withoutProfileEntry(data: CompanionProfileData, resourceId: string): CompanionProfileData {
+  return { ...data, stale: true, panels: data.panels.map(panel => panel.entries
+    ? { ...panel, entries: panel.entries.filter(entry => entry.resourceId !== resourceId) } : panel) };
 }
 
 export function profileFormDirty(panel: ProfilePanel | undefined, values: ProfileValues): boolean {

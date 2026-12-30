@@ -4640,6 +4640,9 @@ describe('read-only git/sed local fast-path and inspection classification', () =
       'git branch --list --no-li newbranch',
       'git tag --list --no-list v9',
       'git branch --edit-desc',
+      'git branch --delete-merged=base',
+      'git branch --delete-m=base',
+      'git branch --list --delete-merged=base',
       'git ls-remote --tags origin',
       'git fetch -q origin tag v0.1.179-beta',
     ]) {
@@ -4737,6 +4740,9 @@ describe('read-only git/sed local fast-path and inspection classification', () =
       'git -C /tmp/other-repo config -- test.setting --get',
       'git -C /tmp/other-repo config --add test.setting x --get',
       'git config --unset test.setting --list',
+      'git branch --delete-merged=base',
+      'git branch --delete-m=base',
+      'git branch --list --delete-merged=base',
       './cd /tmp',
       '/tmp/pushd /tmp',
       './cd /tmp && ls',
@@ -4796,6 +4802,14 @@ describe('findCatastrophicDeleteTarget', () => {
       ['cd %USERPROFILE% && rmdir /s /q Desktop', 'C:/Users/yaobo/Desktop', 'home-critical-subdir'],
       ['Set-Location $env:USERPROFILE; Remove-Item -Recurse:$true Documents', 'C:/Users/yaobo/Documents', 'home-critical-subdir'],
       ['cmd /c "cd /d C:\\Users && rd /s /q yaobo"', 'C:/Users/yaobo', 'home-dir'],
+      ['cmd //c "rd /s /q C:\\Users"', 'C:/Users', 'users-root'],
+      ['cmd //k "rd /s /q C:\\Users"', 'C:/Users', 'users-root'],
+      ['cmd //r "rd /s /q C:\\Users"', 'C:/Users', 'users-root'],
+      ['cmd.exe //d //s //c "cd //d C:\\Users && rd //s //q yaobo"', 'C:/Users/yaobo', 'home-dir'],
+      ['rd //s //q C:\\Users', 'C:/Users', 'users-root'],
+      ['del //s //q C:\\Users\\*.*', 'C:/Users', 'users-root'],
+      ['cd %USERPROFILE% && rm -rf *', 'C:/Users/yaobo', 'home-dir'],
+      ['cd /c && rm -rf *', 'C:/', 'filesystem-root'],
     ];
     for (const [command, resolvedPath, reason] of cases) {
       expect(findCatastrophicDeleteTarget(command, winRoots, winOpts), command).toMatchObject({
@@ -4975,6 +4989,117 @@ describe('findCatastrophicDeleteTarget', () => {
         homeDir: '/Users/yaobo',
       }),
     ).toMatchObject({ resolvedPath: '/repo/packages', reason: 'workspace-ancestor' });
+
+    const qaWinOpts = { platform: 'win32' as const, cwd: 'C:\\qa-20573\\parent\\ws', homeDir: 'C:\\Users\\yaobo' };
+    const qaWinRoots = ['C:\\qa-20573\\parent\\ws'];
+    for (const command of [
+      'cd .. && rm -rf *',
+      'cd .. && rm -rf **',
+      'cd .. && rm -rf .*',
+      'cd .. && del /s /q *',
+      'cd .. && del /s /q *.*',
+      'Set-Location ..; Remove-Item -Recurse -Force *',
+      'Set-Location ..; Remove-Item -Recurse -Force *.*',
+      'Remove-Item -Recurse -Force ..\\*',
+      'cd /c && cmd //c "rd /s /q C:\\qa-20573\\parent"',
+      'cmd //c "cd .. && del //s //q *"',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, qaWinRoots, qaWinOpts), command).toMatchObject({
+        resolvedPath: 'C:/qa-20573/parent',
+        reason: 'workspace-ancestor',
+      });
+    }
+    expect(classifyShellCommand('cmd //c "rd //s //q C:\\qa-20573\\parent"', qaWinRoots, { platform: 'win32' })).toBe('prompt-each-time');
+
+    const spacedHomeOpts = { platform: 'win32' as const, cwd: 'C:\\qa-20573\\parent\\ws', homeDir: 'C:/Users/Jane Doe' };
+    expect(findCatastrophicDeleteTarget('rm -rf C:\\\\Users\\\\Jane\\ Doe\\\\Documents', qaWinRoots, spacedHomeOpts)).toMatchObject({
+      resolvedPath: 'C:/Users/Jane Doe/Documents',
+      reason: 'home-critical-subdir',
+    });
+    expect(findCatastrophicDeleteTarget('rm -rf C:\\\\Users\\\\Jane\\ Doe\\\\*', qaWinRoots, spacedHomeOpts)).toMatchObject({
+      resolvedPath: 'C:/Users/Jane Doe',
+      reason: 'home-dir',
+    });
+
+    const qaMacOpts = { platform: 'darwin' as const, cwd: '/Users/yaobo/qa-20573/parent/ws', homeDir: '/Users/yaobo' };
+    const qaMacRoots = ['/Users/yaobo/qa-20573/parent/ws'];
+    for (const [command, resolvedPath, reason] of [
+      ['cd .. && rm -rf *', '/Users/yaobo/qa-20573/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf **', '/Users/yaobo/qa-20573/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf .*', '/Users/yaobo/qa-20573/parent', 'workspace-ancestor'],
+      ['cd ~ && rm -rf *', '/Users/yaobo', 'home-dir'],
+      ['cd ~ && rm -rf .*', '/Users/yaobo', 'home-dir'],
+      ['cd / && rm -rf *', '/', 'filesystem-root'],
+    ] as const) {
+      expect(findCatastrophicDeleteTarget(command, qaMacRoots, qaMacOpts), command).toMatchObject({
+        resolvedPath,
+        reason,
+      });
+    }
+    expect(findCatastrophicDeleteTarget('rm -rf *', qaMacRoots, { ...qaMacOpts, cwd: '/Users/yaobo/qa-20573/parent', cwdUnknown: true })).toBeNull();
+    expect(findCatastrophicDeleteTarget('cd "$UNKNOWN_DIR" && rm -rf *', qaMacRoots, qaMacOpts)).toBeNull();
+
+    expect(
+      findCatastrophicDeleteTarget('cd //d C:\\Users && rd //s //q yaobo', qaWinRoots, {
+        ...qaWinOpts,
+        shell: 'cmd',
+      }),
+    ).toMatchObject({ resolvedPath: 'C:/Users/yaobo', reason: 'home-dir' });
+
+    const linuxDoubleSlashOpts = { platform: 'linux' as const, cwd: '/d/foo/project', homeDir: '/home/alice' };
+    expect(findCatastrophicDeleteTarget('cd //d && rm -rf foo', ['/d/foo/project'], linuxDoubleSlashOpts)).not.toBeNull();
+    expect(findCatastrophicDeleteTarget('cd /d && rm -rf foo', ['/d/foo/project'], linuxDoubleSlashOpts)).toMatchObject({
+      resolvedPath: '/d/foo',
+      reason: 'workspace-ancestor',
+    });
+  });
+
+  it('treats trailing-slash directory globs like the bare globs they expand from', () => {
+    const macOpts = { platform: 'darwin' as const, cwd: '/Users/qa21026/parent/project', homeDir: '/Users/qa21026' };
+    const macRoots = ['/Users/qa21026/parent/project'];
+    for (const [command, resolvedPath, reason] of [
+      ['cd .. && rm -rf */', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf **/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf .*/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf ./*/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf *//', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['rm -rf ../*/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['bash -c "cd .. && rm -rf */"', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd ~ && rm -rf */', '/Users/qa21026', 'home-dir'],
+      ['rm -rf ~/*/', '/Users/qa21026', 'home-dir'],
+      ['cd / && rm -rf */', '/', 'filesystem-root'],
+      ['rm -rf /*/', '/', 'filesystem-root'],
+    ] as const) {
+      const bare = command.replace(/\/+(?=$|")/, '');
+      expect(findCatastrophicDeleteTarget(bare, macRoots, macOpts), bare).toMatchObject({ resolvedPath, reason });
+      expect(findCatastrophicDeleteTarget(command, macRoots, macOpts), command).toMatchObject({ resolvedPath, reason });
+    }
+
+    const winOpts = { platform: 'win32' as const, cwd: 'C:\\qa21026\\parent\\project', homeDir: 'C:\\Users\\qa21026' };
+    const winRoots = ['C:\\qa21026\\parent\\project'];
+    for (const command of [
+      'cd .. && rm -rf */',
+      'Set-Location ..; Remove-Item -Recurse -Force *\\',
+      'Remove-Item -Recurse -Force ..\\*\\',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, winRoots, winOpts), command).toMatchObject({
+        resolvedPath: 'C:/qa21026/parent',
+        reason: 'workspace-ancestor',
+      });
+    }
+
+    for (const command of [
+      'rm -rf */',
+      'rm -rf ./*/',
+      'rm -rf dist/*/',
+      'cd dist && rm -rf */',
+      'cd .. && rm -rf *.tmp/',
+      'cd .. && rm -rf project/*/',
+      'cd .. && rm -f */',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, macRoots, macOpts), command).toBeNull();
+    }
+    expect(findCatastrophicDeleteTarget('rm -rf */', macRoots, { ...macOpts, cwd: '/Users/qa21026/parent', cwdUnknown: true })).toBeNull();
   });
 
   it('allows normal workspace, temp and non-recursive delete commands without false positives', () => {
@@ -4983,6 +5108,13 @@ describe('findCatastrophicDeleteTarget', () => {
     for (const command of [
       'rm -rf node_modules',
       'rm -rf dist/*',
+      'rm -rf *',
+      'rm -rf **',
+      'rm -rf .*',
+      'del /s /q *.*',
+      'Remove-Item -Recurse -Force *',
+      'cd dist && rm -rf *',
+      'cd .. && rm -rf *.tmp',
       'rm -rf *.tmp',
       'rm -rf "C:\\Users\\yaobo\\Desktop\\my-app\\dist"',
       'rm -rf "C:\\Users\\yaobo\\AppData\\Local\\Temp\\cindy-test-123"',

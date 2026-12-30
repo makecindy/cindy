@@ -8,11 +8,16 @@ import { ToastContainer } from '@/components/ui/toast';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
+import { settleSidebarCommand } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
-import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
+import {
+  closeDisplayedSidebarTab,
+  type DisplayedSidebarTab,
+} from '@/features/right-sidebar/lib/closeDisplayedSidebarTab';
+import { getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
-import { getGlobalTabs, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
+import { getGlobalTabs, setActiveSidebarSessionId, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
@@ -50,9 +55,20 @@ export function SidebarWindowLayout() {
     makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false, ownsRemoteListCache: false });
   }, []);
   const isMac = window.electronAPI?.platform === 'darwin';
-  const [ctx, setCtx] = useState<SidebarWindowContext | null>(null);
+  const [ctx, setContextState] = useState<SidebarWindowContext | null>(null);
+  const contextRef = useRef<SidebarWindowContext | null>(null);
+  const setCtx = useCallback((next: SidebarWindowContext | null) => {
+    contextRef.current = next;
+    setContextState(next);
+  }, []);
+  const activeTabRef = useRef<DisplayedSidebarTab | null>(null);
   const [activeNamedView, setActiveNamedView] = useState(false);
   const handleActiveTabChange = useCallback((id: string | null) => {
+    const currentCtx = contextRef.current;
+    activeTabRef.current = {
+      sessionId: currentCtx?.available ? currentCtx.sessionId : null,
+      tabId: id,
+    };
     setActiveNamedView(getGlobalTabs().some(tab => tab.id === id &&
       Boolean((tab.state as PluginViewTabState | null)?.resourceViewId)));
   }, []);
@@ -65,10 +81,11 @@ export function SidebarWindowLayout() {
 
   useEffect(() => {
     let cancelled = false;
+    const initialRevision = contextRevisionRef.current;
     void window.electronAPI.rightSidebarWindow
       .getContext()
       .then((initial) => {
-        if (!cancelled) setCtx((prev) => prev ?? initial);
+        if (!cancelled && contextRevisionRef.current === initialRevision && !contextRef.current) setCtx(initial);
       })
       .catch((err) => log.warn('getContext failed', err));
     const offCtx = window.electronAPI.rightSidebarWindow.onContextChanged((next) => {
@@ -98,7 +115,7 @@ export function SidebarWindowLayout() {
       offTabHandoff();
       offYield?.();
     };
-  }, []);
+  }, [setCtx]);
 
   useEffect(() => {
     return window.electronAPI.onLocaleChanged?.(setDisplayLocale) ?? undefined;
@@ -171,10 +188,15 @@ export function SidebarWindowLayout() {
       clearRetryTimer();
       offVisibility();
     };
-  }, []);
+  }, [setCtx]);
 
   const sessionId = ctx?.available ? ctx.sessionId : null;
   const interactiveSessionId = windowVisible ? sessionId : null;
+
+  useEffect(() => {
+    setActiveSidebarSessionId(interactiveSessionId);
+  }, [interactiveSessionId]);
+  useEffect(() => () => setActiveSidebarSessionId(undefined), []);
 
   useEffect(() => {
     return onRequestRightSidebarVisibility((visibility, opts) => {
@@ -189,21 +211,30 @@ export function SidebarWindowLayout() {
   }, [interactiveSessionId]);
 
   useEffect(() => {
-    return window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
-      void executeSidebarCommand(cmd).catch((err) => log.warn('sidebar command failed', err));
+    let mounted = true;
+    const off = window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
+      const visibilityRevision = visibilityRevisionRef.current;
+      void settleSidebarCommand(cmd, executeSidebarCommand(cmd, undefined, (targetSessionId) =>
+        mounted && visibilityRevisionRef.current === visibilityRevision &&
+        contextRef.current?.available === true && contextRef.current.sessionId === targetSessionId))
+        .catch((err) => log.warn('sidebar command failed', err));
     });
+    return () => {
+      mounted = false;
+      off();
+    };
   }, []);
 
   useCloseShortcutShellOwner();
   useAppShortcut('close-tab-or-window', () => {
-    if (interactiveSessionId) {
-      const bucket = getBucket(interactiveSessionId);
-      if (bucket.activeTabId) {
-        void closeTab(interactiveSessionId, bucket.activeTabId).catch((err) => {
-          log.warn('close tab via shortcut failed', err);
-        });
-        return true;
-      }
+    const shellInteractive = windowVisible && (Boolean(interactiveSessionId) || activeNamedView);
+    if (
+      shellInteractive &&
+      closeDisplayedSidebarTab(activeTabRef.current, interactiveSessionId, (err) => {
+        log.warn('close tab via shortcut failed', err);
+      })
+    ) {
+      return true;
     }
     void window.electronAPI.rightSidebarWindow.close().catch((err) => {
       log.warn('close window via shortcut failed', err);

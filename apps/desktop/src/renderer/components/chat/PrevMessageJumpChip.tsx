@@ -1,7 +1,49 @@
 import { ArrowUp } from 'lucide-react';
+import { useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+
+import { usePrevUserMessageInView } from './usePrevUserMessageInView';
+
+export interface PrevMessageJumpChipHostProps {
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  portalTarget: HTMLElement | null;
+  userMessageIds: readonly string[];
+  previewById: ReadonlyMap<string, string>;
+  resetKey?: string;
+  enabled: boolean;
+  onJump: (clientId: string) => void;
+}
+
+export function PrevMessageJumpChipHost({
+  scrollRef,
+  portalTarget,
+  userMessageIds,
+  previewById,
+  resetKey,
+  enabled,
+  onJump,
+}: PrevMessageJumpChipHostProps) {
+  const { displayId, suppressAfterClick } = usePrevUserMessageInView({
+    scrollRef,
+    userMessageIds,
+    resetKey,
+    enabled,
+  });
+  const preview = displayId != null ? firstNonEmptyLine(previewById.get(displayId) ?? '') : '';
+  const onClick = useCallback(() => {
+    if (displayId == null) return;
+    onJump(displayId);
+    suppressAfterClick();
+  }, [displayId, onJump, suppressAfterClick]);
+  if (!portalTarget || displayId == null) return null;
+  return createPortal(
+    <PrevMessageJumpChip preview={preview} onClick={onClick} />,
+    portalTarget,
+  );
+}
 
 export interface PrevMessageJumpChipProps {
   preview: string;

@@ -36,10 +36,10 @@ export interface HostSshAccessPorts {
   profileDir: string;
   machine: HostSshAccessMachine;
   readSettings(): SshAccessSettings;
-  writeEnabledOverride(value: boolean | undefined): Promise<void>;
+  writeEnabledOverride(value: boolean | undefined, check?: () => void): Promise<void>;
   onlineDesktopPeers(): readonly string[];
   sendAnnounce(deviceId: string, payload: SshAccessAnnounce): void;
-  revokeDevice(deviceId: string): Promise<void | string>;
+  revokeDevice(deviceId: string, check?: () => void): Promise<void | string>;
   deviceName(deviceId: string): string | undefined;
   readDeviceDirectory(): Promise<readonly string[] | null>;
   canWrite(): boolean;
@@ -58,10 +58,10 @@ export function createHostSshAccessTarget(ports: HostSshAccessPorts): SshAccessT
     },
     managedCloudInstance: () => false,
     readSettings: () => ports.readSettings(),
-    writeEnabledOverride: (value) => ports.writeEnabledOverride(value),
+    writeEnabledOverride: (value, check) => ports.writeEnabledOverride(value, check),
     onlineDesktopPeers: () => ports.onlineDesktopPeers(),
     sendAnnounce: (deviceId, payload) => ports.sendAnnounce(deviceId, payload),
-    revokeDevice: (deviceId) => ports.revokeDevice(deviceId),
+    revokeDevice: (deviceId, check) => ports.revokeDevice(deviceId, check),
     deviceName: (deviceId) => ports.deviceName(deviceId),
     readDeviceDirectory: () => ports.readDeviceDirectory(),
     canWrite: () => ports.canWrite(),

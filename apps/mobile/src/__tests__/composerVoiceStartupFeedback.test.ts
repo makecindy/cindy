@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { isMobileVoiceBusyState, shouldArmComposerVoiceHold } from '@/session/composerVoiceHold';
 import type { MobileVoiceState } from '@/session/mobileVoiceInput';
 import * as shortcutIntent from '@/shortcuts/shortcutIntent';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 function readCallbacks(page: string) {
   const source = ts.createSourceFile(page,
@@ -29,10 +30,9 @@ function readCallbacks(page: string) {
         }
       }
     }
-    if (ts.isVariableDeclaration(node) && node.initializer
-      && ts.isCallExpression(node.initializer)
-      && node.initializer.expression.getText(source) === 'useCallback') {
-      callbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
+    if (ts.isVariableDeclaration(node)) {
+      const callback = callbackExpression(node.initializer);
+      if (callback) callbacks.set(node.name.getText(source), callback.getText(source));
     }
     if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect') {
       const effect = node.arguments[0]?.getText(source);
@@ -54,9 +54,12 @@ function readCallbacks(page: string) {
         const composerFocused = false, firstMessageInputFocused = false;
         const modelSheetOpen = false, permissionSheetOpen = false, composerVoiceHoldActive = false;
         const composerImageHoldActive = false;
+        const voiceBubbleShown = false;
         // 收起胶囊点开的过渡期(useComposerPillOpen)不在本用例范围:语音按下前后都未点胶囊。
         const composerPillOpen = { opening: false };
         const composerDragOpen = false;
+        const holdToTalk = { minimized: null, keepCardOpen: false };
+        const draft = '', firstMessage = '';
         return ${cardActive};
       } };`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },

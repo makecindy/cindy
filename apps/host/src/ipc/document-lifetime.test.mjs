@@ -13,8 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHostIpcDocumentPolicy, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcRoute } from '../ipc-route.mjs';
-import { getHostDocumentLifetime, captureWritableGrant } from './document-lifetime.ts';
-import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
+import { getHostDocumentLifetime, captureWritableGrant, capturePickedDirectory, createHostDocumentRegistry } from './document-lifetime.ts';
+import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, PICKER_GRANT_TTL_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
 
 const writable = 'maker:set-writable-dirs';
 const lock = 'maker:input:set-edit-lock';
@@ -134,6 +134,29 @@ test('one native selection authorizes exactly one write on its own document, ses
   assert.deepEqual(f.effects, [[directory]]);
 });
 
+test('relocate picked selection shares the 2048 consumed selection limit of its document', async t => {
+  const { directory, selection } = await picked(t, 'relocate-limit');
+  const f = fixture(t);
+  const registry = createHostDocumentRegistry(f.now);
+  const scope = { instance: 'host', document: 'relocate-limit', owner };
+  const ticket = registry.control(scope, 'open', f.now(), undefined, undefined);
+  t.after(() => registry.control(scope, 'retire', null, null, null));
+  const bind = (args, packet, relocate = false, writable = false) => {
+    const ctx = { caller: 'local', callerDocument: scope.document, signal: new AbortController().signal, owner };
+    registry.bind(ctx, scope, ticket, () => true, writable, args, packet, undefined, relocate);
+    return ctx;
+  };
+  const fresh = expiresAt => ({ ...selection, id: randomUUID(), expiresAt });
+  for (let i = 0; i < 2048; i++) {
+    const ctx = bind(['task', [directory]], [fresh(f.now() + 1000)], false, true);
+    captureWritableGrant(ctx, 'task', { retained: [], workingDir: undefined });
+  }
+  const relocateArgs = [{ sessionId: 'task', workingDir: directory }];
+  assert.throws(() => capturePickedDirectory(bind(relocateArgs, [fresh(f.now() + PICKER_GRANT_TTL_MS)], true), 'task', directory), /PERMISSION_DENIED/);
+  f.advance(1001);
+  capturePickedDirectory(bind(relocateArgs, [fresh(f.now() + PICKER_GRANT_TTL_MS)], true), 'task', directory).assertCurrent();
+});
+
 test('replacement of a selected directory before the final write rejects even a link to the original inode', async t => {
   const { directory, selection } = await picked(t);
   const f = fixture(t);
@@ -174,7 +197,7 @@ test('native HTTP forwards the picker proof while browser-origin HTTP cannot sub
   const posts = [];
   const retired = Promise.withResolvers();
   const proxy = createHostIpcProxy({ baseUrl, instanceId: 'host', token: 'picker-fixture',
-    readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {},
+    readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {}, documentPolicy: createHostIpcDocumentPolicy(f.entries),
     fetch(url, init) {
       if (String(url).endsWith(encodeURIComponent(writable))) posts.push(init);
       const response = fetch(url, init);

@@ -125,6 +125,31 @@ it('lists currently joined personally hidden groups including dissolved rooms an
   expect(list.hidden(nextId(6))).toBe(false);
 });
 
+it.each([false, true])('lists and restores the latest hide when the older room reports list_hidden=%s', async list_hidden => {
+  const list = createConversationListState();
+  list.merge({ conversationId: id, hidden: true, revision: 3 });
+  const request = vi.fn().mockResolvedValueOnce([{ ...hiddenRoom, list_hidden }])
+    .mockResolvedValueOnce([{ ...hiddenRoom, list_hidden }])
+    .mockResolvedValueOnce({ conversationId: id, hidden: false, revision: 4 });
+  expect(await list.listHiddenGroups(request)).toEqual([{ id, name: hiddenRoom.name, revision: 3 }]);
+  await list.restoreHiddenGroup(request, id, 3, 'restore');
+  expect(request.mock.calls).toEqual([[recoveryPath], [recoveryPath], [`/conversations/${id}/list-state`, 'POST', {
+    operationId: 'restore', hidden: false, expectedRevision: 3,
+  }]]);
+  expect(list.hidden(id)).toBe(false);
+});
+
+it('does not restore a subsequent hide or trust conflicting visibility at the same revision', async () => {
+  const list = createConversationListState();
+  const request = vi.fn().mockResolvedValue([{ ...hiddenRoom, list_hidden: false }]);
+  list.merge({ conversationId: id, hidden: true, revision: 2 });
+  expect(await list.listHiddenGroups(request)).toEqual([]);
+  await expect(list.restoreHiddenGroup(request, id, 2, 'ambiguous')).rejects.toThrow('REVISION_CONFLICT');
+  list.merge({ conversationId: id, hidden: true, revision: 4 });
+  await expect(list.restoreHiddenGroup(request, id, 2, 'stale')).rejects.toThrow('REVISION_CONFLICT');
+  expect(request.mock.calls).toEqual([[recoveryPath], [recoveryPath], [recoveryPath]]);
+});
+
 it('refreshes membership and rejects a stale visibility revision before submitting restoration', async () => {
   const list = createConversationListState();
   const request = vi.fn()

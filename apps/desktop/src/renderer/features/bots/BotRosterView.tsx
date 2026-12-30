@@ -143,8 +143,10 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
       const failure = extractIpcError(cause);
       const code = failure?.code;
       const nameRejected = sent && code === 'ALREADY_EXISTS';
-      if (nameRejected || (sent && !pending && code === 'INVALID_PARAMS')) setPending(null);
-      if (target && (code === 'BOT_CREATION_MODEL_UNAVAILABLE' ||
+      const modelSyncRequired = target && !pending && code === 'MODEL_VISIBILITY_NOT_READY';
+      if (nameRejected || modelSyncRequired || (sent && !pending && code === 'INVALID_PARAMS')) setPending(null);
+      if (modelSyncRequired) setError(t('bots.guided.remoteModelSyncRequired', { device: target.name }));
+      else if (target && (code === 'BOT_CREATION_MODEL_UNAVAILABLE' ||
         (code === 'INVALID_PARAMS' && failure?.message.endsWith('Model route unavailable'))))
         setError(t('bots.guided.remoteDefaultModelRequired', { device: target.name }));
       else if (nameRejected) setError(t('bots.guided.duplicateName'));
@@ -183,7 +185,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     </div>
     {importing ? <BotImportForm key={dataOwnerId} initialSourceId={deepLinkSourceId} onBusy={setCreating} onBack={() => setImporting(false)} onCreated={botId => { const bot = bots.find(bot => bot.id === botId); if (onCreated && bot) onCreated(bot); else navigate(`/bots/${botId}`); onClose?.(); }} /> : <form onSubmit={event => { event.preventDefault(); void create(); }}>
       <div className="flex items-center gap-5">
-        <BotPortraitPicker value={portrait} allowLiveAvatar={!target} disabled={creating || !!pending} onChange={setPortrait} />
+        <BotPortraitPicker value={portrait} allowLiveAvatar={!target} allowAnimatedUpload={!target} disabled={creating || !!pending} onChange={setPortrait} />
         <label className="min-w-0 flex-1 text-13 text-[var(--text-secondary)]">
           {t('bots.creationName')}
           <input autoFocus value={name} maxLength={200} disabled={creating || !!pending} onChange={event => setName(event.target.value)}

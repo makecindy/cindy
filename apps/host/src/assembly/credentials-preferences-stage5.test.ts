@@ -25,7 +25,7 @@ test('private assembly uses the original writer, publishes session consent and a
         finalize: async () => ({ ok: true }), readPreviousXd: unavailable, cancel() {}, notifyXd: unavailable },
       oauth: { claude: { runClaudeCliLogin: unavailable }, xai: { runGrokOAuthLogin: unavailable, logoutGrok(provider, check) { assert.equal(provider, 'xai'); check?.(); authorized = false; } },
         effect: (_provider, _action, context) => context.assertCurrent(), authorized: () => authorized, deviceCode: unavailable },
-      tasks: { gate: new PluginWriteAccessGate(), database: unavailable, receipt: unavailable, task: unavailable,
+      tasks: { gate: new PluginWriteAccessGate(), observation: unavailable, database: unavailable, receipt: unavailable, task: unavailable,
         installation: unavailable, live: unavailable, configuration: unavailable, permissionAllowed: unavailable,
         assertIdle: unavailable, confirm: unavailable, withTaskLocks: unavailable, updateConfiguration: unavailable, publish: unavailable },
       withPreferenceWriter: async fn => { await Promise.resolve(); if (retireInLock) admitted = false; return fn(); },

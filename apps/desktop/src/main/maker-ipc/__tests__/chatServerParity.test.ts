@@ -17,7 +17,7 @@ vi.mock('../chatServerWorkspaces.js', async importOriginal => {
   };
 });
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn(), flush: vi.fn(), dispose: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../chatSendJournal.js')>();
   return {
@@ -104,9 +104,10 @@ import { configureOwnerContext } from '../../ownerContext.js';
 import { configureUserDataDir } from '../../userDataPath.js';
 import { chatSendJournal } from '../chatSendJournal.js';
 import { withChatRoomAuthority, withChatServer } from '../chatServer.js';
+import * as chatThreadIndexCache from '../chatThreadIndexCache.js';
 import { createHostGroupEntry } from '../../../../../host/src/agent/group-entry.js';
 import { BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
-import { buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
+import { buildBotGroupThreadShareCard, formatBotGroupSelectionQuotes } from '../../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 
 describe('server group feature parity', () => {
@@ -467,6 +468,7 @@ describe('server group feature parity', () => {
       fallbackBaseDir: () => root,
     });
     const historyState = new Map<string, unknown>();
+    const createThreadIndexCache = vi.spyOn(chatThreadIndexCache, 'createChatThreadIndexCache');
     try {
       service.dispose();
       deps = {
@@ -522,18 +524,15 @@ describe('server group feature parity', () => {
         return response(route);
       });
 
-      const flushDiskIo = async () => {
+      const flushThreadIndex = async () => {
         await vi.advanceTimersByTimeAsync(500);
-        vi.useRealTimers();
-        try {
-          await new Promise<void>(resolve => setTimeout(resolve, 50));
-        } finally {
-          vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] });
-        }
+        const cache = createThreadIndexCache.mock.results.at(-1);
+        if (cache?.type !== 'return') throw new Error('Thread index cache was not created');
+        await cache.value.flush();
       };
 
       expect((await service.getGroup(roomId)).ok).toBe(true);
-      await flushDiskIo();
+      await flushThreadIndex();
       const indexDir = ownerScopedUserDataPath(
         'chat-thread-index',
         createHash('sha256').update(`http://127.0.0.1:3018\0${selfId}`).digest('hex'),
@@ -550,7 +549,7 @@ describe('server group feature parity', () => {
         assertWritable(target?: string) { if (target === roomId) throw new Error('room write held'); },
       };
       expect((await withChatRoomAuthority(roomScopedReadOnly, undefined, () => service.getGroup(roomId))).ok).toBe(true);
-      await flushDiskIo();
+      await flushThreadIndex();
       expect(existsSync(indexFile)).toBe(true);
       expect(readFileSync(indexFile, 'utf8')).toBe(originalRaw);
 
@@ -562,7 +561,7 @@ describe('server group feature parity', () => {
       };
       const liftingResult = await withChatRoomAuthority(liftingAuthority, roomId, () => service.getGroup(roomId));
       expect(liftingResult).toMatchObject({ ok: true });
-      await flushDiskIo();
+      await flushThreadIndex();
       expect(existsSync(indexFile)).toBe(true);
       expect(readFileSync(indexFile, 'utf8')).toBe(originalRaw);
 
@@ -574,10 +573,11 @@ describe('server group feature parity', () => {
       liftOnMessages = true;
       const noStoreLifting = await withChatRoomAuthority(liftingAuthority, roomId, () => service.getGroup(roomId));
       expect(noStoreLifting).toMatchObject({ ok: true });
-      await flushDiskIo();
+      await flushThreadIndex();
       expect(existsSync(indexFile)).toBe(true);
       expect(readFileSync(indexFile, 'utf8')).toBe(originalRaw);
     } finally {
+      createThreadIndexCache.mockRestore();
       fixture.realFsPrefix = '';
       rmSync(root, { recursive: true, force: true });
     }
@@ -826,6 +826,21 @@ describe('server group feature parity', () => {
     expect(posted.deferExecution).toBe(shouldPlan);
     expect(posted.mentions).toEqual(name === '@all teammates' ? [botId, secondBotId] : []);
     expect(posted.mentionAudience).toBe(name === 'ordinary request' ? undefined : name === '@all teammates' ? 'bots' : 'humans');
+  });
+  it('keeps people named inside a quoted fragment out of the recipients and the written steps', async () => {
+    arrange();
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, data) => {
+      const result = base(route, method, data);
+      return route === '/me' ? { ...result, body: { ...result.body,
+        capabilities: { ...result.body.capabilities, groupSingleSpeaker: 1 } } } : result;
+    });
+    const text = formatBotGroupSelectionQuotes([{ authorName: 'Bot', text: '@Bot take this, then @' }], '@Peer make a draft');
+    expect((await send({ text, division: true, mentions: { all: false, botIds: [secondBotId] } })).ok).toBe(true); await flush();
+    const posted = fixture.handle.mock.calls.find(([route, method]) => route.endsWith('/messages') && method === 'POST')![2];
+    expect(posted.mentions).toEqual([secondBotId]);
+    expect(deps.decidePlan).not.toHaveBeenCalled();
+    expect(planPosts()[0]?.[2].steps).toEqual([expect.objectContaining({ botId: secondBotId, task: 'make a draft' })]);
   });
   it('gives an explicit 安排分工 the 引用回复 it quotes, in the decision and the stored request', async () => {
     const quotedId = '80000000-0000-4000-8000-000000000001';

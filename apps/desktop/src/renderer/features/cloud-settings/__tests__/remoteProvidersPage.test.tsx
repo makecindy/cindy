@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import '@/lib/recentWorkdirsStore';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -24,7 +25,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: 'cloud', user: { membershipKind: 'personal' }, dataOwnerId: 'account-1', exitLocalMode: vi.fn() }),
 }));
-vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }) }));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useOptionalConfirmDialog: () => null, useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
 
 vi.mock('@/hooks/useProviders', spyModule(['useProviders']));
@@ -41,7 +42,7 @@ vi.mock('@/hooks/useCodexRateLimits', spyModule(['useCodexRateLimits']));
 vi.mock('@/hooks/useCodexRateLimitReset', spyModule(['useCodexRateLimitReset']));
 vi.mock('@/components/settings/OpenAiAccountGroupSection', spyModule(['useOpenAiAccountGroup']));
 vi.mock('@/features/provider-share/providerShareStore', spyModule([
-  'useProviderSharePendingRequests', 'useProviderSharePendingReshares', 'useProviderShareReceived',
+  'useProviderSharePendingRequests', 'useProviderSharePendingReshares', 'useProviderShareReceived', 'useProviderShareInvitations',
 ]));
 vi.mock('@/lib/remoteProviderDisable', spyModule(['useRemoteProviderDisable']));
 vi.mock('@/hooks/useProviderOAuthDeviceCode', spyModule(['useProviderOAuthDeviceCode']));
@@ -611,6 +612,28 @@ describe('remote providers page', () => {
     await waitFor(() => expect(requests).toContain('xd:status'));
     const rail = screen.getByTestId('provider-detail-scroll').ownerDocument.body;
     expect(within(rail).getAllByText('OpenAI').length).toBeGreaterThan(0);
+  });
+
+  it('retains a manage-only legacy share entry for Google AI Ultra on a remote computer while keeping remote invocation disabled', async () => {
+    const googleAiUltra = {
+      id: 'google-ai-ultra', name: 'Google AI Ultra (Pi)', source: 'builtin', agents: ['pi'],
+      auth: { method: 'oauth', native: 'pi' }, routing: {},
+      models: { pi: [{ id: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro' }] },
+      connected: true, remoteInvocationEnabled: false,
+    } as unknown as ProviderView;
+    renderPage([xd, googleAiUltra], 'google-ai-ultra');
+    await screen.findByTestId('provider-detail-scroll');
+    await settle();
+
+    expect(calledLocalReads()).toEqual([]);
+    const row = await screen.findByTestId('provider-remote-access');
+    expect(row.getAttribute('data-share-gate')).toBe('invocation-off');
+    const toggle = within(row).getByRole('switch') as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.disabled).toBe(true);
+    const manageButton = within(row).getByTestId('provider-share-entry') as HTMLButtonElement;
+    expect(manageButton.disabled).toBe(false);
+    expect(requests.filter((request) => request === 'remote-access')).toEqual([]);
   });
 });
 

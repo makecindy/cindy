@@ -49,7 +49,14 @@ import {
   useUserBubbleAppearance,
 } from "@/theme/userBubblePreference";
 import { goBackGuarded } from "@/utils/backGuard";
-import { UserBubbleHueSlider, hexToHue, hueToHex } from "./UserBubbleHueSlider";
+import {
+  UserBubbleHueSlider,
+  createHueDraft,
+  hexToHue,
+  hueToHex,
+  useHueDraft,
+  type HueDraft,
+} from "./UserBubbleHueSlider";
 
 const CUSTOM = "custom";
 const HUE_ROW_HEIGHT = 44;
@@ -63,6 +70,74 @@ const SWATCH = frame({ width: 24, height: 24 });
 let rememberedCustom: string | null = null;
 const RAINBOW = [0, 60, 120, 180, 240, 300, 359].map(hueToHex);
 
+type BubbleColors = ReturnType<typeof resolveMobileUserBubbleColors>;
+
+function useBubbleColors(draft: HueDraft, saved: BubbleColors) {
+  const { mode, colors } = useTheme();
+  const live = useHueDraft(draft);
+  return live
+    ? resolveMobileUserBubbleColors(parseUserBubblePreference(live), mode, colors)
+    : saved;
+}
+
+function HuePreviewBubble({
+  draft,
+  saved,
+  message,
+}: {
+  draft: HueDraft;
+  saved: BubbleColors;
+  message: string;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const bubble = useBubbleColors(draft, saved);
+  return (
+    <View
+      style={[
+        styles.bubble,
+        bubble && {
+          backgroundColor: bubble.background,
+          borderColor: bubble.border,
+        },
+      ]}
+    >
+      <Text style={styles.message}>{message}</Text>
+    </View>
+  );
+}
+
+function HueCustomSwatch({
+  draft,
+  saved,
+  custom,
+}: {
+  draft: HueDraft;
+  saved: BubbleColors;
+  custom: boolean;
+}) {
+  const { colors } = useTheme();
+  const bubble = useBubbleColors(draft, saved);
+  return (
+    <Circle
+      modifiers={[
+        SWATCH,
+        custom && bubble
+          ? foregroundStyle(bubble.background)
+          : foregroundStyle({
+              type: "angularGradient",
+              colors: RAINBOW,
+              center: { x: 0.5, y: 0.5 },
+            }),
+        strokeBorder({
+          color: custom && bubble ? bubble.border : colors.border,
+          shape: "circle",
+          style: { lineWidth: 1 },
+        }),
+      ]}
+    />
+  );
+}
+
 export function UserBubblePage() {
   const { t } = useTranslation();
   const router = useRouter();
@@ -70,10 +145,7 @@ export function UserBubblePage() {
   const styles = useThemedStyles(makeStyles);
   const { preference, setPreference, colors: saved } =
     useUserBubbleAppearance();
-  const [draft, setDraft] = useState<string | null>(null);
-  const bubble = draft
-    ? resolveMobileUserBubbleColors(parseUserBubblePreference(draft), mode, colors)
-    : saved;
+  const [hueDraft] = useState(createHueDraft);
   const custom = preference.startsWith("#");
   const [lastCustom, setLastCustomState] = useState(rememberedCustom);
   const setLastCustom = (hex: string) => {
@@ -113,17 +185,11 @@ export function UserBubblePage() {
         style={styles.preview}
         testID="settings.userBubble.preview"
       >
-        <View
-          style={[
-            styles.bubble,
-            bubble && {
-              backgroundColor: bubble.background,
-              borderColor: bubble.border,
-            },
-          ]}
-        >
-          <Text style={styles.message}>{label("sampleUser")}</Text>
-        </View>
+        <HuePreviewBubble
+          draft={hueDraft}
+          saved={saved}
+          message={label("sampleUser")}
+        />
         <Text style={styles.message}>{label("sampleAssistant")}</Text>
       </View>
       <Host style={styles.form} colorScheme={mode}>
@@ -170,22 +236,10 @@ export function UserBubblePage() {
                 );
               })}
               <HStack spacing={spacing.md} modifiers={[tag(CUSTOM)]}>
-                <Circle
-                  modifiers={[
-                    SWATCH,
-                    custom && bubble
-                      ? foregroundStyle(bubble.background)
-                      : foregroundStyle({
-                          type: "angularGradient",
-                          colors: RAINBOW,
-                          center: { x: 0.5, y: 0.5 },
-                        }),
-                    strokeBorder({
-                      color: custom && bubble ? bubble.border : colors.border,
-                      shape: "circle",
-                      style: { lineWidth: 1 },
-                    }),
-                  ]}
+                <HueCustomSwatch
+                  draft={hueDraft}
+                  saved={saved}
+                  custom={custom}
                 />
                 <NativeText>{label("custom")}</NativeText>
               </HStack>
@@ -196,11 +250,10 @@ export function UserBubblePage() {
                   <View style={styles.hueRow}>
                     <UserBubbleHueSlider
                       label={label("hue")}
-                      value={draft ?? preference}
+                      value={preference}
+                      draft={hueDraft}
                       onDragChange={setDragging}
-                      onChange={setDraft}
                       onChangeEnd={(hex) => {
-                        setDraft(null);
                         setLastCustom(hex);
                         select(parseUserBubblePreference(hex));
                       }}

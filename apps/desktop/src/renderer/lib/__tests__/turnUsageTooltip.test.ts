@@ -7,6 +7,7 @@ vi.mock('../../../shared/brandRegion', () => ({
 }));
 
 import { buildTurnUsageDetails, normalizeTurnUsageDetails } from '../../../shared/turnUsageDetails';
+import { toQuotaHoverCardTurnUsage } from '../../components/status/latestTurnUsage';
 import { formatModelShort } from '../usageFormat';
 import {
   buildTurnUsageTooltipLines,
@@ -109,6 +110,32 @@ describe('buildTurnUsageTooltipLines — 按模型成本明细', () => {
     const out = lines([{ model: 'claude-opus-4-8', costUsd: 0.94 }]);
     expect(out).not.toContain('usageDetails.costBreakdownHeader');
     expect(out.some((l) => l.startsWith('usageDetails.modelLine'))).toBe(true);
+  });
+
+  it('combines aliases before formatting a mixed turn and counting unpriced models', () => {
+    const models = ['claude-opus-4-6', 'anthropic/claude-opus-4.6[1m]', 'claude-sonnet-4-6'];
+    const out = lines(models.map((model, index) => ({ model, costUsd: [0.006, 0.006, 1][index] })));
+    expect(out.filter(line => line.startsWith('usageDetails.modelCostLine'))).toEqual([
+      'usageDetails.modelCostLine|{"model":"Opus 4.6","cost":"$0.01"}',
+      'usageDetails.modelCostLine|{"model":"Sonnet 4.6","cost":"$1.00"}',
+    ]);
+    const details = buildTurnUsageDetails({ models, inputTokens: 24 })!;
+    expect(buildTurnUsageTooltipLines({ details, t })).toContain(
+      t('usageDetails.modelLine', { model: t('usageDetails.multipleModels', { count: 2 }) }),
+    );
+  });
+
+  it.each([
+    ['gpt-5.5', 'codex/gpt-5.5'],
+    ['gpt-5.5', 'chatgpt/gpt-5.5'],
+    ['gpt-5.5#billing=api', 'gpt-5.5#billing=subscription'],
+    ['byok-one/gpt-5.5', 'byok-two/gpt-5.5'],
+    ['claude-opus-4-6', 'claude-opus-4-6-20260101'],
+  ])('preserves separate charges for %s and %s', (first, second) => {
+    const out = lines([{ model: first, costUsd: 1 }, { model: second, costUsd: 2 }]);
+    expect(out.filter(line => line.startsWith('usageDetails.modelCostLine'))).toEqual([
+      expect.stringContaining('$1.00'), expect.stringContaining('$2.00'),
+    ]);
   });
 
   it('无 perModelCost 字段 → 不展开', () => {
@@ -403,5 +430,22 @@ describe('normalizeTurnUsageDetails — 步数', () => {
     });
     expect(d).toMatchObject({ steps: 4, stepContextTokens: 12_345 });
     expect(normalizeTurnUsageDetails({ inputTokens: 10, outputTokens: 20 })!.steps).toBeUndefined();
+  });
+});
+
+describe('ACP cache receipt availability', () => {
+  it.each([
+    { unavailable: true as const, rate: null, label: '—', suggestion: null },
+    { unavailable: undefined, rate: 0, label: '0%', suggestion: 'usageDetails.suggestion.lowCache' },
+  ])('presents the measured or unavailable rate in both turn summaries', ({ unavailable, rate, label, suggestion }) => {
+    const receipt = buildTurnUsageDetails({ inputTokens: 60_000, outputTokens: 5, cacheUsageUnavailable: unavailable })!;
+    const details = normalizeTurnUsageDetails(JSON.parse(JSON.stringify(receipt)))!;
+    expect(details.cacheHitRate).toBe(rate);
+    const lines = buildTurnUsageTooltipLines({ details, t });
+    expect(lines.find(line => line.startsWith('usageDetails.cacheLine'))).toContain(`"rate":"${label}"`);
+    expect(lines.some(line => line.startsWith('usageDetails.suggestionLine'))).toBe(suggestion !== null);
+    const quota = toQuotaHoverCardTurnUsage({ details, isUserTurnTotal: false }, t);
+    expect(quota?.cacheLineText).toContain(label);
+    expect(quota?.suggestionText).toBe(suggestion);
   });
 });

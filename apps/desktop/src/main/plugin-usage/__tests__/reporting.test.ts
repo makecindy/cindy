@@ -6,31 +6,44 @@ import type { DbClient } from '../../localDb/client/DbClient';
 import { runPluginUsageTransaction } from '../../localDb/worker/opHandlers/pluginUsageTx';
 import type { PluginUsageIdentity, PluginUsageReportTarget } from '../../../shared/pluginUsage';
 import { createPluginUsageReporting } from '../reporting';
+import { PluginUsageOperations } from '../operations';
 vi.mock('electron', () => ({ app: { getVersion: () => '1.0.0' } }));
 
 const state = vi.hoisted(() => ({
   allowed: true,
+  readable: true,
+  currentTerms: true,
+  preferenceWritePending: false,
   local: false,
   owner: 'owner',
   root: 'https://one/',
   token: 'test-token',
   orgId: 'org',
   report: vi.fn(),
+  reportOperations: vi.fn(),
   capabilities: vi.fn(),
+  invalidateCapabilities: vi.fn(),
 }));
 vi.mock('../../authManager', () => ({
   getActiveAuthRealm: () => 'global',
   getAccessToken: () => state.token,
   getCurrentUserId: () => state.owner,
-  getAuthState: () => ({ user: { orgId: state.orgId } }),
+  getCurrentOrganizationId: () => state.orgId,
   isLocalMode: () => state.local,
 }));
-vi.mock('../../analytics-settings-store', () => ({ isAnalyticsAllowed: () => state.allowed }));
+vi.mock('../../analytics-settings-store', () => ({
+  isAnalyticsAllowed: () => state.allowed,
+  isAnalyticsAllowedInMemory: () => state.readable && state.allowed,
+}));
+vi.mock('../../analyticsSettingsService', () => ({ isAnalyticsPreferenceWritePending: () => state.preferenceWritePending }));
+vi.mock('../../legal-terms-store', () => ({ hasCurrentLegalTermsInMemory: () => state.currentTerms }));
 vi.mock('../../clientEndpointsService', () => ({ getClientEndpoint: () => state.root }));
 vi.mock('../../plugin-market/api', () => ({
   PluginMarketApi: class {
     reportUsageBuckets = state.report;
+    reportUsageOperations = state.reportOperations;
     usageCapabilities = state.capabilities;
+    invalidateUsageCapabilities = state.invalidateCapabilities;
   },
 }));
 
@@ -52,13 +65,72 @@ const identity: PluginUsageIdentity = {
 beforeEach(() => {
   Object.assign(state, {
     allowed: true,
+    readable: true,
+    currentTerms: true,
+    preferenceWritePending: false,
     local: false,
     owner: 'owner',
     root: 'https://one/',
     token: 'test-token',
   });
   state.report.mockReset();
+  state.reportOperations.mockReset();
   state.capabilities.mockReset();
+  state.invalidateCapabilities.mockReset();
+});
+
+it('wires original and extended installations to existing permission', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+  const reporting = createPluginUsageReporting('owner');
+  const queue = new PluginUsageOperations({ ...reporting.operations!, now: Date.now });
+  const distributed = { ...identity, pluginId: 'c' + 'a'.repeat(24) };
+  const attributed = { kind: 'install', installAttribution: {
+    channel: 'market_search', behavior: 'new_install', initiator: 'mobile',
+  } } as const;
+  state.capabilities.mockResolvedValue({ operationsSchemaVersion: 1, installAttributionSchemaVersion: 1 });
+  state.reportOperations.mockImplementation(async rows => ({
+    format: 'usage-operations-v1', accepted: rows.map((row: { eventId: string }) => row.eventId), duplicate: [], rejected: [],
+  }));
+  try {
+    state.currentTerms = false;
+    queue.record(queue.admitInstallation()!, distributed, { kind: 'install', installAttribution: {
+      channel: 'unknown', behavior: 'new_install', initiator: 'mobile',
+    } }, undefined, 'remote_management');
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(state.reportOperations.mock.calls[0]?.[0]).toMatchObject([{ kind: 'install', installSource: 'remote_management' }]);
+    expect(state.reportOperations.mock.calls[0]?.[0][0]).not.toHaveProperty('installAttribution');
+
+    state.currentTerms = true;
+    queue.record(queue.admitInstallation()!, distributed, attributed);
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(state.reportOperations.mock.calls[1]?.[0]).toMatchObject([attributed]);
+
+    for (const changed of [{ allowed: false }, { readable: false }, { preferenceWritePending: true }, { token: '' }]) {
+      const started = queue.admitInstallation()!;
+      const prior = { allowed: state.allowed, readable: state.readable, preferenceWritePending: state.preferenceWritePending, token: state.token };
+      Object.assign(state, changed);
+      queue.record(started, distributed, attributed);
+      await vi.advanceTimersByTimeAsync(5_001);
+      Object.assign(state, prior);
+    }
+    for (const changed of [{ owner: 'next-owner' }, { orgId: 'next-org' }, { root: 'https://two' }]) {
+      const started = queue.admitInstallation()!;
+      const prior = { owner: state.owner, orgId: state.orgId, root: state.root };
+      queue.record(started, distributed, attributed);
+      Object.assign(state, changed);
+      queue.admitInstallation();
+      await vi.advanceTimersByTimeAsync(5_001);
+      Object.assign(state, prior);
+      queue.admitInstallation();
+      queue.record(started, distributed, attributed);
+    }
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(state.reportOperations).toHaveBeenCalledTimes(2);
+    expect(state.capabilities).toHaveBeenCalledTimes(2);
+  } finally {
+    queue.invalidate();
+    vi.useRealTimers();
+  }
 });
 
 it('requires verified distribution, never labels or custom public flags', () => {
@@ -109,7 +181,17 @@ it('rejects a queued personal target before contacting the market API', async ()
   expect(state.report).not.toHaveBeenCalled();
 });
 
-it('rechecks consent before negotiation and probes after a v2 replica rejects a sealed batch', async () => {
+it('does not change the source of desktop tools for old operations consumers', async () => {
+  const reporting = createPluginUsageReporting('owner');
+  const target = reporting.target(identity)!;
+  const row = { eventId: 'id', releaseId: 'r', bucketStart: '2026-12-25T08:30:00.000Z', count: 12,
+    kind: 'tool', source: 'user', purpose: 'functional' };
+  await reporting.send(target, [row], new AbortController().signal, vi.fn(), 'usage-buckets-v2');
+  await reporting.send(target, [row], new AbortController().signal, vi.fn(), 'usage-buckets-v3');
+  expect(state.report.mock.calls.map(([, rows]) => rows[0].source)).toEqual(['unspecified', 'user']);
+});
+
+it.each(['usage-buckets-v2', 'usage-buckets-v3'] as const)('rechecks consent and expires cached capabilities on a %s rejection', async format => {
   const reporting = createPluginUsageReporting('owner');
   const target = reporting.target(identity)!;
   const signal = new AbortController().signal;
@@ -122,9 +204,10 @@ it('rechecks consent before negotiation and probes after a v2 replica rejects a 
     format: 'usage-buckets-v2', failedCount: false,
   });
   state.report.mockRejectedValueOnce({ statusCode: 400 });
-  await expect(reporting.send(target, [], signal, vi.fn(), 'usage-buckets-v2')).rejects.toMatchObject({ statusCode: 400 });
+  await expect(reporting.send(target, [], signal, vi.fn(), format)).rejects.toMatchObject({ statusCode: 400 });
   expect(state.report).toHaveBeenCalledTimes(1);
-  expect(state.capabilities.mock.calls[1][1]).toBe(true);
+  expect(state.invalidateCapabilities).toHaveBeenCalledOnce();
+  expect(state.capabilities).toHaveBeenCalledOnce();
 });
 
 it('keeps all sources in the local ledger and posts only verified public and organization calls', async () => {

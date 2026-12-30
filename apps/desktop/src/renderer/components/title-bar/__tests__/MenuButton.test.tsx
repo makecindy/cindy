@@ -149,4 +149,14 @@ describe('MenuButton tooltip and dropdown interaction', () => {
       unsub();
     }
   });
+
+  it('marks the opened menu surface as no-drag so settings stays clickable over window drag regions', async () => {
+    const user = userEvent.setup();
+    render(<MenuButton />);
+    await user.click(screen.getByRole('button', { name: 'titleBar.menu' }));
+    const menu = screen.getByRole('menu');
+    expect(
+      (menu.style as CSSStyleDeclaration & { WebkitAppRegion?: string }).WebkitAppRegion,
+    ).toBe('no-drag');
+  });
 });

@@ -18,13 +18,13 @@ export default {
       'export const CCAgentSessionView=()=>{throw new Error("No ready runtime in this fixture")};',
     'src/renderer/lib/makerChatStore': {
       partial:
-        'export const makerChatStore={subscribe:()=>()=>{},getSnapshot:()=>window.__threadRoot,getAgentSwitchIntent:()=>null,getAgentSwitchIntentRev:()=>0};',
+        'export const makerChatStore={subscribe:()=>()=>{},getSnapshot:()=>window.__threadRoot,getAgentSwitchIntent:()=>null,getAgentSwitchIntentRev:()=>0,onAgentSwitchIntentPush:()=>()=>{}};',
     },
     'src/renderer/voice-input/workletUrl':
       'export const getVoiceInputWorkletUrl=()=>{throw new Error("not covered")};',
   },
   cases: {
-    default: { about: 'No topic: quote/copy always visible, create topic in More' },
+    default: { about: 'No topic: quote, copy and create topic visible, More does not repeat the topic' },
     'feishu-quote': { about: 'Feishu reply preview and accepted reply show the same readable excerpt' },
     read: { about: 'Original topic entry with count/time' },
     unread: { about: 'Original topic entry with unread indicator' },
@@ -111,9 +111,12 @@ export default {
         : 'bots.groupChat.server.openTopic',
       { count: 3 },
     );
-    await page.getByRole('menuitem', { name: label, exact: true }).waitFor();
+    await page.getByRole('menu').waitFor();
+    assert.equal(await page.getByRole('menuitem', { name: label, exact: true }).count(), 0);
     await ui.capture('more');
-    await page.getByRole('menuitem', { name: label, exact: true }).click();
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu').waitFor({ state: 'detached' });
+    await page.locator('[data-answer]').getByRole('button', { name: label, exact: true }).click();
     await page.locator('[data-dm-thread-panel]').waitFor();
     assert.equal(await page.getByRole('menu').count(), 0);
     await ui.capture('topic');

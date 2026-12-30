@@ -22,6 +22,7 @@ import {
   Command,
   CornerDownLeft,
   Delete,
+  Globe,
   Keyboard,
   Option,
   Redo2,
@@ -72,6 +73,7 @@ export type SystemKeyAction = {
 };
 
 const INPUT_METHOD = "inputMethod";
+const SWITCH_INPUT_SOURCE = "switchInputSource";
 const HINT_WIDTH = 160;
 const STRIP_END = "stripEnd.";
 const FN_LEGENDS: Record<string, string> = {
@@ -87,6 +89,7 @@ const KEY_ICONS: Record<string, LucideIcon> = {
   [KEY_CAPS]: ArrowBigUpDash,
   Enter: CornerDownLeft,
   ShiftLeft: ArrowBigUp,
+  ShiftRight: ArrowBigUp,
   ArrowLeft: ChevronLeft,
   ArrowRight: ChevronRight,
   ArrowUp: ChevronUp,
@@ -94,12 +97,17 @@ const KEY_ICONS: Record<string, LucideIcon> = {
 };
 const MAC_ICONS: Record<string, LucideIcon> = {
   ControlLeft: ChevronUp,
+  ControlRight: ChevronUp,
   AltLeft: Option,
+  AltRight: Option,
   MetaLeft: Command,
+  MetaRight: Command,
 };
 const PC_LEGENDS: Record<string, string> = {
   ControlLeft: "Ctrl",
+  ControlRight: "Ctrl",
   AltLeft: "Alt",
+  AltRight: "Alt",
 };
 
 type KeycapAppearance = RetroKeycapProfile | "themed";
@@ -286,6 +294,8 @@ export function RemoteKeySurface({
   redo,
   keyLabel,
   onInputMethod,
+  onSwitchInputSource,
+  extendedKeys = false,
   compact = false,
   mode = "keyboard",
   strip,
@@ -308,6 +318,8 @@ export function RemoteKeySurface({
   redo(): void;
   keyLabel(code: string): string;
   onInputMethod?: () => void;
+  onSwitchInputSource?: () => void;
+  extendedKeys?: boolean;
   compact?: boolean;
   mode?: "keyboard" | "classic" | "bar";
   strip?: KeyStrip;
@@ -338,14 +350,16 @@ export function RemoteKeySurface({
       [KEY_PAGE]: () => setSymbols((value) => !value),
     };
     if (onInputMethod) entries[INPUT_METHOD] = onInputMethod;
+    if (onSwitchInputSource) entries[SWITCH_INPUT_SOURCE] = onSwitchInputSource;
     for (const action of systemActions) entries[action.id] = action.press;
     return entries;
-  }, [undo, redo, onInputMethod, systemActions]);
+  }, [undo, redo, onInputMethod, onSwitchInputSource, systemActions]);
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
 
   const systemKey = systemActions.map((action) => action.id).join();
   const hasInputMethod = Boolean(onInputMethod);
+  const hasSwitchInputSource = Boolean(onSwitchInputSource);
   const stripEndCount = stripEnd?.length ?? 0;
   const stripKey = strip ? `${strip.height},${strip.left},${strip.right}` : "";
   const allRects = useMemo(() => {
@@ -373,6 +387,9 @@ export function RemoteKeySurface({
             bareKey("ArrowUp"),
             bareKey("ArrowDown"),
             bareKey("ArrowRight"),
+            ...(!compact && hasSwitchInputSource
+              ? [{ id: SWITCH_INPUT_SOURCE, weight: 1, bare: true, groupGap: gap }]
+              : []),
           ]
         : [
             ESCAPE_CELL,
@@ -391,6 +408,9 @@ export function RemoteKeySurface({
             { id: "undo", weight: 1, bare: true, groupGap: gap },
             { id: "redo", weight: 1, bare: true },
             { ...FN_CELL, groupGap: gap },
+            ...(hasSwitchInputSource
+              ? [{ id: SWITCH_INPUT_SOURCE, weight: 1, bare: true }]
+              : []),
             ...(hasInputMethod
               ? [{ id: INPUT_METHOD, weight: 1, bare: true }]
               : []),
@@ -404,7 +424,7 @@ export function RemoteKeySurface({
     const rows =
       mode === "bar"
         ? [typingStrip]
-        : keyboardRows(platform, typingStrip, compact, symbols);
+        : keyboardRows(platform, typingStrip, compact, symbols, extendedKeys);
     return keyRects(rows, size.width, size.height, strip ?? {}, keyGap);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -412,6 +432,8 @@ export function RemoteKeySurface({
     platform,
     systemKey,
     hasInputMethod,
+    hasSwitchInputSource,
+    extendedKeys,
     compact,
     symbols,
     size,
@@ -479,6 +501,8 @@ export function RemoteKeySurface({
 
   const label = (rect: KeyRect) => {
     if (rect.id === INPUT_METHOD) return t("remoteDesktop.inputMethod");
+    if (rect.id === SWITCH_INPUT_SOURCE)
+      return t("remoteDesktop.switchInputSource");
     if (rect.id === "undo") return t("remoteDesktop.keyUndo");
     if (rect.id === "redo") return t("remoteDesktop.keyRedo");
     if (rect.id === KEY_PAGE)
@@ -501,11 +525,13 @@ export function RemoteKeySurface({
         : rect.legend;
     if (rect.id === "Escape") return "esc";
     if (rect.id === KEY_FN) return "fn";
-    if (rect.code === "MetaLeft") return platform === "win32" ? "Win" : "Super";
+    if (rect.code === "MetaLeft" || rect.code === "MetaRight")
+      return platform === "win32" ? "Win" : "Super";
     return rect.code ? PC_LEGENDS[rect.code] : undefined;
   };
   const icon = (rect: KeyRect, fn: boolean) => {
     if (rect.id === INPUT_METHOD) return Keyboard;
+    if (rect.id === SWITCH_INPUT_SOURCE) return Globe;
     if (rect.id === "undo") return Undo2;
     if (rect.id === "redo") return Redo2;
     const system = systemActions.find((action) => action.id === rect.id);

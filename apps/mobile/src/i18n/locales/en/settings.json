@@ -47,6 +47,12 @@
     "footer": "Logs stay on this phone for up to 7 days or 8 MB and are never uploaded automatically. Exported logs exclude conversation text and credentials; uploads send only filtered run records and version info."
   },
   "title": "Settings",
+  "newTaskPermission": {
+    "title": "Default Permission for New Sessions",
+    "followLast": "Use last selection",
+    "footer": "New sessions start with this permission. You can still change it for each session. Applies only to this phone.",
+    "saveFailed": "Could not save. Try again."
+  },
   "promptRecommendation": {
     "label": "Input Suggestions",
     "description": "Suggest what to say next after a reply. Applies only to this phone.",
@@ -54,8 +60,6 @@
     "reset": "Reset to Default"
   },
   "appearance": {
-    "chatSnow": "Snow in chats",
-    "chatSnowSaveFailed": "Couldn’t save the snow setting. Try again.",
     "title": "Appearance",
     "modeLabel": "Appearance Mode",
     "options": {
@@ -90,6 +94,11 @@
       "followApp": "Follow app",
       "followAppHint": "Applies to the whole app while viewing this buddy. Currently following app wallpaper: {{name}}.",
       "companionHint": "Applies to the whole app while viewing this buddy. Choose Follow app to restore the app wallpaper."
+    },
+    "workerReports": {
+      "title": "Worker reports",
+      "preview": "Preview",
+      "oneLine": "One line"
     },
     "userBubble": {
       "title": "My message bubble color",
@@ -686,7 +695,9 @@
     "cameraNeeded": "Cindy needs the camera to scan",
     "grantCamera": "Allow camera",
     "openSettings": "Open Settings",
-    "wrongCode": "This isn't a Cindy sign-in code"
+    "wrongCode": "This isn't a Cindy sign-in code",
+    "switchMessage": "If you continue, this phone will switch to the account signed in on that computer. Cancel if you didn't start this on your own computer.",
+    "switchDevice": "Computer name in the link (not verified): {{name}}"
   },
   "voice": {
     "sectionTitle": "Voice",

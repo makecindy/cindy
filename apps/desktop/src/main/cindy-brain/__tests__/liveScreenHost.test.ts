@@ -554,4 +554,199 @@ describe('live screen list single-flight and failure backoff', () => {
     resolvePending!(okScreens('STALE-2'));
     expect(await second).toEqual([]);
   });
+
+  it('keeps a still-timing-out plugin suspended after a targeted bypass probe without querying other plugins', async () => {
+    let nowMs = 10_000;
+    let simStuck = true;
+    const request = vi.fn(async (instance: string) =>
+      instance === 'other' || simStuck
+        ? { ok: false as const, errorCode: 'TIMEOUT' as const, message: 'slow' }
+        : okScreens('RECOVERED'),
+    );
+    const h = new LiveScreenHost({
+      plugins: () => [
+        ghost('sim', { liveScreen: true, node }),
+        ghost('other', { liveScreen: true, node }),
+      ],
+      request,
+      locale: () => 'en',
+      now: () => nowMs,
+    });
+
+    for (let i = 0; i < LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD; i += 1) {
+      expect(await h.list()).toEqual([]);
+      nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS;
+    }
+    const otherCalls = request.mock.calls.filter(([id]) => id === 'other').length;
+
+    expect(await h.list({ bypassBackoffFor: 'sim' })).toEqual([]);
+    expect(request.mock.calls.filter(([id]) => id === 'other')).toHaveLength(otherCalls);
+    expect(await h.list()).toEqual([]);
+    expect(request.mock.calls.filter(([id]) => id === 'sim')).toHaveLength(
+      LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD + 1,
+    );
+
+    simStuck = false;
+    expect((await h.list({ bypassBackoffFor: 'sim' })).map((s) => s.id)).toEqual(['RECOVERED']);
+    expect(request.mock.calls.filter(([id]) => id === 'other')).toHaveLength(otherCalls);
+    expect((await h.list()).map((s) => s.id)).toEqual(['RECOVERED']);
+  });
+});
+
+describe('live screen ownership while a stream reopens', () => {
+  function gate() {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    return { pending, release };
+  }
+
+  function fixture() {
+    const plugin = ghost('sim', { liveScreen: true, node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' } });
+    const events: string[] = [];
+    const resources = new Set<string>();
+    const opened = { ok: true, url: 'http://127.0.0.1:41234/live', screen: { platform: 'ios', width: 100, height: 100 } };
+    const request = vi.fn<LiveScreenHostDeps['request']>(async (_, method, params, _timeout, { onDispatched }) => {
+      onDispatched?.(plugin);
+      const { id } = params as { id: string };
+      if (method === 'liveScreen.open') {
+        events.push('opened ' + id);
+        resources.add(id);
+        return { ok: true, result: opened };
+      }
+      events.push('closed ' + id);
+      resources.delete(id);
+      return { ok: true, result: { ok: true } };
+    });
+    const onDispatched = vi.fn();
+    const h = new LiveScreenHost({ plugins: () => [plugin], request, locale: () => 'en', onDispatched });
+    const reopen = () => h.open('sim', 'phone', 'sim', { reconnect: true });
+    return { h, plugin, request, events, resources, opened, reopen, onDispatched };
+  }
+
+  it('records an interactive screen open once across transport reconnect', async () => {
+    const { h, plugin, onDispatched, reopen } = fixture();
+    await h.open('sim', 'phone');
+    await reopen();
+    expect(onDispatched).toHaveBeenCalledExactlyOnceWith('sim', plugin);
+  });
+
+  it('counts each interactive request once, including a dispatched failure, and skips transport maintenance', async () => {
+    const { h, plugin, request, onDispatched, reopen } = fixture();
+    await h.open('sim', 'phone');
+    for (let i = 0; i < 1000; i++) {
+      await h.input('sim', 'phone', [{ kind: 'press', button: 'home' }, { kind: 'release' }]);
+    }
+    await h.input('sim', 'phone', [{ kind: 'release' }]);
+    await h.control('sim', 'phone', { keyframe: true });
+    await reopen();
+    await h.close('sim', 'phone');
+    expect(onDispatched).toHaveBeenCalledTimes(1001);
+    request.mockImplementationOnce(async (_instance, _method, _params, _timeout, options) => {
+      options.onDispatched?.(plugin);
+      return { ok: true, result: { ok: false, errorCode: 'NOT_RUNNING' } };
+    });
+    await expect(h.open('sim', 'phone')).rejects.toThrow('DESKTOP_SCREEN_NOT_RUNNING');
+    await expect(h.open('sim', 'phone', 'stale')).rejects.toThrow('DESKTOP_SCREEN_UNAVAILABLE');
+    expect(onDispatched).toHaveBeenCalledTimes(1002);
+  });
+
+  it('closes a late reopen before the next generation, without serializing unrelated screens', async () => {
+    const { h, request, events, resources, opened, reopen } = fixture();
+    await h.open('sim', 'phone');
+    const ack = gate();
+    request.mockImplementationOnce(async () => {
+      await ack.pending;
+      resources.add('phone');
+      events.push('reopened');
+      return { ok: true, result: opened };
+    });
+    const old = reopen();
+    const closing = h.close('sim', 'phone');
+    const next = h.open('sim', 'phone');
+    await h.open('sim', 'tablet');
+    expect(events).toEqual(['opened phone', 'opened tablet']);
+    ack.release();
+    await Promise.all([old, closing, next]);
+    expect(events).toEqual(['opened phone', 'opened tablet', 'reopened', 'closed phone', 'opened phone']);
+    await h.close('sim', 'tablet');
+    expect(h.hasActiveScreenFor('sim')).toBe(true);
+    expect([...resources]).toEqual(['phone']);
+    await h.close('sim', 'phone');
+    expect(h.hasActiveScreenFor('sim')).toBe(false);
+    expect(resources.size).toBe(0);
+  });
+
+  it('still releases the original screen when the reopen fails', async () => {
+    const { h, request, resources, reopen } = fixture();
+    await h.open('sim', 'phone');
+    request.mockResolvedValueOnce({ ok: true, result: { ok: false, errorCode: 'NOT_RUNNING' } });
+    const old = reopen();
+    const closing = h.close('sim', 'phone');
+    await expect(old).rejects.toThrow('DESKTOP_SCREEN_NOT_RUNNING');
+    await closing;
+    expect(h.hasActiveScreenFor('sim')).toBe(false);
+    expect(resources.size).toBe(0);
+  });
+
+  it.each(['plugin', 'account'])('invalidates queued operations on %s reset', async (scope) => {
+    const { h, request, opened, reopen } = fixture();
+    const ack = gate();
+    request.mockImplementationOnce(async () => {
+      await ack.pending;
+      return { ok: true, result: opened };
+    });
+    const old = reopen();
+    const closing = h.close('sim', 'phone');
+    if (scope === 'plugin') h.clearPlugin('sim');
+    else h.clearAll();
+    await h.open('sim', 'phone');
+    ack.release();
+    await expect(old).rejects.toThrow('DESKTOP_SCREEN_UNAVAILABLE');
+    await expect(closing).rejects.toThrow('DESKTOP_SCREEN_UNAVAILABLE');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(h.hasActiveScreenFor('sim')).toBe(true);
+    await h.close('sim', 'phone');
+  });
+
+  it('does not dispatch a queued close to a disabled plugin', async () => {
+    const { h, plugin, request, opened, reopen } = fixture();
+    await h.open('sim', 'phone');
+    const ack = gate();
+    request.mockImplementationOnce(async () => {
+      await ack.pending;
+      return { ok: true, result: opened };
+    });
+    const old = reopen();
+    const closing = h.close('sim', 'phone');
+    plugin.enabled = false;
+    ack.release();
+    await expect(old).rejects.toThrow('DESKTOP_SCREEN_UNAVAILABLE');
+    await expect(closing).rejects.toThrow('DESKTOP_SCREEN_UNAVAILABLE');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(h.hasActiveScreenFor('sim')).toBe(false);
+  });
+
+  it('bounds a stalled reopen and ignores its result after close', async () => {
+    vi.useFakeTimers();
+    try {
+      const { h, request, resources, opened, reopen } = fixture();
+      await h.open('sim', 'phone');
+      const ack = gate();
+      request.mockImplementationOnce(async () => {
+        await ack.pending;
+        return { ok: true, result: opened };
+      });
+      const timedOut = expect(reopen()).rejects.toThrow('DESKTOP_SCREEN_TIMEOUT');
+      const closing = h.close('sim', 'phone');
+      await vi.advanceTimersByTimeAsync(15_000);
+      await Promise.all([timedOut, closing]);
+      ack.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.hasActiveScreenFor('sim')).toBe(false);
+      expect(resources.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

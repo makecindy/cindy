@@ -9,15 +9,22 @@ export default {
   cases: {
     default: { about: 'New group success, creator avatar, invitation slot and copy action' },
     manual: { about: 'Group invitation with close, revoke and copy actions in the footer' },
+    hidden: { about: 'A joined hidden group requires confirmation before opening' },
     loading: { about: 'Automatic invitation generation pending' },
     failed: { about: 'Invitation generation failure with retry' },
     create: { about: 'Private-chat group creation with a focused name and no member picker' },
     'name-error': { about: 'Required group name and its unclipped error ring' },
   },
   async ready(page) {
-    await page.getByRole('dialog').waitFor();
+    await page.getByRole('dialog').or(page.getByRole('alertdialog')).first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'hidden') {
+      const prompt = page.getByRole('alertdialog');
+      await prompt.getByText('Cindy Feedback', { exact: true }).waitFor();
+      await prompt.getByRole('button', { name: await ui.t('bots.groupChat.lifecycle.unhide'), exact: true }).waitFor();
+      return;
+    }
     if (ui.case === 'create' || ui.case === 'name-error') {
       assert.equal(await page.getByRole('checkbox').count(), 0);
       if (ui.case === 'name-error') await page.getByText(await ui.t('bots.groupChat.create.nameRequired'), { exact: true }).waitFor();

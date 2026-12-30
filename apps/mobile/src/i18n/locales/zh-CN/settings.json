@@ -47,6 +47,12 @@
     "footer": "日志保存在手机上，最多 7 天、8 MB，不会自动上传。导出的完整日志不含对话正文和凭证；上传只发送筛选后的运行记录和版本信息。"
   },
   "title": "设置",
+  "newTaskPermission": {
+    "title": "新任务默认权限",
+    "followLast": "跟随上一次选择",
+    "footer": "新任务会以此权限开始，创建前后都可以单独更改。仅在这台手机上生效。",
+    "saveFailed": "未能保存，请重试。"
+  },
   "promptRecommendation": {
     "label": "输入建议",
     "description": "回复后建议下一句，仅在这台手机上生效。",
@@ -54,8 +60,6 @@
     "reset": "恢复默认"
   },
   "appearance": {
-    "chatSnow": "对话飘雪",
-    "chatSnowSaveFailed": "未能保存对话飘雪设置，请稍后重试。",
     "title": "外观",
     "modeLabel": "显示模式",
     "options": {
@@ -90,6 +94,11 @@
       "followApp": "跟随应用",
       "followAppHint": "进入这位伙伴时，整个应用会切换为这里的壁纸；当前跟随应用壁纸：{{name}}。",
       "companionHint": "进入这位伙伴时，整个应用会切换为这里的壁纸；选择「跟随应用」可恢复应用壁纸。"
+    },
+    "workerReports": {
+      "title": "Worker 汇报",
+      "preview": "预览",
+      "oneLine": "仅一行"
     },
     "userBubble": {
       "title": "我的消息气泡颜色",
@@ -686,7 +695,9 @@
     "cameraNeeded": "需要使用相机来扫码",
     "grantCamera": "允许使用相机",
     "openSettings": "打开系统设置",
-    "wrongCode": "这不是 Cindy 的登录二维码"
+    "wrongCode": "这不是 Cindy 的登录二维码",
+    "switchMessage": "继续后，这台手机会换成那台电脑上登录的账号。如果不是你自己在电脑上发起的，请取消。",
+    "switchDevice": "链接里写的电脑名（未核实）：{{name}}"
   },
   "voice": {
     "sectionTitle": "语音",

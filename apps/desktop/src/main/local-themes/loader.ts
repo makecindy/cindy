@@ -151,6 +151,11 @@ function normalizeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function describeIgnoredColors(ids: string[]): string {
+  const named = ids.filter(id => /^[a-z0-9-]{1,64}$/i.test(id)).slice(0, 5);
+  return `Ignored ${ids.length} unsupported color value(s); defaults apply${named.length ? `: ${named.join(', ')}` : ''}`;
+}
+
 function processEntries(
   entries: Array<FileEntry | PackagedThemeEntry>,
 ): LocalThemesResult {
@@ -167,7 +172,7 @@ function processEntries(
       continue;
     }
     try {
-      const parsed = 'theme' in entry ? entry.theme : parseLocalThemeDocument(JSON.parse(entry.content));
+      const { ignoredColors, ...parsed } = 'theme' in entry ? entry.theme : parseLocalThemeDocument(JSON.parse(entry.content));
       const id = `${parsed.id}${LOCAL_THEME_SUFFIX}`;
       if (seenIds.has(id)) {
         if (!('theme' in entry) && packageIds.has(id)) continue;
@@ -186,6 +191,11 @@ function processEntries(
         ...(brandBounds ? { brandBounds } : {}),
         ...(brandRevisions ? { brandRevisions } : {}),
       });
+      if (ignoredColors) {
+        const error = describeIgnoredColors(ignoredColors);
+        log.warn(`Local theme '${entry.file}': ${error}`);
+        diagnostics.push({ file: entry.file, error });
+      }
     } catch (error) {
       const message = normalizeError(error);
       log.warn(`Failed to load local theme '${entry.file}': ${message}`);

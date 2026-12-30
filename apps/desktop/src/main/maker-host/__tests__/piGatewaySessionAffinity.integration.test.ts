@@ -15,8 +15,9 @@ vi.mock('../model-discovery/xai.js', () => ({ discardXaiModelsDiskCache: vi.fn(a
 vi.mock('../grok-oauth-login.desktop.js', () => ({ hasGrokOAuthLogin: () => false }));
 vi.mock('../anthropic-compat-proxy-host.js', () => ({ getClaudeEndpoint: () => undefined }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }) }));
-import { resolvePiCindyGatewayModelSpec } from '../pi-host.js';
+import { buildPiNativeProvidersFromConfigs, resolvePiCindyGatewayModelSpec } from '../pi-host.js';
 import { setActiveCatalog, setXdGatewayModels } from '../active-catalog.js';
+import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../../..');
 const binary = process.env.CINDY_TEST_PI_BINARY || path.join(root, 'apps/pi-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'pi.exe' : 'pi');
@@ -393,6 +394,144 @@ describe.skipIf(!existsSync(binary))('Gateway session affinity (real Pi RPC and 
     } finally {
       await handle?.close();
       await proxy.dispose();
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }, 60000);
+});
+
+describe.skipIf(!existsSync(binary))('Command Code official endpoint session affinity (real Pi RPC)', () => {
+  it.each([
+    ['preset', 'openai-completions', true],
+    ['preset', 'anthropic-messages', true],
+    ['manual', 'openai-completions', true],
+    ['manual', 'anthropic-messages', true],
+    ['manual', 'openai-responses', false],
+    ['manual-spoof', 'openai-completions', false],
+  ] as const)('%s / %s / affinity=%s', async (connection, api, expectsAffinity) => {
+    const temp = mkdtempSync(path.join(tmpdir(), 'cindy-pi-command-code-'));
+    const workingDir = path.join(temp, 'workspace');
+    mkdirSync(workingDir);
+    const requests: Array<{ url: string; affinity: string | null }> = [];
+    const upstream = createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        const affinity = req.headers['x-session-affinity'];
+        requests.push({
+          url: req.url ?? '',
+          affinity: Array.isArray(affinity) ? affinity[0] ?? null : affinity ?? null,
+        });
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        if (api !== 'openai-responses') {
+          res.end(api === 'openai-completions'
+            ? chatCompletionsStreamBody('affinity-ok', 'cc-fixture-model')
+            : anthropicStreamBody('affinity-ok', 'cc-fixture-model'));
+          return;
+        }
+        const message = { id: 'msg_fixture', type: 'message', status: 'completed', role: 'assistant',
+          content: [{ type: 'output_text', text: 'affinity-ok', annotations: [] }] };
+        const response = { id: 'resp_fixture', object: 'response', created_at: 1, model: 'cc-fixture-model',
+          status: 'completed', output: [message],
+          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2,
+            input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } };
+        const frames = [
+          { type: 'response.created', response: { ...response, status: 'in_progress', output: [] } },
+          { type: 'response.output_item.added', output_index: 0, item: { ...message, content: [] } },
+          { type: 'response.output_item.done', output_index: 0, item: message },
+          { type: 'response.completed', response },
+        ];
+        res.end(frames.map((frame, sequence_number) => `event: ${frame.type}\ndata: ${JSON.stringify({ ...frame, sequence_number })}\n\n`).join(''));
+      });
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const endpoint = `http://127.0.0.1:${(upstream.address() as import('node:net').AddressInfo).port}`;
+    let handle: AgentSessionHandle | undefined;
+    try {
+      setActiveCatalog(BUNDLED_CATALOG);
+      setXdGatewayModels([]);
+      const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === 'command-code')!;
+      const model = { id: 'cc-fixture-model', name: 'CC fixture model' };
+      const runtime = presetConnectionRuntime(preset, 'pi', [model]);
+      const wireProtocol = api === 'openai-completions' ? 'openai-chat' : api;
+      const baseUrl = connection === 'manual-spoof'
+        ? 'https://api.commandcode.ai.evil.example/provider/v1'
+        : api === 'anthropic-messages'
+          ? 'https://api.commandcode.ai/provider'
+          : 'https://api.commandcode.ai/provider/v1';
+      const config = (connection === 'manual-spoof'
+        ? { id: 'command-code', name: 'Command Code', auth: { method: 'apiKey' as const },
+            runtimes: { pi: { ...runtime, baseUrl, wireProtocol: 'openai-chat' as const, models: runtime.models ?? [model] } } }
+        : connection === 'preset'
+          ? { id: 'command-code', name: 'Command Code', auth: { method: 'apiKey' as const },
+              runtimes: { pi: { ...runtime, baseUrl, wireProtocol, models: runtime.models ?? [model] } } }
+          : { id: 'cc-manual', name: 'CC manual', auth: { method: 'apiKey' as const },
+              runtimes: { pi: { baseUrl, wireProtocol, models: [model] } } }) as
+        Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];
+      const built = buildPiNativeProvidersFromConfigs([config], () => 'fixture-not-a-real-key');
+      const builtProvider = built.providers[0]!;
+      const provider = {
+        ...builtProvider,
+        baseUrl: endpoint,
+        models: builtProvider.models.map(candidate => candidate.baseUrl ? { ...candidate, baseUrl: endpoint } : candidate),
+      };
+      const deps: AgentDeps = {
+        binaryPath: binary, logger,
+        auth: {
+          getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' as const }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {},
+          getAuthEnv: async () => ({ CINDY_PI_API_KEY: 'fixture-not-a-real-key', HOME: temp, USERPROFILE: temp }),
+        },
+        runtimeConfig: { endpoint },
+        resolvePiAgentHome: () => path.join(temp, 'agent'),
+        resolvePiGlobalContextHome: () => temp,
+        resolvePiNativeProviders: async () => ({ providers: [provider], env: built.env }),
+      };
+      const agent = new PiAgent(deps);
+      handle = await agent.startSession({
+        sessionId: 'cc-task-a', providerId: provider.id, model: model.id, workingDir,
+      });
+      const nativeId = handle.id;
+      await sendTurn(handle, 'AFFINITY_FIRST_TURN');
+      expect(requests).toHaveLength(1);
+      const expectedPath = api === 'openai-completions' ? '/chat/completions'
+        : api === 'anthropic-messages' ? '/messages' : '/responses';
+      if (!expectsAffinity) {
+        expect(requests[0]!.url).toContain(expectedPath);
+        expect(requests[0]!.affinity).toBeNull();
+        return;
+      }
+      const affinityId = JSON.parse(readFileSync(nativeId, 'utf8').split('\n')[0]!).id as string;
+      expect(affinityId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(requests[0]!.url).toContain(expectedPath);
+      expect(requests[0]!.affinity).toBe(affinityId);
+      await sendTurn(handle, 'AFFINITY_SECOND_TURN');
+      expect(requests).toHaveLength(2);
+      expect(requests[1]!.url).toContain(expectedPath);
+      expect(requests[1]!.affinity).toBe(affinityId);
+      await handle.close(); handle = undefined;
+      handle = await agent.startSession({
+        sessionId: 'cc-task-a', providerId: provider.id, model: model.id, workingDir, resumeSessionId: nativeId,
+      });
+      expect(handle.id).toBe(nativeId);
+      await sendTurn(handle, 'AFFINITY_RESUMED_TURN');
+      expect(requests).toHaveLength(3);
+      expect(requests[2]!.url).toContain(expectedPath);
+      expect(requests[2]!.affinity).toBe(affinityId);
+      await handle.close(); handle = undefined;
+      handle = await agent.startSession({
+        sessionId: 'cc-task-b', providerId: provider.id, model: model.id, workingDir,
+      });
+      expect(handle.id).not.toBe(nativeId);
+      await sendTurn(handle, 'AFFINITY_OTHER_TASK');
+      expect(requests).toHaveLength(4);
+      const otherAffinity = JSON.parse(readFileSync(handle.id, 'utf8').split('\n')[0]!).id as string;
+      expect(requests[3]!.url).toContain(expectedPath);
+      expect(requests[3]!.affinity).toBe(otherAffinity);
+      expect(requests[3]!.affinity).toMatch(/^[0-9a-f-]{36}$/);
+      expect(requests[3]!.affinity).not.toBe(affinityId);
+    } finally {
+      await handle?.close();
       upstream.closeAllConnections();
       await new Promise<void>(resolve => upstream.close(() => resolve()));
       rmSync(temp, { recursive: true, force: true });

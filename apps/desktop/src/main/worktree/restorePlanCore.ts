@@ -8,6 +8,8 @@ import { hasRecordedRecovery, InvalidRecycleRecordError, worktreeGeneration } fr
 import type { WorktreeRecycleRecord } from './recycleJournal.js';
 import type { WorktreeMeta } from './types.js';
 
+export type WorktreeRestoreFailureReason = 'git-error' | 'references-unverified' | 'in-use' | 'state-changed';
+
 export type WorktreeRestoreStatus =
   | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
   | { state: 'no-worktree' }
@@ -16,7 +18,7 @@ export type WorktreeRestoreStatus =
       worktreePath: string;
       hasSnapshot: boolean;
       autoRestoreFailed?: boolean;
-      autoRestoreFailureReason?: 'git-error' | 'references-unverified';
+      autoRestoreFailureReason?: WorktreeRestoreFailureReason;
     }
   | { state: 'gone'; worktreePath: string };
 

@@ -1,8 +1,95 @@
+import { Console } from 'node:console';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { classifyFailure, isHeadlessTerminalEvent, codexMcpArgs, deriveTurnStallMs, extractProviderUsage, modelCapabilityAdditions, normalizeTraceEvents, piProjectSkillsEvidence } from './host.js';
+import { Writable } from 'node:stream';
+import { describe, expect, it, vi } from 'vitest';
+import { closeSessionWithDeadline, classifyFailure, isHeadlessTerminalEvent, codexMcpArgs, deriveTurnStallMs, extractProviderUsage, jsonLogger, modelCapabilityAdditions, normalizeTraceEvents, piProjectSkillsEvidence } from './host.js';
 import { HeadlessRemoteMcpProvider } from './headless-integrations.js';
 import type { HeadlessProfile } from './profile.js';
+
+describe('headless JSON logger on shared stderr', () => {
+  const failure = (code: string) => Object.assign(new Error(`write ${code}`), { code });
+
+  function writers() {
+    let finish!: (error?: Error | null) => void;
+    const stream = new Writable({
+      autoDestroy: false,
+      write(_chunk, _encoding, callback) { finish = callback; },
+    });
+    const logger = jsonLogger(stream);
+    const console = new Console(stream, stream);
+    return { stream, logger, console, complete: (code?: string) => finish(code ? failure(code) : null) };
+  }
+
+  it.each(['EPIPE', 'EOF'])('stops all loggers on this stream after %s', code => {
+    const { stream, logger, complete } = writers();
+    const second = jsonLogger(stream);
+    const write = vi.spyOn(stream, 'write');
+    logger.info('first');
+    complete(code);
+    second.warn('second');
+    logger.child('child').error('third');
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(stream.listenerCount('error')).toBe(0);
+  });
+
+  it.each(['EIO', 'EACCES'])('preserves Console error handling for %s after a log', code => {
+    const { stream, logger, console, complete } = writers();
+    logger.info('first');
+    complete();
+    console.error('second');
+    expect(() => complete(code)).not.toThrow();
+    expect(stream.listenerCount('error')).toBe(0);
+  });
+
+  it.each(['EIO', 'EACCES'])('keeps a logger %s visible after console.error', code => {
+    const { logger, console, complete } = writers();
+    console.error('first');
+    complete();
+    logger.info('second');
+    expect(() => complete(code)).toThrow(`write ${code}`);
+  });
+
+  it('does not intercept an unrelated broken pipe', () => {
+    const { stream } = writers();
+    expect(() => stream.emit('error', failure('EPIPE'))).toThrow('write EPIPE');
+  });
+
+  it('stops on synchronous EOF but propagates synchronous EIO', () => {
+    const { stream, logger } = writers();
+    const write = vi.spyOn(stream, 'write')
+      .mockImplementationOnce(() => { throw failure('EIO'); })
+      .mockImplementationOnce(() => { throw failure('EOF'); });
+    expect(() => logger.info('first')).toThrow('write EIO');
+    logger.warn('second');
+    logger.info('third');
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('session close deadline', () => {
+  it.each(['resolved', 'rejected', 'stalled'])('releases the timer when close is %s', async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      const closed = vi.fn();
+      const closing = closeSessionWithDeadline({
+        async close() {
+          if (outcome === 'rejected') throw new Error('close failed');
+          if (outcome === 'stalled') await new Promise<void>(() => {});
+        },
+      }).then(closed);
+      if (outcome === 'stalled') {
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(closed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await closing;
+      expect(closed).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('Headless result classification', () => {
   it('derives a watchdog below the outer deadline', () => {
@@ -76,6 +163,26 @@ describe('Headless result classification', () => {
     expect(usage.rawProviderUsage).toMatchObject({ reconstructed_from: 'agentMeta+terminalStatus' });
   });
 
+  it.each(['codex', 'pi'] as const)('marks %s totals incomplete only for separate subagent usage', backend => {
+    const root = backend === 'codex'
+      ? { promptTokens: 11, cachedTokens: 2, completionTokens: 3 }
+      : { inputTokens: 11, cacheReadTokens: 2, outputTokens: 3 };
+    const done = { type: 'done', source: backend, data: { usage: root } } as const;
+    const regular = backend === 'codex'
+      ? { type: 'codex/usage_receipt', usage: root }
+      : { type: 'pi/request_usage', usage: { ...root, settlementId: 'pi-turn:1' } };
+    const separate = backend === 'codex'
+      ? { type: 'codex/usage_receipt', isSubagent: true, usage: { promptTokens: 20, completionTokens: 5 } }
+      : { type: 'pi/request_usage', usage: { settlementId: 'pi-subagent:child', inputTokens: 20, outputTokens: 5 } };
+    const receipt = { type: 'account_usage', source: backend, data: regular } as const;
+    const complete = extractProviderUsage([receipt, done], backend);
+    expect(complete.usageComplete).toBe(true);
+    const detached = { ...receipt, turnScope: 'background', data: separate } as const;
+    const partial = extractProviderUsage(backend === 'codex' ? [detached, done] : [done, detached], backend);
+    expect(partial.normalizedUsage).toEqual(complete.normalizedUsage);
+    expect(partial.usageComplete).toBe(false);
+  });
+
   it('normalizes Codex per-turn usage', () => {
     const usage = extractProviderUsage([{ type: 'done', data: { usage: { promptTokens: 11, cachedTokens: 13, completionTokens: 17, reasoningTokens: 5 } } }], 'codex');
     expect(usage.normalizedUsage).toEqual({ inputTokens: 11, cacheReadTokens: 13, cacheCreationTokens: 0, outputTokens: 17, costUsd: 0 });
@@ -88,6 +195,17 @@ describe('Headless result classification', () => {
     ], 'codex');
     expect(usage.normalizedUsage).toEqual({ inputTokens: 30, cacheReadTokens: 36, cacheCreationTokens: 0, outputTokens: 46, costUsd: 0 });
     expect(usage.rawProviderUsage).toMatchObject({ aggregation: 'per-turn', turns: [{ turnAttemptToken: 1 }, { turnAttemptToken: 2 }] });
+  });
+
+  it('counts Codex cache writes once alongside uncached input and cache reads', () => {
+    const usage = extractProviderUsage([
+      { type: 'done', data: { usage: { promptTokens: 80_000, cachedTokens: 15_000, cacheCreationTokens: 20_000, completionTokens: 11 } } },
+      { type: 'done', data: { usage: { promptTokens: 3, cachedTokens: 2, cacheCreationTokens: 0, completionTokens: 1 } } },
+    ], 'codex');
+    const totals = usage.normalizedUsage;
+    expect(totals).toEqual({ inputTokens: 80_003, cacheReadTokens: 15_002, cacheCreationTokens: 20_000, outputTokens: 12, costUsd: 0 });
+    expect(totals.inputTokens + totals.cacheReadTokens + totals.cacheCreationTokens).toBe(115_005);
+    expect(usage.rawProviderUsage).toMatchObject({ totals });
   });
 
   it('normalizes Pi per-turn usage and cost', () => {

@@ -10,10 +10,13 @@ export default {
     'Live device-link IPC, real RTT and traffic sampling (send/receive times are fixture values), relay switching, SSH hosts, remote desktop launch; the legacy list page is covered by remoteControlDevicesDeepLink.test.tsx',
   stubs: {
     'src/renderer/contexts/AuthContext': {
-      partial: 'export function useAuth() { return { deviceId: "self", user: null, mode: "cloud" }; } export function useOptionalAuthUser() { return globalThis.__uiPageAuthUser ?? null; } export function useOptionalDataOwnerGeneration() { return 0; }',
+      partial: 'export function useAuth() { return { deviceId: "self", user: null, mode: "cloud", isAuthenticated: true }; } export function useOptionalAuthUser() { return globalThis.__uiPageAuthUser ?? null; } export function useOptionalDataOwnerGeneration() { return 0; }',
     },
   },
   cases: {
+    unattended: { about: 'Set up boot service on this computer', storage: V2_ON, viewport: { width: 820, height: 730 } },
+    'unattended-enabled': { about: 'Service attached and online', storage: V2_ON, viewport: { width: 820, height: 730 } },
+    'unattended-off': { about: 'Stop boot service while remote control is off', storage: V2_ON, viewport: { width: 820, height: 730 } },
     'rename-self': { about: 'Renaming this computer updates its topology label and openable card, while its reported hostname stays the same', storage: V2_ON },
     traffic: { about: 'Compare the two local transports over five minutes, one hour and one rolling day', storage: V2_ON },
     'app-nodes': { about: 'Friend, unknown App and offline Friend keep their App label and platform icon; no Cindy remote actions or control-off warning', storage: V2_ON },
@@ -74,13 +77,60 @@ export default {
       about: 'Controller requires Agent-Net: card and batch explain why it cannot switch a peer to Device Link',
       storage: V2_ON,
     },
+    'rejoin-guidance': {
+      about: 'Agent-Net fallback with an old computer record, a phone and another computer',
+      storage: V2_ON,
+      viewport: { width: 680, height: 880 },
+    },
+    'rejoin-guidance-encrypted': {
+      about: 'Encrypted-only rejoin rejects with a conflicting identity and no account directory',
+      storage: V2_ON,
+      viewport: { width: 680, height: 880 },
+    },
     'removed-rejoin': {
       about: 'This computer was removed from the account on the official network: its card explains it and offers Rejoin, which runs once',
       storage: V2_ON,
     },
   },
   async check(page, ui) {
-    await page.getByRole('switch', { name: await ui.t('settings.remoteControl.v2.switch.title') }).waitFor();
+    const protocolControl = page.getByRole('radiogroup', { name: await ui.t('settings.remoteControl.v2.switch.title') });
+    if (!ui.case.startsWith('unattended')) await protocolControl.getByRole('radio', { checked: true }).waitFor();
+    if (ui.case === 'rejoin-guidance' || ui.case === 'rejoin-guidance-encrypted') {
+      const encrypted = ui.case === 'rejoin-guidance-encrypted';
+      const card = page.locator('#settings-search-target-remote-v2');
+      const target = encrypted ? await ui.t('settings.remoteControl.v2.refusedRejoinRequiresRemoval') : 'Notebook'.repeat(8);
+      const guidance = card.getByText(target, { exact: false });
+      await guidance.waitFor({ timeout: 5000 });
+      await card.scrollIntoViewIfNeeded();
+      const message = await guidance.textContent();
+      if (encrypted) {
+        assert.equal(message, target);
+        assert.equal(await card.getByText(await ui.t('settings.remoteControl.v2.refusedNeedsApproval')).count(), 0);
+      } else {
+        assert.ok(message.includes('Work PC') && message.includes('iPhone'));
+      }
+      assert.ok(await guidance.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await ui.capture('guidance');
+      await card.getByRole('button', { name: await ui.t('settings.remoteControl.v2.refusedRejoin'), exact: true }).click();
+      const toast = page.locator('[data-toast-id]').getByText(target, { exact: false });
+      await toast.waitFor({ timeout: 5000 });
+      assert.equal(await toast.textContent(), message);
+      await ui.capture('error');
+      return;
+    }
+    if (ui.case.startsWith('unattended')) {
+      const row = page.locator('#settings-search-target-unattended');
+      const status = ui.case === 'unattended' ? 'hint' : ui.case === 'unattended-off' ? 'remoteOff' : 'online';
+      await row.getByText(await ui.t('unattendedService.' + status), { exact: true }).waitFor({ timeout: 5000 });
+      assert.equal(await page.locator('#settings-search-target-remote-terminal').count(), ui.case === 'unattended' ? 1 : 0);
+      await ui.capture('settings');
+      await row.getByRole('button').click();
+      await page.getByRole('alertdialog').waitFor({ timeout: 5000 });
+      await ui.capture('confirm');
+      await page.getByRole('button', { name: await ui.t('unattendedService.open'), exact: true }).click();
+      await page.getByText(await ui.t('unattendedService.unavailable'), { exact: true }).waitFor({ timeout: 5000 });
+      return;
+    }
     if (ui.case === 'removed-rejoin') {
       await page.getByText(await ui.t('settings.devices.rejoin.hint'), { exact: true }).waitFor({ timeout: 3000 });
       await ui.capture('removed');

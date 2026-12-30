@@ -104,7 +104,7 @@ export function createRelayColdHarness(input: {
     onSubscriptionAccountsChanged: () => () => {}, onRemotePushChannel: () => () => {},
     remoteBackgroundInvoke: backgroundInvoke, getRemoteLinkCloseEpoch: () => 0,
     readSubscriptionPoolUsage, readSubscriptionPoolScheduling, readSubscriptionPoolModelAvailability,
-    getReceivedShares: () => [], providerShareAccessEpoch: () => 0, captureCatalogAccess: null,
+    getReceivedShares: () => [], providerShareAccessEpoch: () => 0, receivedShareRemoved: () => false, captureCatalogAccess: null,
     listLocalProviders: async () => [view(published)], pluginGroups: null,
     localDeviceName: () => owner, localAppVersion: () => '0.1.171',
     listDevices: async () => members.map(({ deviceId }) => ({
@@ -115,7 +115,7 @@ export function createRelayColdHarness(input: {
     readCooling: () => cooling, writeCooling: value => { cooling = value; },
   });
   const relay: RemoteAgentGroupRelayDeps = {
-    ...createProviderGroupGuestRelay({
+    ...createProviderGroupGuestRelay({ readLocalReservePercent: () => 0, 
       scope: runtime.ownerScope, readGroup,
       connect: device => {
         const poller = remoteAgentPollerFor(device, backgroundInvoke);

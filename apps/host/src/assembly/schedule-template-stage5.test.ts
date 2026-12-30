@@ -151,16 +151,54 @@ test('a committed row survives a later hold while an account change prevents del
   await f.assembly.drain();
 });
 
-function schedulerFixture(f: Awaited<ReturnType<typeof fixture>>) {
+function schedulerFixture(f: Awaited<ReturnType<typeof fixture>>, localProjects = false) {
   const changes: unknown[] = [];
   const host = createHostScheduler({ profileHold: () => null, profileHoldGeneration: () => f.state.lease,
     logger: {}, publish: (event: { type: string }) => { if (event.type === 'changed') changes.push(event); },
+    teammateProjects: localProjects ? { captureHome: async () => null, readModelChain: () => assert.fail() } : undefined,
     agents: () => ['claude-code'], listProviders: async () => [], workingDirectory: {},
     quietArchive: {}, schedulerQueue: () => ({}), scriptBroker: {}, modelGroupStart: {},
     agentHandoffPending: {}, onSilentStopSettled: () => () => {},
   } as never);
   return { host, changes };
 }
+
+test('offline companion cleanup deletes only project schedules for the captured directory', async t => {
+  const f = await fixture(t);
+  const { host } = schedulerFixture(f, true);
+  const lease = { assertCurrent() {} };
+  const services = createMaintenanceServices({
+    current: () => lease, scheduler: host, holdGeneration: () => f.state.lease,
+    receiver: () => null, provisioning: () => null, assertWritable() {},
+  });
+  assert.throws(() => services.capture()!.companionSchedules(), /Scheduler retired/);
+  const dir = path.join(f.profile, 'companion'), other = path.join(f.profile, 'other');
+  await mkdir(dir);
+  await mkdir(other);
+  await host.start({ maker: {} as never, getDb: () => f.target as never });
+  try {
+    const add = f.db.prepare("INSERT INTO schedules (id, name, status, source, working_dir) VALUES (?, ?, 'paused', ?, ?)");
+    add.run('own', 'companion', 'project', dir);
+    add.run('manual', 'manual', 'user', dir);
+    add.run('peer', 'other', 'project', other);
+    const remaining = () => f.db.prepare('SELECT id FROM schedules ORDER BY id').pluck().all();
+    const schedules = services.capture()!.companionSchedules();
+    let finishes = 0;
+    await schedules.remove(dir, {
+      assertCurrent: lease.assertCurrent,
+      async finish(check) {
+        check();
+        assert.deepEqual(remaining(), ['manual', 'peer']);
+        finishes++;
+      },
+    });
+    assert.equal(finishes, 1);
+    assert.deepEqual(remaining(), ['manual', 'peer']);
+    host.beginStop();
+    await assert.rejects(schedules.remove(other, { assertCurrent() {}, finish: async () => assert.fail() }), /Scheduler retired/);
+    assert.deepEqual(remaining(), ['manual', 'peer']);
+  } finally { await services.retire(); await host.stop(); }
+});
 
 test('the started Host scheduler creates a user template from its own assembly and publishes once', async t => {
   const f = await fixture(t);

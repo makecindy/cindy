@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import {
   StyleSheet,
   View,
@@ -39,22 +39,54 @@ export function hexToHue(hex: string): number {
 
 const STOPS = Array.from({ length: 13 }, (_, i) => i * 30);
 
+export interface HueDraft {
+  getSnapshot(): string | null;
+  set(hex: string | null): void;
+  subscribe(listener: () => void): () => void;
+}
+
+export function createHueDraft(): HueDraft {
+  let hex: string | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot() {
+      return hex;
+    },
+    set(next) {
+      if (next === hex) return;
+      hex = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+export function useHueDraft(draft: HueDraft): string | null {
+  return useSyncExternalStore(draft.subscribe, draft.getSnapshot);
+}
+
 export function UserBubbleHueSlider({
   value,
   label,
-  onChange,
+  draft,
   onChangeEnd,
   onDragChange,
 }: {
   value: string;
   label: string;
-  onChange(hex: string): void;
+  draft: HueDraft;
   onChangeEnd(hex: string): void;
   onDragChange?(dragging: boolean): void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const [width, setWidth] = useState(0);
-  const hue = hexToHue(value);
+  const shown = useHueDraft(draft) ?? value;
+  const hue = hexToHue(shown);
   const usable = Math.max(1, width - THUMB);
   const last = useRef(value);
   const pick = (event: GestureResponderEvent) => {
@@ -62,14 +94,18 @@ export function UserBubbleHueSlider({
     const next = hueToHex((x / usable) * 359);
     if (next !== last.current) {
       last.current = next;
-      onChange(next);
+      draft.set(next);
     }
   };
   const step = (event: AccessibilityActionEvent) => {
     const delta = event.nativeEvent.actionName === "increment" ? 10 : -10;
     const next = hueToHex(Math.min(359, Math.max(0, hue + delta)));
-    onChange(next);
     onChangeEnd(next);
+  };
+  const end = () => {
+    draft.set(null);
+    onDragChange?.(false);
+    onChangeEnd(last.current);
   };
   return (
     <View
@@ -89,14 +125,8 @@ export function UserBubbleHueSlider({
         pick(event);
       }}
       onResponderMove={pick}
-      onResponderRelease={() => {
-        onDragChange?.(false);
-        onChangeEnd(last.current);
-      }}
-      onResponderTerminate={() => {
-        onDragChange?.(false);
-        onChangeEnd(last.current);
-      }}
+      onResponderRelease={end}
+      onResponderTerminate={end}
       style={styles.hit}
       testID="settings.userBubble.hue"
     >
@@ -126,7 +156,7 @@ export function UserBubbleHueSlider({
             pointerEvents="none"
             style={[styles.thumb, { left: Math.min(1, hue / 359) * usable }]}
           >
-            <View style={[styles.thumbFill, { backgroundColor: value }]} />
+            <View style={[styles.thumbFill, { backgroundColor: shown }]} />
           </View>
         </>
       ) : null}

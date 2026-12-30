@@ -20,6 +20,16 @@ function scrollBehavior(): ScrollBehavior {
 
 export const SIDEBAR_TOP_FADE_PX = 24;
 
+export function scrollSidebarRowToCenter(container: HTMLElement, row: HTMLElement): void {
+  const view = container.getBoundingClientRect();
+  const rect = row.getBoundingClientRect();
+  const padding = Number.parseFloat(container.style.scrollPaddingTop) || 0;
+  const top = view.top + padding + SIDEBAR_TOP_FADE_PX;
+  const delta = (rect.top + rect.bottom - top - view.bottom) / 2;
+  noteSidebarProgrammaticScroll();
+  container.scrollTo({ top: container.scrollTop + delta, behavior: scrollBehavior() });
+}
+
 export function scrollProjectGroupIntoView(
   container: HTMLElement | null | undefined,
   group: Element | null | undefined,
@@ -69,12 +79,16 @@ export function useScrollActiveRowIntoView(
     mounted.current = true;
     const row = ref.current;
     if (!row || !isActive || navigationOnly || (mounting && inboxMode)) return;
+    if (row.closest('[data-sidebar-locating]')) return;
     const sessionId = row.getAttribute('data-session-id');
     if (mounting && sessionId != null && sessionId === activeTaskUnpinnedInCommit) return;
     const focusedRow = row.ownerDocument.activeElement?.closest('[data-sidebar-session-row="true"]');
     if (focusedRow && focusedRow !== row &&
         focusedRow.getAttribute('data-session-id') === sessionId) return;
-    scrollIntoNearestView(row);
+    const frame = requestAnimationFrame(() => {
+      if (ref.current === row && row.isConnected) scrollIntoNearestView(row);
+    });
+    return () => cancelAnimationFrame(frame);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActive]);
 }

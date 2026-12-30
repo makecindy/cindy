@@ -13,10 +13,12 @@ import { createHostService } from '../service.mjs';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { createHostGhostManager } from '../plugins-installed.ts';
 import { createHostPluginRuntime } from './runtime.ts';
+import { listGhostRoster } from './roster-changed.ts';
 import { createHostRemotePluginManagement } from './remote-management.ts';
 import { runLegacyPluginMigrationPreflight } from './legacy-approvals.ts';
 import { createHostPluginIdentity } from './identity.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
+import { recordGhostUpdated } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.ts';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
 import { prepareBuiltInSkills } from '../../../desktop/src/main/maker-host/built-in-skills.ts';
 import { getDesktopMcpToolApprovalPolicy, setGhostToolApprovalResolver } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.ts';
@@ -107,6 +109,55 @@ async function hostRuntime(t, { profile, owner, manager, credentials }, user = n
   t.after(() => runtime.close());
   return runtime;
 }
+
+test('Host ghost listings keep activity per instance and refresh it without changing the scanned roster', async t => {
+  t = lifoCleanup(t);
+  const env = await profileFor(t, 'cloud', 'roster-activity');
+  const { profile, owner, manager } = env;
+  const parts = await installAll(manager, profile, owner, {
+    thirdParty: PLUGINS.thirdParty, organization: PLUGINS.organization,
+    local: { id: 'local-fixture', namespace: 'local' },
+  });
+  await fs.writeFile(ownerScopedPath(profile, owner, 'ghost-recommendations.json'), JSON.stringify({ entries: [
+    { id: parts.thirdParty, addedAt: 100 },
+    { id: parts.local, installedAt: 200 },
+    { id: parts.organization, addedAt: 50, updatedAt: 75 },
+  ] }));
+  const runtime = await hostRuntime(t, env, ORG_USER);
+  const lookup = t.mock.method(PluginMarketLedger.prototype, 'createReadOnlyLookup');
+  const invoke = createHostService({ ghosts: () => listGhostRoster(runtime) });
+  const read = async () => {
+    const { status, body } = await invoke('/api/ghosts');
+    assert.equal(status, 200);
+    return Object.fromEntries(body.map(ghost => [installedGhostStoragePart(ghost), ghost]));
+  };
+  const first = await read();
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(first[parts.local].installedAt, 200);
+  assert.equal(first[parts.thirdParty].installedAt, 100);
+  assert.equal(first[parts.thirdParty].updatedAt, undefined);
+  assert.equal(first[parts.organization].installedAt, 50);
+  assert.equal(first[parts.organization].updatedAt, Date.parse('2026-11-13T00:00:00.000Z'));
+  recordGhostUpdated(parts.thirdParty);
+  const refreshed = await read();
+  assert.equal(lookup.mock.callCount(), 2);
+  assert.ok(refreshed[parts.thirdParty].updatedAt > refreshed[parts.local].installedAt);
+  assert.equal(first[parts.thirdParty].updatedAt, undefined);
+  assert.equal(manager.findInstalledInstance(parts.thirdParty).updatedAt, undefined);
+});
+
+test('Host ghost listings discard scans that finish after the active account changes', async t => {
+  t = lifoCleanup(t);
+  const env = await profileFor(t, 'cloud', 'roster-first');
+  const part = await install(env.manager, env.profile, PLUGINS.thirdParty);
+  const runtime = await hostRuntime(t, env);
+  const invoke = createHostService({ ghosts: () => listGhostRoster(runtime) });
+  const pending = invoke('/api/ghosts');
+  configureHostOwner({ userDataDir: env.profile, ownerId: 'roster-second' });
+  recordGhostUpdated(part);
+  assert.deepEqual((await pending).body, []);
+  assert.deepEqual((await invoke('/api/ghosts')).body, []);
+});
 
 test('unavailable Chromium hides file installation and preserves the installed approval', async t => {
   t = lifoCleanup(t);
@@ -247,7 +298,7 @@ test('an approved legacy plugin and its Skill survive the Host upgrade and resta
     runtime = await hostRuntime(t, { ...env, manager: fresh });
     await fresh.retryInterruptedMutationsAfterDbReady();
     await runtime.reconcile();
-    const invoke = createHostService({ ghosts: runtime.list, setPluginEnabled: runtime.setEnabled });
+    const invoke = createHostService({ ghosts: () => listGhostRoster(runtime), setPluginEnabled: runtime.setEnabled });
     return { manager: fresh, runtime, invoke };
   };
   const verifyUsable = async ({ runtime, invoke }) => {
@@ -255,6 +306,8 @@ test('an approved legacy plugin and its Skill survive the Host upgrade and resta
     assert.equal(status, 200);
     const ghost = body.find(item => item.manifest.id === id);
     assert.equal(ghost?.enabled, true);
+    assert.equal(Object.hasOwn(ghost, 'installedAt'), false);
+    assert.equal(Object.hasOwn(ghost, 'updatedAt'), false);
     assert.deepEqual(ghost.approval, { state: 'approved', revision });
     assert.equal(installedGhostPhysicalRelId(ghost), id);
     const skills = await runtime.listManagedSkills();

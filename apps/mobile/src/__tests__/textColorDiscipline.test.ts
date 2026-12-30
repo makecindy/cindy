@@ -51,6 +51,8 @@ const REGISTERED_TEXT_COLOR_USES = new Set([
   'src/session/UnifiedModelPickerView.ios.tsx foregroundStyle quotaBarWarn',
   'src/session/UnifiedModelPickerView.ios.tsx foregroundStyle quotaBarCrit',
   'src/session/BotGroupMessageText.tsx mention groupMentionText',
+  'src/session/BotGroupMessageText.tsx mentionAll groupMentionText',
+  'src/session/BotGroupMessageText.tsx mentionSelf groupMentionSelfForeground',
   'src/session/CompanionListRow.tsx unreadCountMentioned groupMentionText',
   'src/session/BotGroupExternalBadge.tsx label groupMentionText',
   'src/session/BotGroupReactions.tsx countMine groupMentionText',

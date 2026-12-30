@@ -690,6 +690,17 @@ describe('fetchProviderModels', () => {
     ]);
   });
 
+  it('reports a missing Vertex models URL as a catalog endpoint error', async () => {
+    const message = 'The requested URL /models was not found';
+    const result = await fetchProviderModels(spec({
+      agent: 'pi',
+      catalogPresetId: 'google-vertex',
+      wireProtocol: 'google-generative-ai',
+      baseUrl: 'https://aiplatform.googleapis.com',
+    }), async () => fakeResponse(404, message));
+    expect(result).toMatchObject({ ok: false, code: 'ENDPOINT_NOT_FOUND', status: 404, detail: message });
+  });
+
   it('classifies 401 as AUTH_INVALID with status', async () => {
     const r = await fetchProviderModels(spec(), async () =>
       fakeResponse(401, JSON.stringify({ error: { message: 'invalid api key' } })),

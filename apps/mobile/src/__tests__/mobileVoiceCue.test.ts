@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { requestNativeDictationEndCue } from '@/session/mobileRealtimeAudio';
+
+vi.mock('@/session/mobileRealtimeAudio', () => ({
+  requestNativeDictationEndCue: vi.fn((_wav: Uint8Array, _onDeclined: () => void) => false),
+}));
 
 type FakePlayer = {
   uri: string;
@@ -96,6 +101,26 @@ describe('mobile voice cue', () => {
       expect(pcm.slice(start, start + 45).every((sample) => sample === 0)).toBe(true);
       const peak = Math.max(...pcm.slice(start, start + 4851).map(Math.abs)) / 32767;
       expect(peak).toBeCloseTo(0.09, 3);
+    }
+  });
+
+  it('plays the same WAV through the recorder without opening a second audio session owner', () => {
+    vi.useFakeTimers();
+    try {
+      playMobileVoiceInputEndCue();
+      const fallback = players.at(-1)!;
+      fallback.listeners.forEach((listener) => listener({ didJustFinish: true }));
+      const count = players.length;
+      vi.mocked(requestNativeDictationEndCue).mockReturnValueOnce(true);
+      playMobileVoiceInputEndCue();
+      expect(players).toHaveLength(count);
+      const [wav, onDeclined] = vi.mocked(requestNativeDictationEndCue).mock.calls.at(-1)!;
+      expect(Buffer.from(wav).toString('base64')).toBe(fallback.uri.split(',')[1]);
+      onDeclined();
+      expect(players).toHaveLength(count + 1);
+      expect(players.at(-1)!.uri).toBe(fallback.uri);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

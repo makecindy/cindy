@@ -69,6 +69,10 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:usage:opencode-go')).toBe(true);
   });
 
+  it('allows the read-only session nav-index query for message navigation rail', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:messages:nav-index')).toBe(true);
+  });
+
   it('allows the read-only task context-window bounds query but no generic session write', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:get-context-window-bounds')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:set-context-window-budget')).toBe(true);
@@ -544,6 +548,12 @@ describe('INVOKE_TIMEOUT_OVERRIDES_MS', () => {
     expect(
       INVOKE_TIMEOUT_OVERRIDES_MS['maker:worker:dispatch-ui-assignment'],
     ).toBeGreaterThan(30_000);
+  });
+
+  it('跨设备开启协同与建员按桌面端建会话预算等待慢启动,不被默认 30s 截断', () => {
+    for (const channel of ['maker:session:enable-orca', 'maker:worker:create']) {
+      expect(INVOKE_TIMEOUT_OVERRIDES_MS[channel]).toBeGreaterThanOrEqual(120_000);
+    }
   });
 });
 

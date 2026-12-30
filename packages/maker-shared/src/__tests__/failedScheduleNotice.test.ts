@@ -1,3 +1,4 @@
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '../modelAccessError';
 import { describe, expect, it } from 'vitest';
 import {
   activeScheduleFailures,
@@ -95,6 +96,83 @@ describe('historical schedule failure notice', () => {
     rows.push({ id: 'healthy', scheduleId: 'a', status: 'skipped', firedAt: 3,
       preRunHookResult: { decision: 'skip', checkSucceeded: true } });
     expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'projected-execution']);
+  });
+  it('recovers legacy plugin-gate and PR-lookup failures on matching healthy checks and tracks all failedScheduleIds per session', () => {
+    const legacyRows: RemoteScheduleRun[] = [
+      { id: 'plugin-stop', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 1, errorMsg: 'Stopped by plugin "Gate": quiet hours' },
+      { id: 'plugin-down', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 2, errorMsg: 'Plugin "Gate" was unavailable or did not answer; handled by this task\'s failure setting' },
+      { id: 'pr-lookup', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 3, errorMsg: 'PR status lookup is unavailable on this host' },
+      { id: 'fallback-skip', scheduleId: 'a', sessionId: 's', status: 'skipped', firedAt: 4 },
+      { id: 'exec-fail', scheduleId: 'b', sessionId: 's', status: 'failed', firedAt: 5, errorMsg: 'agent crashed' },
+      { id: 'newer-ok', scheduleId: 'c', sessionId: 's', status: 'success', firedAt: 6, readAt: 6 },
+    ];
+    const before = buildSessionScheduleIndex([], new Map([
+      ['a', legacyRows.filter((r) => r.scheduleId === 'a')],
+      ['b', legacyRows.filter((r) => r.scheduleId === 'b')],
+      ['c', legacyRows.filter((r) => r.scheduleId === 'c')],
+    ])).get('s');
+    expect(before?.scheduleId).toBe('c');
+    expect(before?.failedScheduleIds).toEqual(['a', 'b']);
+
+    const priorChecks = legacyRows.filter((r) => r.scheduleId === 'a');
+    const healthy = (id: string, firedAt: number, checkSource?: 'plugin' | 'pr-status'): RemoteScheduleRun => ({
+      id, scheduleId: 'a', sessionId: 's', status: 'skipped', firedAt,
+      preRunHookResult: { decision: 'skip', checkSucceeded: true, checkSource },
+    });
+    const afterScript = [...priorChecks, healthy('healthy-script', 7)];
+    expect(activeScheduleFailures(afterScript)).toEqual(new Set(['plugin-stop', 'plugin-down', 'pr-lookup']));
+    const afterPlugin = [...afterScript, healthy('healthy-plugin', 8, 'plugin')];
+    expect(activeScheduleFailures(afterPlugin)).toEqual(new Set(['pr-lookup']));
+    const afterLookup = [...afterPlugin, healthy('healthy-pr', 9, 'pr-status')];
+    expect(activeScheduleFailures(afterLookup)).toEqual(new Set());
+
+    const afterAllRecovered = buildSessionScheduleIndex([], new Map([
+      ['a', afterLookup],
+      ['b', [...legacyRows.filter((r) => r.scheduleId === 'b'), {
+        id: 'success-b', scheduleId: 'b', sessionId: 's', status: 'success', firedAt: 10, readAt: 10,
+      }]],
+      ['c', legacyRows.filter((r) => r.scheduleId === 'c')],
+    ])).get('s');
+    expect(afterAllRecovered?.failedScheduleIds).toBeUndefined();
+    expect(afterAllRecovered?.latestFailedRun).toBeUndefined();
+  });
+  it('recovers legacy primary-host plugin-gate and PR-lookup failures that persisted the host-only verification result', () => {
+    const hostOnly = { decision: 'run', automationHost: { hostOnly: true } };
+    const rows: RemoteScheduleRun[] = [
+      { id: 'host-plugin', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 1,
+        errorMsg: 'Stopped by plugin "Gate": quiet hours', preRunHookResult: hostOnly },
+      { id: 'host-pr', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 2,
+        errorMsg: 'PR status lookup is unavailable on this host', preRunHookResult: hostOnly },
+      { id: 'host-exec', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 3,
+        errorMsg: 'agent crashed', preRunHookResult: hostOnly },
+    ];
+    const healthy = (id: string, firedAt: number, checkSource?: 'plugin' | 'pr-status'): RemoteScheduleRun => ({
+      id, scheduleId: 'a', sessionId: 's', status: 'skipped', firedAt,
+      preRunHookResult: { decision: 'skip', checkSucceeded: true, checkSource, automationHost: { hostOnly: true } },
+    });
+    const afterScript = [...rows, healthy('healthy-script', 4)];
+    expect(activeScheduleFailures(afterScript)).toEqual(new Set(['host-plugin', 'host-pr', 'host-exec']));
+    const afterPlugin = [...afterScript, healthy('healthy-plugin', 5, 'plugin')];
+    expect(activeScheduleFailures(afterPlugin)).toEqual(new Set(['host-pr', 'host-exec']));
+    const afterLookup = [...afterPlugin, healthy('healthy-pr', 6, 'pr-status')];
+    expect(activeScheduleFailures(afterLookup)).toEqual(new Set(['host-exec']));
+  });
+  it('recovers an unbound interrupted app-restart row that persisted only the host-only verification result', () => {
+    const hostOnly = { decision: 'run', automationHost: { hostOnly: true } };
+    const rows: RemoteScheduleRun[] = [
+      { id: 'host-restart', scheduleId: 'a', status: 'interrupted', firedAt: 1,
+        errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: hostOnly },
+      { id: 'script-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2,
+        errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: { decision: 'run' } },
+      { id: 'post-check-restart', scheduleId: 'a', status: 'interrupted', firedAt: 3,
+        errorMsg: 'app restarted', costAttribution: 'unavailable',
+        preRunHookResult: { decision: 'run', checkSucceeded: true } },
+    ];
+    const healthy: RemoteScheduleRun = {
+      id: 'healthy-script', scheduleId: 'a', status: 'skipped', firedAt: 4,
+      preRunHookResult: { decision: 'skip', checkSucceeded: true, automationHost: { hostOnly: true } },
+    };
+    expect(activeScheduleFailures([...rows, healthy])).toEqual(new Set(['script-restart', 'post-check-restart']));
   });
   it.each(['readOnly', 'tailError', 'interrupted', 'continuationPending', 'error', 'credentialWait', 'streaming', 'running'])(
     'yields to %s', (field) => {
@@ -292,6 +370,38 @@ describe('historical schedule failure notice', () => {
   ])('classifies model overload messages strictly: %s -> %s', (message, expected) => {
     expect(isScheduleModelOverloaded(message)).toBe(expected);
   });
+  it.each([CODEX_MODEL_ACCESS_DENIED_MESSAGE, CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)',
+    'scheduled task auto-resume failed: ' + CODEX_MODEL_ACCESS_DENIED_MESSAGE,
+  ])('keeps Codex model access denial distinct in schedule failures (%s)', errorMsg => {
+    const failed = { ...run, failureKind: 'execution' as const, errorMsg };
+    expect(classifyScheduleFailureReason(failed)).toEqual({
+      category: 'model-access-denied', errorCode: 'MODEL_SELECTION_UNAVAILABLE',
+    });
+    expect(scheduleFailureMessageKey(failed)).toBe('modelAccessDenied');
+    expect(scheduleFailureMessageKey({ ...run, errorMsg })).toBe('modelAccessDenied');
+    expect(scheduleFailureMessageKey({ ...failed, failureKind: 'precheck' })).toBe('precheck');
+    expect(classifyScheduleFailureReason({ ...failed, preRunBlocked: true }).category).toBe('precheck');
+    const latestFailedRun = { ...failed, finishedAt: 200 };
+    expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun })).toBe(true);
+    expect(shouldShowFailedScheduleNotice({
+      ...visible, latestFailedRun, activeTurnStartedAt: 220, lastTurnEndedAt: 230,
+    })).toBe(false);
+  });
+
+  it('localizes Codex model access denial in mobile automation run details', () => {
+    const summary = summarizeRun({
+      id: 'r1', scheduleId: 's1', status: 'failed', firedAt: 10, errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE,
+    }, 20, { translate: key => key });
+    expect(summary.detail).toBe('session.tail.modelAccessDenied');
+  });
+
+  it('does not infer model access denial from status or model selection code alone', () => {
+    for (const errorMsg of ['Forbidden (HTTP 403)', '[MODEL_SELECTION_UNAVAILABLE] Model not found']) {
+      expect(classifyScheduleFailureReason({ errorMsg }).category).not.toBe('model-access-denied');
+      expect(scheduleFailureMessageKey({ ...run, errorMsg })).toBe('text');
+    }
+  });
+
   it('explains an unconfirmed execution catalog without reclassifying prechecks', () => {
     const errorMsg = '[MODEL_CATALOG_UNCONFIRMED] Model list could not be confirmed';
     expect(scheduleFailureMessageKey({ ...run, errorMsg })).toBe('modelCatalogUnconfirmed');
@@ -469,6 +579,18 @@ describe('historical schedule failure notice', () => {
     ],
   ])('classifies failure cause upfront: %s', (_label, input, expected) => {
     expect(classifyScheduleFailureReason(input, 1_000_000)).toEqual(expected);
+  });
+
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('keeps subscription guidance for a Pi pool miss wrapped by auto-resume, IPC, and %s', code => {
+    const miss = "Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.";
+    const errorMsg = `scheduled task auto-resume failed: [IPC_ERROR] ${code}: ${miss}`;
+    const t = (key: string) => key;
+    expect(classifyScheduleFailureReason({ errorMsg })).toEqual({ category: 'subscription-auth' });
+    expect(localizeScheduleSubscriptionError({ errorMsg }, t)).toBe('chat.subscriptionAccountError.poolUnavailable');
+    for (const other of [miss.replace('chatgpt/', 'xai/'), 'Upstream said: ' + miss, miss + ' More details']) {
+      expect(classifyScheduleFailureReason({ errorMsg: other })).toEqual({ category: 'execution' });
+      expect(localizeScheduleSubscriptionError({ errorMsg: other }, t)).toBeNull();
+    }
   });
 
   it('localizes subscription errors on execution runs but ignores precheck output', () => {

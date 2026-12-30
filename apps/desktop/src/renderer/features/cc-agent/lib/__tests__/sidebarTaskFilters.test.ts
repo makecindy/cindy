@@ -1,20 +1,24 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
+import { groupAssistantSessionIndexKey } from '@/features/bots/botFollowScopes';
 import {
   DIALOGUE_FILTER_KEY,
   getSidebarFilterChangeSnapshot,
   loadGroupIm,
   loadHideEmptyProjects,
+  loadHideGroupChat,
   loadHideIm,
   loadHideTaskCreated,
   persistCreators,
   persistGroupIm,
   persistHideAutomations,
   persistHideEmptyProjects,
+  persistHideGroupChat,
   persistHideIm,
   persistHideTaskCreated,
   persistLastActivity,
+  persistPluginSources,
   persistProjects,
   persistVendor,
   sidebarContentFilterCount,
@@ -283,6 +287,25 @@ describe('isSessionHiddenBySidebarRules', () => {
     expect([...hidden].sort()).toEqual(['auto', 'child', 'teammate-routine']);
   });
 
+  it.each([
+    { projectKey: 'local:/repo', deviceLinkDeviceId: undefined },
+    { projectKey: 'device:dev-B:/repo', deviceLinkDeviceId: 'dev-B' },
+  ])('keeps a task created in $projectKey visible before its first run', ({ projectKey, deviceLinkDeviceId }) => {
+    const task = makeSession({
+      id: 'scheduled',
+      workingDir: '/tmp/worktree',
+      createdBySession: { kind: 'session', sessionId: 'parent' },
+      deviceLinkDeviceId,
+      userSendAt: null,
+      _count: { messages: 0 },
+    });
+    const context = baseContext({ rules: { ...baseContext().rules, projects: [projectKey] } });
+    expect(isSessionHiddenBySidebarRules(task, context)).toBe(false);
+    expect(isSessionHiddenBySidebarRules({ ...task, projectDir: '/other' }, context)).toBe(true);
+    expect(isSessionHiddenBySidebarRules({ ...task, createdBySession: null }, context)).toBe(true);
+    expect(isSessionHiddenBySidebarRules({ ...task, workspaceKind: 'dialogue' }, context)).toBe(true);
+  });
+
   it('applies project, dialogue, hidden-project, vendor, lastActivity, and inbox snooze rules', () => {
     const sessions: Session[] = [
       makeSession({ id: 'repo-a-cc', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
@@ -382,6 +405,106 @@ describe('isSessionHiddenBySidebarRules', () => {
     persistHideIm(false, 'tasks');
     expect(loadHideIm('tasks')).toBe(false);
     expect(loadHideIm('inbox')).toBe(true);
+  });
+
+  it('filters group bot and group Cindy tasks with hideGroupChat while keeping private buddy tasks visible', () => {
+    const groupBotLane = makeSession({ id: 'bot-group-lane', source: 'bot', companion: { id: 'b1', role: 'group' } });
+    const groupBotChild = makeSession({
+      id: 'bot-group-child',
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'bot-group-lane', botId: 'b1', groupName: 'Product' },
+    });
+    const unownedGrandchild = makeSession({
+      id: 'bot-group-grandchild',
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'bot-group-child' },
+    });
+    const groupCindyMain = makeSession({ id: 'group-cindy-main', source: 'desktop' });
+    const groupCindyChild = makeSession({
+      id: 'group-cindy-child',
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'group-1', groupName: 'Product' },
+    });
+    const groupCindyGrandchild = makeSession({
+      id: 'group-cindy-grandchild',
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-child', groupId: 'group-1' },
+    });
+    const privateBuddyChild = makeSession({
+      id: 'private-buddy-child',
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'dm-1', botId: 'b1', botName: 'Mimi' },
+    });
+    const ordinaryTask = makeSession({ id: 'ordinary', source: 'desktop' });
+    const allTasks = [
+      groupBotLane,
+      groupBotChild,
+      unownedGrandchild,
+      groupCindyMain,
+      groupCindyChild,
+      groupCindyGrandchild,
+      privateBuddyChild,
+      ordinaryTask,
+    ];
+
+    const creatorIndex = new Map<string, ReadonlySet<string>>([
+      [groupAssistantSessionIndexKey(groupCindyMain.id, null), new Set(['group-1'])],
+    ]);
+
+    const kept = filterSidebarTasks(
+      allTasks,
+      { hideAutomations: false, hideIm: false, hideTaskCreated: false, hideGroupChat: true, creators: 'all', lastActivity: 'all' },
+      creatorIndex,
+    );
+    expect(kept.map((s) => s.id)).toEqual(['bot-group-grandchild', 'private-buddy-child', 'ordinary']);
+
+    const pinnedGroupTask = makeSession({
+      id: 'pinned-group-task',
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'bot-group-lane', botId: 'b1', groupName: 'Product' },
+      pinnedAt: '2026-11-29T00:00:00.000Z',
+    });
+    const ctx: SidebarVisibilityContext = {
+      rules: {
+        mode: 'tasks',
+        hideAutomations: false,
+        hideIm: false,
+        hideTaskCreated: false,
+        hideGroupChat: true,
+        creators: 'all',
+        projects: 'all',
+        vendor: 'all',
+        lastActivity: 'all',
+      },
+      hiddenProjectKeys: new Set<string>(),
+      pinnedProjectKeys: new Set<string>(),
+      taskCreatorIndex: creatorIndex,
+      localPlatform: 'darwin',
+    };
+    expect(isSessionHiddenBySidebarRules(groupBotChild, ctx)).toBe(true);
+    expect(isSessionHiddenBySidebarRules(groupCindyMain, ctx)).toBe(true);
+    expect(isSessionHiddenBySidebarRules(privateBuddyChild, ctx)).toBe(false);
+    expect(isSessionHiddenBySidebarRules(pinnedGroupTask, ctx)).toBe(false);
+    expect(sidebarHideCount({ creators: 'all', hideAutomations: false, hideIm: false, hideTaskCreated: false, hideGroupChat: true })).toBe(1);
+
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    });
+    expect(loadHideGroupChat('tasks')).toBe(false);
+    expect(loadHideGroupChat('inbox')).toBe(false);
+    persistHideGroupChat(true, 'tasks');
+    expect(loadHideGroupChat('tasks')).toBe(true);
+    expect(loadHideGroupChat('inbox')).toBe(false);
+    persistHideGroupChat(true, 'inbox');
+    persistHideGroupChat(false, 'tasks');
+    expect(loadHideGroupChat('tasks')).toBe(false);
+    expect(loadHideGroupChat('inbox')).toBe(true);
   });
 
   it('keeps manual follow-up desktop tasks visible when hideAutomations is enabled while hiding scheduler tasks', () => {
@@ -567,6 +690,51 @@ describe('isSessionHiddenBySidebarRules', () => {
     }
   });
 
+  it('applies pluginSources filter in sidebar visibility matcher and notifies filter subscribers', () => {
+    const ordinary = makeSession({ id: 'ordinary', source: 'desktop' });
+    const pluginTask = makeSession({
+      id: 'plugin-task',
+      source: 'plugin-page',
+      pluginSession: { instanceId: 'ghost-a', name: 'Ghost A' },
+    });
+    const pinnedOrdinary = makeSession({
+      id: 'pinned-ordinary',
+      source: 'desktop',
+      pinnedAt: '2026-11-29T00:00:00.000Z',
+    });
+    const ctx = baseContext({
+      rules: {
+        ...baseContext().rules,
+        pluginSources: [{ instanceId: 'ghost-a', name: 'Ghost A' }],
+      },
+    });
+    expect(isSessionHiddenBySidebarRules(ordinary, ctx)).toBe(true);
+    expect(isSessionHiddenBySidebarRules(pluginTask, ctx)).toBe(false);
+    expect(isSessionHiddenBySidebarRules(pinnedOrdinary, ctx)).toBe(false);
+
+    const backing = new Map<string, string>();
+    const originalStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => backing.get(k) ?? null,
+        setItem: (k: string, v: string) => { backing.set(k, v); },
+        removeItem: (k: string) => { backing.delete(k); },
+      },
+    });
+    try {
+      const before = getSidebarFilterChangeSnapshot();
+      let notified = 0;
+      const unsubscribe = subscribeSidebarFilterChanges(() => { notified += 1; });
+      persistPluginSources('owner-a', 'inbox', 'ordinary');
+      expect(notified).toBe(1);
+      expect(getSidebarFilterChangeSnapshot()).toBe(before + 1);
+      unsubscribe();
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: originalStorage });
+    }
+  });
+
   it('keeps a case-variant Windows UNC task visible under the selected project filter with peer platform known', () => {
     const session = makeSession({
       id: 'unc-task',
@@ -627,5 +795,4 @@ describe('isSessionHiddenBySidebarRules', () => {
       Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: originalStorage });
     }
   });
-
 });

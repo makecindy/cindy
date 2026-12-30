@@ -55,6 +55,7 @@ export interface PersistedTurnChangeSetV1 {
   dataOwnerId?: string;
   version: 1;
   reversibleFormat?: 'exact-text-v1';
+  pathBase?: 'cwd';
   id: string;
   sessionId: string;
   anchorClientId: string;
@@ -71,6 +72,18 @@ export interface PersistedTurnChangeSetV1 {
 
 export function hasReviewableTurnChanges(summary: TurnChangeSetSummary): boolean {
   return summary.fileCount > 0 || summary.files.length > 0;
+}
+
+const TURN_CHANGE_CAPTURE_FAILURE_REASONS: ReadonlySet<TurnChangeIncompleteReason> = new Set([
+  'turn-failed',
+  'read-failed',
+  'provider-diff-conflict',
+]);
+
+export function hasTurnChangeCaptureFailure(
+  reasons: readonly TurnChangeIncompleteReason[],
+): boolean {
+  return reasons.some((reason) => TURN_CHANGE_CAPTURE_FAILURE_REASONS.has(reason));
 }
 
 export interface TurnChangeSetUpdatedPayload {

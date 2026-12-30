@@ -96,7 +96,7 @@ it.each([false, true])('stops dictation only on a tap of the overlay, not when a
     onTouchCancel: () => tracker.touchEnd(),
     onPress: () => tracker.press(),
   };
-  const bindings = { React, voiceIsListening: true, nativeComposerAvailable, Pressable: 'Pressable', ScrollView: 'ScrollView', View: 'View', Text: 'Text', VoiceMicWaveCaret: 'Caret',
+  const bindings = { React, voiceIsListening: true, usesNativeComposer: nativeComposerAvailable, Pressable: 'Pressable', ScrollView: 'ScrollView', View: 'View', Text: 'Text', VoiceMicWaveCaret: 'Caret',
     t: (key: string) => key, styles: {}, voiceDraftTap, voiceDraftScrollRef: {}, voiceDraftCaretFrame: { top: 0 },
     composerCardActive: true, composerInputScrollEnabled: false, voiceDraftShowsListeningPrompt: true, colors: { textPrimary: '#000' }, composerLayout: { input: { placeholder: 'Listening' } } };
   const overlay = pageCallback('renderComposerInputOverlay', bindings)();
@@ -201,6 +201,56 @@ describe('mobile composer rich input HTML', () => {
     expect(measure(root, 1)).toEqual({ textLength: 4, atomCount: 0 });
   });
 
+  it('submits one hardware Return or Command-Return without consuming software Return, edits or IME', () => {
+    const hardwareConfig = { ...config, hardwareSubmitEnabled: true };
+    const html = buildComposerRichInputHtml(hardwareConfig);
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    window.document.documentElement.innerHTML = html;
+    const submit = vi.fn();
+    Object.assign(window, {
+      ReactNativeWebView: { postMessage: (data: string) => {
+        if (parseComposerWebMessage(data)?.type === 'hardware-submit') submit();
+      } },
+    });
+    try {
+      runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node,
+        ResizeObserver: class { observe() {} },
+        setTimeout: (callback: () => void, delay: number) => { if (delay === 0) callback(); },
+      });
+      const root = window.document.getElementById('editor')!;
+      const composer = (window as unknown as { cindyComposer: { setConfig(config: object): void } }).cindyComposer;
+      root.tabIndex = 0;
+      root.focus();
+      const press = (key: KeyboardEventInit = {}) => root.dispatchEvent(new window.KeyboardEvent('keydown', {
+        key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, ...key,
+      }));
+      for (const key of [{ code: '' }, { code: 'Unidentified' }, { shiftKey: true }, { altKey: true }, { ctrlKey: true },
+        { isComposing: true }, { keyCode: 229 }, { key: 'a', code: 'KeyA' }]) {
+        expect(press(key)).toBe(true);
+      }
+      root.dispatchEvent(new window.Event('compositionstart'));
+      expect(press({ metaKey: true })).toBe(true);
+      root.dispatchEvent(new window.Event('compositionend'));
+      expect(submit).not.toHaveBeenCalled();
+      expect(press()).toBe(false);
+      expect(press({ repeat: true })).toBe(false);
+      expect(submit).toHaveBeenCalledOnce();
+      expect(press({ metaKey: true })).toBe(false);
+      expect(submit).toHaveBeenCalledTimes(2);
+      root.blur();
+      expect(press()).toBe(true);
+      root.focus();
+      composer.setConfig({ hardwareSubmitEnabled: false });
+      expect(press()).toBe(true);
+      expect(submit).toHaveBeenCalledTimes(2);
+    } finally {
+      frame.remove();
+    }
+  });
+
   it.each(['android', 'ios'] as const)('deduplicates selection messages without losing edits or background snapshots on %s', (platform) => {
     const html = buildComposerRichInputHtml({ ...config, platform });
     const frame = document.createElement('iframe');
@@ -215,10 +265,13 @@ describe('mobile composer rich input HTML', () => {
       runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
         window, document: window.document, Node: window.Node,
         ResizeObserver: class { observe() {} },
+        setTimeout: (callback: () => void, delay: number) => { if (delay === 0) callback(); },
       });
       const composer = (window as unknown as { cindyComposer: {
         applyDocument(value: unknown, focus: boolean, caret: unknown, id: number): void;
         snapshot(id: number): void;
+        detachDraftForSend(id: number, expected: unknown): void;
+        detachDraftAfterEdits(id: number, expected: unknown, documentId: number, revision: number, clickedAt: number): void;
       } }).cindyComposer;
       const root = window.document.getElementById('editor')!;
       const draft = { version: 1, nodes: [
@@ -286,8 +339,278 @@ describe('mobile composer rich input HTML', () => {
       select(root.lastChild!, 1);
       expect(messages).toEqual([{ type: 'selection', documentId: 8,
         before: { textLength: 3, atomCount: 1 }, through: { textLength: 3, atomCount: 1 } }]);
+
+      const first = textComposerDocument('message A');
+      const replacement = textComposerDocument('message B');
+      composer.applyDocument(replacement, false, null, 9);
+      composer.detachDraftForSend(43, first);
+      expect(messages.at(-1)).toMatchObject({ requestId: 43, pendingPaste: true, document: replacement });
+      composer.detachDraftForSend(44, replacement);
+      expect(messages.at(-1)).toMatchObject({ requestId: 44, pendingPaste: false,
+        document: textComposerDocument('') });
+      composer.applyDocument(first, true, null, 10);
+      const clickedAt = Date.now();
+      const node = root.firstChild!;
+      select(node, 'message A'.length);
+      root.dispatchEvent(new window.InputEvent('beforeinput', { inputType: 'insertText' }));
+      node.nodeValue = (node.nodeValue ?? '') + 'message B';
+      root.dispatchEvent(new window.InputEvent('input', { inputType: 'insertText' }));
+      composer.detachDraftAfterEdits(45, first, 10, 0, clickedAt);
+      expect(messages.at(-1)).toMatchObject({ requestId: 45, pendingPaste: false, document: replacement });
+
+      const chinese = textComposerDocument('甲');
+      composer.applyDocument(chinese, true, null, 11);
+      const composingNode = root.firstChild!;
+      select(composingNode, 1);
+      root.dispatchEvent(new window.Event('compositionstart'));
+      root.dispatchEvent(new window.InputEvent('beforeinput', { inputType: 'insertCompositionText' }));
+      composingNode.nodeValue = '甲nihao';
+      root.dispatchEvent(new window.InputEvent('input', { inputType: 'insertCompositionText' }));
+      composer.detachDraftAfterEdits(46, chinese, 11, 0, clickedAt);
+      expect(root.textContent).toBe('甲nihao');
+      select(composingNode, 1, composingNode, 6);
+      root.dispatchEvent(new window.InputEvent('beforeinput', { inputType: 'insertCompositionText' }));
+      composingNode.nodeValue = '甲你好';
+      root.dispatchEvent(new window.InputEvent('input', { inputType: 'insertCompositionText' }));
+      root.dispatchEvent(new window.Event('compositionend'));
+      expect(messages).toContainEqual(expect.objectContaining({
+        requestId: 46, pendingPaste: false, document: textComposerDocument('你好'),
+      }));
     } finally {
       window.close();
+      frame.remove();
+    }
+  });
+
+  it.each(['late-change', 'active-composition', 'refocus-compositionend', 'delayed-compositionend', 'missing-compositionend', 'settle-before-capture', 'next-composition', 'cleared-continuation'] as const)(
+    'captures the original send and preserves the newest editor state for %s', (scenario) => {
+      const first = textComposerDocument('甲');
+      const html = buildComposerRichInputHtml({ ...config, platform: 'ios', document: first });
+      const frame = document.createElement('iframe');
+      document.body.appendChild(frame);
+      const window = frame.contentWindow! as Window & typeof globalThis;
+      window.document.documentElement.innerHTML = html;
+      const messages: Array<{ requestId?: number; document?: unknown; sendDocument?: unknown; sendRevision?: number; pendingPaste?: boolean }> = [];
+      const tasks: Array<() => void> = [];
+      const deadlines: Array<() => void> = [];
+      let now = 100;
+      Object.assign(window, { ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) } });
+      try {
+        runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+          window, document: window.document, Node: window.Node, Date: { now: () => now },
+          ResizeObserver: class { observe() {} },
+          setTimeout: (callback: () => void, delay: number) => (delay === 0 ? tasks : deadlines).push(callback),
+        });
+        const root = window.document.getElementById('editor')!;
+        const composer = (window as unknown as { cindyComposer: {
+          captureDraftForSend?(id: number, clickedAt: number): void;
+          detachDraftAfterEdits(id: number, expected: unknown, documentId: number, revision: number, clickedAt: number): void;
+        } }).cindyComposer;
+        root.tabIndex = 0;
+        root.focus();
+        const edit = (value: string, offset: number, inputType = 'insertText') => {
+          window.getSelection()!.collapse(root.firstChild!, offset);
+          root.dispatchEvent(new window.InputEvent('beforeinput', { inputType }));
+          root.firstChild!.nodeValue = value;
+          root.dispatchEvent(new window.InputEvent('input', { inputType }));
+        };
+        const tick = () => tasks.splice(0).forEach(task => task());
+        const composition = (part: 'start' | 'end') => root.dispatchEvent(new window.Event('composition' + part));
+        root.addEventListener('blur', () => {
+          if (scenario === 'active-composition') composition('end');
+          if (scenario === 'active-composition' || scenario === 'missing-compositionend') {
+            edit('甲你好', 1, 'insertCompositionText');
+          }
+        });
+        if (scenario === 'active-composition' || scenario === 'refocus-compositionend' || scenario === 'delayed-compositionend'
+          || scenario === 'missing-compositionend' || scenario === 'settle-before-capture') {
+          composition('start');
+          edit('甲nihao', 1, 'insertCompositionText');
+        } else {
+          edit('甲末', 1);
+        }
+        const clickTime = ++now;
+        if (scenario === 'settle-before-capture') {
+          ++now;
+          composition('end');
+          edit('甲你好', 1, 'insertCompositionText');
+          tick();
+        }
+        if (scenario === 'next-composition' || scenario === 'cleared-continuation') {
+          ++now;
+          window.getSelection()!.collapse(root.firstChild!, 2);
+          composition('start');
+          edit('甲末ni', 2, 'insertCompositionText');
+        }
+        const refocused = vi.fn();
+        root.addEventListener('focus', refocused);
+        composer.captureDraftForSend?.(33, clickTime);
+        tick();
+        if (scenario === 'refocus-compositionend') {
+          expect(messages.find(message => message.requestId === 33)).toBeUndefined();
+          expect(refocused).toHaveBeenCalledOnce();
+          now += 50;
+          edit('甲', 1, 'deleteCompositionText');
+          now += 52;
+          edit('甲你好', 1, 'insertFromComposition');
+          composition('end');
+          tick();
+        }
+        if (scenario === 'delayed-compositionend') {
+          expect(messages.find(message => message.requestId === 33)).toBeUndefined();
+          expect(window.document.activeElement).toBe(root);
+          now += 60;
+          edit('甲', 1, 'deleteCompositionText');
+          now += 240;
+          edit('甲你好', 1, 'insertFromComposition');
+          now += 55;
+          composition('end');
+          tick();
+        }
+        if (scenario === 'missing-compositionend') {
+          deadlines.splice(0).forEach(finish => finish());
+          expect(messages.find(message => message.requestId === 33)).toMatchObject({
+            pendingPaste: true, document: textComposerDocument('甲你好'),
+          });
+          expect(root.textContent).toBe('甲你好');
+          return;
+        }
+        const captured = messages.find(message => message.requestId === 33);
+        const sent = captured?.sendDocument ?? first;
+        const boundaryRevision = captured?.sendRevision ?? 0;
+        composer.detachDraftAfterEdits(34, sent, 0, boundaryRevision, clickTime);
+        if (scenario === 'next-composition' || scenario === 'cleared-continuation') {
+          expect(root.textContent).toBe('甲末ni');
+          root.firstChild!.nodeValue = scenario === 'next-composition' ? '甲末你' : '甲末';
+          composition('end');
+          tick();
+        }
+        const detached = messages.find(message => message.requestId === 34);
+        expect(detached).toMatchObject({ pendingPaste: false,
+          document: textComposerDocument(scenario === 'next-composition' ? '你' : '') });
+        expect(sent).toEqual(textComposerDocument(scenario === 'late-change' || scenario === 'next-composition'
+          || scenario === 'cleared-continuation' ? '甲末' : '甲你好'));
+        expect(messages.filter(message => message.requestId === 34)).toHaveLength(1);
+      } finally {
+        frame.remove();
+      }
+    },
+  );
+
+  it.each([1, 65])('keeps two sends in the same WebView with %i edits after the second click', (continuationEdits) => {
+    const html = buildComposerRichInputHtml({ ...config, platform: 'ios', document: textComposerDocument('a') });
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    window.document.documentElement.innerHTML = html;
+    const snapshots: Array<{
+      requestId: number; document: unknown; editRevision: number; sendDocument?: unknown; sendRevision?: number; pendingPaste: boolean;
+    }> = [];
+    let now = 100;
+    Object.assign(window, { ReactNativeWebView: { postMessage: (data: string) => {
+      const message = JSON.parse(data);
+      if (message.type === 'snapshot') snapshots.push(message);
+    } } });
+    try {
+      runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node, Date: { now: () => now },
+        ResizeObserver: class { observe() {} },
+      });
+      const root = window.document.getElementById('editor')!;
+      const composer = (window as unknown as { cindyComposer: {
+        captureDraftForSend(id: number, clickedAt: number): void;
+        detachDraftAfterEdits(id: number, expected: unknown, documentId: number, revision: number, clickedAt: number): void;
+      } }).cindyComposer;
+      const edit = (text: string, offset: number) => {
+        now++;
+        window.getSelection()!.collapse(root.firstChild!, offset);
+        root.dispatchEvent(new window.InputEvent('beforeinput', { inputType: 'insertText' }));
+        root.firstChild!.nodeValue = text;
+        root.dispatchEvent(new window.InputEvent('input', { inputType: 'insertText' }));
+      };
+
+      edit('A', 0);
+      const firstClick = ++now;
+      composer.captureDraftForSend(41, firstClick);
+      expect(snapshots.at(-1)).toMatchObject({ requestId: 41, sendRevision: 1, editRevision: 1,
+        pendingPaste: false, sendDocument: textComposerDocument('A') });
+      edit('AB', 1);
+      composer.detachDraftAfterEdits(42, textComposerDocument('A'), 0, 1, firstClick);
+      expect(snapshots.at(-1)).toMatchObject({ requestId: 42, editRevision: 3,
+        pendingPaste: false, document: textComposerDocument('B') });
+
+      const secondClick = ++now;
+      for (let index = 0; index < continuationEdits; index++) edit('B' + 'C'.repeat(index + 1), index + 1);
+      composer.captureDraftForSend(43, secondClick);
+      const current = textComposerDocument('B' + 'C'.repeat(continuationEdits));
+      if (continuationEdits > 1) {
+        expect(snapshots.at(-1)).toMatchObject({ requestId: 43, editRevision: 68,
+          pendingPaste: true, document: current });
+        return;
+      }
+      expect(snapshots.at(-1)).toMatchObject({ requestId: 43, sendRevision: 3, editRevision: 4,
+        pendingPaste: false, sendDocument: textComposerDocument('B'), document: current });
+      composer.detachDraftAfterEdits(44, textComposerDocument('B'), 0, 3, secondClick);
+      expect(snapshots.at(-1)).toMatchObject({ requestId: 44, editRevision: 5,
+        pendingPaste: false, document: textComposerDocument('C') });
+      edit('C edited', 1);
+      composer.captureDraftForSend(45, ++now);
+      expect(snapshots.at(-1)).toMatchObject({ requestId: 45, sendRevision: 6, editRevision: 6,
+        pendingPaste: false, document: textComposerDocument('C edited') });
+      expect(snapshots.map(snapshot => snapshot.requestId)).toEqual([41, 42, 43, 44, 45]);
+    } finally {
+      frame.remove();
+    }
+  });
+
+  it.each(['detached', 'expired', 'cancelled'] as const)('reconciles the DOM when a detach is %s', (state) => {
+    const first = textComposerDocument('A');
+    const latest = textComposerDocument('B');
+    const html = buildComposerRichInputHtml({ ...config, platform: 'ios', document: first });
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    window.document.documentElement.innerHTML = html;
+    const messages: unknown[] = [];
+    let now = 100;
+    Object.assign(window, { ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) } });
+    try {
+      runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node, Date: { now: () => now },
+        ResizeObserver: class { observe() {} },
+        setTimeout: () => {},
+      });
+      const root = window.document.getElementById('editor')!;
+      const composer = (window as unknown as { cindyComposer: {
+        detachDraftAfterEdits(id: number, expected: unknown, documentId: number, revision: number, clickedAt: number, expiresAt: number): void;
+        reconcileDraftDetach(id: number, documentId: number): void;
+        captureDraftForSend(id: number, clickedAt: number): void;
+      } }).cindyComposer;
+      if (state === 'expired') now = 200;
+      if (state === 'cancelled') {
+        root.dispatchEvent(new window.Event('compositionstart'));
+      }
+      composer.detachDraftAfterEdits(21, first, 0, 0, 100, 200);
+      if (state === 'detached') {
+        root.textContent = 'B';
+        root.dispatchEvent(new window.Event('input'));
+      }
+      composer.reconcileDraftDetach(21, 0);
+      expect(messages.at(-1)).toMatchObject({
+        type: 'snapshot', requestId: 21, document: state === 'detached' ? latest : first,
+        pendingPaste: state !== 'detached',
+      });
+      if (state === 'cancelled') {
+        root.dispatchEvent(new window.Event('compositionend'));
+        composer.detachDraftAfterEdits(21, first, 0, 0, 100, 200);
+        expect(messages.at(-1)).toMatchObject({ requestId: 21, document: first, pendingPaste: true });
+      }
+      composer.captureDraftForSend(22, ++now);
+      const capture = messages.at(-1);
+      expect(capture).toMatchObject({ type: 'snapshot', requestId: 22, document: state === 'detached' ? latest : first });
+      if (state === 'detached') expect(capture).toHaveProperty('detachedRequestId', 21);
+      else expect(capture).not.toHaveProperty('detachedRequestId');
+    } finally {
       frame.remove();
     }
   });
@@ -631,7 +954,7 @@ describe('mobile composer rich input HTML', () => {
     listeners.get('compositionstart')?.();
     children[0].nodeValue = '자동완성 껐';
     windowStub.cindyComposer?.snapshot(77);
-    expect(messages.at(-1)).toEqual({ type: 'snapshot', requestId: 77, documentId: 0,
+    expect(messages.at(-1)).toMatchObject({ type: 'snapshot', requestId: 77, documentId: 0,
       document: textComposerDocument('자동완성 껐'), pendingPaste: false });
     expect(children[0].nodeValue).toBe('자동완성 껐');
     children[0].nodeValue = '자동완성 껐는데';
@@ -793,6 +1116,12 @@ describe('mobile composer rich input HTML', () => {
     expect(selection.anchorNode).toBe(children[0]);
     expect(selection.anchorOffset).toBe(4);
     expect(focusCalls).toBe(0);
+    windowStub.cindyComposer?.applyDocument({
+      version: 1,
+      nodes: [{ type: 'text', text: 'draft' }, { type: 'quote', quote: { text: 'quoted' } }],
+    }, false, { nodeIndex: 2, offset: 0 });
+    expect(children).toHaveLength(3);
+    expect(selection.anchorNode).toBe(children[2]);
     expect(legacyHtml).not.toContain('.flatMap(');
   });
 

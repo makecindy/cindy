@@ -11,7 +11,9 @@ vi.mock('../device-link/peerFileRegistry', () => ({
   tryMobilePeerFileRange: h.peer, peerMediaUri: () => 'file:///temporary-range',
   releasePeerMedia: h.release, recordPeerMediaPlayback: h.receipt,
 }));
+import { peerVideoDownload } from '../device-link/peerVideoDownload';
 import { openPeerMediaStream } from '../device-link/peerMediaStream';
+import { watchPeerPlaybackStart } from '../device-link/peerPlaybackStart';
 const metadata = { ossKey: '', size: 2 * 1024 * 1024, mimeType: 'video/mp4', version: 'a'.repeat(64) };
 const destroy = vi.fn(async () => {});
 beforeEach(() => {
@@ -117,4 +119,121 @@ it('shares file queue/progress with duplicate readers and cancels only the last 
   const rejected3 = expect(pending3).rejects.toThrow('FILE_PEER_CANCELLED');
   three.abort(); await rejected3;
   expect(h.peer.mock.calls[2][3].aborted).toBe(true);
+});
+
+it('publishes the prepared prefix immediately and only fetches missing bytes for older native ranges', async () => {
+  const prefix = 128 * 1024;
+  const fast = Object.assign(vi.fn(async (start: number, end: number) =>
+    new Uint8Array(end - start + 1).fill(start ? 9 : 7)), { close: vi.fn() });
+  await openPeerMediaStream('device', 'video', metadata, () => true, undefined, undefined, fast);
+  expect(fast).toHaveBeenCalledOnce();
+  expect(fast).toHaveBeenCalledWith(0, prefix - 1, expect.anything(), expect.any(Function));
+  const reader = await h.bridge.mock.calls[0][2]({});
+  expect(reader).toMatchObject({ prefixBytes: prefix, blockBytes: 256 * 1024 });
+  const output = new Uint8Array(6);
+  const write = (bytes: Uint8Array, offset: number) => output.set(bytes, offset);
+  await reader.read(prefix - 2, prefix + 3, write);
+  expect(output).toEqual(Uint8Array.of(7, 7, 9, 9, 9, 9));
+  expect(fast).toHaveBeenLastCalledWith(prefix, prefix + 3, expect.anything(), expect.any(Function));
+  await reader.read(0, 5, write);
+  expect(output).toEqual(new Uint8Array(6).fill(7));
+  expect(fast).toHaveBeenCalledTimes(2);
+  expect(h.peer).not.toHaveBeenCalled();
+  await reader.close();
+  expect(fast.close).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])('lets the start watcher see forwarded ranges only while a fast-read stream is open (fast reader: %s)', async withFastReader => {
+  const url = `http://127.0.0.1:5678/${withFastReader ? 'f' : 'n'}`;
+  h.bridge.mockResolvedValueOnce({ isOpen: () => false, url });
+  const fast = Object.assign(vi.fn(async (start: number, end: number) => new Uint8Array(end - start + 1)), { close: vi.fn() });
+  await openPeerMediaStream('device', 'video', metadata, () => true, undefined, undefined, withFastReader ? fast : undefined);
+  const reader = await h.bridge.mock.calls[0][2]({});
+  const watcher = watchPeerPlaybackStart(url, () => 10, () => false);
+  try {
+    expect(watcher.stage()).toBe(withFastReader ? 'none' : 'unwatched');
+    reader.served?.(0, 99);
+    expect(watcher.stage()).toBe(withFastReader ? 'opening' : 'unwatched');
+  } finally {
+    watcher.stop();
+    await reader.close();
+  }
+  expect(watcher.stage()).toBe('unwatched');
+});
+
+it('rejects a corrupt prepared prefix and falls back only when the fast reader declines', async () => {
+  const fast = Object.assign(vi.fn().mockResolvedValueOnce(new Uint8Array(1)).mockResolvedValue(null), { close: vi.fn() });
+  const start = () => openPeerMediaStream('device', 'video', metadata, () => true, undefined, undefined, fast);
+  await expect(start()).rejects.toThrow('FILE_PEER_SIZE');
+  expect(h.peer).not.toHaveBeenCalled();
+  expect(h.create).not.toHaveBeenCalled();
+  await start();
+  expect(h.peer).toHaveBeenCalledOnce();
+  expect(h.peer.mock.calls[0][2]).toEqual({ start: 0, end: 128 * 1024 - 1, version: metadata.version });
+});
+
+it('does not start a legacy transfer after a pending fast probe is cancelled', async () => {
+  const controller = new AbortController();
+  const fast = Object.assign(vi.fn(async () => { controller.abort(); return null; }), { close: vi.fn() });
+  await expect(openPeerMediaStream('device', 'video', metadata, () => true, controller.signal, undefined, fast))
+    .rejects.toThrow('FILE_PEER_CANCELLED');
+  expect(h.peer).not.toHaveBeenCalled();
+  expect(h.create).not.toHaveBeenCalled();
+});
+
+it('lets playback finish first, downloads only the hole and shares the completed local video', async () => {
+  const url = 'http://127.0.0.1:3000/clip';
+  const release = vi.fn();
+  h.bridge.mockResolvedValueOnce({ url, size: metadata.size, isOpen: () => true, retain: () => release });
+  const prefix = metadata.size / 2;
+  const hole = prefix + 12;
+  let front = 0;
+  const cache = {
+    snapshot: () => ({
+      bytes: front + 12, start: front, limit: metadata.size - 12,
+      uri: front === metadata.size - 12 ? 'file:///full.part' : undefined,
+    }),
+    write: (start: number, data: Uint8Array) => { expect(start).toBe(front); front += data.length; },
+    read: () => undefined, close: vi.fn(),
+  };
+  await openPeerMediaStream('device', 'video', metadata, () => true, undefined, undefined, undefined, cache);
+  const reader = await h.bridge.mock.calls[0][2]({});
+  const playing = reader.read(prefix, hole - 1, vi.fn());
+  const copy = vi.fn(async () => 'file:///share/video.mp4');
+  const progress = vi.fn();
+  const download = peerVideoDownload(url)!;
+  const pending = download(new AbortController().signal, progress, copy);
+  expect(h.peer).toHaveBeenCalledTimes(2);
+  await playing;
+  expect(await pending).toBe('file:///share/video.mp4');
+  expect(progress).toHaveBeenNthCalledWith(1, prefix + 12, metadata.size);
+  expect(progress).toHaveBeenLastCalledWith(metadata.size, metadata.size);
+  expect(copy).toHaveBeenCalledWith('file:///full.part');
+  expect(release).toHaveBeenCalledOnce();
+  expect(h.peer.mock.calls[2][2].start).toBe(hole);
+  expect(h.peer.mock.calls.at(-1)![2].end).toBe(metadata.size - 13);
+  const count = h.peer.mock.calls.length;
+  await download(new AbortController().signal, progress, copy);
+  expect(h.peer).toHaveBeenCalledTimes(count);
+  await reader.close();
+  expect(peerVideoDownload(url)).toBeUndefined();
+});
+
+it('clears a failed or unavailable cached range so retries re-fetch cleanly', async () => {
+  const fast = Object.assign(
+    vi.fn()
+      .mockResolvedValueOnce(new Uint8Array(128 * 1024))
+      .mockRejectedValueOnce(new Error('RELAY_RESET'))
+      .mockResolvedValueOnce(new Uint8Array(4).fill(5)),
+    { close: vi.fn() },
+  );
+  await openPeerMediaStream('device', 'video', metadata, () => true, undefined, undefined, fast);
+  const reader = await h.bridge.mock.calls[0][2]({});
+  const write = vi.fn();
+  const start = 128 * 1024;
+  await expect(reader.read(start, start + 3, write)).rejects.toThrow('RELAY_RESET');
+  await reader.read(start, start + 3, write);
+  expect(write).toHaveBeenCalledWith(new Uint8Array(4).fill(5), 0);
+  expect(fast).toHaveBeenCalledTimes(3);
+  await reader.close();
 });

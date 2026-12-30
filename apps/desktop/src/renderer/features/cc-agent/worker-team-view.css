@@ -110,63 +110,6 @@
   background: var(--device-background);
 }
 
-.worker-team-existing-member {
-  container: worker-team-member / inline-size;
-}
-
-.worker-team-existing-member-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) fit-content(45%) auto;
-  grid-template-areas:
-    'identity badge archive'
-    'model model model'
-    'project project project';
-  align-items: center;
-}
-
-.worker-team-existing-member-identity {
-  grid-area: identity;
-}
-
-.worker-team-existing-member-badge {
-  grid-area: badge;
-  align-self: start;
-  margin-block-start: 4px;
-  margin-inline-start: 6px;
-}
-
-.worker-team-existing-member-archive {
-  grid-area: archive;
-  align-self: start;
-  justify-self: end;
-  margin-inline-start: 6px;
-}
-
-.worker-team-existing-member-model {
-  grid-area: model;
-  margin-block-start: 4px;
-}
-
-.worker-team-existing-member-project {
-  grid-area: project;
-  margin-block-start: 4px;
-}
-
-@container worker-team-member (max-width: 190px) {
-  .worker-team-existing-member-layout {
-    grid-template-columns: minmax(0, 1fr) fit-content(56%) auto;
-    grid-template-areas:
-      'identity identity archive'
-      'model badge badge'
-      'project project project';
-  }
-
-  .worker-team-existing-member-badge {
-    align-self: center;
-    justify-self: end;
-  }
-}
-
 .worker-team-device-members {
   --member-gap: 8px;
   --rows: round(up, var(--member-count) / var(--device-columns), 1);
@@ -177,17 +120,8 @@
   gap: var(--member-gap);
 }
 
-.worker-team-device-members button {
-  scroll-margin-bottom: 56px;
-}
-
 .worker-team-device-add {
   display: grid;
-  position: sticky;
-  bottom: calc(-1 * var(--canvas-inset, 0px));
-  margin-block: -8px;
-  padding-block: 8px;
-  background: var(--device-background);
 }
 
 .worker-team-lead[data-team-creating='true'],

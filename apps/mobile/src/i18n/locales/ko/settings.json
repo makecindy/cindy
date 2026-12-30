@@ -47,6 +47,12 @@
     "footer": "로그는 휴대폰에 최대 7일, 8MB까지 저장되며 자동으로 업로드되지 않습니다. 내보낸 로그에는 대화 본문과 자격 증명이 포함되지 않고, 업로드 시에는 필터링된 실행 기록과 버전 정보만 보냅니다."
   },
   "title": "설정",
+  "newTaskPermission": {
+    "title": "새 작업의 기본 권한",
+    "followLast": "이전 선택 사용",
+    "footer": "새 작업은 이 권한으로 시작합니다. 작업마다 따로 변경할 수 있습니다. 이 휴대폰에만 적용됩니다.",
+    "saveFailed": "저장하지 못했습니다. 다시 시도하세요."
+  },
   "promptRecommendation": {
     "label": "다음 입력 제안",
     "description": "답변 후 다음에 입력할 내용을 제안합니다. 이 휴대폰에만 적용됩니다.",
@@ -54,8 +60,6 @@
     "reset": "기본값으로 재설정"
   },
   "appearance": {
-    "chatSnow": "채팅에 눈 내리기",
-    "chatSnowSaveFailed": "눈 내리기 설정을 저장하지 못했습니다. 다시 시도해 주세요.",
     "title": "외관",
     "modeLabel": "표시 모드",
     "options": {
@@ -90,6 +94,11 @@
       "followApp": "앱 따르기",
       "followAppHint": "이 동반자를 보는 동안 앱 전체에 적용됩니다. 현재 앱 배경화면을 따르는 중: {{name}}.",
       "companionHint": "이 동반자를 보는 동안 앱 전체에 적용됩니다. 앱 따르기를 선택하면 앱 배경화면으로 돌아갑니다."
+    },
+    "workerReports": {
+      "title": "Worker 보고",
+      "preview": "미리보기",
+      "oneLine": "한 줄만"
     },
     "userBubble": {
       "title": "내 메시지 말풍선 색상",
@@ -686,7 +695,9 @@
     "cameraNeeded": "스캔하려면 카메라가 필요합니다",
     "grantCamera": "카메라 허용",
     "openSettings": "설정 열기",
-    "wrongCode": "Cindy 로그인 코드가 아닙니다"
+    "wrongCode": "Cindy 로그인 코드가 아닙니다",
+    "switchMessage": "계속하면 이 휴대폰이 해당 컴퓨터에 로그인된 계정으로 전환됩니다. 내 컴퓨터에서 직접 시작한 작업이 아니라면 취소하세요.",
+    "switchDevice": "링크에 적힌 컴퓨터 이름(확인되지 않음): {{name}}"
   },
   "voice": {
     "sectionTitle": "음성",

@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
-import type { ChatMessage, PendingAskUser } from '@/lib/makerChatStore';
+import type { AskUserDraft, ChatMessage, PendingAskUser } from '@/lib/makerChatStore';
 import { AskUserQuestionBubble } from '../components/chat/AskUserQuestionBubble';
 import { AskUserQuestionPrompt } from '../components/new-chat/AskUserQuestionPrompt';
 
@@ -25,6 +25,7 @@ const electronApiMocks = {
   cacheImageFromPath: vi.fn(async ({ originalName }: { originalName?: string }) => ({
     url: originalName?.includes('second') ? BLOB_URL_2 : BLOB_URL_1,
   })),
+  readImageFromClipboard: vi.fn(async (): Promise<ArrayBuffer | null> => null),
   cleanupCachedImages: vi.fn(async () => undefined),
 };
 
@@ -42,7 +43,7 @@ afterEach(() => {
 
 function renderPrompt(
   pending: PendingAskUser,
-  options?: { allowImageAttachments?: boolean; onAnswer?: ReturnType<typeof vi.fn> },
+  options?: { allowImageAttachments?: boolean; onAnswer?: ReturnType<typeof vi.fn>; draft?: AskUserDraft },
 ) {
   const onAnswer = options?.onAnswer ?? vi.fn();
   const view = render(
@@ -53,7 +54,7 @@ function renderPrompt(
       onAnswer,
       viewerState: 'expanded',
       onViewerStateChange: () => {},
-      draft: null,
+      draft: options?.draft ?? null,
       onDraftChange: () => {},
     }),
   );
@@ -61,7 +62,7 @@ function renderPrompt(
 }
 
 describe('AskUserQuestionPrompt local async image attachments', () => {
-  it('supports pure-image clipboard paste and submits without fabricating text', async () => {
+  it.each([false, true])('submits a pasted image without fabricating text (empty DOM file: %s)', async empty => {
     const { view, onAnswer } = renderPrompt({
       requestId: 'req-async-pure',
       delivery: 'async',
@@ -73,7 +74,8 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
       ],
     });
 
-    const pastedFile = makeImageFile('clip.png');
+    if (empty) electronApiMocks.readImageFromClipboard.mockResolvedValueOnce(PNG_BYTES.buffer);
+    const pastedFile = empty ? new File([], 'clip.png', { type: 'image/png' }) : makeImageFile('clip.png');
     const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
     Object.defineProperty(pasteEvent, 'clipboardData', {
       value: {
@@ -87,6 +89,8 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
     await waitFor(() => {
       expect(view.getByTestId('ask-user-image-strip')).not.toBeNull();
     });
+    expect(electronApiMocks.readImageFromClipboard).toHaveBeenCalledTimes(empty ? 1 : 0);
+    expect(electronApiMocks.cacheImageFromBuffer).toHaveBeenCalledWith(expect.objectContaining({ buffer: PNG_BYTES }));
     expect(electronApiMocks.cacheImageFromBuffer).toHaveBeenCalledOnce();
 
     fireEvent.click(view.getByRole('button', { name: 'Send answer' }));
@@ -214,6 +218,164 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
     });
     expect(electronApiMocks.cacheImageFromPath).toHaveBeenCalledTimes(20);
     expect(view.getAllByRole('button', { name: /^Remove shot-/ })).toHaveLength(20);
+  });
+});
+
+describe('AskUserQuestionPrompt single-select answers without image attachments', () => {
+  it.each(['继续', '取消', 'Skip'])('ignores a restored note when answering a restricted question with %s', (choice) => {
+    const requestId = 'req-confirm';
+    const choices = ['继续', '取消'];
+    const { view, onAnswer } = renderPrompt({
+      requestId,
+      questions: [{
+        question: 'Proceed?',
+        options: choices.map((label) => ({ label })),
+        answerConstraints: { required: false, choices },
+      }],
+    }, {
+      draft: { requestId, currentIndex: 0, answers: {}, showCustomInput: true, customInput: '继续' },
+    });
+
+    expect(view.queryByText('Type something else…')).toBeNull();
+    expect(view.queryByTestId('interaction-answer-composer')).toBeNull();
+    expect(onAnswer).not.toHaveBeenCalled();
+    fireEvent.click(view.getByText(choice));
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    if (choice === 'Skip') {
+      expect(onAnswer).toHaveBeenCalledWith(requestId, { 'Proceed?': '' }, { skippedKeys: ['Proceed?'] });
+    } else {
+      expect(onAnswer).toHaveBeenCalledWith(requestId, { 'Proceed?': choice });
+    }
+  });
+
+  it.each([
+    { scenario: 'remote async', delivery: 'async' as const, allowImageAttachments: false },
+    { scenario: 'local blocking', delivery: undefined, allowImageAttachments: true },
+    { scenario: 'remote blocking', delivery: undefined, allowImageAttachments: false },
+  ])('submits a $scenario option with a typed note and hides the image button', ({ delivery, allowImageAttachments }) => {
+    const { view, onAnswer } = renderPrompt(
+      {
+        requestId: 'req-remote-combo',
+        delivery,
+        questions: [{ question: 'Which option?', options: [{ label: 'Plan A' }, { label: 'Plan B' }] }],
+      },
+      { allowImageAttachments },
+    );
+
+    fireEvent.click(view.getByText('Type something else…'));
+    expect(view.queryByTestId('ask-user-add-image')).toBeNull();
+
+    const input = view.getByPlaceholderText('Type your answer…') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'Keep header compact' } });
+
+    const option = view.getByRole('button', { name: /^Plan B/ });
+    fireEvent.click(option);
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(option.getAttribute('aria-pressed')).toBe('true');
+    expect(input.value).toBe('Keep header compact');
+    const send = view.getByRole('button', { name: 'Send answer' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+
+    fireEvent.click(send);
+
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer).toHaveBeenCalledWith('req-remote-combo', {
+      'Which option?': JSON.stringify(['Plan B', 'Keep header compact']),
+    });
+  });
+
+  it('keeps 1-click fast advance on unexpanded blocking single-select and preserves selection when going back to add a supplement', () => {
+    vi.useFakeTimers();
+    try {
+      const { view, onAnswer } = renderPrompt(
+        {
+          requestId: 'req-blocking-back-supplement',
+          questions: [
+            { id: 'q1', question: 'First question?', options: [{ label: 'Plan A' }, { label: 'Plan B' }] },
+            { id: 'q2', question: 'Second question?', options: [{ label: 'Ship now' }, { label: 'Defer' }] },
+          ],
+        },
+        { allowImageAttachments: true },
+      );
+
+      fireEvent.click(view.getByRole('button', { name: /^Plan A/ }));
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(view.getByText('Second question?')).not.toBeNull();
+      expect(onAnswer).not.toHaveBeenCalled();
+
+      fireEvent.click(view.getByRole('button', { name: /Back/ }));
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(view.getByText('First question?')).not.toBeNull();
+
+      fireEvent.click(view.getByText('Type something else…'));
+      const planA = view.getByRole('button', { name: /^Plan A/ });
+      expect(planA.getAttribute('aria-pressed')).toBe('true');
+
+      fireEvent.change(view.getByPlaceholderText('Type your answer…'), {
+        target: { value: 'Add note after returning' },
+      });
+      fireEvent.click(view.getByTestId('ask-user-custom-next'));
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(view.getByText('Second question?')).not.toBeNull();
+
+      fireEvent.click(view.getByRole('button', { name: /^Ship now/ }));
+      expect(onAnswer).toHaveBeenCalledTimes(1);
+      expect(onAnswer).toHaveBeenCalledWith('req-blocking-back-supplement', {
+        q1: JSON.stringify(['Plan A', 'Add note after returning']),
+        q2: 'Ship now',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { scenario: 'a Pi select with optional free text', delivery: undefined, answerConstraints: { required: false }, allowImageAttachments: false },
+    { scenario: 'a blocking question with answer constraints', delivery: undefined, answerConstraints: { required: true }, allowImageAttachments: false },
+    { scenario: 'an async question with answer constraints', delivery: 'async' as const, answerConstraints: { required: true }, allowImageAttachments: true },
+  ])('immediately submits only the option for $scenario', ({ delivery, answerConstraints, allowImageAttachments }) => {
+    const { view, onAnswer } = renderPrompt(
+      {
+        requestId: 'req-option-only',
+        delivery,
+        questions: [{ question: 'Which option?', options: [{ label: 'Plan A' }], answerConstraints }],
+      },
+      { allowImageAttachments },
+    );
+
+    fireEvent.click(view.getByText('Type something else…'));
+    fireEvent.change(view.getByPlaceholderText('Type your answer…'), {
+      target: { value: 'Keep header compact' },
+    });
+    const option = view.getByRole('button', { name: /^Plan A/ });
+    expect(option.getAttribute('aria-pressed')).toBeNull();
+    fireEvent.click(option);
+
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer).toHaveBeenCalledWith('req-option-only', { 'Which option?': 'Plan A' });
+  });
+
+  it.each(['send', 'cancel'])('keeps array-like text separate from Pi select options on %s', (action) => {
+    const { view, onAnswer } = renderPrompt({
+      requestId: 'req-pi-select',
+      questions: [{
+        question: 'Pick a color',
+        options: [{ label: 'Red' }, { label: 'Blue (Recommended)' }],
+        answerConstraints: { required: false },
+      }],
+    });
+    const text = '["Blue (Recommended)","note"]';
+    fireEvent.click(view.getByText('Type something else…'));
+    fireEvent.change(view.getByPlaceholderText('Type your answer…'), { target: { value: text } });
+    const name = action === 'send' ? 'Send answer' : i18n.t('newChat.permissionPrompt.mcpCancel');
+    fireEvent.click(view.getByRole('button', { name }));
+    expect(onAnswer).toHaveBeenCalledExactlyOnceWith('req-pi-select', action === 'send' ? { 'Pick a color': text } : {});
   });
 });
 

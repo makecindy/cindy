@@ -55,6 +55,22 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   let probeInFlight: Promise<boolean> | null = null;
   let lastPassiveProbeAt = -Infinity;
   const subscribers = new Set<AppForegroundListener>();
+  const sceneSubscribers = new Set<AppForegroundListener>();
+  let rawEventRevision = 0;
+  let sceneState: AppStateStatus = 'background';
+
+  const setSceneState = (next: AppStateStatus) => {
+    if (sceneState === next) return;
+    sceneState = next;
+    for (const subscriber of [...sceneSubscribers]) subscriber(next);
+  };
+
+  const observeScene = (snapshot: NativeForegroundState | null) => {
+    if (snapshot?.windowSceneState === 'foregroundActive') setSceneState('active');
+    else if (sceneState !== 'background') {
+      setSceneState(snapshot?.windowSceneState === 'foregroundInactive' ? 'inactive' : 'unknown');
+    }
+  };
 
   const stopWatchdog = () => {
     if (watchdogTimer !== null) {
@@ -66,6 +82,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   const clearReconciliation = () => {
     reconciledGeneration += 1;
     reconciledActive = false;
+    sceneState = 'background';
     reconciliationSuspectedSuspended = false;
     pendingSuspensionGapMs = 0;
     verifyingGeneration = null;
@@ -84,6 +101,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   };
 
   const handleRawStateEvent = (next: AppStateStatus) => {
+    rawEventRevision += 1;
     const previous = lastRawState;
     if ((previous === 'active' || previous === 'inactive') && next === 'background') {
       backgroundEnteredFromForegroundAt = now();
@@ -102,24 +120,38 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
     }
   };
 
+  const readFreshSnapshot = async (generation: number) => {
+    let gapMs = pendingSuspensionGapMs;
+    pendingSuspensionGapMs = 0;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const started = now();
+      const snapshot = await deps.readNativeForegroundState().catch(() => null);
+      if (generation !== reconciledGeneration) return null;
+      const raw = deps.getRawState();
+      if (raw !== 'background') {
+        syncRawState(raw);
+        return null;
+      }
+      const elapsed = now() - started;
+      if (elapsed >= 0 && elapsed <= RECONCILED_SUSPENSION_GAP_MS && !pendingSuspensionGapMs) {
+        return { snapshot, gapMs };
+      }
+      gapMs = Math.max(gapMs, elapsed, pendingSuspensionGapMs);
+      pendingSuspensionGapMs = 0;
+      observeScene(null);
+    }
+    return { snapshot: null, gapMs };
+  };
+
   const verifyReconciliation = async (trigger: 'touch' | 'watchdog') => {
     const capturedGeneration = reconciledGeneration;
     if (!reconciledActive || verifyingGeneration === capturedGeneration) return;
     verifyingGeneration = capturedGeneration;
-    let gapMs = 0;
-    let snapshot: NativeForegroundState | null;
-    do {
-      gapMs = Math.max(gapMs, pendingSuspensionGapMs);
-      pendingSuspensionGapMs = 0;
-      snapshot = await deps.readNativeForegroundState().catch(() => null);
-      if (capturedGeneration !== reconciledGeneration) return;
-      const raw = deps.getRawState();
-      if (raw !== 'background') {
-        syncRawState(raw);
-        return;
-      }
-    } while (pendingSuspensionGapMs > 0);
+    const result = await readFreshSnapshot(capturedGeneration);
+    if (capturedGeneration !== reconciledGeneration) return;
     verifyingGeneration = null;
+    if (!result) return;
+    const { snapshot, gapMs } = result;
 
     if (snapshot && trigger === 'touch') {
       log('app state native snapshot', {
@@ -136,9 +168,12 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
       && !isNativeForegroundActive(snapshot);
     if (!nativeBackground && !suspended) {
       reconciliationSuspectedSuspended = false;
+      lastWatchdogTickAt = now();
+      observeScene(snapshot);
       return;
     }
 
+    setSceneState('background');
     if (nativeBackground) backgroundEnteredFromForegroundAt = now();
     clearReconciliation();
     log('app state reconciliation expired', {
@@ -167,6 +202,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
       }
       if (gapMs > RECONCILED_SUSPENSION_GAP_MS) {
         pendingSuspensionGapMs = Math.max(pendingSuspensionGapMs, gapMs);
+        observeScene(null);
         if (current - lastInteractionAt > RECONCILED_SUSPENSION_GAP_MS) {
           reconciliationSuspectedSuspended = true;
         }
@@ -207,15 +243,23 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
     return raw;
   };
 
-  const subscribe = (listener: AppForegroundListener): { remove(): void } => {
-    subscribers.add(listener);
+  const getSceneState = (): AppStateStatus => {
+    const raw = deps.getRawState();
+    syncRawState(raw);
+    if (raw !== 'background' || sceneState === 'background') return raw;
+    if (now() - lastWatchdogTickAt > RECONCILED_SUSPENSION_GAP_MS) return 'unknown';
+    return sceneState;
+  };
+
+  const subscribeTo = (target: Set<AppForegroundListener>, listener: AppForegroundListener) => {
+    target.add(listener);
     const rawSubscription = deps.addRawListener((next) => {
       handleRawStateEvent(next);
       listener(next);
     });
     return {
       remove() {
-        subscribers.delete(listener);
+        target.delete(listener);
         rawSubscription.remove();
       },
     };
@@ -258,20 +302,23 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
       return probeInFlight;
     }
     const capturedGeneration = reconciledGeneration;
+    const probeRevision = rawEventRevision;
     lastPassiveProbeAt = current;
     const run = (async () => {
-      const snapshot = await deps.readNativeForegroundState().catch(() => null);
+      const snapshot = (await readFreshSnapshot(capturedGeneration))?.snapshot;
       if (!snapshot || capturedGeneration !== reconciledGeneration) return false;
       const latestRaw = deps.getRawState();
       syncRawState(latestRaw);
       if (latestRaw !== 'background' || reconciledActive) return false;
       if (!isNativeForegroundActive(snapshot)) return false;
-      return promoteToActive(`native:${trigger}`, {
+      const promoted = promoteToActive(`native:${trigger}`, {
         nativeAppState: snapshot.appState,
         windowSceneState: snapshot.windowSceneState,
         hasVisibleWindow: snapshot.hasVisibleWindow,
         hasKeyWindow: snapshot.hasKeyWindow,
       });
+      if (promoted && reconciledActive && probeRevision === rawEventRevision) observeScene(snapshot);
+      return promoted;
     })().finally(() => {
       if (probeInFlight === run) probeInFlight = null;
     });
@@ -282,6 +329,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   const dispose = () => {
     clearReconciliation();
     subscribers.clear();
+    sceneSubscribers.clear();
     probeInFlight = null;
     backgroundEnteredFromForegroundAt = -Infinity;
     lastInteractionAt = -Infinity;
@@ -290,8 +338,10 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
 
   return {
     getEffectiveState,
+    getSceneState,
+    subscribeScene: (listener: AppForegroundListener) => subscribeTo(sceneSubscribers, listener),
     isReconciledActive: () => reconciledActive,
-    subscribe,
+    subscribe: (listener: AppForegroundListener) => subscribeTo(subscribers, listener),
     noteUserForegroundInteraction,
     reconcileFromNative,
     dispose,
@@ -347,6 +397,14 @@ const defaultController = createAppForegroundStateController({
   },
   readNativeForegroundState: readDefaultNativeForegroundState,
 });
+
+export function getSceneAppState(): AppStateStatus {
+  return defaultController.getSceneState();
+}
+
+export function subscribeSceneAppState(listener: AppForegroundListener): { remove(): void } {
+  return defaultController.subscribeScene(listener);
+}
 
 export function getEffectiveAppState(): AppStateStatus {
   return defaultController.getEffectiveState();

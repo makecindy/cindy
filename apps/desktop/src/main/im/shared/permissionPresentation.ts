@@ -5,9 +5,12 @@ import {
   isExpiredPermissionDecision,
   type SharedPermission,
 } from '../../maker-ipc/sharedPermission';
-import { hasSessionPermissionUpdates } from '@cindy/maker-core';
+import { isPluginInstallAlwaysAllowForge } from '@cindy/maker-shared/interaction';
 import { forgetSharedPending, registerPendingExternal } from './pendingInteractions';
-import type { SessionPermissionRequest } from './interactionCardModel';
+import {
+  isAlwaysAllowPermissionDecision,
+  type SessionPermissionRequest,
+} from './interactionCardModel';
 
 export function interactionChoiceReceivedText(): string {
   return imText('imBot.text.shared.permission.choiceReceived');
@@ -20,9 +23,11 @@ export function permissionExpiredText(): string {
 export function permissionOutcomeText(decision: InteractionDecision, toolName?: string): string {
   const status =
     decision.kind === 'permission' && decision.behavior === 'allow'
-      ? hasSessionPermissionUpdates(decision)
-        ? imText('imBot.text.shared.permission.allowedSession')
-        : imText('imBot.text.shared.permission.allowedOnce')
+      ? isPluginInstallAlwaysAllowForge(decision.permissionUpdates)
+        ? imText('imBot.text.shared.permission.allowedAlways')
+        : isAlwaysAllowPermissionDecision(decision)
+          ? imText('imBot.text.shared.permission.allowedSession')
+          : imText('imBot.text.shared.permission.allowedOnce')
       : isExpiredPermissionDecision(decision)
         ? permissionExpiredText()
         : imText('imBot.text.shared.permission.denied');

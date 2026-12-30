@@ -5,6 +5,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { InputHandoffSnapshot } from "@cindy/device-link";
 
 let platform: "android" | "ios" = "android";
+let isPad = false;
+let viewport = { width: 390, height: 844 };
+let keyboardVisible = false;
+vi.mock("@/session/useMobileKeyboardState", () => ({
+  useMobileKeyboardState: (enabled: boolean) => ({ visible: enabled && keyboardVisible }),
+}));
 vi.mock("@/inputHandoff/InputHandoffSheet", async (importOriginal) => {
   const android = await importOriginal<typeof import("@/inputHandoff/InputHandoffSheet")>();
   const ios = await import("@/inputHandoff/InputHandoffSheet.ios");
@@ -15,17 +21,22 @@ vi.mock("@expo/ui", () => ({ Host: ({ children }: { children: ReactNode }) => ch
 vi.mock("@expo/ui/swift-ui", () => {
   const group = ({ children }: { children: ReactNode }) => children;
   return {
-    Group: group, HStack: group, VStack: group, Text: group, ScrollView: group, RNHostView: group,
-    Image: () => null, Spacer: () => null,
+    Group: group, HStack: group, VStack: group, Text: group, RNHostView: group,
+    ScrollView: ({ children }: { children: ReactNode }) => createElement("div", { "data-testid": "ios.scroll" }, children),
+    Image: ({ systemName }: { systemName: string }) => createElement("span", { "data-icon": systemName }), Spacer: () => null,
     BottomSheet: ({ isPresented, children }: { isPresented: boolean; children: ReactNode }) =>
       isPresented ? createElement("div", { "data-testid": "interaction.inputHandoff.sheet" }, children) : null,
     Button: ({ children, onPress }: { children: ReactNode; onPress(): void }) => createElement("button", { onClick: onPress }, children),
+    SecureField: () => createElement("input", { type: "password" }),
+    TextField: () => createElement("input"),
+    useNativeState: (value: string) => ({ value, set() {} }),
   };
 });
 vi.mock("@expo/ui/swift-ui/modifiers", () => ({
   ...Object.fromEntries(("accessibilityLabel background buttonStyle contentShape disabled fixedSize font foregroundStyle frame " +
     "layoutPriority lineLimit multilineTextAlignment onGeometryChange padding presentationDetents presentationDragIndicator " +
-    "scrollDismissesKeyboard strokeBorder useScrollGeometryChange").split(/ +/).map(key => [key, () => undefined])),
+    "scrollDismissesKeyboard strokeBorder useScrollGeometryChange autocorrectionDisabled keyboardType onSubmit submitLabel " +
+    "textContentType textInputAutocapitalization").split(/ +/).map(key => [key, () => undefined])),
   shapes: { capsule: () => null, rectangle: () => null, roundedRectangle: () => null },
 }));
 
@@ -71,18 +82,19 @@ vi.mock("react-native", async () => {
     View: box,
     Text: box,
     Image: () => null,
-    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    useWindowDimensions: () => viewport,
     ScrollView: box,
     KeyboardAvoidingView: box,
     Keyboard: { addListener: () => ({ remove() {} }) },
     Modal: ({ visible, children }: { visible: boolean; children?: ReactNode }) => (visible ? box({ children }) : null),
-    Pressable: ({ children, onPress, onLayout, testID, accessibilityLabel }: { children?: ReactNode; onPress(e: unknown): void; onLayout?(e: unknown): void; testID?: string; accessibilityLabel?: string }) => {
+    Pressable: ({ children, onPress, onLayout, testID, accessibilityLabel, style }: { style?: { width?: number; height?: number }[]; children?: ReactNode; onPress(e: unknown): void; onLayout?(e: unknown): void; testID?: string; accessibilityLabel?: string }) => {
+      const box = Array.isArray(style) ? style.find(item => typeof item?.width === "number" && typeof item.height === "number") : undefined;
       onLayout?.({ nativeEvent: { layout: { width: 200, height: 200 } } });
-      return createElement("button", { onClick: () => onPress({ nativeEvent: { locationX: 100, locationY: 50 } }), "data-testid": testID, "aria-label": accessibilityLabel }, children);
+      return createElement("button", { style: box, onClick: () => onPress({ nativeEvent: { locationX: 100, locationY: 50 } }), "data-testid": testID, "aria-label": accessibilityLabel }, children);
     },
     ActivityIndicator: () => null,
     Linking: { openURL },
-    Platform: { OS: "android" },
+    Platform: { get OS() { return platform; }, get isPad() { return isPad; } },
     StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
   };
 });
@@ -146,6 +158,9 @@ afterEach(() => {
   act(() => roots.forEach((root) => root.unmount()));
   roots = [];
   platform = "android";
+  isPad = false;
+  viewport = { width: 390, height: 844 };
+  keyboardVisible = false;
   for (const fn of [push, openURL, setStringAsync, submit, shareAsync, writeAsStringAsync, openPicture]) fn.mockClear();
   answers.length = 0;
 });
@@ -352,6 +367,147 @@ it("offers a sign-in code to copy and its link to open on this phone", async () 
   expect(onDecision).toHaveBeenCalledWith({ kind: "input_handoff", action: "done", expectedRevision: 2 });
   const forged = mount(step({ deviceCode: { ...deviceCode, origin: "https://example.com" }, controls: [] }));
   expect(buttons(forged.container)).not.toContain("interaction.inputHandoff.action.fill");
+});
+
+it("keeps the entire preview and its actions in one scroll area in a short iPad window", async () => {
+  platform = "ios";
+  isPad = true;
+  viewport = { width: 375, height: 486 };
+  const { container } = mount(step({ controls: [], picture: true, qr: "scan" }));
+  await press(container, "interaction.inputHandoff.action.scan");
+  const scroll = sheet(container)!.querySelector('[data-testid="ios.scroll"]')!;
+  expect(scroll.querySelector('[data-testid="interaction.inputHandoff.qr.code"]')).not.toBeNull();
+  expect(buttons(scroll)).toEqual(expect.arrayContaining([
+    "interaction.inputHandoff.qr.open",
+    "interaction.inputHandoff.qr.share",
+    "interaction.inputHandoff.qr.copyLink",
+    "interaction.inputHandoff.action.close",
+  ]));
+  await press(scroll, "interaction.inputHandoff.action.close");
+  expect(sheet(container)).toBeNull();
+});
+
+it("leaves room for the source warning above the preview when resizing an iPad window", async () => {
+  platform = "ios";
+  isPad = true;
+  const snapshot = step({ controls: [], picture: true, qr: "scan", agentPicture: true });
+  const { container, render } = mount(snapshot);
+  await press(container, "interaction.inputHandoff.action.scan");
+  const preview = () => sheet(container)!.querySelector<HTMLElement>('[data-testid="interaction.inputHandoff.qr.code"]')!;
+  expect(preview().style.width).toBe("260px");
+  expect(sheet(container)!.querySelector('[data-icon="qrcode"]')).toBeNull();
+  viewport = { width: 375, height: 486 };
+  render(snapshot);
+  expect(sheet(container)!.textContent).toContain("interaction.inputHandoff.agentPicture");
+  expect(preview().style.width).toBe("194px");
+  expect(preview().style.height).toBe("194px");
+  viewport = { width: 820, height: 1180 };
+  render(snapshot);
+  expect(preview().style.height).toBe("260px");
+  expect(openPicture).toHaveBeenCalledTimes(1);
+});
+
+it("keeps iPhone actions fixed below the scroll area", async () => {
+  platform = "ios";
+  const { container } = mount(step({ controls: [], picture: true, qr: "scan" }));
+  await press(container, "interaction.inputHandoff.action.scan");
+  const modal = sheet(container)!;
+  expect(modal.querySelector('[data-icon="qrcode"]')).not.toBeNull();
+  expect(buttons(modal)).toContain("interaction.inputHandoff.action.close");
+  expect(buttons(modal.querySelector('[data-testid="ios.scroll"]')!)).not.toContain("interaction.inputHandoff.action.close");
+});
+
+it("keeps the password field reachable on iPhone while the keyboard is up", async () => {
+  platform = "ios";
+  viewport = { width: 669, height: 951 };
+  const snapshot = step({ controls: [{ id: "c0", kind: "text", label: "Password", contentType: "password" }] });
+  const { container, render } = mount(snapshot);
+  await press(container, "interaction.inputHandoff.action.fill");
+  const modal = () => sheet(container)!;
+  const scroll = () => modal().querySelector('[data-testid="ios.scroll"]')!;
+  const field = modal().querySelector("input");
+  const footer = ["interaction.inputHandoff.action.continue", "interaction.inputHandoff.action.close"];
+  expect(field).not.toBeNull();
+  expect(modal().querySelector('[data-icon="macwindow"], [data-icon="globe"]')).not.toBeNull();
+  for (const label of footer) expect(buttons(scroll())).not.toContain(label);
+
+  keyboardVisible = true;
+  render({ ...snapshot });
+  expect(modal().querySelector('[data-icon="macwindow"], [data-icon="globe"]')).toBeNull();
+  expect(buttons(scroll())).toEqual(expect.arrayContaining(footer));
+  expect(scroll().querySelector("input")).toBe(field);
+
+  keyboardVisible = false;
+  render({ ...snapshot });
+  for (const label of footer) expect(buttons(scroll())).not.toContain(label);
+  expect(buttons(modal())).toEqual(expect.arrayContaining(footer));
+  expect(scroll().querySelector("input")).toBe(field);
+});
+
+it("keeps the QR preview and its actions in one scroll area in a short iPhone landscape window", async () => {
+  platform = "ios";
+  viewport = { width: 844, height: 390 };
+  const { container } = mount(step({ controls: [], picture: true, qr: "scan" }));
+  await press(container, "interaction.inputHandoff.action.scan");
+  const modal = sheet(container)!;
+  const scroll = modal.querySelector('[data-testid="ios.scroll"]')!;
+  const preview = modal.querySelector<HTMLElement>('[data-testid="interaction.inputHandoff.qr.code"]')!;
+  expect(modal.querySelector('[data-icon="qrcode"]')).toBeNull();
+  expect(preview.style.width).toBe("156px");
+  expect(preview.style.height).toBe("156px");
+  expect(buttons(scroll)).toEqual(expect.arrayContaining([
+    "interaction.inputHandoff.qr.open",
+    "interaction.inputHandoff.qr.share",
+    "interaction.inputHandoff.qr.copyLink",
+    "interaction.inputHandoff.action.close",
+  ]));
+  await press(scroll, "interaction.inputHandoff.action.close");
+  expect(sheet(container)).toBeNull();
+});
+
+it("shrinks the QR preview and scrolls its actions in a short iPhone portrait window", async () => {
+  platform = "ios";
+  viewport = { width: 375, height: 568 };
+  const { container } = mount(step({ controls: [], picture: true, qr: "scan" }));
+  await press(container, "interaction.inputHandoff.action.scan");
+  const modal = sheet(container)!;
+  const scroll = modal.querySelector('[data-testid="ios.scroll"]')!;
+  const preview = modal.querySelector<HTMLElement>('[data-testid="interaction.inputHandoff.qr.code"]')!;
+  expect(preview.style.width).toBe("227px");
+  expect(preview.style.height).toBe("227px");
+  expect(buttons(scroll)).toEqual(expect.arrayContaining([
+    "interaction.inputHandoff.qr.open",
+    "interaction.inputHandoff.qr.share",
+    "interaction.inputHandoff.action.close",
+  ]));
+  await press(scroll, "interaction.inputHandoff.action.close");
+  expect(sheet(container)).toBeNull();
+});
+
+it("retains the Android preview size in a short window", async () => {
+  viewport = { width: 375, height: 486 };
+  const { container } = mount(step({ controls: [], picture: true, qr: "scan" }));
+  await press(container, "interaction.inputHandoff.action.scan");
+  expect(container.querySelector<HTMLElement>('[data-testid="interaction.inputHandoff.qr.code"]')!.style.width).toBe("260px");
+});
+
+it("keeps verification actions reachable across iPad resizes without reloading the picture", async () => {
+  platform = "ios";
+  isPad = true;
+  viewport = { width: 820, height: 1180 };
+  const snapshot = step({ controls: [], picture: true, qr: "scan", accountVerification: true });
+  const { container, render } = mount(snapshot);
+  await act(async () => {});
+  viewport = { width: 375, height: 486 };
+  render(snapshot);
+  const scroll = sheet(container)!.querySelector('[data-testid="ios.scroll"]')!;
+  expect(scroll.querySelector('[data-testid="interaction.inputHandoff.qr.code"]')).not.toBeNull();
+  expect(buttons(scroll)).toContain("interaction.inputHandoff.refreshVerification");
+  expect(buttons(scroll)).toContain("interaction.inputHandoff.action.close");
+  viewport = { width: 820, height: 1180 };
+  render(snapshot);
+  expect(openPicture).toHaveBeenCalledTimes(1);
+  expect(buttons(sheet(container)!)).not.toContain("interaction.inputHandoff.qr.share");
 });
 
 it.each(["android", "ios"] as const)("opens, refreshes and cancels account verification on %s", async (os) => {

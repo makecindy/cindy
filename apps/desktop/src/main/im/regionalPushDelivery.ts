@@ -7,6 +7,12 @@ export const REGIONAL_PUSH_CHANNELS: ReadonlySet<string> = new Set([
   'wechatBot:state-changed',
 ]);
 
+export const DOCUMENT_SCOPED_IM_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  'feishuBot:registration-status',
+]);
+
+export const WECHAT_AUTHORIZATION_PUSH_CHANNEL = 'wechatBot:authorization-url';
+
 export interface RegionalPushOwner {
   readonly dataOwnerId: string | null;
   readonly ownerGeneration: number;
@@ -64,7 +70,10 @@ function alive(target: RegionalPushDocumentTarget): boolean {
   }
 }
 
-export function createRegionalPushDelivery(ports: RegionalPushDeliveryPorts) {
+export function createRegionalPushDelivery(
+  ports: RegionalPushDeliveryPorts,
+  channels: ReadonlySet<string> = REGIONAL_PUSH_CHANNELS,
+) {
   const connections = new WeakMap<object, Map<string, Entry>>();
   const open = new Set<Map<string, Entry>>();
   let closed = false;
@@ -114,7 +123,7 @@ export function createRegionalPushDelivery(ports: RegionalPushDeliveryPorts) {
   function receive(connection: object, frame: unknown): boolean {
     if (closed || !connection || !frame || typeof frame !== 'object') return false;
     const value = frame as { type?: unknown; channel?: unknown; payload?: unknown; document?: unknown; ownerStamp?: unknown };
-    if (value.type !== 'plugin_push' || typeof value.channel !== 'string' || !REGIONAL_PUSH_CHANNELS.has(value.channel)) return false;
+    if (value.type !== 'plugin_push' || typeof value.channel !== 'string' || !channels.has(value.channel)) return false;
     if (typeof value.document !== 'string' || !value.payload || typeof value.payload !== 'object' || Array.isArray(value.payload)) return false;
     const stamp = ownerStamp(value.ownerStamp);
     if (!stamp) return false;

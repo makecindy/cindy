@@ -99,6 +99,31 @@ describe('hostCapabilities protocol contracts', () => {
     });
   });
 
+  it('adds optional remote device identity and keeps remote workdir non-local without changing local output', () => {
+    expect(deriveGhostSessionContext('remote-session', null, null, 'device-b')).toEqual({
+      session_id: 'remote-session',
+      device_id: 'device-b',
+      workdir: null,
+      workdir_is_local: false,
+      workdir_is_read_only: true,
+    });
+    expect(deriveGhostSessionContext('remote-session', null, {
+      workingDir: '/remote/repo', remoteHostId: null, workdirIsReadOnly: false, goalActive: true,
+    }, 'device-b')).toEqual({
+      session_id: 'remote-session',
+      device_id: 'device-b',
+      workdir: '/remote/repo',
+      workdir_is_local: false,
+      workdir_is_read_only: true,
+    });
+    expect(deriveGhostSessionContext('local-session', null, null)).toEqual({
+      session_id: 'local-session',
+      workdir: null,
+      workdir_is_local: false,
+      workdir_is_read_only: true,
+    });
+  });
+
   it('builds Tier 0 host capabilities scoped strictly to declared hostTools groups', () => {
     const result = buildGhostHostCapabilities({
       hostVersion: '0.1.150',

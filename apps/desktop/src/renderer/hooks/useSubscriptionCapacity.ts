@@ -10,7 +10,16 @@ import {
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
 import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import type { UsageCardAccount, UsageCardWindow } from '../components/status/usageCardModel';
+
+const EMPTY_ESTIMATES: readonly SubscriptionCapacityEstimate[] = [];
+const capacityCache = createOwnerScopedLruCache<string, readonly SubscriptionCapacityEstimate[]>(128);
 
 export function useSubscriptionCapacity(options: {
   providerId: string | null | undefined;
@@ -18,28 +27,53 @@ export function useSubscriptionCapacity(options: {
   enabled: boolean;
 }): readonly SubscriptionCapacityEstimate[] {
   const { providerId, sessionId, enabled } = options;
-  const [estimates, setEstimates] = useState<readonly SubscriptionCapacityEstimate[]>([]);
+  const cacheKey = enabled && providerId ? JSON.stringify([providerId, sessionId ?? null]) : null;
+  const ownerForCache = getDataOwnerGeneration();
+  const [state, setState] = useState<{
+    key: string | null;
+    estimates: readonly SubscriptionCapacityEstimate[];
+  }>(() => ({
+    key: cacheKey,
+    estimates: (cacheKey ? capacityCache.get(cacheKey, ownerForCache) : undefined) ?? EMPTY_ESTIMATES,
+  }));
 
   useEffect(() => {
     const read = window.electronAPI?.maker?.usage?.getSubscriptionCapacity;
-    if (!enabled || !providerId || !read) {
-      setEstimates([]);
+    if (!enabled || !providerId || !cacheKey || !read) {
+      setState({ key: cacheKey, estimates: EMPTY_ESTIMATES });
       return;
     }
+    const owner = getDataOwnerGeneration();
     let cancelled = false;
-    void read({ providerId, sessionId: sessionId ?? null })
-      .then((rows) => {
-        if (!cancelled) setEstimates(Array.isArray(rows) ? rows : []);
-      })
-      .catch(() => {
-        if (!cancelled) setEstimates([]);
-      });
+    const fetchCapacity = () => {
+      void read({ providerId, sessionId: sessionId ?? null })
+        .then((rows) => {
+          if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+          const next = Array.isArray(rows) ? rows : EMPTY_ESTIMATES;
+          capacityCache.set(cacheKey, next, owner);
+          setState({ key: cacheKey, estimates: next });
+        })
+        .catch(() => {
+          if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+          const cached = capacityCache.get(cacheKey, owner);
+          setState({ key: cacheKey, estimates: cached ?? EMPTY_ESTIMATES });
+        });
+    };
+    fetchCapacity();
+    const offTurnCost = window.electronAPI?.onUsageMessageTurnCost?.((_payload, ownerStamp) => {
+      if (!isDataOwnerPushCurrent(ownerStamp)) return;
+      capacityCache.delete(cacheKey, owner);
+      fetchCapacity();
+    });
     return () => {
       cancelled = true;
+      offTurnCost?.();
     };
-  }, [enabled, providerId, sessionId]);
+  }, [enabled, providerId, sessionId, cacheKey]);
 
-  return estimates;
+  if (!enabled || !cacheKey) return EMPTY_ESTIMATES;
+  if (state.key === cacheKey) return state.estimates;
+  return capacityCache.get(cacheKey, ownerForCache) ?? EMPTY_ESTIMATES;
 }
 
 export function formatCapacityHoverNote(
