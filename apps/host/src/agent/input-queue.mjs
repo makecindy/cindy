@@ -12,7 +12,7 @@ import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { dispatchExclusiveTurn, ReviewInputPausedError } from './exclusive-turn-dispatch.js';
-import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
+import { clearManualInterrupt, getManualInterrupt, markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
 import { holdError, markProfileHold, releaseFailure } from './profile-hold.ts';
 import { createPluginTaskQueue, pluginTaskOutcome } from './pluginTaskQueueCore.ts';
@@ -2438,6 +2438,9 @@ export function createInputQueue(deps) {
               flushPendingRemoteCleanups(state, clientId);
               await attachmentOwnership.markDurable(id, clientId);
             }
+          }
+          if (!executor.isRunning(id) && isKnownOrcaWorkerSession(id) && getManualInterrupt(id)?.reason !== 'lead_interrupt') {
+            clearManualInterrupt(id);
           }
           coordinator.resume(id);
           if (options?.resumeExecution !== false) unpause(id);

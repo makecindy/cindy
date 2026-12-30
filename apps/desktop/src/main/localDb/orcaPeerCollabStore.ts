@@ -211,6 +211,15 @@ export interface OrcaPeerCollabStore {
     limit?: number;
     afterCursor?: { createdAt: number; id: string };
   }): Promise<OrcaTeamMessageRecord[]>;
+  markRemovedNotified(params: {
+    messageIds: string[];
+    now?: number;
+  }): Promise<{ claimedIds: string[]; claimedMessages: OrcaTeamMessageRecord[] }>;
+  listPendingRemovedNotices(params?: {
+    teamId?: string;
+    limit?: number;
+    afterCursor?: { createdAt: number; id: string };
+  }): Promise<OrcaTeamMessageRecord[]>;
   voidPendingForMember(params: {
     teamId: string;
     memberSessionId: string;
@@ -546,6 +555,28 @@ export function createOrcaPeerCollabStore(
     listPendingVoidNotices: async (params) => {
       const res = await runTx({
         action: 'listPendingVoidNotices',
+        ...(params?.teamId ? { teamId: params.teamId } : {}),
+        ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+        ...(params?.afterCursor ? { afterCursor: params.afterCursor } : {}),
+      });
+      return res.ok && res.messages ? res.messages : [];
+    },
+    markRemovedNotified: async (params) => {
+      const res = await runTx({
+        action: 'markRemovedNotified',
+        messageIds: params.messageIds,
+        now: params.now ?? Date.now(),
+      });
+      return attachTxMaxChangeSeq(
+        res.ok
+          ? { claimedIds: res.claimedIds ?? [], claimedMessages: res.claimedMessages ?? [] }
+          : { claimedIds: [], claimedMessages: [] },
+        res.txMaxChangeSeqByTeam,
+      );
+    },
+    listPendingRemovedNotices: async (params) => {
+      const res = await runTx({
+        action: 'listPendingRemovedNotices',
         ...(params?.teamId ? { teamId: params.teamId } : {}),
         ...(params?.limit !== undefined ? { limit: params.limit } : {}),
         ...(params?.afterCursor ? { afterCursor: params.afterCursor } : {}),

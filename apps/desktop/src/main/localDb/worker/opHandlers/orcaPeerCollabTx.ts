@@ -309,6 +309,17 @@ export type OrcaPeerCollabTxArgs =
       afterCursor?: { createdAt: number; id: string };
     }
   | {
+      action: 'markRemovedNotified';
+      messageIds: string[];
+      now: number;
+    }
+  | {
+      action: 'listPendingRemovedNotices';
+      teamId?: string;
+      limit?: number;
+      afterCursor?: { createdAt: number; id: string };
+    }
+  | {
       action: 'voidPendingForMember';
       teamId: string;
       memberSessionId: string;
@@ -494,6 +505,7 @@ export type OrcaPeerCollabTxResult =
       links?: OrcaTeamLinkRecord[];
       link?: OrcaTeamLinkRecord | null;
       voidedMessages?: OrcaTeamMessageRecord[];
+      reconciledRemovedMessages?: OrcaTeamMessageRecord[];
       deduplicated?: boolean;
       message?: OrcaTeamMessageRecord | null;
       effectiveMessage?: OrcaTeamMessageRecord | null;
@@ -1318,6 +1330,7 @@ export function runOrcaPeerCollabTransaction(
       reasonMessage: string;
       bumpRevision: boolean;
       now: number;
+      reconciledRemovedOut?: OrcaTeamMessageRecord[];
     },
   ): OrcaTeamMessageRecord | null {
     const rowId = String(row.id);
@@ -1329,13 +1342,17 @@ export function runOrcaPeerCollabTransaction(
     }
     if (cls === 'confirmed_removed') {
       const changeSeq = allocateTeamChangeSeq(String(row.team_id));
-      db.prepare(
+      const changed = db.prepare(
         `UPDATE orca_team_messages
          SET delivery_status = 'rejected', error_code = 'DELIVERY_REMOVED',
              error_message = 'Peer message was removed before delivery confirmation',
              change_seq = ?, updated_at = ?
          WHERE id = ? AND delivery_status IN ('pending', 'queued')`,
       ).run(changeSeq, opts.now, rowId);
+      if (changed.changes > 0 && opts.reconciledRemovedOut) {
+        const updated = selectMessageById.get(rowId) as Record<string, unknown> | undefined;
+        if (updated) opts.reconciledRemovedOut.push(toMessageRecord(updated));
+      }
       return null;
     }
     if (cls === 'voidable') {
@@ -1560,6 +1577,7 @@ export function runOrcaPeerCollabTransaction(
 
       const updatedLinks: OrcaTeamLinkRecord[] = [];
       const voidedMessages: OrcaTeamMessageRecord[] = [];
+      const reconciledRemovedMessages: OrcaTeamMessageRecord[] = [];
       for (const { change, pair } of normalizedChanges) {
         const existing = selectLinkByPair.get(args.teamId, pair[0], pair[1]) as Record<string, unknown> | undefined;
         const desiredStatus: OrcaTeamLinkStatus = change.action === 'connect' ? 'active' : 'disconnected';
@@ -1628,6 +1646,7 @@ export function runOrcaPeerCollabTransaction(
               reasonMessage: 'Peer link was disconnected',
               bumpRevision: false,
               now: args.now,
+              reconciledRemovedOut: reconciledRemovedMessages,
             });
             if (voided) voidedMessages.push(voided);
           }
@@ -1637,6 +1656,7 @@ export function runOrcaPeerCollabTransaction(
         ok: true,
         links: updatedLinks,
         voidedMessages,
+        ...(reconciledRemovedMessages.length > 0 ? { reconciledRemovedMessages } : {}),
         ...(hasPreconditions ? { preconditionsEnforced: true } : {}),
       };
     });
@@ -2836,6 +2856,85 @@ export function runOrcaPeerCollabTransaction(
     return { ok: true, messages: rows.map(toMessageRecord) };
   }
 
+  if (args.action === 'markRemovedNotified') {
+    return runImmediate(() => {
+      const ids = normalizeIdList(args.messageIds);
+      const claimedIds: string[] = [];
+      const claimedMessages: OrcaTeamMessageRecord[] = [];
+      for (const id of ids) {
+        const existingRow = selectMessageById.get(id) as Record<string, unknown> | undefined;
+        if (
+          !existingRow
+          || existingRow.delivery_status !== 'rejected'
+          || existingRow.error_code !== 'DELIVERY_REMOVED'
+          || existingRow.void_notified_at !== null
+        ) {
+          continue;
+        }
+        const changeSeq = allocateTeamChangeSeq(String(existingRow.team_id));
+        const res = db
+          .prepare(
+            `UPDATE orca_team_messages
+             SET void_notified_at = ?, change_seq = ?, updated_at = ?
+             WHERE id = ? AND delivery_status = 'rejected' AND error_code = 'DELIVERY_REMOVED' AND void_notified_at IS NULL`,
+          )
+          .run(args.now, changeSeq, args.now, id);
+        if (res.changes === 1) {
+          claimedIds.push(id);
+          const row = selectMessageById.get(id) as Record<string, unknown>;
+          claimedMessages.push(toMessageRecord(row));
+        }
+      }
+      return { ok: true, claimedIds, claimedMessages };
+    });
+  }
+
+  if (args.action === 'listPendingRemovedNotices') {
+    const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.min(Math.floor(args.limit), 500) : 200;
+    const cursor = args.afterCursor;
+    let rows: Record<string, unknown>[];
+    if (args.teamId && cursor) {
+      rows = db
+        .prepare(
+          `SELECT * FROM orca_team_messages
+           WHERE team_id = ? AND channel_kind = 'peer' AND expects_reply = 1
+             AND delivery_status = 'rejected' AND error_code = 'DELIVERY_REMOVED' AND void_notified_at IS NULL
+             AND (created_at > ? OR (created_at = ? AND id > ?))
+           ORDER BY created_at ASC, id ASC LIMIT ?`,
+        )
+        .all(args.teamId, cursor.createdAt, cursor.createdAt, cursor.id, limit) as Record<string, unknown>[];
+    } else if (args.teamId) {
+      rows = db
+        .prepare(
+          `SELECT * FROM orca_team_messages
+           WHERE team_id = ? AND channel_kind = 'peer' AND expects_reply = 1
+             AND delivery_status = 'rejected' AND error_code = 'DELIVERY_REMOVED' AND void_notified_at IS NULL
+           ORDER BY created_at ASC, id ASC LIMIT ?`,
+        )
+        .all(args.teamId, limit) as Record<string, unknown>[];
+    } else if (cursor) {
+      rows = db
+        .prepare(
+          `SELECT * FROM orca_team_messages
+           WHERE channel_kind = 'peer' AND expects_reply = 1
+             AND delivery_status = 'rejected' AND error_code = 'DELIVERY_REMOVED' AND void_notified_at IS NULL
+             AND (created_at > ? OR (created_at = ? AND id > ?))
+           ORDER BY created_at ASC, id ASC LIMIT ?`,
+        )
+        .all(cursor.createdAt, cursor.createdAt, cursor.id, limit) as Record<string, unknown>[];
+    } else {
+      rows = db
+        .prepare(
+          `SELECT * FROM orca_team_messages
+           WHERE channel_kind = 'peer' AND expects_reply = 1
+             AND delivery_status = 'rejected' AND error_code = 'DELIVERY_REMOVED' AND void_notified_at IS NULL
+           ORDER BY created_at ASC, id ASC LIMIT ?`,
+        )
+        .all(limit) as Record<string, unknown>[];
+    }
+    return { ok: true, messages: rows.map(toMessageRecord) };
+  }
+
   if (args.action === 'voidPendingForMember') {
     return runImmediate(() => {
       const excluded = new Set(normalizeIdList(args.excludeMessageIds));
@@ -3381,9 +3480,10 @@ export function runOrcaPeerCollabTransaction(
         db.prepare(
           `UPDATE orca_team_messages
            SET delivery_status = 'rejected', error_code = 'DELIVERY_REMOVED',
-               error_message = 'Peer message was removed before delivery confirmation', change_seq = ?, updated_at = ?
+               error_message = 'Peer message was removed before delivery confirmation',
+               void_notified_at = COALESCE(void_notified_at, ?), change_seq = ?, updated_at = ?
            WHERE id = ? AND delivery_status IN ('pending', 'queued')`,
-        ).run(changeSeq, args.now, effectiveId);
+        ).run(args.now, changeSeq, args.now, effectiveId);
         const updated = selectMessageById.get(effectiveId) as Record<string, unknown>;
         return {
           ok: true,
@@ -3627,9 +3727,11 @@ export function runOrcaPeerCollabTransaction(
 
     if (mode === 'wait') {
       const closurePrefixes = [
+        'orca-peer-void:',
         'orca-peer-noreply:',
         'orca-peer-archived:',
         'orca-peer-hotoff:',
+        'orca-peer-removed:',
       ];
       const noticeRows = db
         .prepare(
@@ -3637,9 +3739,11 @@ export function runOrcaPeerCollabTransaction(
              m.session_id,
              m.client_id AS actual_client_id,
              CASE
-               WHEN m.client_id LIKE 'orca-peer-noreply:%'
+               WHEN m.client_id LIKE 'orca-peer-void:%'
+                 OR m.client_id LIKE 'orca-peer-noreply:%'
                  OR m.client_id LIKE 'orca-peer-archived:%'
                  OR m.client_id LIKE 'orca-peer-hotoff:%'
+                 OR m.client_id LIKE 'orca-peer-removed:%'
                  THEN m.client_id
                ELSE json_extract(m.agent_meta, '$.peerCanonicalClientId')
              END AS client_id,
@@ -3647,9 +3751,11 @@ export function runOrcaPeerCollabTransaction(
                WHEN json_valid(m.agent_meta) AND (
                  (
                    (
-                     m.client_id LIKE 'orca-peer-noreply:%'
+                     m.client_id LIKE 'orca-peer-void:%'
+                     OR m.client_id LIKE 'orca-peer-noreply:%'
                      OR m.client_id LIKE 'orca-peer-archived:%'
                      OR m.client_id LIKE 'orca-peer-hotoff:%'
+                     OR m.client_id LIKE 'orca-peer-removed:%'
                    )
                    AND (
                      json_extract(m.agent_meta, '$.peerHandoffConfirmed') = 1
@@ -3658,9 +3764,11 @@ export function runOrcaPeerCollabTransaction(
                  )
                  OR (
                    (
-                     json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-noreply:%'
+                     json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-void:%'
+                     OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-noreply:%'
                      OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-archived:%'
                      OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-hotoff:%'
+                     OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-removed:%'
                    )
                    AND json_extract(m.agent_meta, '$.peerHandoffConfirmed') = 1
                  )
@@ -3681,9 +3789,11 @@ export function runOrcaPeerCollabTransaction(
                  AND (
                    (
                      (
-                       m.client_id LIKE 'orca-peer-noreply:%'
+                       m.client_id LIKE 'orca-peer-void:%'
+                       OR m.client_id LIKE 'orca-peer-noreply:%'
                        OR m.client_id LIKE 'orca-peer-archived:%'
                        OR m.client_id LIKE 'orca-peer-hotoff:%'
+                       OR m.client_id LIKE 'orca-peer-removed:%'
                      )
                      AND (
                        json_extract(m.agent_meta, '$.peerHandoffConfirmed') = 1
@@ -3692,9 +3802,11 @@ export function runOrcaPeerCollabTransaction(
                    )
                    OR (
                      (
-                       json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-noreply:%'
+                       json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-void:%'
+                       OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-noreply:%'
                        OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-archived:%'
                        OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-hotoff:%'
+                       OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-removed:%'
                      )
                      AND json_extract(m.agent_meta, '$.peerHandoffConfirmed') = 1
                    )
@@ -3704,9 +3816,11 @@ export function runOrcaPeerCollabTransaction(
                  m.rewind_at IS NULL
                  AND COALESCE(m.created_at <= (SELECT cleared_at FROM sessions WHERE id = m.session_id), 0) = 0
                  AND (
-                   m.client_id LIKE 'orca-peer-noreply:%'
+                   m.client_id LIKE 'orca-peer-void:%'
+                   OR m.client_id LIKE 'orca-peer-noreply:%'
                    OR m.client_id LIKE 'orca-peer-archived:%'
                    OR m.client_id LIKE 'orca-peer-hotoff:%'
+                   OR m.client_id LIKE 'orca-peer-removed:%'
                  )
                )
              )`,
@@ -3807,7 +3921,18 @@ export function runOrcaPeerCollabTransaction(
              WHERE q.team_id = ?
                AND q.channel_kind = 'peer'
                AND q.expects_reply = 1
-               AND q.delivery_status IN ('pending', 'queued', 'accepted', 'delivered', 'uncertain')
+               AND (
+                 q.delivery_status IN ('pending', 'queued', 'accepted', 'delivered', 'uncertain')
+                 OR (
+                   q.delivery_status = 'voided_disconnected'
+                   AND q.void_notified_at IS NULL
+                 )
+                 OR (
+                   q.delivery_status = 'rejected'
+                   AND q.error_code = 'DELIVERY_REMOVED'
+                   AND q.void_notified_at IS NULL
+                 )
+               )
                AND q.id NOT IN (SELECT q_id FROM answered_q)
                AND q.id NOT IN (SELECT q_id FROM closed_notice_q)
            ),

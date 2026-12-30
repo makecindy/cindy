@@ -2760,12 +2760,27 @@ test('PR 5 Host real stop(keepQueue:false) and remove converge tombstoned peer m
     assert.equal(hitA?.deliveryStatus, 'rejected');
     assert.equal(hitA?.errorCode, 'DELIVERY_REMOVED');
 
-    const waitEval = await e1.orca.peerCollabHub.evaluateWorkerTurnPeerState({
+    const removedNoticeCid = `orca-peer-removed:${sStop.message.id}`;
+    const waitEvalBeforeNotice = await e1.orca.peerCollabHub.evaluateWorkerTurnPeerState({
       sessionId: 'hta',
-      finalText: 'done after host stop',
+      finalText: 'still waiting before seeing removed notice',
       status: 'done',
     });
-    assert.deepEqual(waitEval.waitingLeadAssignmentIds, []);
+    assert.deepEqual(waitEvalBeforeNotice.waitingLeadAssignmentIds, ['assign-host-1']);
+
+    const waitEvalAfterNotice = await e1.orca.peerCollabHub.evaluateWorkerTurnPeerState({
+      sessionId: 'hta',
+      deliveredTurn: {
+        sessionInstanceId: 'inst-hta',
+        vendorTurnGeneration: 2,
+        provenanceComplete: true,
+        inputs: [{ clientId: removedNoticeCid, delivery: 'turn', sourceKind: 'orca-notice' }],
+      },
+      finalText: 'done after receiving removed notice',
+      status: 'done',
+    });
+    assert.deepEqual(waitEvalAfterNotice.resumedLeadAssignmentIds, ['assign-host-1']);
+    assert.deepEqual(waitEvalAfterNotice.waitingLeadAssignmentIds, []);
 
     liveB.running = true;
     e1.inputQueue.orcaCoordinator().setInteractionLock('htb', 'host-tomb-busy', true);

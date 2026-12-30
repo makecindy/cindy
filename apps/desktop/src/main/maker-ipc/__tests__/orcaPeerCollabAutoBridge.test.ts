@@ -8499,4 +8499,627 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       await h1.dispose(false).catch(() => undefined);
     }
   });
+
+  it('PR 5 Desktop lifecycle boundaries: unifies pre-turn and post-wait void/remove notices, busy-lead drain, restart recovery, exact cross-turn self-cancel reminders, and pause/stop/idle controls', async () => {
+    const settleUntil = async (check: () => boolean, label: string, timeoutMs = 5_000) => {
+      const deadline = performance.now() + timeoutMs;
+      while (!check()) {
+        if (performance.now() > deadline) {
+          throw new Error(`condition not reached: ${label}`);
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+
+    const setupPair = async (h: ReturnType<typeof createDesktopPr4Harness>, suffix: string) => {
+      const teamId = `team-dlb-${suffix}`;
+      const lead = `lead-dlb-${suffix}`;
+      const sender = `sender-dlb-${suffix}`;
+      const receiver = `receiver-dlb-${suffix}`;
+      seedTeam(h.rawDb, teamId, lead, [
+        { workerId: `w1-dlb-${suffix}`, sessionId: sender, label: 'One' },
+        { workerId: `w2-dlb-${suffix}`, sessionId: receiver, label: 'Two' },
+      ]);
+      const connected = await h.hub.setTeamLinks({
+        teamId,
+        actor: 'lead',
+        changes: [{ memberASessionId: sender, memberBSessionId: receiver, action: 'connect' }],
+      });
+      expect(connected.ok).toBe(true);
+      const assign = async (message: string) => {
+        const prev = (h.deliveredTurns.get(sender) ?? []).length;
+        const sent = await h.team.sendToWorker({ callerLeadSessionId: lead, targetSessionId: sender, message });
+        expect(sent.ok).toBe(true);
+        await settleUntil(() => (h.deliveredTurns.get(sender) ?? []).length > prev, `assign ${suffix}`);
+        return h.deliveredTurns.get(sender)!.at(-1)!.clientId;
+      };
+      const statusOf = (aid: string) =>
+        h.team.getWorkerPendingLeadAssignments(sender).find((r) => r.assignmentId === aid)?.status ?? 'absent';
+      const leadReceipts = () => (h.deliveredTurns.get(lead) ?? []).map((t) => t.text);
+      const msgRow = (id: string) =>
+        h.rawDb
+          .prepare(`SELECT delivery_status, error_code, void_notified_at FROM orca_team_messages WHERE id = ?`)
+          .get(id) as { delivery_status: string; error_code: string | null; void_notified_at: number | null };
+      const leadRowCount = () =>
+        (h.rawDb.prepare(`SELECT COUNT(*) AS cnt FROM messages WHERE session_id = ? AND role = 'user'`).get(lead) as { cnt: number }).cnt;
+      return { teamId, lead, sender, receiver, workerId: `w1-dlb-${suffix}`, assign, statusOf, leadReceipts, msgRow, leadRowCount };
+    };
+
+    for (const mode of ['remove', 'stop', 'disconnect', 'disconnectBusyLead'] as const) {
+      const h = createDesktopPr4Harness();
+      disposers.push(() => h.dispose());
+      const s = await setupPair(h, `bw-${mode}`);
+      h.busySessions.add(s.receiver);
+      const a = await s.assign('ASSIGNMENT_A');
+      const q = await h.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: `q-bw-${mode}`,
+        body: 'QUESTION_A',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: a,
+      });
+      expect(q.ok && q.dispatchMode === 'queued').toBe(true);
+      if (!q.ok) throw new Error('expected queued');
+
+      const expectedNoticeId = mode.startsWith('disconnect')
+        ? `orca-peer-void:${q.message.id}`
+        : `orca-peer-removed:${q.message.id}`;
+      if (mode === 'remove') {
+        h.coordinator.remove(s.receiver, q.message.id);
+      } else if (mode === 'stop') {
+        h.coordinator.stop(s.receiver, { keepQueue: false });
+      } else {
+        const disc = await h.hub.setTeamLinks({
+          teamId: s.teamId,
+          actor: 'lead',
+          changes: [{ memberASessionId: s.sender, memberBSessionId: s.receiver, action: 'disconnect' }],
+        });
+        expect(disc.ok).toBe(true);
+      }
+      await settleUntil(
+        () => h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue.some((i) => i.clientId === expectedNoticeId),
+        `queued notice ${mode}`,
+      );
+
+      await h.completeTurn(s.sender, '我还在等同伴答复，尚未完成。');
+      await settleUntil(
+        () => (h.deliveredTurns.get(s.sender) ?? []).length === 2,
+        `turn 2 woken by ${expectedNoticeId}`,
+      );
+      expect(h.deliveredTurns.get(s.sender)!.at(-1)!.clientId).toBe(expectedNoticeId);
+      expect(s.statusOf(a)).toBe('waiting_peer');
+      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(true);
+      expect(s.leadReceipts()).toHaveLength(0);
+      expect(h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue).toHaveLength(0);
+      expect(s.leadRowCount()).toBe(0);
+
+      if (mode === 'disconnectBusyLead') {
+        h.busySessions.add(s.lead);
+      }
+      await h.completeTurn(s.sender, 'FINISHED_A');
+      if (mode === 'disconnectBusyLead') {
+        await settleUntil(
+          () => h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue.length === 1,
+          'queued final report on busy lead',
+        );
+        expect(s.leadReceipts()).toHaveLength(0);
+        h.finishLeadTurn(s.lead);
+      }
+      await settleUntil(() => s.leadReceipts().length === 1, `lead final receipt ${mode}`);
+      expect(s.leadReceipts()[0]).toContain('FINISHED_A');
+      expect(s.leadReceipts()[0]).not.toContain('尚未完成');
+      expect(s.statusOf(a)).toBe('settled');
+      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
+      expect(h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue).toHaveLength(0);
+      expect(s.leadRowCount()).toBe(1);
+    }
+
+    {
+      let failNoticeOnce = true;
+      const h = createDesktopPr4Harness({
+        pendingConfirmationRetryMs: 60_000,
+        onDispatchHostNotice: ({ clientId }) => {
+          if (failNoticeOnce && clientId.startsWith('orca-peer-void:')) {
+            failNoticeOnce = false;
+            return {
+              ok: false,
+              dispatchOutcome: {
+                kind: 'host-send',
+                code: 'SEND_FAILED',
+                accepted: false,
+                message: 'simulated transient notice failure',
+                source: 'test',
+                context: 'test',
+              },
+            };
+          }
+          return undefined;
+        },
+      });
+      disposers.push(() => h.dispose());
+      const s = await setupPair(h, 'void-transient');
+      h.busySessions.add(s.receiver);
+      const a = await s.assign('ASSIGNMENT_A');
+      const q = await h.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: 'q-void-trans',
+        body: 'QUESTION_A',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: a,
+      });
+      if (!q.ok) throw new Error('expected queued');
+      const disc = await h.hub.setTeamLinks({
+        teamId: s.teamId,
+        actor: 'lead',
+        changes: [{ memberASessionId: s.sender, memberBSessionId: s.receiver, action: 'disconnect' }],
+      });
+      expect(disc.ok).toBe(true);
+      expect(s.msgRow(q.message.id).void_notified_at).toBeNull();
+      await h.completeTurn(s.sender, '我还在等同伴答复，尚未完成。');
+      await settleUntil(
+        () => (h.deliveredTurns.get(s.sender) ?? []).length === 2,
+        'retry emit void notice on turn finish',
+      );
+      expect(s.statusOf(a)).toBe('waiting_peer');
+      expect(s.leadReceipts()).toHaveLength(0);
+      await h.completeTurn(s.sender, 'FINISHED_A');
+      await settleUntil(() => s.leadReceipts().length === 1, 'lead receipt after transient void');
+      expect(s.leadReceipts()[0]).toContain('FINISHED_A');
+      expect(s.statusOf(a)).toBe('settled');
+      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
+    }
+
+    for (const order of ['removeBeforeExplicitIdleLead', 'removeBeforeExplicitBusyLead', 'explicitBeforeRemove'] as const) {
+      const h = createDesktopPr4Harness();
+      disposers.push(() => h.dispose());
+      const s = await setupPair(h, `exp-${order}`);
+      h.busySessions.add(s.receiver);
+      if (order === 'removeBeforeExplicitBusyLead') h.busySessions.add(s.lead);
+      const a = await s.assign('ASSIGNMENT_A');
+      const q = await h.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: `q-${order}`,
+        body: 'QUESTION_A',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: a,
+      });
+      if (!q.ok) throw new Error('expected queued');
+
+      if (order === 'explicitBeforeRemove') {
+        const exp = await h.explicitReportToLead({
+          workerSessionId: s.sender,
+          workerId: s.workerId,
+          leadSessionId: s.lead,
+          message: 'FINISHED_A_EXPLICIT',
+          assignmentId: a,
+        });
+        expect(exp.ok).toBe(true);
+        h.coordinator.remove(s.receiver, q.message.id);
+        await settleUntil(() => s.msgRow(q.message.id).delivery_status === 'rejected', 'converged after explicit');
+        await settleUntil(() => s.msgRow(q.message.id).void_notified_at !== null, 'marked notified without wake');
+        await h.completeTurn(s.sender, 'Done explicitly.');
+        expect(h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue).toHaveLength(0);
+        expect(h.deliveredTurns.get(s.sender)).toHaveLength(1);
+        expect(s.leadReceipts()).toHaveLength(1);
+        expect(s.leadReceipts()[0]).toContain('FINISHED_A_EXPLICIT');
+        expect(s.statusOf(a)).toBe('settled');
+        expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
+      } else {
+        h.coordinator.remove(s.receiver, q.message.id);
+        await settleUntil(
+          () => h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue.some((i) => i.clientId === `orca-peer-removed:${q.message.id}`),
+          `queued removed notice ${order}`,
+        );
+        const exp = await h.explicitReportToLead({
+          workerSessionId: s.sender,
+          workerId: s.workerId,
+          leadSessionId: s.lead,
+          message: 'FINISHED_A_EXPLICIT',
+          assignmentId: a,
+        });
+        expect(exp.ok).toBe(true);
+        await h.completeTurn(s.sender, 'Done explicitly.');
+        await settleUntil(() => (h.deliveredTurns.get(s.sender) ?? []).length === 2, `notice turn 2 ${order}`);
+        await h.completeTurn(s.sender, 'Already reported A.');
+        if (order === 'removeBeforeExplicitBusyLead') {
+          h.finishLeadTurn(s.lead);
+        }
+        await settleUntil(() => s.leadReceipts().length === 1, `lead explicit receipt ${order}`);
+        expect(s.leadReceipts()).toHaveLength(1);
+        expect(s.leadReceipts()[0]).toContain('FINISHED_A_EXPLICIT');
+        expect(h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue).toHaveLength(0);
+        expect(s.statusOf(a)).toBe('settled');
+        expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
+      }
+    }
+
+    for (const op of ['removeAfterWait', 'stopAfterWait'] as const) {
+      const h = createDesktopPr4Harness();
+      disposers.push(() => h.dispose());
+      const s = await setupPair(h, op);
+      h.busySessions.add(s.receiver);
+      const a = await s.assign('ASSIGNMENT_A');
+      const q = await h.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: `q-${op}`,
+        body: 'QUESTION_A',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: a,
+      });
+      if (!q.ok) throw new Error('expected queued');
+      await h.completeTurn(s.sender, 'Waiting on Two.');
+      expect(s.statusOf(a)).toBe('waiting_peer');
+      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(true);
+
+      const b = await s.assign('UNRELATED_ASSIGNMENT_B');
+      expect(b).not.toBe(a);
+      if (op === 'removeAfterWait') {
+        h.coordinator.remove(s.receiver, q.message.id);
+      } else {
+        h.coordinator.stop(s.receiver, { keepQueue: false });
+      }
+      await settleUntil(
+        () => h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue.some((i) => i.clientId === `orca-peer-removed:${q.message.id}`),
+        `removed notice queued during B (${op})`,
+      );
+      await h.completeTurn(s.sender, 'RESULT_B');
+      await settleUntil(() => (h.deliveredTurns.get(s.sender) ?? []).length === 3, `woken after B (${op})`);
+      expect(s.statusOf(b)).toBe('settled');
+      expect(s.statusOf(a)).toBe('waiting_peer');
+      expect(h.deliveredTurns.get(s.sender)!.at(-1)!.clientId).toBe(`orca-peer-removed:${q.message.id}`);
+
+      h.finishLeadTurn(s.lead);
+      await h.completeTurn(s.sender, 'FINISHED_A');
+      await settleUntil(() => s.leadReceipts().length === 2, `both B and A delivered (${op})`);
+      expect(s.leadReceipts()[0]).toContain('RESULT_B');
+      expect(s.leadReceipts()[0]).not.toContain('FINISHED_A');
+      expect(s.leadReceipts()[1]).toContain('FINISHED_A');
+      expect(s.leadReceipts()[1]).not.toContain('RESULT_B');
+      expect(s.statusOf(a)).toBe('settled');
+      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
+
+      const formalDisc = await h.hub.setTeamLinks({
+        teamId: s.teamId,
+        actor: 'lead',
+        changes: [{ memberASessionId: s.sender, memberBSessionId: s.receiver, action: 'disconnect' }],
+      });
+      expect(formalDisc.ok).toBe(true);
+      if (formalDisc.ok) expect(formalDisc.voidedMessages).toHaveLength(0);
+      expect((h.deliveredTurns.get(s.sender) ?? []).some((t) => t.clientId.startsWith('orca-peer-void:'))).toBe(false);
+    }
+
+    {
+      const h1 = createDesktopPr4Harness({ skipPeerDiscardReconcile: true });
+      const dbPath = h1.dbPath;
+      const tempDir = h1.tempDir;
+      const s = await setupPair(h1, 'restart-tomb');
+      h1.busySessions.add(s.receiver);
+      const a = await s.assign('ASSIGNMENT_A');
+      const q = await h1.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: 'q-restart-tomb',
+        body: 'QUESTION_A',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: a,
+      });
+      if (!q.ok) throw new Error('expected queued');
+      await h1.completeTurn(s.sender, 'Waiting before crash.');
+      expect(s.statusOf(a)).toBe('waiting_peer');
+      h1.coordinator.remove(s.receiver, q.message.id);
+      await awaitAgentInputQueueSnapshotPersistence(s.receiver);
+      await settleUntil(
+        () =>
+          (
+            h1.rawDb
+              .prepare(`SELECT COUNT(*) AS cnt FROM messages WHERE session_id = ? AND client_id = ? AND role = 'message_tombstone'`)
+              .get(s.receiver, q.message.id) as { cnt: number }
+          ).cnt === 1,
+        'tombstone written before crash',
+      );
+      expect(s.msgRow(q.message.id).delivery_status).toBe('queued');
+      h1.hub.dispose();
+      await h1.dispose(true);
+
+      const h2 = createDesktopPr4Harness({ dbPath });
+      try {
+        const rec2 = await h2.hub.recoverPeerCollabOnStartup({ teamId: s.teamId });
+        expect(rec2.notifiedWaitKeys).toContain(q.message.id);
+        await settleUntil(() => (h2.deliveredTurns.get(s.sender) ?? []).length === 1, 'sender woken on cold restart');
+        expect(h2.deliveredTurns.get(s.sender)![0]!.clientId).toBe(`orca-peer-removed:${q.message.id}`);
+        const rowAfterRec = h2.rawDb
+          .prepare(`SELECT delivery_status, error_code, void_notified_at FROM orca_team_messages WHERE id = ?`)
+          .get(q.message.id) as { delivery_status: string; error_code: string | null; void_notified_at: number | null };
+        expect(rowAfterRec.delivery_status).toBe('rejected');
+        expect(rowAfterRec.error_code).toBe('DELIVERY_REMOVED');
+        expect(rowAfterRec.void_notified_at).not.toBeNull();
+        await h2.completeTurn(s.sender, 'FINISHED_A_AFTER_RESTART');
+        await settleUntil(() => (h2.deliveredTurns.get(s.lead) ?? []).length === 1, 'lead receipt after restart');
+        expect(h2.deliveredTurns.get(s.lead)![0]!.text).toContain('FINISHED_A_AFTER_RESTART');
+        expect(h2.team.hasPendingWorkerReport(s.sender)).toBe(false);
+        h2.hub.dispose();
+      } finally {
+        await h2.dispose(true);
+      }
+
+      const h3 = createDesktopPr4Harness({ dbPath });
+      try {
+        const rec3 = await h3.hub.recoverPeerCollabOnStartup({ teamId: s.teamId });
+        expect(rec3.notifiedWaitKeys).not.toContain(q.message.id);
+        expect(h3.deliveredTurns.get(s.sender) ?? []).toHaveLength(0);
+        expect(h3.deliveredTurns.get(s.lead) ?? []).toHaveLength(0);
+        h3.hub.dispose();
+      } finally {
+        await h3.dispose(true);
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }
+
+    {
+      const h1 = createDesktopPr4Harness();
+      const dbPath = h1.dbPath;
+      const tempDir = h1.tempDir;
+      const s = await setupPair(h1, 'sender-removes-notice');
+      h1.busySessions.add(s.receiver);
+      const a = await s.assign('ASSIGNMENT_A');
+      const q = await h1.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: 'q-srn',
+        body: 'QUESTION_A',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: a,
+      });
+      if (!q.ok) throw new Error('expected queued');
+      const noticeCid = `orca-peer-removed:${q.message.id}`;
+      h1.coordinator.remove(s.receiver, q.message.id);
+      await settleUntil(
+        () => h1.coordinator.getQueueControlSnapshot(s.sender).pendingQueue.some((i) => i.clientId === noticeCid),
+        'notice queued on sender',
+      );
+      h1.coordinator.remove(s.sender, noticeCid);
+      await awaitAgentInputQueueSnapshotPersistence(s.sender);
+      await h1.completeTurn(s.sender, 'FINISHED_WITHOUT_NOTICE');
+      await settleUntil(() => s.leadReceipts().length === 1, 'settled after sender discarded notice');
+      h1.hub.dispose();
+      await h1.dispose(true);
+
+      const h2 = createDesktopPr4Harness({ dbPath });
+      try {
+        const rec = await h2.hub.recoverPeerCollabOnStartup({ teamId: s.teamId });
+        expect(rec.notifiedWaitKeys).not.toContain(q.message.id);
+        expect(h2.deliveredTurns.get(s.sender) ?? []).toHaveLength(0);
+        h2.hub.dispose();
+      } finally {
+        await h2.dispose(true);
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }
+
+    {
+      const h = createDesktopPr4Harness();
+      disposers.push(() => h.dispose());
+      const s = await setupPair(h, 'cancel-later-turn-b');
+      h.busySessions.add(s.receiver);
+      const a = await s.assign('ASSIGNMENT_A');
+      const qA = await h.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: 'q-cltb-a',
+        body: 'QUESTION_A',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: a,
+      });
+      if (!qA.ok) throw new Error('expected qA queued');
+      await h.completeTurn(s.sender, 'Waiting for A.');
+      expect(s.statusOf(a)).toBe('waiting_peer');
+
+      const c = await s.assign('ASSIGNMENT_C');
+      const qC = await h.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: 'q-cltb-c',
+        body: 'QUESTION_C',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: c,
+      });
+      if (!qC.ok) throw new Error('expected qC queued');
+      await h.completeTurn(s.sender, 'Waiting for C.');
+      expect(s.statusOf(c)).toBe('waiting_peer');
+
+      const b = await s.assign('UNRELATED_ASSIGNMENT_B');
+      const cancelled = await h.hub.cancelPeerQueuedMessage({
+        callerSessionId: s.sender,
+        targetSessionId: s.receiver,
+        messageId: qA.message.id,
+      });
+      expect(cancelled.ok).toBe(true);
+      await h.completeTurn(s.sender, 'RESULT_B');
+      await settleUntil(() => s.leadReceipts().length === 1, 'lead received B');
+      expect(s.statusOf(b)).toBe('settled');
+      expect(s.statusOf(a)).toBe('reminded');
+      expect(s.statusOf(c)).toBe('waiting_peer');
+      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(true);
+      expect(h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue).toHaveLength(1);
+      h.finishLeadTurn(s.lead);
+      await settleUntil(() => s.leadReceipts().length === 2, 'lead drained reminder for A');
+      expect(s.leadReceipts()[0]).toContain('worker 已完成');
+      expect(s.leadReceipts()[0]).toContain('RESULT_B');
+      expect(s.leadReceipts()[1]).toContain('[Auto-bridged reminder:');
+      expect(s.leadReceipts()[1]).toContain(a);
+      expect(s.leadReceipts()[1]).toContain('not marked completed');
+      expect(s.leadReceipts()[1]).not.toContain('worker 已完成');
+      expect(s.leadReceipts()[1]).not.toContain('RESULT_B');
+      expect(s.leadReceipts()[1]).not.toContain(c);
+
+      const d = await s.assign('UNRELATED_ASSIGNMENT_D');
+      const cancelledC = await h.hub.cancelPeerQueuedMessage({
+        callerSessionId: s.sender,
+        targetSessionId: s.receiver,
+        messageId: qC.message.id,
+      });
+      expect(cancelledC.ok).toBe(true);
+      const qC2 = await h.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: 'q-cltb-c2',
+        body: 'QUESTION_C_REPLACEMENT',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: c,
+      });
+      expect(qC2.ok && qC2.dispatchMode === 'queued').toBe(true);
+      h.finishLeadTurn(s.lead);
+      await h.completeTurn(s.sender, 'RESULT_D');
+      await settleUntil(() => s.leadReceipts().length === 3, 'lead received D');
+      expect(s.statusOf(d)).toBe('settled');
+      expect(s.statusOf(c)).toBe('waiting_peer');
+      expect(h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue).toHaveLength(0);
+
+      const e = await s.assign('UNRELATED_ASSIGNMENT_E');
+      if (!qC2.ok) throw new Error('expected qC2');
+      expect(
+        (await h.hub.cancelPeerQueuedMessage({
+          callerSessionId: s.sender,
+          targetSessionId: s.receiver,
+          messageId: qC2.message.id,
+        })).ok,
+      ).toBe(true);
+      h.finishLeadTurn(s.lead);
+      await h.completeTurn(s.sender, 'RESULT_E');
+      await settleUntil(() => s.statusOf(c) === 'reminded', 'C reminded after final cancel');
+      expect(s.statusOf(e)).toBe('settled');
+      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
+    }
+
+    {
+      const h = createDesktopPr4Harness();
+      disposers.push(() => h.dispose());
+      const s = await setupPair(h, 'controls');
+      h.busySessions.add(s.receiver);
+
+      const a1 = await s.assign('SAME_TURN_CANCEL');
+      const q1 = await h.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: 'q-ctrl-1',
+        body: 'Q1',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: a1,
+      });
+      if (!q1.ok) throw new Error('expected q1');
+      expect((await h.hub.cancelPeerQueuedMessage({ callerSessionId: s.sender, targetSessionId: s.receiver, messageId: q1.message.id })).ok).toBe(true);
+      await h.completeTurn(s.sender, 'FINISHED_A1');
+      await settleUntil(() => s.leadReceipts().length === 1, 'same-turn cancel settled');
+      expect(s.statusOf(a1)).toBe('settled');
+      expect(s.leadReceipts()[0]).toContain('FINISHED_A1');
+      h.finishLeadTurn(s.lead);
+
+      const a2 = await s.assign('PAUSE_AND_HOLD');
+      const q2 = await h.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: 'q-ctrl-2',
+        body: 'Q2',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: a2,
+      });
+      if (!q2.ok) throw new Error('expected q2');
+      await h.completeTurn(s.sender, 'Waiting on paused receiver.');
+      expect(s.statusOf(a2)).toBe('waiting_peer');
+      h.coordinator.stop(s.receiver, { keepQueue: true, pauseQueue: true });
+      await awaitAgentInputQueueSnapshotPersistence(s.receiver);
+      expect(s.msgRow(q2.message.id).delivery_status).toBe('queued');
+      expect(
+        (
+          h.rawDb
+            .prepare(`SELECT COUNT(*) AS cnt FROM messages WHERE session_id = ? AND client_id = ? AND role = 'message_tombstone'`)
+            .get(s.receiver, q2.message.id) as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(s.statusOf(a2)).toBe('waiting_peer');
+
+      h.busySessions.add(s.sender);
+      await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+        targetSessionId: s.sender,
+        rawContent: 'Held sender placeholder',
+        initialTaskClientId: 'sender-pause-placeholder',
+        source: 'lead',
+        senderLabel: 'Lead',
+        workerId: s.workerId,
+        meta: { source: 'test/pause-placeholder', context: 'pause' },
+      });
+      h.busySessions.delete(s.sender);
+      h.coordinator.stop(s.sender, { keepQueue: true, pauseQueue: true });
+      expect(h.coordinator.isQueuePaused(s.sender)).toBe(true);
+      h.coordinator.remove(s.receiver, q2.message.id);
+      await settleUntil(
+        () => h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue.some((i) => i.clientId === `orca-peer-removed:${q2.message.id}`),
+        'removed notice queued on paused sender without waking',
+      );
+      expect(h.deliveredTurns.get(s.sender)).toHaveLength(2);
+      h.coordinator.remove(s.sender, 'sender-pause-placeholder');
+      h.coordinator.resume(s.sender);
+      await settleUntil(() => (h.deliveredTurns.get(s.sender) ?? []).length === 3, 'paused sender woke after resume');
+      await h.completeTurn(s.sender, 'FINISHED_A2_AFTER_RESUME');
+      await settleUntil(() => s.leadReceipts().length === 2, 'A2 settled after resume');
+      expect(s.statusOf(a2)).toBe('settled');
+      h.finishLeadTurn(s.lead);
+
+      const a3 = await s.assign('IDLE_ABANDON');
+      const q3 = await h.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: 'q-ctrl-3',
+        body: 'Q3',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: a3,
+      });
+      if (!q3.ok) throw new Error('expected q3');
+      await h.completeTurn(s.sender, 'Waiting before idle.');
+      expect(s.statusOf(a3)).toBe('waiting_peer');
+      expect((await h.team.idleWorker({ callerLeadSessionId: s.lead, workerId: s.workerId })).ok).toBe(true);
+      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
+      const turnsBeforeIdleRemove = (h.deliveredTurns.get(s.sender) ?? []).length;
+      h.coordinator.remove(s.receiver, q3.message.id);
+      await settleUntil(() => s.msgRow(q3.message.id).void_notified_at !== null, 'abandoned idle worker skipped wake');
+      expect(h.deliveredTurns.get(s.sender)).toHaveLength(turnsBeforeIdleRemove);
+      expect(s.leadReceipts()).toHaveLength(2);
+
+      const a4 = await s.assign('MANUAL_STOP_ABANDON');
+      const q4 = await h.hub.sendPeerMessage({
+        senderSessionId: s.sender,
+        recipientSessionId: s.receiver,
+        requestId: 'q-ctrl-4',
+        body: 'Q4',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: a4,
+      });
+      if (!q4.ok) throw new Error('expected q4');
+      h.manualInterrupts.set(s.sender, { markedAt: Date.now(), reason: 'user_stop' });
+      await h.completeTurn(s.sender, 'Aborted by user stop');
+      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
+      const turnsBeforeStopRemove = (h.deliveredTurns.get(s.sender) ?? []).length;
+      h.coordinator.remove(s.receiver, q4.message.id);
+      await settleUntil(() => s.msgRow(q4.message.id).void_notified_at !== null, 'abandoned stopped worker skipped wake');
+      expect(h.deliveredTurns.get(s.sender)).toHaveLength(turnsBeforeStopRemove);
+      expect(s.leadReceipts()).toHaveLength(2);
+    }
+  });
 });

@@ -160,6 +160,7 @@ export interface OrcaWorkerTurnPeerEvaluation {
   resumedLeadAssignmentIds: string[];
   waitingLeadAssignmentIds: string[];
   uncertainLeadAssignmentIds: string[];
+  selfCancelledLeadAssignmentIds?: string[];
   suppressedReaskQuestionIds: string[];
   notifiedMissingReplyQuestionIds: string[];
   notifiedMutualWaitKeys: string[];
@@ -663,6 +664,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     get listLinks() { return rawDeps.store.listLinks; },
     get getLink() { return rawDeps.store.getLink; },
     get listPendingVoidNotices() { return rawDeps.store.listPendingVoidNotices; },
+    get listPendingRemovedNotices() { return rawDeps.store.listPendingRemovedNotices; },
     get listMessages() { return rawDeps.store.listMessages; },
     get markPeerUserMessageConfirmed() { return rawDeps.store.markPeerUserMessageConfirmed; },
     get hasConfirmedUserHandoff() { return rawDeps.store.hasConfirmedUserHandoff; },
@@ -682,7 +684,10 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       const res = await rawDeps.store.setLinksBatch(params);
       if (res.ok) {
         emitBoardChanged({ kind: 'links_changed', teamId: params.teamId });
-        emitMessageRecordsChanged(res.voidedMessages ?? [], res);
+        emitMessageRecordsChanged(
+          [...(res.voidedMessages ?? []), ...(res.reconciledRemovedMessages ?? [])],
+          res,
+        );
       }
       return res;
     },
@@ -755,6 +760,11 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     },
     markVoidNotified: async (params) => {
       const res = await rawDeps.store.markVoidNotified(params);
+      emitMessageRecordsChanged(res.claimedMessages, res);
+      return res;
+    },
+    markRemovedNotified: async (params) => {
+      const res = await rawDeps.store.markRemovedNotified(params);
       emitMessageRecordsChanged(res.claimedMessages, res);
       return res;
     },
@@ -924,12 +934,16 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
   const inFlightPeerDispatches = new Set<string>();
   const inFlightPeerSendPromises = new Map<string, Promise<Awaited<ReturnType<OrcaPeerCollabHub['sendPeerMessage']>>>>();
   const inFlightVoidNoticeIds = new Set<string>();
+  const inFlightRemovedNoticeIds = new Set<string>();
   const inFlightCorrectionReviewEmits = new Set<string>();
   const inFlightHostNotices = new Map<string, Promise<HostNoticeDeliveryResult>>();
   const deliveredHostNoticeKeys = new Set<string>();
   const unknownHostNoticeKeys = new Set<string>();
   const notifiedMissingReplyIds = new Set<string>();
   const pendingReviewEmitTeams = new Map<string, number>();
+  const pendingVoidNoticeTeams = new Map<string, number>();
+  const pendingRemovedNoticeTeams = new Map<string, number>();
+  const cancelledWaitingAssignmentsBySender = new Map<string, Set<string>>();
   const recordedAssignmentSettlements = new Map<string, OrcaLeadAssignmentSettlementState>();
   const recordedAssignmentReportCoverage = new Map<string, OrcaLeadAssignmentReportCoverage>();
   const normalizeCoverage = (
@@ -1039,6 +1053,9 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     pendingReviewReceiptDiscards.clear();
     pendingPeerDiscardReconciles.clear();
     pendingReviewEmitTeams.clear();
+    pendingVoidNoticeTeams.clear();
+    pendingRemovedNoticeTeams.clear();
+    cancelledWaitingAssignmentsBySender.clear();
     deliveredHostNoticeKeys.clear();
     unknownHostNoticeKeys.clear();
     notifiedMissingReplyIds.clear();
@@ -1086,6 +1103,8 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     for (const entry of pendingReviewReceiptDiscards.values()) consider(entry.attempts);
     for (const entry of pendingPeerDiscardReconciles.values()) consider(entry.attempts);
     for (const attempts of pendingReviewEmitTeams.values()) consider(attempts);
+    for (const attempts of pendingVoidNoticeTeams.values()) consider(attempts);
+    for (const attempts of pendingRemovedNoticeTeams.values()) consider(attempts);
     return minAttempts;
   }
 
@@ -1246,27 +1265,36 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     return false;
   }
 
+  function getLiveActiveClientIds(sessionId: string): string[] {
+    const coordinator = deps.getCoordinator();
+    if (!coordinator) return [];
+    const ids = new Set(coordinator.getActiveInputClientIds(sessionId));
+    if (isSessionCurrentlyWorking(sessionId)) {
+      const liveSnap = coordinator.getActiveTurnDeliveredInputs(sessionId);
+      if (liveSnap) {
+        for (const entry of liveSnap.inputs) {
+          if (entry.clientId) ids.add(entry.clientId);
+          if (entry.retrySourceClientId) ids.add(entry.retrySourceClientId);
+          for (const alias of entry.mergedClientIds ?? []) {
+            if (alias) ids.add(alias);
+          }
+        }
+      }
+    }
+    return [...ids];
+  }
+
   function hasActiveClosureNoticeForQuestion(
     senderSessionId: string,
     questionId: string,
     canonicalId: (id: string) => string,
   ): boolean {
-    const coordinator = deps.getCoordinator();
-    if (!coordinator) return false;
+    const activeIds = getLiveActiveClientIds(senderSessionId);
+    if (activeIds.length === 0) return false;
     const canonQ = canonicalId(questionId);
-    if (
-      coordinator.getActiveInputClientIds(senderSessionId).some((clientId) => {
-        const covered = parseNoticeQuestionIds(clientId, CLOSURE_NOTICE_PREFIXES);
-        return covered.some((id) => id === questionId || canonicalId(id) === canonQ);
-      })
-    ) {
-      return true;
-    }
-    const activeTurn = coordinator.getActiveTurnDeliveredInputs(senderSessionId);
-    if (!activeTurn) return false;
-    return activeTurn.inputs.some((entry) => {
-      const { noticeIds } = extractDeliveredTurnNoticeQuestionIds(entry, CLOSURE_NOTICE_PREFIXES);
-      return noticeIds.some((id) => id === questionId || canonicalId(id) === canonQ);
+    return activeIds.some((clientId) => {
+      const covered = parseNoticeQuestionIds(clientId, CLOSURE_NOTICE_PREFIXES);
+      return covered.some((id) => id === questionId || canonicalId(id) === canonQ);
     });
   }
 
@@ -1625,7 +1653,10 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
 
     const run = (async (): Promise<HostNoticeDeliveryResult> => {
       const targetCtx = await deps.resolveTeamContext(params.targetSessionId).catch(() => null);
-      if (targetCtx?.role === 'worker' && !isWorkerActiveStatus(targetCtx.workerStatus, targetCtx.archived)) {
+      if (
+        (targetCtx?.teamStatus && targetCtx.teamStatus !== 'active')
+        || (targetCtx?.role === 'worker' && !isWorkerActiveStatus(targetCtx.workerStatus, targetCtx.archived))
+      ) {
         if (params.storedReceipt?.state === 'accepted') {
           deliveredHostNoticeKeys.add(dedupeKey);
           return { ok: true, deduplicated: true, state: 'accepted', mode: 'dispatched', queuePosition: null };
@@ -1658,17 +1689,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         } catch {
           return { ok: false, state: 'rejected', errorCode: 'RESTORE_FAILED', skipReceiptOverwrite: true };
         }
-        const isActiveNotice =
-          coordinator.getActiveInputClientIds(params.targetSessionId).includes(params.clientId)
-          || Boolean(
-            coordinator
-              .getActiveTurnDeliveredInputs(params.targetSessionId)
-              ?.inputs.some(
-                (entry) =>
-                  entry.clientId === params.clientId || entry.retrySourceClientId === params.clientId,
-              ),
-          );
-        if (isActiveNotice) {
+        if (getLiveActiveClientIds(params.targetSessionId).includes(params.clientId)) {
           unknownHostNoticeKeys.delete(dedupeKey);
           return { ok: true, deduplicated: true, state: 'active', mode: 'dispatched', queuePosition: null };
         }
@@ -1944,12 +1965,42 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       deliveredReplyIds?: ReadonlySet<string>,
       deliveredNoticeIds?: ReadonlySet<string>,
       evaluatingSessionId?: string,
+      justClosedWithoutWakeIds?: ReadonlySet<string>,
     ): OutgoingPeerWaitState => {
       if (q.channelKind !== 'peer' || !q.expectsReply) return 'none';
       if (
+        q.deliveryStatus === 'voided_disconnected'
+        || (q.deliveryStatus === 'rejected' && q.errorCode === 'DELIVERY_REMOVED')
+      ) {
+        const canonQ = canonicalId(q.id);
+        const isEvaluatingSender = evaluatingSessionId !== undefined && evaluatingSessionId === q.senderSessionId;
+        const inCurrentTurnNotice = Boolean(
+          deliveredNoticeIds && (deliveredNoticeIds.has(q.id) || deliveredNoticeIds.has(canonQ)),
+        );
+        if (inCurrentTurnNotice) return 'closed';
+        const activeNoticeInSenderTurn = hasActiveClosureNoticeForQuestion(q.senderSessionId, q.id, canonicalId);
+        if (isEvaluatingSender && activeNoticeInSenderTurn) {
+          return 'reply_queued';
+        }
+        if (closedByNoticeSet.has(q.id) || closedByNoticeSet.has(canonQ) || activeNoticeInSenderTurn) {
+          return 'closed';
+        }
+        if (hasQueuedClosureNoticeForQuestion(q.senderSessionId, q.id, canonicalId)) {
+          return 'reply_queued';
+        }
+        if (
+          isEvaluatingSender
+          && Boolean(deps.dispatchHostNotice)
+          && q.voidNotifiedAt === null
+          && !justClosedWithoutWakeIds?.has(q.id)
+        ) {
+          return 'reply_queued';
+        }
+        return 'closed';
+      }
+      if (
         q.deliveryStatus === 'cancelled'
         || q.deliveryStatus === 'rejected'
-        || q.deliveryStatus === 'voided_disconnected'
         || q.deliveryStatus === 'merged'
       ) {
         return 'closed';
@@ -1976,7 +2027,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         (r) => r.senderSessionId === q.recipientSessionId && r.recipientSessionId === q.senderSessionId,
       );
       if (isEvaluatingSender) {
-        const activeInputs = deps.getCoordinator()?.getActiveInputClientIds(q.senderSessionId) ?? [];
+        const activeInputs = getLiveActiveClientIds(q.senderSessionId);
         if (activeInputs.length > 0) {
           const activeSet = new Set(activeInputs);
           if (
@@ -2487,6 +2538,8 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       && pendingReviewReceiptDiscards.size === 0
       && pendingPeerDiscardReconciles.size === 0
       && pendingReviewEmitTeams.size === 0
+      && pendingVoidNoticeTeams.size === 0
+      && pendingRemovedNoticeTeams.size === 0
     ) {
       clearBackgroundConvergenceTimer();
       return;
@@ -2670,6 +2723,9 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
               if (pendingPeerDiscardReconciles.get(discardKey) === entry) {
                 pendingPeerDiscardReconciles.delete(discardKey);
               }
+              if (res.messages.length > 0 && checkEnabled() && deps.dispatchHostNotice) {
+                await emitRemovedNoticesOnce(res.messages).catch(() => undefined);
+              }
             }
           }
         }
@@ -2714,6 +2770,60 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
             pendingReviewEmitTeams.delete(teamId);
           } else {
             pendingReviewEmitTeams.set(teamId, nextAttempts);
+          }
+        }
+      }
+    }
+    if (pendingVoidNoticeTeams.size > 0 && checkEnabled() && deps.dispatchHostNotice) {
+      const teamsToRetry = [...pendingVoidNoticeTeams.entries()];
+      for (const [teamId, attempts] of teamsToRetry) {
+        if (fromBackgroundTimer && !canRunBackgroundConvergence()) return;
+        if (fromBackgroundTimer && attempts >= MAX_BACKGROUND_CONVERGENCE_ATTEMPTS) {
+          pendingVoidNoticeTeams.delete(teamId);
+          continue;
+        }
+        let resolved = false;
+        try {
+          const outcome = await flushPendingVoidNoticesWithOutcome({ teamId });
+          if (!outcome.hadRetryableFailure) {
+            resolved = true;
+            pendingVoidNoticeTeams.delete(teamId);
+          }
+        } catch {
+        }
+        if (!resolved && fromBackgroundTimer && pendingVoidNoticeTeams.get(teamId) === attempts) {
+          const nextAttempts = attempts + 1;
+          if (nextAttempts >= MAX_BACKGROUND_CONVERGENCE_ATTEMPTS) {
+            pendingVoidNoticeTeams.delete(teamId);
+          } else {
+            pendingVoidNoticeTeams.set(teamId, nextAttempts);
+          }
+        }
+      }
+    }
+    if (pendingRemovedNoticeTeams.size > 0 && checkEnabled() && deps.dispatchHostNotice) {
+      const teamsToRetry = [...pendingRemovedNoticeTeams.entries()];
+      for (const [teamId, attempts] of teamsToRetry) {
+        if (fromBackgroundTimer && !canRunBackgroundConvergence()) return;
+        if (fromBackgroundTimer && attempts >= MAX_BACKGROUND_CONVERGENCE_ATTEMPTS) {
+          pendingRemovedNoticeTeams.delete(teamId);
+          continue;
+        }
+        let resolved = false;
+        try {
+          const outcome = await flushPendingRemovedNotices({ teamId });
+          if (!outcome.hadRetryableFailure) {
+            resolved = true;
+            pendingRemovedNoticeTeams.delete(teamId);
+          }
+        } catch {
+        }
+        if (!resolved && fromBackgroundTimer && pendingRemovedNoticeTeams.get(teamId) === attempts) {
+          const nextAttempts = attempts + 1;
+          if (nextAttempts >= MAX_BACKGROUND_CONVERGENCE_ATTEMPTS) {
+            pendingRemovedNoticeTeams.delete(teamId);
+          } else {
+            pendingRemovedNoticeTeams.set(teamId, nextAttempts);
           }
         }
       }
@@ -2967,6 +3077,9 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         for (const messageId of candidateIds) {
           pendingPeerDiscardReconciles.delete(`${params.sessionId}::${messageId}`);
         }
+        if (res.messages.length > 0 && checkEnabled() && deps.dispatchHostNotice) {
+          await emitRemovedNoticesOnce(res.messages).catch(() => undefined);
+        }
       } else {
         enqueueRetry(candidateIds);
       }
@@ -3052,8 +3165,14 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     }
   }
 
-  async function emitVoidNoticesOnce(records: OrcaTeamMessageRecord[]): Promise<string[]> {
-    if (!deps.notifyVoidedMessages && !deps.dispatchHostNotice) return [];
+  async function emitVoidNoticesWithOutcome(records: OrcaTeamMessageRecord[]): Promise<{
+    notifiedIds: string[];
+    closedWithoutWakeIds: string[];
+    hadRetryableFailure: boolean;
+  }> {
+    if (!deps.notifyVoidedMessages && !deps.dispatchHostNotice) {
+      return { notifiedIds: [], closedWithoutWakeIds: [], hadRetryableFailure: false };
+    }
     const candidates = records.filter(
       (rec) =>
         rec.deliveryStatus === 'voided_disconnected'
@@ -3061,9 +3180,12 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         && !inFlightVoidNoticeIds.has(rec.id)
         && !pendingDeliveryConfirmations.has(rec.id),
     );
-    if (candidates.length === 0) return [];
+    if (candidates.length === 0) {
+      return { notifiedIds: [], closedWithoutWakeIds: [], hadRetryableFailure: false };
+    }
     const candidateIds = [...new Set(candidates.map((rec) => rec.id))];
     for (const id of candidateIds) inFlightVoidNoticeIds.add(id);
+    const failedTeams = new Set<string>();
     try {
       const fresh = await deps.store.inspectPeerQueueItems({
         messageIds: candidateIds,
@@ -3079,9 +3201,13 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
             && rec.voidNotifiedAt === null
             && !pendingDeliveryConfirmations.has(rec.id),
         );
-      if (verified.length === 0) return [];
+      if (verified.length === 0) {
+        return { notifiedIds: [], closedWithoutWakeIds: [], hadRetryableFailure: false };
+      }
 
       const deliveredRecords: OrcaTeamMessageRecord[] = [];
+      const markableIds: string[] = [];
+      const closedWithoutWakeIds: string[] = [];
       if (deps.dispatchHostNotice) {
         for (const rec of verified) {
           const reasonCode = rec.errorCode ?? 'LINK_DISCONNECTED';
@@ -3103,17 +3229,29 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
             });
             if (res.ok) {
               deliveredRecords.push(rec);
+              markableIds.push(rec.id);
+              if (res.skippedInactive) {
+                closedWithoutWakeIds.push(rec.id);
+              }
+            } else if (res.errorCode === 'DELIVERY_REMOVED') {
+              markableIds.push(rec.id);
+              closedWithoutWakeIds.push(rec.id);
+            } else {
+              failedTeams.add(rec.teamId);
             }
           } catch {
+            failedTeams.add(rec.teamId);
           }
         }
       } else {
         deliveredRecords.push(...verified);
+        for (const rec of verified) {
+          markableIds.push(rec.id);
+          closedWithoutWakeIds.push(rec.id);
+        }
       }
 
-      if (deliveredRecords.length === 0) return [];
-
-      if (deps.notifyVoidedMessages) {
+      if (deliveredRecords.length > 0 && deps.notifyVoidedMessages) {
         await deps.notifyVoidedMessages(
           deliveredRecords.map((rec) => ({
             teamId: rec.teamId,
@@ -3126,34 +3264,72 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         );
       }
 
-      const verifiedIds = deliveredRecords.map((rec) => rec.id);
-      await deps.store.markVoidNotified({
-        messageIds: verifiedIds,
-        now: now(),
-      });
-      return verifiedIds;
+      let markedIds: string[] = [];
+      if (markableIds.length > 0) {
+        try {
+          await deps.store.markVoidNotified({
+            messageIds: markableIds,
+            now: now(),
+          });
+          markedIds = markableIds;
+        } catch {
+          for (const rec of verified) {
+            if (markableIds.includes(rec.id)) failedTeams.add(rec.teamId);
+          }
+        }
+      }
+
+      if (failedTeams.size > 0 && deps.dispatchHostNotice) {
+        for (const teamId of failedTeams) {
+          if (!pendingVoidNoticeTeams.has(teamId)) {
+            pendingVoidNoticeTeams.set(teamId, 0);
+          }
+        }
+        scheduleHostBackgroundConvergence();
+      }
+      return {
+        notifiedIds: markedIds,
+        closedWithoutWakeIds,
+        hadRetryableFailure: failedTeams.size > 0,
+      };
     } catch {
-      return [];
+      if (deps.dispatchHostNotice) {
+        for (const rec of candidates) {
+          if (!pendingVoidNoticeTeams.has(rec.teamId)) {
+            pendingVoidNoticeTeams.set(rec.teamId, 0);
+          }
+        }
+        scheduleHostBackgroundConvergence();
+      }
+      return { notifiedIds: [], closedWithoutWakeIds: [], hadRetryableFailure: true };
     } finally {
       for (const id of candidateIds) inFlightVoidNoticeIds.delete(id);
     }
   }
 
-  async function flushPendingVoidNotices(params?: {
+  async function emitVoidNoticesOnce(records: OrcaTeamMessageRecord[]): Promise<string[]> {
+    const outcome = await emitVoidNoticesWithOutcome(records);
+    return outcome.notifiedIds;
+  }
+
+  async function flushPendingVoidNoticesWithOutcome(params?: {
     teamId?: string;
     limit?: number;
-  }): Promise<{ notifiedMessageIds: string[] }> {
+  }): Promise<{ notifiedMessageIds: string[]; hadRetryableFailure: boolean }> {
     if (!checkEnabled() || (!deps.notifyVoidedMessages && !deps.dispatchHostNotice)) {
-      return { notifiedMessageIds: [] };
+      return { notifiedMessageIds: [], hadRetryableFailure: false };
     }
-    await flushPendingDeliveryConfirmations();
     if (params?.limit !== undefined) {
       const pending = await deps.store.listPendingVoidNotices(params);
-      const notifiedMessageIds = await emitVoidNoticesOnce(pending);
-      return { notifiedMessageIds };
+      const outcome = await emitVoidNoticesWithOutcome(pending);
+      return {
+        notifiedMessageIds: outcome.notifiedIds,
+        hadRetryableFailure: outcome.hadRetryableFailure,
+      };
     }
     const PAGE_SIZE = 200;
     const notifiedMessageIds: string[] = [];
+    let hadRetryableFailure = false;
     let afterCursor: { createdAt: number; id: string } | undefined;
     for (;;) {
       const pending = await deps.store.listPendingVoidNotices({
@@ -3164,8 +3340,9 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       if (pending.length === 0) break;
       const last = pending[pending.length - 1]!;
       const nextCursor = { createdAt: last.createdAt, id: last.id };
-      const batchNotified = await emitVoidNoticesOnce(pending);
-      notifiedMessageIds.push(...batchNotified);
+      const outcome = await emitVoidNoticesWithOutcome(pending);
+      notifiedMessageIds.push(...outcome.notifiedIds);
+      if (outcome.hadRetryableFailure) hadRetryableFailure = true;
       if (pending.length < PAGE_SIZE) break;
       if (
         afterCursor
@@ -3176,7 +3353,228 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       }
       afterCursor = nextCursor;
     }
-    return { notifiedMessageIds };
+    return { notifiedMessageIds, hadRetryableFailure };
+  }
+
+  async function flushPendingVoidNotices(params?: {
+    teamId?: string;
+    limit?: number;
+  }): Promise<{ notifiedMessageIds: string[] }> {
+    if (!checkEnabled() || (!deps.notifyVoidedMessages && !deps.dispatchHostNotice)) {
+      return { notifiedMessageIds: [] };
+    }
+    await flushPendingDeliveryConfirmations();
+    const outcome = await flushPendingVoidNoticesWithOutcome(params);
+    return { notifiedMessageIds: outcome.notifiedMessageIds };
+  }
+
+  async function emitRemovedNoticesOnce(
+    records: OrcaTeamMessageRecord[],
+  ): Promise<{ notifiedIds: string[]; closedWithoutWakeIds: string[]; hadRetryableFailure: boolean }> {
+    if (!checkEnabled() || !deps.dispatchHostNotice) {
+      return { notifiedIds: [], closedWithoutWakeIds: [], hadRetryableFailure: false };
+    }
+    const candidates = records.filter(
+      (rec) =>
+        rec.channelKind === 'peer'
+        && rec.expectsReply
+        && rec.deliveryStatus === 'rejected'
+        && rec.errorCode === 'DELIVERY_REMOVED'
+        && rec.voidNotifiedAt === null
+        && !inFlightRemovedNoticeIds.has(rec.id)
+        && !pendingDeliveryConfirmations.has(rec.id),
+    );
+    if (candidates.length === 0) {
+      return { notifiedIds: [], closedWithoutWakeIds: [], hadRetryableFailure: false };
+    }
+    const candidateIds = [...new Set(candidates.map((rec) => rec.id))];
+    for (const id of candidateIds) inFlightRemovedNoticeIds.add(id);
+    const failedTeams = new Set<string>();
+    try {
+      const fresh = await deps.store.inspectPeerQueueItems({
+        messageIds: candidateIds,
+        voidStale: false,
+        now: now(),
+      });
+      const verified = fresh
+        .map((entry) => entry.message)
+        .filter(
+          (rec): rec is OrcaTeamMessageRecord =>
+            rec !== null
+            && rec.channelKind === 'peer'
+            && rec.expectsReply
+            && rec.deliveryStatus === 'rejected'
+            && rec.errorCode === 'DELIVERY_REMOVED'
+            && rec.voidNotifiedAt === null
+            && !pendingDeliveryConfirmations.has(rec.id),
+        );
+      if (verified.length === 0) {
+        return { notifiedIds: [], closedWithoutWakeIds: [], hadRetryableFailure: false };
+      }
+
+      const settledAssignmentsByKey = new Map<string, OrcaLeadAssignmentSettlementState>();
+      const assignmentLookupBySender = new Map<string, { teamId: string; senderSessionId: string; ids: Set<string> }>();
+      for (const rec of verified) {
+        if (!rec.assignmentId) continue;
+        const key = assignmentSettlementKey(rec.teamId, rec.senderSessionId, rec.assignmentId);
+        const mem = recordedAssignmentSettlements.get(key);
+        const storedOnRow = rec.references?.leadAssignmentSettlement;
+        const merged = mergeSettlementState(mem, storedOnRow);
+        if (merged) settledAssignmentsByKey.set(key, merged);
+        const senderKey = `${rec.teamId}::${rec.senderSessionId}`;
+        let group = assignmentLookupBySender.get(senderKey);
+        if (!group) {
+          group = { teamId: rec.teamId, senderSessionId: rec.senderSessionId, ids: new Set<string>() };
+          assignmentLookupBySender.set(senderKey, group);
+        }
+        group.ids.add(rec.assignmentId);
+      }
+      if (deps.store.getLeadAssignmentSettlements) {
+        for (const group of assignmentLookupBySender.values()) {
+          const storedMap = await deps.store
+            .getLeadAssignmentSettlements({
+              teamId: group.teamId,
+              senderSessionId: group.senderSessionId,
+              assignmentIds: [...group.ids],
+            })
+            .catch(() => ({} as Record<string, OrcaLeadAssignmentSettlementState>));
+          for (const [aid, stored] of Object.entries(storedMap)) {
+            const key = assignmentSettlementKey(group.teamId, group.senderSessionId, aid);
+            const merged = mergeSettlementState(settledAssignmentsByKey.get(key), stored);
+            if (merged) settledAssignmentsByKey.set(key, merged);
+          }
+        }
+      }
+
+      const handledIds: string[] = [];
+      const closedWithoutWakeIds: string[] = [];
+      for (const rec of verified) {
+        if (rec.assignmentId) {
+          const key = assignmentSettlementKey(rec.teamId, rec.senderSessionId, rec.assignmentId);
+          if (settledAssignmentsByKey.get(key) === 'settled') {
+            handledIds.push(rec.id);
+            closedWithoutWakeIds.push(rec.id);
+            continue;
+          }
+        }
+        const reasonCode = rec.errorCode ?? 'DELIVERY_REMOVED';
+        const reasonMessage = rec.errorMessage ?? 'Peer message was removed before delivery confirmation';
+        const rawContent =
+          `Peer message ${rec.id} to ${rec.recipientSessionId} was removed before delivery (${reasonCode}): ${reasonMessage}`;
+        const agentText =
+          `[Orca Host Notice (kind: peer_delivery_removed, message_id: ${rec.id}, recipient: ${rec.recipientSessionId}, reason: ${reasonCode}` +
+          `${rec.assignmentId ? `, assignment_id: ${rec.assignmentId}` : ''})]\n` +
+          `${rawContent}`;
+        try {
+          const res = await deliverHostNoticeOnce({
+            targetSessionId: rec.senderSessionId,
+            clientId: `orca-peer-removed:${rec.id}`,
+            rawContent,
+            agentText,
+            senderLabel: 'Orca Host',
+            context: `peer_removed_notice/${rec.id}`,
+          });
+          if (res.ok) {
+            handledIds.push(rec.id);
+            if (res.skippedInactive) {
+              closedWithoutWakeIds.push(rec.id);
+            }
+          } else if (res.errorCode === 'DELIVERY_REMOVED') {
+            handledIds.push(rec.id);
+            closedWithoutWakeIds.push(rec.id);
+          } else {
+            failedTeams.add(rec.teamId);
+          }
+        } catch {
+          failedTeams.add(rec.teamId);
+        }
+      }
+
+      let markedIds: string[] = [];
+      if (handledIds.length > 0) {
+        try {
+          const marked = await deps.store.markRemovedNotified({
+            messageIds: handledIds,
+            now: now(),
+          });
+          markedIds = marked.claimedIds;
+          const markedSet = new Set(markedIds);
+          for (const rec of verified) {
+            if (handledIds.includes(rec.id) && !markedSet.has(rec.id)) {
+              failedTeams.add(rec.teamId);
+            }
+          }
+        } catch {
+          for (const rec of verified) {
+            if (handledIds.includes(rec.id)) failedTeams.add(rec.teamId);
+          }
+        }
+      }
+
+      if (failedTeams.size > 0) {
+        for (const teamId of failedTeams) {
+          if (!pendingRemovedNoticeTeams.has(teamId)) {
+            pendingRemovedNoticeTeams.set(teamId, 0);
+          }
+        }
+        scheduleHostBackgroundConvergence();
+      }
+      return { notifiedIds: markedIds, closedWithoutWakeIds, hadRetryableFailure: failedTeams.size > 0 };
+    } catch {
+      for (const rec of candidates) {
+        if (!pendingRemovedNoticeTeams.has(rec.teamId)) {
+          pendingRemovedNoticeTeams.set(rec.teamId, 0);
+        }
+      }
+      scheduleHostBackgroundConvergence();
+      return { notifiedIds: [], closedWithoutWakeIds: [], hadRetryableFailure: true };
+    } finally {
+      for (const id of candidateIds) inFlightRemovedNoticeIds.delete(id);
+    }
+  }
+
+  async function flushPendingRemovedNotices(params?: {
+    teamId?: string;
+    limit?: number;
+  }): Promise<{ notifiedMessageIds: string[]; hadRetryableFailure: boolean }> {
+    if (!checkEnabled() || !deps.dispatchHostNotice) {
+      return { notifiedMessageIds: [], hadRetryableFailure: false };
+    }
+    if (params?.limit !== undefined) {
+      const pending = await deps.store.listPendingRemovedNotices(params);
+      const outcome = await emitRemovedNoticesOnce(pending);
+      return {
+        notifiedMessageIds: outcome.notifiedIds,
+        hadRetryableFailure: outcome.hadRetryableFailure,
+      };
+    }
+    const PAGE_SIZE = 200;
+    const notifiedMessageIds: string[] = [];
+    let hadRetryableFailure = false;
+    let afterCursor: { createdAt: number; id: string } | undefined;
+    for (;;) {
+      const pending = await deps.store.listPendingRemovedNotices({
+        ...(params?.teamId ? { teamId: params.teamId } : {}),
+        limit: PAGE_SIZE,
+        ...(afterCursor ? { afterCursor } : {}),
+      });
+      if (pending.length === 0) break;
+      const last = pending[pending.length - 1]!;
+      const nextCursor = { createdAt: last.createdAt, id: last.id };
+      const outcome = await emitRemovedNoticesOnce(pending);
+      notifiedMessageIds.push(...outcome.notifiedIds);
+      if (outcome.hadRetryableFailure) hadRetryableFailure = true;
+      if (pending.length < PAGE_SIZE) break;
+      if (
+        afterCursor
+        && afterCursor.createdAt === nextCursor.createdAt
+        && afterCursor.id === nextCursor.id
+      ) {
+        break;
+      }
+      afterCursor = nextCursor;
+    }
+    return { notifiedMessageIds, hadRetryableFailure };
   }
 
   async function emitPendingReviewNoticesForTeam(
@@ -3494,6 +3892,9 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       discardFromCoordinator(msg.recipientSessionId, msg.id);
     }
     await emitVoidNoticesOnce(voidedMessages);
+    if (res.reconciledRemovedMessages?.length) {
+      await emitRemovedNoticesOnce(res.reconciledRemovedMessages).catch(() => undefined);
+    }
     return {
       ok: true as const,
       links: res.links ?? [],
@@ -3830,6 +4231,13 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
           && (finalMsg.deliveryStatus === 'accepted' || finalMsg.deliveryStatus === 'queued')
         ) {
           await emitReviewNoticesWithRetry(senderCtx.teamId, { onlyCorrectionId: finalMsg.id });
+        }
+        if (finalMsg.expectsReply && finalMsg.assignmentId) {
+          const cancelledSet = cancelledWaitingAssignmentsBySender.get(finalMsg.senderSessionId);
+          if (cancelledSet) {
+            cancelledSet.delete(finalMsg.assignmentId);
+            if (cancelledSet.size === 0) cancelledWaitingAssignmentsBySender.delete(finalMsg.senderSessionId);
+          }
         }
         return {
           ok: true as const,
@@ -4476,7 +4884,20 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       coordinator.remove(params.targetSessionId, params.messageId);
       await coordinator.awaitLatestSnapshotPersistence(params.targetSessionId);
       await deps.awaitQueuePersistence?.(params.targetSessionId);
-      return { ok: true as const, message: res.message! };
+      const cancelledMsg = res.message!;
+      if (
+        cancelledMsg.expectsReply
+        && cancelledMsg.assignmentId
+        && cancelledMsg.senderSessionId === params.callerSessionId
+      ) {
+        let cancelledSet = cancelledWaitingAssignmentsBySender.get(params.callerSessionId);
+        if (!cancelledSet) {
+          cancelledSet = new Set();
+          cancelledWaitingAssignmentsBySender.set(params.callerSessionId, cancelledSet);
+        }
+        cancelledSet.add(cancelledMsg.assignmentId);
+      }
+      return { ok: true as const, message: cancelledMsg };
     } finally {
       try {
         coordinator.setEditLock(params.targetSessionId, params.messageId, false, { editLockId });
@@ -4785,6 +5206,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       discardFromCoordinator(msg.recipientSessionId, msg.id);
     }
     await emitVoidNoticesOnce(voidedMessages);
+    await flushPendingRemovedNotices({ teamId }).catch(() => undefined);
     if (deps.dispatchHostNotice) {
       const graphData = await deps.store.listTeamPeerGraph({ teamId, mode: 'wait' }).catch(() => null);
       if (graphData) {
@@ -5076,6 +5498,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         resumedLeadAssignmentIds: [],
         waitingLeadAssignmentIds: [],
         uncertainLeadAssignmentIds: [],
+        selfCancelledLeadAssignmentIds: [],
         suppressedReaskQuestionIds: [],
         notifiedMissingReplyQuestionIds: [],
         notifiedMutualWaitKeys: [],
@@ -5091,6 +5514,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         resumedLeadAssignmentIds: [],
         waitingLeadAssignmentIds: [],
         uncertainLeadAssignmentIds: [],
+        selfCancelledLeadAssignmentIds: [],
         suppressedReaskQuestionIds: [],
         notifiedMissingReplyQuestionIds: [],
         notifiedMutualWaitKeys: [],
@@ -5120,7 +5544,9 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       }
     }
     const excludeNoticeClientIds: string[] = [];
-    const liveActive = deps.getCoordinator()?.getActiveTurnDeliveredInputs(params.sessionId) ?? null;
+    const liveActive = isSessionCurrentlyWorking(params.sessionId)
+      ? (deps.getCoordinator()?.getActiveTurnDeliveredInputs(params.sessionId) ?? null)
+      : null;
     if (liveActive && liveActive.inputs.length > 0) {
       for (const entry of liveActive.inputs) {
         if (entry.clientId && turnClientIds.has(entry.clientId)) continue;
@@ -5146,6 +5572,14 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
             includeMessageIds.push(...nextTurnNoticeIds);
           }
         }
+      }
+    }
+    const pendingQueueForEval = deps.getCoordinator()?.getQueueControlSnapshot(params.sessionId).pendingQueue ?? [];
+    for (const queued of pendingQueueForEval) {
+      if (!queued.clientId || turnClientIds.has(queued.clientId)) continue;
+      const queuedNoticeIds = parseNoticeQuestionIds(queued.clientId, ALL_WAIT_NOTICE_PREFIXES);
+      if (queuedNoticeIds.length > 0) {
+        includeMessageIds.push(...queuedNoticeIds);
       }
     }
 
@@ -5242,10 +5676,52 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         && msg.expectsReply
         && msg.senderSessionId === params.sessionId,
     );
+    const unnotifiedRemovedOutgoing = outgoingRequests.filter(
+      (q) =>
+        q.deliveryStatus === 'rejected'
+        && q.errorCode === 'DELIVERY_REMOVED'
+        && q.voidNotifiedAt === null
+        && !deliveredNoticeQuestionIds.has(q.id)
+        && !deliveredNoticeQuestionIds.has(graph.canonicalId(q.id)),
+    );
+    const unnotifiedVoidOutgoing = outgoingRequests.filter(
+      (q) =>
+        q.deliveryStatus === 'voided_disconnected'
+        && q.voidNotifiedAt === null
+        && !deliveredNoticeQuestionIds.has(q.id)
+        && !deliveredNoticeQuestionIds.has(graph.canonicalId(q.id)),
+    );
+    const justClosedWithoutWakeIds = new Set<string>();
+    if (unnotifiedRemovedOutgoing.length > 0 && checkEnabled() && deps.dispatchHostNotice) {
+      const removedEmit = await emitRemovedNoticesOnce(unnotifiedRemovedOutgoing).catch(() => ({
+        notifiedIds: [] as string[],
+        closedWithoutWakeIds: [] as string[],
+        hadRetryableFailure: true,
+      }));
+      for (const id of removedEmit.closedWithoutWakeIds) {
+        justClosedWithoutWakeIds.add(id);
+      }
+    }
+    if (unnotifiedVoidOutgoing.length > 0 && checkEnabled() && deps.dispatchHostNotice) {
+      const voidEmit = await emitVoidNoticesWithOutcome(unnotifiedVoidOutgoing).catch(() => ({
+        notifiedIds: [] as string[],
+        closedWithoutWakeIds: [] as string[],
+        hadRetryableFailure: true,
+      }));
+      for (const id of voidEmit.closedWithoutWakeIds) {
+        justClosedWithoutWakeIds.add(id);
+      }
+    }
     const hasActiveDownstreamWait = (excludePeerSessionId?: string): boolean => {
       for (const q of outgoingRequests) {
         if (excludePeerSessionId && q.recipientSessionId === excludePeerSessionId) continue;
-        const wait = graph.classifyOutgoingWait(q, deliveredInputPeerIds, deliveredNoticeQuestionIds, params.sessionId);
+        const wait = graph.classifyOutgoingWait(
+          q,
+          deliveredInputPeerIds,
+          deliveredNoticeQuestionIds,
+          params.sessionId,
+          justClosedWithoutWakeIds,
+        );
         if (wait === 'reply_queued' || wait === 'request_uncertain' || wait === 'reply_uncertain') {
           return true;
         }
@@ -5268,7 +5744,13 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     };
 
     for (const q of outgoingRequests) {
-      const wait = graph.classifyOutgoingWait(q, deliveredInputPeerIds, deliveredNoticeQuestionIds, params.sessionId);
+      const wait = graph.classifyOutgoingWait(
+        q,
+        deliveredInputPeerIds,
+        deliveredNoticeQuestionIds,
+        params.sessionId,
+        justClosedWithoutWakeIds,
+      );
       const bucket = q.assignmentId ?? '__default__';
       if (wait === 'reply_queued') {
         suppressedReaskSet.add(q.id);
@@ -5453,12 +5935,14 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       }
     }
 
+    const selfCancelledLeadAssignmentIds = [...(cancelledWaitingAssignmentsBySender.get(params.sessionId) ?? [])];
     return {
       enabled: true,
       enteredLeadAssignmentIds: [...enteredLeadSet],
       resumedLeadAssignmentIds: [...resumedLeadSet],
       waitingLeadAssignmentIds: [...waitingLeadSet],
       uncertainLeadAssignmentIds: [...uncertainLeadSet],
+      selfCancelledLeadAssignmentIds,
       suppressedReaskQuestionIds: [...suppressedReaskSet],
       notifiedMissingReplyQuestionIds,
       notifiedMutualWaitKeys,
@@ -5491,8 +5975,16 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         )
       : recordedAssignmentSettlements.get(key);
     if (hasSettlementWrite) {
-      if (nextMem) recordedAssignmentSettlements.set(key, nextMem);
-      else recordedAssignmentSettlements.delete(key);
+      if (nextMem) {
+        recordedAssignmentSettlements.set(key, nextMem);
+        const cancelledSet = cancelledWaitingAssignmentsBySender.get(params.sessionId);
+        if (cancelledSet) {
+          cancelledSet.delete(assignmentId);
+          if (cancelledSet.size === 0) cancelledWaitingAssignmentsBySender.delete(params.sessionId);
+        }
+      } else {
+        recordedAssignmentSettlements.delete(key);
+      }
       if (params.settlement === null && params.onlyIfCurrent === 'error_settled' && !nextMem) {
         recordedAssignmentReportCoverage.delete(key);
       }
@@ -5726,6 +6218,12 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
 
       const voidRes = await flushPendingVoidNotices({ teamId }).catch(() => ({ notifiedMessageIds: [] }));
       notifiedVoidMessageIds.push(...voidRes.notifiedMessageIds);
+
+      const removedRes = await flushPendingRemovedNotices({ teamId }).catch(() => ({
+        notifiedMessageIds: [],
+        hadRetryableFailure: true,
+      }));
+      notifiedWaitKeys.push(...removedRes.notifiedMessageIds);
 
       if (coordinator) {
         for (const worker of localWorkers) {

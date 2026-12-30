@@ -280,9 +280,11 @@ export function isUncertainIsolatedQueueItem(
 }
 
 export const ORCA_PEER_CLOSURE_NOTICE_PREFIXES = [
+  'orca-peer-void:',
   'orca-peer-noreply:',
   'orca-peer-archived:',
   'orca-peer-hotoff:',
+  'orca-peer-removed:',
 ] as const;
 
 export const ORCA_PEER_HOST_NOTICE_PREFIXES = [
@@ -290,6 +292,7 @@ export const ORCA_PEER_HOST_NOTICE_PREFIXES = [
   'orca-peer-noreply:',
   'orca-peer-archived:',
   'orca-peer-hotoff:',
+  'orca-peer-removed:',
   'orca-peer-mutual:',
 ] as const;
 
