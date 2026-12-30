@@ -43,6 +43,8 @@
     "deny": "拒",
     "denyAccessibility": "拒此權柄之請",
     "alwaysAllow": "本差事常許",
+    "sessionAllowScope": "本差事常許之範圍：{{scope}}",
+    "sessionAllowScopeSeparator": "、",
     "alwaysAllowAccessibility": "本差事常許權柄之請",
     "alwaysAllowConfirm": "確許本差事",
     "alwaysAllowForgePlugin": "恆許",
@@ -170,7 +172,23 @@
     "jumpToSourceContext": "尋原處",
     "followedUpBelow": "下方已補答",
     "followUpSending": "方遣補答…",
-    "addFollowUp": "續補"
+    "addFollowUp": "續補",
+    "restoredTitle": "重啟前之問 · {{count}}",
+    "restoredAskedAt": "問於 {{time}}",
+    "restoredStale": "此問已處置或已失效",
+    "restoredVerifyFailed": "暫未核得，請再試",
+    "restoredSendFailed": "補答未發，請再試",
+    "restoredSendUnconfirmed": "未得回音，可再試",
+    "restoredExpand": "展重啟前之問",
+    "restoredCollapse": "收重啟前之問",
+    "restoredDismiss": "勿復提醒",
+    "restoredDismissHint": "不致書於任務，卡仍存於言錄",
+    "restoredFollowUpDisclaimer": "重啟前之問，既呈則由任務自斷其可否。",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "前一",
+    "restoredNext": "後一",
+    "restoredLoadFailed": "此問暫不可讀",
+    "restoredRetry": "再試"
   },
   "kinds": {
     "permission": {
@@ -370,7 +388,7 @@
       "expired": "候之過久，代書已終。"
     },
     "failure": {
-      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
+      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
       "target_gone": "目標之窗已闔。",
       "unreadable": "此介面不可讀。可於主機之上徑自竟之，再交還 Agent。",
       "action_failed": "方才之舉未生效，請察介面後再試。",
@@ -481,11 +499,19 @@
       "submitting": "方呈"
     },
     "permission": {
+      "fileCount": "凡 {{total}} 文件：",
+      "fileAdd": "增",
+      "fileUpdate": "改",
+      "fileDelete": "刪",
+      "hiddenFiles": "尚有 {{hidden}} 文件未列",
+      "hiddenCharacters": "尚有 {{hidden}} 字未示",
       "titleStdin": "可向終端輸入乎？",
       "titleMcpUrl": "應 {{server}} 之請",
       "highRiskTitle": "高險之授權須再確認",
       "highRiskDetail": "先核指令內容，再點一次以確認許之；未有把握則拒之。",
       "sessionAllowTitle": "可唯許一次，亦可本差事常許",
+      "scopeEditFolder": "改「{{path}}」內之文件",
+      "scopeAccessFolder": "取用「{{path}}」內之文件（改動循現行權限）",
       "allowTitle": "許之，則機上續行",
       "tool": "工具：{{tool}}",
       "title": "許用 {{tool}} 乎？",

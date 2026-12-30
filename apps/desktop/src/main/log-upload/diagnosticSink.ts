@@ -8,6 +8,8 @@ import {
   type StructuredDiagnosticEventInput,
   type TurnErrorInput,
 } from '@cindy/maker-shared/diagnostic-events';
+import type { AgentNetDialEvidence } from '../device-link/agentNetDialEvidence.js';
+import { agentNetMediaFailureReason } from '../device-link/agentNetMediaFailure.js';
 
 const ERROR_CODES = {
   DEVICE_OFFLINE: true,
@@ -80,7 +82,50 @@ function channelDenialCause(channel: string, message?: string): string {
   }
 }
 
+const PEER_UNREACHABLE_CAUSE = 'PEER_UNREACHABLE';
+
+function notConnectedCause(message?: string): string {
+  switch (message?.replace(/^\[DEVICE_LINK_NOT_CONNECTED\] /, '')) {
+    case 'peer is listed online but could not be reached yet': return PEER_UNREACHABLE_CAUSE;
+    case 'not connected to relay':
+    case 'no active connection':
+    case 'relay connection lost': return 'LOCAL_LINK_DOWN';
+    default: return 'OTHER';
+  }
+}
+
+const DIAL_FAILURE_REASONS = new Set([
+  'NATIVE_CONNECT_TIMEOUT', 'NATIVE_CONNECTION_CLOSED', 'NATIVE_TRANSPORT_CLOSED',
+  'NATIVE_PEER_ADDRESS_LIMIT', 'INVALID_NATIVE_PEER', 'PEER_ADDRESS_MISMATCH', 'UNAUTHORIZED_PEER', 'RELAY_REPLACED',
+  'CONNECTION_LIMIT', 'PEER_NOT_ADMITTED', 'CONNECT_FAILED', 'STREAM_LIMIT',
+  'INVALID_ADDRESS', 'INVALID_PEER_LIST', 'INVALID_RELAY_ID', 'DUPLICATE_PEER',
+  'NATIVE_ENGINE_FAILURE', 'INVALID_NATIVE_COMMAND', 'AGENT_NET_NATIVE_COMMAND_FAILED', 'AGENT_NET_ENGINE_CLOSED',
+  'HANDSHAKE_TIMEOUT', 'CONNECTION_CLOSED', 'DIAL_FAILED',
+]);
+const DIAL_RELAY_STATES = { down: 'relay-down', udp: 'relay-udp', websocket: 'relay-websocket' } as const;
+const DIAL_ATTEMPT_FLOORS = [100, 20, 5, 1] as const;
+
+function dialFailurePhase(dial: AgentNetDialEvidence | null | undefined): string {
+  if (!dial) return 'unknown';
+  if (dial.reason === null) return 'NO_RECENT_DIAL_FAILURE';
+  return DIAL_FAILURE_REASONS.has(dial.reason) ? dial.reason : 'OTHER';
+}
+
+function dialMeta(dial: AgentNetDialEvidence | null | undefined): Record<string, string | number> {
+  const relay = dial?.relay;
+  const linked = dial?.otherPeerLinked;
+  const attempt = dial?.attempt;
+  const floor = typeof attempt === 'number' ? DIAL_ATTEMPT_FLOORS.find((value) => attempt >= value) : undefined;
+  return {
+    phase: dialFailurePhase(dial),
+    disposition: relay && Object.hasOwn(DIAL_RELAY_STATES, relay) ? DIAL_RELAY_STATES[relay] : 'unknown',
+    connection: linked === true ? 'other-peer-linked' : linked === false ? 'no-other-peer-linked' : 'unknown',
+    ...(floor === undefined ? {} : { attempt: floor }),
+  };
+}
+
 function syncFailureCause(code: string, channel: string, rawError?: string): string | undefined {
+  if (code === 'NOT_CONNECTED' || code === 'MAPPED_NOT_CONNECTED') return notConnectedCause(rawError);
   if (code === 'CHANNEL_NOT_ALLOWED') return channelDenialCause(channel, rawError);
   if (code !== 'IPC_ERROR') return undefined;
   const text = rawError ?? '';
@@ -116,6 +161,7 @@ export function recordSyncDiagnostic(input: {
   code: string;
   rawError?: string;
   peerId?: string;
+  dial?: AgentNetDialEvidence | null;
 }): void {
   if (!recorder) return;
   const code = classifySyncErrorCode(input.rawError, input.code === 'MAPPED_NOT_CONNECTED' ? 'NOT_CONNECTED' : input.code);
@@ -133,6 +179,7 @@ export function recordSyncDiagnostic(input: {
     meta: {
       service: 'device-link', action: input.operation, channel: input.channel, source: 'main',
       ...(input.kind ? { kind: input.kind } : {}), ...(reason ? { reason } : {}), ...(cause ? { code: cause } : {}),
+      ...(cause === PEER_UNREACHABLE_CAUSE ? dialMeta(input.dial) : {}),
     },
   });
 }
@@ -161,6 +208,8 @@ export function recordTurnDiagnostic(input: TurnDiagnosticInput): void {
 const MEDIA_UPLOAD_REASON_CODES = new Set([
   'UPLOAD_CANCELLED', 'FILE_PEER_CANCELLED', 'FILE_PEER_CHANGED', 'MEDIA_SOURCE_CHANGED',
   'AGENT_NET_MEDIA_TARGET_CHANGED', 'REMOTE_FILE_TOO_LARGE', 'INVALID_FILE_SIZE_LIMIT',
+  'AGENT_NET_MEDIA_PEER_UNAVAILABLE', 'AGENT_NET_ENCRYPTED_MEDIA_TARGET_REQUIRED', 'AGENT_NET_ENCRYPTED_MEDIA_REQUIRED',
+  'DEVICE_OFFLINE', 'DEVICE_LINK_DEVICE_OFFLINE', 'FILE_PEER_UNAVAILABLE',
   'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'EBUSY',
 ]);
 
@@ -181,6 +230,8 @@ function mediaUploadFailureReason(error: unknown, cancelledBy: MediaUploadCancel
   try {
     if (cancelledBy && Object.hasOwn(MEDIA_UPLOAD_CANCEL_REASONS, cancelledBy)) return MEDIA_UPLOAD_CANCEL_REASONS[cancelledBy];
     if (!error || typeof error !== 'object') return 'OTHER';
+    const peerReason = agentNetMediaFailureReason(error);
+    if (peerReason) return peerReason;
     const { code, message, name } = error as { code?: unknown; message?: unknown; name?: unknown };
     for (const token of [code, message]) {
       if (typeof token === 'string' && MEDIA_UPLOAD_REASON_CODES.has(token)) return token;

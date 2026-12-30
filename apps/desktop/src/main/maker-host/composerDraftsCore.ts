@@ -519,7 +519,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   async function cleanupSupersededMaterialized(
     attachment: ComposerDraftAttachment | undefined,
   ): Promise<void> {
-    if (!attachment || !deps.cleanupMaterializedAttachment) return;
+    if (!attachment || attachment.stagedPathShared === true || !deps.cleanupMaterializedAttachment) return;
     try {
       await deps.cleanupMaterializedAttachment(attachment);
     } catch (err) {
@@ -543,10 +543,22 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         if (att.stagedPath) activeStagedPaths.add(att.stagedPath);
       }
     }
+    const sharedStagedPaths = new Set<string>();
+    for (const att of candidates) {
+      if (att.stagedPath && att.stagedPathShared === true) {
+        sharedStagedPaths.add(att.stagedPath);
+      }
+    }
     const seen = new Set<string>();
     for (const att of candidates) {
       if (!isScopeCurrent(target)) return;
-      if (!att.stagedPath || activeStagedPaths.has(att.stagedPath) || seen.has(att.stagedPath)) {
+      if (
+        !att.stagedPath ||
+        att.stagedPathShared === true ||
+        sharedStagedPaths.has(att.stagedPath) ||
+        activeStagedPaths.has(att.stagedPath) ||
+        seen.has(att.stagedPath)
+      ) {
         continue;
       }
       seen.add(att.stagedPath);
@@ -887,6 +899,8 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       ...(mediaUrl ? { mediaUrl } : {}),
       ...(stagedPath ? { stagedPath } : {}),
       ...(input.originalName ? { originalName: input.originalName } : {}),
+      ...(input.cacheUrlShared ? { cacheUrlShared: true as const } : {}),
+      ...(input.stagedPathShared ? { stagedPathShared: true as const } : {}),
       addedAt: input.addedAt ?? timestamp,
       ...(sourceDeviceId ? { sourceDeviceId } : {}),
     };

@@ -8,8 +8,11 @@ export function parseMailDate(text: string): Date | undefined {
     const month = MONTHS.indexOf(match[2].toLowerCase());
     const named = match[10] ? NAMED_ZONES[match[10].toLowerCase()] : undefined;
     if (month >= 0 && !(match[10] && named === undefined)) {
+      const year = Number(match[3]);
+      const day = Number(match[1]);
+      if (day < 1 || day > new Date(Date.UTC(year, month + 1, 0)).getUTCDate()) return undefined;
       const offset = match[7] ? (match[7] === '-' ? -1 : 1) * (Number(match[8]) * 60 + Number(match[9])) : (named ?? 0) * 60;
-      const date = new Date(Date.UTC(Number(match[3]), month, Number(match[1]), Number(match[4]), Number(match[5]), Number(match[6] || 0)) - offset * 60_000);
+      const date = new Date(Date.UTC(year, month, day, Number(match[4]), Number(match[5]), Number(match[6] || 0)) - offset * 60_000);
       if (!Number.isNaN(date.getTime())) return date;
     }
   }

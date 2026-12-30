@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
-import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
+import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler, withWechatDeliveryNotice } from './_shared.js';
 import { classifySchedulerError } from './errors.js';
 import { deviceScope, isLocalDevice, remoteUnsupported, runOnDevice } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
@@ -486,12 +486,7 @@ export function registerScheduleCreateTool(
         const withWarning = groupAuthorization === 'confirm' || (created.groupDelivery && !groupAuthorization)
           ? { ...saved, groupNeedsConfirmation: true, groupDeliveryNotice: '计划已创建，发到群聊前仍需确认。请在执行电脑的自动化列表打开此计划，核对群和发送身份。' }
           : saved;
-        const sessionContext = getSessionContext?.();
-        const callerSessionId = sessionContext?.sessionId;
-        const boundToCurrentSession = Boolean(callerSessionId && input.targetSessionId === callerSessionId);
-        const withWechatNotice = boundToCurrentSession && sessionContext?.vendorOptions?.source === 'wechat'
-          ? { ...withWarning, wechatDeliveryNotice: '此计划绑定当前会话，触发后只在应用内回复，未配置自动回发微信。请在向用户确认时说明这一点：执行成功不能证明微信送达。' }
-          : withWarning;
+        const withWechatNotice = withWechatDeliveryNotice(withWarning, deps, getSessionContext?.(), input.targetSessionId);
         if (!provisioned) return withWechatNotice;
         return {
           ...withWechatNotice,

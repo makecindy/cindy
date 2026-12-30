@@ -153,12 +153,15 @@ import { clearWorktreeRepoCache } from '@/session/worktreeRepoCache';
 import { clearProjectIconDiskCache } from '@/session/projectIconDiskCacheExpo';
 import { clearAllMobileOfflineInboxIntents } from '@/session/offlineInboxIntents';
 import { clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent, invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, invalidateMobileAuthOwnerForSwitch, rememberMobileAccessToken, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { updateCredentialAccessToken } from '@/remote-desktop/credentialIdentity';
 import { clearMobileChatHistoryStore } from '@/chat/chatHistoryStore';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { clearCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { clearAllMobileDurableOutbox } from '@/session/mobileDurableOutbox';
+import { clearComposerDrafts } from '@/session/composerDraftStore';
+import { clearSyncedComposerDrafts } from '@/session/syncedComposerDraftStore';
 import { clearPersistedMessageReadingPositions } from '@/session/messageReadingPosition';
 import { clearAllMobileVoiceCredentials } from '@/session/mobileVoiceCredentialStore';
 import { clearMobileSpeakerFilterForAccount, retryPendingMobileSpeakerFilterCleanup } from '@/session/mobileSpeakerFilterStorage';
@@ -864,6 +867,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         : null;
       setDeferredSessionRecovery(false);
       setMobileAuthOwner(next?.id, activeAuthRealmRef.current);
+      rememberMobileAccessToken(accessTokenRef.current);
       userRef.current = next;
       setUser(next);
       if (!next || next.membershipKind !== 'org') {
@@ -3226,6 +3230,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearCachedSessionMessages().catch(() => undefined),
         clearMobileChatHistoryStore().catch(() => undefined),
         clearHistoryDisk(),
+        clearAllMobileDurableOutbox().catch(() => undefined),
+        clearComposerDrafts().catch(() => undefined),
+        clearSyncedComposerDrafts().catch(() => undefined),
         clearPersistedMessageReadingPositions().catch(() => undefined),
         clearRemoteResourceCache().catch(() => undefined),
         clearPersistedDeviceDirectoryCache().catch(() => undefined),
@@ -3632,7 +3639,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           nativeGuard();
           if (!(error instanceof ApiError) || error.status !== 401) throw error;
           if (error.code === 'ACCOUNT_UNAVAILABLE') {
-            if (userRef.current) {
+            if (userRef.current && !nativeOwner.switching) {
               await terminateSession('ACCOUNT_UNAVAILABLE');
             }
             throw error;
@@ -3651,7 +3658,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               retryError.status === 401 &&
               retryError.code === 'ACCOUNT_UNAVAILABLE'
             ) {
-              if (userRef.current) {
+              if (userRef.current && !nativeOwner.switching) {
                 await terminateSession('ACCOUNT_UNAVAILABLE');
               }
             }

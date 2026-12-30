@@ -6,6 +6,11 @@ import {
   configureMediaInvocationRuntime,
   type MediaInvocationRuntime,
 } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
+import {
+  authorizeLocalMediaPath,
+  verifyContainedRegularFile,
+} from '../../../desktop/src/main/cindy-media/localPathAccessCore.js';
+import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
 import { downloadMediaResultWith, MediaDownloadError } from '../../../desktop/src/main/cindy-media/mediaDownloadCore.js';
 import { createVideoTaskContent } from '../../../desktop/src/main/cindy-media/videoTaskContentCore.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -35,6 +40,7 @@ import type { MoneyCurrency } from '../../../desktop/src/shared/regionalMoney.js
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
 import { notifyHostScheduleChanged } from './schedule-changed.js';
+import { createHostSvgPreviewRenderer } from './svg-preview.js';
 import { createHostImageMediaGate, type HostImageMediaGate } from './wave4/hostImageMediaCore.js';
 
 export interface HostMediaInvocationPorts {
@@ -106,6 +112,8 @@ function createHostMediaBilling(ports: HostMediaInvocationPorts): HostMediaBilli
 export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPorts): HostImageMediaGate {
   const billing = createHostMediaBilling(ports);
   installedBilling = billing;
+  const localImageCache = createImageCacheStore(getUserDataDir);
+  const videoHosts = reservedVideoHosts(getUserDataDir);
   configureMediaModelServerAccess({
     serverApiFetch: (path, options) => ports.serverApi(path, options),
     ServerApiError,
@@ -146,8 +154,24 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
     },
     blobStore: hostBlobStore,
     imageCache: { resolveSafe: () => unsupported('Host image generation does not read cached local images') },
-    videoCache: { resolveSafe: createReservedMediaResolver('xdt-video', reservedVideoHosts(() => getUserDataDir()), RESERVED_VIDEO_MIME_BY_EXT) },
+    videoCache: { resolveSafe: createReservedMediaResolver('xdt-video', videoHosts, RESERVED_VIDEO_MIME_BY_EXT) },
+    localPathAccess: {
+      authorize: (input, db) => authorizeLocalMediaPath(input, db),
+      resolveImageCache: url => localImageCache.resolveSafe(url),
+      parseSessionImageUrl: url => localImageCache.parseSessionImageUrl(url),
+      isReservedImageUrl: url => localImageCache.isReservedImageUrl(url),
+      verifyContainedFile: (absPath, kind, url) => {
+        const rootDir =
+          kind === 'blob'
+            ? hostBlobStore.getBlobsRoot()
+            : kind === 'image-cache'
+              ? localImageCache.resolveRootForUrl(url)
+              : videoHosts['lizi-art-media-videos']();
+        return verifyContainedRegularFile(absPath, rootDir, getUserDataDir());
+      },
+    },
     ingestMedia: (...args) => hostMediaIngest.ingestMedia(...args),
+    renderSvgPreview: createHostSvgPreviewRenderer(),
     downloadMediaResult: input => downloadMediaResultWith(hostOutbound.guardedOutboundFetch, input),
     videoTaskContent: createVideoTaskContent((url, init) => hostOutbound.outboundFetch(url, init)),
     prepareGatewayMediaBilling: input => billing(input),

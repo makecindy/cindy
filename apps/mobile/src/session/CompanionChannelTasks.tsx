@@ -1,11 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
+import { isTeammateChannelTask } from '@cindy/maker-shared/live-task-priority';
+import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { lineHeight, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
+import { useRemoteHomeSessions } from './remoteSessionStore';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
+import type { RemoteSession } from './types';
 
 type Result<T> = { result?: { ok: boolean; value?: T } };
 type Connection = { id: string; botId: string; channel: string; service?: string; identity?: { username?: string | null } };
@@ -25,27 +29,80 @@ function requiresHostUpgrade(error: unknown): boolean {
   return code === 'UNSUPPORTED_CAPABILITY' || code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED';
 }
 
+function formatChannelPlatform(channel: string, t: (key: string, opts?: Record<string, unknown>) => string): string {
+  const normalized = channel.trim().toLowerCase();
+  if (normalized === 'slack') return 'Slack';
+  if (normalized === 'imessage') return 'iMessage';
+  if (normalized === 'x') return 'X';
+  if (!normalized || normalized === 'other') return t('devices.companionProfile.channels');
+  return t(`devices.companionProfile.channelPlatforms.${normalized}`, { defaultValue: channel });
+}
+
 export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onOpenTask }: {
   deviceId: string; deviceName: string; botId: string; online: boolean; onOpenTask(id: string): void;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const homeSessions = useRemoteHomeSessions();
   const caps = useRemoteCompanionQuery<Result<{ ops: string[] }>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('caps'), { enabled: online });
   const supported = caps.value?.result?.ok && ['channels.im.list', 'channels.im.listLanes'].every(op => caps.value?.result?.value?.ops?.includes(op));
   const connections = useRemoteCompanionQuery<Result<{ connections: Connection[] }>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('channels.im.list', botId), { enabled: online && !!supported });
-  const lanes = useRemoteCompanionQuery<Result<{ lanes: Lane[] }>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('channels.im.listLanes', botId, { id: expanded }), { enabled: online && !!supported && !!expanded });
-  const rows = connections.value?.result?.value?.connections?.filter(row => row.botId === botId) ?? [];
+  const rows = useMemo(
+    () => connections.value?.result?.value?.connections?.filter(row => row.botId === botId) ?? [],
+    [botId, connections.value],
+  );
+  const expandedConnection = rows.find(row => row.id === expanded) ?? null;
+  const lanes = useRemoteCompanionQuery<Result<{ lanes: Lane[] }>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('channels.im.listLanes', botId, { id: expanded }), { enabled: online && !!supported && !!expandedConnection });
+
+  useEffect(() => {
+    setExpanded(null);
+  }, [botId, deviceId]);
+
+  const channelSessionsByPlatform = useMemo(() => {
+    const grouped = new Map<string, RemoteSession[]>();
+    const matched = homeSessions
+      .filter(session =>
+        (session.deviceLinkDeviceId === deviceId || session.canonicalDeviceId === deviceId)
+        && session.status === 'active'
+        && isTeammateChannelTask(session)
+        && session.companion?.id === botId,
+      )
+      .sort((a, b) => Date.parse(getSessionListActivityAt(b) ?? '') - Date.parse(getSessionListActivityAt(a) ?? ''));
+    for (const session of matched) {
+      const key = session.companion?.channel?.trim().toLowerCase() || 'other';
+      const bucket = grouped.get(key);
+      if (bucket) bucket.push(session);
+      else grouped.set(key, [session]);
+    }
+    return grouped;
+  }, [botId, deviceId, homeSessions]);
+
+  const connectionPlatforms = useMemo(
+    () => new Set(rows.map(row => row.channel.trim().toLowerCase())),
+    [rows],
+  );
+
+  const standaloneGroups = useMemo(
+    () => [...channelSessionsByPlatform.entries()]
+      .filter(([channel]) => !connectionPlatforms.has(channel))
+      .map(([channel, sessions]) => ({ id: `channel:${channel}`, channel, sessions })),
+    [channelSessionsByPlatform, connectionPlatforms],
+  );
+
   const unsupported = caps.error && requiresHostUpgrade(caps.cause) || caps.value?.result?.ok === true && !supported;
   const failed = caps.error || caps.value?.result?.ok === false || connections.error || connections.value?.result?.ok === false;
+  const connectionsLoading = online && !unsupported && !failed && !connections.value;
+  const visibleStandaloneGroups = connectionsLoading ? [] : standaloneGroups;
   const retry = () => { caps.refresh(); connections.refresh(); lanes.refresh(); };
+  const hasAny = rows.length > 0 || visibleStandaloneGroups.length > 0;
   return <View style={styles.content}>
     {!online ? <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text>
       : unsupported ? <Text style={styles.note}>{t('devices.companionProfile.hostUpgrade', { deviceName })}</Text> : failed ? <>
       <Text style={styles.note}>{t('devices.companionProfile.readFailed')}</Text>
       <MainWindowActionButton action={{ label: t('devices.resources.retry'), onPress: retry }} />
-    </> : !connections.value ? <Text style={styles.note}>{t('devices.resources.loading')}</Text>
-      : rows.length === 0 ? <Text style={styles.note}>{t('devices.companionProfile.channelsEmpty')}</Text> : null}
+    </> : connectionsLoading ? <Text style={styles.note}>{t('devices.resources.loading')}</Text>
+      : !hasAny ? <Text style={styles.note}>{t('devices.companionProfile.channelsEmpty')}</Text> : null}
     {rows.map(row => <View key={row.id} style={styles.content}>
       <MainWindowActionButton action={{ label: `${t(`devices.companionProfile.channelPlatforms.${row.service === 'lark' ? 'lark' : row.channel}`, { defaultValue: row.channel })}${row.identity?.username ? ` · ${row.identity.username}` : ''}`, onPress: () => setExpanded(expanded === row.id ? null : row.id) }} />
       {expanded === row.id ? lanes.error || lanes.value?.result?.ok === false ? <>
@@ -55,6 +112,12 @@ export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onO
         : lanes.value.result?.value?.lanes?.length ? lanes.value.result.value.lanes.map(lane => <MainWindowActionButton key={lane.sessionId} action={{
           label: lane.name || lane.chatId || t('devices.companions.openTask'), onPress: () => onOpenTask(lane.sessionId),
         }} />) : <Text style={styles.note}>{t('devices.companionProfile.channelTasksEmpty')}</Text> : null}
+    </View>)}
+    {visibleStandaloneGroups.map(group => <View key={group.id} style={styles.content}>
+      <MainWindowActionButton action={{ label: formatChannelPlatform(group.channel, t), onPress: () => setExpanded(expanded === group.id ? null : group.id) }} />
+      {expanded === group.id ? group.sessions.map(session => <MainWindowActionButton key={session.id} action={{
+        label: session.title?.trim() || t('devices.companions.openTask'), onPress: () => onOpenTask(session.id),
+      }} />) : null}
     </View>)}
   </View>;
 }

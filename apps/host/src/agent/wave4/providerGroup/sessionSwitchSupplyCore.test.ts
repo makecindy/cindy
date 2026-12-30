@@ -288,7 +288,7 @@ test('runtime-selection providerGroupSessionSwitch skips local provider admissio
     codexProxyAuthInjectionState: () => null,
     inputQueue: {
       contextRecoveryRollover: () => null,
-      accountSelectionReplay: () => undefined,
+      accountSelectionReplay: () => undefined, scheduledQuotaOrigin: () => undefined,
       sessionDbAgentKind: () => 'cc',
       isTurnRunning: () => false,
       isHeldForDesktop: () => false,

@@ -130,6 +130,42 @@ describe('ProviderShareModelSettingsDialog', () => {
     expect(Boolean(screen.queryByText(/compaction.codexCeiling/))).toBe(withCodex);
   });
 
+  it('dashes the current window while saved engine limits differ', () => {
+    mockUseModelContextLimit.mockReturnValue({
+      limit: 525_000,
+      isCustomized: true,
+      mixed: true,
+      loading: false,
+      error: false,
+      compaction: { pct: 90, isCustomized: false },
+      setLimit,
+      reset,
+      setCompaction,
+    });
+
+    render(
+      <ProviderShareModelSettingsDialog
+        open
+        onOpenChange={() => {}}
+        provider={SHARED_PROVIDER}
+        providerLabel="Alice's Anthropic"
+        agentDeviceId="share:team-1"
+        modelId="claude-opus-4-7"
+        modelName="Claude Opus 4.7"
+      />,
+    );
+
+    const currentLine = () => screen.getByText(/contextLimitRoute/).textContent;
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute#{"tokens":"—"}');
+    const input = screen.getByLabelText('settings.providers.models.advanced.contextLimitAria');
+    fireEvent.change(input, { target: { value: 'invalid' } });
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute#{"tokens":"—"}');
+    fireEvent.change(input, { target: { value: '600K' } });
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute#{"tokens":"600,000"}');
+    fireEvent.blur(input);
+    expect(setLimit).toHaveBeenCalledWith(600_000);
+  });
+
   it('saves custom token input on Enter and resets custom limit', () => {
     mockUseModelContextLimit.mockReturnValue({
       limit: 700_000,

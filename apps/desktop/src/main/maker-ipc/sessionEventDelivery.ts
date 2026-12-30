@@ -31,6 +31,7 @@ export interface DeliverSessionEventDeps {
     AgentInputCoordinator,
     | 'bindErrorPersistId'
     | 'onExternalTurnSettled'
+    | 'wakeSession'
     | 'isAutoResumePending'
     | 'isAutoResumeDeferred'
     | 'getProviderGroupSwitchHoldId'
@@ -95,7 +96,13 @@ export function deliverSessionEvent(
   if (isGatewayProxyTokenRecovery) deps.reportAgentCindyGatewayKeyRejected?.();
   const workerTerminalCapture =
     !isContinuationBoundary && (event.type === 'done' || isTerminalTurnErrorEvent(event))
-      ? deps.orcaTeamServiceForEvents?.captureWorkerTerminalTurn(session.id)
+      ? deps.orcaTeamServiceForEvents?.captureWorkerTerminalTurn(session.id, {
+          ...(prepared.terminalDeliveredTurn !== undefined
+            ? { deliveredTurn: prepared.terminalDeliveredTurn }
+            : {}),
+          vendorTurnGeneration: event.sessionTurnGeneration,
+          sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+        })
       : undefined;
   const autoResumeWouldSuppressPersist = isSessionErrorSuppressed(
     deps.agentInputCoordinatorHolder,
@@ -201,6 +208,9 @@ export function deliverSessionEvent(
   } else if (event.type === 'agent_task_update') {
     syncBackgroundCommandWork(session);
     deps.notifyBackgroundTasksChanged?.(session.id);
+  }
+  if (event.type === 'done' && isContinuationBoundary) {
+    deps.agentInputCoordinatorHolder?.wakeSession(session.id, 'turn-continuation-boundary');
   }
   if (event.type === 'done' && !isContinuationBoundary) {
     void deps.gitSnapshotCoordinator?.onTurnEnd(session.id, session, event.sessionTurnGeneration);

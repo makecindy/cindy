@@ -72,6 +72,14 @@ describe('host IPC registry', () => {
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
+  it('reserves saved header references for connection test v2', () => {
+    const channel = 'maker:provider:test-connection';
+    const args = [{ kind: 'adhoc', savedProviderId: 'fixture',
+      spec: { agent: 'codex', authMethod: 'apiKey', baseUrl: 'https://example.test', modelId: 'm' } }];
+    expect(checkHostIpcArgs(findHostIpcEntry(channel)!, args)).not.toBeNull();
+    expect(checkHostIpcArgs(findHostIpcEntry(channel + ':v2')!, args)).toBeNull();
+  });
+
   it.each(['maker:provider:detect', 'maker:provider:models-fetch'])('validates optional catalog discovery fields for %s', channel => {
     const validate = (catalog: unknown, name = channel + ':v2') => checkHostIpcValue(findHostIpcEntry(name)!.result, channel.endsWith(':detect')
       ? { candidates: [], reason: 'matched', catalog } : catalog);

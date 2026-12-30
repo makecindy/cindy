@@ -32,5 +32,7 @@ export interface NativePreviewHeaderProps {
   closeDisabled: boolean;
   closeTestID: string;
   moreLabel: string;
+  onMenuTouch?: () => void;
+  onRailMenu?: (active: boolean) => void;
   actions: readonly NativePreviewMenuAction[];
 }

@@ -75,6 +75,36 @@ describe('isShareCredentialCommand', () => {
     expect(isShareCredentialCommand('cat ~/.claude/skills/../settings.json', roots)).toBe(true);
   });
 
+  it('reads backslashes in command and file names by shell rules', () => {
+    const resolveFilePath = (operand: string, cwd: string) => `${cwd}/${operand}`;
+    for (const opts of [{}, { cwd: '/repo', resolveFilePath }]) {
+      for (const command of ['ca\\t .env', 'cat .e\\nv', 'ca\\t .e\\nv', 'ls && gre\\p KEY .env']) {
+        expect(isShareCredentialCommand(command, roots, opts), command).toBe(true);
+      }
+      for (const command of ['\\ls -la', '\\cat notes.txt', 'grep foo\\.bar notes.txt']) {
+        expect(isShareCredentialCommand(command, roots, opts), command).toBe(false);
+      }
+    }
+  });
+
+  it('checks each file once when a command has two readings', () => {
+    const files = (count: number) => Array.from({ length: count }, (_, index) => `file${index}.txt`).join(' ');
+    for (const cat of ['cat', '\\cat']) {
+      const resolved: string[] = [];
+      const opts = {
+        cwd: '/repo',
+        resolveFilePath: (operand: string, cwd: string) => {
+          resolved.push(operand);
+          return `${cwd}/${operand}`;
+        },
+      };
+      expect(isShareCredentialCommand(`${cat} ${files(64)}`, roots, opts), cat).toBe(false);
+      expect(resolved).toHaveLength(64);
+      expect(isShareCredentialCommand(`${cat} ${files(65)}`, roots, opts), cat).toBe(true);
+    }
+    expect(shareCredentialGitReads('git log && \\ls', roots, { cwd: '/repo' })).toHaveLength(1);
+  });
+
   it('checks inherited ripgrep config without changing local credential decisions', () => {
     const command = "rg -g '*.ts' PRIVATE .";
     expect(isShareCredentialCommand(command, roots)).toBe(false);

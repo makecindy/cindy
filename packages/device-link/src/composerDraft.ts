@@ -39,6 +39,8 @@ export interface ComposerDraftAttachment {
   mediaUrl?: string;
   stagedPath?: string;
   originalName?: string;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
   addedAt: number;
   sourceDeviceId?: string;
 }
@@ -54,6 +56,8 @@ export interface ComposerDraftAttachmentInput {
   stagedPath?: string;
   remoteRef?: string;
   originalName?: string;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
   addedAt?: number;
 }
 
@@ -224,6 +228,8 @@ export function parseComposerDraftAttachment(value: unknown): ComposerDraftAttac
   const mediaUrl = isValidComposerDraftBlobUrl(raw.mediaUrl) ? raw.mediaUrl : undefined;
   const stagedPath = readOptionalShortString(raw.stagedPath, 2048);
   const originalName = readOptionalShortString(raw.originalName, 512);
+  const cacheUrlShared = raw.cacheUrlShared === true ? (true as const) : undefined;
+  const stagedPathShared = raw.stagedPathShared === true ? (true as const) : undefined;
   const sourceDeviceId = readOptionalShortString(raw.sourceDeviceId, 160);
   return {
     id,
@@ -235,6 +241,8 @@ export function parseComposerDraftAttachment(value: unknown): ComposerDraftAttac
     ...(mediaUrl ? { mediaUrl } : {}),
     ...(stagedPath ? { stagedPath } : {}),
     ...(originalName ? { originalName } : {}),
+    ...(cacheUrlShared ? { cacheUrlShared } : {}),
+    ...(stagedPathShared ? { stagedPathShared } : {}),
     addedAt,
     ...(sourceDeviceId ? { sourceDeviceId } : {}),
   };
@@ -257,6 +265,8 @@ export function parseComposerDraftAttachmentInput(value: unknown): ComposerDraft
   const remoteRef = isValidComposerDraftRemoteRef(raw.remoteRef) ? raw.remoteRef : undefined;
   if (!mediaUrl && !stagedPath && !remoteRef) return null;
   const originalName = readOptionalShortString(raw.originalName, 512);
+  const cacheUrlShared = raw.cacheUrlShared === true ? (true as const) : undefined;
+  const stagedPathShared = raw.stagedPathShared === true ? (true as const) : undefined;
   const addedAt = readFiniteNonNegativeInt(raw.addedAt);
   return {
     id,
@@ -269,6 +279,8 @@ export function parseComposerDraftAttachmentInput(value: unknown): ComposerDraft
     ...(stagedPath ? { stagedPath } : {}),
     ...(remoteRef ? { remoteRef } : {}),
     ...(originalName ? { originalName } : {}),
+    ...(cacheUrlShared ? { cacheUrlShared } : {}),
+    ...(stagedPathShared ? { stagedPathShared } : {}),
     ...(addedAt !== undefined ? { addedAt } : {}),
   };
 }

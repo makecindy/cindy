@@ -12,6 +12,8 @@ const TASK_ID_FIELDS: ReadonlyMap<string | undefined, readonly string[]> = new M
   ['BashOutput', ['bash_id', 'task_id', 'shell_id']],
   ['TaskOutput', ['task_id']],
   ['KillShell', ['shell_id', 'task_id', 'bash_id']],
+  ['TaskStop', ['task_id', 'shell_id']],
+  ['KillBash', ['task_id', 'shell_id']],
 ]);
 
 interface Launch {
@@ -42,11 +44,41 @@ function readTaskId(call: ChatMessage): string | undefined {
   return typeof id === 'string' ? id : undefined;
 }
 
+function taskStopMessageConfirmsEnd(message: string, taskId: string): boolean {
+  return message.startsWith(`Successfully stopped task: ${taskId} `)
+    || message === `Successfully stopped task: ${taskId}`
+    || message.startsWith(`Successfully stopped background command ${taskId} `)
+    || message === `Successfully stopped background command ${taskId}`;
+}
+
+function confirmsTaskStop(taskId: string, result: string): boolean {
+  const trimmed = result.trim();
+  if (trimmed.startsWith('{')) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = undefined;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const { message, task_id: stoppedTaskId, task_type: taskType } = parsed as Record<string, unknown>;
+      if (typeof message === 'string' && typeof stoppedTaskId === 'string' && typeof taskType === 'string') {
+        return stoppedTaskId === taskId && taskStopMessageConfirmsEnd(message, taskId);
+      }
+    }
+  }
+  return taskStopMessageConfirmsEnd(result, taskId);
+}
+
 function confirmsEnd({ toolName, taskId }: Query, result: string): boolean {
-  if (toolName === 'KillShell') {
+  if (toolName === 'KillShell' || toolName === 'KillBash') {
     return result.startsWith(`Successfully killed background command ${taskId} `)
       || result === `Successfully killed background command ${taskId}`
-      || result === `Background command ${taskId} has already finished.`;
+      || result === `Background command ${taskId} has already finished.`
+      || confirmsTaskStop(taskId, result);
+  }
+  if (toolName === 'TaskStop') {
+    return confirmsTaskStop(taskId, result);
   }
   if (!result.startsWith('<status>') && !result.startsWith('<retrieval_status>')) return false;
   const [header] = result.split('<output>', 1);

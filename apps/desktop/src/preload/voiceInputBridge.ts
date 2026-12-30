@@ -89,7 +89,8 @@ type VoiceInputReadinessWire = {
     | 'custom-asr-config-missing'
     | 'custom-asr-key-missing'
     | 'custom-asr-provider-unavailable'
-    | 'codex-realtime-unsupported';
+    | 'codex-realtime-unsupported'
+    | 'local-asr-model-unavailable';
 };
 type VoiceInputModelSelectionWire = {
   serviceMode: 'cindy' | 'byok';
@@ -369,7 +370,9 @@ export function createVoiceInputBridge() {
       ipcRenderer.invoke('voice-input:global-paste', { text, rawTranscriptText }),
     restoreGlobalPasteTargetFocus: (): Promise<VoiceInputGlobalResult> =>
       ipcRenderer.invoke('voice-input:global-restore-target-focus'),
-    closeGlobalOverlay: (options?: { preservePasteTarget?: boolean }): Promise<{ ok: true }> =>
+    closeGlobalOverlay: (
+      options?: { preservePasteTarget?: boolean; restorePasteTarget?: boolean },
+    ): Promise<{ ok: true }> =>
       ipcRenderer.invoke('voice-input:global-overlay-close', options),
     showGlobalOverlay: (): Promise<VoiceInputGlobalResult> =>
       ipcRenderer.invoke('voice-input:global-overlay-show-passive'),

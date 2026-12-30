@@ -504,6 +504,28 @@ test('Host isolates concurrent Desktop languages in SSH agent errors and status 
   assert.equal(f.connects.length, 0);
 });
 
+test('Host localizes SSH agent recovery for implicit connect entries in the Desktop locale', { timeout: 20_000 }, async t => {
+  const ids = ['fixture-install', 'fixture-prepare', 'fixture-list'];
+  const f = await unavailableDefaultAgent(t, ids, () => 'zh-CN');
+  const calls = [
+    ['install-agent', () => f.installCodex(ids[0])],
+    ['prepare-codex-daemon', () => f.prepareDaemon(ids[1])],
+    ['list-codex-models', () => f.listCodexModels(ids[2])],
+  ];
+  for (const [i, [name, invoke]] of calls.entries()) {
+    await assert.rejects(invoke(), error => {
+      assert.equal(error.code, 'SSH_AGENT_UNAVAILABLE', name);
+      assert.match(error.message, /本机 SSH 密钥代理/, name);
+      assert.match(error.message, /# xdt-maker:auth=key/, name);
+      assert.doesNotMatch(error.message, /\{\{[^}]+\}\}/, name);
+      assert.equal(error.message, `[SSH_AGENT_UNAVAILABLE] ${f.pool.get(ids[i]).snapshot().lastError}`, name);
+      return true;
+    });
+    assert.match(f.pool.get(ids[i]).snapshot().lastError, /本机 SSH 密钥代理/, name);
+  }
+  assert.equal(f.connects.length, 0);
+});
+
 test('unsupported SSH config auth preserves SSH_CONFIG_AUTH_UNSUPPORTED and redacts identity paths over Host HTTP IPC', { timeout: 20_000 }, async t => {
   const f = await fixture(t);
   const identityPosix = f.keyPath.split(path.sep).join('/');

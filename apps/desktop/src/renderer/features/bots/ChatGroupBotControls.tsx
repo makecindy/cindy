@@ -629,7 +629,7 @@ export function ChatGroupBotControls({
         model: source.model,
         providerId: source.providerId ?? null,
         agentDeviceId: source.agentDeviceId && source.agentDeviceId !== remoteDeviceId ? source.agentDeviceId : null,
-        effort: targetGroup?.effort ?? activeRoute.effort ?? null,
+        effort: targetGroup?.effort ?? null,
         fastMode: false,
         modelGroup: selection.id,
       } : {
@@ -757,7 +757,7 @@ export function ChatGroupBotControls({
                     model: modelId,
                     providerId: providerId ?? null,
                     agentDeviceId: nextAgentDeviceId,
-                    effort: effort ?? activeRoute.effort ?? 'high',
+                    effort: effort ?? null,
                     fastMode: Boolean(fast),
                     modelGroup: null,
                   };
@@ -778,7 +778,7 @@ export function ChatGroupBotControls({
                     ...activeRoute,
                     providerId: providerId ?? null,
                     model: nextModel,
-                    effort: reconciledEffort ?? activeRoute.effort ?? 'high',
+                    effort: reconciledEffort || null,
                     modelGroup: null,
                   });
                 }}

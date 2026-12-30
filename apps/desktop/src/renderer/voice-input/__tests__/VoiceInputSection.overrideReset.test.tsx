@@ -159,12 +159,12 @@ describe('VoiceInputSection restore defaults', () => {
 });
 
 describe('VoiceInputSection credential recovery', () => {
-  async function renderRecovery(provider: string) {
+  async function renderRecovery(provider: string, failureReason?: 'local-asr-model-unavailable') {
     serviceModel.current = {
       ready: true,
       asrProfiles: [],
       selection: { serviceMode: 'byok', asrProvider: provider },
-      readiness: { ok: false, provider, auth: 'api-key' },
+      readiness: { ok: false, provider, auth: 'api-key', ...(failureReason ? { failureReason } : {}) },
       setServiceMode: vi.fn(),
       setAsrProvider: vi.fn(),
       saveCustomAsr: vi.fn(),
@@ -186,6 +186,12 @@ describe('VoiceInputSection credential recovery', () => {
     await renderRecovery('litellm-qwen3-asr-flash-realtime');
     expect(screen.getByText('settings.voiceInput.serviceSource.credentialError.gatewayMissing')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'settings.voiceInput.serviceSource.manageProviders' })).toBeTruthy();
+  });
+
+  it('shows the local model message for BYOK readiness failures', async () => {
+    await renderRecovery('local-sherpa-onnx', 'local-asr-model-unavailable');
+    expect(screen.getByText('voiceInputOverlay.localModelUnavailable')).toBeTruthy();
+    expect(screen.queryByText('settings.voiceInput.serviceSource.credentialError.gatewayMissing')).toBeNull();
   });
 });
 

@@ -1,4 +1,4 @@
-import { unwrapCindyCallToolEnvelope } from './cindyCallTool.js';
+import { unwrapCindyCallToolEnvelope, unwrapOrcaCallToolEnvelope } from './cindyCallTool.js';
 import {
   isAgentTaskToolName,
   isClaudeSubagentToolName,
@@ -160,6 +160,13 @@ export function parseMessageToolUse(message: MessageNormalizeSourceMessageLike):
     const unwrapped = unwrapCindyCallToolEnvelope(input);
     if (unwrapped) {
       toolName = `mcp:cindy:${unwrapped.name}`;
+      input = unwrapped.args;
+    }
+  }
+  if (toolName === 'mcp:cindy_orca:call_tool' || toolName === 'mcp__cindy_orca__call_tool') {
+    const unwrapped = unwrapOrcaCallToolEnvelope(input);
+    if (unwrapped) {
+      toolName = `mcp:cindy_orca:${unwrapped.name}`;
       input = unwrapped.args;
     }
   }

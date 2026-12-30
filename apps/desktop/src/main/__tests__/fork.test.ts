@@ -435,6 +435,28 @@ describe('recoverable fork requests', () => {
     });
   });
 
+  it('retries the same mobile side chat after shared source lookup fails before child allocation', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentDeviceId: 'share:side-chat-share' }).run();
+      const childId = randomUUID();
+      remoteInvokeMock.mockResolvedValueOnce({ ok: false, error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'unavailable' } })
+        .mockImplementation(async (_device, _channel, [request]) => {
+          if (request.op === 'direct-locate') return { ok: true, result: { deviceId: 'executor-m' } };
+          if (request.op === 'allocate') return { ok: true, result: { deviceId: 'executor-m', generation: randomUUID() } };
+          if (request.op === 'caps') return { ok: true, result: {
+            version: 1, agents: [{ kind: 'pi', available: true }], maxRuns: 16, uploadChunkBytes: 1024,
+            maxPayloadBytes: 2048, nativeFork: true, directGuestExecution: true,
+          } };
+          if (request.op === 'fork') return { ok: true, result: { newSdkSessionId: 'native-child', uuidMap: [] } };
+          throw new Error('Unexpected operation ' + request.op);
+        });
+      await expect(createSideChat('src-session', childId)).rejects.toThrow();
+      expect(remoteInvokeMock.mock.calls.map(([, , [request]]) => request.op)).toEqual(['direct-locate']);
+      await expect(createSideChat('src-session', childId)).resolves.toMatchObject({ id: childId, parentSessionId: 'src-session' });
+      expect(remoteInvokeMock.mock.calls.filter(([, , [request]]) => request.op === 'fork')).toHaveLength(1);
+    });
+  });
+
   it('retries a failed remote capability read but retains the child after a lost remote fork reply', async () => {
     await withForkReceiptDb(async db => {
       db.update(sessions).set({ agentDeviceId: 'device-b' }).run();
@@ -2453,7 +2475,7 @@ describe('forkSessionAtMessage', () => {
     const nativeFork = vi.fn(async () => {
       throw new Error('Message pre-compact-reply not found in session native-after-compact');
     });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async () => { throw new Error('not used'); },
       forkHosted: nativeFork,
@@ -2588,7 +2610,7 @@ describe('forkSessionAtMessage', () => {
     const nativeFork = vi.fn(async () => ({ newSdkSessionId: 'native-child-on-m', uuidMap: new Map<string, string>() }));
     const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-f-'));
     tempDirs.push(fixtureRoot);
-    const createHost = (name: string) => createRemoteAgentHost({
+    const createHost = (name: string) => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async input => {
         let finish!: () => void;
@@ -2947,6 +2969,7 @@ describe('forkSessionAtMessage', () => {
     { name: 'missing engine providerId', providerId: null, agentDeviceId: null },
     { name: 'shared-task peer device', providerId: PLUGIN_PROVIDER, agentDeviceId: sharedTaskGuestPeer('task-1', 'member-1', 'device-b') },
     { name: 'provider-share peer device', providerId: PLUGIN_PROVIDER, agentDeviceId: providerShareGuestPeer('share-1', 'member-1', 'device-b') },
+    { name: 'whitespace device', providerId: PLUGIN_PROVIDER, agentDeviceId: '   ' },
   ])('refuses to fork a plugin engine task with $name', async ({ providerId, agentDeviceId }) => {
     selectQueue.push(
       [makeSourceRow({ agentKind: 'acp', agentDeviceId, providerId, sdkSessionId: 'acp-native' })],
@@ -2997,18 +3020,174 @@ describe('forkSessionAtMessage', () => {
       },
     });
 
-  it('still applies the ACP rewind checks when a live engine switch follows the rewind', async () => {
+  it.each(['cc', 'codex', 'pi'] as const)('rejects a %s branch when a rewind hides a switch from another engine', async currentAgentKind => {
     await withForkReceiptDb(async db => {
-      db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER }).where(eq(sessions.id, 'src-session')).run();
-      await rewindWithMarker(300, 200, 'next', 'rewind', { handoff: undefined, sourceModel: 'acp-model', sourceProviderId: PLUGIN_PROVIDER });
+      db.update(sessions).set({
+        agentKind: currentAgentKind,
+        providerId: 'current-provider',
+        model: 'current-model',
+        sdkSessionId: 'current-native',
+      }).where(eq(sessions.id, 'src-session')).run();
+      db.update(messages).set({ agentKind: 'acp' }).where(eq(messages.id, 'a')).run();
       db.insert(messages).values({
-        id: 'later-switch', clientId: 'later-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 400,
-        content: JSON.stringify({ fromAgentKind: 'acp', fromModel: 'acp-model', fromProviderId: PLUGIN_PROVIDER, toAgentKind: 'codex', toProviderId: null }),
+        id: 'hidden-switch', clientId: 'hidden-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 250,
+        content: JSON.stringify({
+          fromAgentKind: 'acp', fromModel: 'deepseek-v4-pro', fromProviderId: PLUGIN_PROVIDER,
+          toAgentKind: currentAgentKind, toProviderId: 'current-provider', toModel: 'current-model',
+        }),
       }).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', {
+        sourceAgentKind: currentAgentKind, sourceModel: 'current-model', sourceProviderId: 'current-provider',
+      });
+      expect(db.select().from(messages).where(eq(messages.id, 'hidden-switch')).get()?.rewindAt).toBe(300);
+      await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each(['acp', 'codex'] as const)(
+    'still applies the ACP rewind checks when a live engine switch follows the rewind (current agentKind=%s)',
+    async currentAgentKind => {
+      await withForkReceiptDb(async db => {
+        db.update(sessions).set({
+          agentKind: currentAgentKind,
+          providerId: currentAgentKind === 'acp' ? PLUGIN_PROVIDER : 'source-provider',
+        }).where(eq(sessions.id, 'src-session')).run();
+        await rewindWithMarker(300, 200, 'next', 'rewind', { handoff: undefined, sourceModel: 'acp-model', sourceProviderId: PLUGIN_PROVIDER });
+        db.insert(messages).values({
+          id: 'later-switch', clientId: 'later-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 400,
+          content: JSON.stringify({ fromAgentKind: 'acp', fromModel: 'acp-model', fromProviderId: PLUGIN_PROVIDER, toAgentKind: 'codex', toProviderId: null }),
+        }).run();
+        await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+        await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+        expect(db.select().from(sessions).all()).toHaveLength(1);
+        expect(remoteInvokeMock).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it('rejects a branch when a rewind hides a switch from ACP to another engine', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'cc', providerId: 'source-provider' }).where(eq(sessions.id, 'src-session')).run();
+      db.update(messages).set({ agentKind: 'acp' }).where(eq(messages.id, 'a')).run();
+      db.insert(messages).values({
+        id: 'hidden-switch', clientId: 'hidden-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 250,
+        content: JSON.stringify({
+          fromAgentKind: 'acp', fromProviderId: PLUGIN_PROVIDER, toAgentKind: 'cc', toProviderId: 'source-provider',
+        }),
+      }).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', {
+        sourceAgentKind: 'cc', sourceModel: 'cc-model', sourceProviderId: 'source-provider', handoff: undefined,
+      });
+      expect(db.select().from(messages).where(eq(messages.id, 'hidden-switch')).get()?.rewindAt).toBe(300);
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    { from: 'pi', to: 'cc' },
+    { from: 'cc', to: 'pi' },
+    { from: 'codex', to: 'cc' },
+  ] as const)('rejects a rewind that hides a switch between non-ACP engines ($from → $to)', async ({ from, to }) => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: to, providerId: 'source-provider' }).where(eq(sessions.id, 'src-session')).run();
+      db.update(messages).set({ agentKind: from }).where(eq(messages.id, 'a')).run();
+      db.insert(messages).values({
+        id: 'hidden-switch', clientId: 'hidden-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 250,
+        content: JSON.stringify({ fromAgentKind: from, toAgentKind: to, toProviderId: 'source-provider' }),
+      }).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', {
+        sourceAgentKind: to, sourceModel: `${to}-model`, sourceProviderId: 'source-provider', handoff: undefined,
+      });
+      expect(db.select().from(messages).where(eq(messages.id, 'hidden-switch')).get()?.rewindAt).toBe(300);
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it('rejects a non-ACP branch when a non-rewind context_rebuild precedes a rewind that hides a switch', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'cc', providerId: 'source-provider' }).where(eq(sessions.id, 'src-session')).run();
+      db.insert(messages).values([
+        {
+          id: 'overflow', clientId: 'context-rebuild:overflow', sessionId: 'src-session', role: 'context_rebuild',
+          createdAt: 150, rewindAt: null,
+          content: JSON.stringify({ reason: 'context-overflow', sourceAgentKind: 'cc', handoff: 'old', consumed: true }),
+        },
+        {
+          id: 'hidden-switch', clientId: 'hidden-switch', sessionId: 'src-session', role: 'agent_switch',
+          createdAt: 250, rewindAt: null,
+          content: JSON.stringify({ fromAgentKind: 'pi', toAgentKind: 'cc', toProviderId: 'source-provider' }),
+        },
+      ]).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', {
+        sourceAgentKind: 'cc', sourceModel: 'cc-model', sourceProviderId: 'source-provider', handoff: undefined,
+      });
+      expect(db.select().from(messages).where(eq(messages.id, 'hidden-switch')).get()?.rewindAt).toBe(300);
       await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
       await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
       expect(db.select().from(sessions).all()).toHaveLength(1);
       expect(remoteInvokeMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it('rejects an ACP branch when a non-rewind context_rebuild precedes a rewind that hides a device switch', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({
+        agentKind: 'acp', agentDeviceId: 'device-b', providerId: PLUGIN_PROVIDER,
+      }).where(eq(sessions.id, 'src-session')).run();
+      db.insert(messages).values([
+        {
+          id: 'overflow', clientId: 'context-rebuild:overflow', sessionId: 'src-session', role: 'context_rebuild',
+          createdAt: 150, rewindAt: null,
+          content: JSON.stringify({ reason: 'context-overflow', sourceAgentKind: 'acp', handoff: 'old', consumed: true }),
+        },
+        {
+          id: 'hidden-relocate', clientId: 'hidden-relocate', sessionId: 'src-session', role: 'agent_switch',
+          createdAt: 250, rewindAt: null,
+          content: JSON.stringify({
+            fromAgentKind: 'acp', fromAgentDeviceId: 'share:share-1', fromProviderId: PLUGIN_PROVIDER,
+            toAgentKind: 'acp', toAgentDeviceId: 'device-b', toProviderId: PLUGIN_PROVIDER,
+          }),
+        },
+      ]).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', { sourceModel: 'acp-model', sourceProviderId: PLUGIN_PROVIDER });
+      expect(db.select().from(messages).where(eq(messages.id, 'hidden-relocate')).get()?.rewindAt).toBe(300);
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it('rejects a remote ACP branch when a rewind hides a device relocation switch', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({
+        agentKind: 'acp', agentDeviceId: 'device-b', providerId: PLUGIN_PROVIDER,
+      }).where(eq(sessions.id, 'src-session')).run();
+      db.insert(messages).values({
+        id: 'hidden-relocate', clientId: 'hidden-relocate', sessionId: 'src-session', role: 'agent_switch',
+        createdAt: 250, rewindAt: null,
+        content: JSON.stringify({
+          fromAgentKind: 'acp', fromAgentDeviceId: 'share:share-1', fromProviderId: PLUGIN_PROVIDER,
+          toAgentKind: 'acp', toAgentDeviceId: 'device-b', toProviderId: PLUGIN_PROVIDER,
+        }),
+      }).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', { sourceModel: 'acp-model', sourceProviderId: PLUGIN_PROVIDER });
+      expect(db.select().from(messages).where(eq(messages.id, 'hidden-relocate')).get()?.rewindAt).toBe(300);
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
     });
   });
 
@@ -3126,8 +3305,10 @@ describe('forkSessionAtMessage', () => {
     { name: 'different source engine', engine: 'codex' },
     { name: 'later switch', engine: 'acp', switched: true },
     { name: 'inconsistent marker timestamp', engine: 'acp', discarded: true },
-    { name: 'remote engine', engine: 'acp', device: 'other-device' },
-  ])('rejects an ambiguous ACP side chat rewind: $name', async ({ engine, switched, discarded, device }) => {
+    { name: 'shared-task peer device', engine: 'acp', device: sharedTaskGuestPeer('task-1', 'member-1', 'device-b') },
+    { name: 'provider-share peer device', engine: 'acp', device: providerShareGuestPeer('share-1', 'member-1', 'device-b') },
+    { name: 'whitespace device', engine: 'acp', device: '   ' },
+  ])('rejects an ambiguous or invalid-device ACP side chat rewind: $name', async ({ engine, switched, discarded, device }) => {
     const source = makeSourceRow({
       source: 'desktop', agentKind: 'acp', agentDeviceId: device, providerId: PLUGIN_PROVIDER, lastTurnEndedAt: 2600,
     });
@@ -3166,9 +3347,16 @@ describe('forkSessionAtMessage', () => {
     expect(forkRecoveryContentFromTx()).toMatchObject({ sourceAgentKind: 'acp', consumed: false });
   });
 
-  it.each([false, true])(
-    'opens a side chat for a local plugin engine task after message-rewind without leaking rewound history (inFlight=%s)',
-    async (inFlight) => {
+  it.each([
+    { agentDeviceId: null, inFlight: false },
+    { agentDeviceId: null, inFlight: true },
+    { agentDeviceId: 'share:share-1', inFlight: false },
+    { agentDeviceId: 'share:share-1', inFlight: true },
+    { agentDeviceId: 'device-b', inFlight: false },
+    { agentDeviceId: 'device-b', inFlight: true },
+  ])(
+    'opens a side chat and fork for a plugin engine task after message-rewind without leaking rewound history (agentDeviceId=$agentDeviceId, inFlight=$inFlight)',
+    async ({ agentDeviceId, inFlight }) => {
       const sqlite = new Database(':memory:');
       try {
         for (const table of [sessions, messages]) {
@@ -3183,6 +3371,7 @@ describe('forkSessionAtMessage', () => {
           title: 'Plugin task',
           source: 'desktop',
           agentKind: 'acp',
+          agentDeviceId,
           providerId: PLUGIN_PROVIDER,
           model: 'deepseek-v4-pro',
           sdkSessionId: null,
@@ -3227,34 +3416,39 @@ describe('forkSessionAtMessage', () => {
         snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
 
         const child = await createSideChat('src-session');
+        const forked = await forkSessionAtMessage('src-session', 'a1');
 
         expect(forkSdkSessionMock).not.toHaveBeenCalled();
-        expect(child).toMatchObject({
-          source: 'side-chat',
-          parentSessionId: 'src-session',
-          agentKind: 'acp',
-          providerId: PLUGIN_PROVIDER,
-          model: 'deepseek-v4-pro',
-          sdkSessionId: null,
-        });
-        const childRows = sqlite
-          .prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
-          .all(child.id) as Array<{ role: string; content: string }>;
-        expect(childRows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
-        expect(childRows.slice(0, 2)).toEqual([
-          { role: 'user', content: '"first question"' },
-          { role: 'assistant', content: '"first answer"' },
-        ]);
-        const childMarker = JSON.parse(childRows[2]!.content) as Record<string, unknown>;
-        expect(childMarker).toMatchObject({
-          reason: 'native-session-recovery',
-          consumed: false,
-          sourceAgentKind: 'acp',
-          sourceModel: 'deepseek-v4-pro',
-          sourceProviderId: PLUGIN_PROVIDER,
-        });
-        expect(String(childMarker.handoff)).not.toContain('rewound question');
-        expect(String(childMarker.handoff)).not.toContain('edited question');
+        expect(remoteInvokeMock).not.toHaveBeenCalled();
+        for (const [created, expectedSource] of [[child, 'side-chat'], [forked, 'desktop']] as const) {
+          expect(created).toMatchObject({
+            source: expectedSource,
+            parentSessionId: 'src-session',
+            agentKind: 'acp',
+            agentDeviceId,
+            providerId: PLUGIN_PROVIDER,
+            model: 'deepseek-v4-pro',
+            sdkSessionId: null,
+          });
+          const childRows = sqlite
+            .prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
+            .all(created.id) as Array<{ role: string; content: string }>;
+          expect(childRows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
+          expect(childRows.slice(0, 2)).toEqual([
+            { role: 'user', content: '"first question"' },
+            { role: 'assistant', content: '"first answer"' },
+          ]);
+          const childMarker = JSON.parse(childRows[2]!.content) as Record<string, unknown>;
+          expect(childMarker).toMatchObject({
+            reason: 'native-session-recovery',
+            consumed: false,
+            sourceAgentKind: 'acp',
+            sourceModel: 'deepseek-v4-pro',
+            sourceProviderId: PLUGIN_PROVIDER,
+          });
+          expect(String(childMarker.handoff)).not.toContain('rewound question');
+          expect(String(childMarker.handoff)).not.toContain('edited question');
+        }
       } finally {
         await snapshotClient?.dispose();
         snapshotClient = null;
@@ -3263,85 +3457,89 @@ describe('forkSessionAtMessage', () => {
     },
   );
 
-  it('recovers pre-rewind plugin engine route across a later agent switch and excludes the post-rewind switch row in SQLite', async () => {
-    const sqlite = new Database(':memory:');
-    try {
-      for (const table of [sessions, messages]) {
-        const config = getTableConfig(table);
-        sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
-          `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`,
-        ).join(', ')})`);
+  it.each([null, 'share:share-1', 'device-b'] as const)(
+    'recovers pre-rewind plugin engine route across a later agent switch and excludes the post-rewind switch row in SQLite (fromAgentDeviceId=%s)',
+    async fromAgentDeviceId => {
+      const sqlite = new Database(':memory:');
+      try {
+        for (const table of [sessions, messages]) {
+          const config = getTableConfig(table);
+          sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
+            `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`,
+          ).join(', ')})`);
+        }
+        const db = drizzle(sqlite, { schema });
+        db.insert(sessions).values({
+          id: 'src-session',
+          title: 'Switched plugin task',
+          source: 'desktop',
+          agentKind: 'cc',
+          providerId: 'xd',
+          model: 'claude-sonnet-4-6',
+          sdkSessionId: 'claude-now',
+          lastTurnEndedAt: 1500,
+          createdAt: 1,
+          updatedAt: 1,
+        }).run();
+        db.insert(messages).values([
+          { id: 'u1', clientId: 'u1', sessionId: 'src-session', role: 'user', content: '"first question"', agentKind: 'acp', createdAt: 1000, rewindAt: null },
+          { id: 'a1', clientId: 'a1', sessionId: 'src-session', role: 'assistant', content: '"first answer"', agentKind: 'acp', createdAt: 1500, rewindAt: null },
+          { id: 'u2', clientId: 'u2', sessionId: 'src-session', role: 'user', content: '"rewound question"', agentKind: 'acp', createdAt: 2000, rewindAt: 2700 },
+          { id: 'a2', clientId: 'a2', sessionId: 'src-session', role: 'assistant', content: '"rewound answer"', agentKind: 'acp', createdAt: 2500, rewindAt: 2700 },
+          {
+            id: 'rewind-marker',
+            clientId: 'rewind-marker',
+            sessionId: 'src-session',
+            role: 'context_rebuild',
+            content: JSON.stringify({ handoff: 'kept', consumed: true, reason: 'message-rewind', sourceAgentKind: 'acp' }),
+            agentKind: null,
+            createdAt: 2700,
+            rewindAt: 2700,
+          },
+          { id: 'late', clientId: 'late', sessionId: 'src-session', role: 'thinking', content: '"late output"', agentKind: 'acp', createdAt: 2700, rewindAt: null },
+          {
+            id: 'switch-1',
+            clientId: 'switch-1',
+            sessionId: 'src-session',
+            role: 'agent_switch',
+            content: JSON.stringify({
+              fromAgentKind: 'acp',
+              toAgentKind: 'cc',
+              fromModel: 'deepseek-v4-pro',
+              fromProviderId: PLUGIN_PROVIDER,
+              fromSdkSessionId: null,
+              fromAgentDeviceId,
+            }),
+            agentKind: null,
+            createdAt: 3000,
+            rewindAt: null,
+          },
+        ]).run();
+        snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
+
+        const forked = await forkSessionAtMessage('src-session', 'a1');
+
+        expect(forkSdkSessionMock).not.toHaveBeenCalled();
+        expect(forked).toMatchObject({
+          parentSessionId: 'src-session',
+          agentKind: 'acp',
+          agentDeviceId: fromAgentDeviceId,
+          providerId: PLUGIN_PROVIDER,
+          model: 'deepseek-v4-pro',
+          sdkSessionId: null,
+        });
+        const forkedRows = sqlite
+          .prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
+          .all(forked.id) as Array<{ role: string; content: string }>;
+        expect(forkedRows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
+        expect(forkedRows.some(row => row.role === 'agent_switch')).toBe(false);
+      } finally {
+        await snapshotClient?.dispose();
+        snapshotClient = null;
+        sqlite.close();
       }
-      const db = drizzle(sqlite, { schema });
-      db.insert(sessions).values({
-        id: 'src-session',
-        title: 'Switched plugin task',
-        source: 'desktop',
-        agentKind: 'cc',
-        providerId: 'xd',
-        model: 'claude-sonnet-4-6',
-        sdkSessionId: 'claude-now',
-        lastTurnEndedAt: 1500,
-        createdAt: 1,
-        updatedAt: 1,
-      }).run();
-      db.insert(messages).values([
-        { id: 'u1', clientId: 'u1', sessionId: 'src-session', role: 'user', content: '"first question"', agentKind: 'acp', createdAt: 1000, rewindAt: null },
-        { id: 'a1', clientId: 'a1', sessionId: 'src-session', role: 'assistant', content: '"first answer"', agentKind: 'acp', createdAt: 1500, rewindAt: null },
-        { id: 'u2', clientId: 'u2', sessionId: 'src-session', role: 'user', content: '"rewound question"', agentKind: 'acp', createdAt: 2000, rewindAt: 2700 },
-        { id: 'a2', clientId: 'a2', sessionId: 'src-session', role: 'assistant', content: '"rewound answer"', agentKind: 'acp', createdAt: 2500, rewindAt: 2700 },
-        {
-          id: 'rewind-marker',
-          clientId: 'rewind-marker',
-          sessionId: 'src-session',
-          role: 'context_rebuild',
-          content: JSON.stringify({ handoff: 'kept', consumed: true, reason: 'message-rewind', sourceAgentKind: 'acp' }),
-          agentKind: null,
-          createdAt: 2700,
-          rewindAt: 2700,
-        },
-        { id: 'late', clientId: 'late', sessionId: 'src-session', role: 'thinking', content: '"late output"', agentKind: 'acp', createdAt: 2700, rewindAt: null },
-        {
-          id: 'switch-1',
-          clientId: 'switch-1',
-          sessionId: 'src-session',
-          role: 'agent_switch',
-          content: JSON.stringify({
-            fromAgentKind: 'acp',
-            toAgentKind: 'cc',
-            fromModel: 'deepseek-v4-pro',
-            fromProviderId: PLUGIN_PROVIDER,
-            fromSdkSessionId: null,
-            fromAgentDeviceId: null,
-          }),
-          agentKind: null,
-          createdAt: 3000,
-          rewindAt: null,
-        },
-      ]).run();
-      snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
-
-      const forked = await forkSessionAtMessage('src-session', 'a1');
-
-      expect(forkSdkSessionMock).not.toHaveBeenCalled();
-      expect(forked).toMatchObject({
-        parentSessionId: 'src-session',
-        agentKind: 'acp',
-        providerId: PLUGIN_PROVIDER,
-        model: 'deepseek-v4-pro',
-        sdkSessionId: null,
-      });
-      const forkedRows = sqlite
-        .prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
-        .all(forked.id) as Array<{ role: string; content: string }>;
-      expect(forkedRows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
-      expect(forkedRows.some(row => row.role === 'agent_switch')).toBe(false);
-    } finally {
-      await snapshotClient?.dispose();
-      snapshotClient = null;
-      sqlite.close();
-    }
-  });
+    },
+  );
 
   it('rejects side chat with NO_PRIOR_ASSISTANT when rewinding removed the only completed reply', async () => {
     const sqlite = new Database(':memory:');

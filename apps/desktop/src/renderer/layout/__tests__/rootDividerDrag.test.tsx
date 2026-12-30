@@ -137,7 +137,7 @@ function dragDividerLeftAt(container: HTMLElement, byPx: number, dividerIndex: n
   const grab = grabs[dividerIndex];
   expect(grab).not.toBeFalsy();
   fireEvent.pointerDown(grab!, { button: 0, pointerId: 1, clientX: 1000 });
-  fireEvent.pointerMove(document, { pointerId: 1, clientX: 1000 - byPx });
+  fireEvent.pointerMove(document, { pointerId: 1, clientX: 1000 - byPx, buttons: 1 });
   fireEvent.pointerUp(document, { pointerId: 1, clientX: 1000 - byPx });
 }
 
@@ -228,7 +228,7 @@ describe('RootDivider 拖宽 · 在场份额口径', () => {
     const grab = container.querySelector('[data-testid="layout-divider"] > div');
     expect(grab).not.toBeNull();
     fireEvent.pointerDown(grab!, { button: 0, pointerId: 1, clientX: 1000 });
-    fireEvent.pointerMove(document, { pointerId: 1, clientX: 992 });
+    fireEvent.pointerMove(document, { pointerId: 1, clientX: 992, buttons: 1 });
 
     const liveWidth = screen.getByTestId('w-right-tabs').textContent ?? '';
     const liveShare = liveWidth.match(
@@ -962,7 +962,7 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     const grab = rendered.container.querySelector('.layout-divider-h > div');
     expect(grab).not.toBeNull();
     fireEvent.pointerDown(grab!, { button: 0, clientY: 480 });
-    fireEvent.pointerMove(document, { clientY: 560 });
+    fireEvent.pointerMove(document, { clientY: 560, buttons: 1 });
 
     expect(screen.getByTestId('w-right-tabs').textContent).toBe(
       'clamp(120px, 360px, calc(100cqw - 400px))',
@@ -1049,7 +1049,7 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     const grab = rendered.container.querySelector('.layout-divider-h > div');
     expect(grab).not.toBeNull();
     fireEvent.pointerDown(grab!, { button: 0, clientY: 480 });
-    fireEvent.pointerMove(document, { clientY: 560 });
+    fireEvent.pointerMove(document, { clientY: 560, buttons: 1 });
 
     expect(screen.getByTestId('w-ghost:left').textContent).toBe(
       'clamp(120px, 240px, calc(100cqw - 400px))',
@@ -1542,5 +1542,130 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       raf.mockRestore();
       cancelRaf.mockRestore();
     }
+  });
+});
+
+describe('布局分割线拖动在失焦或按钮已松开时收尾', () => {
+  it('根级横向分割线拖到一半窗口失焦就收尾，后续无按键移动不再改布局也不提交', () => {
+    const { container } = renderLayoutRoot();
+    const grab = container.querySelector('.layout-divider-v > div');
+    expect(grab).not.toBeNull();
+    fireEvent.pointerDown(grab!, { button: 0, pointerId: 1, clientX: 1000 });
+    fireEvent.pointerMove(document, { pointerId: 1, clientX: 950, buttons: 1 });
+    expect(document.body.classList.contains('resizing-pane')).toBe(true);
+    expect(document.documentElement.style.cursor).toBe('col-resize');
+
+    fireEvent(window, new Event('blur'));
+
+    expect(document.body.classList.contains('resizing-pane')).toBe(false);
+    expect(document.body.style.userSelect).toBe('');
+    expect(document.documentElement.style.cursor).toBe('');
+    fireEvent.pointerMove(document, { pointerId: 1, clientX: 700, buttons: 0 });
+    fireEvent.pointerUp(document, { pointerId: 1, clientX: 700 });
+    expect(setCalls).toHaveLength(0);
+  });
+
+  it('根级横向分割线在页面切到后台时收尾', () => {
+    const { container } = renderLayoutRoot();
+    const grab = container.querySelector('.layout-divider-v > div');
+    expect(grab).not.toBeNull();
+    fireEvent.pointerDown(grab!, { button: 0, pointerId: 1, clientX: 1000 });
+    fireEvent.pointerMove(document, { pointerId: 1, clientX: 950, buttons: 1 });
+    expect(document.body.classList.contains('resizing-pane')).toBe(true);
+
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    try {
+      fireEvent(document, new Event('visibilitychange'));
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    }
+
+    expect(document.body.classList.contains('resizing-pane')).toBe(false);
+    expect(document.documentElement.style.cursor).toBe('');
+    fireEvent.pointerUp(document, { pointerId: 1, clientX: 950 });
+    expect(setCalls).toHaveLength(0);
+  });
+
+  it('根级横向分割线收到按钮已松开的移动时按取消收尾，不提交布局', () => {
+    const { container } = renderLayoutRoot();
+    const grab = container.querySelector('.layout-divider-v > div');
+    expect(grab).not.toBeNull();
+    fireEvent.pointerDown(grab!, { button: 0, pointerId: 1, clientX: 1000 });
+    fireEvent.pointerMove(document, { pointerId: 1, clientX: 950, buttons: 1 });
+    expect(document.body.classList.contains('resizing-pane')).toBe(true);
+
+    fireEvent.pointerMove(document, { pointerId: 1, clientX: 700, buttons: 0 });
+
+    expect(document.body.classList.contains('resizing-pane')).toBe(false);
+    expect(document.documentElement.style.cursor).toBe('');
+    fireEvent.pointerUp(document, { pointerId: 1, clientX: 700 });
+    expect(setCalls).toHaveLength(0);
+  });
+
+  function renderColumnSplit() {
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      {
+        fraction: 0.5,
+        node: {
+          type: 'split',
+          id: 'chat-col',
+          direction: 'column',
+          children: [
+            { fraction: 0.6, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+            { fraction: 0.4, node: { type: 'pane', id: 'ghost-bottom', panelKind: 'ghost:bottom' } },
+          ],
+        },
+      },
+      { fraction: 0.5, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:bottom',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:bottom">
+          <WidthProbe kind="ghost:bottom" />
+        </div>
+      ),
+    });
+    const rendered = renderLayoutRoot(1200);
+    const colEl = rendered.container.querySelector('[data-layout-node-id="chat-col"]') as HTMLElement | null;
+    expect(colEl).not.toBeNull();
+    colEl!.getBoundingClientRect = () => ({ width: 840, height: 800 }) as DOMRect;
+    const grab = rendered.container.querySelector('.layout-divider-h > div');
+    expect(grab).not.toBeNull();
+    return { rendered, grab: grab! };
+  }
+
+  it('纵向分割线拖到一半窗口失焦就收尾，后续无按键移动不再改布局也不提交', () => {
+    const { grab } = renderColumnSplit();
+    fireEvent.pointerDown(grab, { button: 0, pointerId: 1, clientY: 480 });
+    fireEvent.pointerMove(document, { pointerId: 1, clientY: 520, buttons: 1 });
+    expect(document.body.classList.contains('resizing-pane')).toBe(true);
+    expect(document.documentElement.style.cursor).toBe('row-resize');
+
+    fireEvent(window, new Event('blur'));
+
+    expect(document.body.classList.contains('resizing-pane')).toBe(false);
+    expect(document.body.style.userSelect).toBe('');
+    expect(document.documentElement.style.cursor).toBe('');
+    fireEvent.pointerMove(document, { pointerId: 1, clientY: 600, buttons: 0 });
+    fireEvent.pointerUp(document, { pointerId: 1, clientY: 600 });
+    expect(setCalls).toHaveLength(0);
+  });
+
+  it('纵向分割线收到按钮已松开的移动时按取消收尾，不提交布局', () => {
+    const { grab } = renderColumnSplit();
+    fireEvent.pointerDown(grab, { button: 0, pointerId: 1, clientY: 480 });
+    fireEvent.pointerMove(document, { pointerId: 1, clientY: 520, buttons: 1 });
+    expect(document.body.classList.contains('resizing-pane')).toBe(true);
+
+    fireEvent.pointerMove(document, { pointerId: 1, clientY: 600, buttons: 0 });
+
+    expect(document.body.classList.contains('resizing-pane')).toBe(false);
+    expect(document.documentElement.style.cursor).toBe('');
+    fireEvent.pointerUp(document, { pointerId: 1, clientY: 600 });
+    expect(setCalls).toHaveLength(0);
   });
 });

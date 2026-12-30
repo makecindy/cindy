@@ -20,6 +20,7 @@ import { clearModelVisibilityMirror, syncModelVisibilityMirrorForOwner } from '.
 import { resetExecutableMediaModelCache } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
+import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
 import { hostBlobStore } from '../media-store.js';
 import { createHostServerApi } from '../server-api.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -95,11 +96,17 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
   assert.equal(syncModelVisibilityMirrorForOwner({}, stamp, stamp, isAppSessionBoundaryPending(), () => {}), true);
   cleanup.after(() => clearModelVisibilityMirror());
   const layout = hostRuntimeLayout();
-  const opened = await openOwnerDatabase({ userDataDir: profileDir, ownerId, isPackaged: false,
+  const open = () => openOwnerDatabase({ userDataDir: profileDir, ownerId, isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
-  const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
-  setCurrentDbClient(client, ownerId);
-  cleanup.after(async () => { clearCurrentDbClient(client); await client.dispose(); });
+  const bind = ({ db, drizzle }: Awaited<ReturnType<typeof open>>) => {
+    const client = createDbClientForHandle({ db, drizzle, dispose: async () => { db.close(); } });
+    setCurrentDbClient(client, ownerId);
+    return client;
+  };
+  let opened = await open();
+  let client = bind(opened);
+  const close = async () => { clearCurrentDbClient(client); await client.dispose(); };
+  cleanup.after(close);
 
   const png = await getSharp()({ create: { width: 8, height: 8, channels: 3, background: '#33aa66' } }).png().toBuffer();
   const siGuide = readFixture('guides/tokenhub-si-image-v1.json');
@@ -183,7 +190,8 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
     projection.setOwner(ownerId, 'cn', organizationId, 1);
     await projection.getStatus();
     installHostByokMediaRuntime({
-      directory: () => projection.readMedia(),
+      directory: () => projection.peekMedia(),
+      waitForDirectory: async () => { await projection.readMedia(); },
       refresh: () => projection.refreshMedia(),
       disableOverrides: () => ({ disabledModels: Object.fromEntries([...disabled].map(id => [`${providerId}:${id}`, true])) }),
     });
@@ -191,7 +199,8 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
   await start();
   cleanup.after(() => projection.setOwner(null, null, null, 0));
   const call = createHostEnterpriseMediaGate({
-    invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
+    invoke: (request, context, sessionId, resolveOptions) =>
+      callCindyMedia(request, context, sessionId, undefined, undefined, resolveOptions),
     readBinding: (id, context) => readMediaInvocationBinding(id, context),
     enterprise: hostEnterpriseMedia,
     captureWriter: () => captureHostMediaWriter(() => 0),
@@ -204,8 +213,15 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
     await projection.refreshMedia();
   };
   const removeSnapshot = () => { stored = null; };
-  return { call, avatar, state, get projection() { return projection; }, disabled, rotate, pause, restart: start, removeSnapshot,
-    reads: () => reads, opened, profileDir };
+  const restart = async () => {
+    await close();
+    opened = await open();
+    client = bind(opened);
+    resetExecutableMediaModelCache();
+    await start();
+  };
+  return { call, avatar, state, get projection() { return projection; }, disabled, rotate, pause, restart, removeSnapshot,
+    reads: () => reads, get opened() { return opened; }, profileDir };
 }
 
 const validBody = { prompt: '一只红苹果放在白色桌面上', size: '1024x1024', response_format: 'b64_json' };
@@ -257,8 +273,66 @@ test('the gate refuses gateway models, invocations prepared elsewhere and local 
     sourceInvocationId: foreign })).errorCode, 'INVOCATION_NOT_FOUND');
   assert.equal(f.state.gatewayPosts, 0);
   assert.equal((await f.call({ action: 'poll', invocationId: 'missing' })).errorCode, 'INVOCATION_NOT_FOUND');
-  assert.equal((await f.call({ action: 'resolve_local_path', url: 'cindy-media://blobs/a.png' })).errorCode, 'UNSUPPORTED_CAPABILITY');
+  assert.equal((await f.call({ action: 'resolve_local_path', url: 'cindy-media://blobs/a.png' })).errorCode, 'MEDIA_REFERENCE_INVALID');
   assert.equal((await f.call({ action: 'import_image', path: '/tmp/a.png' })).errorCode, 'UNSUPPORTED_CAPABILITY');
+});
+
+test('the Host agent media gate resolves account-owned managed attachments without enterprise catalog and enforces session, symlink, and ownership checks', async t => {
+  const f = await fixture(t);
+  const sessionId = 'beb118ea-ed99-4b76-b6c3-588374638885';
+  const deletedSessionId = '11111111-2222-4333-8444-555555555555';
+  f.opened.db
+    .prepare('INSERT INTO sessions (id, status, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(sessionId, 'active', 'desktop', 1, 1);
+  f.opened.db
+    .prepare('INSERT INTO sessions (id, status, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(deletedSessionId, 'deleted', 'desktop', 1, 1);
+
+  const sourceSvg = path.join(f.profileDir, 'source-logo.svg');
+  fs.writeFileSync(sourceSvg, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  const cache = createImageCacheStore(() => f.profileDir);
+  const stored = await cache.copyFromPath({ sessionId, sourcePath: sourceSvg, originalName: 'Logo.svg' });
+  const deletedStored = await cache.copyFromPath({ sessionId: deletedSessionId, sourcePath: sourceSvg, originalName: 'Deleted.svg' });
+
+  f.removeSnapshot();
+  await f.projection.refreshMedia();
+  assert.equal((await f.call({ action: 'list_models' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
+
+  const resolved = await f.call({ action: 'resolve_local_path', url: stored.url }, undefined, sessionId);
+  assert.equal(resolved.ok, true, JSON.stringify(resolved));
+  assert.equal(resolved.url, stored.url);
+  assert.equal(resolved.local_path, cache.resolveSafe(stored.url).absPath);
+  assert.equal(resolved.mime_type, 'image/svg+xml');
+
+  const crossSessionRestricted = await f.call(
+    { action: 'resolve_local_path', url: stored.url },
+    undefined,
+    'other-session',
+    undefined,
+    undefined,
+    { restrictedToSessionId: 'other-session' },
+  );
+  assert.equal(crossSessionRestricted.errorCode, 'MEDIA_FILE_NOT_FOUND');
+
+  assert.equal((await f.call({ action: 'resolve_local_path', url: deletedStored.url })).errorCode, 'MEDIA_FILE_NOT_FOUND');
+  assert.equal(
+    (await f.call({ action: 'resolve_local_path', url: 'xdt-image://unknown-account-session/logo.svg' })).errorCode,
+    'MEDIA_FILE_NOT_FOUND',
+  );
+  assert.equal(
+    (await f.call({ action: 'resolve_local_path', url: `${stored.url}.xdt-meta.json` })).errorCode,
+    'MEDIA_REFERENCE_INVALID',
+  );
+
+  if (process.platform !== 'win32') {
+    const symlinkName = 'linked-logo.svg';
+    const symlinkPath = path.join(cache.getSessionDir(sessionId), symlinkName);
+    fs.symlinkSync(sourceSvg, symlinkPath);
+    assert.equal(
+      (await f.call({ action: 'resolve_local_path', url: `xdt-image://${sessionId}/${symlinkName}` })).errorCode,
+      'MEDIA_FILE_NOT_FOUND',
+    );
+  }
 });
 
 test('disabled models and a missing snapshot remove enterprise media, and a rejected key reads the snapshot again', async t => {
@@ -284,15 +358,15 @@ test('disabled models and a missing snapshot remove enterprise media, and a reje
   assert.equal(rejected.ok, false, JSON.stringify(rejected));
   assert.ok(f.reads() > before, '401 rereads the BYOK snapshot instead of syncing the directory');
   assert.deepEqual(f.state.enterprisePosts.map(post => post.authorization), ['Bearer member-key-1']);
-  assert.equal(f.projection.readMedia()?.connections[0]?.credential.apiKey, 'member-key-2');
+  assert.equal((await f.projection.readMedia())?.connections[0]?.credential.apiKey, 'member-key-2');
 
   f.removeSnapshot();
   await f.projection.refreshMedia();
-  assert.equal(f.projection.readMedia(), null);
+  assert.equal(await f.projection.readMedia(), null);
   assert.equal((await f.call({ action: 'list_models' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
 });
 
-test('a paused enterprise model takes no new tasks after a refresh or a restart, and its earlier video stays queryable', async t => {
+test('a paused enterprise model only takes paid recovery after a refresh or a restart', async t => {
   const f = await fixture(t, { video: true });
   const videoBody = { content: [{ type: 'text', text: '灯塔' }], resolution: '480P', duration: 5, ratio: '16:9' };
   const submitted = await f.call({ action: 'prepare', capability: 'video.generate', providerId, modelId: videoModel });
@@ -305,7 +379,7 @@ test('a paused enterprise model takes no new tasks after a refresh or a restart,
   await f.pause([videoModel]);
   for (const phase of ['refresh', 'restart'] as const) {
     if (phase === 'restart') await f.restart();
-    assert.equal(f.projection.readMedia()?.connections[0]?.provider.mediaModels?.find(model => model.id === videoModel)?.paused, true, phase);
+    assert.equal((await f.projection.readMedia())?.connections[0]?.provider.mediaModels?.find(model => model.id === videoModel)?.paused, true, phase);
     assert.equal((await f.call({ action: 'list_models', capability: 'video.generate' })).errorCode, 'CAPABILITY_NOT_SUPPORTED', phase);
     const listed = await f.call({ action: 'list_models' });
     assert.deepEqual((listed.models as Array<{ id: string }>).map(model => model.id), [enterpriseModel], phase);
@@ -316,6 +390,10 @@ test('a paused enterprise model takes no new tasks after a refresh or a restart,
       const refused = await f.call(request);
       assert.equal(refused.errorCode, 'MODEL_PAUSED', `${phase}: ${JSON.stringify(refused)}`);
     }
+    const restore = { action: 'prepare', capability: 'video.generate', modelId: videoModel,
+      sourceInvocationId: String(submitted.invocation_id) } as const;
+    const refusedRecovery = await f.call({ ...restore, sourceInvocationId: String(preparedBeforePause.invocation_id) });
+    assert.equal(refusedRecovery.errorCode, 'MODEL_PAUSED', `${phase}: ${JSON.stringify(refusedRecovery)}`);
     const refusedRequest = await f.call({ action: 'request', invocationId: String(preparedBeforePause.invocation_id), body: videoBody });
     assert.equal(refusedRequest.errorCode, 'MODEL_PAUSED', `${phase}: ${JSON.stringify(refusedRequest)}`);
     assert.equal(f.state.enterprisePosts.length, 1, phase);
@@ -326,6 +404,18 @@ test('a paused enterprise model takes no new tasks after a refresh or a restart,
     assert.equal(polled.status, 'pending', phase);
     assert.equal(f.state.taskPolls.length, polls + 1, phase);
     assert.equal(f.state.taskPolls.at(-1)?.authorization, 'Bearer member-key-1', phase);
+
+    const recovered = await f.call(restore);
+    assert.equal(recovered.ok, true, `${phase}: ${JSON.stringify(recovered)}`);
+    assert.equal(recovered.status, 'pending', phase);
+    assert.equal(recovered.next_action, 'poll', phase);
+    assert.equal(recovered.source_invocation_id, restore.sourceInvocationId, phase);
+    assert.notEqual(recovered.invocation_id, restore.sourceInvocationId, phase);
+    const recoveredPoll = await f.call({ action: 'poll', invocationId: String(recovered.invocation_id) });
+    assert.equal(recoveredPoll.status, 'pending', `${phase}: ${JSON.stringify(recoveredPoll)}`);
+    assert.equal(f.state.taskPolls.length, polls + 2, phase);
+    assert.deepEqual(f.state.taskPolls.at(-1), f.state.taskPolls.at(-2), phase);
+    assert.equal(f.state.enterprisePosts.length, 1, phase);
   }
 });
 

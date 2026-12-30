@@ -114,6 +114,23 @@ export function buildJsonResult(payload: unknown, isError = false): SchedulerToo
   };
 }
 
+export const WECHAT_DELIVERY_NOTICE =
+  '此计划绑定当前会话，触发后只在应用内回复，未配置自动回发微信。请在向用户确认时说明这一点：执行成功不能证明微信送达。';
+
+export function withWechatDeliveryNotice<T extends object>(
+  result: T,
+  deps: Pick<SchedulerMcpDeps, 'isWechatCaller'>,
+  context: LiziMcpSessionContext | undefined,
+  targetSessionId: string | undefined,
+): T & { wechatDeliveryNotice?: string } {
+  const callerSessionId = context?.sessionId;
+  const boundToCurrentSession = Boolean(callerSessionId && targetSessionId === callerSessionId);
+  if (!boundToCurrentSession || !context) return result;
+  const fromWechat = context.vendorOptions?.source === 'wechat'
+    || deps.isWechatCaller?.(context) === true;
+  return fromWechat ? { ...result, wechatDeliveryNotice: WECHAT_DELIVERY_NOTICE } : result;
+}
+
 export async function withScheduler(
   deps: SchedulerMcpDeps,
   fn: (scheduler: Scheduler) => Promise<unknown>,

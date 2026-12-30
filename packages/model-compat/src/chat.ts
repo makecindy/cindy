@@ -10,6 +10,7 @@ export function chatCompatibilityCapabilities(route: CompatibilityRoute, existin
     || profile.reasoningEffortMap !== undefined
     || profileModelListed(profile.thinkingToggleModels, route.model)
     || profileModelListed(profile.thinkingBudgetModels, route.model)
+    || profileModelListed(profile.directReasoningEffortModels, route.model)
     || profile.reasoningWireFormat === 'gateway-object';
   if (hasEffortPolicy && !profileModelListed(profile.noReasoningModels, route.model)) {
     baseline.reasoningField = 'reasoning_effort';

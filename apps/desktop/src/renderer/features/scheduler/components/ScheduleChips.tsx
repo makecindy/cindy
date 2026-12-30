@@ -31,7 +31,7 @@ import { ModelRouteSelectorContent } from '@/components/new-chat/ModelRouteSelec
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
 import { ModelGroupIcon, type ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
-import { isSamePluginEngineChoice, pluginEngineModelName, resolvePluginEngineEffort, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
+import { isSamePluginEngineChoice, pluginEngineModelName, resolvePluginEngineEffort, resolvePluginEngineFastMode, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { useModelDiscoveryPending } from '@/components/new-chat/useModelDiscoveryPending';
 import {
   effectiveSourceIdForModel,
@@ -1206,6 +1206,8 @@ export function ModelEffortChip({
           const level = resolvePluginEngineEffort(activeEngine, activeEngineSelection.modelId, activeEngineSelection.effort);
           return level ? effortLabel(level as EffortValue) : null;
         })(),
+        pluginEngines?.speedConfigurable
+          && resolvePluginEngineFastMode(activeEngine, activeEngineSelection.modelId, activeEngineSelection.fastMode) ? '⚡' : null,
       ].filter(Boolean).join(' · ')
     : null;
   const engineIcon = engineDisplay
@@ -1267,6 +1269,7 @@ export function ModelEffortChip({
       >
         <ModelRouteSelectorContent
           purpose="task-config"
+          allowHostOwnDevice
           deviceId={hostDeviceId || undefined}
           hostOnly={hostOnly || (!!hostDeviceId && !routeDevices.catalogHostDeviceId)}
           agentDeviceId={agentDeviceId || null}

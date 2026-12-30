@@ -1,7 +1,7 @@
 import { cardPrSlotKey } from '@cindy/maker-shared';
 
 import { parseGhostCardForm, ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
-import { GHOST_CARD_PENDING_LABEL_ATTR, normalizeGhostCardPendingLabel, normalizeGhostCardTaskShortcut } from '@cindy/maker-shared/ghost-card-action';
+import { GHOST_CARD_PENDING_LABEL_ATTR, GHOST_CARD_RESTORE_WORKSPACE_ATTR, normalizeGhostCardPendingLabel, normalizeGhostCardTaskShortcut } from '@cindy/maker-shared/ghost-card-action';
 import {
   GHOST_CARD_ACTION_ID_RE,
   GHOST_CARD_HTML_MAX_BYTES,
@@ -287,6 +287,9 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
     }
     const pendingLabel = normalizeGhostCardPendingLabel(attrs[GHOST_CARD_PENDING_LABEL_ATTR]);
     if (pendingLabel) parts.push(` ${GHOST_CARD_PENDING_LABEL_ATTR}="${escapeAttr(pendingLabel)}"`);
+    if (tag === 'button' && rawAction && attrs[GHOST_CARD_RESTORE_WORKSPACE_ATTR] !== undefined) {
+      parts.push(` ${GHOST_CARD_RESTORE_WORKSPACE_ATTR}=""`);
+    }
     const promptDecl = attrs['data-ghost-prompt'];
     if (typeof promptDecl === 'string' && promptDecl.length <= GHOST_CARD_PROMPT_PLACEHOLDER_MAX_LEN) {
       parts.push(` data-ghost-prompt="${escapeAttr(promptDecl)}"`);

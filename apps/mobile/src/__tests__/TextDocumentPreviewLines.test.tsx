@@ -181,4 +181,53 @@ describe('TextDocumentPreview lines contract', () => {
     expect(state.clipboard).toHaveBeenCalledExactlyOnceWith(joined);
     expect(host.textContent).toContain('message.attachmentPreview.copyCurrentPageDone');
   });
+
+  it('finds Turkish dotted-I sequences in inline preview under Apple CFStringLowercase quirks', async () => {
+    const original = String.prototype.toLocaleLowerCase;
+    const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string, locales?: Intl.LocalesArgument) {
+      if (locales !== undefined) return original.call(this, locales);
+      let result = '';
+      for (let index = 0; index < this.length;) {
+        if (this[index] === 'I' && this[index + 1] === '\u0307') {
+          result += 'i';
+          index += 2;
+          if (index < this.length) {
+            const codePoint = this.codePointAt(index)!;
+            const width = codePoint > 0xffff ? 2 : 1;
+            result += this.slice(index, index + width);
+            index += width;
+          }
+          continue;
+        }
+        const next = this.indexOf('I\u0307', index);
+        const end = next === -1 ? this.length : next;
+        result += original.call(this.slice(index, end).replace(/I/g, '\u0131'), 'tr');
+        index = end;
+      }
+      return result;
+    });
+    try {
+      await renderPreview({ text: 'probe: I\u0307X only' });
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('button[aria-label="message.attachmentPreview.find"]')!.click();
+      });
+      const setQuery = async (value: string) => {
+        const field = host.querySelector<HTMLInputElement>('input')!;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      };
+      await setQuery('ix');
+      expect(host.textContent).toContain('1/1');
+      await setQuery('x');
+      expect(host.textContent).toContain('1/1');
+      await setQuery('I\u0307X');
+      expect(host.textContent).toContain('1/1');
+      await setQuery('ı');
+      expect(host.textContent).toContain('0/0');
+    } finally {
+      lower.mockRestore();
+    }
+  });
 });

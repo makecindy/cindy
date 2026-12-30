@@ -29,7 +29,10 @@ async function request(path: string, init: Parameters<AccountPreferenceRequest>[
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   }, init.assertCurrent);
-  if (res.status === 401 && !retried && (await refresh().catch(() => false))) return request(path, init, true);
+  if (res.status === 401 && !retried) {
+    init.assertCurrent?.();
+    if (await refresh().catch(() => false)) return request(path, init, true);
+  }
   let readable = true;
   const body = (await res.json().catch(() => {
     readable = false;

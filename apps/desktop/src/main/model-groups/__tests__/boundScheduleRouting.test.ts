@@ -16,6 +16,7 @@ import {
 } from '../boundScheduleRouting.js';
 import type { ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver } from '../resolver.js';
+import { modelGroupStartRouteKey } from '../startRetry.js';
 
 const NOW = 1_700_000_000_000;
 
@@ -806,6 +807,43 @@ describe('resolveBoundScheduleModelGroup', () => {
       decisionId: 'dec-cool-2',
     });
     expect(cooling.resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the current source and rules out every attempted candidate when a run asks for the next one', async () => {
+    const candidates: ModelGroupCandidate[] = [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5-5', agentDeviceId: 'share:refusing' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5-5', agentDeviceId: 'office' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5-5', agentDeviceId: 'mac-mini' },
+      { agentKind: 'acp', providerId: 'plugin:engine', model: 'other' },
+    ];
+    const { ports, resolve, candidateFacts } = makePorts({ config: { routes: [workerRoute(candidates)] } });
+    const failed = {
+      agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-sonnet-5-5', agentDeviceId: 'share:refusing',
+    };
+    await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-refused',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        ...failed,
+        sdkSessionId: 'sdk-refused-1',
+        lastTurnEndedAt: NOW - 10_000,
+        scheduledModelBaseline: JSON.stringify({
+          agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5',
+          effort: 'high', fastMode: false, agentDeviceId: null, scopeId: 'scope-refused-1',
+        }),
+      },
+      localOnly: false,
+      retry: {
+        failed,
+        attemptedKeys: new Set([modelGroupStartRouteKey({ ...failed, agentDeviceId: 'office' })]),
+        builtinOnly: true,
+      },
+    });
+
+    expect(candidateFacts).not.toHaveBeenCalled();
+    const allowed = resolve.mock.calls[0]?.[1]?.autoSwitchCandidate;
+    expect(candidates.map(candidate => allowed?.(candidate))).toEqual([false, false, true, false]);
   });
 });
 

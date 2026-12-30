@@ -799,6 +799,8 @@ function enqueueLastKnownDeviceNameMutation<T>(
   return task;
 }
 
+let pendingDeviceControlWrites = 0;
+
 async function setDeviceControlEnabled(
   deviceId: string,
   enabled: boolean,
@@ -809,13 +811,18 @@ async function setDeviceControlEnabled(
   const wouldChange = enabled
     ? current.includes(normalizedDeviceId)
     : !current.includes(normalizedDeviceId);
-  if (!wouldChange) return current;
-  return updateDeviceLinkSetting('disabledControlDeviceIds', (latest) => {
-    const exists = latest.includes(normalizedDeviceId);
-    if (enabled && exists) return latest.filter((id) => id !== normalizedDeviceId);
-    if (!enabled && !exists) return [...latest, normalizedDeviceId];
-    return latest;
-  });
+  if (!wouldChange && pendingDeviceControlWrites === 0) return current;
+  pendingDeviceControlWrites += 1;
+  try {
+    return await updateDeviceLinkSetting('disabledControlDeviceIds', (latest) => {
+      const exists = latest.includes(normalizedDeviceId);
+      if (enabled && exists) return latest.filter((id) => id !== normalizedDeviceId);
+      if (!enabled && !exists) return [...latest, normalizedDeviceId];
+      return latest;
+    });
+  } finally {
+    pendingDeviceControlWrites -= 1;
+  }
 }
 
 async function rememberLastKnownDeviceName(deviceId: string, name: string): Promise<boolean> {

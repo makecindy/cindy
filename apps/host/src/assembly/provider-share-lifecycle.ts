@@ -1,3 +1,4 @@
+import type { HostShareUsageLedger } from './provider-share-usage.js';
 import path from 'node:path';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createProviderShareUsageStore } from '../../../desktop/src/main/device-link/providerShareUsageStore.js';
@@ -18,15 +19,22 @@ export interface HostShareLifecycleSources extends ShareLifecycleSources {
   owned: Omit<HostShareSnapshotSources['owned'], 'memberReady' | 'lifecycle'>;
   directory: HostShareSnapshotSources['directory'];
   startReceived?: boolean;
+  guestEventsFor?(current: () => boolean): NonNullable<HostShareSnapshotSources['lists']['guestEvents']>;
 }
 
-export function createHostShareLifecycle(input: HostShareLifecycleSources) {
+export function createHostShareLifecycle(input: HostShareLifecycleSources,
+  services?: { instance: number; authority: { receiptScoped: boolean }; usage: HostShareUsageLedger },
+) {
+  if (services !== undefined && (!services?.authority?.receiptScoped || !services.usage)) {
+    throw new Error('Share authority and usage must be supplied together');
+  }
+  const membership = services?.usage.membership(input.effects);
   const { lists, owned, directory } = input;
   const file = path.join(input.userDataDir, 'remote-agent', 'provider-share-usage.json');
   const listeners = new Set<() => void>();
   type RouteSource = 'legacy' | 'agent-net' | 'unknown';
   let latest: {
-    runtime: ScopedShareRuntime; key: string; listSource(shareId: string): RouteSource; lastReadFinished(): number;
+    raw: ReturnType<typeof createHostShareSnapshot>['owned']; runtime: ScopedShareRuntime; key: string; listSource(shareId: string): RouteSource; lastReadFinished(): number;
   } | null = null;
   let generation = 0;
   const emit = () => {
@@ -45,14 +53,18 @@ export function createHostShareLifecycle(input: HostShareLifecycleSources) {
         lists.endpoint(), lists.authRealm(), lists.encryptedSharing(), lists.sharingPolicyGeneration(), owned.profileHoldGeneration()]);
       return { key, ownerScope, deviceId };
     },
-    openUsage: transactionCheck => createProviderShareUsageStore(file, { transactionCheck }),
+    effects: membership?.effects ?? input.effects,
+    openUsage: membership?.openUsage ?? (transactionCheck => createProviderShareUsageStore(file, { transactionCheck })),
     openSnapshot(lifecycle) {
       const snapshot = createHostShareSnapshot({
-        lists: { ...lists, isAuthenticated: lifecycle.current }, directory,
+        lists: { ...lists, isAuthenticated: lifecycle.current,
+          ...(input.guestEventsFor ? { guestEvents: input.guestEventsFor(lifecycle.current) } : {}) }, directory,
         owned: { ...owned, lifecycle, memberReady: lifecycle.events.memberReady },
       });
+      const key = `share-runtime:${++generation}`;
       const entry = {
-        key: `share-runtime:${++generation}`,
+        raw: snapshot.owned,
+        key: services ? JSON.stringify([services.instance, key]) : key,
         runtime: {
           current: lifecycle.current,
           receivedShares: snapshot.receivedShares,
@@ -88,6 +100,19 @@ export function createHostShareLifecycle(input: HostShareLifecycleSources) {
   const live = () => (latest?.runtime.current() ? latest : null);
   return {
     ...core,
+    rawOwned() {
+      const entry = live();
+      if (!entry) return null;
+      const rows = entry.raw.complete();
+      if (!rows) return null;
+      const sequence = entry.lastReadFinished();
+      const revision = entry.raw.revision();
+      return Object.freeze({
+        sequence, revision, key: entry.key,
+        complete: () => live() === entry && entry.raw.revision() === revision && entry.lastReadFinished() === sequence
+          && entry.raw.complete() === rows ? structuredClone(rows) : null,
+      });
+    },
     live: () => live()?.runtime ?? null,
     runtimeKey: () => live()?.key ?? null,
     lastReadFinished: () => live()?.lastReadFinished() ?? 0,

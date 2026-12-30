@@ -1,4 +1,5 @@
 import type {
+  ProviderShareAcceptResult,
   ProviderShareInvitationIntent,
   ProviderShareLinkPreview,
   ProviderShareReceived,
@@ -13,7 +14,7 @@ import { requiredText } from './providerShareManagementRuntimeCore.js';
 type Region = 'cn' | 'global';
 
 export const PROVIDER_SHARE_GUEST_REQUEST_ACTIONS = [
-  'preview', 'send-request', 'get-request', 'withdraw', 'leave', 'set-credential-consent',
+  'preview', 'send-request', 'get-request', 'withdraw', 'accept-invitation', 'leave', 'set-credential-consent',
 ] as const;
 
 export type ProviderShareGuestRequestAction = typeof PROVIDER_SHARE_GUEST_REQUEST_ACTIONS[number];
@@ -21,6 +22,7 @@ export type ProviderShareGuestRequestAction = typeof PROVIDER_SHARE_GUEST_REQUES
 export type ProviderShareGuestRequestCommand =
   | { action: 'preview' | 'send-request'; link: string }
   | { action: 'get-request' | 'withdraw'; requestId: string }
+  | { action: 'accept-invitation'; memberId: string }
   | { action: 'leave'; memberId: string }
   | { action: 'set-credential-consent'; shareId: string; skip: boolean };
 
@@ -36,6 +38,8 @@ export function parseProviderShareGuestRequestCommand(value: Readonly<Record<str
     case 'get-request':
     case 'withdraw':
       return { action: value.action, requestId: requiredText(value.requestId, 'requestId', 128) };
+    case 'accept-invitation':
+      return parseProviderShareAcceptInvitationCommand(value);
     case 'leave':
       return { action: 'leave', memberId: requiredText(value.memberId, 'memberId', 128) };
     case 'set-credential-consent':
@@ -44,6 +48,12 @@ export function parseProviderShareGuestRequestCommand(value: Readonly<Record<str
     default:
       return throwIpcError('INVALID_PARAMS', 'Unknown command');
   }
+}
+
+export function parseProviderShareAcceptInvitationCommand(
+  value: Readonly<Record<string, unknown>>,
+): { action: 'accept-invitation'; memberId: string } {
+  return { action: 'accept-invitation', memberId: requiredText(value.memberId, 'memberId', 128) };
 }
 
 export interface ProviderShareGuestRequestApi {
@@ -64,6 +74,7 @@ export interface ProviderShareGuestRequestSources {
   api: ProviderShareGuestRequestApi & {
     getRequest(requestId: string): Promise<ProviderShareRequestState>;
     withdraw(requestId: string): Promise<void>;
+    acceptInvitation?(memberId: string): Promise<ProviderShareAcceptResult>;
     leave(memberId: string): Promise<void>;
   };
   identityCard(invitation: string): Promise<string>;
@@ -199,6 +210,7 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
           case 'PROVIDER_SHARE_SELF': return { status: 'self' };
           case 'PROVIDER_SHARE_LINK_EXPIRED':
           case 'PROVIDER_SHARE_LINK_USED':
+          case 'NOT_FOUND':
           case 'INVALID_PARAMS': return { status: 'invalid' };
         }
       }
@@ -418,6 +430,21 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     return { skip: sources.prefs.credentialConsentSkipped(shareId) };
   }
 
+  async function acceptInvitation(memberId: string, guard: () => void = noGuard): Promise<ProviderShareAcceptResult> {
+    const session = sources.session();
+    live(session, guard);
+    if (!sources.api.acceptInvitation) {
+      throwIpcError('INVALID_PARAMS', 'Invitation acceptance is not available');
+    }
+    const result = await sources.api.acceptInvitation(memberId);
+    if (session.current()) {
+      const changed = session.dropInvitation?.(memberId);
+      const refreshed = sources.refreshReceivedAfterCurrent('accepted-invitation').catch(() => undefined);
+      await Promise.all([changed, refreshed]);
+    }
+    return result;
+  }
+
   async function execute(command: ProviderShareGuestRequestCommand, guard: () => void = noGuard): Promise<unknown> {
     switch (command.action) {
       case 'preview':
@@ -429,6 +456,8 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
       case 'withdraw':
         await withdraw(command.requestId, guard);
         return { ok: true };
+      case 'accept-invitation':
+        return acceptInvitation(command.memberId, guard);
       case 'leave':
         await leave(command.memberId, guard);
         return { ok: true };
@@ -437,7 +466,7 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     }
   }
 
-  return { preview, send, get, withdraw, leave, setCredentialConsent, execute, receiveRemote };
+  return { preview, send, get, withdraw, acceptInvitation, leave, setCredentialConsent, execute, receiveRemote };
 }
 
 export type ProviderShareGuestRequests = ReturnType<typeof createProviderShareGuestRequests>;

@@ -3,7 +3,7 @@ import { act, createElement, useImperativeHandle, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
-const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, accountGeneration: 1, scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
+const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, accountGeneration: 1, scrollToEnd: vi.fn(), scrollToIndex: vi.fn(), memoizedCells: false }));
 const cardHarness = vi.hoisted(() => ({ read: vi.fn(() => ({})) }));
 
 vi.mock('react-native-reanimated', async () => ({
@@ -47,16 +47,25 @@ vi.mock('react-native', async () => {
     useWindowDimensions: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }),
   };
 });
-vi.mock('@legendapp/list/react-native', () => ({
-  LegendList: ({ data, renderItem, ref, ...props }: any) => {
-    viewportHarness.renders += 1;
-    viewportHarness.list = { ...props, data };
-    useImperativeHandle(ref, () => ({ scrollToEnd: viewportHarness.scrollToEnd, scrollToIndex: viewportHarness.scrollToIndex, scrollToOffset() {}, getState() { return undefined; } }));
-    return data.map((item: any, index: number) => createElement('section', { key: item.key }, renderItem({ item, index })));
-  },
-  useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
-  useViewabilityAmount: () => {},
-}));
+vi.mock('@legendapp/list/react-native', async () => {
+  const React = await import('react');
+  const MemoizedCell = React.memo(function MemoizedCell({ itemKey, data, extraData, renderItem, index, item }: any) {
+    const rendered = React.useMemo(() => renderItem({ item, index }), [itemKey, data, extraData]);
+    return createElement('section', { key: itemKey }, rendered);
+  });
+  return {
+    LegendList: ({ data, renderItem, ref, ...props }: any) => {
+      viewportHarness.renders += 1;
+      viewportHarness.list = { ...props, data };
+      useImperativeHandle(ref, () => ({ scrollToEnd: viewportHarness.scrollToEnd, scrollToIndex: viewportHarness.scrollToIndex, scrollToOffset() {}, getState() { return undefined; } }));
+      return data.map((item: any, index: number) => viewportHarness.memoizedCells
+        ? createElement(MemoizedCell, { key: item.key, itemKey: item.key, data, extraData: props.extraData, renderItem, index, item })
+        : createElement('section', { key: item.key }, renderItem({ item, index })));
+    },
+    useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
+    useViewabilityAmount: () => {},
+  };
+});
 vi.mock('lucide-react-native', () => ({
   CornerDownRight: () => null, Mail: () => null, CalendarDays: () => null, Folder: () => null, ChartColumn: () => null, Info: () => null, Clock: () => null, MapPin: () => null, Coffee: () => null, Image: () => null, Users: () => null, Star: () => null,
   Database: () => null, FileArchive: () => null, FileAudio: () => null, FileChartColumn: () => null,
@@ -1002,9 +1011,10 @@ const requestedTasks = [{ agent: 'worker', task: 'alpha-body', title: 'ALPHA' },
 type RequestCountCase = {
   input?: unknown; toolName?: string; provider?: 'pi' | 'claude-code' | 'codex' | 'acp' | null;
   content?: Record<string, unknown>; agentMeta?: Record<string, unknown>; streaming?: boolean;
+  sessionAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
 };
 
-async function subagentCardText({ input = { tasks: requestedTasks }, toolName = 'subagent', provider = 'pi', content, agentMeta, streaming = true }: RequestCountCase) {
+async function subagentCardText({ input = { tasks: requestedTasks }, toolName = 'subagent', provider = 'pi', content, agentMeta, streaming = true, sessionAgentKind }: RequestCountCase) {
   const { i18n } = await import('@/i18n');
   const previous = i18n.language;
   await i18n.changeLanguage('zh-CN');
@@ -1020,7 +1030,7 @@ async function subagentCardText({ input = { tasks: requestedTasks }, toolName = 
     const { createRoot } = await import('react-dom/client');
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const root = createRoot(host);
-    await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={streaming} />));
+    await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={streaming} sessionAgentKind={sessionAgentKind} />));
     expect(host.querySelector('[data-testid="message.agentTaskToggle"], [data-testid="message.subagentToggle"]')).not.toBeNull();
     const text = host.textContent!;
     act(() => root.unmount());
@@ -1044,8 +1054,47 @@ describe('Pi subagent requested task count', () => {
     expect(text).toContain('2 delegated tasks');
   });
 
+  it('adds the count to reloaded Pi history without live updates', async () => {
+    const text = await subagentCardText({ provider: null, streaming: false, sessionAgentKind: 'pi' });
+    expect(text).toContain('请求 2 项');
+  });
+
+  it('updates a mounted historical Pi card when the session agent kind arrives late or changes', async () => {
+    const { i18n } = await import('@/i18n');
+    const previous = i18n.language;
+    await i18n.changeLanguage('zh-CN');
+    viewportHarness.expanded = true;
+    viewportHarness.memoizedCells = true;
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      const items = buildMobileMessageRenderItems([
+        msg('u', 'user', 'go'),
+        msg('c', 'tool_use', { toolName: 'subagent', input: { tasks: requestedTasks }, toolUseId: 'x' }, { toolUseId: 'x' }),
+        msg('r', 'tool_result', 'done', { toolUseId: 'x' }),
+      ], { isSessionStreaming: false });
+      await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={false} />));
+      expect(host.textContent).not.toMatch(/请求 \d+ 项/);
+      await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={false} sessionAgentKind="pi" />));
+      expect(host.textContent).toContain('请求 2 项');
+      await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={false} sessionAgentKind="codex" />));
+      expect(host.textContent).not.toMatch(/请求 \d+ 项/);
+    } finally {
+      act(() => root.unmount());
+      viewportHarness.expanded = false;
+      viewportHarness.memoizedCells = false;
+      await i18n.changeLanguage(previous);
+    }
+  });
+
   it.each<[string, RequestCountCase]>([
     ['no live provider', { provider: null, streaming: false }],
+    ['a Codex session without live updates', { provider: null, streaming: false, sessionAgentKind: 'codex' }],
+    ['an ACP session without live updates', { provider: null, streaming: false, sessionAgentKind: 'acp' }],
+    ['a Claude session without live updates', { provider: null, streaming: false, sessionAgentKind: 'cc' }],
+    ['a live Codex update in a Pi session', { provider: 'codex', sessionAgentKind: 'pi' }],
     ['claude provider', { provider: 'claude-code' }],
     ['codex provider', { provider: 'codex' }],
     ['acp provider', { provider: 'acp' }],
@@ -1137,11 +1186,12 @@ describe('companion native read position', () => {
       expect(acknowledge).not.toHaveBeenCalled();
       await act(async () => { visible(); scroll(0); });
       expect(acknowledge).not.toHaveBeenCalled();
+      const first = items.filter(item => item.type === 'message' && item.message.source.clientId === 'a1');
+      expect(first).toHaveLength(1);
+      await act(async () => visible(first));
       await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
       await act(async () => { await vi.advanceTimersByTimeAsync(32); });
       expect(acknowledge).not.toHaveBeenCalled();
-      const first = items.filter(item => item.type === 'message' && item.message.source.clientId === 'a1');
-      expect(first).toHaveLength(1);
       await act(async () => { visible(first); scroll(1500); });
       expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[0].createdAt));
       acknowledge.mockClear();
@@ -1167,6 +1217,131 @@ describe('companion native read position', () => {
       await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
       await act(async () => { await vi.advanceTimersByTimeAsync(32); });
       expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[1].createdAt));
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts both replies that were on screen when the chat was revealed', async () => {
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    vi.useFakeTimers();
+    const root = createRoot(document.createElement('div'));
+    const acknowledge = vi.fn();
+    const messages = [msg('a1', 'assistant', 'Unfinished reply'),
+      msg('a2', 'assistant', 'Latest reply', { agentMeta: { turnCompleted: true }, createdAt: '2026-01-01T00:01:00Z' })];
+    const items = companionConversationItems(buildMobileMessageRenderItems(messages, { isSessionStreaming: false }));
+    const visible = (rows: typeof items) => viewportHarness.list.onViewableItemsChanged({ viewableItems: rows.map((item, index) => ({
+      item, key: item.key, index, containerId: index, isViewable: true,
+    })), changed: [], start: 0, end: rows.length, startBuffered: 0, endBuffered: rows.length });
+    const scroll = (offsetY: number) => viewportHarness.list.onScroll({ nativeEvent: {
+      contentSize: { height: 2000 }, layoutMeasurement: { height: 500 }, contentOffset: { y: offsetY },
+    } });
+    try {
+      await act(async () => root.render(<MessageRenderer items={items} companion onCompanionReadThrough={acknowledge} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      await act(async () => { visible(items); scroll(0); });
+      await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      expect(acknowledge).not.toHaveBeenCalled();
+      await act(async () => { visible(items.filter(item => item.type === 'message' && item.message.source.clientId === 'a1')); scroll(1500); });
+      const latest = Date.parse(messages[1].createdAt);
+      expect(acknowledge).toHaveBeenLastCalledWith(latest);
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not remember a reply that arrived while the topic list covered the chat', async () => {
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    vi.useFakeTimers();
+    const root = createRoot(document.createElement('div'));
+    const acknowledge = vi.fn();
+    const messages = [msg('a1', 'assistant', 'Shown reply', { agentMeta: { turnCompleted: true } }),
+      msg('a2', 'assistant', 'Arrived under the list', { agentMeta: { turnCompleted: true }, createdAt: '2026-01-01T00:01:00Z' })];
+    const items = companionConversationItems(buildMobileMessageRenderItems(messages, { isSessionStreaming: false }));
+    const visible = (clientId: string) => viewportHarness.list.onViewableItemsChanged({ viewableItems: items
+      .filter(item => item.type === 'message' && item.message.source.clientId === clientId)
+      .map((item, index) => ({ item, key: item.key, index, containerId: index, isViewable: true })), changed: [], start: 0, end: 1, startBuffered: 0, endBuffered: 1 });
+    const scroll = (offsetY: number) => viewportHarness.list.onScroll({ nativeEvent: {
+      contentSize: { height: 2000 }, layoutMeasurement: { height: 500 }, contentOffset: { y: offsetY },
+    } });
+    const show = async (covered: boolean) => {
+      await act(async () => root.render(<MessageRenderer items={items} companion onCompanionReadThrough={covered ? undefined : acknowledge} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    };
+    try {
+      await show(false);
+      await act(async () => { visible('a1'); scroll(0); });
+      await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      await show(true);
+      await act(async () => { scroll(1500); visible('a2'); visible('a1'); });
+      expect(acknowledge).not.toHaveBeenCalled();
+      await show(false);
+      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[0].createdAt));
+      await act(async () => { visible('a2'); scroll(1500); });
+      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[1].createdAt));
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('acknowledges a reply that was shown earlier once the reader reaches the end, and forgets it in another chat', async () => {
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    vi.useFakeTimers();
+    const root = createRoot(document.createElement('div'));
+    const acknowledge = vi.fn();
+    let active = true;
+    const isActive = () => active;
+    const messages = [msg('a1', 'assistant', 'Shown reply', { agentMeta: { turnCompleted: true } }),
+      msg('a2', 'assistant', 'Never shown reply', { agentMeta: { turnCompleted: true }, createdAt: '2026-01-01T00:01:00Z' }),
+      msg('u1', 'user', 'A long message of my own', { createdAt: '2026-01-01T00:02:00Z' })];
+    const items = companionConversationItems(buildMobileMessageRenderItems(messages, { isSessionStreaming: false }));
+    const row = (clientId: string) => items.filter(item => item.type === 'message' && item.message.source.clientId === clientId);
+    const visible = (rows: typeof items) => viewportHarness.list.onViewableItemsChanged({ viewableItems: rows.map((item, index) => ({
+      item, key: item.key, index, containerId: index, isViewable: true,
+    })), changed: [], start: 0, end: rows.length, startBuffered: 0, endBuffered: rows.length });
+    const scroll = (offsetY: number) => viewportHarness.list.onScroll({ nativeEvent: {
+      contentSize: { height: 2000 }, layoutMeasurement: { height: 500 }, contentOffset: { y: offsetY },
+    } });
+    const chat = (key: string, onRead = acknowledge) => <MessageRenderer items={items} companion scrollResetKey={key} onCompanionReadThrough={onRead} isReadingPositionActive={isActive} />;
+    const reveal = async () => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      await act(async () => { visible(row('u1')); scroll(0); });
+      await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    };
+    try {
+      await act(async () => root.render(chat('topic-one')));
+      await reveal();
+      active = false;
+      await act(async () => { visible(row('a2')); visible(row('u1')); });
+      active = true;
+      await act(async () => { visible(row('a1')); scroll(200); });
+      expect(acknowledge).not.toHaveBeenCalled();
+      await act(async () => { visible(row('u1')); scroll(1500); });
+      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[0].createdAt));
+      expect(acknowledge).not.toHaveBeenCalledWith(Date.parse(messages[1].createdAt));
+      const askAgain = async (offsetY: number) => {
+        await act(async () => scroll(offsetY));
+        const again = vi.fn();
+        await act(async () => root.render(chat('topic-one', again)));
+        await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+        return again;
+      };
+      expect(await askAgain(1500)).toHaveBeenLastCalledWith(Date.parse(messages[0].createdAt));
+      expect(await askAgain(200)).not.toHaveBeenCalled();
+      acknowledge.mockClear();
+      await act(async () => root.render(chat('topic-two')));
+      await reveal();
+      await act(async () => { visible(row('u1')); scroll(1500); });
+      expect(acknowledge).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
       vi.useRealTimers();

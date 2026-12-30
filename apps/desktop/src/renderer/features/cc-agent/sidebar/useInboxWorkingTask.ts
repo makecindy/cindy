@@ -18,7 +18,6 @@ import {
   useRemoteSidebarWaitingRows,
 } from '../lib/sidebarPriorityContext';
 import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
-import { useInboxAutoRunStart } from '../lib/inboxAutoRunStart';
 import { useInboxWorkingRow } from './inboxWorkingRegistry';
 import { sessionRowKey } from './sessionRowKey';
 
@@ -53,7 +52,6 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
   );
-  const autoRunStartOf = useInboxAutoRunStart();
   if (!inboxMode) return false;
   if (workingFromInbox !== null) return workingFromInbox;
   const remote = Boolean(session.deviceLinkDeviceId);
@@ -64,6 +62,5 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
     unread: phase === 'completed',
     following: followingSessions.has(session),
     quietRun: !remote && inflightSilencedSessions.has(session.id),
-    autoRunStartedAtMs: autoRunStartOf(session),
   }, Date.now()) === 'working';
 }

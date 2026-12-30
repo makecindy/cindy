@@ -23,10 +23,11 @@ import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/account
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { apiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { accountOwnerPrefix, defaultPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
-import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { configureAppDataDir, userDataPath } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { PROVIDER_GROUP_IPC, type ProviderGroupConfig, type ProviderGroupView } from '../../../desktop/src/shared/providerGroup.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
@@ -60,6 +61,12 @@ const subView = (id: string): ProviderView => ({
 const claude = (): ProviderView => ({ id: 'anthropic', name: 'Claude', source: 'builtin', auth: { method: 'oauth', native: 'claude' }, agents: ['claude-code'], connected: true, remoteInvocationEnabled: true, models: { 'claude-code': [{ id: 'claude-fable-5-2', name: 'Fable', contextWindow: 200_000, efforts: [], defaultEffort: null }] }, routing: { 'claude-code': {} } }) as unknown as ProviderView;
 const LOCAL_MEMBER = { key: 'local', kind: 'local' as const, agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false };
 const save = { action: 'save', providerId: 'anthropic', config: { strategy: 'expiring', autoSwitch: true, members: [LOCAL_MEMBER] } };
+const LOGIN = { email: 'owner@example.com', accountId: 'acct-1234567890' };
+function signInCodex() {
+  const home = userDataPath('codex-home');
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({ account: { email: LOGIN.email }, tokens: { access_token: 'synthetic', account_id: LOGIN.accountId } }));
+}
 const refused = (op: string): never => throwIpcError('UNSUPPORTED_CAPABILITY', op + ' belongs to the cutover package');
 const refreshQuota = { action: 'account-quota', providerId: 'openai', accountId: 'openai' };
 type QuotaRow = { id: string; identity?: string; usage?: { codex?: { buckets: Record<string, { primary: { usedPercent: number } | null }> } } };
@@ -159,7 +166,7 @@ async function fixture(t: TestContext, options: { boundTimers?: ProviderGroupBou
       },
       consumeResetCredit: async () => refused('reset'),
       readAccountIdentity: async providerId => providerId?.startsWith('openai-account:')
-        ? state.pooledLogin : { email: 'owner@example.com', accountId: 'acct-1234567890' },
+        ? state.pooledLogin : LOGIN,
     } },
   });
   const ownerHold = holdGen;
@@ -319,7 +326,8 @@ test('a quota refresh reads each signed-in account of the subscription provider 
     ...pool, legacyCodexAccounts: { 'codex-imported': imported },
     accounts: [...pool.accounts, ...[work, imported].map(id => ({ id, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'pooled@example.com' }))],
   }));
-  const savedByDesktop = { appServerBuckets: { codex: { limitId: 'codex', limitName: 'Codex', updatedAt: 1_700_000_000_000, primary: { usedPercent: 10, windowMinutes: 300, resetsAt: 1_900_000_000 }, secondary: null } }, accountFingerprint: 'desktop-saved', updatedAt: 1_700_000_000_000 };
+  const savedByDesktop = { appServerBuckets: { codex: { limitId: 'codex', limitName: 'Codex', updatedAt: 1_700_000_000_000, primary: { usedPercent: 10, windowMinutes: 300, resetsAt: 1_900_000_000 }, secondary: null } }, accountFingerprint: codexAccountDisplayKey(LOGIN.email, LOGIN.accountId), updatedAt: 1_700_000_000_000 };
+  signInCodex();
   await writeStoredAccountUsage('openai', 'default', savedByDesktop);
   await writeStoredAccountUsage('openai', imported, savedByDesktop);
   assert.deepEqual(quotaOf(await w.invoke(refreshQuota)), { default: 10, [work]: 42, [imported]: 42 });
@@ -622,6 +630,7 @@ test('the provider group command assembly stays dormant until the cutover packag
     path.join('agent', 'wave4', 'providerGroup', 'rebalanceMoveCore.ts'),
     path.join('agent', 'wave4', 'providerGroup', 'deviceDispatchCore.ts'),
     path.join('assembly', 'provider-group-device-dispatch.ts'),
+    path.join('assembly', 'provider-group-owner.ts'),
   ];
   const users = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))

@@ -26,9 +26,17 @@ export function diagnosticRef(id: string | undefined): string {
   return id && /^[a-z\d-]{8,128}$/i.test(id) ? shortDeviceRef(id) : 'unknown';
 }
 
+export function diagnosticRequestRef(id: string | undefined): string {
+  return id && /^s[a-z0-9]{8,10}-[a-z0-9]{1,8}$/.test(id) ? id.slice(-8) : diagnosticRef(id);
+}
+
+export function isInteractionDiagnosticChannel(channel: string | undefined): boolean {
+  return channel === 'local-db:messages:view' || channel === 'local-db:messages:nav-index' || channel === 'maker:close-session';
+}
+
 const RESOURCE_COLLECTIONS = new Set([
-  'teammates', 'bot-groups', 'plugins', 'plugin-results', 'mail', 'cindy-make',
-  'companion-import', 'pi-kernel', 'maker-memory', 'skills',
+  'teammates', 'bot-groups', 'plugins', 'plugin-results', 'plugin-identities', 'mail-messages', 'cindy-make',
+  'companion-import', 'pi-kernel', 'maker-memory', 'skills', 'session-import',
 ]);
 
 export function diagnosticOperation(payload: InvokePayload): string {
@@ -68,7 +76,23 @@ export function diagnosticResourceCollection(payload: InvokePayload): string | u
 
 type RelayTrafficCounts = { firstFrames: number; replayFrames: number; beforeWriteTimeouts: number };
 
+type InteractionCounts = {
+  completed: number;
+  failed: number;
+  timeout: number;
+  slowCompleted: number;
+  maxAdmissionMs: number;
+  maxRequestMs: number;
+};
+type InteractionPath = 'direct' | 'relay' | 'unknown';
+const MAX_INTERACTION_GROUPS = 8;
+
 export class StallDiagnostics {
+  private readonly interactions = new Map<string, {
+    dst: string;
+    path: InteractionPath;
+    channels: Map<string, InteractionCounts>;
+  }>();
   private readonly samples = new Map<string, number>();
   private sequence = 0;
   private readonly instance = Math.random().toString(16).slice(2, 10);
@@ -84,6 +108,30 @@ export class StallDiagnostics {
     (this.timer as unknown as { unref?: () => void }).unref?.();
   }
 
+  countInteraction(
+    destination: string, path: InteractionPath, channel: string,
+    outcome: 'completed' | 'failed' | 'timeout', admissionMs: number, requestMs: number,
+  ): void {
+    if (!isInteractionDiagnosticChannel(channel)) return;
+    let dst = diagnosticRef(destination);
+    if (this.interactions.size >= MAX_INTERACTION_GROUPS && !this.interactions.has(`${dst}:${path}`)) dst = 'other';
+    const key = `${dst}:${path}`;
+    let group = this.interactions.get(key);
+    if (!group) {
+      group = { dst, path, channels: new Map() };
+      this.interactions.set(key, group);
+    }
+    const counts = group.channels.get(channel) ?? {
+      completed: 0, failed: 0, timeout: 0, slowCompleted: 0, maxAdmissionMs: 0, maxRequestMs: 0,
+    };
+    counts[outcome]++;
+    if (outcome === 'completed' && admissionMs + requestMs >= 1_000) counts.slowCompleted++;
+    counts.maxAdmissionMs = Math.max(counts.maxAdmissionMs, admissionMs);
+    counts.maxRequestMs = Math.max(counts.maxRequestMs, requestMs);
+    group.channels.set(channel, counts);
+    this.armFlush();
+  }
+
   countRelayTraffic(channel: string, event: keyof RelayTrafficCounts, count = 1): void {
     let counts = this.relayTraffic.get(channel);
     if (!counts) {
@@ -97,7 +145,9 @@ export class StallDiagnostics {
   record(stage: 'admission' | 'request' | 'decode' | 'receive' | 'path' | 'ack' | 'execution' | 'send' | 'encode' | 'heartbeat' | 'heartbeat-summary', fields: Record<string, unknown>, details?: () => Record<string, unknown>): void {
     try {
       this.armFlush();
-      const key = stage === 'admission' ? `${stage}:${fields.reason}`
+      const key = (stage === 'execution' || stage === 'request') && typeof fields.channel === 'string' && isInteractionDiagnosticChannel(fields.channel)
+        ? `${stage}:${fields.channel}:${fields.outcome}`
+        : stage === 'admission' ? `${stage}:${fields.reason}`
         : ['request', 'execution', 'send', 'heartbeat'].includes(stage) ? `${stage}:${fields.outcome}` : stage;
       const count = this.samples.get(key) ?? 0;
       this.samples.set(key, count + 1);
@@ -123,6 +173,14 @@ export class StallDiagnostics {
   flush(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    const interactions = [...this.interactions.values()];
+    this.interactions.clear();
+    for (const { dst, path, channels } of interactions) {
+      try { this.emit(`device-link diagnostic ${JSON.stringify({
+        stage: 'interaction-summary', instance: this.instance, dst, path, channels: Object.fromEntries(channels),
+      })}`); }
+      catch { }
+    }
     const traffic = [...this.relayTraffic];
     this.relayTraffic.clear();
     if (traffic.some(([, counts]) => counts.replayFrames || counts.beforeWriteTimeouts)) {

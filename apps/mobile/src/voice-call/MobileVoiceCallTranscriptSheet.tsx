@@ -112,12 +112,13 @@ function MobileVoiceCallTranscriptSheetContent({
     snapshot.phase === 'paused' ||
     (snapshot.phase === 'error' && snapshot.error !== 'unsupported_native');
 
-  const modelLabel =
+  const fallbackModelLabel =
     snapshot.modelName === 'Cindy Realtime'
       ? t('message.voiceCall.settings.cindyStandard')
       : snapshot.modelName === 'Cindy Realtime Pro'
         ? t('message.voiceCall.settings.cindyPro')
         : snapshot.modelName;
+  const modelLabel = snapshot.serverModel || fallbackModelLabel;
 
   const isOrdinarySession = target.kind === 'session' || !target.botId;
   const headerTitle = isOrdinarySession

@@ -218,7 +218,7 @@ describe('runQuitDisposers', () => {
     return imRegistration;
   }
 
-  it.each(['recheck', 'both', 'mismatch', 'legacy', 'success', 'retire', 'launch'])(
+  it.each(['recheck', 'both', 'mismatch', 'legacy', 'routines', 'success', 'retire', 'launch'])(
     'settles IM once before post-async cleanup during handover (%s)', async mode => {
       vi.useFakeTimers();
       const { onQuit, runQuitDisposers, observeQuitSteps } = await freshLifecycle();
@@ -232,7 +232,7 @@ describe('runQuitDisposers', () => {
       });
       const pendingManagedRetirement = vi.fn(() => {
         if (mode === 'recheck' || mode === 'both') throw refused;
-        return mode === 'mismatch' || mode === 'legacy' ? undefined : proceed;
+        return ['mismatch', 'legacy', 'routines'].includes(mode) ? undefined : proceed;
       });
       let finish!: () => void;
       const closed = new Promise<void>(resolve => { finish = resolve; });
@@ -246,7 +246,8 @@ describe('runQuitDisposers', () => {
       });
       const deps = {
         onQuit, resolveBusinessUserDataDir, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
-        hasManagedRetirement: () => mode !== 'legacy',
+        hasManagedRetirement: () => mode !== 'legacy' && mode !== 'routines',
+        routineHandover: { blocked: async () => mode === 'routines' },
         process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
         app: { isPackaged: true, getPath: () => watchdogTmpDir },
         getActiveAppSession: () => ({ dataOwnerId: 'synthetic', generation: 1 }),
@@ -255,7 +256,7 @@ describe('runQuitDisposers', () => {
       onQuit('after-im', after, 'post-async');
       const quitting = runQuitDisposers();
       await vi.advanceTimersByTimeAsync(0);
-      const ordinary = ['recheck', 'both', 'mismatch'].includes(mode);
+      const ordinary = ['recheck', 'both', 'mismatch', 'routines'].includes(mode);
       expect(stopImConnection.mock.calls).toEqual([[ordinary ? 'quit' : 'profile-handover']]);
       expect(after).not.toHaveBeenCalled();
       expect(proceed).not.toHaveBeenCalled();
@@ -1733,6 +1734,164 @@ describe('installQuitHandler render-process-gone', () => {
       restore();
     }
   });
+
+  it('clears a pending external-kill reload before starting OOM recovery', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      reload: vi.fn(),
+      loadURL: vi.fn(() => Promise.resolve()),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(25_000);
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('loads a bounded safe view for the first two main renderer OOMs and sends only route metadata', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/large-session',
+      loadURL: vi.fn(() => Promise.resolve()),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      expect(contents.loadURL).toHaveBeenCalledWith(expect.stringContaining('#/cc-agent/new'));
+      expect(contents.loadURL).toHaveBeenCalledWith(expect.stringContaining('oomRecovery=1'));
+      contents.emit('did-finish-load');
+      expect(contents.send).toHaveBeenCalledWith('main-renderer:oom-recovered', {
+        reason: 'oom',
+        route: '/cc-agent/large-session',
+      });
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      expect(app.exit).not.toHaveBeenCalled();
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      expect(contents.loadURL).toHaveBeenCalledTimes(2);
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(mocks.logger.error).toHaveBeenCalledWith(expect.stringContaining('reason=oom'));
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    ['still on the recovery page', '/cc-agent/new', false, '/cc-agent/original'],
+    ['navigated to another task', '/cc-agent/other', false, '/cc-agent/other'],
+    ['dismissed the recovery notice', '/cc-agent/new', true, '/cc-agent/new'],
+  ] as const)('returns to the right task after a second OOM when %s', async (_, route, dismissed, expected) => {
+    let url = new URL('file:///app/index.html#/cc-agent/original');
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => url.href,
+      loadURL: vi.fn(async (target: string) => { url = new URL(target); }),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      expect(url.hash).toBe('#/cc-agent/new');
+      url.hash = route;
+      if (dismissed) url.search = '';
+
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      expect(contents.loadURL).toHaveBeenCalledTimes(2);
+      expect(url.searchParams.get('oomRoute')).toBe(expected);
+      expect(contents.send).toHaveBeenLastCalledWith('main-renderer:oom-recovered', { reason: 'oom', route: expected });
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('allows OOM recovery again after the ten-minute budget window expires', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      loadURL: vi.fn(() => Promise.resolve()),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 1);
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      expect(contents.loadURL).toHaveBeenCalledTimes(3);
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('shuts down with reason=oom when the safe view fails to load', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      loadURL: vi.fn(() => Promise.reject(new Error('load failed'))),
+      send: vi.fn(),
+    });
+    const { handler, app, fatal, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(fatal).toHaveBeenCalledWith('render-process-gone:oom');
+    } finally {
+      restore();
+    }
+  });
+
+  it('ignores an aborted safe-view navigation after a newer OOM recovery attempt starts', async () => {
+    const deferredLoads: Array<{ reject(error: unknown): void }> = [];
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      loadURL: vi.fn(() => new Promise<void>((_resolve, reject) => deferredLoads.push({ reject }))),
+      send: vi.fn(),
+    });
+    const { handler, app, fatal, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      deferredLoads[0].reject(Object.assign(new Error('navigation replaced'), { code: 'ERR_ABORTED' }));
+      await Promise.resolve();
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(fatal).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
 });
 
 describe('installQuitHandler', () => {
@@ -1793,6 +1952,51 @@ describe('installQuitHandler', () => {
         err,
       );
     } finally {
+      snapshot.restore();
+    }
+  });
+
+  it.each([
+    { platform: 'darwin', type: 'browser', syscall: 'connect', recover: true },
+    { platform: 'darwin', type: 'browser', syscall: 'bind', recover: false },
+    { platform: 'darwin', type: 'browser', syscall: 'listen', recover: false },
+    { platform: 'darwin', type: 'browser', syscall: undefined, recover: false },
+    { platform: 'darwin', type: 'renderer', syscall: 'connect', recover: false },
+    { platform: 'linux', type: 'browser', syscall: 'connect', recover: false },
+  ])('handles EADDRNOTAVAIL on $platform in $type for syscall=$syscall', async ({ platform, type, syscall, recover }) => {
+    const snapshot = snapshotProcessListeners([
+      'SIGINT', 'SIGTERM', 'SIGBREAK', 'exit', 'uncaughtException', 'unhandledRejection',
+    ]);
+    const { app, BrowserWindow } = await import('electron');
+    const send = vi.fn();
+    const win = Object.assign(new EventEmitter(), { isDestroyed: () => false, webContents: { send } });
+    const windows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([win as unknown as Electron.BrowserWindow]);
+    try {
+      const { installQuitHandler, onFatalShutdown } = await freshLifecycle();
+      const fatal = vi.fn();
+      onFatalShutdown(fatal);
+      installQuitHandler();
+      const [uncaught] = snapshot.added('uncaughtException');
+      const err = Object.assign(new Error('connect EADDRNOTAVAIL PRIVATE_MESSAGE'), {
+        code: 'EADDRNOTAVAIL', errno: -49, syscall, address: 'PRIVATE_ADDRESS', port: 443, marker: 'PRIVATE_MARKER',
+      });
+      vi.stubGlobal('process', Object.create(process, { platform: { value: platform }, type: { value: type } }));
+      uncaught(err, 'uncaughtException');
+      if (recover) {
+        expect(send.mock.calls).toStrictEqual([['system:transient-network-error', { code: 'EADDRNOTAVAIL' }]]);
+        expect(mocks.logger.error).not.toHaveBeenCalled();
+        expect(mocks.logger.warn).not.toHaveBeenCalled();
+        expect(mocks.spawn).not.toHaveBeenCalled();
+        expect(fatal).not.toHaveBeenCalled();
+        expect(app.exit).not.toHaveBeenCalled();
+      } else {
+        expect(send).not.toHaveBeenCalled();
+        expect(fatal.mock.calls).toEqual([['uncaughtException']]);
+        await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      windows.mockRestore();
       snapshot.restore();
     }
   });
@@ -2006,7 +2210,7 @@ describe('installQuitHandler', () => {
     }
   });
 
-  describe('child-process-gone: cindy-schedule-hook protocol skip downgrade', () => {
+  describe('child-process-gone', () => {
     async function emitChildProcessGone(
       platformValue: NodeJS.Platform,
       details: {
@@ -2016,6 +2220,7 @@ describe('installQuitHandler', () => {
         name?: string;
         serviceName?: string;
       },
+      dispatch: (emit: () => void) => void = emit => emit(),
     ) {
       const snapshot = snapshotProcessListeners([
         'SIGINT',
@@ -2026,6 +2231,8 @@ describe('installQuitHandler', () => {
       ]);
       const sigbreakBefore = new Set(process.listeners('SIGBREAK'));
       const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      const previousUserData = electronPaths.userData;
+      electronPaths.userData = watchdogTmpDir;
       mocks.logger.info.mockClear();
       mocks.logger.warn.mockClear();
       mocks.logger.error.mockClear();
@@ -2043,8 +2250,9 @@ describe('installQuitHandler', () => {
             [string, (event: unknown, d: typeof details) => void]
           >
         ).find(([event]) => event === 'child-process-gone')!;
-        onChildProcessGone({}, details);
+        dispatch(() => onChildProcessGone({}, details));
       } finally {
+        electronPaths.userData = previousUserData;
         Object.defineProperty(process, 'platform', platformDesc);
         for (const listener of process.listeners('SIGBREAK')) {
           if (!sigbreakBefore.has(listener)) process.removeListener('SIGBREAK', listener);
@@ -2052,6 +2260,77 @@ describe('installQuitHandler', () => {
         snapshot.restore();
       }
     }
+
+    it('arms the next Windows launch after three startup GPU kills with exit code 1', async () => {
+      const { readPersistedGpuRenderingPolicy, configureGpuRenderingPolicy, resetActiveGpuRenderingPolicyForTest } =
+        await import('../gpuRenderingPolicy.js');
+      const uptime = vi.spyOn(process, 'uptime').mockReturnValue(3);
+      try {
+        await emitChildProcessGone('win32', { type: 'GPU', reason: 'killed', exitCode: 1 }, emit => {
+          emit();
+          emit();
+          expect(readPersistedGpuRenderingPolicy(watchdogTmpDir)).toBeNull();
+          emit();
+          emit();
+          emit();
+        });
+        expect(readPersistedGpuRenderingPolicy(watchdogTmpDir)).toMatchObject({
+          reason: 'gpu-crash-loop', appVersion: '0.0.0-test', crashCount: 3,
+        });
+        const disableHardwareAcceleration = vi.fn();
+        configureGpuRenderingPolicy({
+          platform: 'win32', env: {}, commandLine: { appendSwitch: vi.fn() },
+          userDataDir: watchdogTmpDir, appVersion: '0.0.0-test', disableHardwareAcceleration,
+        });
+        expect(disableHardwareAcceleration).toHaveBeenCalledOnce();
+      } finally {
+        resetActiveGpuRenderingPolicyForTest();
+        uptime.mockRestore();
+      }
+    });
+
+    it('ignores a Windows GPU kill during shutdown even at the startup threshold', async () => {
+      const { app } = await import('electron');
+      const { readPersistedGpuRenderingPolicy } = await import('../gpuRenderingPolicy.js');
+      const uptime = vi.spyOn(process, 'uptime').mockReturnValue(3);
+      try {
+        await emitChildProcessGone('win32', { type: 'GPU', reason: 'killed', exitCode: 1 }, emit => {
+          emit();
+          emit();
+          const listeners = vi.mocked(app.on).mock.calls as unknown as Array<[string, (event: { preventDefault(): void }) => void]>;
+          const [, quit] = listeners.find(([name]) => name === 'before-quit')!;
+          quit({ preventDefault: vi.fn() });
+          emit();
+        });
+        await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(0));
+        expect(readPersistedGpuRenderingPolicy(watchdogTmpDir)).toBeNull();
+      } finally {
+        uptime.mockRestore();
+      }
+    });
+
+    it.each([
+      ['win32', 'GPU', 'killed', 1, 121],
+      ['win32', 'GPU', 'killed', 0, 3],
+      ['win32', 'GPU', 'killed', 143, 3],
+      ['win32', 'GPU', 'clean-exit', 1, 3],
+      ['win32', 'Utility', 'killed', 1, 3],
+      ['darwin', 'GPU', 'killed', 1, 3],
+      ['linux', 'GPU', 'killed', 1, 3],
+    ] as const)('does not arm a GPU fallback for %s %s %s exit %i at %is', async (platform, type, reason, exitCode, seconds) => {
+      const { readPersistedGpuRenderingPolicy } = await import('../gpuRenderingPolicy.js');
+      const uptime = vi.spyOn(process, 'uptime').mockReturnValue(seconds);
+      try {
+        await emitChildProcessGone(platform, { type, reason, exitCode }, emit => {
+          emit();
+          emit();
+          emit();
+        });
+        expect(readPersistedGpuRenderingPolicy(watchdogTmpDir)).toBeNull();
+      } finally {
+        uptime.mockRestore();
+      }
+    });
 
     it.each([
       {

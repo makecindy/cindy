@@ -1,4 +1,6 @@
 import { runDesktopProviderWork } from './writeBarrierCore.js';
+import { isDesktopProviderGroupHostOwned } from './hostOwnedGroup.desktop.js';
+import { hostOwnedGroupWrite } from './hostOwnedGroupCore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
@@ -48,9 +50,10 @@ const store = createOverrideSettingsFile<SessionPrefsFile>({
   logLoadedValue: false,
 });
 
-function updateAtomically(...args: Parameters<typeof store.updateAtomic>) {
-  return runDesktopProviderWork(() => store.updateAtomic(...args));
-}
+const updateAtomically = hostOwnedGroupWrite(
+  isDesktopProviderGroupHostOwned,
+  (...args: Parameters<typeof store.updateAtomic>) => runDesktopProviderWork(() => store.updateAtomic(...args)),
+);
 
 
 export function readProviderGroupAutoRebalance(sessionId: string): boolean {

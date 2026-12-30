@@ -12,7 +12,7 @@ import { isPluginTaskAgentDeviceId, isPluginTaskPermissionMode, type PluginTaskP
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { validPluginMessageContext } from '../../shared/pluginMessage.js';
 import { getActiveDataOwnerPushStamp, activeOwnerScopeKey } from '../appSessionState.js';
-import { withParsedPluginMessageAttachments, type PluginMessageItem } from '../cindy-media/pluginMessageAttachments.js';
+import { withParsedPluginMessageAttachments, type PluginMessageItem } from '../cindy-media/pluginMessageAttachmentsCore.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 
 export interface PluginTargetTerminal {
@@ -81,7 +81,7 @@ export interface PluginTargetAdapter {
   withdraw(taskId: string, clientId: string, guard: () => void): Promise<void>;
   deliverySettled?(taskId: string, clientId: string, guard: () => void): Promise<boolean>;
   prepareInvocation?(pluginId: string, id: string, parentId?: string, operation?: string, sessionId?: string): string;
-  acceptInvocation?(pluginId: string, id: string): void;
+  acceptInvocation?(pluginId: string, id: string, operationId?: string): void;
   scheduleAutoTitle?(pluginId: string, taskId: string, text: string, placeholderText: string): void;
 }
 const fail = (code: string): never => {
@@ -332,7 +332,7 @@ export class PluginTargetSlot {
         );
         authorized();
         if (receipt.invocationId) {
-          try { adapter.acceptInvocation?.(pluginId, receipt.invocationId); } catch { }
+          try { adapter.acceptInvocation?.(pluginId, receipt.invocationId, receipt.id.slice('plugin-target:'.length)); } catch { }
         }
         await store.accept(receipt.id, actualDelivery, worktreeStatus.worktreeBaseStaleReason);
         authorized();

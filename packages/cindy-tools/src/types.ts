@@ -114,6 +114,8 @@ export interface CindyGhostSetupPlan {
 
 export interface CindyGhostInfo {
   id: string;
+  version?: string;
+  pendingUpdate?: { version: string; reason: "plugin-busy" };
   namespace?: string | null;
   name: string;
   command?: string;
@@ -328,6 +330,7 @@ export type CindyForgeInstallResult =
     };
 
 export interface CindyForgePublishAudienceHint {
+  mode?: 'all' | 'edit';
   departments?: string[];
   members?: string[];
   emails?: string[];
@@ -393,6 +396,7 @@ export type CindyMediaCapability =
   | 'image.edit'
   | 'video.generate'
   | 'video.image_to_video'
+  | 'video.draft_to_video'
   | 'audio.generate';
 
 export type CindyMediaToolRequest =
@@ -515,11 +519,19 @@ export interface CindyGhostsMcpDeps {
   forgePublish(request: { token: string; audienceHint?: CindyForgePublishAudienceHint }): Promise<CindyForgePublishResult>;
   forgePublishStatus(request: { transferId: string }): Promise<CindyForgePublishStatusResult>;
   communityContribution?(request:
+    | { action: 'read-reviews'; query:
+        | { action: 'inbox'; watch?: string }
+        | { action: 'list'; pluginId: string; cursor?: string; textOnly?: boolean; unreplied?: boolean; sort?: 'latest' | 'activity'; limit?: number; includeThreads?: boolean }
+        | { action: 'mine'; pluginId: string }
+        | { action: 'thread'; pluginId: string; reviewId: string; before?: string; after?: string; recent?: boolean } }
+    | { action: 'mark-review-read'; pluginId: string; kind: 'review' | 'reply' }
+    | { action: 'reply-to-review'; reviewRef: string; text: string; anonymous?: boolean }
     | { action: 'prepare'; ghostId: string; namespace?: string | null }
     | { action: 'submit' | 'status' | 'cancel'; id: string }
     | { action: 'list'; query?: string; filter?: 'all' | 'pending' | 'needs_action' | 'published'; cursor?: string }
     | { action: 'detail'; pluginId: string; cursor?: string }
     | { action: 'submission'; pluginId: string; submissionId: string }
+    | { action: 'delist'; pluginId: string; expectedListingRevision: string; reason: string }
     | { action: 'cancel-review'; pluginId: string; release: { releaseId: string; sha256: string; revision: string } }
   ): Promise<unknown>;
   logger?: {

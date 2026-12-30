@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { DeviceFileResult } from '@cindy/device-link';
+import { createLogger } from '../logger.js';
 import { readFileVersion } from './fileVersion.js';
 import { findFfmpegBinary } from './videoCompatCacheCore.js';
 
@@ -17,8 +18,11 @@ const TOTAL_TRANSCODE_BUDGET_MS = 22_000;
 const PRIMARY_ENCODE_TIMEOUT_MS = 18_000;
 const FALLBACK_MIN_BUDGET_MS = 6_000;
 const AVCONVERT_MIN_BUDGET_MS = 4_000;
+const CLEAR_ENCODE_TIMEOUT_MS = 8_000;
+const CLEAR_PRESET = 'PresetMediumQuality';
 const COPY_CHUNK_BYTES = 2 * 1024 * 1024;
 const AVCONVERT_BIN = '/usr/bin/avconvert';
+const log = createLogger('device-link:videoPreview');
 const run = promisify(execFile);
 
 export function createMacVideoPreviewEncoder(deps: {
@@ -27,12 +31,13 @@ export function createMacVideoPreviewEncoder(deps: {
 } = {}): Encoder {
   const resolveFfmpeg = deps.findFfmpeg ?? findFfmpegBinary;
   const exec = deps.runExec ?? ((file, args, options) => run(file, args, options));
+  let clearTooSlowFrom = Infinity;
   return async (input, output, quality, meta) => {
     const deadline = performance.now() + (meta?.timeoutMs ?? TOTAL_TRANSCODE_BUDGET_MS);
     const remaining = () => Math.floor(deadline - performance.now());
+    const maxBytes = meta ? Math.min(MAX_PREVIEW_BYTES, Math.floor(meta.size * 0.7)) : MAX_PREVIEW_BYTES;
     const ffmpeg = await resolveFfmpeg().catch(() => null);
     if (ffmpeg) {
-      const maxBytes = meta ? Math.min(MAX_PREVIEW_BYTES, Math.floor(meta.size * 0.7)) : MAX_PREVIEW_BYTES;
       const audioKbps = quality === 'compact' ? 64 : 96;
       const budgetKbps = meta && meta.duration > 0
         ? Math.floor((maxBytes * 0.84 * 8) / meta.duration / 1000) - audioKbps
@@ -64,18 +69,29 @@ export function createMacVideoPreviewEncoder(deps: {
         if (remaining() < AVCONVERT_MIN_BUDGET_MS) throw error;
       }
     }
-    const m4vOutput = `${output}.m4v`;
-    try {
-      await exec(AVCONVERT_BIN, [
-        '--source', input, '--output', m4vOutput, '--preset',
-        quality === 'compact' ? 'PresetAppleM4VCellular' : 'PresetAppleM4VWiFi',
-        '--replace',
-      ], { timeout: Math.max(1_000, remaining()), killSignal: 'SIGKILL', maxBuffer: 32 * 1024 });
-      await rename(m4vOutput, output);
-    } catch (error) {
-      await rm(m4vOutput, { force: true }).catch(() => undefined);
-      throw error;
+    const convert = async (preset: string, extension: 'm4v' | 'mp4', timeout: number) => {
+      const converted = `${output}.${extension}`;
+      try {
+        await exec(AVCONVERT_BIN, [
+          '--source', input, '--output', converted, '--preset', preset, '--replace',
+        ], { timeout, killSignal: 'SIGKILL', maxBuffer: 32 * 1024 });
+        if (preset === CLEAR_PRESET && (await stat(converted)).size > maxBytes) throw new Error('PREVIEW_TOO_LARGE');
+        await rename(converted, output);
+      } catch (error) {
+        await rm(converted, { force: true }).catch(() => undefined);
+        throw error;
+      }
+    };
+    const duration = meta?.duration ?? 0;
+    if (quality === 'mobile' && duration < clearTooSlowFrom && remaining() >= CLEAR_ENCODE_TIMEOUT_MS + FALLBACK_MIN_BUDGET_MS) {
+      try {
+        await convert(CLEAR_PRESET, 'mp4', CLEAR_ENCODE_TIMEOUT_MS);
+        return;
+      } catch (error) {
+        if ((error as { killed?: unknown } | null)?.killed === true) clearTooSlowFrom = duration;
+      }
     }
+    await convert(quality === 'compact' ? 'PresetAppleM4VCellular' : 'PresetAppleM4VWiFi', 'm4v', Math.max(1_000, remaining()));
   };
 }
 
@@ -128,19 +144,27 @@ async function transcode(file: FileHandle, size: number, quality: Quality, encod
       }
     } finally { await copy.close(); }
     const attempt = async (targetQuality: Quality, timeoutMs: number): Promise<Buffer | undefined> => {
+      const began = performance.now();
+      const report = (outcome: string, outputBytes?: number) => log[outcome === 'ready' ? 'info' : 'warn']('video preview', {
+        outcome, quality: targetQuality, sourceBytes: size, durationSeconds: Math.round(duration),
+        outputBytes, ms: Math.round(performance.now() - began),
+      });
       await rm(output, { force: true }).catch(() => undefined);
       try {
         await encoder(input, output, targetQuality, { duration, size, timeoutMs });
-      } catch {
+      } catch (error) {
+        report((error as { killed?: unknown } | null)?.killed === true ? 'timeout' : 'encoder_failed');
         return;
       }
       const result = await stat(output).catch(() => undefined);
-      if (!result?.isFile() || result.size < 1024 || result.size > Math.min(MAX_PREVIEW_BYTES, size * 0.7)) return;
+      if (!result?.isFile() || result.size < 1024) { report('no_output'); return; }
+      if (result.size > Math.min(MAX_PREVIEW_BYTES, size * 0.7)) { report('too_large', result.size); return; }
       const verified = await open(output, 'r');
       try {
         const seconds = await movieDuration(verified, result.size);
-        if (!Number.isFinite(seconds) || Math.abs(seconds - duration) > 0.5) return;
+        if (!Number.isFinite(seconds) || Math.abs(seconds - duration) > 0.5) { report('wrong_length', result.size); return; }
       } finally { await verified.close(); }
+      report('ready', result.size);
       return await readFile(output);
     };
     const primary = await attempt(quality, PRIMARY_ENCODE_TIMEOUT_MS);

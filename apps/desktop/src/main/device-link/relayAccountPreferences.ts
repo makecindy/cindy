@@ -16,15 +16,22 @@ function assertRelayValue(key: string, value: unknown): void {
   throw invalidAccountPreferenceResponse();
 }
 
-export async function readAccountPreference(key: string): Promise<{ value: unknown; revision: number }> {
-  const row = await preferences.read(key);
+export async function readAccountPreference(
+  key: string,
+  assertCurrent?: () => void,
+): Promise<{ value: unknown; revision: number }> {
+  const row = await preferences.read(key, assertCurrent);
   assertRelayValue(key, row.value);
   return row;
 }
 
-export function updateAccountPreference(key: string, update: (value: unknown) => unknown): Promise<void> {
+export function updateAccountPreference(
+  key: string,
+  update: (value: unknown) => unknown,
+  assertCurrent?: () => void,
+): Promise<void> {
   return preferences.update(key, (value) => {
     assertRelayValue(key, value);
     return update(value);
-  });
+  }, assertCurrent);
 }

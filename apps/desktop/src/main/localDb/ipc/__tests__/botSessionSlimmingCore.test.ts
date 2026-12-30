@@ -11,9 +11,12 @@ import {
   BOT_GROUP_IDLE_SUBLANE_CANDIDATES_SQL,
   BOT_GROUP_MAIN_ROTATION_CANDIDATES_SQL,
   compactBotActiveSessionPrefixes,
+  maintainBotSessionsSlimming,
   rotateOversizedBotGroupMainLanes,
   type BotActivePrefixCompactionWatermark,
 } from '../botSessionSlimmingCore.js';
+import { readShownCardClientIds } from '../../../git-context/shownCards.js';
+import { createAgentHandoffPendingRegistry } from '../../../maker-ipc/agentHandoff.js';
 import { BOT_CONTEXT_BOUNDARIES_CTE_SQL } from '../../worker/opHandlers/toolResultCompactionTx.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
 import { loadSqliteVec, supportsBundledSqliteVec } from '../../__tests__/sqliteVecTestUtils.js';
@@ -415,6 +418,29 @@ describeWithDb('botSessionSlimmingCore', () => {
     },
   );
 
+  it.each(['confirmed', 'saved without a reply'])('forgets which cards a companion task shows once compaction rewrites its results (%s)', async outcome => {
+    await withWorkerDb(true, async ({ client }) => {
+      const now = 30 * 24 * 60 * 60 * 1000;
+      const nested = JSON.stringify({ ok: true, result: { xdt_card_id: 'card-nested' }, log: 'x'.repeat(9 * 1024) });
+      await client.exec(`INSERT INTO sessions (id, title, status, source, agent_kind, created_at, updated_at)
+        VALUES ('companion', 'Bot', 'active', 'bot', 'cc', 1, 1)`);
+      await client.exec("INSERT INTO bot_profiles (id, display_name, status, current_version, canonical_session_id, created_at, updated_at) VALUES ('bot', 'Bot', 'active', 1, 'companion', 1, 1)");
+      await client.exec("INSERT INTO bot_session_links (id, session_id, bot_id, role, profile_version, created_at) VALUES ('link', 'companion', 'bot', 'canonical', 1, 1)");
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
+        ('nested', 'nested', 'companion', 'tool_result', ?, 100), ('boundary', 'boundary', 'companion', 'context_rebuild', '{}', 200)`, [nested]);
+      const shown = () => readShownCardClientIds(client, 'companion', null, () => true);
+      expect(await shown()).toEqual(new Map());
+
+      const send = client.tx.bind(client) as (...args: unknown[]) => Promise<unknown>;
+      if (outcome === 'saved without a reply') vi.spyOn(client, 'tx').mockImplementationOnce((async (...args: unknown[]) => {
+        await send(...args);
+        throw new Error('reply lost');
+      }) as never);
+      await compactBotActiveSessionPrefixes({ client, assertCurrent: () => {}, closeSession: async () => {}, now: () => now }).catch(() => undefined);
+      expect(await shown()).toEqual(new Map([['card-nested', new Set(['nested'])]]));
+    });
+  });
+
   it('resumes incomplete active prefix compaction across sweeps instead of restarting at row 1', async () => {
     await withWorkerDb(false, async ({ client }) => {
       const day = 24 * 60 * 60 * 1000;
@@ -549,4 +575,94 @@ describeWithDb('botSessionSlimmingCore', () => {
       expect(projected.truncated).toBe(true);
     });
   });
+
+  it.each([
+    [null, null],
+    ['SQLITE_BUSY', 'SQLITE_BUSY'],
+    ['SQLITE_BUSY: private-detail', 'UNKNOWN'],
+  ] as const)('publishes the rotation handoff for the first group message (lookup error=%s)', async (code, expectedCode) => {
+    await withWorkerDb(false, async ({ client }) => {
+      const staleAt = 1_000;
+      const now = 50_000;
+      await client.exec(
+        `INSERT INTO bot_profiles (id, display_name, status, current_version, created_at, updated_at)
+         VALUES ('bot-main', 'Group Bot', 'active', 1, ?, ?)`,
+        [staleAt, now],
+      );
+      await client.exec(
+        `INSERT INTO sessions (id, title, status, source, agent_kind, sdk_session_id, created_at, updated_at, last_activity_at)
+         VALUES ('lane-main', 'Group Bot', 'active', 'bot', 'cc', 'sdk-main', ?, ?, ?)`,
+        [staleAt, staleAt + 3000, staleAt + 3000],
+      );
+      await client.exec(
+        `INSERT INTO bot_session_links (id, session_id, bot_id, role, route_key, profile_version, created_at)
+         VALUES ('bsl-main', 'lane-main', 'bot-main', 'group', 'group:grp:access:owner:1', 1, ?)`,
+        [staleAt],
+      );
+      await client.exec(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+         VALUES
+           ('m1', 'c1', 'lane-main', 'user', 'remember the blue folder', ?),
+           ('m2', 'c2', 'lane-main', 'assistant', 'noted', ?),
+           ('m3', 'c3', 'lane-main', 'user', 'continue', ?),
+           ('m4', 'c4', 'lane-main', 'assistant', 'ok', ?)`,
+        [staleAt + 1000, staleAt + 2000, staleAt + 2500, staleAt + 3000],
+      );
+      const pendingHandoff = createAgentHandoffPendingRegistry(async (sessionId) => {
+        const row = await client.queryOne<{ content: string }>(
+          `SELECT content FROM messages
+            WHERE session_id = ? AND role = 'context_rebuild'
+            ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+          [sessionId],
+        );
+        if (!row) return null;
+        const parsed = JSON.parse(row.content) as { handoff?: unknown; consumed?: unknown };
+        return parsed.consumed === false && typeof parsed.handoff === 'string' ? parsed.handoff : null;
+      });
+      expect(await pendingHandoff.peek('lane-main')).toBeNull();
+
+      const warn = vi.fn();
+      let failLookup = false;
+      const outcome = await maintainBotSessionsSlimming({
+        client: {
+          ...client,
+          get drizzle() {
+            if (failLookup) {
+              failLookup = false;
+              throw Object.assign(new Error('private-detail'), { code });
+            }
+            return client.drizzle;
+          },
+        },
+        log: { warn },
+        pendingHandoff,
+        assertCurrent: () => {},
+        closeSession: async () => { failLookup = code !== null; },
+        now: () => now,
+        groupMainPolicy: {
+          softMessages: 3,
+          hardMessages: 100,
+          softBytes: 10_000_000,
+          hardBytes: 20_000_000,
+          maxAgeMs: 14 * 24 * 60 * 60 * 1000,
+          ageMinMessages: 30,
+          idleMs: 1_000,
+        },
+      });
+      expect(outcome.rotatedGroupMainLanes).toHaveLength(1);
+      if (expectedCode) {
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Group lane lookup failed'), {
+          botId: 'bot-main', sessionId: 'lane-main', code: expectedCode,
+        });
+      }
+      const marker = await client.queryOne<{ content: string }>(
+        "SELECT content FROM messages WHERE session_id = 'lane-main' AND role = 'context_rebuild'",
+      );
+      const handoff = (JSON.parse(marker!.content) as { handoff: string }).handoff;
+      expect(handoff).toContain('remember the blue folder');
+      expect(await pendingHandoff.peek('lane-main')).toBe(handoff);
+      pendingHandoff.consume('lane-main');
+      expect(await pendingHandoff.peek('lane-main')).toBeNull();
+    });
+  }, 30_000);
 });

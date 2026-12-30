@@ -272,6 +272,7 @@ test('the share conversation send port stays dormant: nothing outside device-lin
     'apps/host/src/device-link-share-guest-outbound.test.ts',
     'apps/host/src/test-support/share-guest-outbound-link.ts',
     'apps/host/src/assembly/provider-share-guest-outbound-link.test.ts', 'apps/host/src/device-link-share-executor-link.test.ts',
+    'apps/host/src/assembly/received-share-host-lookup.test.ts',
   ]);
   const hits: string[] = [];
   const walk = (dir: string) => {

@@ -10,6 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { LedgerDb } from '../ledger';
 import { createBlobStore } from '../blobStore';
+import { touchMediaInvocationBlobs } from '../mediaInvocationStore.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
 
 let tmpUserData = '';
 
@@ -700,4 +702,74 @@ it('retains a replacement physical blob root at the same profile path', async ()
     fs.rmSync(physical, { force: true, recursive: true });
     fs.renameSync(original, physical);
   }
+});
+
+it('protects pending media invocation receipt blobs past 72h until completed', async () => {
+  const bytes = 'deferred provider buffer image';
+  const entry = await seedBlob(bytes, { ageMs: OLD });
+  const raw = (db as unknown as { session: { client: Database.Database } }).session.client;
+  raw.exec(`
+    CREATE TABLE media_invocations (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      capability TEXT NOT NULL,
+      guide_revision TEXT NOT NULL,
+      guide_json TEXT NOT NULL,
+      state TEXT NOT NULL,
+      task_id TEXT,
+      response_json TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  const blobUrl = `cindy-media://blobs/${entry.hash}${entry.ext}`;
+  raw.prepare(
+    `INSERT INTO media_invocations (
+       id, owner, model_id, capability, guide_revision, guide_json,
+       state, task_id, response_json, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    'inv-deferred-1',
+    'cn:user-1',
+    'provider-img',
+    'image.generate',
+    'rev-1',
+    '{}',
+    'pending',
+    null,
+    JSON.stringify({ xdt_image_urls: [blobUrl] }),
+    Date.now() - OLD,
+    Date.now() - OLD,
+  );
+
+  expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).not.toContain(entry.hash);
+  expect(await recycler.deleteZeroRefBlobs({ hashes: [entry.hash], live: new Set() }, db)).toEqual({
+    deleted: 0,
+    freedBytes: 0,
+    skipped: 1,
+  });
+  expect(await ledger.getBlobInfo(entry.hash, db)).not.toBeNull();
+  expect(fs.readFileSync(blobPath(entry.hash, entry.ext), 'utf8')).toBe(bytes);
+
+  const dbClient = {
+    exec: async (sqlText: string, params: unknown[] = [], preSend?: () => void) => {
+      preSend?.();
+      const result = raw.prepare(sqlText).run(...params);
+      return { changes: result.changes };
+    },
+  } as unknown as DbClient;
+  expect(await touchMediaInvocationBlobs(['f'.repeat(64)], dbClient)).toBe(false);
+  expect(await touchMediaInvocationBlobs([entry.hash], dbClient)).toBe(true);
+  raw.prepare("UPDATE media_invocations SET state = 'complete' WHERE id = ?").run('inv-deferred-1');
+
+  expect(await ledger.getBlobInfo(entry.hash, db)).not.toBeNull();
+  expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).not.toContain(entry.hash);
+
+  raw.prepare('UPDATE media_blobs SET last_access_at = ? WHERE hash = ?').run(Date.now() - OLD, entry.hash);
+  expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).toContain(entry.hash);
+  expect(await recycler.deleteZeroRefBlobs({ hashes: [entry.hash], live: new Set() }, db)).toMatchObject({
+    deleted: 1,
+    skipped: 0,
+  });
 });

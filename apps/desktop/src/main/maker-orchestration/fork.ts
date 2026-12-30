@@ -1,5 +1,5 @@
 import { getUserDataDir } from '../userDataPath.js';
-import { bindHistoryDirectory, canRecoverLocalAcpRewind, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
+import { bindHistoryDirectory, canRecoverAcpRewind, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
 import { randomFillSync } from 'node:crypto';
 import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
@@ -11,7 +11,6 @@ import { isClaudeSessionOwnerRefusedError } from '@cindy/maker-shared/error-reda
 
 import { isCompanionShadowed } from '../companion-cloud/homes.js';
 import { assertCindyMakeSessionAvailable } from '../cindy-make/featureGate.js';
-import { parseProviderShareAgentDeviceId } from '../device-link/providerShareGuestCore.js';
 import type { remoteBackgroundInvoke } from '../device-link/index.js';
 import { forkRemoteAgentSession } from '../remote-agent/controller/fork.js';
 import { remoteAgentInvoker } from '../remote-agent/controller/runClient.js';
@@ -35,6 +34,7 @@ import { dbToMakerAgentKind, dbToMakerEngineKind, normalizeDbAgentKind } from '.
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { copySessionContextWindowBudget, inheritForkBudget, pruneSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
+import type { TaskAccountSession } from '../subscription-accounts/taskAccount.js';
 import { readBoundClaudeConfigDir } from '../subscription-accounts/store.js';
 import type { Session } from '../../renderer/lib/ccAgent.types';
 import { buildHandoff, handoffPreviewText, isHandoffSafetyRefusal } from '../maker-ipc/agentHandoff.js';
@@ -53,6 +53,8 @@ const log = createLogger('maker-orchestration/fork');
 export interface ForkOrchestrationPorts {
   getMaker(): Pick<Maker, 'forkSdkSession'>;
   resolveHandoffWindow: typeof resolveDesktopHandoffWindow;
+  inheritTaskAccount?(source: TaskAccountSession & { id: string }, forkPoint: Pick<TaskAccountSession, 'providerId' | 'agentKind' | 'sdkSessionId'>,
+    childId: string, assertCurrent?: () => void): Promise<void>;
   sharedTask: {
     authorizeHistory: typeof authorizeSharedTaskHistory;
     authorizeExecutor: typeof authorizeSharedTaskExecutor;
@@ -652,29 +654,16 @@ async function resolveForkNativeSource(
       LIMIT 1`,
     positionParams,
   );
-  const rewoundAcpHistory = !historyTarget && invalidated && rebuildBoundary?.rewound &&
-    (source.agentKind === 'acp' || rebuildBoundary.sourceAgentKind === 'acp');
-  if (rewoundAcpHistory) {
-    const firstSwitchBeforeMarker = await client.queryOne<{ rewind_at: number | null }>(
-      `SELECT rewind_at FROM messages
-        WHERE session_id = ?
-          AND role = 'agent_switch'
-          AND (created_at > ? OR (created_at = ? AND rowid > ?))
-          AND (created_at < ? OR (created_at = ? AND rowid < ?))
-        ORDER BY created_at ASC, rowid ASC
-        LIMIT 1`,
-      [...positionParams, invalidated.created_at, invalidated.created_at, invalidated.rowid],
-    );
-    if (firstSwitchBeforeMarker
-      ? firstSwitchBeforeMarker.rewind_at !== null
-      : source.agentKind === 'acp' && !canRecoverLocalAcpRewind(source, invalidated)) {
-      throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
-    }
-  }
   const rewindMarker = !invalidated || rebuildBoundary?.rewound
     ? invalidated
-    : await client.queryOne<{ created_at: number; rowid: number }>(
-      `SELECT created_at, rowid FROM messages
+    : await client.queryOne<{
+      id: string;
+      content: string;
+      rewind_at: number | null;
+      created_at: number;
+      rowid: number;
+    }>(
+      `SELECT id, content, rewind_at, created_at, rowid FROM messages
         WHERE session_id = ?
           AND role = 'context_rebuild'
           AND (created_at > ? OR (created_at = ? AND rowid > ?))
@@ -684,6 +673,27 @@ async function resolveForkNativeSource(
         LIMIT 1`,
       positionParams,
     );
+  const rewindMarkerBoundary = rewindMarker
+    ? (rewindMarker === invalidated ? rebuildBoundary : parseContextRebuildBoundary(rewindMarker.content))
+    : null;
+  if (!historyTarget && rewindMarker && rewindMarkerBoundary?.rewound) {
+    const firstSwitchBeforeMarker = await client.queryOne<{ rewind_at: number | null }>(
+      `SELECT rewind_at FROM messages
+        WHERE session_id = ?
+          AND role = 'agent_switch'
+          AND (created_at > ? OR (created_at = ? AND rowid > ?))
+          AND (created_at < ? OR (created_at = ? AND rowid < ?))
+        ORDER BY created_at ASC, rowid ASC
+        LIMIT 1`,
+      [...positionParams, rewindMarker.created_at, rewindMarker.created_at, rewindMarker.rowid],
+    );
+    const rewoundAcpHistory = source.agentKind === 'acp' || rewindMarkerBoundary.sourceAgentKind === 'acp';
+    if (firstSwitchBeforeMarker
+      ? firstSwitchBeforeMarker.rewind_at !== null
+      : rewoundAcpHistory && !canRecoverAcpRewind(rewindMarker)) {
+      throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
+    }
+  }
   const rewindBoundary: MessagePosition | undefined = rewindMarker
     ? { createdAt: rewindMarker.created_at, rowid: rewindMarker.rowid }
     : undefined;
@@ -703,8 +713,9 @@ async function resolveForkNativeSource(
     ? parsePluginEngineSwitchExit(nextSwitch.content)
     : null;
   const exitBoundary = parsedNextSwitch ?? pluginEngineExit;
-  const agentDeviceId = exitBoundary && Object.hasOwn(exitBoundary, 'fromAgentDeviceId')
+  const rawAgentDeviceId = exitBoundary && Object.hasOwn(exitBoundary, 'fromAgentDeviceId')
     ? exitBoundary.fromAgentDeviceId ?? null : source.agentDeviceId ?? null;
+  const agentDeviceId = rawAgentDeviceId === '' ? null : rawAgentDeviceId;
   if (
     nextSwitch &&
     (!invalidated ||
@@ -1307,7 +1318,11 @@ async function forkSessionAtMessage(
     }
     if (
       forkSource.agentDeviceId
-      && (isSharedTaskPeer(forkSource.agentDeviceId) || Boolean(parseProviderSharePeer(forkSource.agentDeviceId)))
+      && (
+        isSharedTaskPeer(forkSource.agentDeviceId)
+        || Boolean(parseProviderSharePeer(forkSource.agentDeviceId))
+        || !/^[A-Za-z0-9_.:-]{1,128}$/.test(forkSource.agentDeviceId)
+      )
     ) {
       throw forkError('UNSUPPORTED_HISTORY', 'Invalid plugin engine target device');
     }
@@ -1448,7 +1463,6 @@ async function forkSessionAtMessage(
     const forkRemote = async () => {
       const ownerRoute = forkSource.agentDeviceId!;
       options.beforeEffect?.();
-      if (parseProviderShareAgentDeviceId(ownerRoute)) options.setSideChatRetryable?.(false);
       const location = await ports.sharedTask.authorizeHistory(ownerRoute, sourceSessionId, agentKind, forkSource.model,
         undefined, undefined, undefined, options.beforeEffect);
       let childGeneration: string | undefined;
@@ -1456,6 +1470,7 @@ async function forkSessionAtMessage(
         const deviceId = parseProviderSharePeer(location.target)?.deviceId;
         if (!deviceId) throw new Error('[REMOTE_AGENT_INVALID] invalid shared history executor');
         options.beforeEffect?.();
+        options.setSideChatRetryable?.(false);
         const child = await ports.sharedTask.authorizeExecutor(ownerRoute, newSessionId, agentKind, forkSource.model, deviceId, options.beforeEffect ?? true);
         childGeneration = child.generation;
       }
@@ -1598,6 +1613,7 @@ async function forkSessionAtMessage(
   const inheritedBudget = options.beforeEffect
     ? await inheritForkBudget(sourceSessionId, newSessionId, options.beforeEffect)
     : copySessionContextWindowBudget(sourceSessionId, newSessionId);
+  await ports.inheritTaskAccount?.(source, forkSource, newSessionId, options.beforeEffect);
   const row = await commitForkSession(
     dbClient,
     inheritedBudget,
@@ -1842,6 +1858,7 @@ async function stripFork(ports: ForkOrchestrationPorts, sourceSessionId: string,
   writer?.assertCurrent();
   const inheritedBudget = writer ? await inheritForkBudget(sourceSessionId, newSessionId, writer.assertCurrent)
     : copySessionContextWindowBudget(sourceSessionId, newSessionId);
+  await ports.inheritTaskAccount?.(source, source, newSessionId, writer?.assertCurrent);
   const row = await commitForkSession(
     dbClient,
     inheritedBudget,

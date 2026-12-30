@@ -82,6 +82,7 @@ export const MAKER_INVOKE = {
   GET_PENDING_INTERACTIONS: 'maker:get-pending-interactions',
   SET_MODEL: 'maker:set-model',
   SWITCH_SESSION_AGENT: 'maker:switch-session-agent',
+  WITHDRAW_FAILED_AGENT_SWITCH: 'maker:withdraw-failed-agent-switch',
   GET_SESSION_AGENT_SWITCH_INTENT: 'maker:get-session-agent-switch-intent',
   SET_EFFORT: 'maker:set-effort',
   SET_PERMISSION_MODE: 'maker:set-permission-mode',

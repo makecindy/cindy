@@ -27,6 +27,7 @@ function pluginLoginFields(value: Record<string, unknown>, providerId: string): 
 
 export function parseSubscriptionSessionAccountQuery(
   raw: unknown,
+  local = false,
 ): SubscriptionSessionAccountQuery | PluginEngineSessionAccountQuery | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
@@ -73,6 +74,8 @@ export function parseSubscriptionSessionAccountQuery(
   return {
     action: 'session',
     providerId: value.providerId as 'anthropic' | 'openai',
+    ...(local && value.providerId === 'anthropic' && value.bindingOnly === true
+      && !routeProviderId && !legacyProviderId && !model ? { bindingOnly: true as const } : {}),
     ...(sessionId ? { sessionId } : {}),
     ...(nativeSessionId ? { nativeSessionId } : {}),
     ...(typeof model === 'string' ? { model } : {}),
@@ -148,7 +151,10 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
     return { action: 'accept-sign-in', providerId, accountId, previousIdentity, signedInIdentity };
   }
   if (value.action === 'login' && accountIdValid(accountId) && validLoginKey)
-    return { action: 'login', providerId, accountId, loginKey, ...pluginLoginFields(value, providerId) };
+    return {
+      action: 'login', providerId, accountId, loginKey, ...pluginLoginFields(value, providerId),
+      ...(localSettings ? {} : { canConfirmSignIn: false }),
+    };
   if (value.action === 'token-login' && accountIdValid(accountId) && validLoginKey)
     return { action: 'token-login', providerId, accountId, loginKey };
   if (value.action === 'token-remove' && accountIdValid(accountId))
