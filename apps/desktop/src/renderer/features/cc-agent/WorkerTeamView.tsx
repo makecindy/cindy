@@ -1362,6 +1362,7 @@ export function WorkerTeamView({
                 <OrcaPeerBoardView
                   open={open && showingPeerBoard}
                   enabled={Boolean(peerBoardSettings.settings?.effectiveEnabled)}
+                  settingsLoading={peerBoardSettings.loading && peerBoardSettings.settings === null}
                   teamId={existingTeamId}
                   callerSessionId={existingLeadSessionId}
                   callerRole="lead"

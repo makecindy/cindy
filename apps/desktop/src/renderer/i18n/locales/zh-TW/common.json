@@ -27183,7 +27183,8 @@
       "queueNotRestored": "佇列尚未恢復，排隊與忙閒狀態未知。",
       "queueVisibleCountText": "{{count}} 筆可見協同排隊",
       "queueVisibleEmpty": "目前無可見協同排隊",
-      "queueFullOrderNote": "位次依收件成員完整佇列計算，前方一般輸入不在此顯示。"
+      "queueFullOrderNote": "位次依收件成員完整佇列計算，前方一般輸入不在此顯示。",
+      "reviewsUnavailable": "待複核狀態讀取失敗"
     }
   },
   "splitGroup": {

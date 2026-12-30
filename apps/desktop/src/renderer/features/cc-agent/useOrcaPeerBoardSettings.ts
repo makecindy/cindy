@@ -14,8 +14,9 @@ export interface OrcaPeerBoardSettingsState {
 }
 
 export function useOrcaPeerBoardSettings(active = true): OrcaPeerBoardSettingsState {
+  const [ownerVersion, setOwnerVersion] = useState(() => getDataOwnerGeneration());
   const [settings, setSettings] = useState<OrcaPeerCollabSettingsView | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(active);
   const mountedRef = useRef(true);
   const refreshSeqRef = useRef(0);
 
@@ -55,32 +56,33 @@ export function useOrcaPeerBoardSettings(active = true): OrcaPeerBoardSettingsSt
   }, []);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      setLoading(false);
+      return;
+    }
     void refresh();
-  }, [active, refresh]);
+  }, [active, ownerVersion, refresh]);
 
   useEffect(() => {
     if (!active) return undefined;
     const api = window.electronAPI?.orcaPeerCollab;
     if (!api?.onBoardChanged) return undefined;
-    const owner = getDataOwnerGeneration();
+    const owner = ownerVersion;
     return api.onBoardChanged((event, ownerStamp) => {
       if (!mountedRef.current || !isDataOwnerGenerationCurrent(owner) || !isDataOwnerPushCurrent(ownerStamp)) return;
       if (event.kind === 'enabled' || event.kind === 'disabled') {
         void refresh();
       }
     });
-  }, [active, refresh]);
+  }, [active, ownerVersion, refresh]);
 
   useEffect(() => subscribeDataOwnerGeneration(() => {
     refreshSeqRef.current += 1;
     if (!mountedRef.current) return;
-    setLoading(false);
     setSettings(null);
-    if (active) {
-      void refresh();
-    }
-  }), [active, refresh]);
+    setLoading(active);
+    setOwnerVersion(getDataOwnerGeneration());
+  }), [active]);
 
   return {
     settings,

@@ -60,6 +60,7 @@ const VIRTUAL_OVERSCAN = 6;
 export interface OrcaPeerBoardViewProps {
   open: boolean;
   enabled: boolean;
+  settingsLoading?: boolean;
   teamId: string;
   accountScopeId?: string;
   callerSessionId: string;
@@ -180,6 +181,7 @@ function renderEndpointMark(kind: 'unknown' | 'blocked', point: PeerBoardPoint, 
 export function OrcaPeerBoardView({
   open,
   enabled,
+  settingsLoading = false,
   teamId,
   accountScopeId,
   callerSessionId,
@@ -214,6 +216,7 @@ export function OrcaPeerBoardView({
   const sync = useOrcaPeerBoardSync({
     open,
     enabled,
+    settingsLoading,
     accountScopeId,
     teamId,
     callerSessionId,
@@ -221,9 +224,14 @@ export function OrcaPeerBoardView({
     channelKind,
   });
 
+  const scopedPendingReviews = useMemo(
+    () => (sync.state.cursor === null || channelKind === 'peer' ? [] : sync.pendingReviews),
+    [channelKind, sync.pendingReviews, sync.state.cursor],
+  );
+
   const openPendingReviews = useMemo(
-    () => getOpenPendingReviews(sync.pendingReviews),
-    [sync.pendingReviews],
+    () => getOpenPendingReviews(scopedPendingReviews),
+    [scopedPendingReviews],
   );
 
   const extraSessionIds = useMemo(() => {
@@ -238,7 +246,7 @@ export function OrcaPeerBoardView({
       ids.add(m.senderSessionId);
       ids.add(m.recipientSessionId);
     }
-    for (const review of sync.pendingReviews) {
+    for (const review of scopedPendingReviews) {
       ids.add(review.report.senderSessionId);
       ids.add(review.report.recipientSessionId);
       for (const corr of review.pendingCorrections) {
@@ -251,7 +259,7 @@ export function OrcaPeerBoardView({
       }
     }
     return [...ids];
-  }, [sync.pendingReviews, sync.state.links, sync.state.messagesById, sync.state.orderedMessageIds]);
+  }, [scopedPendingReviews, sync.state.links, sync.state.messagesById, sync.state.orderedMessageIds]);
 
   const members = useMemo(
     () =>
@@ -297,11 +305,11 @@ export function OrcaPeerBoardView({
     () =>
       buildPeerBoardTimelineItems({
         state: sync.state,
-        pendingReviews: sync.pendingReviews,
+        pendingReviews: scopedPendingReviews,
         leadSessionId,
         filter: streamFilter,
       }),
-    [leadSessionId, streamFilter, sync.pendingReviews, sync.state],
+    [leadSessionId, scopedPendingReviews, streamFilter, sync.state],
   );
 
   const itemById = useMemo(() => {
@@ -330,6 +338,12 @@ export function OrcaPeerBoardView({
     sync.clearMessageDetail();
     if (streamScrollRef.current) streamScrollRef.current.scrollTop = 0;
   }, [channelKind, sync.clearMessageDetail, teamId]);
+
+  useEffect(() => {
+    setSidebarMode('flow');
+    setDetailBackStack([]);
+    setQueuePopoverSessionId(null);
+  }, [sync.state.snapshotLoadToken]);
 
   useEffect(() => {
     const el = streamScrollRef.current;
@@ -520,10 +534,10 @@ export function OrcaPeerBoardView({
       resolveReviewPairsForItem({
         focusedItem: effectiveFocusedItem,
         state: sync.state,
-        pendingReviews: sync.pendingReviews,
+        pendingReviews: scopedPendingReviews,
         leadSessionId,
       }),
-    [effectiveFocusedItem, leadSessionId, sync.pendingReviews, sync.state],
+    [effectiveFocusedItem, leadSessionId, scopedPendingReviews, sync.state],
   );
 
   const ambientReviewPairs = useMemo(
@@ -531,11 +545,11 @@ export function OrcaPeerBoardView({
       focusedReviewPairs.length === 0
         ? resolveAmbientReviewPairs({
             state: sync.state,
-            pendingReviews: sync.pendingReviews,
+            pendingReviews: scopedPendingReviews,
             leadSessionId,
           })
         : [],
-    [focusedReviewPairs.length, leadSessionId, sync.pendingReviews, sync.state],
+    [focusedReviewPairs.length, leadSessionId, scopedPendingReviews, sync.state],
   );
 
   const activeCanvasPairs = focusedReviewPairs.length > 0 ? focusedReviewPairs : ambientReviewPairs;
@@ -549,9 +563,9 @@ export function OrcaPeerBoardView({
         items: timelineItems,
         focusedItem: effectiveFocusedItem,
         state: sync.state,
-        pendingReviews: sync.pendingReviews,
+        pendingReviews: scopedPendingReviews,
       }),
-    [effectiveFocusedItem, members, sync.pendingReviews, sync.state, timelineItems],
+    [effectiveFocusedItem, members, scopedPendingReviews, sync.state, timelineItems],
   );
 
   const recipientQueueSnapshot = useMemo(
@@ -560,10 +574,10 @@ export function OrcaPeerBoardView({
         ? computePeerBoardRecipientQueue({
             sessionId: queuePopoverSessionId,
             state: sync.state,
-            pendingReviews: sync.pendingReviews,
+            pendingReviews: scopedPendingReviews,
           })
         : null,
-    [queuePopoverSessionId, sync.pendingReviews, sync.state],
+    [queuePopoverSessionId, scopedPendingReviews, sync.state],
   );
 
   const totalItemsCount = timelineItems.length;
@@ -611,7 +625,7 @@ export function OrcaPeerBoardView({
       const classification = classifyCorrectionBoardStatus({
         correctionId: effectiveFocusedItem.id,
         state: sync.state,
-        pendingReviews: sync.pendingReviews,
+        pendingReviews: scopedPendingReviews,
       });
       if (classification.status === 'pending_review') {
         return t('orca.peerBoard.hub.correctionNeedsReview');
@@ -625,7 +639,7 @@ export function OrcaPeerBoardView({
       return t('orca.peerBoard.hub.correctionUnreferenced');
     }
     return t('orca.peerBoard.hub.peerLinked');
-  }, [effectiveFocusedItem, sync.pendingReviews, sync.state, t]);
+  }, [effectiveFocusedItem, scopedPendingReviews, sync.state, t]);
 
   const primaryFocusedPair = focusedReviewPairs[0] ?? null;
 
@@ -720,10 +734,10 @@ export function OrcaPeerBoardView({
     return computePeerBoardFlowLayout({
       members,
       state: sync.state,
-      pendingReviews: sync.pendingReviews,
+      pendingReviews: scopedPendingReviews,
       bellCountBySession,
     });
-  }, [canvasBellGroups.bySession, members, sync.pendingReviews, sync.state]);
+  }, [canvasBellGroups.bySession, members, scopedPendingReviews, sync.state]);
 
   const flowRouteContent = useMemo(() => {
     if (!effectiveFocusedItem) return { masks: null, paths: null };
@@ -1271,10 +1285,13 @@ export function OrcaPeerBoardView({
   };
 
   const isDisabledError =
-    !enabled
-    || sync.state.resetReason === 'feature_disabled'
-    || sync.errorCode === 'FEATURE_DISABLED'
-    || sync.errorCode === 'PEER_COLLAB_DISABLED';
+    !settingsLoading
+    && (
+      !enabled
+      || sync.state.resetReason === 'feature_disabled'
+      || sync.errorCode === 'FEATURE_DISABLED'
+      || sync.errorCode === 'PEER_COLLAB_DISABLED'
+    );
   const isUnauthorizedError =
     sync.state.resetReason === 'unauthorized'
     || sync.errorCode === 'NOT_AUTHORIZED';
@@ -1499,7 +1516,15 @@ export function OrcaPeerBoardView({
                     : t('orca.peerBoard.canvasEmptyHint')}
                 </span>
               </div>
-              {openPendingReviews.length > 0 && (
+              {channelKind !== 'peer' && sync.reviewsErrorMessage ? (
+                <span
+                  data-testid="orca-peer-board-reviews-error-badge"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--error-border)] bg-[var(--error-bg)] px-2.5 py-0.5 text-11 font-medium text-[var(--error-fg)]"
+                >
+                  <ShieldAlert size={12} aria-hidden />
+                  {t('orca.peerBoard.reviewsUnavailable')}
+                </span>
+              ) : openPendingReviews.length > 0 && (
                 <span
                   data-testid="orca-peer-board-pending-reviews-badge"
                   data-open-count={String(openPendingReviews.length)}
@@ -2377,7 +2402,7 @@ export function OrcaPeerBoardView({
                                       clientId: null,
                                     },
                                     state: sync.state,
-                                    pendingReviews: sync.pendingReviews,
+                                    pendingReviews: scopedPendingReviews,
                                     leadSessionId,
                                   })[0];
                                   const leadStatus = pair?.leadStatus ?? null;

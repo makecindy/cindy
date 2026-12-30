@@ -27370,7 +27370,8 @@
       "queueNotRestored": "Warteschlange wurde noch nicht wiederhergestellt; Auslastung und Warteschlange sind unbekannt.",
       "queueVisibleCountText": "{{count}} sichtbare Einträge in Warteschlange",
       "queueVisibleEmpty": "Keine sichtbaren Einträge in Warteschlange",
-      "queueFullOrderNote": "Positionen beziehen sich auf die gesamte Warteschlange; normale Eingaben davor werden nicht angezeigt."
+      "queueFullOrderNote": "Positionen beziehen sich auf die gesamte Warteschlange; normale Eingaben davor werden nicht angezeigt.",
+      "reviewsUnavailable": "Prüfstatus nicht verfügbar"
     }
   },
   "splitGroup": {

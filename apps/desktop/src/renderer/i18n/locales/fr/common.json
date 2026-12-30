@@ -27709,7 +27709,8 @@
       "queueNotRestored": "La file n’est pas encore restaurée ; son état et son activité sont inconnus.",
       "queueVisibleCountText": "{{count}} éléments visibles en file",
       "queueVisibleEmpty": "Aucun élément visible en file",
-      "queueFullOrderNote": "Les positions suivent la file complète du destinataire ; les saisies ordinaires précédentes ne sont pas affichées."
+      "queueFullOrderNote": "Les positions suivent la file complète du destinataire ; les saisies ordinaires précédentes ne sont pas affichées.",
+      "reviewsUnavailable": "État de révision indisponible"
     }
   },
   "splitGroup": {

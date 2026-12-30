@@ -987,26 +987,28 @@ export function computePeerBoardRecipientQueue(params: {
   const pendingByReportId = new Map<string, OrcaBoardPendingReviewItem>();
   for (const p of pendingReviews) pendingByReportId.set(p.report.id, p);
 
-  for (const notice of Object.values(liveQueue.queuedReviewNoticesByClientId)) {
-    if (notice.targetSessionId !== sessionId) continue;
-    const pending = pendingByReportId.get(notice.reportMessageId);
-    const corr =
-      state.messagesById[notice.correctionId]
-      ?? pending?.pendingCorrections.find((c) => c.id === notice.correctionId)
-      ?? null;
-    entries.push({
-      key: `notice:${notice.clientId}`,
-      kind: 'review_notice',
-      itemId: `notice:${notice.reportMessageId}:${notice.correctionId}:${notice.recipientRole}`,
-      messageId: notice.correctionId,
-      senderSessionId: SYSTEM_REVIEW_SENDER_ID,
-      position: notice.position,
-      displayPosition: computeEffectiveQueuePosition(sessionId, notice.position, state),
-      held: notice.held,
-      consuming: notice.consuming,
-      summaryText: corr && !isInvalidatedBoardStatus(corr.deliveryStatus) ? corr.summary : '',
-      isCorrection: true,
-    });
+  if (state.channelKind !== 'peer') {
+    for (const notice of Object.values(liveQueue.queuedReviewNoticesByClientId)) {
+      if (notice.targetSessionId !== sessionId) continue;
+      const pending = pendingByReportId.get(notice.reportMessageId);
+      const corr =
+        state.messagesById[notice.correctionId]
+        ?? pending?.pendingCorrections.find((c) => c.id === notice.correctionId)
+        ?? null;
+      entries.push({
+        key: `notice:${notice.clientId}`,
+        kind: 'review_notice',
+        itemId: `notice:${notice.reportMessageId}:${notice.correctionId}:${notice.recipientRole}`,
+        messageId: notice.correctionId,
+        senderSessionId: SYSTEM_REVIEW_SENDER_ID,
+        position: notice.position,
+        displayPosition: computeEffectiveQueuePosition(sessionId, notice.position, state),
+        held: notice.held,
+        consuming: notice.consuming,
+        summaryText: corr && !isInvalidatedBoardStatus(corr.deliveryStatus) ? corr.summary : '',
+        isCorrection: true,
+      });
+    }
   }
 
   entries.sort((a, b) => (a.position !== b.position ? a.position - b.position : a.key.localeCompare(b.key)));

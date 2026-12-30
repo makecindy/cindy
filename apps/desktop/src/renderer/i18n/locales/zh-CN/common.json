@@ -27186,7 +27186,8 @@
       "queueNotRestored": "队列尚未恢复，排队与忙闲状态未知。",
       "queueVisibleCountText": "{{count}} 条可见协同排队",
       "queueVisibleEmpty": "当前无可见协同排队",
-      "queueFullOrderNote": "位次按收件成员完整队列计算，前方普通输入不在此展示。"
+      "queueFullOrderNote": "位次按收件成员完整队列计算，前方普通输入不在此展示。",
+      "reviewsUnavailable": "待复核状态读取失败"
     }
   },
   "splitGroup": {

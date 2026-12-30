@@ -27183,7 +27183,8 @@
       "queueNotRestored": "대기열 복원이 완료되지 않아 대기 및 처리 상태를 알 수 없습니다.",
       "queueVisibleCountText": "표시 가능한 협업 대기 {{count}}건",
       "queueVisibleEmpty": "표시 가능한 협업 대기가 없습니다",
-      "queueFullOrderNote": "순번은 수신 멤버 전체 대기열 기준이며 앞선 일반 입력은 표시되지 않습니다."
+      "queueFullOrderNote": "순번은 수신 멤버 전체 대기열 기준이며 앞선 일반 입력은 표시되지 않습니다.",
+      "reviewsUnavailable": "재검토 상태 불러오기 실패"
     }
   },
   "splitGroup": {

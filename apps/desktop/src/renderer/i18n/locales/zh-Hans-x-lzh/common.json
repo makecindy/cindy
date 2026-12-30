@@ -27183,7 +27183,8 @@
       "queueNotRestored": "队列尚未复原，候列与忙闲皆未可知。",
       "queueVisibleCountText": "{{count}} 条可见协同候列",
       "queueVisibleEmpty": "今无可见协同候列",
-      "queueFullOrderNote": "位次依收件成员全列而计，前序常言不列于此。"
+      "queueFullOrderNote": "位次依收件成员全列而计，前序常言不列于此。",
+      "reviewsUnavailable": "待覆核状读取有误"
     }
   },
   "splitGroup": {

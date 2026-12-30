@@ -27183,7 +27183,8 @@
       "queueNotRestored": "キューの復元が完了しておらず、待機数と稼働状態は不明です。",
       "queueVisibleCountText": "表示可能な連携待機 {{count}} 件",
       "queueVisibleEmpty": "表示可能な連携待機はありません",
-      "queueFullOrderNote": "順位は受信メンバー全体のキュー基準です。前の通常入力は表示されません。"
+      "queueFullOrderNote": "順位は受信メンバー全体のキュー基準です。前の通常入力は表示されません。",
+      "reviewsUnavailable": "再確認状態の取得に失敗"
     }
   },
   "splitGroup": {

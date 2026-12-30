@@ -27287,7 +27287,8 @@
       "queueNotRestored": "Antrean belum selesai dipulihkan; status sibuk dan antrean belum diketahui.",
       "queueVisibleCountText": "{{count}} item kolaborasi terlihat di antrean",
       "queueVisibleEmpty": "Tidak ada item kolaborasi terlihat di antrean",
-      "queueFullOrderNote": "Posisi mengikuti antrean lengkap penerima; input biasa sebelumnya tidak ditampilkan di sini."
+      "queueFullOrderNote": "Posisi mengikuti antrean lengkap penerima; input biasa sebelumnya tidak ditampilkan di sini.",
+      "reviewsUnavailable": "Status tinjauan tidak tersedia"
     }
   },
   "splitGroup": {

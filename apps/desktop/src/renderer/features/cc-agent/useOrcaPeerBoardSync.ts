@@ -27,6 +27,22 @@ import { isInvalidatedBoardStatus } from './orcaPeerBoardModel';
 const DEFAULT_SNAPSHOT_LIMIT = 50;
 const DEFAULT_DELTA_LIMIT = 200;
 const MAX_DELTA_DRAIN_PAGES = 16;
+const MAX_DELTA_CONTINUATION_SEGMENTS = 8;
+
+type BoardErrorSource = 'board' | 'reviews' | 'liveQueue';
+
+interface BoardErrorSlot {
+  code: string;
+  message: string;
+}
+
+const EMPTY_DETAIL_STATE: OrcaPeerBoardDetailState = {
+  messageId: null,
+  loading: false,
+  errorCode: null,
+  errorMessage: null,
+  detail: null,
+};
 
 export interface OrcaPeerBoardReadCounts {
   snapshots: number;
@@ -40,6 +56,7 @@ export interface OrcaPeerBoardReadCounts {
 export interface UseOrcaPeerBoardSyncParams {
   open: boolean;
   enabled: boolean;
+  settingsLoading?: boolean;
   accountScopeId?: string;
   teamId: string;
   callerSessionId: string;
@@ -62,6 +79,7 @@ export interface UseOrcaPeerBoardSyncResult {
   loadingMore: boolean;
   errorCode: string | null;
   errorMessage: string | null;
+  reviewsErrorMessage: string | null;
   detailState: OrcaPeerBoardDetailState;
   readCounts: OrcaPeerBoardReadCounts;
   reload: () => Promise<void>;
@@ -81,11 +99,18 @@ function buildScopeKey(params: {
   return `${params.ownerGen.dataOwnerId ?? ''}:${params.ownerGen.generation}::${params.accountScopeId}::${params.teamId}::${params.callerSessionId}::${params.callerRole}::${params.channelKind ?? 'all'}`;
 }
 
+function lookupLatestSummary(
+  state: OrcaBoardClientState,
+  messageId: string,
+): OrcaBoardMessageSummary | undefined {
+  return state.messagesById[messageId] ?? state.pendingOutOfWindowById[messageId];
+}
+
 function sanitizeBoardSummary(
   item: OrcaBoardMessageSummary,
-  messagesById: Record<string, OrcaBoardMessageSummary>,
+  state: OrcaBoardClientState,
 ): OrcaBoardMessageSummary {
-  const latest = messagesById[item.id];
+  const latest = lookupLatestSummary(state, item.id);
   if (latest) {
     if (isInvalidatedBoardStatus(latest.deliveryStatus) || isInvalidatedBoardStatus(item.deliveryStatus)) {
       return { ...item, ...latest, summary: '' };
@@ -107,9 +132,9 @@ function sanitizeBoardSummary(
 
 function sanitizeDetailResponse(
   detail: OrcaBoardMessageDetailResponse,
-  messagesById: Record<string, OrcaBoardMessageSummary>,
+  state: OrcaBoardClientState,
 ): OrcaBoardMessageDetailResponse {
-  const latest = messagesById[detail.message.id];
+  const latest = lookupLatestSummary(state, detail.message.id);
   const isInvalid =
     isInvalidatedBoardStatus(detail.message.deliveryStatus)
     || Boolean(latest && isInvalidatedBoardStatus(latest.deliveryStatus));
@@ -131,8 +156,8 @@ function sanitizeDetailResponse(
           updatedAt: Math.max(detail.message.updatedAt, latest.updatedAt),
         }
       : detail.message;
-  const adoptedMessages = detail.adoptedMessages.map((m) => sanitizeBoardSummary(m, messagesById));
-  const corrections = detail.corrections.map((m) => sanitizeBoardSummary(m, messagesById));
+  const adoptedMessages = detail.adoptedMessages.map((m) => sanitizeBoardSummary(m, state));
+  const corrections = detail.corrections.map((m) => sanitizeBoardSummary(m, state));
   return {
     ...detail,
     message: nextMessage,
@@ -143,21 +168,20 @@ function sanitizeDetailResponse(
 
 function isCachedDetailStale(
   cached: OrcaBoardMessageDetailResponse,
-  messagesById: Record<string, OrcaBoardMessageSummary>,
+  state: OrcaBoardClientState,
 ): boolean {
-  const latest = messagesById[cached.message.id];
-  if (latest) {
-    if (
-      isInvalidatedBoardStatus(latest.deliveryStatus)
-      || latest.changeSeq !== cached.message.changeSeq
-      || latest.revision !== cached.message.revision
-      || latest.deliveryStatus !== cached.message.deliveryStatus
-    ) {
-      return true;
-    }
+  const inWindow = state.messagesById[cached.message.id];
+  if (!inWindow) return true;
+  if (
+    isInvalidatedBoardStatus(inWindow.deliveryStatus)
+    || inWindow.changeSeq !== cached.message.changeSeq
+    || inWindow.revision !== cached.message.revision
+    || inWindow.deliveryStatus !== cached.message.deliveryStatus
+  ) {
+    return true;
   }
   for (const item of cached.adoptedMessages) {
-    const latestChild = messagesById[item.id];
+    const latestChild = lookupLatestSummary(state, item.id);
     if (
       latestChild
       && (
@@ -171,7 +195,7 @@ function isCachedDetailStale(
     }
   }
   for (const item of cached.corrections) {
-    const latestChild = messagesById[item.id];
+    const latestChild = lookupLatestSummary(state, item.id);
     if (
       latestChild
       && (
@@ -191,6 +215,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
   const {
     open,
     enabled,
+    settingsLoading = false,
     accountScopeId = '',
     teamId,
     callerSessionId,
@@ -211,15 +236,11 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
   );
   const [pendingReviews, setPendingReviews] = useState<OrcaBoardPendingReviewItem[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [detailState, setDetailState] = useState<OrcaPeerBoardDetailState>({
-    messageId: null,
-    loading: false,
-    errorCode: null,
-    errorMessage: null,
-    detail: null,
-  });
+  const [terminalError, setTerminalError] = useState<BoardErrorSlot | null>(null);
+  const [boardError, setBoardError] = useState<BoardErrorSlot | null>(null);
+  const [reviewsError, setReviewsError] = useState<BoardErrorSlot | null>(null);
+  const [liveQueueError, setLiveQueueError] = useState<BoardErrorSlot | null>(null);
+  const [detailState, setDetailState] = useState<OrcaPeerBoardDetailState>(EMPTY_DETAIL_STATE);
 
   const mountedRef = useRef(true);
   const stateRef = useRef<OrcaBoardClientState>(boardState);
@@ -237,11 +258,13 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
   const activeDeltaRunIdRef = useRef<number | null>(null);
   const deltaDirtyRef = useRef(false);
   const deltaQueuedMicrotaskRef = useRef(false);
+  const deltaContinueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeLiveQueueTokenRef = useRef<number | null>(null);
   const liveQueueDirtyRef = useRef(false);
   const liveQueueDirtyNeedsReviewsRef = useRef(false);
   const liveQueueQueuedMicrotaskRef = useRef(false);
   const activePageOriginKeyRef = useRef<string | null>(null);
+  const reviewsSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
   const detailStateRef = useRef<OrcaPeerBoardDetailState>(detailState);
   const detailCacheRef = useRef<Map<string, OrcaBoardMessageDetailResponse>>(new Map());
@@ -257,6 +280,13 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     details: 0,
   });
 
+  const cancelDeltaContinueTimer = useCallback(() => {
+    if (deltaContinueTimerRef.current !== null) {
+      clearTimeout(deltaContinueTimerRef.current);
+      deltaContinueTimerRef.current = null;
+    }
+  }, []);
+
   const commitDetailState = useCallback((next: OrcaPeerBoardDetailState) => {
     detailStateRef.current = next;
     if (mountedRef.current) {
@@ -270,13 +300,13 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
       setBoardState(next);
     }
     for (const [cacheKey, cachedDetail] of detailCacheRef.current.entries()) {
-      if (isCachedDetailStale(cachedDetail, next.messagesById)) {
+      if (isCachedDetailStale(cachedDetail, next)) {
         detailCacheRef.current.delete(cacheKey);
       }
     }
     const curDetail = detailStateRef.current;
     if (!curDetail.messageId) return;
-    const latest = next.messagesById[curDetail.messageId];
+    const latest = lookupLatestSummary(next, curDetail.messageId);
     if (latest && isInvalidatedBoardStatus(latest.deliveryStatus)) {
       detailSeqRef.current += 1;
       for (const [cacheKey, cachedDetail] of detailCacheRef.current.entries()) {
@@ -293,10 +323,10 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
           ok: true,
           message: { ...latest, body: '', summary: '' },
           adoptedMessages: (curDetail.detail?.adoptedMessages ?? []).map((m) =>
-            sanitizeBoardSummary(m, next.messagesById),
+            sanitizeBoardSummary(m, next),
           ),
           corrections: (curDetail.detail?.corrections ?? []).map((m) =>
-            sanitizeBoardSummary(m, next.messagesById),
+            sanitizeBoardSummary(m, next),
           ),
         },
       });
@@ -311,7 +341,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
         });
         return;
       }
-      const sanitized = sanitizeDetailResponse(curDetail.detail, next.messagesById);
+      const sanitized = sanitizeDetailResponse(curDetail.detail, next);
       const changed =
         sanitized.message.deliveryStatus !== curDetail.detail.message.deliveryStatus
         || sanitized.message.updatedAt !== curDetail.detail.message.updatedAt
@@ -330,8 +360,9 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      cancelDeltaContinueTimer();
     };
-  }, []);
+  }, [cancelDeltaContinueTimer]);
 
   useEffect(() => subscribeDataOwnerGeneration(() => {
     if (!mountedRef.current) return;
@@ -360,6 +391,30 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     [],
   );
 
+  const drainPendingDirtyAfterSnapshot = useCallback(
+    (scopeKey: string, ownerGen: DataOwnerGeneration, loadToken: number) => {
+      if (
+        !isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)
+        || stateRef.current.needsFullReset
+        || stateRef.current.loadingSnapshot
+        || !stateRef.current.cursor
+      ) {
+        return;
+      }
+      if (deltaDirtyRef.current) {
+        deltaDirtyRef.current = false;
+        scheduleDeltaSyncRef.current();
+      }
+      if (liveQueueDirtyRef.current) {
+        const needReviews = liveQueueDirtyNeedsReviewsRef.current;
+        liveQueueDirtyRef.current = false;
+        liveQueueDirtyNeedsReviewsRef.current = false;
+        scheduleLiveQueueRefreshRef.current(needReviews);
+      }
+    },
+    [isSnapshotTokenCurrent],
+  );
+
   const applyGuardedFailure = useCallback(
     (
       scopeKey: string,
@@ -367,6 +422,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
       snapshotLoadToken: number,
       code: string,
       message: string,
+      source: BoardErrorSource,
       liveQueueToken?: number,
     ) => {
       const stillValid = liveQueueToken !== undefined
@@ -375,26 +431,48 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
       if (!stillValid) return;
       const cleared = clearBoardStateForFailure(stateRef.current, code);
       const nextState =
-        liveQueueToken === undefined && !cleared.needsFullReset && cleared.loadingSnapshot
+        source === 'board' && !cleared.needsFullReset && cleared.loadingSnapshot
           ? { ...cleared, loadingSnapshot: false }
           : cleared;
-      commitState(nextState);
+      if (nextState !== stateRef.current) {
+        commitState(nextState);
+      }
       if (nextState.needsFullReset) {
-        setPendingReviews([]);
+        cancelDeltaContinueTimer();
+        reviewsSeqRef.current += 1;
         detailSeqRef.current += 1;
         detailCacheRef.current.clear();
-        commitDetailState({ messageId: null, loading: false, errorCode: null, errorMessage: null, detail: null });
+        setPendingReviews([]);
+        commitDetailState(EMPTY_DETAIL_STATE);
+        setTerminalError({ code, message });
+        setBoardError(null);
+        setReviewsError(null);
+        setLiveQueueError(null);
+        return;
       }
-      setErrorCode(code);
-      setErrorMessage(message);
+      if (source === 'board') {
+        setBoardError({ code, message });
+      } else if (source === 'reviews') {
+        setReviewsError({ code, message });
+      } else {
+        setLiveQueueError({ code, message });
+      }
     },
-    [commitDetailState, commitState, isLiveQueueTokenCurrent, isSnapshotTokenCurrent],
+    [cancelDeltaContinueTimer, commitDetailState, commitState, isLiveQueueTokenCurrent, isSnapshotTokenCurrent],
   );
 
   const fetchPendingReviewsForToken = useCallback(
     async (scopeKey: string, ownerGen: DataOwnerGeneration, snapshotLoadToken: number): Promise<void> => {
+      if (channelKind === 'peer') {
+        if (isSnapshotTokenCurrent(scopeKey, ownerGen, snapshotLoadToken)) {
+          setPendingReviews([]);
+          setReviewsError(null);
+        }
+        return;
+      }
       const api = window.electronAPI?.orcaPeerCollab;
       if (!api?.listPendingReviews) return;
+      const reviewSeq = ++reviewsSeqRef.current;
       readCountsRef.current.pendingReviews += 1;
       try {
         const res = await api.listPendingReviews({
@@ -402,26 +480,42 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
           callerSessionId,
           callerRole,
         });
-        if (!isSnapshotTokenCurrent(scopeKey, ownerGen, snapshotLoadToken)) return;
+        if (
+          !isSnapshotTokenCurrent(scopeKey, ownerGen, snapshotLoadToken)
+          || reviewSeq !== reviewsSeqRef.current
+        ) {
+          return;
+        }
+        if (stateRef.current.cursor === null && !stateRef.current.loadingSnapshot) {
+          return;
+        }
         if (!res.ok) {
-          applyGuardedFailure(scopeKey, ownerGen, snapshotLoadToken, res.errorCode, res.message);
+          applyGuardedFailure(scopeKey, ownerGen, snapshotLoadToken, res.errorCode, res.message, 'reviews');
           return;
         }
         setPendingReviews(res.reviews);
+        setReviewsError(null);
       } catch (err) {
-        if (!isSnapshotTokenCurrent(scopeKey, ownerGen, snapshotLoadToken)) return;
+        if (
+          !isSnapshotTokenCurrent(scopeKey, ownerGen, snapshotLoadToken)
+          || reviewSeq !== reviewsSeqRef.current
+        ) {
+          return;
+        }
+        if (stateRef.current.cursor === null && !stateRef.current.loadingSnapshot) {
+          return;
+        }
         const message = err instanceof Error ? err.message : String(err);
-        setErrorCode('READ_FAILED');
-        setErrorMessage(message);
+        setReviewsError({ code: 'READ_FAILED', message });
       }
     },
-    [applyGuardedFailure, callerRole, callerSessionId, isSnapshotTokenCurrent, teamId],
+    [applyGuardedFailure, callerRole, callerSessionId, channelKind, isSnapshotTokenCurrent, teamId],
   );
 
   const loadSnapshotInternal = useCallback(
     async (baseState?: OrcaBoardClientState): Promise<void> => {
       const api = window.electronAPI?.orcaPeerCollab;
-      if (!open || !enabled || !teamId || !callerSessionId || !api?.getBoardSnapshot) return;
+      if (!open || !enabled || settingsLoading || !teamId || !callerSessionId || !api?.getBoardSnapshot) return;
 
       const ownerGen = getDataOwnerGeneration();
       const scopeKey = buildScopeKey({
@@ -433,6 +527,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
         channelKind,
       });
       activeScopeKeyRef.current = scopeKey;
+      cancelDeltaContinueTimer();
       activeDeltaRunIdRef.current = null;
       deltaDirtyRef.current = false;
       deltaQueuedMicrotaskRef.current = false;
@@ -441,15 +536,19 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
       liveQueueDirtyNeedsReviewsRef.current = false;
       liveQueueQueuedMicrotaskRef.current = false;
       activePageOriginKeyRef.current = null;
+      reviewsSeqRef.current += 1;
       detailSeqRef.current += 1;
       detailCacheRef.current.clear();
+      commitDetailState(EMPTY_DETAIL_STATE);
 
       const seedState = baseState ?? stateRef.current;
       const started = beginBoardSnapshotLoad(seedState);
       commitState(started.state);
       setLoadingMore(false);
-      setErrorCode(null);
-      setErrorMessage(null);
+      setTerminalError(null);
+      setBoardError(null);
+      setReviewsError(null);
+      setLiveQueueError(null);
 
       const loadToken = started.loadToken;
       readCountsRef.current.snapshots += 1;
@@ -462,13 +561,28 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
         includeLinks: true,
         includeLiveQueue: true,
       });
-      const reviewsPromise = fetchPendingReviewsForToken(scopeKey, ownerGen, loadToken);
+      const reviewsPromise =
+        channelKind === 'peer'
+          ? Promise.resolve().then(() => {
+              if (isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) {
+                setPendingReviews([]);
+                setReviewsError(null);
+              }
+            })
+          : fetchPendingReviewsForToken(scopeKey, ownerGen, loadToken);
 
       try {
         const res = await snapshotPromise;
         if (!isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) return;
         if (!res.ok) {
-          applyGuardedFailure(scopeKey, ownerGen, loadToken, res.errorCode, res.message);
+          applyGuardedFailure(scopeKey, ownerGen, loadToken, res.errorCode, res.message, 'board');
+          if (stateRef.current.cursor === null) {
+            reviewsSeqRef.current += 1;
+            setPendingReviews([]);
+            setReviewsError(null);
+          } else {
+            drainPendingDirtyAfterSnapshot(scopeKey, ownerGen, loadToken);
+          }
           return;
         }
         const current = stateRef.current;
@@ -478,32 +592,27 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
             : current;
         const applied = applyBoardSnapshot(baseForApply, res, { loadToken });
         commitState(applied);
-        setErrorCode(null);
-        setErrorMessage(null);
+        setTerminalError(null);
+        setBoardError(null);
+        setLiveQueueError(null);
         if (applied.needsFullReset) {
           void loadSnapshotInternal(applied);
           return;
         }
         await reviewsPromise;
-        if (!isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken) || stateRef.current.needsFullReset) {
-          return;
-        }
-        if (deltaDirtyRef.current) {
-          deltaDirtyRef.current = false;
-          scheduleDeltaSyncRef.current();
-        }
-        if (liveQueueDirtyRef.current) {
-          const needReviews = liveQueueDirtyNeedsReviewsRef.current;
-          liveQueueDirtyRef.current = false;
-          liveQueueDirtyNeedsReviewsRef.current = false;
-          scheduleLiveQueueRefreshRef.current(needReviews);
-        }
+        drainPendingDirtyAfterSnapshot(scopeKey, ownerGen, loadToken);
       } catch (err) {
         if (!isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) return;
         const message = err instanceof Error ? err.message : String(err);
         commitState({ ...stateRef.current, loadingSnapshot: false });
-        setErrorCode('READ_FAILED');
-        setErrorMessage(message);
+        setBoardError({ code: 'READ_FAILED', message });
+        if (stateRef.current.cursor === null) {
+          reviewsSeqRef.current += 1;
+          setPendingReviews([]);
+          setReviewsError(null);
+        } else {
+          drainPendingDirtyAfterSnapshot(scopeKey, ownerGen, loadToken);
+        }
       }
     },
     [
@@ -511,13 +620,17 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
       applyGuardedFailure,
       callerRole,
       callerSessionId,
+      cancelDeltaContinueTimer,
       channelKind,
+      commitDetailState,
       commitState,
+      drainPendingDirtyAfterSnapshot,
       enabled,
       fetchPendingReviewsForToken,
       isSnapshotTokenCurrent,
       open,
       pageSize,
+      settingsLoading,
       teamId,
     ],
   );
@@ -525,7 +638,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
   const runLiveQueueRefreshNow = useCallback(
     async (includeReviews: boolean): Promise<void> => {
       const api = window.electronAPI?.orcaPeerCollab;
-      if (!open || !enabled || !teamId || !callerSessionId || !api?.getBoardLiveQueue) return;
+      if (!open || !enabled || settingsLoading || !teamId || !callerSessionId || !api?.getBoardLiveQueue) return;
       if (stateRef.current.needsFullReset) return;
       if (stateRef.current.loadingSnapshot) {
         liveQueueDirtyRef.current = true;
@@ -554,20 +667,30 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
           callerSessionId,
           callerRole,
         });
-        const reviewPromise = includeReviews
-          ? fetchPendingReviewsForToken(scopeKey, ownerGen, snapshotLoadToken)
-          : Promise.resolve();
+        const reviewPromise =
+          includeReviews && channelKind !== 'peer'
+            ? fetchPendingReviewsForToken(scopeKey, ownerGen, snapshotLoadToken)
+            : Promise.resolve();
 
         const res = await queuePromise;
         if (!isLiveQueueTokenCurrent(scopeKey, ownerGen, snapshotLoadToken, liveQueueToken)) {
           return;
         }
         if (!res.ok) {
-          applyGuardedFailure(scopeKey, ownerGen, snapshotLoadToken, res.errorCode, res.message, liveQueueToken);
+          applyGuardedFailure(
+            scopeKey,
+            ownerGen,
+            snapshotLoadToken,
+            res.errorCode,
+            res.message,
+            'liveQueue',
+            liveQueueToken,
+          );
           return;
         }
         const next = applyBoardLiveQueueOverlay(stateRef.current, res.liveQueue, { liveQueueToken });
         commitState(next);
+        setLiveQueueError(null);
         if (next.needsFullReset) {
           void loadSnapshotInternal(next);
           return;
@@ -578,8 +701,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
           return;
         }
         const message = err instanceof Error ? err.message : String(err);
-        setErrorCode('READ_FAILED');
-        setErrorMessage(message);
+        setLiveQueueError({ code: 'READ_FAILED', message });
       } finally {
         if (activeLiveQueueTokenRef.current === liveQueueToken) {
           activeLiveQueueTokenRef.current = null;
@@ -607,12 +729,14 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
       applyGuardedFailure,
       callerRole,
       callerSessionId,
+      channelKind,
       commitState,
       enabled,
       fetchPendingReviewsForToken,
       isLiveQueueTokenCurrent,
       loadSnapshotInternal,
       open,
+      settingsLoading,
       teamId,
     ],
   );
@@ -637,119 +761,173 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     [runLiveQueueRefreshNow],
   );
 
-  const runDeltaSyncNow = useCallback(async (): Promise<void> => {
-    const api = window.electronAPI?.orcaPeerCollab;
-    if (!open || !enabled || !teamId || !callerSessionId || !api?.syncBoardDelta) return;
-    if (stateRef.current.needsFullReset) return;
-    if (stateRef.current.loadingSnapshot) {
-      deltaDirtyRef.current = true;
-      return;
-    }
-    if (!stateRef.current.cursor) {
-      void loadSnapshotInternal();
-      return;
-    }
-    if (activeDeltaRunIdRef.current !== null) {
-      deltaDirtyRef.current = true;
-      return;
-    }
+  const runDeltaSyncNow = useCallback(
+    async (segment = 0): Promise<void> => {
+      const api = window.electronAPI?.orcaPeerCollab;
+      if (!open || !enabled || settingsLoading || !teamId || !callerSessionId || !api?.syncBoardDelta) return;
+      if (stateRef.current.needsFullReset) return;
+      if (stateRef.current.loadingSnapshot) {
+        deltaDirtyRef.current = true;
+        return;
+      }
+      if (!stateRef.current.cursor) {
+        void loadSnapshotInternal();
+        return;
+      }
+      if (activeDeltaRunIdRef.current !== null) {
+        deltaDirtyRef.current = true;
+        return;
+      }
 
-    const runId = ++nextDeltaRunIdRef.current;
-    activeDeltaRunIdRef.current = runId;
-    const ownerGen = getDataOwnerGeneration();
-    const scopeKey = activeScopeKeyRef.current;
-    const loadToken = stateRef.current.snapshotLoadToken;
-    let shouldRefreshReviews = false;
+      cancelDeltaContinueTimer();
+      const runId = ++nextDeltaRunIdRef.current;
+      activeDeltaRunIdRef.current = runId;
+      const ownerGen = getDataOwnerGeneration();
+      const scopeKey = activeScopeKeyRef.current;
+      const loadToken = stateRef.current.snapshotLoadToken;
+      let shouldRefreshReviews = false;
+      let failedThisRun = false;
+      let stalledNoProgress = false;
 
-    try {
-      for (let page = 0; page < MAX_DELTA_DRAIN_PAGES; page += 1) {
-        if (!isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) return;
-        const cur = stateRef.current.cursor;
-        if (!cur) return;
-        const cursorChannelKind = cur.channelKind ?? null;
-        readCountsRef.current.deltas += 1;
-        const res = await api.syncBoardDelta({
-          teamId,
-          callerSessionId,
-          callerRole,
-          afterSeq: cur.afterSeq,
-          accountScopeId: cur.accountScopeId,
-          hostInstanceId: cur.hostInstanceId,
-          dbInstanceId: cur.dbInstanceId,
-          syncEpoch: cur.syncEpoch,
-          teamCreatedAt: cur.teamCreatedAt,
-          boardEpoch: cur.boardEpoch,
-          channelKind: cursorChannelKind,
-          cursorChannelKind,
-          limit: DEFAULT_DELTA_LIMIT,
-          includeLinks: true,
-        });
-        if (!isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) return;
-        if (!res.ok) {
-          applyGuardedFailure(scopeKey, ownerGen, loadToken, res.errorCode, res.message);
-          return;
-        }
-        if (
-          res.changes.some(
-            (item) =>
-              item.channelKind === 'lead_report'
-              || item.messageKind === 'correction'
-              || item.reviewNotices !== null,
-          )
-        ) {
-          shouldRefreshReviews = true;
-          for (const [cacheKey, cachedDetail] of detailCacheRef.current.entries()) {
-            if (cachedDetail.message.channelKind === 'lead_report') {
-              detailCacheRef.current.delete(cacheKey);
+      try {
+        for (let page = 0; page < MAX_DELTA_DRAIN_PAGES; page += 1) {
+          if (!isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) return;
+          const cur = stateRef.current.cursor;
+          if (!cur) return;
+          const prevAfterSeq = cur.afterSeq;
+          const cursorChannelKind = cur.channelKind ?? null;
+          readCountsRef.current.deltas += 1;
+          const res = await api.syncBoardDelta({
+            teamId,
+            callerSessionId,
+            callerRole,
+            afterSeq: cur.afterSeq,
+            accountScopeId: cur.accountScopeId,
+            hostInstanceId: cur.hostInstanceId,
+            dbInstanceId: cur.dbInstanceId,
+            syncEpoch: cur.syncEpoch,
+            teamCreatedAt: cur.teamCreatedAt,
+            boardEpoch: cur.boardEpoch,
+            channelKind: cursorChannelKind,
+            cursorChannelKind,
+            limit: DEFAULT_DELTA_LIMIT,
+            includeLinks: true,
+          });
+          if (!isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) return;
+          if (!res.ok) {
+            failedThisRun = true;
+            applyGuardedFailure(scopeKey, ownerGen, loadToken, res.errorCode, res.message, 'board');
+            return;
+          }
+          setBoardError(null);
+          const changedIds = new Set(res.changes.map((c) => c.id));
+          if (changedIds.size > 0) {
+            for (const [cacheKey, cachedDetail] of detailCacheRef.current.entries()) {
+              if (
+                changedIds.has(cachedDetail.message.id)
+                || cachedDetail.adoptedMessages.some((m) => changedIds.has(m.id))
+                || cachedDetail.corrections.some((m) => changedIds.has(m.id))
+              ) {
+                detailCacheRef.current.delete(cacheKey);
+              }
             }
           }
+          if (
+            res.changes.some(
+              (item) =>
+                item.channelKind === 'lead_report'
+                || item.messageKind === 'correction'
+                || item.reviewNotices !== null,
+            )
+          ) {
+            shouldRefreshReviews = true;
+            for (const [cacheKey, cachedDetail] of detailCacheRef.current.entries()) {
+              if (cachedDetail.message.channelKind === 'lead_report') {
+                detailCacheRef.current.delete(cacheKey);
+              }
+            }
+          }
+          const next = applyBoardDelta(stateRef.current, res, { loadToken });
+          commitState(next);
+          if (next.needsFullReset) {
+            void loadSnapshotInternal(next);
+            return;
+          }
+          const nextAfterSeq = next.cursor?.afterSeq ?? prevAfterSeq;
+          if (!res.hasMore && !next.hasMoreDelta) {
+            break;
+          }
+          if (nextAfterSeq <= prevAfterSeq) {
+            stalledNoProgress = true;
+            setBoardError({
+              code: 'DELTA_STALLED',
+              message: 'Delta sync stalled without advancing cursor',
+            });
+            break;
+          }
         }
-        const next = applyBoardDelta(stateRef.current, res, { loadToken });
-        commitState(next);
-        if (next.needsFullReset) {
-          void loadSnapshotInternal(next);
-          return;
-        }
-        if (!res.hasMore && !next.hasMoreDelta) {
-          break;
-        }
-      }
-      if (shouldRefreshReviews && isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) {
-        await fetchPendingReviewsForToken(scopeKey, ownerGen, loadToken);
-      }
-    } catch (err) {
-      if (!isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) return;
-      const message = err instanceof Error ? err.message : String(err);
-      setErrorCode('READ_FAILED');
-      setErrorMessage(message);
-    } finally {
-      if (activeDeltaRunIdRef.current === runId) {
-        activeDeltaRunIdRef.current = null;
         if (
-          deltaDirtyRef.current
+          shouldRefreshReviews
+          && channelKind !== 'peer'
           && isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)
-          && !stateRef.current.needsFullReset
-          && !stateRef.current.loadingSnapshot
         ) {
-          deltaDirtyRef.current = false;
-          void runDeltaSyncNow();
-        } else {
-          deltaDirtyRef.current = false;
+          await fetchPendingReviewsForToken(scopeKey, ownerGen, loadToken);
+        }
+      } catch (err) {
+        if (!isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) return;
+        failedThisRun = true;
+        const message = err instanceof Error ? err.message : String(err);
+        setBoardError({ code: 'READ_FAILED', message });
+      } finally {
+        if (activeDeltaRunIdRef.current === runId) {
+          activeDeltaRunIdRef.current = null;
+          if (stalledNoProgress) {
+            deltaDirtyRef.current = false;
+          } else if (
+            !failedThisRun
+            && isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)
+            && !stateRef.current.needsFullReset
+            && !stateRef.current.loadingSnapshot
+          ) {
+            const hasMorePending = stateRef.current.hasMoreDelta;
+            const wasDirty = deltaDirtyRef.current;
+            deltaDirtyRef.current = false;
+            if (hasMorePending) {
+              if (segment + 1 < MAX_DELTA_CONTINUATION_SEGMENTS) {
+                deltaContinueTimerRef.current = setTimeout(() => {
+                  deltaContinueTimerRef.current = null;
+                  if (isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) {
+                    void runDeltaSyncNow(segment + 1);
+                  }
+                }, 0);
+              } else {
+                void loadSnapshotInternal();
+              }
+            } else if (wasDirty) {
+              void runDeltaSyncNow(0);
+            }
+          } else {
+            deltaDirtyRef.current = false;
+          }
         }
       }
-    }
-  }, [
-    applyGuardedFailure,
-    callerRole,
-    callerSessionId,
-    commitState,
-    enabled,
-    fetchPendingReviewsForToken,
-    isSnapshotTokenCurrent,
-    loadSnapshotInternal,
-    open,
-    teamId,
-  ]);
+    },
+    [
+      applyGuardedFailure,
+      callerRole,
+      callerSessionId,
+      cancelDeltaContinueTimer,
+      channelKind,
+      commitState,
+      enabled,
+      fetchPendingReviewsForToken,
+      isSnapshotTokenCurrent,
+      loadSnapshotInternal,
+      open,
+      settingsLoading,
+      teamId,
+    ],
+  );
 
   const scheduleDeltaSync = useCallback(() => {
     if (stateRef.current.loadingSnapshot || activeDeltaRunIdRef.current !== null) {
@@ -760,7 +938,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     deltaQueuedMicrotaskRef.current = true;
     queueMicrotask(() => {
       deltaQueuedMicrotaskRef.current = false;
-      void runDeltaSyncNow();
+      void runDeltaSyncNow(0);
     });
   }, [runDeltaSyncNow]);
 
@@ -773,6 +951,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     if (
       !open
       || !enabled
+      || settingsLoading
       || !api?.getBoardSnapshot
       || current.loadingSnapshot
       || current.needsFullReset
@@ -812,7 +991,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
       });
       if (!isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) return;
       if (!res.ok) {
-        applyGuardedFailure(scopeKey, ownerGen, loadToken, res.errorCode, res.message);
+        applyGuardedFailure(scopeKey, ownerGen, loadToken, res.errorCode, res.message, 'board');
         return;
       }
       const next = applyBoardSnapshot(stateRef.current, res, {
@@ -821,6 +1000,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
         expectedBeforeCursor,
       });
       commitState(next);
+      setBoardError(null);
       if (next.needsFullReset) {
         void loadSnapshotInternal(next);
         return;
@@ -831,8 +1011,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     } catch (err) {
       if (!isSnapshotTokenCurrent(scopeKey, ownerGen, loadToken)) return;
       const message = err instanceof Error ? err.message : String(err);
-      setErrorCode('READ_FAILED');
-      setErrorMessage(message);
+      setBoardError({ code: 'READ_FAILED', message });
     } finally {
       if (activePageOriginKeyRef.current === originKey) {
         activePageOriginKeyRef.current = null;
@@ -853,18 +1032,20 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     open,
     pageSize,
     scheduleDeltaSync,
+    settingsLoading,
     teamId,
   ]);
 
   const loadMessageDetail = useCallback(
     async (messageId: string, retryOnEdit = true): Promise<void> => {
       const api = window.electronAPI?.orcaPeerCollab;
-      if (!open || !enabled || !api?.getMessageDetail || !messageId.trim()) return;
+      if (!open || !enabled || settingsLoading || !api?.getMessageDetail || !messageId.trim()) return;
       const seq = ++detailSeqRef.current;
       const ownerGen = getDataOwnerGeneration();
       const scopeKey = activeScopeKeyRef.current;
       const snapshotLoadToken = stateRef.current.snapshotLoadToken;
-      const known = stateRef.current.messagesById[messageId];
+      const known = lookupLatestSummary(stateRef.current, messageId);
+      const inWindow = stateRef.current.messagesById[messageId];
       if (known && isInvalidatedBoardStatus(known.deliveryStatus)) {
         for (const [key, entry] of detailCacheRef.current.entries()) {
           if (entry.message.id === messageId) {
@@ -887,17 +1068,19 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
           return;
         }
       }
-      const cacheKey = `${scopeKey}::${messageId}::${known?.changeSeq ?? 'x'}::${known?.revision ?? 'x'}`;
-      const cached = detailCacheRef.current.get(cacheKey);
-      if (cached && !isCachedDetailStale(cached, stateRef.current.messagesById)) {
-        commitDetailState({
-          messageId,
-          loading: false,
-          errorCode: null,
-          errorMessage: null,
-          detail: sanitizeDetailResponse(cached, stateRef.current.messagesById),
-        });
-        return;
+      if (inWindow) {
+        const cacheKey = `${scopeKey}::${messageId}::${inWindow.changeSeq}::${inWindow.revision}`;
+        const cached = detailCacheRef.current.get(cacheKey);
+        if (cached && !isCachedDetailStale(cached, stateRef.current)) {
+          commitDetailState({
+            messageId,
+            loading: false,
+            errorCode: null,
+            errorMessage: null,
+            detail: sanitizeDetailResponse(cached, stateRef.current),
+          });
+          return;
+        }
       }
 
       commitDetailState({
@@ -927,7 +1110,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
             || res.errorCode === 'OWNER_CHANGED'
             || res.errorCode === 'TEAM_NOT_FOUND'
           ) {
-            applyGuardedFailure(scopeKey, ownerGen, snapshotLoadToken, res.errorCode, res.message);
+            applyGuardedFailure(scopeKey, ownerGen, snapshotLoadToken, res.errorCode, res.message, 'board');
             return;
           }
           commitDetailState({
@@ -942,9 +1125,9 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
         if (res.message.id !== messageId) {
           return;
         }
-        const latestNow = stateRef.current.messagesById[messageId];
+        const latestNow = lookupLatestSummary(stateRef.current, messageId);
         if (latestNow && isInvalidatedBoardStatus(latestNow.deliveryStatus)) {
-          const masked = sanitizeDetailResponse(res, stateRef.current.messagesById);
+          const masked = sanitizeDetailResponse(res, stateRef.current);
           commitDetailState({
             messageId,
             loading: false,
@@ -963,9 +1146,10 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
           void loadMessageDetail(messageId, false);
           return;
         }
-        const sanitized = sanitizeDetailResponse(res, stateRef.current.messagesById);
-        if (!isInvalidatedBoardStatus(sanitized.message.deliveryStatus)) {
-          const finalKey = `${scopeKey}::${messageId}::${latestNow?.changeSeq ?? sanitized.message.changeSeq}::${latestNow?.revision ?? sanitized.message.revision}`;
+        const sanitized = sanitizeDetailResponse(res, stateRef.current);
+        const inWindowNow = stateRef.current.messagesById[messageId];
+        if (inWindowNow && !isInvalidatedBoardStatus(sanitized.message.deliveryStatus)) {
+          const finalKey = `${scopeKey}::${messageId}::${inWindowNow.changeSeq}::${inWindowNow.revision}`;
           detailCacheRef.current.set(finalKey, sanitized);
         }
         commitDetailState({
@@ -988,20 +1172,24 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
         });
       }
     },
-    [applyGuardedFailure, callerRole, callerSessionId, commitDetailState, enabled, isSnapshotTokenCurrent, open, teamId],
+    [
+      applyGuardedFailure,
+      callerRole,
+      callerSessionId,
+      commitDetailState,
+      enabled,
+      isSnapshotTokenCurrent,
+      open,
+      settingsLoading,
+      teamId,
+    ],
   );
 
   loadMessageDetailRef.current = loadMessageDetail;
 
   const clearMessageDetail = useCallback(() => {
     detailSeqRef.current += 1;
-    commitDetailState({
-      messageId: null,
-      loading: false,
-      errorCode: null,
-      errorMessage: null,
-      detail: null,
-    });
+    commitDetailState(EMPTY_DETAIL_STATE);
   }, [commitDetailState]);
 
   useEffect(() => {
@@ -1026,10 +1214,12 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
       channelKind,
     });
     activeScopeKeyRef.current = scopeKey;
+    cancelDeltaContinueTimer();
+    reviewsSeqRef.current += 1;
     detailSeqRef.current += 1;
     detailCacheRef.current.clear();
     setPendingReviews([]);
-    commitDetailState({ messageId: null, loading: false, errorCode: null, errorMessage: null, detail: null });
+    commitDetailState(EMPTY_DETAIL_STATE);
 
     if (!open || !teamId || !callerSessionId) {
       commitState({
@@ -1038,8 +1228,25 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
         liveQueueLoadToken: empty.liveQueueLoadToken + 1,
       });
       setLoadingMore(false);
-      setErrorCode(null);
-      setErrorMessage(null);
+      setTerminalError(null);
+      setBoardError(null);
+      setReviewsError(null);
+      setLiveQueueError(null);
+      return;
+    }
+
+    if (settingsLoading) {
+      commitState({
+        ...empty,
+        loadingSnapshot: true,
+        snapshotLoadToken: empty.snapshotLoadToken + 1,
+        liveQueueLoadToken: empty.liveQueueLoadToken + 1,
+      });
+      setLoadingMore(false);
+      setTerminalError(null);
+      setBoardError(null);
+      setReviewsError(null);
+      setLiveQueueError(null);
       return;
     }
 
@@ -1051,8 +1258,10 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
         liveQueueLoadToken: empty.liveQueueLoadToken + 1,
       });
       setLoadingMore(false);
-      setErrorCode('PEER_COLLAB_DISABLED');
-      setErrorMessage('Peer collaboration disabled');
+      setTerminalError({ code: 'PEER_COLLAB_DISABLED', message: 'Peer collaboration disabled' });
+      setBoardError(null);
+      setReviewsError(null);
+      setLiveQueueError(null);
       return;
     }
 
@@ -1061,6 +1270,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     accountScopeId,
     callerRole,
     callerSessionId,
+    cancelDeltaContinueTimer,
     channelKind,
     commitDetailState,
     commitState,
@@ -1068,11 +1278,12 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     loadSnapshotInternal,
     open,
     ownerVersion,
+    settingsLoading,
     teamId,
   ]);
 
   useEffect(() => {
-    if (!open || !enabled || !teamId || !callerSessionId) return undefined;
+    if (!open || !enabled || settingsLoading || !teamId || !callerSessionId) return undefined;
     const api = window.electronAPI?.orcaPeerCollab;
     if (!api?.onBoardChanged) return undefined;
     const ownerGen = ownerVersion;
@@ -1103,6 +1314,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
             stateRef.current.snapshotLoadToken,
             'PEER_COLLAB_DISABLED',
             'Peer collaboration disabled',
+            'board',
           );
           return;
         }
@@ -1127,6 +1339,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
           stateRef.current.snapshotLoadToken,
           'PEER_COLLAB_DISABLED',
           'Peer collaboration disabled',
+          'board',
         );
         return;
       }
@@ -1154,6 +1367,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     ownerVersion,
     scheduleDeltaSync,
     scheduleLiveQueueRefresh,
+    settingsLoading,
     teamId,
   ]);
 
@@ -1161,12 +1375,15 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     await loadSnapshotInternal();
   }, [loadSnapshotInternal]);
 
+  const activeError = terminalError ?? boardError ?? reviewsError ?? liveQueueError;
+
   return {
     state: boardState,
     pendingReviews,
     loadingMore,
-    errorCode,
-    errorMessage,
+    errorCode: activeError?.code ?? null,
+    errorMessage: activeError?.message ?? null,
+    reviewsErrorMessage: reviewsError?.message ?? null,
     detailState,
     readCounts: readCountsRef.current,
     reload,

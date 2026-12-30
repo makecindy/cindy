@@ -27709,7 +27709,8 @@
       "queueNotRestored": "A fila ainda não terminou de restaurar; o estado de atividade e espera é desconhecido.",
       "queueVisibleCountText": "{{count}} itens visíveis na fila",
       "queueVisibleEmpty": "Sem itens visíveis na fila",
-      "queueFullOrderNote": "As posições seguem a fila completa do destinatário; entradas normais anteriores não são mostradas aqui."
+      "queueFullOrderNote": "As posições seguem a fila completa do destinatário; entradas normais anteriores não são mostradas aqui.",
+      "reviewsUnavailable": "Estado de revisão indisponível"
     }
   },
   "splitGroup": {

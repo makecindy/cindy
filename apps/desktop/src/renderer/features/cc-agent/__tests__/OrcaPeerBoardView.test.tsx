@@ -1692,4 +1692,636 @@ describe('OrcaPeerBoardView and WorkerTeamView integration', () => {
     expect(screen.getByTestId('orca-peer-board-receipt-lead-rep-3-corr-shared').textContent).toContain('Queued #1');
     expect(screen.getByTestId('orca-peer-board-receipt-reporter-rep-3-corr-shared').textContent).toContain('Unconfirmed');
   });
+
+  it('T9a & T3a/T3b: never serves cached off-window cancelled plaintext, clears stale detail on reconnect, and clears in-flight detail spinner on reload', async () => {
+    const api = installMockBoardApi();
+    const offWindowEvidence = makeMessage({
+      id: 'm-off-window',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'worker-b',
+      deliveryStatus: 'queued',
+      summary: 'Off-window evidence summary',
+      createdAt: 1000,
+      changeSeq: 1,
+    });
+    const repInWindow = makeMessage({
+      id: 'rep-win',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'lead-1',
+      adoptedMessageIds: ['m-off-window'],
+      deliveryStatus: 'recorded',
+      summary: 'In-window report citing off-window evidence',
+      createdAt: 2000,
+      changeSeq: 2,
+    });
+    const host2Msg = makeMessage({
+      id: 'm-host-2',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'worker-b',
+      deliveryStatus: 'accepted',
+      summary: 'Host 2 fresh message',
+      createdAt: 3000,
+      changeSeq: 1,
+    });
+
+    api.getBoardSnapshot
+      .mockResolvedValueOnce(
+        makeSnapshot({
+          messages: [repInWindow],
+          afterSeq: 2,
+          hasMore: true,
+          nextBeforeCursor: { createdAt: 2000, id: 'rep-win' },
+          totalAuthorizedCount: 2,
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeSnapshot({
+          messages: [host2Msg],
+          afterSeq: 1,
+          hostInstanceId: 'host-2',
+          syncEpoch: 2,
+          totalAuthorizedCount: 1,
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeSnapshot({
+          messages: [host2Msg],
+          afterSeq: 1,
+          hostInstanceId: 'host-2',
+          syncEpoch: 2,
+          totalAuthorizedCount: 1,
+        }),
+      );
+
+    const slowDetailDeferred = makeDeferred<OrcaBoardMessageDetailResponse>();
+    let offWindowFetches = 0;
+    let host2DetailCalls = 0;
+    api.getMessageDetail.mockImplementation(async (params) => {
+      if (params.messageId === 'rep-win') {
+        return {
+          ok: true,
+          message: { ...repInWindow, body: 'REPORT_WIN_BODY' },
+          adoptedMessages: [offWindowEvidence],
+          corrections: [],
+        };
+      }
+      if (params.messageId === 'm-off-window') {
+        offWindowFetches += 1;
+        if (offWindowFetches === 1) {
+          return {
+            ok: true,
+            message: { ...offWindowEvidence, body: 'OFFWINDOW_SECRET_BEFORE_CANCEL' },
+            adoptedMessages: [],
+            corrections: [],
+          };
+        }
+        return {
+          ok: true,
+          message: { ...offWindowEvidence, deliveryStatus: 'cancelled', body: '', summary: '', changeSeq: 3 },
+          adoptedMessages: [],
+          corrections: [],
+        };
+      }
+      if (params.messageId === 'm-host-2') {
+        host2DetailCalls += 1;
+        if (host2DetailCalls === 1) return slowDetailDeferred.promise;
+        return {
+          ok: true,
+          message: { ...host2Msg, body: 'HOST2_BODY_AFTER_RELOAD' },
+          adoptedMessages: [],
+          corrections: [],
+        };
+      }
+      return { ok: false, errorCode: 'NOT_FOUND', message: 'Not found' };
+    });
+
+    renderBoard();
+    await screen.findByText('In-window report citing off-window evidence');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-rep-win'));
+    await screen.findByText('REPORT_WIN_BODY');
+    fireEvent.click(screen.getByTestId('orca-peer-board-adopted-item-m-off-window'));
+    await screen.findByText('OFFWINDOW_SECRET_BEFORE_CANCEL');
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+
+    api.syncBoardDelta.mockResolvedValueOnce({
+      ok: true,
+      teamStatus: 'active',
+      resetRequired: false,
+      cursor: makeSnapshot({ messages: [], afterSeq: 3 }).cursor,
+      changes: [{ ...offWindowEvidence, deliveryStatus: 'cancelled', summary: '', changeSeq: 3 }],
+      links: null,
+      hasMore: false,
+      totalAuthorizedCount: 2,
+    });
+    act(() => {
+      api.emitBoardChanged(
+        {
+          kind: 'message_changed',
+          hostInstanceId: 'host-1',
+          syncEpoch: 1,
+          teamId: 'team-1',
+          boardEpoch: 1,
+          latestSeq: 3,
+          emittedAt: Date.now(),
+        },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await waitFor(() => expect(api.syncBoardDelta).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-rep-win'));
+    await screen.findByText('REPORT_WIN_BODY');
+    fireEvent.click(screen.getByTestId('orca-peer-board-adopted-item-m-off-window'));
+    await screen.findByTestId('orca-peer-board-detail-invalidated');
+    expect(screen.queryByText('OFFWINDOW_SECRET_BEFORE_CANCEL')).toBeNull();
+
+    act(() => {
+      api.emitBoardChanged(
+        {
+          kind: 'team_reset',
+          hostInstanceId: 'host-2',
+          syncEpoch: 2,
+          teamId: 'team-1',
+          boardEpoch: 1,
+          emittedAt: Date.now(),
+        },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await screen.findByText('Host 2 fresh message');
+    expect(screen.queryByTestId('orca-peer-board-detail-panel')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-m-host-2'));
+    await screen.findByTestId('orca-peer-board-detail-panel');
+    fireEvent.click(screen.getByTestId('orca-peer-board-reload'));
+    await waitFor(() => expect(api.getBoardSnapshot).toHaveBeenCalledTimes(3));
+    expect(screen.queryByTestId('orca-peer-board-detail-panel')).toBeNull();
+
+    act(() => {
+      slowDetailDeferred.resolve({
+        ok: true,
+        message: { ...host2Msg, body: 'LATE_STALE_BODY' },
+        adoptedMessages: [],
+        corrections: [],
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('orca-peer-board-detail-panel')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-m-host-2'));
+    await screen.findByText('HOST2_BODY_AFTER_RELOAD');
+  });
+
+  it('T4b/T4c, T5 & T6b/T6c: prevents phantom rows on initial snapshot failure, preserves current review error, auto-clears transient errors on recovery, and blocks same-view stale review overwrites', async () => {
+    const api = installMockBoardApi();
+    const rep1 = makeMessage({
+      id: 'rep-1',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      adoptedMessageIds: ['ev-1'],
+      deliveryStatus: 'recorded',
+      summary: 'Report 1',
+      createdAt: 1000,
+      changeSeq: 1,
+    });
+    const corr1 = makeMessage({
+      id: 'corr-1',
+      messageKind: 'correction',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      correctsMessageId: 'ev-1',
+      summary: 'Correction 1',
+      createdAt: 2000,
+      changeSeq: 2,
+    });
+    const m3 = makeMessage({
+      id: 'm-3',
+      summary: 'Message after recovery',
+      createdAt: 3000,
+      changeSeq: 3,
+    });
+    const openReview: OrcaBoardPendingReviewItem = {
+      report: rep1,
+      resolvedByReportId: null,
+      pendingCorrections: [corr1],
+      receiptsByCorrectionId: {
+        'corr-1': {
+          lead: { clientId: 'r-l', targetSessionId: 'lead-1', state: 'queued', errorCode: null, updatedAt: 2100 },
+          reporter: { clientId: 'r-r', targetSessionId: 'worker-a', state: 'accepted', errorCode: null, updatedAt: 2100 },
+        },
+      },
+    };
+    const resolvedReview: OrcaBoardPendingReviewItem = {
+      report: rep1,
+      resolvedByReportId: 'rep-2',
+      pendingCorrections: [],
+      receiptsByCorrectionId: {},
+    };
+
+    const snap2Deferred = makeDeferred<OrcaBoardSnapshotResponse>();
+    const rev1Deferred = makeDeferred<OrcaBoardPendingReviewsResponse>();
+    const revErrDeferred = makeDeferred<OrcaBoardErrorResponse>();
+    const staleRevSuccessDeferred = makeDeferred<OrcaBoardPendingReviewsResponse>();
+    const staleRevErrDeferred = makeDeferred<OrcaBoardErrorResponse>();
+
+    api.getBoardSnapshot
+      .mockResolvedValueOnce({ ok: false, errorCode: 'STORAGE_UNAVAILABLE', message: 'INITIAL_SNAP_ERR' })
+      .mockImplementationOnce(() => snap2Deferred.promise);
+
+    let revCall = 0;
+    api.listPendingReviews.mockImplementation(() => {
+      revCall += 1;
+      if (revCall === 1) return rev1Deferred.promise;
+      if (revCall === 2) return revErrDeferred.promise;
+      if (revCall === 3) return staleRevSuccessDeferred.promise;
+      if (revCall === 4) return Promise.resolve({ ok: true, reviews: [resolvedReview] });
+      if (revCall === 5) return staleRevErrDeferred.promise;
+      return Promise.resolve({ ok: true, reviews: [openReview] });
+    });
+
+    renderBoard();
+    await screen.findByTestId('orca-peer-board-error-bar');
+    act(() => {
+      rev1Deferred.resolve({ ok: true, reviews: [openReview] });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('orca-peer-board-row-notice:rep-1:corr-1:lead')).toBeNull();
+    expect(screen.queryByTestId('orca-peer-board-pending-reviews-badge')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-reload'));
+    act(() => {
+      revErrDeferred.resolve({ ok: false, errorCode: 'STORAGE_UNAVAILABLE', message: 'CURRENT_VALID_REVIEWS_ERROR' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      snap2Deferred.resolve(makeSnapshot({ messages: [corr1, rep1], afterSeq: 2, totalAuthorizedCount: 2 }));
+    });
+    await screen.findByText('Report 1');
+    expect(screen.getByTestId('orca-peer-board-error-bar').textContent).toContain('CURRENT_VALID_REVIEWS_ERROR');
+    expect(screen.getByTestId('orca-peer-board-reviews-error-badge')).toBeTruthy();
+
+    api.syncBoardDelta
+      .mockResolvedValueOnce({ ok: false, errorCode: 'STORAGE_UNAVAILABLE', message: 'DELTA_TRANSIENT_LOCK' })
+      .mockResolvedValueOnce({
+        ok: true,
+        teamStatus: 'active',
+        resetRequired: false,
+        cursor: makeSnapshot({ messages: [], afterSeq: 3 }).cursor,
+        changes: [m3],
+        links: null,
+        hasMore: false,
+        totalAuthorizedCount: 3,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        teamStatus: 'active',
+        resetRequired: false,
+        cursor: makeSnapshot({ messages: [], afterSeq: 4 }).cursor,
+        changes: [{ ...rep1, changeSeq: 4 }],
+        links: null,
+        hasMore: false,
+        totalAuthorizedCount: 3,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        teamStatus: 'active',
+        resetRequired: false,
+        cursor: makeSnapshot({ messages: [], afterSeq: 5 }).cursor,
+        changes: [{ ...corr1, changeSeq: 5 }],
+        links: null,
+        hasMore: false,
+        totalAuthorizedCount: 3,
+      });
+
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 3, emittedAt: 10 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await waitFor(() => expect(screen.getByTestId('orca-peer-board-error-bar').textContent).toContain('DELTA_TRANSIENT_LOCK'));
+
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 3, emittedAt: 20 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await screen.findByText('Message after recovery');
+    expect(screen.getByTestId('orca-peer-board-error-bar').textContent).toContain('CURRENT_VALID_REVIEWS_ERROR');
+
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'queue_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', emittedAt: 30 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await waitFor(() => expect(api.listPendingReviews).toHaveBeenCalledTimes(3));
+
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 4, emittedAt: 40 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await waitFor(() => expect(api.listPendingReviews).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(screen.queryByTestId('orca-peer-board-error-bar')).toBeNull());
+    expect(screen.queryByTestId('orca-peer-board-reviews-error-badge')).toBeNull();
+    expect(screen.queryByTestId('orca-peer-board-pending-reviews-badge')).toBeNull();
+
+    act(() => {
+      staleRevSuccessDeferred.resolve({ ok: true, reviews: [openReview] });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('orca-peer-board-pending-reviews-badge')).toBeNull();
+
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'queue_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', emittedAt: 50 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await waitFor(() => expect(api.listPendingReviews).toHaveBeenCalledTimes(5));
+
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 5, emittedAt: 60 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await waitFor(() => expect(api.listPendingReviews).toHaveBeenCalledTimes(6));
+    await screen.findByTestId('orca-peer-board-pending-reviews-badge');
+
+    act(() => {
+      staleRevErrDeferred.resolve({ ok: false, errorCode: 'STORAGE_UNAVAILABLE', message: 'STALE_SAME_VIEW_REVIEW_ERR' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('orca-peer-board-error-bar')).toBeNull();
+  });
+
+  it('T7a/T7c & T8a/T8b: scopes peer channel cleanly, re-subscribes hot settings across account switch without disabled flash, drains >16 delta pages with zero-progress guard, and drains dirty pushes on failed reload', async () => {
+    const api = installMockBoardApi();
+    const acct2SettingsGate = makeDeferred<OrcaPeerCollabSettingsView>();
+    const acct1Settings: OrcaPeerCollabSettingsView = {
+      enabled: true,
+      effectiveEnabled: true,
+      envMode: 'on',
+      isCustomized: true,
+      defaults: { enabled: false },
+    };
+    const acct2Disabled: OrcaPeerCollabSettingsView = {
+      enabled: false,
+      effectiveEnabled: false,
+      envMode: 'on',
+      isCustomized: true,
+      defaults: { enabled: false },
+    };
+    const acct2Enabled: OrcaPeerCollabSettingsView = {
+      enabled: true,
+      effectiveEnabled: true,
+      envMode: 'on',
+      isCustomized: true,
+      defaults: { enabled: false },
+    };
+
+    let settingsCall = 0;
+    api.getSettings.mockImplementation(() => {
+      settingsCall += 1;
+      if (settingsCall === 1) return Promise.resolve(acct1Settings);
+      if (settingsCall === 2) return acct2SettingsGate.promise;
+      return Promise.resolve(acct2Enabled);
+    });
+
+    const mInit = makeMessage({ id: 'm-init', summary: 'Initial msg', createdAt: 1000, changeSeq: 1 });
+    const rep1 = makeMessage({
+      id: 'rep-t7',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      adoptedMessageIds: ['m-init'],
+      deliveryStatus: 'recorded',
+      summary: 'Report T7',
+      createdAt: 1500,
+      changeSeq: 2,
+    });
+    const corrT7 = makeMessage({
+      id: 'corr-t7',
+      messageKind: 'correction',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      correctsMessageId: 'm-init',
+      summary: 'Corr T7',
+      createdAt: 1600,
+      changeSeq: 3,
+    });
+    api.listPendingReviews.mockResolvedValue({
+      ok: true,
+      reviews: [
+        {
+          report: rep1,
+          resolvedByReportId: null,
+          pendingCorrections: [corrT7],
+          receiptsByCorrectionId: {},
+        },
+      ],
+    });
+
+    const failedReloadDeferred = makeDeferred<OrcaBoardErrorResponse>();
+    let snapCalls = 0;
+    api.getBoardSnapshot.mockImplementation(async (req) => {
+      snapCalls += 1;
+      if (req.channelKind === 'peer') {
+        return makeSnapshot({ messages: [corrT7, mInit], afterSeq: 3, channelKind: 'peer', totalAuthorizedCount: 2 });
+      }
+      if (snapCalls === 4) {
+        return failedReloadDeferred.promise;
+      }
+      return makeSnapshot({ messages: [corrT7, rep1, mInit], afterSeq: 3, totalAuthorizedCount: 3 });
+    });
+
+    render(
+      <WorkerTeamView
+        open
+        onClose={vi.fn()}
+        lead={{ name: 'Lead', computer: { name: 'Mac', platform: 'darwin', isCurrent: true } }}
+        draft={emptyDraft}
+        existingMembers={existingMembers}
+        existingTeamId="team-1"
+        existingLeadSessionId="lead-1"
+        onDraftChange={vi.fn()}
+        devices={[]}
+        roles={[]}
+        companions={[]}
+        limits={{ activeCount: 2, softLimit: 5, hardLimit: 8 }}
+        restoreMember={() => createWorkerDraft(false)}
+        changeRole={(v) => v}
+        validateMember={() => true}
+        modelLabel={() => 'GPT-5'}
+        Editor={() => null}
+        onSubmit={vi.fn()}
+      />,
+    );
+
+    const openBtn = await screen.findByTestId('worker-team-peer-board-button');
+    fireEvent.click(openBtn);
+    await screen.findByTestId('orca-peer-board-pending-reviews-badge');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-channel-peer'));
+    await waitFor(() =>
+      expect(screen.getByTestId('orca-peer-board-view').getAttribute('data-channel-kind')).toBe('peer'),
+    );
+    expect(screen.queryByTestId('orca-peer-board-pending-reviews-badge')).toBeNull();
+    expect(screen.queryByTestId('orca-peer-board-row-notice:rep-t7:corr-t7:lead')).toBeNull();
+    expect(screen.queryByTestId('orca-peer-board-bell-lead')).toBeNull();
+
+    let deltaSeq = 3;
+    let deltaCount = 0;
+    let zeroProgressMode = false;
+    api.syncBoardDelta.mockImplementation(async (req) => {
+      deltaCount += 1;
+      if (zeroProgressMode) {
+        return {
+          ok: true,
+          teamStatus: 'active',
+          resetRequired: false,
+          cursor: makeSnapshot({ messages: [], afterSeq: req.afterSeq, channelKind: req.channelKind ?? null }).cursor,
+          changes: [],
+          links: null,
+          hasMore: true,
+          totalAuthorizedCount: 22,
+        };
+      }
+      if (deltaCount <= 18) {
+        deltaSeq += 1;
+        return {
+          ok: true,
+          teamStatus: 'active',
+          resetRequired: false,
+          cursor: makeSnapshot({ messages: [], afterSeq: deltaSeq, channelKind: req.channelKind ?? null }).cursor,
+          changes: [
+            makeMessage({
+              id: `burst-${deltaCount}`,
+              summary: `Burst message ${deltaCount}`,
+              createdAt: 2000 + deltaCount,
+              changeSeq: deltaSeq,
+            }),
+          ],
+          links: null,
+          hasMore: deltaCount < 18,
+          totalAuthorizedCount: 2 + deltaCount,
+        };
+      }
+      deltaSeq += 1;
+      return {
+        ok: true,
+        teamStatus: 'active',
+        resetRequired: false,
+        cursor: makeSnapshot({ messages: [], afterSeq: deltaSeq, channelKind: req.channelKind ?? null }).cursor,
+        changes: [
+          makeMessage({
+            id: 'during-failed-reload',
+            summary: 'Message arrived during failed reload',
+            createdAt: 5000,
+            changeSeq: deltaSeq,
+          }),
+        ],
+        links: null,
+        hasMore: false,
+        totalAuthorizedCount: 21,
+      };
+    });
+
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 21, emittedAt: 100 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('orca-peer-board-view').getAttribute('data-after-seq')).toBe('21'),
+    );
+    expect(deltaCount).toBe(18);
+    expect(screen.getByText('Burst message 18')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-channel-all'));
+    await screen.findByTestId('orca-peer-board-pending-reviews-badge');
+    const callsBeforeReload = deltaCount;
+    fireEvent.click(screen.getByTestId('orca-peer-board-reload'));
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 22, emittedAt: 200 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    act(() => {
+      failedReloadDeferred.resolve({ ok: false, errorCode: 'STORAGE_UNAVAILABLE', message: 'RELOAD_TEMP_FAIL' });
+    });
+    await waitFor(() => expect(deltaCount).toBeGreaterThan(callsBeforeReload));
+    await screen.findByText('Message arrived during failed reload');
+    expect(screen.queryByTestId('orca-peer-board-error-bar')).toBeNull();
+
+    zeroProgressMode = true;
+    const beforeZeroProgress = deltaCount;
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 99, emittedAt: 300 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await screen.findByTestId('orca-peer-board-error-bar');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(deltaCount).toBe(beforeZeroProgress + 1);
+
+    act(() => {
+      setDataOwnerGeneration('owner-2', 2);
+    });
+    expect(screen.queryByTestId('orca-peer-board-terminal-banner')).toBeNull();
+
+    act(() => {
+      acct2SettingsGate.resolve(acct2Disabled);
+    });
+    await screen.findByTestId('orca-peer-board-terminal-banner');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-back'));
+    expect(screen.queryByTestId('worker-team-peer-board-button')).toBeNull();
+
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'enabled', hostInstanceId: 'host-1', syncEpoch: 1, teamId: null, emittedAt: 400 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('worker-team-peer-board-button')).toBeNull();
+
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'enabled', hostInstanceId: 'host-2', syncEpoch: 2, teamId: null, emittedAt: 500 },
+        { dataOwnerId: 'owner-2', ownerGeneration: 2 },
+      );
+    });
+    await screen.findByTestId('worker-team-peer-board-button');
+  });
 });

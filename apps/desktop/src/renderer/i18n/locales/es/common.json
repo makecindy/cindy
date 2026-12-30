@@ -27709,7 +27709,8 @@
       "queueNotRestored": "La cola aún no termina de restaurarse; el estado de actividad y espera es desconocido.",
       "queueVisibleCountText": "{{count}} elementos visibles en cola",
       "queueVisibleEmpty": "No hay elementos visibles en cola",
-      "queueFullOrderNote": "Las posiciones reflejan la cola completa del destinatario; las entradas normales previas no se muestran aquí."
+      "queueFullOrderNote": "Las posiciones reflejan la cola completa del destinatario; las entradas normales previas no se muestran aquí.",
+      "reviewsUnavailable": "Estado de revisión no disponible"
     }
   },
   "splitGroup": {

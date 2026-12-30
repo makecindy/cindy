@@ -27368,7 +27368,8 @@
       "queueNotRestored": "Queue has not finished restoring; busy and queued states are unknown.",
       "queueVisibleCountText": "{{count}} visible collaboration items queued",
       "queueVisibleEmpty": "No visible collaboration items queued",
-      "queueFullOrderNote": "Positions follow the recipient full queue; ordinary inputs ahead are not shown here."
+      "queueFullOrderNote": "Positions follow the recipient full queue; ordinary inputs ahead are not shown here.",
+      "reviewsUnavailable": "Pending reviews unavailable"
     }
   },
   "splitGroup": {
