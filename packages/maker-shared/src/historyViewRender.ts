@@ -157,7 +157,9 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     } else if (isStaleTail(row) || createdAt >= endMs || isPendingHandoff(row)) rows.push(row);
   }
   const renderedIds = new Set(rows.map((row) => row.clientId));
+  const isEphemeralCard = (row: T) => isEphemeral(row) && !isFoldableWorkRole(row.role);
   let beforeClientId: string | undefined;
+  let beforeNonCardClientId: string | undefined;
   const anchoredBefore = new Map<string, string>();
   const laterLiveRowsByLocal = new Map<string, T[]>();
   const trailingNonLocal: T[] = [];
@@ -165,16 +167,20 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     const row = orderedLiveMessages[index];
     if (renderedIds.has(row.clientId)) {
       beforeClientId = row.clientId;
+      beforeNonCardClientId = row.clientId;
       trailingNonLocal.length = 0;
     } else if (isLocal(row)) {
       const before = beforeClientId === undefined ? -1 : rows.findIndex((item) => item.clientId === beforeClientId);
       rows.splice(before < 0 ? rows.length : before, 0, row);
       renderedIds.add(row.clientId);
-      if (beforeClientId !== undefined) anchoredBefore.set(row.clientId, beforeClientId);
+      if (beforeNonCardClientId !== undefined) anchoredBefore.set(row.clientId, beforeNonCardClientId);
       if (isLocalUserRow(row)) {
         trailingNonLocal.length = 0;
       } else if (trailingNonLocal.length > 0) {
         laterLiveRowsByLocal.set(row.clientId, [...trailingNonLocal]);
+      }
+      if (!isEphemeralCard(row)) {
+        beforeNonCardClientId = row.clientId;
       }
       beforeClientId = row.clientId;
     } else if (row.role === 'user') {
@@ -229,8 +235,14 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
         expanded: snapshot.expanded,
       });
       if (beforeWork >= 0 && beforeWork < current) {
-        const [moved] = rows.splice(current, 1);
-        rows.splice(beforeWork, 0, moved);
+        let chainStart = current;
+        while (chainStart > beforeWork && isEphemeralCard(rows[chainStart - 1])) {
+          chainStart--;
+        }
+        if (beforeWork < chainStart) {
+          const moved = rows.splice(chainStart, current - chainStart + 1);
+          rows.splice(beforeWork, 0, ...moved);
+        }
       }
     }
   }

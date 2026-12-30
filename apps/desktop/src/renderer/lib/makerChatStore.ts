@@ -8027,6 +8027,21 @@ function resolveRemoteLiveCreatedAt(
   return new Date(resolveRemoteLiveCreatedAtMs(sessionId, messages, nowMs)).toISOString();
 }
 
+function isUnpersistedNonCardRow(row: ChatMessage): boolean {
+  if (row.isLocalSystemCard || Number.isFinite(hostTimestampMsForCompactBoundary(row))) {
+    return false;
+  }
+  return (
+    row.role === 'tool_use' ||
+    row.role === 'tool_result' ||
+    row.role === 'thinking' ||
+    row.role === 'ask_user' ||
+    row.role === 'plan_review' ||
+    (row.role === 'assistant' && !row.systemCardType && row.content.trim().length > 0) ||
+    (row.role === 'user' && !row.blockedByGhost)
+  );
+}
+
 function resolveCompactBoundaryCreatedAt(
   sessionId: string,
   messages: readonly ChatMessage[],
@@ -8034,43 +8049,38 @@ function resolveCompactBoundaryCreatedAt(
   if (!isRemoteSession(sessionId) && !isRemoteSessionSticky(sessionId)) {
     return new Date().toISOString();
   }
-  let latestCompactMs = 0;
+  let latestMessageMs = 0;
+  let unpersistedFloorMs = Number.NaN;
+  let hasUnpersistedWithoutTimestamp = false;
   for (const row of messages) {
-    if (row.systemCardType !== 'compact') continue;
     const rowMs = messageTime(row.createdAt);
-    if (Number.isFinite(rowMs) && rowMs > latestCompactMs) {
-      latestCompactMs = rowMs;
+    if (Number.isFinite(rowMs) && rowMs > latestMessageMs) {
+      latestMessageMs = rowMs;
+    }
+    if (isUnpersistedNonCardRow(row)) {
+      if (Number.isFinite(rowMs)) {
+        const candidateMs = rowMs + 1;
+        unpersistedFloorMs = Number.isFinite(unpersistedFloorMs)
+          ? Math.max(unpersistedFloorMs, candidateMs)
+          : candidateMs;
+      } else {
+        hasUnpersistedWithoutTimestamp = true;
+      }
     }
   }
   const latestHostMs = latestRemoteHostMs(sessionId, messages);
   if (latestHostMs <= 0) {
     return new Date(
-      latestCompactMs > 0 ? Math.max(Date.now(), latestCompactMs + 1) : Date.now(),
+      latestMessageMs > 0 ? Math.max(Date.now(), latestMessageMs + 1) : Date.now(),
     ).toISOString();
   }
-  const minCompactMs = Math.max(latestHostMs + 1, latestCompactMs > 0 ? latestCompactMs + 1 : 0);
-  let trailingUnpersistedMs = Number.NaN;
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const row = messages[index];
-    if (row.isLocalSystemCard) continue;
-    if (Number.isFinite(hostTimestampMsForCompactBoundary(row))) break;
-    const isUnpersistedWork =
-      row.role === 'tool_use' ||
-      row.role === 'tool_result' ||
-      row.role === 'thinking';
-    const isUnpersistedAssistant =
-      row.role === 'assistant' && !row.systemCardType && row.content.trim().length > 0;
-    const isUnpersistedUser = row.role === 'user' && !row.blockedByGhost;
-    if (isUnpersistedWork || isUnpersistedAssistant || isUnpersistedUser) {
-      const rowMs = messageTime(row.createdAt);
-      const candidateMs = Number.isFinite(rowMs) ? rowMs + 1 : Date.now();
-      trailingUnpersistedMs = Number.isFinite(trailingUnpersistedMs)
-        ? Math.max(trailingUnpersistedMs, candidateMs)
-        : candidateMs;
-    }
-  }
-  if (Number.isFinite(trailingUnpersistedMs)) {
-    return new Date(Math.max(Date.now(), minCompactMs, trailingUnpersistedMs)).toISOString();
+  const hostFloorMs = latestHostMs + 1;
+  const minCompactMs = Math.max(hostFloorMs, latestMessageMs > 0 ? latestMessageMs + 1 : 0);
+  if (
+    hasUnpersistedWithoutTimestamp ||
+    (Number.isFinite(unpersistedFloorMs) && unpersistedFloorMs >= hostFloorMs)
+  ) {
+    return new Date(Math.max(Date.now(), minCompactMs)).toISOString();
   }
   return new Date(minCompactMs).toISOString();
 }

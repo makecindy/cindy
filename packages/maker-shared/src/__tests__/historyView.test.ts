@@ -1385,6 +1385,85 @@ describe('shared history view lifecycle', () => {
     }
   });
 
+  it('preserves preceding local command cards when relocating a compaction divider across folded and expanded work', async () => {
+    type Message = HistoryMessageSource & { localCard?: 'context' | 'help' | 'compact' };
+    const user = row(1, 'user', 'question');
+    const work1 = row(2, 'thinking', 'step 1');
+    const work2 = row(6, 'thinking', 'step 2');
+    const view = new HistoryViewController<Message>({
+      page: async () => ({ version: 1, items: projectHistoryView([user, work1, work2], true), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages: [work1, work2], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    const render = (liveMessages: Message[]) => renderHistoryView<Message, string>({
+      view, snapshot: view.getSnapshot(), liveMessages, streaming: true,
+      isLocalMessage: (message) => message.localCard !== undefined,
+      placeBeforeLaterWork: (message) => message.localCard === 'compact',
+      preserveWorkDetailAnchor: (message) => message.localCard === 'compact',
+      build: (rows) => rows.map((message) => message.clientId),
+      structure: {
+        placeholder: (summary) => ({
+          id: summary.firstMessageId,
+          clientId: summary.anchorClientId ?? summary.key,
+          role: 'thinking',
+          content: '',
+          createdAt: new Date(summary.startedAtMs).toISOString(),
+        }),
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    try {
+      await view.refresh();
+      const helpCard: Message = { ...row(3, 'assistant', ''), clientId: 'help-1', localCard: 'help' };
+      const contextCard: Message = { ...row(4, 'assistant', ''), clientId: 'context-1', localCard: 'context' };
+      const divider: Message = { ...row(5, 'assistant', ''), clientId: 'compact-1', localCard: 'compact' };
+
+      expect(render([user, work1, contextCard, divider, work2])).toEqual([
+        'c1',
+        'context-1',
+        'compact-1',
+        'c2',
+      ]);
+      expect(render([user, work1, helpCard, contextCard, divider, work2])).toEqual([
+        'c1',
+        'help-1',
+        'context-1',
+        'compact-1',
+        'c2',
+      ]);
+      expect(render([user, work1, contextCard, divider])).toEqual([
+        'c1',
+        'context-1',
+        'compact-1',
+        'c2',
+      ]);
+
+      const summary = historyWorkSummaries(view.getSnapshot().items)[0]!;
+      view.setExpanded(summary.key, true);
+      await view.loadDetails(summary);
+      expect(render([user, work1, contextCard, divider])).toEqual([
+        'c1',
+        'c2',
+        'context-1',
+        'compact-1',
+        'c6',
+      ]);
+
+      const skewedDivider: Message = { ...row(1, 'assistant', ''), clientId: 'compact-skewed', localCard: 'compact' };
+      expect(render([user, work1, skewedDivider, contextCard, work2])).toEqual([
+        'c1',
+        'c2',
+        'compact-skewed',
+        'context-1',
+        'c6',
+      ]);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it('preserves current local user bubbles, source authority and store order despite clock skew', async () => {
     type Message = HistoryMessageSource & { isPendingPersist?: boolean; blockedByGhost?: boolean };
     const source = [row(1, 'user', 'kept'), row(10, 'assistant', 'answer'), row(11, 'user', 'persisted rewrite')];
