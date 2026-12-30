@@ -98,7 +98,7 @@ import {
 } from '../../../desktop/src/main/cindy-brain/ghostAvailability.js';
 import type { ApprovedPluginSkillSnapshot } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.js';
 import { createManagedSkills } from '../../../desktop/src/main/maker-host/managedSkillsCore.js';
-import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { dataOwnerStorageKey, ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createLogger, type Logger } from '../../../desktop/src/main/logger.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import * as ledger from '../../../desktop/src/main/cindy-media/ledger.js';
@@ -2432,6 +2432,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         return true;
       }
     },
+    mailAttachmentOwnerKey: dataOwnerStorageKey(options.ownerId),
     callTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
       assertCurrent();
       return track(dispatcher.callGhostTool(request));

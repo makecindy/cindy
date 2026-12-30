@@ -6,6 +6,7 @@ import { parseMailCard, readMailCard, mailCardStatus, mailSendRemainingFraction,
 import type { GhostCardRecord } from './cardStoreDb.js';
 import type { GhostCardService, GhostCardPush, GhostCardRow } from './cardService.js';
 import type { GhostKvStore } from './ghostKvStore.js';
+import { activeDataOwnerStorageKey } from '../appSessionState.js';
 import {
   cloneMailDraftRecords,
   isValidMailDraftRecordKey,
@@ -27,11 +28,12 @@ const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 const STAGED_ROOT_PATTERN = new RegExp(`^v1-\\d+-${UUID_PATTERN}$`, 'i');
 const STAGED_FILE_PATTERN = new RegExp(`^${UUID_PATTERN}(?:\\.[a-z0-9]{1,12})?$`, 'i');
 
-function stagedAttachmentRoot(tempDir?: () => string): { base: string; bucket: string; uid: number | null } {
+function stagedAttachmentRoot(tempDir?: () => string): { base: string; uidBucket: string; bucket: string; uid: number | null } {
   const base = path.resolve(tempDir ? tempDir() : os.tmpdir());
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   const bucketName = uid === null ? 'cindy-card-mail-attachments' : `cindy-card-mail-attachments-${uid}`;
-  return { base, bucket: path.join(base, bucketName), uid };
+  const uidBucket = path.join(base, bucketName);
+  return { base, uidBucket, bucket: path.join(uidBucket, activeDataOwnerStorageKey()), uid };
 }
 
 function stagedAttachmentParts(file: string, tempDir?: () => string): string[] | null {
@@ -62,18 +64,18 @@ function stagedAttachmentPath(value: unknown, tempDir?: () => string): string | 
 async function removeStagedAttachment(file: string, tempDir?: () => string): Promise<void> {
   const segments = stagedAttachmentParts(file, tempDir);
   if (!segments) return;
-  const { base, bucket, uid } = stagedAttachmentRoot(tempDir);
+  const { base, uidBucket, bucket, uid } = stagedAttachmentRoot(tempDir);
   const [root, session, filename] = segments;
   const rootDir = path.join(bucket, root!);
   const sessionDir = path.join(rootDir, session!);
   try {
     const realBase = await fs.realpath(base);
-    for (const dir of [bucket, rootDir, sessionDir]) {
+    for (const dir of [uidBucket, bucket, rootDir, sessionDir]) {
       const stat = await fs.lstat(dir);
       if (stat.isSymbolicLink() || !stat.isDirectory()) return;
       if (uid !== null && stat.uid !== uid) return;
     }
-    const expectedBucket = path.join(realBase, path.basename(bucket));
+    const expectedBucket = path.join(realBase, path.relative(base, bucket));
     if (await fs.realpath(bucket) !== expectedBucket) return;
     if (await fs.realpath(sessionDir) !== path.join(expectedBucket, root!, session!)) return;
     const realFile = path.join(sessionDir, filename!);

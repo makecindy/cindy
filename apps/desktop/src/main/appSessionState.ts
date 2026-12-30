@@ -156,6 +156,11 @@ export function activeOwnerScopeKey(): string {
   return `${session.mode}:${session.dataOwnerId ?? 'none'}:${session.generation}`;
 }
 
+export function activeDataOwnerStorageKey(): string {
+  const ownerId = ensureLoaded().dataOwnerId;
+  return ownerId ? dataOwnerStorageKey(ownerId) : 'none';
+}
+
 export function beginAppSessionBoundary(): () => void {
   boundaryDepth += 1;
   invalidateSessionRequests();

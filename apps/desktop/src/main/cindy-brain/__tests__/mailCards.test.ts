@@ -13,6 +13,7 @@ import {
 import { GhostCardService, type GhostCardRow } from '../cardService';
 import { readMailCard, type MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import { sanitizeGhostCardHtml } from '../cardSanitizer';
+import { activeDataOwnerStorageKey } from '../../appSessionState';
 
 const snapshot = (extra: Partial<MailCardData> = {}): MailCardData => ({
   accountId: 'account', draftId: 'draft', key: '12345678-1234-1234-1234-123456789abc',
@@ -478,12 +479,13 @@ it('gives Send and Send now the sending text the card shows while the click is h
 const stagedBucketName = () => typeof process.getuid === 'function'
   ? `cindy-card-mail-attachments-${process.getuid()}`
   : 'cindy-card-mail-attachments';
+const stagedOwnerDir = (tempRoot: string) => path.join(tempRoot, stagedBucketName(), activeDataOwnerStorageKey());
 
 it('removes staged attachment snapshots once a pending handoff is settled', async () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
   onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
   const f = fixture({ tempDir: () => tempRoot });
-  const dir = path.join(tempRoot, stagedBucketName(), 'v1-123-11111111-1111-4111-8111-111111111111', 'session-1');
+  const dir = path.join(stagedOwnerDir(tempRoot), 'v1-123-11111111-1111-4111-8111-111111111111', 'session-1');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, '22222222-2222-4222-8222-222222222222.txt');
   fs.writeFileSync(file, 'bytes');
@@ -577,11 +579,14 @@ it('only deletes staged files anchored to the configured private bucket and keep
   const f = fixture({ tempDir: () => tempRoot });
   const rootName = 'v1-123-11111111-1111-4111-8111-111111111111';
   const fileName = '22222222-2222-4222-8222-222222222222.txt';
-  const otherDir = path.join(otherRoot, stagedBucketName(), rootName, 'session-1');
+  const otherDir = path.join(otherRoot, stagedBucketName(), activeDataOwnerStorageKey(), rootName, 'session-1');
   fs.mkdirSync(otherDir, { recursive: true });
   const otherFile = path.join(otherDir, fileName);
   fs.writeFileSync(otherFile, 'outside');
-  const dir = path.join(tempRoot, stagedBucketName(), rootName, 'session-1');
+  const otherOwnerFile = path.join(tempRoot, stagedBucketName(), 'another-owner', rootName, 'session-1', fileName);
+  fs.mkdirSync(path.dirname(otherOwnerFile), { recursive: true });
+  fs.writeFileSync(otherOwnerFile, 'other-owner');
+  const dir = path.join(stagedOwnerDir(tempRoot), rootName, 'session-1');
   fs.mkdirSync(dir, { recursive: true });
   const victim = path.join(tempRoot, 'victim.txt');
   fs.writeFileSync(victim, 'keep');
@@ -589,13 +594,14 @@ it('only deletes staged files anchored to the configured private bucket and keep
   fs.symlinkSync(victim, linked);
   const record = {
     account: 'account', draftId: 'draft', callId: 'call-1', state: 'draft' as const,
-    pendingAttachments: [{ path: otherFile }, { path: linked }],
+    pendingAttachments: [{ path: otherFile }, { path: otherOwnerFile }, { path: linked }],
   };
   expect(await f.service.handleRecords('gmail', { op: 'mutate', upsert: { key: record } }, () => true)).toEqual({ ok: true });
   expect(await f.service.handleRecords('gmail', {
     op: 'mutate', upsert: { key: { ...record, pendingAttachments: undefined } },
   }, () => true)).toEqual({ ok: true });
   expect(fs.readFileSync(otherFile, 'utf8')).toBe('outside');
+  expect(fs.readFileSync(otherOwnerFile, 'utf8')).toBe('other-owner');
   expect(fs.readFileSync(victim, 'utf8')).toBe('keep');
 });
 
@@ -603,7 +609,7 @@ it('keeps staged files still referenced by another plugin record', async () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
   onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
   const f = fixture({ tempDir: () => tempRoot });
-  const dir = path.join(tempRoot, stagedBucketName(), 'v1-123-11111111-1111-4111-8111-111111111111', 'session-1');
+  const dir = path.join(stagedOwnerDir(tempRoot), 'v1-123-11111111-1111-4111-8111-111111111111', 'session-1');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, '22222222-2222-4222-8222-222222222222.txt');
   fs.writeFileSync(file, 'bytes');

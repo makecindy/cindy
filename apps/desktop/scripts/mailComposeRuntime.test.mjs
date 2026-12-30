@@ -4460,3 +4460,47 @@ test('a lost handoff response with failed recovery and cleanup keeps the record 
   await f.advance(2000);
   assert.equal(f.current().attachments.filter((file) => file.filename === 'once.txt').length, 0);
 });
+
+test('an image removed before handoff stays removed after a failed removal card write', async () => {
+  let armHold = false;
+  const waitingHeld = Promise.withResolvers();
+  const releaseWaiting = Promise.withResolvers();
+  let f;
+  f = fixture({
+    richText: true,
+    sendCard: async (card) => {
+      if (!armHold || card.type !== 'mail-draft-update' || card.draft?.state !== 'draft') return;
+      if (!card.draft.fields?.some((field) => String(field.value ?? '').includes('cid-remove-before-handoff'))) return;
+      armHold = false;
+      f.cards.push(copy(card));
+      waitingHeld.resolve();
+      await releaseWaiting.promise;
+      return { ok: true };
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  armHold = true;
+  const picking = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-remove-before-handoff',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'pic.png', bytes: 7, contentId: 'cid-remove-before-handoff' },
+  });
+  await waitingHeld.promise;
+  f.failNextCardPersist();
+  await f.card('change', { ...f.cardValues(), bodyHtml: '<p>Original</p>' });
+  releaseWaiting.resolve();
+  await picking;
+  assert.equal(f.records()[key]?.pendingAttachments?.[0]?.inlineRemoved, true);
+  assert.equal(f.records()[key]?.pendingAttachments?.[0]?.inlineInserted, undefined);
+  f.restart();
+  const read = await f.tool('get');
+  assert.equal(read?.ok, true);
+  await f.advance(2000);
+  assert.equal(f.current().editor.bodyHtml.includes('cid-remove-before-handoff'), false);
+  assert.equal(f.current().attachments.some((file) => file.filename === 'pic.png'), true);
+});

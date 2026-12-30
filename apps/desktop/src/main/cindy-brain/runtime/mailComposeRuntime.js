@@ -1766,7 +1766,9 @@ var cindyMail = (function () {
                 }
                 const pendingAttachment = inlineInserted
                   ? { ...message.mailAttachment, inlineInserted: true }
-                  : message.mailAttachment;
+                  : typeof contentId === 'string' && contentId
+                    ? { ...message.mailAttachment, inlineRemoved: true }
+                    : message.mailAttachment;
                 current.pendingAttachments = [...pending, pendingAttachment];
               }
             });
