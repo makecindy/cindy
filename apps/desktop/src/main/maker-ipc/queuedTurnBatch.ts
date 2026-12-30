@@ -5,7 +5,7 @@ import type { AgentInputMakerMessage, AgentInputQueuedMessage } from '../../shar
 import {
   HOST_ONLY_AGENT_PREFIX,
   isOrcaPeerDeliveryItem,
-  isUncertainPeerSteerItem,
+  isUncertainIsolatedQueueItem,
 } from '../../shared/agentInputQueue.js';
 import { isOrcaCollaborationMessage } from './orcaQueueNote.js';
 import { queuedAppMessageGuard } from '../mcp-apps/message.js';
@@ -21,7 +21,7 @@ export const QUEUE_BATCH_SEPARATOR = '\n\n---\n\n';
 const workerHeader = (count: number) => `[Auto-bridged batch: ${count} worker reports]\n\n`;
 
 export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | null {
-  if (isUncertainPeerSteerItem(item)) return null;
+  if (isUncertainIsolatedQueueItem(item)) return null;
   if (item.origin?.kind !== 'orca' && item.origin?.kind !== 'session') return null;
   if (item.sourcePlugin || item.botTaskCoordination || item.sharedTaskAuthor ||
       item.feishuGuestScope || item.channelGuestInput ||
@@ -49,6 +49,7 @@ export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | n
     } else if (receipt.kind !== 'delegated-continuation' || receipt.request) return null;
   }
   if (item.origin.kind === 'orca') {
+    if (item.origin.followUpEvent === true) return null;
     if (!isOrcaCollaborationMessage(item) || item.origin.autoBridgeBatchCount !== undefined && item.origin.autoBridgeBatchCount !== 1) return null;
     if (isOrcaPeerDeliveryItem(item)) {
       if (!item.origin.senderSessionId) return null;
@@ -163,7 +164,12 @@ export function retainQueuedBatchCallbacks(sendOpts: AgentInputSendOpts, error?:
 
 export function queuedBatchDeliveryUncertain(attempt: QueuedTurnBatchAttempt | undefined, error: unknown): boolean {
   const failure = error as { code?: unknown; name?: unknown } | undefined;
-  if (attempt?.accepted || failure?.code === 'TURN_DISPATCH_UNCONFIRMED' || failure?.name === 'TurnDispatchUnconfirmedError') return true;
+  if (
+    attempt?.accepted
+    || failure?.code === 'TURN_DISPATCH_UNCONFIRMED'
+    || failure?.code === 'DELIVERY_UNKNOWN'
+    || failure?.name === 'TurnDispatchUnconfirmedError'
+  ) return true;
   if (failure?.code === 'TURN_DISPATCH_REJECTED' || failure?.name === 'TurnDispatchRejectedError') return false;
   return attempt?.handedToVendor === true;
 }

@@ -6,6 +6,7 @@ import {
   isBotGroupMessageEditable,
   type BotGroupAssistantDeviceWait,
   type BotGroupEditActiveWorkMode,
+  groupPluginCaption,
   type BotGroupMessageView,
   type BotGroupSpeaker,
 } from '../../../shared/botGroupChat';
@@ -99,29 +100,30 @@ export function useBotGroupMessageEdit(options: {
       ? liveMessage.revision
       : 1;
     if (liveRevision <= current.expectedRevision || liveRevision < (current.conflict?.latestRevision ?? 0)) return;
+    const liveText = groupPluginCaption(liveMessage.content, liveMessage.pluginCard);
     const dirty = draftTextRef.current.trim() !== current.baselineText.trim();
     if (!dirty) {
       const nonce = ++nextNonceRef.current;
-      draftTextRef.current = liveMessage.content;
+      draftTextRef.current = liveText;
       setSession(prev => prev && prev.token === current.token ? {
         ...prev,
         expectedRevision: liveRevision,
-        baselineText: liveMessage.content,
-        hasAttachments: (liveMessage.attachments?.length ?? 0) > 0,
+        baselineText: liveText,
+        hasAttachments: !!liveMessage.pluginCard || (liveMessage.attachments?.length ?? 0) > 0,
         attempt: null,
         conflict: null,
         error: null,
         loadNonce: nonce,
-        loadText: liveMessage.content,
+        loadText: liveText,
       } : prev);
       return;
     }
-    if (current.conflict?.latestRevision === liveRevision && current.conflict?.latestText === liveMessage.content) {
+    if (current.conflict?.latestRevision === liveRevision && current.conflict?.latestText === liveText) {
       return;
     }
     setSession(prev => prev && prev.token === current.token ? {
       ...prev,
-      conflict: { latestRevision: liveRevision, latestText: liveMessage.content },
+      conflict: { latestRevision: liveRevision, latestText: liveText },
       error: null,
     } : prev);
   }, [liveMessage, isSaving, clearSession, draftTextRef, nextNonceRef, sessionRef, setSession, t]);
@@ -133,20 +135,21 @@ export function useBotGroupMessageEdit(options: {
     const revision = typeof message.revision === 'number' && message.revision > 0 ? message.revision : 1;
     const token = ++nextTokenRef.current;
     const nonce = ++nextNonceRef.current;
-    draftTextRef.current = message.content;
+    const caption = groupPluginCaption(message.content, message.pluginCard);
+    draftTextRef.current = caption;
     setSession({
       scopeKey,
       token,
       messageId: message.id,
       expectedRevision: revision,
-      baselineText: message.content,
-      hasAttachments: (message.attachments?.length ?? 0) > 0,
+      baselineText: caption,
+      hasAttachments: !!message.pluginCard || (message.attachments?.length ?? 0) > 0,
       saving: false,
       attempt: null,
       conflict: null,
       error: null,
       loadNonce: nonce,
-      loadText: message.content,
+      loadText: caption,
     });
   }, [enabled, readOnly, sharing, scopeKey, draftTextRef, nextNonceRef, nextTokenRef, sessionRef, setSession]);
 
@@ -159,7 +162,7 @@ export function useBotGroupMessageEdit(options: {
     const current = sessionRef.current;
     if (!current || current.saving) return;
     const latestRevision = current.conflict?.latestRevision ?? liveMessage?.revision;
-    const latestText = current.conflict?.latestText ?? liveMessage?.content;
+    const latestText = current.conflict?.latestText ?? (liveMessage && groupPluginCaption(liveMessage.content, liveMessage.pluginCard));
     if (typeof latestRevision !== 'number' || typeof latestText !== 'string') return;
     const nonce = ++nextNonceRef.current;
     draftTextRef.current = latestText;
@@ -167,7 +170,7 @@ export function useBotGroupMessageEdit(options: {
       ...prev,
       expectedRevision: latestRevision,
       baselineText: latestText,
-      hasAttachments: liveMessage ? (liveMessage.attachments?.length ?? 0) > 0 : prev.hasAttachments,
+      hasAttachments: liveMessage ? !!liveMessage.pluginCard || (liveMessage.attachments?.length ?? 0) > 0 : prev.hasAttachments,
       attempt: null,
       conflict: null,
       error: null,

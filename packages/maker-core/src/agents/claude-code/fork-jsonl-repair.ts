@@ -329,7 +329,14 @@ export function repairForkedClaudeJsonlText(text: string): Omit<RepairForkedClau
 
   const acc = createForkMetadataAccumulator();
   for (let index = 0; index < rawLines.length; index += 1) {
-    const entry = parseJsonlLine(rawLines[index], index);
+    const rawLine = rawLines[index];
+    let entry: JsonObject;
+    try {
+      entry = parseJsonlLine(rawLine, index);
+    } catch (error) {
+      if (index === rawLines.length - 1 && !hadTrailingNewline && rawLine.length > 0) continue;
+      throw error;
+    }
     accumulateForkEntry(acc, entry, index);
   }
 
@@ -433,10 +440,23 @@ export async function repairForkedClaudeSessionJsonl(
 
   try {
     const acc = createForkMetadataAccumulator();
-    const passSummary = await forEachHandleLine(sourceHandle, (rawLine, index) => {
-      const entry = parseJsonlLine(rawLine.toString('utf8'), index);
+    let malformedTailError: unknown;
+    const passSummary = await forEachHandleLine(sourceHandle, (rawLine, index, isLast) => {
+      let entry: JsonObject;
+      try {
+        entry = parseJsonlLine(rawLine.toString('utf8'), index);
+      } catch (error) {
+        if (isLast && rawLine.length > 0) {
+          malformedTailError = error;
+          return;
+        }
+        throw error;
+      }
       accumulateForkEntry(acc, entry, index);
     });
+    if (malformedTailError !== undefined && passSummary.hadTrailingNewline) {
+      throw malformedTailError;
+    }
 
     const plan = planForkCompactRepair(acc);
 

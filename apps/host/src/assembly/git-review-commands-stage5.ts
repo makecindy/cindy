@@ -34,6 +34,7 @@ import {
   runLocalGitBuffer,
   withGitExecutionBackend,
 } from '../../../desktop/src/main/git-review/gitRunner.js';
+import { hardenedRemoteGitArgs } from '../../../desktop/src/main/git-review/sshReviewBackendCore.js';
 import {
   hasRebaseReflogAction,
   interruptedRebaseState,
@@ -230,7 +231,7 @@ export function assembleGitReviewWrites(
     function execute<T>(task: () => Promise<T>) {
       return withGitExecutionBackend(
         {
-          runBuffer: (args, opts) => runLocalGitBuffer(args, { ...opts, readOnly: true }),
+          runBuffer: (args, opts) => runLocalGitBuffer(hardenedRemoteGitArgs(args), { ...opts, readOnly: true }),
           async run(args, opts) {
             if (args[0] === 'rebase' && args[1] === '--no-autostash' && args.length === 3) {
               check(opts?.cwd, args);
@@ -272,7 +273,7 @@ export function assembleGitReviewWrites(
                 'config',
                 'remote',
               ].includes(args[0] ?? '');
-              return runLocalGit(args, { ...opts, readOnly });
+              return runLocalGit(hardenedRemoteGitArgs(args), { ...opts, readOnly });
             }
             if (!destination || !opts?.cwd) changed();
             const expected = gitValue(repoRoot, 'rev-parse', '--verify', 'HEAD');
@@ -350,8 +351,14 @@ export function assembleGitReviewWrites(
       const { sessionId, diff, hunkIndex, options } = parseHunkPayload(payload);
       return commands.runReviewHunkStageOperation(sessionId, action, diff, hunkIndex, options);
     }
-    const { sessionId, targets } = parseTargets(payload);
-    return commands.runReviewFileStageOperation(sessionId, action, match[2] === 'file' ? targets.slice(0, 1) : targets);
+    const { sessionId, targets, expectedRepoRoot, ignoreWhitespace } = parseTargets(payload);
+    return commands.runReviewFileStageOperation(
+      sessionId,
+      action,
+      match[2] === 'file' ? targets.slice(0, 1) : targets,
+      undefined,
+      action === 'discard' ? { expectedRepoRoot, ignoreWhitespace } : undefined,
+    );
   }
   return {
     write,
