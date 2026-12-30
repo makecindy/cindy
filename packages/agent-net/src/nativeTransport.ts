@@ -495,7 +495,8 @@ export class NativeTransport implements Transport {
       this.relayUdpServer
       && this.options.relay?.udpCredentials
       && this.identity.udpPort
-      && this.supports('relay-udp-v2'),
+      && this.supports('relay-udp-v2')
+      && (!this.options.relay.guest || this.supports('relay-udp-outbound-control')),
     );
   }
   private async synchronizeRelayUdp(): Promise<void> {
@@ -515,7 +516,7 @@ export class NativeTransport implements Transport {
   }
   private relayUdpSettled(): Promise<void> {
     const credentials = this.options.relay?.udpCredentials?.() ?? null;
-    if (!credentials || this.closed || !this.enhanced || !this.identity.udpPort || !this.supports('relay-udp-v2')) return Promise.resolve();
+    if (!credentials || this.closed || !this.enhanced || !this.canSyncRelayUdp()) return Promise.resolve();
     this.noteRelayCredentials(credentials);
     const remaining = this.relayUdpSince + RELAY_UDP_DIAL_WAIT_MS - now();
     if (this.relayUdpUp || remaining <= 0) return Promise.resolve();
@@ -557,7 +558,9 @@ export class NativeTransport implements Transport {
     const rtcRev = this.webrtcRevision;
     const entries = this.options.admittedPeers!().map(peer => {
       if (!/^[a-f0-9]{64}$/.test(peer.id) || !this.options.admit(peer.id)) throw new Error('INVALID_NATIVE_PEER');
-      const suppressOutboundRelayUdp = this.webrtcOverlay?.isActive(peer.relayId) === true;
+      const guest = this.options.relay?.guest;
+      const suppressOutboundRelayUdp = this.webrtcOverlay?.isActive(peer.relayId) === true ||
+        !!guest && guest.hostDeviceId !== peer.relayId && this.enhanced && this.supports('relay-udp-outbound-control');
       return {
         key: this.encodedAdmittedKey(peer.id),
         link: this.linkFor(peer.relayId),
@@ -1070,6 +1073,7 @@ export class NativeTransport implements Transport {
         || state.buffered?.some(([, bytes]) => bytes > 0))) this.activeUntil = now() + ACTIVE_WINDOW_MS;
   }
   private sendLinkPacket(deviceId: string, data: Uint8Array): void {
+    if (this.options.relay?.guest?.canSend(deviceId) === false) return;
     if (data.byteLength <= WEBRTC_SEND_PACKET_SIZE && this.webrtcOverlay?.send(deviceId, data)) return;
     this.options.relay?.uplink.send(deviceId, data);
   }
