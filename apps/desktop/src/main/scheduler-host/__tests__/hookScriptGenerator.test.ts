@@ -571,6 +571,20 @@ describe('installHookScript(统一安装通道:script/description 双模式 + �
     expect(result.test.exitCode).toBe(2);
   });
 
+  it('installHookScript honors explicit timeoutMs during self-test', async () => {
+    const result = await installHookScript(
+      { maker: null, fallbackDir: path.join(dir, 'fb'), hasSystemNode: async () => true },
+      {
+        script: 'setTimeout(() => process.exit(0), 2000);',
+        scheduleName: 'Slow Hook',
+        workingDir: dir,
+        timeoutMs: 120,
+      },
+    );
+    expect(result.test.timedOut).toBe(true);
+    expect(result.test.decision).toBe('block');
+  });
+
   it('description 模式:走生成器(stub)+ 自测返回 run(exit 0)', async () => {
     const result = await installHookScript(
       {

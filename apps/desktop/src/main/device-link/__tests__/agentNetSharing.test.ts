@@ -1289,6 +1289,7 @@ it.each([
   { platform: 'darwin', error: { status: 503 } },
   { platform: 'linux', error: { status: 503 } },
   { platform: 'darwin', error: { statusCode: 408 } },
+  { platform: 'darwin', error: { statusCode: 200, code: 'EMPTY_RESPONSE' } },
   { platform: 'darwin', error: { httpStatus: 429 } },
   { platform: 'darwin', error: { status: 429 } },
   { platform: 'darwin', error: { code: 'RATE_LIMITED' } },
@@ -1463,6 +1464,51 @@ it.each([403, 'paused', 'removed'])('applies %s immediately after a transport fa
     stopProviderShareGuest();
     vi.unstubAllGlobals();
   }
+});
+
+it('keeps connected guests through unreadable 200 responses until the last successful list expires', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { share, second, peer, events } = await authorityHostFixture();
+    const list = vi.fn().mockRejectedValue({ statusCode: 200, code: 'EMPTY_RESPONSE' });
+    state.card.mockImplementation(async (path: string) => path.endsWith('/provider-shares') ? list() : unitIdentityCard());
+    await refreshProviderShareHost('unreadable');
+    expect(getProviderShareHostCompleteSnapshot()).toBeNull();
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    expect(events.revoked).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(list).toHaveBeenCalledTimes(2);
+    list.mockResolvedValueOnce({ shares: [share, second] });
+    await refreshProviderShareHost('recovered');
+    expect(getProviderShareHostCompleteSnapshot()).not.toBeNull();
+    await refreshProviderShareHost('unreadable-again');
+    await vi.advanceTimersByTimeAsync(PROVIDER_SHARE_AUTHORITY_GRACE_MS - 1);
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    expect(events.revoked).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    expect(events.revoked).toHaveBeenCalledTimes(2);
+    expect(events.revoked).toHaveBeenCalledWith({ shareId: share.shareId, memberId: 'member-a' }, false);
+    expect(events.revoked).toHaveBeenCalledWith({ shareId: second.shareId, memberId: 'member-b' }, false);
+  } finally { stopProviderShareHost(); vi.useRealTimers(); }
+});
+
+it.each([
+  { statusCode: 401, code: 'EMPTY_RESPONSE' },
+  { statusCode: 403, code: 'EMPTY_RESPONSE' },
+  { statusCode: 204, code: 'EMPTY_RESPONSE' },
+  { statusCode: 200, code: 'PERMISSION_DENIED' },
+])('withdraws retained access immediately on $statusCode $code', async error => {
+  const { peer, events } = await authorityHostFixture();
+  try {
+    state.card.mockRejectedValue({ statusCode: 200, code: 'EMPTY_RESPONSE' });
+    await refreshProviderShareHost('unreadable');
+    expect(events.revoked).not.toHaveBeenCalled();
+    state.card.mockRejectedValue(error);
+    await refreshProviderShareHost('refused');
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    expect(events.revoked).toHaveBeenCalledTimes(2);
+  } finally { stopProviderShareHost(); }
 });
 
 it.each([401, 403])('retains an HTTP408 snapshot only to its deadline and obeys later%s', async status => {
@@ -2128,6 +2174,7 @@ it.each([
   { label: 'network', error: { status: 0 } }, { label: 'gateway', error: { status: 503 } },
   { label: 'limited', error: { status: 429 } },
   { label: 'http-timeout', error: { status: 408, code: 'HTTP_408' } },
+  { label: 'unreadable', error: { statusCode: 200, code: 'EMPTY_RESPONSE' } },
   { label: 'timeout', error: Object.assign(new Error('timeout'), { name: 'TimeoutError' }) },
   { label: 'fetch', error: new TypeError('offline') },
 ])('bounds single-source continuity for a transient failure ($label)', async ({ label, error }) => {

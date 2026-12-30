@@ -13,7 +13,7 @@ import { AUTH_REGION } from '@/config/env';
 import { Platform } from 'react-native';
 import type { PreparedMobileAgentNetIdentity } from './agentNetIdentity';
 import { getMobileAgentNetPreferences } from './agentNetPreferences';
-import { hasMobileAgentNetPushReconciler, publishMobileAgentNetPushScope, requestMobileAgentNetPushRecovery } from './agentNetPushRegistry';
+import { hasMobileAgentNetPushReconciler, mobileAgentNetPushScope, publishMobileAgentNetPushScope, requestMobileAgentNetPushRecovery } from './agentNetPushRegistry';
 import { verifyMobileAgentNetCertificate } from './agentNetProtocol';
 
 interface Active {
@@ -150,6 +150,7 @@ export function updateMobileAgentNetNotificationTrust(
     const {
       hasConfirmedPushRegistration,
       isPushRegistrationInFlight,
+      isPushTokenRefused,
       noteAutomaticPushRegistrationFailure,
       readPushEnabled,
       shouldDeferAutomaticPushRegistration,
@@ -158,9 +159,10 @@ export function updateMobileAgentNetNotificationTrust(
     assertCurrent(value);
     await persist(value);
     assertCurrent(value);
-    if (shouldDeferAutomaticPushRegistration()) return;
     if (hasMobileAgentNetPushReconciler()) {
-      if (directoryRefresh && (isPushRegistrationInFlight() || !hasConfirmedPushRegistration())) {
+      if (directoryRefresh && (isPushRegistrationInFlight() || !hasConfirmedPushRegistration())
+        && !await shouldDeferAutomaticPushRegistration()) {
+        assertCurrent(value);
         requestMobileAgentNetPushRecovery();
       }
       return;
@@ -168,6 +170,7 @@ export function updateMobileAgentNetNotificationTrust(
     if (isPushRegistrationInFlight() || registeringFor === value || value.registered) return;
     if (value.authFailure?.certificateSignature === value.identity.api.certificate.signature) return;
     registeringFor = value;
+    let attempt: { token: string; scope: string | null } | undefined;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;
       assertCurrent(value);
@@ -175,9 +178,14 @@ export function updateMobileAgentNetNotificationTrust(
       const apnsEnvironment = Platform.OS === 'ios' ? await readIosPushEnvironment() : undefined; assertCurrent(value);
       const body = buildPushTokenRegistrationBody({ token: typeof token.data === 'string' ? token.data : '',
         platform: Platform.OS === 'android' ? 'android' : 'ios', region: AUTH_REGION, apnsEnvironment });
-      if (body) await mutateMobileAgentNetNotificationRegistration('PUT', body);
+      if (!body || isPushTokenRefused(body.token)) return;
+      attempt = { token: body.token, scope: mobileAgentNetPushScope() };
+      await mutateMobileAgentNetNotificationRegistration('PUT', body);
     } catch (error) {
-      try { assertCurrent(value); noteAutomaticPushRegistrationFailure(error); } catch { }
+      try {
+        assertCurrent(value);
+        if (attempt) noteAutomaticPushRegistrationFailure(error, attempt.token, attempt.scope);
+      } catch { }
       throw error;
     } finally { if (registeringFor === value) registeringFor = null; }
   })().catch(() => undefined);

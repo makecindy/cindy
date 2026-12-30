@@ -48,6 +48,7 @@ const harness = vi.hoisted(() => ({
   releases: vi.fn(),
   history: vi.fn(),
   put: vi.fn(),
+  warn: vi.fn(),
   orgId: null as string | null,
   orgChanges: vi.fn(),
   orgList: vi.fn(),
@@ -89,7 +90,9 @@ vi.mock('../../plugin-author/host', async importOriginal => ({
     markReviewReads: harness.orgMarkReviewReads,
   }),
 }));
-vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
+vi.mock('../../logger', () => ({
+  createLogger: (scope: string) => ({ warn: (...args: unknown[]) => harness.warn(scope, ...args) }),
+}));
 vi.mock('../../cindy-brain/index', () => ({
   getGhostManager: () => ({
     list: () => harness.ghosts,
@@ -196,6 +199,16 @@ function uploadResponse() {
       expiresAt: '2099-10-15T00:00:00.000Z',
     },
   };
+}
+function uploadDiagnostic() {
+  expect(harness.warn).toHaveBeenCalledTimes(1);
+  const [scope, message, ...extra] = harness.warn.mock.calls[0];
+  expect(scope).toBe('plugin-contributions:upload');
+  expect(extra).toEqual([]);
+  const prefix = 'Plugin contribution upload did not complete ';
+  expect(message.startsWith(prefix)).toBe(true);
+  expect(message).not.toContain('\n');
+  return JSON.parse(message.slice(prefix.length));
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -494,9 +507,39 @@ describe('community submission', () => {
     expect(harness.put).toHaveBeenCalledTimes(1);
     expect(result.errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
     expect(result.operation?.status).toBe('awaiting_upload');
+    expect(uploadDiagnostic()).toEqual({
+      operationHash: crypto.createHash('sha256').update('operation-1').digest('hex').slice(0, 12),
+      disposition, status, reason: status ? 'HTTP' : 'OTHER',
+    });
     expect(harness.commit).not.toHaveBeenCalled();
     expect(harness.operation).not.toHaveBeenCalled();
     expect(pendingRows()).toEqual([]);
+  });
+  it.each([
+    ['ECONNREFUSED', 'ECONNREFUSED'],
+    ['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT'],
+    ['ECONNRESET?signature=private', 'OTHER'],
+  ])('logs only safe fields for a wrapped upload error with code %s', async (code, reason) => {
+    const response = uploadResponse();
+    response.upload.putUrl += '?signature=private';
+    response.upload.headers = { 'x-test': 'private-header' };
+    harness.prepare.mockResolvedValueOnce(response);
+    const put = createPutLocalFile(async () => undefined);
+    harness.put.mockImplementationOnce((handle, options) => put(handle, {
+      ...options,
+      requestImpl: async (url, init) => {
+        const cause = Object.assign(new Error(url), { code });
+        throw new Error(`${url} ${init.headers['x-test']} ${harness.entry!.filePath}`, { cause });
+      },
+    }));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
+    expect(uploadDiagnostic()).toEqual({
+      operationHash: crypto.createHash('sha256').update('operation-1').digest('hex').slice(0, 12),
+      disposition: 'commit_same_upload', status: 0, reason,
+    });
+    expect(harness.commit).not.toHaveBeenCalled();
   });
   it('resolves a lost commit through the normal submit action without re-uploading or saving terminal history', async () => {
     harness.commit.mockRejectedValueOnce(new Error('commit response lost'));
@@ -754,6 +797,7 @@ describe('community submission', () => {
     await host.submitContribution('prepared-1');
     expect((await finished()).errorCode).toBe('MUTATION_CANCELLED');
     expect(callbackReturned && uploadAborted).toBe(true);
+    expect(harness.warn).not.toHaveBeenCalled();
     expect(harness.commit).not.toHaveBeenCalled();
   });
   it('rechecks the accepted AI permission before commit after an asynchronous upload', async () => {
