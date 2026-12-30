@@ -13347,6 +13347,9 @@
           "title": "A conexão cai toda hora",
           "body": "Verifique a rede primeiro. Se continuar assim, reinicie o Cindy."
         },
+        "enrollment-untrusted": {
+          "line": "Não foi possível verificar o registro no Agent-Net"
+        },
         "relay-down": {
           "state": "Este computador, só direto",
           "line": "Retransmissor inacessível",

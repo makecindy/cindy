@@ -13229,6 +13229,9 @@
           "title": "The connection keeps dropping",
           "body": "Check your network first. If it keeps happening, restart Cindy."
         },
+        "enrollment-untrusted": {
+          "line": "Agent-Net enrollment could not be verified"
+        },
         "relay-down": {
           "state": "This computer, direct only",
           "line": "Relay unreachable, reconnecting",

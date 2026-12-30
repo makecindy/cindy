@@ -13158,6 +13158,9 @@
           "title": "連線屢斷屢續",
           "body": "請先察網路。若久而不愈，則重啟 Cindy。"
         },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 註冊未驗訖"
+        },
         "relay-down": {
           "state": "此機，唯餘直連",
           "line": "中轉不能連，方重連",

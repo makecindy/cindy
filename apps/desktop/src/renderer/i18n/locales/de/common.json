@@ -13230,6 +13230,9 @@
           "title": "Die Verbindung bricht immer wieder ab",
           "body": "Prüfe zuerst dein Netzwerk. Bleibt es so, starte Cindy neu."
         },
+        "enrollment-untrusted": {
+          "line": "Die Agent-Net-Registrierung konnte nicht verifiziert werden"
+        },
         "relay-down": {
           "state": "Dieser Computer, nur direkt",
           "line": "Relay nicht erreichbar",

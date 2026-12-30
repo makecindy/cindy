@@ -13158,6 +13158,9 @@
           "title": "连接反复断开又重连",
           "body": "先检查网络。一直这样的话，重启 Cindy。"
         },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 注册未通过验证"
+        },
         "relay-down": {
           "state": "这台电脑，只剩直连",
           "line": "中转连不上，正在重连",

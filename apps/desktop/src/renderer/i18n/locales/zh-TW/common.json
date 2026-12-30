@@ -13158,6 +13158,9 @@
           "title": "連線反覆中斷又重新連上",
           "body": "先檢查網路。一直這樣的話，重新啟動 Cindy。"
         },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 註冊未通過驗證"
+        },
         "relay-down": {
           "state": "這台電腦，只剩直連",
           "line": "中轉連不上，正在重新連線",
