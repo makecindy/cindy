@@ -27,6 +27,7 @@ function createDb(): Database.Database {
       session_id TEXT NOT NULL,
       role TEXT NOT NULL,
       content TEXT NOT NULL,
+      agent_meta TEXT,
       created_at INTEGER NOT NULL,
       rewind_at INTEGER
     );
@@ -45,20 +46,22 @@ function seedMessage(input: {
   id: string;
   role: string;
   content: unknown;
+  agentMeta?: unknown;
   createdAt: number;
   rewindAt?: number | null;
   sessionId?: string;
 }): void {
   sqlite
     .prepare(`
-      INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
-      VALUES (@id, @id, @sessionId, @role, @content, @createdAt, @rewindAt)
+      INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at)
+      VALUES (@id, @id, @sessionId, @role, @content, @agentMeta, @createdAt, @rewindAt)
     `)
     .run({
       id: input.id,
       sessionId: input.sessionId ?? SESSION_ID,
       role: input.role,
       content: JSON.stringify(input.content),
+      agentMeta: input.agentMeta === undefined ? null : JSON.stringify(input.agentMeta),
       createdAt: input.createdAt,
       rewindAt: input.rewindAt ?? null,
     });
@@ -86,6 +89,22 @@ describe('readLatestWorkerTurnError', () => {
     seedMessage({ id: 'm2', role: 'user', content: 'retry', createdAt: 1001 });
 
     await expect(readLatestWorkerTurnError(SESSION_ID)).resolves.toBeNull();
+  });
+
+  it('keeps the error row when only a compactBoundary marker lands after the error', async () => {
+    seedMessage({ id: 'e1', role: 'error', content: { message: 'quota exhausted' }, createdAt: 1000 });
+    seedMessage({
+      id: 'compact:b-1',
+      role: 'assistant',
+      content: '',
+      agentMeta: { compactBoundary: { trigger: 'auto', turnScope: 'background' } },
+      createdAt: 1001,
+    });
+
+    await expect(readLatestWorkerTurnError(SESSION_ID)).resolves.toEqual({
+      message: 'quota exhausted',
+      createdAt: 1000,
+    });
   });
 
   it('orders same-millisecond rows by insertion order — error inserted last wins', async () => {
