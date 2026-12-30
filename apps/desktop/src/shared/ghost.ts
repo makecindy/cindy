@@ -6473,19 +6473,24 @@ export interface GhostPanelMediaTarget {
   ghostId: string;
   instanceId?: string;
 }
-export interface GhostPipePreviewRequest {
-  type: 'preview-request';
-  mobilePageId?: string;
+export interface GhostPreviewPage {
   url: string;
   sessionId?: string;
   reuseExisting?: boolean;
   slot?: string;
   reload?: boolean;
   pauseWhenHidden?: boolean;
+  linkedOrigins?: string[];
+}
+export interface GhostPipePreviewRequest extends Omit<GhostPreviewPage, 'url'> {
+  type: 'preview-request';
+  mobilePageId?: string;
+  url?: string;
+  computer?: GhostPreviewPage;
 }
 
 export type GhostPipePreviewResult =
-  | { ok: true }
+  | { ok: true; openedOn?: 'computer' }
   | {
       ok: false;
       errorCode:

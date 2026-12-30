@@ -318,6 +318,27 @@
     },
     "clis/jimeng/generate.js": {
       "upstreamSha256": "08e36735b7abb79c5cf3a9d270befea2c06bc32634df95439c857a6d5c819f0f"
+    },
+    "clis/binance/gainers.js": {
+      "upstreamSha256": "62e8b11269c753cbb14a12b4775cd69d279cfe70b4017d6636772515242710d3"
+    },
+    "clis/binance/losers.js": {
+      "upstreamSha256": "ee8f3646b33d04c74b4e6ce5a67880b0e4df2c1240345e42f671a2fbf0d43cda"
+    },
+    "clis/binance/ticker.js": {
+      "upstreamSha256": "49f5bed820556ea72cd347eed66a80618827015690f0d2ae5c30399ebd922f93"
+    },
+    "clis/binance/top.js": {
+      "upstreamSha256": "5cf132a38f8b13ee82a1684eb0364afd557cfdaea0bc206f5f3baeeb613d3b2c"
+    },
+    "clis/eastmoney/northbound.js": {
+      "upstreamSha256": "63d1b0b1e8e409fcdcd8628fc0280e768d541877cd55b5b158e16ca68865cdb8"
+    },
+    "clis/gemini/utils.js": {
+      "upstreamSha256": "619a5bda3a8260208a82b9a25cee4b158b3bb70e2c4ecf199020040ffbb6b608"
+    },
+    "clis/sinafinance/stock.js": {
+      "upstreamSha256": "935f4d226d0addad6d72da8d7a26c1331dcceaa70325a50788956b91ccc1b408"
     }
   },
   "files": {
@@ -426,14 +447,14 @@
     "clis/bilibili/video.js": "a652cc631b695b729a826061ba0a3b7feed7719f294b6151745a14bab3505d5c",
     "clis/binance/asks.js": "e881cc998616958eb520c4e31549b99472bb0612799e1bd2bc1763c57398ea70",
     "clis/binance/depth.js": "1d638af9d76c92778bfc96d6d847cab96bd904a9493ad423e1d6ea5116a799cd",
-    "clis/binance/gainers.js": "62e8b11269c753cbb14a12b4775cd69d279cfe70b4017d6636772515242710d3",
+    "clis/binance/gainers.js": "5dfb9cdec24cfac671a21c99bbb704e576e7d6a724af7870733684aef585a087",
     "clis/binance/klines.js": "2e21366c29e2fcb305a261b1f0940ebe400b1970119c7bcbfc2533d1af3d8ec7",
-    "clis/binance/losers.js": "ee8f3646b33d04c74b4e6ce5a67880b0e4df2c1240345e42f671a2fbf0d43cda",
+    "clis/binance/losers.js": "3915eb5e0b6e6bcc0d62f6875df3644a8033d7e34cc2e8fde33e995753dcb3ba",
     "clis/binance/pairs.js": "52e7c1146284a0c2811934c68a14fb744780ea28afc52b5c14d2bf01bdcb6591",
     "clis/binance/price.js": "d814911340c374ac40058a0cc0edd8f70781f0c03e5c9be0d8efd6ed13d21e5e",
     "clis/binance/prices.js": "b958c04970675b5d97940f3dd02957c78b657c6a2bd8ed7e075e3beb9130720f",
-    "clis/binance/ticker.js": "49f5bed820556ea72cd347eed66a80618827015690f0d2ae5c30399ebd922f93",
-    "clis/binance/top.js": "5cf132a38f8b13ee82a1684eb0364afd557cfdaea0bc206f5f3baeeb613d3b2c",
+    "clis/binance/ticker.js": "ba618a8795e986839824b0352e3b26d1b9261bbab5f86ee23ecd2fb86e5c6916",
+    "clis/binance/top.js": "88306c1b930bb9c461a5ff7beeac20a3edf2de2986013f2844855fc48ad8a376",
     "clis/binance/trades.js": "390d8b58d32bac2c65e18d8abb696e636d9e34a4a1d05b95bd6ce47dab9eff83",
     "clis/bloomberg/businessweek.js": "395537c4a8d5aed1b186ffefacb1c79ea4d046fd9f867bcb970893572efe725b",
     "clis/bloomberg/crypto.js": "c986cba47a8614383b3a35619474407f74487f946a2f82a75510faaac525675d",
@@ -661,7 +682,7 @@
     "clis/eastmoney/kuaixun.js": "988b95d7c2b15b31bf9626b2ca8069d95be0fae4b74a0a57355c4284b6309bcd",
     "clis/eastmoney/longhu.js": "c86f970fb7d1e4bda6f9a81a771c3cff298c4fade9fcb86529f7318183ec128d",
     "clis/eastmoney/money-flow.js": "ee5c1bc093cbe352c1f26c65cb7897cb0f121c412613b702868b9b90f2d47a40",
-    "clis/eastmoney/northbound.js": "63d1b0b1e8e409fcdcd8628fc0280e768d541877cd55b5b158e16ca68865cdb8",
+    "clis/eastmoney/northbound.js": "db86c8215efb3c45dbf7ddbe6e31f3e3ff0c63bb07555612b2c815790775e628",
     "clis/eastmoney/quote.js": "cb741ce7ea7439852e1c44fccebc443699afd1f47abc32085c68c0baef7c3211",
     "clis/eastmoney/rank.js": "e5443e43b698176a7ef6e3eaec85f4af2966708a8ab8e47c8d7d24d1a73adce3",
     "clis/eastmoney/sectors.js": "7268a77cbcfaec1f29a453b6047ce4765de7623f68305abd1326c4412360868e",
@@ -696,7 +717,7 @@
     "clis/gemini/new.js": "fb98471158fe0babae0310818b2878042142745061402a2eff103ed02a24e59d",
     "clis/gemini/read.js": "0b22dcb9b0f36537bf0fbab10a04b60fd460962fc04e94449e87b2464d7c881c",
     "clis/gemini/status.js": "cac8154a9f2cf867b529828e07f0784442c957d87363108eab52f7233d3cacdf",
-    "clis/gemini/utils.js": "619a5bda3a8260208a82b9a25cee4b158b3bb70e2c4ecf199020040ffbb6b608",
+    "clis/gemini/utils.js": "32d242e2dcbb25de8dcd2b72ac2a74b81b6f95d971b5d53299b2cded7854bc6d",
     "clis/geogebra/add-circle.js": "bf8e1c50bc7feb7faa16ffcae45b0f47a79d747bea6d1bf25d3627c0a525b608",
     "clis/geogebra/add-line.js": "a30687a61752920ced0c52c3f44a5193adec07243025f4ab20b7a472f2a9ffcd",
     "clis/geogebra/add-point.js": "761a10516c31f899026e98afa659ecb348d29e44cf0b85cfd8235af8314bc877",
@@ -1221,7 +1242,7 @@
     "clis/sinafinance/news.js": "aebf9d98decd8425ae83bc66d39702d0ef3b925a793ec5cbb48d4c5a4c6d6ec0",
     "clis/sinafinance/rolling-news.js": "f8892e96feeb9fb2c0acc338cb4bf05e863c910d49bc52a2144f0ec1f3325294",
     "clis/sinafinance/stock-rank.js": "47e0046029346a72b5fb557978a1798992f9b6378514eb6ae4a56f534740fd9d",
-    "clis/sinafinance/stock.js": "935f4d226d0addad6d72da8d7a26c1331dcceaa70325a50788956b91ccc1b408",
+    "clis/sinafinance/stock.js": "ffa9640888606608d426269a4a82d44aa217fe607227309041e8277d6a80569a",
     "clis/slock/attachment-download.js": "7563f45e77dc24481e6f6fbf546dddeda518ae38402983c3223e88333502eb11",
     "clis/slock/attachment-upload.js": "ea3c7aecb60d2b47d9349d3c7349ed301b97532a845d4f31053dbdf15a0e029c",
     "clis/slock/attachment-url.js": "7c4c0d3d63b9cd682c7f64f532b9f487db2af61793d7a476a43c0414272faeab",
