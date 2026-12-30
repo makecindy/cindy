@@ -92,6 +92,7 @@
       ],
       "./plugins/with-android-release-optimization",
       "./plugins/with-android-text-bounds",
+      "./plugins/with-android-discarded-saved-state",
       [
         "expo-splash-screen",
         {

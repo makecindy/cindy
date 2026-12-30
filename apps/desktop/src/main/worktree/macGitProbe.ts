@@ -8,6 +8,7 @@ import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 
 const DEFAULT_PATH = '/usr/bin:/bin';
 const DEVELOPER_TOOLS_CACHE_MS = 5_000;
+const DEVELOPER_TOOLS_PROBE_TIMEOUT_MS = 10_000;
 const PROBE_DIAGNOSTIC_THROTTLE_MS = 10 * 60_000;
 const SELECT_GIT = `
   index=0
@@ -96,7 +97,7 @@ function checkDeveloperTools(env: NodeJS.ProcessEnv): Promise<'available' | 'mis
     const toolsDiagnostic = beginExecFileDiagnostic('worktree.git.mac-probe.check-developer-tools');
     try {
       execFile('/usr/bin/xcode-select', ['-p'], {
-        env: { ...env, LANG: 'C', LC_ALL: 'C' }, timeout: 1_000,
+        env: { ...env, LANG: 'C', LC_ALL: 'C' }, timeout: DEVELOPER_TOOLS_PROBE_TIMEOUT_MS,
       }, (error, stdout, stderr) => {
         if (!error && stdout.trim()) {
           toolsDiagnostic.succeed();
@@ -104,7 +105,7 @@ function checkDeveloperTools(env: NodeJS.ProcessEnv): Promise<'available' | 'mis
           const selectedDiagnostic = beginExecFileDiagnostic('worktree.git.mac-probe.check-selected-git');
           try {
             execFile('/bin/sh', ['-c', CHECK_SELECTED_GIT, 'selected-developer-git-probe', selectedDirectory],
-              { env, timeout: 1_000 }, (checkError) => {
+              { env, timeout: DEVELOPER_TOOLS_PROBE_TIMEOUT_MS }, (checkError) => {
                 if (checkError) {
                   recordMacGitProbeFailure(selectedDiagnostic, 'worktree.git.mac-probe.check-selected-git', checkError);
                   resolve('unknown');
@@ -135,10 +136,12 @@ function checkDeveloperTools(env: NodeJS.ProcessEnv): Promise<'available' | 'mis
       resolve('unknown');
     }
   });
-  const entry = { developerDir, expiresAt: now + DEVELOPER_TOOLS_CACHE_MS, result };
+  const entry = { developerDir, expiresAt: Number.POSITIVE_INFINITY, result };
   developerToolsCheck = entry;
   void result.then((value) => {
-    if (value === 'unknown' && developerToolsCheck === entry) developerToolsCheck = undefined;
+    if (developerToolsCheck !== entry) return;
+    if (value === 'unknown') developerToolsCheck = undefined;
+    else entry.expiresAt = performance.now() + DEVELOPER_TOOLS_CACHE_MS;
   });
   return result;
 }

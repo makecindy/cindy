@@ -12,6 +12,7 @@ import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNe
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { SSH_TUNNEL_CHANNEL } from './sshTunnel.js';
 import { WEB_TUNNEL_CHANNEL } from './webTunnel.js';
+import { PLUGIN_PREVIEW_OPEN_CHANNEL } from './pluginPreview.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
 import {
   DEVICE_REMOTE_SETTINGS_CHANNEL,
@@ -502,6 +503,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   RECENT_WORKDIRS_CHANGED_CHANNEL,
   PR_STATUS_CHANGED_CHANNEL,
   PR_REFS_CHANGED_CHANNEL,
+  PLUGIN_PREVIEW_OPEN_CHANNEL,
   'maker:new-maker-draft:changed',
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',
