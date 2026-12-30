@@ -4,6 +4,7 @@ import { matchOfficialProviders } from '../providerDetection.js';
 import { providerSetupLink } from '../providerSetupLinks.js';
 import { resolveProviderLogoKind } from '../providerBranding.js';
 import { parseModelsListResponse } from '../modelDiscovery.js';
+import { availableModelInterfaces } from '../providerInterfaceRoutes.js';
 
 const root = 'https://api-inference.modelscope.cn';
 const modelsUrl = root + '/v1/models';
@@ -56,6 +57,18 @@ describe('ModelScope connection preset', () => {
     expect(resolveProviderLogoKind('renamed', { pi: { upstream: 'https://api-inference.modelscope.cn.evil.example/v1' } })).toBeNull();
     expect(matchOfficialProviders(root + '/v1', BUNDLED_CATALOG.presets!).map(p => p.id)).toEqual(['modelscope']);
     expect(matchOfficialProviders('https://api-inference.modelscope.cn.evil.example/v1', BUNDLED_CATALOG.presets!)).toEqual([]);
+  });
+
+  it('enables image input for the Codex chat bridge on the bundled interface profile only', () => {
+    const registry = BUNDLED_CATALOG.modelRegistry!;
+    const choices = availableModelInterfaces(registry, 'modelscope', 'Qwen/Qwen3.8-27B', root + '/v1', 'codex');
+    expect(choices.find(candidate => candidate.preferred)).toMatchObject({
+      profileId: 'modelscope-openai-completions', api: 'openai-completions', compatibility: ['chat-image-v1'],
+      defaults: { supportsImageInput: true }, route: { baseUrl: root + '/v1' },
+    });
+    expect(availableModelInterfaces(registry, 'modelscope', 'Qwen/Qwen3.8-27B', root + '/v1', 'pi').every(candidate => candidate.preferred !== true)).toBe(true);
+    expect(preset().runtimes.codex!.models.every(model => model.selectedInterface?.profileId === 'modelscope-openai-completions')).toBe(true);
+    expect(preset().runtimes.pi!.models.every(model => model.selectedInterface === undefined)).toBe(true);
   });
 
   it('discovers live model ids and keeps hosted-provider suffixes verbatim', () => {
