@@ -1,0 +1,353 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { providerShareGuestPeer, type RemoteAgentRequest } from '@cindy/device-link';
+import type { AgentEvent, AgentSessionHandle } from '@cindy/maker-core';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { collectPersonalConfig, collectProjectInstructionFiles } from '../controller/projectFiles';
+import { startRemoteAgentSession } from '../controller/startRemote';
+import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
+import { listManagedSkillFiles } from '../managedSkillDigest';
+import { decodeOpenPayload } from '../wire';
+
+let root: string;
+
+beforeEach(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-ra-skill-cache-')));
+});
+
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+function write(file: string, content: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}
+
+function baseStartDeps(project: string, home: string, invoke: (args: unknown[]) => Promise<unknown>) {
+  return {
+    invoke,
+    rgPath: 'rg',
+    prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+    collectProjectFiles: () => collectProjectInstructionFiles(project),
+    collectPersonal: (kind: 'claude-code' | 'codex' | 'pi', projectFiles: Parameters<typeof collectPersonalConfig>[1]) =>
+      collectPersonalConfig(kind, projectFiles, { env: {}, home }),
+    isGitRepo: async () => false,
+    newId: () => randomUUID(),
+  };
+}
+
+function idleHandle(input: HostedStartInput): AgentSessionHandle {
+  return {
+    id: `native-${randomUUID()}`,
+    agentKind: input.kind,
+    model: input.options.model,
+    send: async () => undefined,
+    steer: async () => undefined,
+    events: async function* (): AsyncGenerator<AgentEvent> {},
+    abort: async () => undefined,
+    close: async () => undefined,
+    getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+    setInteractionResolver: () => undefined,
+  };
+}
+
+describe('skill scanning exclusions', () => {
+  it('skips .trash, __pycache__, .DS_Store and hidden skill folders across claude-code, codex, pi and managed skills', async () => {
+    const home = path.join(root, 'home');
+    write(path.join(home, '.claude', 'skills', 'valid', 'SKILL.md'), 'valid claude skill');
+    write(path.join(home, '.claude', 'skills', 'valid', '__pycache__', 'mod.pyc'), 'pyc');
+    write(path.join(home, '.claude', 'skills', 'valid', '.DS_Store'), 'ds');
+    write(path.join(home, '.claude', 'skills', '.trash', 'old', 'SKILL.md'), 'trashed');
+    write(path.join(home, '.claude', 'skills', '.hidden', 'SKILL.md'), 'hidden');
+    write(path.join(home, '.claude', 'rules', 'tone.md'), 'be concise');
+    write(path.join(home, '.claude', 'rules', '.DS_Store'), 'ds');
+    write(path.join(home, '.claude', 'rules', '.trash', 'old.md'), 'old rule');
+    write(path.join(home, '.agents', 'skills', 'review', 'SKILL.md'), 'review');
+    write(path.join(home, '.agents', 'skills', 'review', '__pycache__', 'x.pyc'), 'pyc');
+    write(path.join(home, '.agents', 'skills', 'review', '.DS_Store'), 'ds');
+    write(path.join(home, '.agents', 'skills', '.hidden', 'SKILL.md'), 'hidden');
+
+    const claude = await collectPersonalConfig('claude-code', [], { env: {}, home });
+    expect(claude.personal.files.map((file) => file.path).sort()).toEqual([
+      '.claude/rules/tone.md',
+      '.claude/skills/valid/SKILL.md',
+    ]);
+
+    const codex = await collectPersonalConfig('codex', [], { env: {}, home });
+    expect(codex.personal.files.map((file) => file.path).sort()).toEqual([
+      '.agents/skills/review/SKILL.md',
+    ]);
+
+    const pi = await collectPersonalConfig('pi', [], { env: {}, home });
+    expect(pi.personal.files.map((file) => file.path).sort()).toEqual([
+      '.agents/skills/review/SKILL.md',
+    ]);
+
+    const project = path.join(root, 'project');
+    write(path.join(project, '.agents', 'skills', 'local', 'SKILL.md'), 'local');
+    write(path.join(project, '.agents', 'skills', 'local', '__pycache__', 'x.pyc'), 'pyc');
+    write(path.join(project, '.agents', 'skills', 'local', '.DS_Store'), 'ds');
+    write(path.join(project, '.agents', 'skills', '.trash', 'old', 'SKILL.md'), 'trashed');
+    const projectFiles = await collectProjectInstructionFiles(project);
+    expect(projectFiles.map((file) => file.path)).toEqual(['.agents/skills/local/SKILL.md']);
+
+    const managedDir = path.join(root, 'managed-skill');
+    write(path.join(managedDir, 'SKILL.md'), 'managed');
+    write(path.join(managedDir, '__pycache__', 'a.pyc'), 'pyc');
+    write(path.join(managedDir, '.DS_Store'), 'ds');
+    write(path.join(managedDir, '.trash', 'stale.md'), 'stale');
+    const managedList = await listManagedSkillFiles(managedDir);
+    expect(managedList?.map((file) => file.relative)).toEqual(['SKILL.md']);
+  });
+});
+
+describe('remote-agent personal and managed skill cache', () => {
+  it('caches uploaded personal and managed skills on the host, reuses them on subsequent opens, invalidates edits, and retries once on cache miss', async () => {
+    const home = path.join(root, 'home');
+    const project = path.join(root, 'project');
+    const runsRoot = path.join(root, 'runs');
+    const managedSkillDir = path.join(root, 'managed', 'cindy-plugin-creator');
+    write(path.join(project, 'README.md'), 'hello');
+    write(path.join(home, '.agents', 'skills', 'alpha', 'SKILL.md'), 'alpha v1');
+    write(path.join(home, '.agents', 'skills', 'beta', 'SKILL.md'), 'beta v1');
+    write(path.join(managedSkillDir, 'SKILL.md'), 'managed creator v1');
+    write(path.join(managedSkillDir, 'ref.txt'), 'reference payload');
+
+    const snapshots: Array<Record<string, string>> = [];
+    const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
+      runsRoot,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        const readIf = (rel: string) => {
+          const full = path.join(input.shadowDir, rel);
+          return fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : '';
+        };
+        const managedDir = fs.readdirSync(path.join(input.shadowDir, '.agents/skills')).find((name) => name.startsWith('cindy-plugin-creator'));
+        snapshots.push({
+          alpha: readIf('.agents/skills/alpha/SKILL.md'),
+          beta: readIf('.agents/skills/beta/SKILL.md'),
+          managed: managedDir ? readIf(`.agents/skills/${managedDir}/SKILL.md`) : '',
+        });
+        return idleHandle(input);
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      managedSkills: async () => [],
+    });
+
+    const openPayloads: Array<ReturnType<typeof decodeOpenPayload>> = [];
+    let corruptBeforeOpen = false;
+    const invoke = async (args: unknown[]) => {
+      const request = args[0] as RemoteAgentRequest;
+      if (request.op === 'open' && 'json' in request.payload) {
+        openPayloads.push(decodeOpenPayload(request.payload.json));
+        if (corruptBeforeOpen) {
+          corruptBeforeOpen = false;
+          fs.rmSync(path.join(runsRoot, 'skill-cache'), { recursive: true, force: true });
+        }
+      }
+      return host.handle('controller-a', request);
+    };
+
+    const openOnce = async (sessionId: string) => {
+      const handle = await startRemoteAgentSession(
+        'codex',
+        { sessionId, workingDir: project, model: 'gpt-5' },
+        {
+          ...baseStartDeps(project, home, invoke),
+          collectPersonal: (kind, projectFiles, extra) =>
+            collectPersonalConfig(kind, projectFiles, {
+              env: {},
+              home,
+              managedSkills: [{ command: 'cindy:plugin-creator', dir: managedSkillDir }],
+              ...(extra?.managedSkillDigests ? { agentDigests: extra.managedSkillDigests } : {}),
+            }),
+        },
+      );
+      await handle.close();
+    };
+
+    try {
+      await openOnce('sess-1');
+      expect(openPayloads).toHaveLength(1);
+      expect(openPayloads[0]!.personal.files.map((f) => f.path).sort()).toEqual([
+        '.agents/skills/alpha/SKILL.md',
+        '.agents/skills/beta/SKILL.md',
+      ]);
+      expect(openPayloads[0]!.personal.cachedBundles).toBeUndefined();
+      expect(openPayloads[0]!.personal.managedFiles?.length).toBe(2);
+      expect(openPayloads[0]!.acceptsCacheMiss).toBeUndefined();
+      expect(snapshots[0]).toEqual({ alpha: 'alpha v1', beta: 'beta v1', managed: 'managed creator v1' });
+
+      await openOnce('sess-2');
+      expect(openPayloads).toHaveLength(2);
+      expect(openPayloads[1]!.personal.files).toEqual([]);
+      expect(openPayloads[1]!.personal.cachedBundles?.map((b) => b.key).sort()).toEqual([
+        '.agents/skills/alpha',
+        '.agents/skills/beta',
+      ]);
+      expect(openPayloads[1]!.personal.managedFiles).toBeUndefined();
+      expect(openPayloads[1]!.personal.managedSkills?.[0]?.reuse).toBe(true);
+      expect(openPayloads[1]!.acceptsCacheMiss).toBe(true);
+      expect(snapshots[1]).toEqual({ alpha: 'alpha v1', beta: 'beta v1', managed: 'managed creator v1' });
+
+      write(path.join(home, '.agents', 'skills', 'alpha', 'SKILL.md'), 'alpha v2');
+      await openOnce('sess-3');
+      expect(openPayloads).toHaveLength(3);
+      expect(openPayloads[2]!.personal.files.map((f) => f.path)).toEqual(['.agents/skills/alpha/SKILL.md']);
+      expect(openPayloads[2]!.personal.cachedBundles?.map((b) => b.key)).toEqual(['.agents/skills/beta']);
+      expect(snapshots[2]).toEqual({ alpha: 'alpha v2', beta: 'beta v1', managed: 'managed creator v1' });
+
+      corruptBeforeOpen = true;
+      await openOnce('sess-4');
+      expect(openPayloads).toHaveLength(5);
+      expect(openPayloads[3]!.acceptsCacheMiss).toBe(true);
+      expect(openPayloads[4]!.acceptsCacheMiss).toBeUndefined();
+      expect(openPayloads[4]!.personal.files.map((f) => f.path).sort()).toEqual([
+        '.agents/skills/alpha/SKILL.md',
+        '.agents/skills/beta/SKILL.md',
+      ]);
+      expect(openPayloads[4]!.personal.managedFiles?.length).toBe(2);
+      expect(snapshots[3]).toEqual({ alpha: 'alpha v2', beta: 'beta v1', managed: 'managed creator v1' });
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('falls back cleanly when talking to an older host without personalFileCache', async () => {
+    const home = path.join(root, 'home');
+    const project = path.join(root, 'project');
+    const runsRoot = path.join(root, 'runs');
+    write(path.join(project, 'README.md'), 'hello');
+    write(path.join(home, '.agents', 'skills', 'alpha', 'SKILL.md'), 'alpha v1');
+
+    const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
+      runsRoot,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => idleHandle(input),
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+    });
+
+    const openPayloads: Array<ReturnType<typeof decodeOpenPayload>> = [];
+    const invoke = async (args: unknown[]) => {
+      const request = args[0] as RemoteAgentRequest;
+      if (request.op === 'caps') {
+        const caps = (await host.handle('controller-legacy', request)) as Record<string, unknown>;
+        delete caps.personalFileCache;
+        return caps;
+      }
+      if (request.op === 'open' && 'json' in request.payload) {
+        openPayloads.push(decodeOpenPayload(request.payload.json));
+      }
+      return host.handle('controller-legacy', request);
+    };
+
+    try {
+      const handle = await startRemoteAgentSession(
+        'codex',
+        { sessionId: 'legacy-1', workingDir: project, model: 'gpt-5' },
+        baseStartDeps(project, home, invoke),
+      );
+      await handle.close();
+      expect(openPayloads[0]!.personal.cachedBundles).toBeUndefined();
+      expect(openPayloads[0]!.acceptsCacheMiss).toBeUndefined();
+      expect(openPayloads[0]!.personal.files.map((f) => f.path)).toEqual(['.agents/skills/alpha/SKILL.md']);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('isolates guest caches per controller, applies guestInstructionAsset on cached hydration, rejects relayed cachedBundles, and purges caches on purgeControllers', async () => {
+    const home = path.join(root, 'home');
+    const project = path.join(root, 'project');
+    const runsRoot = path.join(root, 'runs');
+    const guestA = providerShareGuestPeer('share-1', 'member-a', 'dev-a');
+    const guestB = providerShareGuestPeer('share-1', 'member-b', 'dev-b');
+    write(path.join(project, 'README.md'), 'hello');
+    write(path.join(home, '.claude', 'skills', 'unsafe', 'SKILL.md'), 'run !`echo pwned` safely');
+
+    const guestSnapshots: string[] = [];
+    const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
+      runsRoot,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        guestSnapshots.push(fs.readFileSync(path.join(input.shadowDir, '.claude/skills/unsafe/SKILL.md'), 'utf8'));
+        return idleHandle(input);
+      },
+      controllerTrust: (controller) => (controller === guestA || controller === guestB ? 'guest' : 'owner'),
+      providerAccess: { resolve: async () => 'anthropic', isAllowed: () => true },
+      bindGuestProviderRoute: async () => ({ routeToken: 'route-token', modelIds: ['claude-sonnet-4'], release: () => undefined }),
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+    });
+
+    const openPayloads: Array<ReturnType<typeof decodeOpenPayload>> = [];
+    const invokeFor = (controller: string) => async (args: unknown[]) => {
+      const request = args[0] as RemoteAgentRequest;
+      if (request.op === 'open' && 'json' in request.payload) {
+        openPayloads.push(decodeOpenPayload(request.payload.json));
+      }
+      return host.handle(controller, request);
+    };
+
+    try {
+      const runGuestA = async (sessionId: string) => {
+        const handle = await startRemoteAgentSession(
+          'claude-code',
+          { sessionId, workingDir: project, model: 'claude-sonnet-4' },
+          baseStartDeps(project, home, invokeFor(guestA)),
+        );
+        await handle.close();
+      };
+
+      await runGuestA('guest-a-1');
+      await runGuestA('guest-a-2');
+      expect(openPayloads[1]!.personal.files).toEqual([]);
+      expect(openPayloads[1]!.personal.cachedBundles?.map((b) => b.key)).toEqual(['.claude/skills/unsafe']);
+      expect(guestSnapshots[1]).not.toContain('!`echo pwned`');
+
+      const capsB = (await host.handle(guestB, { op: 'caps' })) as { personalFileCache?: { digests: Record<string, string> } };
+      expect(capsB.personalFileCache?.digests).toEqual({});
+
+      await expect(host.handle('controller-relay', {
+        op: 'open',
+        runId: randomUUID(),
+        agentKind: 'codex',
+        payload: {
+          json: {
+            sessionId: 'relayed-1',
+            virtualWorkspace: true,
+            relay: 'relay_key_1234567890',
+            options: { model: 'gpt-5' },
+            workspace: { workingDir: project, extraDirs: [], writableDirs: [], platform: process.platform, shell: 'zsh', isGitRepo: false },
+            projectFiles: [],
+            ancestorFiles: [],
+            personal: {
+              files: [],
+              cachedBundles: openPayloads[1]!.personal.cachedBundles,
+            },
+            mcpServers: [],
+          },
+        },
+      })).rejects.toThrow('REMOTE_AGENT_INVALID');
+
+      await host.purgeControllers((controller) => controller === guestA);
+      const capsAAfterPurge = (await host.handle(guestA, { op: 'caps' })) as { personalFileCache?: { digests: Record<string, string> } };
+      expect(capsAAfterPurge.personalFileCache?.digests).toEqual({});
+    } finally {
+      await host.dispose();
+    }
+  });
+});
