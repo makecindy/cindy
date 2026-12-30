@@ -5330,9 +5330,10 @@ export class PiAgent extends BaseAgent {
     };
     const observePiMessageModel = (message: unknown): void => {
       if (activeModelRequestControl || ctx.activeCompaction) return;
-      const candidate = message as { role?: unknown; provider?: unknown; model?: unknown } | undefined;
+      const candidate = message as { role?: unknown; provider?: unknown; model?: unknown; stopReason?: unknown } | undefined;
       if (!candidate || candidate.role !== 'assistant' ||
           typeof candidate.provider !== 'string' || typeof candidate.model !== 'string') return;
+      if (!remote && !hosted && candidate.stopReason === 'aborted' && isCurrentTurnHostAbortRequested(ctx)) return;
       const observed = parseObservedPiModel({ model: { provider: candidate.provider, id: candidate.model } });
       if (observed) reconcileObservedPiModel(observed);
     };
@@ -8308,6 +8309,17 @@ export class PiAgent extends BaseAgent {
               if (!managedPackageRoute.accepted) {
                 await applyRequestedPlanMode();
                 rejectIfCancelled(sendOpts, 'send');
+              }
+              if (!remote && !hosted && !activeModelRequestControl && !managedPackageRoute.accepted
+                  && !managedExtensionCommand && !ctx.isStreaming && ctx.pendingHostTurnStartToken === null
+                  && ctx.finalAssistantStopReason === 'aborted') {
+                const observed = await readObservedLiveModel();
+                rejectIfCancelled(sendOpts, 'send');
+                if (observed && (observed.provider !== mutablePiProviderId || observed.wireModel !== mutableWireModel)) {
+                  const restored = await proc.request({ type: 'set_model', provider: mutablePiProviderId, modelId: mutableWireModel });
+                  if (!restored.success) throw new TurnDispatchRejectedError('Pi could not restore the selected model after stopping');
+                  rejectIfCancelled(sendOpts, 'send');
+                }
               }
               if (!managedPackageRoute.accepted && !managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())
                   && (retryHistoryInspectionPending || ctx.finalAssistantStopReason === 'length')

@@ -6257,6 +6257,47 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
+  it.each([false, true])('keeps the selected Pi route after stopping (native rollback: %s)', async (rolledBack) => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'old-model', contextWindow: 200_000 }] },
+      { id: 'native-b', name: 'Native B', baseUrl: 'http://b.test', api: 'openai-completions',
+        models: [{ id: 'selected-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'stopped-route', workingDir: cwd, model: 'old-model', providerId: 'native-a',
+    });
+    try {
+      await handle.setModel!('selected-model', { providerId: 'native-b' });
+      await handle.send({ type: 'user', content: 'first prompt' });
+      captured.onEvent!({ type: 'agent_start' });
+      await handle.abort();
+      if (rolledBack) {
+        captured.runtimeProvider = 'native-a';
+        captured.runtimeModel = 'old-model';
+      }
+      captured.onEvent!({ type: 'message_end', message: {
+        role: 'assistant', content: [], stopReason: 'aborted',
+        provider: captured.runtimeProvider, model: captured.runtimeModel,
+      } });
+      captured.onEvent!({ type: 'agent_settled' });
+
+      expect(handle.model).toBe('selected-model');
+      captured.requests.length = 0;
+      await handle.send({ type: 'user', content: 'continue' });
+
+      expect(captured.runtimeProvider).toBe('native-b');
+      expect(captured.runtimeModel).toBe('selected-model');
+      expect(captured.requests.filter(request => request.type === 'set_model' || request.type === 'prompt'))
+        .toEqual([
+          ...(rolledBack ? [{ type: 'set_model', provider: 'native-b', modelId: 'selected-model' }] : []),
+          { type: 'prompt', message: expect.stringContaining('continue') },
+        ]);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps an inherited native model hot when its window relies on Pi compaction defaults', async () => {
     const deps = byomDeps(async () => ({ providers: [
       { id: 'pi-native', sourceProviderId: 'native-account', name: 'Inherited', baseUrl: 'http://b.test',
