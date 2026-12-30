@@ -380,6 +380,35 @@ for (const [again, history] of [[true, ''], [false, ''], [true, ' after an earli
   });
 }
 
+test('losing power while the project moves to another drive never costs the originals, even when an unrelated folder took its place', { timeout: 30_000 }, async t => {
+  const f = await deletable(t);
+  fs.writeFileSync(path.join(f.workspace, 'notes.md'), 'kept');
+  const original = f.workspace + '.cindy-moved', rename = fs.promises.rename;
+  let powered = false;
+  t.mock.method(fs.promises, 'rename', async (from: fs.PathLike, to: fs.PathLike) => {
+    if (from === f.workspace && to !== original) throw Object.assign(new Error('cross-device'), { code: 'EXDEV' });
+    if (!powered && path.basename(String(from)).startsWith('.cindy-moving-')) throw new Error('power lost');
+    return rename(from, to);
+  });
+  assert.notEqual((await f.remove({ keepLocalProject: true })).status, 200);
+  const { target } = JSON.parse(fs.readFileSync(path.join(f.home, '.cindy-retained-project'), 'utf8')) as { target: string };
+  await f.close();
+  powered = true;
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, 'mine.md'), 'someone else');
+  const g = await deletable(t, f.root);
+  assert.notEqual((await g.remove({ keepLocalProject: true })).status, 200);
+  assert.equal(g.status(), 'archived');
+  assert.equal(fs.readFileSync(path.join(original, 'notes.md'), 'utf8'), 'kept');
+  assert.deepEqual(fs.readdirSync(target), ['mine.md']);
+  fs.rmSync(target, { recursive: true });
+  const removed = await g.remove({ keepLocalProject: true });
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.deepEqual(fs.readdirSync(target), ['notes.md']);
+  assert.equal(fs.existsSync(g.home), false);
+  assert.equal(g.status(), undefined);
+});
+
 test('losing power right after the delete is saved leaves nothing that runs and no import secret another companion can read', { timeout: 30_000 }, async t => {
   const f = await deletable(t);
   f.addSchedule('own', 'project');
