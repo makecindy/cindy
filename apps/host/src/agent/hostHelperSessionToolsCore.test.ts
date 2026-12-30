@@ -16,6 +16,8 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
 import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { setSessionRestoreObserver } from '../../../desktop/src/main/localDb/sessionRestoreRetention.js';
+import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createTaskTagService } from '../../../desktop/src/main/localDb/ipc/taskTagService.js';
@@ -435,8 +437,70 @@ test('cindy_helper session lifecycle tools rename, archive, complete, pin, snooz
     ],
   );
 
-  const unarchived = await call('unarchive_sessions', { session_ids: ['idle-task'] });
+  const restoredObservations: Array<{ ids: string[]; statusBeforeTx: string }> = [];
+  let unarchived: { ok: boolean };
+  setSessionRestoreObserver(async (ids) => {
+    const row = f.sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(ids[0]) as { status: string };
+    restoredObservations.push({ ids: [...ids], statusBeforeTx: row.status });
+  });
+  try {
+    unarchived = await call('unarchive_sessions', { session_ids: ['idle-task'] });
+  } finally {
+    setSessionRestoreObserver(null);
+  }
   assert.equal(unarchived.ok, true, JSON.stringify(unarchived));
+  assert.deepEqual(restoredObservations, [{ ids: ['idle-task'], statusBeforeTx: 'archived' }]);
+  assert.equal((f.sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get('idle-task') as { status: string }).status, 'active');
+
+  const now = Date.now();
+  const insertSession = f.sqlite.prepare(
+    `INSERT INTO sessions (id, title, agent_kind, working_dir, project_dir, workspace_kind, status, source, side_chat_close_pending, user_send_at, last_activity_at, created_at, updated_at)
+     VALUES (?, ?, 'cc', ?, ?, 'project', 'active', 'desktop', ?, ?, ?, ?, ?)`,
+  );
+  for (const id of ['race-clean', 'race-pinned', 'race-viewed', 'race-draft', 'race-waiting']) {
+    insertSession.run(id, id, f.projectA, f.projectA, 0, now - 80_000, now - 60_000, now - 90_000, now - 60_000);
+  }
+  insertSession.run('closing-side-chat', 'Closing Side Chat', f.projectA, f.projectA, 1, now - 80_000, now - 60_000, now - 90_000, now - 60_000);
+  let racedOnce = false;
+  setSessionRouteLockImplementation(async (_id, task) => {
+    if (!racedOnce) {
+      racedOnce = true;
+      f.sqlite.prepare('UPDATE sessions SET pinned_at = ? WHERE id = ?').run(now, 'race-pinned');
+      f.state.protection!.viewed.add('race-viewed');
+      f.state.protection!.drafts.add('race-draft');
+      f.state.waitingIds.add('race-waiting');
+    }
+    return task();
+  });
+  let racedSafeArchive: {
+    ok: boolean;
+    changed: Array<{ session_id: string }>;
+    skipped: Array<{ session_id: string; reason: string }>;
+  };
+  try {
+    racedSafeArchive = await call('archive_sessions', {
+      session_ids: ['race-clean', 'race-pinned', 'race-viewed', 'race-draft', 'race-waiting', 'closing-side-chat'],
+      only_if_safe: true,
+    });
+  } finally {
+    setSessionRouteLockImplementation(null);
+  }
+  assert.equal(racedSafeArchive.ok, true, JSON.stringify(racedSafeArchive));
+  assert.deepEqual(racedSafeArchive.changed.map(item => item.session_id), ['race-clean']);
+  assert.deepEqual(
+    racedSafeArchive.skipped.map(item => [item.session_id, item.reason]),
+    [
+      ['race-pinned', 'pinned'],
+      ['race-viewed', 'viewed'],
+      ['race-draft', 'draft'],
+      ['race-waiting', 'pending'],
+      ['closing-side-chat', 'managed'],
+    ],
+  );
+  assert.equal((f.sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get('race-clean') as { status: string }).status, 'archived');
+  for (const id of ['race-pinned', 'race-viewed', 'race-draft', 'race-waiting', 'closing-side-chat']) {
+    assert.equal((f.sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(id) as { status: string }).status, 'active');
+  }
 
   const savedProtection = f.state.protection;
   f.state.protection = null;

@@ -1961,6 +1961,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   }, pluginId);
   const readLocalHostLogs = (options?: Parameters<typeof readHostMainLogTail>[1]) =>
     readHostMainLogTail({ getLogDir }, options);
+  const isSessionWaitingOrPendingSync = (sessionId: string) =>
+    inputQueue.hasPendingQueuedWork(sessionId)
+    || interactionBroker.hasPending(sessionId)
+    || fileConfirmation.pendingSnapshots(sessionId).length > 0
+    || (plugins?.authorization.bridge.pendingSnapshots(sessionId).length ?? 0) > 0;
   const hibernation: HibernateTaskWorktreePorts = {
     fsOps: fsPromises,
     withAccountContext: async (_callerSessionId, run) => {
@@ -1992,11 +1997,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         getCurrentDbClientSnapshot(),
       ),
     isSessionBusy: (sessionId) => isHostTaskBusyForArchive(sessionId),
-    isSessionWaitingOrPending: async (sessionId) =>
-      inputQueue.hasPendingQueuedWork(sessionId)
-      || interactionBroker.hasPending(sessionId)
-      || fileConfirmation.pendingSnapshots(sessionId).length > 0
-      || (plugins?.authorization.bridge.pendingSnapshots(sessionId).length ?? 0) > 0,
+    isSessionWaitingOrPending: async (sessionId) => isSessionWaitingOrPendingSync(sessionId),
     isSessionSharedTaskActive: (sessionId) => isSessionSharedTaskActive(sessionId),
     hasLiveRuntime: (sessionId) => Boolean(agentGraph?.maker.getSession(sessionId)),
     quiesceIdleRuntime: async (sessionId) => {
@@ -2101,7 +2102,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       publish: event => eventHub.publish(event),
       schedules: hostScheduler.operations,
       captureMaintenance: wiredMaintenance.capture,
-      isWaitingOrPending: hibernation.isSessionWaitingOrPending,
+      isWaitingOrPending: isSessionWaitingOrPendingSync,
       isSessionRunning: id => inputQueue.isTurnRunning(id) || agentGraph?.maker.getSession(id)?.isTurnRunning() === true,
       onManualTitleWrite: id => hostAutoTitle.markManuallyRenamed(id),
       executeTaskTags: taskTags.executeTaskTags,

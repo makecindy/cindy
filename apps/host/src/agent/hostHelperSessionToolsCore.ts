@@ -11,6 +11,8 @@ import {
   activeRemoteWorkerArchiveError,
 } from '../../../desktop/src/main/localDb/orcaRemoteWorkerArchiveGuard.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { noteSessionsRestoring } from '../../../desktop/src/main/localDb/sessionRestoreRetention.js';
+import { withSessionRouteLocks } from '../../../desktop/src/main/localDb/sessionRouteLock.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { bindingStore } from '../../../desktop/src/main/im/binding.js';
@@ -75,6 +77,12 @@ const UNAVAILABLE_PROTECTION: ArchiveProtection = { ready: false, viewed: new Se
 const STATUS_ERRS = ['HOST_NOT_READY', 'NOT_FOUND', 'PRECONDITION_FAILED'] as const;
 const SNOOZE_ERRS = ['HOST_NOT_READY', 'INVALID_ARGS', 'NOT_FOUND', 'PRECONDITION_FAILED'] as const;
 
+class SafeArchiveSkippedError extends Error {
+  constructor(readonly sessionId: string, readonly reason: string) {
+    super(`Safe archive skipped ${sessionId}: ${reason}`);
+  }
+}
+
 function asView(raw: unknown, fallbackId: string) {
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   return {
@@ -138,6 +146,16 @@ export function createHostHelperSessionTools(
     const owner = activeOwnerScopeKey();
     const guard = captureTaskActionSyncGuard();
     return { dbSnapshot, check: () => assertWritable(owner, dbSnapshot, guard, callerSessionId) };
+  };
+
+  const liveSafeArchiveSkipReason = (sessionId: string): string | null => {
+    const protection = ports.readArchiveProtection?.() ?? UNAVAILABLE_PROTECTION;
+    if (protection.viewed.has(sessionId)) return 'viewed';
+    if (protection.drafts.has(sessionId)) return 'draft';
+    if (ports.isWaitingOrPending?.(sessionId) === true) return 'pending';
+    if (ports.isBusyForArchive(sessionId)) return 'running';
+    if (!protection.ready || protection.remoteUnknown) return 'unknown';
+    return null;
   };
 
   const evaluateSafeArchive = async (
@@ -247,103 +265,187 @@ export function createHostHelperSessionTools(
     setSessionsStatus: async ({ sessionIds, status, onlyIfSafe }) => {
       const scope = openWriteScope();
       if (!scope) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
-      const changed: Array<{ sessionId: string; title: string | null; workingDir: string | null; status: 'active' | 'archived' }> = [];
-      const skipped: Array<{ sessionId: string; reason: string }> = [];
-      try {
-        await assertTaskActionCurrent();
-        scope.check();
-        if (status === 'archived' && onlyIfSafe) {
-          for (const sessionId of sessionIds) {
-            await assertTaskActionCurrent();
-            scope.check();
-            const reason = await evaluateSafeArchive(scope.dbSnapshot.client, sessionId);
-            if (reason) { skipped.push({ sessionId, reason }); continue; }
-            try {
-              const updated = asView(await ports.updateSession(sessionId, { status }, undefined, scope.check), sessionId);
-              changed.push({ sessionId: updated.id, title: updated.title ?? null, workingDir: updated.workingDir ?? null, status });
-            } catch (err) {
-              scope.check();
-              if (isIpcError(err) && (err.code === 'PRECONDITION_FAILED' || err.code === 'NOT_FOUND')) {
-                skipped.push({ sessionId, reason: err.code === 'NOT_FOUND' ? 'not_found' : 'running' });
-                continue;
-              }
-              throw err;
-            }
-          }
-          return { ok: true, changed, skipped };
-        }
-        const rows = sessionIds.length === 0 ? [] : await scope.dbSnapshot.client.drizzle
-          .select({ id: sessions.id, status: sessions.status, source: sessions.source, sideChatClosePending: sessions.sideChatClosePending })
-          .from(sessions).where(inArray(sessions.id, sessionIds));
-        const byId = new Map(rows.map(r => [r.id, r]));
-        for (const id of sessionIds) {
-          const row = byId.get(id);
-          if (!row) throwIpcError('NOT_FOUND', `Session 不存在: ${id}`);
-          if (row.status === 'deleted') throwIpcError('PRECONDITION_FAILED', `已删除的任务不能修改归档状态: ${id}`);
-          if (row.sideChatClosePending) throwIpcError('PRECONDITION_FAILED', `任务正在关闭，暂不能修改归档状态: ${id}`);
-          if (row.source === 'bot') await assertGenericSessionLifecycleAllowed(scope.dbSnapshot.client.drizzle, id);
-          if (await scope.dbSnapshot.client.queryOne(ATTACHED_OWNED_REMOTE_WORKER_SQL, [id])) {
-            throw activeRemoteWorkerArchiveError(id);
-          }
-          if (status === 'archived') {
-            if (ports.isBusyForArchive(id)) {
-              throwIpcError('PRECONDITION_FAILED', `Task ${id} is still running or preparing to run. No tasks were archived.`);
-            }
-            if (await scope.dbSnapshot.client.queryOne(ACTIVE_REMOTE_WORKER_PROXY_SQL, [id])) {
+      const commitStatusBatch = async (
+        ids: string[],
+        targetStatus: 'active' | 'archived',
+        beforeMutation?: () => Promise<void>,
+        recheckSafeAtCommit = false,
+      ): Promise<Array<{ sessionId: string; title: string | null; workingDir: string | null; status: 'active' | 'archived' }>> =>
+        withSessionRouteLocks(ids, async () => {
+          await assertTaskActionCurrent();
+          scope.check();
+          await beforeMutation?.();
+          const rows = ids.length === 0 ? [] : await scope.dbSnapshot.client.drizzle
+            .select({ id: sessions.id, status: sessions.status, source: sessions.source, sideChatClosePending: sessions.sideChatClosePending })
+            .from(sessions).where(inArray(sessions.id, ids));
+          const byId = new Map(rows.map(r => [r.id, r]));
+          for (const id of ids) {
+            const row = byId.get(id);
+            if (!row) throwIpcError('NOT_FOUND', `Session 不存在: ${id}`);
+            if (row.status === 'deleted') throwIpcError('PRECONDITION_FAILED', `已删除的任务不能修改归档状态: ${id}`);
+            if (row.sideChatClosePending) throwIpcError('PRECONDITION_FAILED', `任务正在关闭，暂不能修改归档状态: ${id}`);
+            if (row.source === 'bot') await assertGenericSessionLifecycleAllowed(scope.dbSnapshot.client.drizzle, id);
+            if (await scope.dbSnapshot.client.queryOne(ATTACHED_OWNED_REMOTE_WORKER_SQL, [id])) {
               throw activeRemoteWorkerArchiveError(id);
             }
-          }
-        }
-        if (sessionIds.length === 0) return { ok: true, changed };
-        const preSend = getPluginHostToolCaller()?.assertCurrent;
-        const applied = await scope.dbSnapshot.client.tx(
-          'sessions.setStatus',
-          status === 'archived' ? { sessionIds, status, closeSharedTasks: true } : { sessionIds, status },
-          undefined,
-          () => {
-            preSend?.();
-            scope.check();
-            if (status === 'archived') {
-              const busyId = sessionIds.find(ports.isBusyForArchive);
-              if (busyId !== undefined) {
-                throwIpcError('PRECONDITION_FAILED', `Task ${busyId} is still running or preparing to run. No tasks were archived.`);
+            if (targetStatus === 'archived') {
+              if (ports.isBusyForArchive(id)) {
+                throwIpcError('PRECONDITION_FAILED', `Task ${id} is still running or preparing to run. No tasks were archived.`);
+              }
+              if (await scope.dbSnapshot.client.queryOne(ACTIVE_REMOTE_WORKER_PROXY_SQL, [id])) {
+                throw activeRemoteWorkerArchiveError(id);
               }
             }
-          },
-        ).catch((err) => {
-          const code = (err as { code?: string }).code;
-          const message = err instanceof Error ? err.message : String(err);
-          if (code === 'NOT_FOUND' || code === 'INVALID_PARAMS' || code === 'PRECONDITION_FAILED') {
-            throwIpcError(code, message);
           }
-          throw err;
-        });
-        for (const item of applied) {
-          cleanupSessionRuntimeForTerminalStatus(item.sessionId, item.status);
-          changed.push({
+          await beforeMutation?.();
+          if (ids.length === 0) return [];
+          if (targetStatus === 'active') {
+            await noteSessionsRestoring(ids, scope.dbSnapshot.client.drizzle);
+            await assertTaskActionCurrent();
+            scope.check();
+          }
+          const preSend = getPluginHostToolCaller()?.assertCurrent;
+          const applied = await scope.dbSnapshot.client.tx(
+            'sessions.setStatus',
+            targetStatus === 'archived' ? { sessionIds: ids, status: targetStatus, closeSharedTasks: true } : { sessionIds: ids, status: targetStatus },
+            undefined,
+            () => {
+              preSend?.();
+              scope.check();
+              if (targetStatus === 'archived') {
+                const busyId = ids.find(ports.isBusyForArchive);
+                if (busyId !== undefined) {
+                  throwIpcError('PRECONDITION_FAILED', `Task ${busyId} is still running or preparing to run. No tasks were archived.`);
+                }
+                if (recheckSafeAtCommit) {
+                  for (const id of ids) {
+                    const live = liveSafeArchiveSkipReason(id);
+                    if (live) throw new SafeArchiveSkippedError(id, live);
+                  }
+                }
+              }
+            },
+          ).catch((err) => {
+            if (err instanceof SafeArchiveSkippedError) throw err;
+            const code = (err as { code?: string }).code;
+            const message = err instanceof Error ? err.message : String(err);
+            if (code === 'NOT_FOUND' || code === 'INVALID_PARAMS' || code === 'PRECONDITION_FAILED') {
+              throwIpcError(code, message);
+            }
+            throw err;
+          });
+          for (const item of applied) {
+            cleanupSessionRuntimeForTerminalStatus(item.sessionId, item.status);
+          }
+          if (ports.current() && getCurrentDbClientSnapshot() === scope.dbSnapshot) {
+            for (const item of applied) {
+              ports.publish({
+                type: 'session_changed',
+                action: 'update',
+                sessionId: item.sessionId,
+                patch: {
+                  status: item.status,
+                  snoozedUntil: null,
+                  snoozedAt: null,
+                  archivedAt: item.archivedAt == null ? null : new Date(item.archivedAt).toISOString(),
+                  ...(item.status === 'active' ? { lastTurnInboxPolicy: null } : {}),
+                },
+                status: item.status,
+              });
+            }
+          }
+          return applied.map(item => ({
             sessionId: item.sessionId,
             title: item.title ?? null,
             workingDir: item.workingDir ?? null,
             status: item.status,
-          });
-        }
-        if (ports.current() && getCurrentDbClientSnapshot() === scope.dbSnapshot) {
-          for (const item of applied) {
-            ports.publish({
-              type: 'session_changed',
-              action: 'update',
-              sessionId: item.sessionId,
-              patch: {
-                status: item.status,
-                snoozedUntil: null,
-                snoozedAt: null,
-                archivedAt: item.archivedAt == null ? null : new Date(item.archivedAt).toISOString(),
-                ...(item.status === 'active' ? { lastTurnInboxPolicy: null } : {}),
-              },
-              status: item.status,
-            });
+          }));
+        });
+
+      const guardSafeArchiveUnderLock = (ids: string[]) => {
+        let validated = false;
+        return async () => {
+          await assertTaskActionCurrent();
+          scope.check();
+          if (!validated) {
+            validated = true;
+            for (const id of ids) {
+              const reason = await evaluateSafeArchive(scope.dbSnapshot.client, id);
+              if (reason) throw new SafeArchiveSkippedError(id, reason);
+            }
+            return;
+          }
+          for (const id of ids) {
+            const live = liveSafeArchiveSkipReason(id);
+            if (live) throw new SafeArchiveSkippedError(id, live);
+            if ((await ports.isWaitingOrPending?.(id)) === true) {
+              throw new SafeArchiveSkippedError(id, 'pending');
+            }
+          }
+        };
+      };
+
+      try {
+        await assertTaskActionCurrent();
+        scope.check();
+        if (status === 'archived' && onlyIfSafe) {
+          const safeIds: string[] = [];
+          const skipped: Array<{ sessionId: string; reason: string }> = [];
+          for (const sessionId of sessionIds) {
+            await assertTaskActionCurrent();
+            scope.check();
+            const reason = await evaluateSafeArchive(scope.dbSnapshot.client, sessionId);
+            if (reason) skipped.push({ sessionId, reason });
+            else safeIds.push(sessionId);
+          }
+          if (safeIds.length === 0) return { ok: true, changed: [], skipped };
+          try {
+            const changed = await commitStatusBatch(safeIds, 'archived', guardSafeArchiveUnderLock(safeIds), true);
+            return { ok: true, changed, skipped };
+          } catch (batchErr) {
+            if (!(batchErr instanceof SafeArchiveSkippedError)) {
+              scope.check();
+              if (!isIpcError(batchErr) || (batchErr.code !== 'PRECONDITION_FAILED' && batchErr.code !== 'NOT_FOUND')) {
+                throw batchErr;
+              }
+            }
+            const changed: Array<{ sessionId: string; title: string | null; workingDir: string | null; status: 'active' | 'archived' }> = [];
+            for (const sessionId of safeIds) {
+              await assertTaskActionCurrent();
+              scope.check();
+              const reason = await evaluateSafeArchive(scope.dbSnapshot.client, sessionId);
+              if (reason) {
+                skipped.push({ sessionId, reason });
+                continue;
+              }
+              try {
+                const rows = await commitStatusBatch([sessionId], 'archived', guardSafeArchiveUnderLock([sessionId]), true);
+                changed.push(...rows);
+              } catch (itemErr) {
+                if (itemErr instanceof SafeArchiveSkippedError) {
+                  skipped.push({ sessionId, reason: itemErr.reason });
+                  continue;
+                }
+                scope.check();
+                if (isIpcError(itemErr) && (itemErr.code === 'PRECONDITION_FAILED' || itemErr.code === 'NOT_FOUND')) {
+                  const postReason = await evaluateSafeArchive(scope.dbSnapshot.client, sessionId);
+                  const fallbackReason =
+                    postReason ??
+                    (itemErr.code === 'NOT_FOUND'
+                      ? 'not_found'
+                      : itemErr.message.includes('still running')
+                        ? 'running'
+                        : 'managed');
+                  skipped.push({ sessionId, reason: fallbackReason });
+                  continue;
+                }
+                throw itemErr;
+              }
+            }
+            return { ok: true, changed, skipped };
           }
         }
+        const changed = await commitStatusBatch(sessionIds, status);
         return { ok: true, changed };
       } catch (error) {
         return { ok: false, errorCode: narrowCode(error, STATUS_ERRS), message: msgOf(error) };
