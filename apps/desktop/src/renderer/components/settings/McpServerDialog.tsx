@@ -160,7 +160,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     const configId =
       editing && initial ? initial.id : uniqueId(trimmedName, new Set(existingIds ?? []));
     const keepUnreadableHeaders =
-      editing && initial?.headersUnreadable === true && Object.keys(headerMap).length === 0;
+      transport !== 'stdio' && editing && initial?.headersUnreadable === true && Object.keys(headerMap).length === 0;
     const clearReadableHeaders =
       editing &&
       initial?.headersUnreadable !== true &&

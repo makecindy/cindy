@@ -328,6 +328,20 @@ it('shows unreadable-header guidance, preserves unreadable headers when left bla
   );
 });
 
+it('does not keep unreadable HTTP header state when switching to stdio', async () => {
+  const onSaved = vi.fn();
+  const unreadableInitial = { ...initial, headers: {}, headersUnreadable: true };
+  render(<McpServerDialog initial={unreadableInitial} onSaved={onSaved} onClose={vi.fn()} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'stdio' }));
+  const stdio = { command: 'npx', args: ['-y', 'example-mcp'], env: {} };
+  change('localConfig', JSON.stringify(stdio));
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_original'));
+  const saved = api.update.mock.calls.at(-1)![0];
+  expect(saved).toEqual({ id: 'custom_original', name: 'Example', transport: 'stdio', url: '', headers: {}, stdio });
+  expect(saved).not.toHaveProperty('headersUnreadable');
+});
+
 it('sends explicit headersUnreadable: false when clearing previously readable headers', async () => {
   const onSaved = vi.fn();
   render(<McpServerDialog initial={initial} onSaved={onSaved} onClose={vi.fn()} />);

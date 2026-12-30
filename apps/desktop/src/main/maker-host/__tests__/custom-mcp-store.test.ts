@@ -613,6 +613,24 @@ describe('local MCP persistence', () => {
 });
 
 describe('explicit clear of readable headers under storage outage', () => {
+  it('rejects headersUnreadable on stdio and clears unreadable header ciphertext when switching to stdio', async () => {
+    const local: CustomMcpConfig = {
+      id: 'switch_stdio', name: 'Local', transport: 'stdio', url: '',
+      headers: {}, stdio: { command: 'node', args: [], env: {} },
+    };
+    expect(validateCustomMcpConfig({ ...local, headersUnreadable: true }).ok).toBe(false);
+    mountDb();
+    const brokenCipher = 'safe-storage:v1:corrupted-ciphertext';
+    await createCustomMcpServer({ ...valid, id: local.id, headers: { Authorization: 'Bearer invalid-stdio-switch' } }, 100);
+    raw!.prepare('UPDATE custom_mcp_servers SET headers = ? WHERE id = ?').run(brokenCipher, local.id);
+    expect((await listCustomMcpServers())[0]).toMatchObject({ headers: {}, headersUnreadable: true });
+    expect(await updateCustomMcpServer(local.id, local, 200)).toEqual(local);
+    expect(await getCustomMcpServer(local.id)).toEqual(local);
+    expect((await listCustomMcpServers())[0].headersUnreadable).toBeUndefined();
+    expect(raw!.prepare('SELECT headers FROM custom_mcp_servers WHERE id = ?').get(local.id))
+      .toEqual({ headers: '{}' });
+  });
+
   it('clears stored ciphertext when headersUnreadable is explicitly false even after encryption becomes unavailable', async () => {
     mountDb();
     const secretHeaders = { Authorization: 'Bearer invalid-clear-me' };

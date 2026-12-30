@@ -72,6 +72,7 @@ export function validateCustomMcpConfig(
 
   if (c.transport === 'stdio') {
     if (!isStdioMcpConfig(c.stdio)) return invalid('stdio requires command, args and env');
+    if (c.headersUnreadable === true) return invalid('stdio does not accept headersUnreadable');
     if (c.url !== '' || !c.headers || typeof c.headers !== 'object' ||
         Array.isArray(c.headers) || Object.keys(c.headers).length > 0) {
       return invalid('stdio does not accept a URL or HTTP headers');
@@ -475,6 +476,7 @@ async function updateCustomMcpServer(
   if (!existing) return null;
   const hasNewHeaders = Object.keys(c.headers).length > 0;
   const preserveUnreadable =
+    c.transport !== 'stdio' &&
     !hasNewHeaders &&
     (config.headersUnreadable === true ||
       (config.headersUnreadable === undefined && isStoredHeadersUnreadable(existing.headers)));

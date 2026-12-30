@@ -2558,6 +2558,15 @@ export class PiAgent extends BaseAgent {
     const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !remote && !hosted && !opts[LOCAL_AGENT_CLIENT]
       ? opts.imProjectQuery : undefined;
     const imQueryTools = imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '';
+    const imQueryAllowedMcpNames = imQuery?.allowGroupHistory === false
+      ? ['cindy_memory', 'cindy']
+      : ['cindy_group_history', 'cindy_memory', 'cindy'];
+    const allowImLazyCustomMcp = imQuery?.imLazyWorktree === true && !imQuery.snapshot;
+    const mcpProviders = imQuery
+      ? (this.deps.mcpProviders ?? []).filter(
+          p => imQueryAllowedMcpNames.includes(p.name) || (allowImLazyCustomMcp && p.remoteCustomMcp === true),
+        )
+      : hardReadOnly ? [] : this.deps.mcpProviders ?? [];
     const filesystemReadTools = ['read', 'grep', 'find', 'ls'];
     const snapshotHiddenTools = imQuery?.snapshot ? new Set(filesystemReadTools) : undefined;
     const readOnlyToolNames = [
@@ -3658,7 +3667,7 @@ export class PiAgent extends BaseAgent {
         vendorOptions: vendorOpts,
         sessionId: opts.sessionId,
       };
-      for (const provider of this.deps.mcpProviders ?? []) {
+      for (const provider of mcpProviders) {
         const fp = provider.getConfigFingerprint?.(ctx);
         if (fp !== undefined && !out.has(provider.name)) out.set(provider.name, fp);
       }
@@ -3683,7 +3692,7 @@ export class PiAgent extends BaseAgent {
     } else if (!reviewMode && !remoteSkipMcpBridge && this.deps.preparePiExtraSpawnConfig) {
       try {
         const extra = await this.deps.preparePiExtraSpawnConfig(
-          this.deps.mcpProviders ?? [],
+          mcpProviders,
           {
           sessionId: opts.sessionId,
           ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
@@ -7976,7 +7985,7 @@ export class PiAgent extends BaseAgent {
         };
         const previewVendorOptions = buildProbeVendorOptions();
         const preview = await this.deps.preparePiExtraSpawnConfig(
-          this.deps.mcpProviders ?? [],
+          mcpProviders,
           buildContext(true, previewVendorOptions),
         );
         const previewBridge = preview?.mcpBridge ?? null;
@@ -8008,7 +8017,7 @@ export class PiAgent extends BaseAgent {
           get orcaRemoteLead() { return mutableVendorOptions.orcaRemoteLead; },
         } as Record<string, unknown>;
         const nextExtra = await this.deps.preparePiExtraSpawnConfig(
-          this.deps.mcpProviders ?? [],
+          mcpProviders,
           buildContext(false, nextVendorOptions),
         );
         if (!nextExtra) return { status: 'requires-recycle' };
