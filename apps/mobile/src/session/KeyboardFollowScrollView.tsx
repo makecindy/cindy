@@ -22,7 +22,9 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
   bridge: ComposerPullThroughBridge;
   ref?: Ref<ScrollViewInstance>;
 }) {
-  const { height, settled, followsLatest, bottomAligned, emptyBelow, contentTop, coveredHeight } = keyboard;
+  const {
+    height, settled, followsLatest, questionStopTime, bottomAligned, emptyBelow, contentTop, coveredHeight,
+  } = keyboard;
   const scrollRef = useAnimatedRef<ScrollViewInstance>();
   const contentRef = useAnimatedRef<ViewInstance>();
   const offset = useScrollOffset(scrollRef);
@@ -175,6 +177,17 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
       } else if (!dragging.value) {
         lift.value = left;
       }
+    },
+  );
+
+  useAnimatedReaction(
+    () => questionStopTime.value,
+    (now, before) => {
+      if (before === null || now === before || dragging.value) return;
+      followsLatest.value = false;
+      liftLimit.value = 0;
+      takeOverAt.value = null;
+      lift.value = 0;
     },
   );
 

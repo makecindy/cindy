@@ -3255,6 +3255,7 @@ export function MessageRenderer(incomingProps: {
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
       tailFollowerRef.current?.reset();
+      if (chatKeyboard) chatKeyboard.questionStopTime.value = Date.now();
       if (decision.targetIndex !== null) {
         const desiredViewportOffset = topOverlayInset + DEFAULT_TURN_TOP_PADDING_PX;
         const targetItem = currentItems[decision.targetIndex];

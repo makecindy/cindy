@@ -23,6 +23,7 @@ export interface ChatKeyboardFollow {
   height: KeyboardHeight;
   settled: Readonly<Pick<SharedValue<boolean>, 'value'>>;
   followsLatest: SharedValue<boolean>;
+  questionStopTime: SharedValue<number>;
   bottomAligned: SharedValue<boolean>;
   emptyBelow: SharedValue<number>;
   contentTop: AnimatedRef<ViewInstance>;
@@ -76,12 +77,14 @@ export function useAndroidKeyboard(enabled: boolean, bottomInset: number) {
 function useAndroidChatKeyboardFollow(enabled: boolean, bottomInset: number): ChatKeyboardFollow {
   const { height, settled } = useAndroidKeyboard(enabled, bottomInset);
   const followsLatest = useSharedValue(true);
+  const questionStopTime = useSharedValue(0);
   const bottomAligned = useSharedValue(true);
   const emptyBelow = useSharedValue(0);
   const contentTop = useAnimatedRef<ViewInstance>();
   const coveredHeight = useRef(0);
-  return useMemo(() => ({ height, settled, followsLatest, bottomAligned, emptyBelow, contentTop, coveredHeight }),
-    [height, settled, followsLatest, bottomAligned, emptyBelow, contentTop]);
+  return useMemo(() => ({
+    height, settled, followsLatest, questionStopTime, bottomAligned, emptyBelow, contentTop, coveredHeight,
+  }), [height, settled, followsLatest, questionStopTime, bottomAligned, emptyBelow, contentTop]);
 }
 
 export const useChatKeyboardFollow: (enabled: boolean, bottomInset: number) => ChatKeyboardFollow | null =

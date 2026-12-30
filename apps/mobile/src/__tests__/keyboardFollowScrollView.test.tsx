@@ -94,6 +94,7 @@ const shared = <T,>(value: T) => ({ value }) as never;
 let height: { value: number };
 let settled: { value: boolean };
 let followsLatest: { value: boolean };
+let questionStopTime: { value: number };
 let keyboard: ChatKeyboardFollow;
 let root: Root;
 let list: ScrollViewInstance | null;
@@ -132,6 +133,12 @@ function touch(event: 'BeginDrag' | 'MomentumEnd') {
   native.touch!({ eventName: event === 'BeginDrag' ? '1onScrollBeginDrag' : '1onMomentumScrollEnd' });
   if (JSON.stringify(now()) !== before) run();
 }
+function stopAtQuestion(y: number) {
+  questionStopTime.value += 1;
+  native.reactions[2]!.run();
+  native.command = y;
+  draw();
+}
 function measureSpaceBelow() {
   const source = readFileSync('src/session/MessageRenderer.tsx', 'utf8');
   const callback = source.match(/const measureSpaceBelowMessages = useCallback\((.*?), \[bottomAligned/s)![1]!;
@@ -169,14 +176,16 @@ beforeEach(() => {
   height = { value: 0 };
   settled = { value: false };
   followsLatest = { value: true };
+  questionStopTime = { value: 0 };
   const contentTop = Object.assign(() => undefined, { current: { kind: 'marker' } });
-  keyboard = { height, settled, followsLatest: followsLatest as never, bottomAligned: shared(true), emptyBelow: shared(0), contentTop: contentTop as never,
+  keyboard = { height, settled, followsLatest: followsLatest as never, questionStopTime: questionStopTime as never, bottomAligned: shared(true), emptyBelow: shared(0), contentTop: contentTop as never,
     coveredHeight: { current: 0 } };
   layouts.mockReset();
   root = createRoot(document.createElement('div'));
   act(() => root.render(<KeyboardFollowScrollView keyboard={keyboard} bridge={{} as never}
     ref={node => { list = node; }} contentContainerStyle={{ paddingTop: 60 }} onLayout={layouts} onScroll={layouts} />));
   native.reactions[0]!.run();
+  native.reactions[2]!.run();
   draw();
 });
 afterEach(() => { act(() => root.unmount()); vi.unstubAllGlobals(); });
@@ -350,6 +359,60 @@ it.each([['arrives', 500], ['is lost', 550]])('follows a finger that starts drag
   touch('MomentumEnd');
   takeOver();
   expect([native.margin, native.lift, lastRow()]).toEqual([300, 0, last]);
+});
+
+it.each([
+  ['before the keyboard rises', () => undefined],
+  ['while the keyboard rises', () => setKeyboard(120)],
+  ['as the keyboard stops', () => setKeyboard(300, true)],
+  ['before the list asks for its new position', () => { setKeyboard(300, true); frame(); }],
+  ['while the list waits for its new position', () => {
+    setKeyboard(300, true);
+    frame();
+    native.frames.splice(0).forEach(run => run());
+    expect(native.command).toBe(1500);
+  }],
+])('keeps a question in place when the list stops at it %s', (_name, reach) => {
+  native.offset = 1200;
+  reach();
+  stopAtQuestion(1190);
+  const question = () => 1210 - native.offset - native.lift;
+  expect(question()).toBe(20);
+  setKeyboard(300, true);
+  for (let count = 0; count < 8; count += 1) {
+    frame();
+    expect(question()).toBe(20);
+  }
+  expect([native.margin, native.offset, native.lift, native.frames]).toEqual([300, 1190, 0, []]);
+  setKeyboard(0);
+  expect([native.margin, native.offset, native.lift]).toEqual([0, 1190, 0]);
+});
+
+it.each([['rises', () => setKeyboard(200), 200], ['has stopped', () => { setKeyboard(300, true); frame(); }, 300]])(
+  'does not pull the messages back when a finger moves away from the latest while the keyboard %s', (_name, reach, raised) => {
+    native.offset = 1200;
+    reach();
+    touch('BeginDrag');
+    scrollNative(1150);
+    followsLatest.value = false;
+    questionStopTime.value += 1;
+    native.reactions[2]!.run();
+    frame();
+    expect([native.offset, native.lift, lastRow()]).toEqual([1150, raised, 850 - raised]);
+    setKeyboard(300, true);
+    touch('MomentumEnd');
+    takeOver();
+    expect([native.margin, native.lift, lastRow()]).toEqual([300, 0, 550]);
+  });
+
+it('stays with the raised messages when steps are opened while the list takes over', () => {
+  native.offset = 1200;
+  setKeyboard(300, true);
+  frame();
+  followsLatest.value = false;
+  native.reactions[2]!.run();
+  takeOver();
+  expect([native.margin, native.offset, native.lift, lastRow()]).toEqual([300, 1500, 0, 500]);
 });
 
 it('takes over again after the phone was locked in the middle of a drag', () => {

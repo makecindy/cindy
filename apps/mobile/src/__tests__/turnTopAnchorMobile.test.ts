@@ -847,11 +847,12 @@ function productionHarness(options: {
   };
 
   const coveredHeight = ref(0);
+  const questionStopTime = { value: 0 };
 
   const environment: Record<string, any> = {
     ...scrollModel,
     Platform: { OS: 'android' },
-    chatKeyboard: { coveredHeight },
+    chatKeyboard: { coveredHeight, questionStopTime },
     keyboardCoverRef: ref(0),
     measureSpaceBelowMessages: vi.fn(),
     spacing,
@@ -1027,6 +1028,7 @@ function productionHarness(options: {
   return {
     callbacks,
     coveredHeight,
+    questionStopTime,
     bottomOverlayHeightRef,
     listBottomPaddingRef,
     listDataRef,
@@ -1118,6 +1120,19 @@ function productionHarness(options: {
       h.callbacks.handleContentSize(400, 1700);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index: 0, viewPosition: 0 }));
+    });
+
+    it('tells the keyboard about a stop at the question before the list scrolls there', () => {
+      const sizes = new Map([['u1', 48], ['a1', 200]]);
+      const stops: number[] = [];
+      const h = productionHarness({ viewportHeight: 800, sizes, scrollToIndexImpl: () => stops.push(h.questionStopTime.value) });
+      h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', 'Answer')];
+      h.callbacks.handleContentSize(400, 1200);
+      expect([h.questionStopTime.value, stops]).toEqual([0, []]);
+      sizes.set('a1', 900);
+      h.callbacks.handleContentSize(400, 1700);
+      expect(stops).toEqual([h.questionStopTime.value]);
+      expect(stops[0]).toBeGreaterThan(0);
     });
 
     it('stops at the reply when the open keyboard leaves no room below the question', () => {
