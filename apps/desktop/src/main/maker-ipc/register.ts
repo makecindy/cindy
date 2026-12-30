@@ -14388,26 +14388,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return engine ? pluginEngineHarnessName(engine) : null;
   };
 
-  function createBatchSettingsGuard(sessionId: string, expected: BatchPermissionGuard['expected']) {
+  function createBatchSettingsGuard(sessionId: string, expected: BatchPermissionGuard['expected'], operation: 'model' | 'permission') {
     return batchPermissionGuard(sessionId, expected, {
+      operation,
       owner: getActiveDataOwnerPushStamp,
       leased: id => sessionTurnLeaseTracker.isTurnActive(id),
       busy: id => isAppSessionBoundaryPending() || isSessionInTurn(id) || isSessionTurnPendingCompletion(id)
         || !!maker.getSession(id)?.isTurnRunning() || !!maker.getSession(id)?.listBackgroundTasks().length
         || hasPendingAgentInteractionForSession(id) || inputCoordinator.hasPendingQueuedWork(id)
         || !!agentSwitchPending.get(id),
-      validateCurrent: () => {
-        if (readModelGroupSessionBinding(sessionId, { repair: false })) {
-          throwIpcError('PRECONDITION_FAILED', 'Task model group binding changed before batch update');
-        }
-      },
     });
   }
 
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = {
     createBatchGuard(event, sessionId, expected) {
       assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
-      return createBatchSettingsGuard(sessionId, expected);
+      return createBatchSettingsGuard(sessionId, expected, 'model');
     },
     enableFailedSwitchWithdrawal: true,
     cancelPendingRemoteStart,
@@ -30265,7 +30261,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       if (!isDeviceLinkInvoke() && typeof mode === 'object') {
         const request = parseBatchPermissionRequest(sessionId, mode);
-        const guard = createBatchSettingsGuard(request.id, request.expected);
+        const guard = createBatchSettingsGuard(request.id, request.expected, 'permission');
         return commitSessionPermissionMode(request.id, request.mode, false, undefined, guard);
       }
       return handleSetSessionPermissionMode(sessionId, mode);

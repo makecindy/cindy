@@ -1657,6 +1657,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!localBusy || typeof mode !== 'object') return setSessionPermissionMode(sessionId, mode);
       const request = parseBatchPermissionRequest(sessionId, mode);
       const guard = batchPermissionGuard(request.id, request.expected, {
+        operation: 'permission',
         owner: getActiveDataOwnerPushStamp,
         busy: id => isAppSessionBoundaryPending() || localBusy(id) || !!pendingSwitches.get(id),
       });
@@ -1694,6 +1695,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         if (agentDeviceId) assertNoProviderGroupBinding(deps, sessionId);
         const batchGuard = typeof params.sessionId === 'string' && params.batchExpected
           ? batchPermissionGuard(params.sessionId, params.batchExpected, {
+              operation: 'model',
               owner: getActiveDataOwnerPushStamp,
               busy: id => isAppSessionBoundaryPending() || deps.inputQueue.isTurnRunning(id)
                 || deps.inputQueue.isTurnSettling(id)

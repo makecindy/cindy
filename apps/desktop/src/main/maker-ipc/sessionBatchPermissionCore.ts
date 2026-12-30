@@ -2,6 +2,7 @@ import type { BatchPermissionExpectation } from '../../shared/batchPermission.js
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { batchPermissionCheck } from '../localDb/batchPermissionCore.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { readModelGroupSessionBinding } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { hasSendToSessionLock, withSendToSessionLock } from './sendToSessionLock.js';
 import { isSessionPermissionMode } from './sessionPermissionModes.js';
@@ -10,7 +11,7 @@ interface BatchPermissionPorts {
   owner: () => DataOwnerPushStamp;
   busy: (id: string) => boolean;
   leased?: (id: string) => Promise<boolean>;
-  validateCurrent?: () => void;
+  operation: 'model' | 'permission';
 }
 
 function isExpectation(value: unknown): value is BatchPermissionExpectation {
@@ -55,8 +56,10 @@ export function batchPermissionGuard(id: string, expected: BatchPermissionExpect
     if (!snapshot?.client || !await snapshot.client.queryOne(sql, params)) {
       throwIpcError('PRECONDITION_FAILED', 'Task changed before batch update');
     }
-    ports.validateCurrent?.();
     assertIdle();
+    if (ports.operation === 'model' && readModelGroupSessionBinding(id, { repair: false })) {
+      throwIpcError('PRECONDITION_FAILED', 'Task model group binding changed before batch update');
+    }
   };
   return {
     expected,

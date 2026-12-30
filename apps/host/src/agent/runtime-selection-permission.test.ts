@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
+import { bindModelGroupSession, readModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.ts';
@@ -13,7 +16,7 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { createHostAgentHandoffPending } from './handoff-pending.ts';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
 
-test('给伙伴换模型时保留当前权限：对话权限真正变化时只通知一次名册刷新', async t => {
+async function setup(t: TestContext) {
   const ownerId = 'owner-permission';
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-permission-'));
   const profile = path.join(root, 'profile');
@@ -63,10 +66,37 @@ test('给伙伴换模型时保留当前权限：对话权限真正变化时只�
     readStoredSessionContextWindowBudget: async () => null,
     contextWindowBudgetChangesEffectiveWindow: () => false,
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null } as unknown as Parameters<typeof createHostRuntimeSelection>[0]['inputQueue'],
+    inputQueue: {
+      contextRecoveryRollover: () => null,
+      isTurnRunning: () => false, isTurnSettling: () => false, isTurnContinuationPending: () => false,
+      hasPendingQueuedWork: () => false, hasQueuedItems: () => false, isHeldForDesktop: () => false,
+    } as unknown as Parameters<typeof createHostRuntimeSelection>[0]['inputQueue'],
     log: quiet as never,
   });
+  return { selection, events, ownerStamp, database, root };
+}
 
+test('a new model group binding blocks Host batch switches but permits permission-only edits', async t => {
+  const { selection, database, root } = await setup(t);
+  const id = 'bound-task';
+  const profile = { agentKind: 'codex', providerId: 'local', model: 'demo', effort: 'high', fastMode: false } as const;
+  await database.drizzle.insert(sessions).values({
+    id, ...profile, title: 'Bound', permissionMode: 'ask', workingDir: root, createdAt: 1, updatedAt: 1,
+  });
+  const expected = { ...getActiveDataOwnerPushStamp(), ...profile, permissionMode: 'ask', activeTurnStartedAt: null } as const;
+  const group = { type: 'route', id: 'coding' } as const;
+  assert.equal(bindModelGroupSession(id, group, modelGroupCandidateKey(profile)), true);
+  await assert.rejects(selection.switchAgent({
+    sessionId: id, targetAgentKind: 'pi', model: 'next', providerId: 'local', batchExpected: expected,
+  }), { code: 'PRECONDITION_FAILED', message: /model group binding/ });
+  assert.equal(await selection.setPermissionMode(id, { mode: 'bypassPermissions', expected }, () => false), true);
+  assert.deepEqual(readModelGroupSessionBinding(id, { repair: false })?.selection, group);
+  const row = await database.queryOne('SELECT model, permission_mode, pending_model_choice FROM sessions WHERE id = ?', [id]);
+  assert.deepEqual(row, { model: 'demo', permission_mode: 'bypassPermissions', pending_model_choice: null });
+});
+
+test('给伙伴换模型时保留当前权限：对话权限真正变化时只通知一次名册刷新', async t => {
+  const { selection, events, ownerStamp, database } = await setup(t);
   await selection.setPermissionMode('chat', 'ask');
   await selection.setPermissionMode('chat', 'ask');
   assert.deepEqual(events.filter(event => event.type === 'plugin_push'), [{

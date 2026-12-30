@@ -4,6 +4,7 @@ import { Session, type AgentSessionHandle, type Maker } from '@cindy/maker-core'
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import type { DbClient } from '../../localDb/client/DbClient';
 import { tx } from '../../localDb/worker/opHandlers/tx';
+import * as modelGroups from '../../model-groups/sessionBindings';
 import { hasSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock';
 import { MAKER_INVOKE } from '../channels';
 import { createPendingAgentSwitchRegistry, registerMakerSessionAgentSwitchHandler, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler';
@@ -12,6 +13,7 @@ import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { batchPermissionGuard, parseBatchPermissionRequest } from '../sessionBatchPermissionCore';
 import { commitSessionPermissionModeWith } from '../sessionPermissionSettings';
 
+const binding = { selection: { type: 'route', id: 'coding' }, pickedKey: 'demo', at: 1 } as const;
 const expected = {
   dataOwnerId: 'owner', ownerGeneration: 1, agentKind: 'codex', model: 'demo', providerId: null,
   permissionMode: 'ask', effort: 'high', fastMode: false, activeTurnStartedAt: 10,
@@ -45,6 +47,7 @@ describe('idle-only batch permission commit', () => {
     setCurrentDbClient(client, 'owner');
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     clearCurrentDbClient(client);
     db.close();
   });
@@ -60,7 +63,7 @@ describe('idle-only batch permission commit', () => {
   function fixture(session?: Session) {
     const busy = vi.fn(() => session?.isTurnRunning() ?? false);
     const leased = vi.fn(async () => false);
-    const guard = batchPermissionGuard('task', expected, { owner: () => expected, busy, leased });
+    const guard = batchPermissionGuard('task', expected, { operation: 'permission', owner: () => expected, busy, leased });
     const setPermissionMode = vi.fn(async (_mode: string, check?: () => void) => { check?.(); });
     const live = session ?? { permissionModeState: { mode: 'ask' }, setPermissionMode };
     const patched = vi.fn();
@@ -137,17 +140,12 @@ describe('idle-only batch permission commit', () => {
     expect(task.stored()).toBe('ask');
   });
 
-  it('rechecks a model-group binding under the batch lock', async () => {
+  it('allows permission-only edits without consulting or changing the model group', async () => {
+    const readBinding = vi.spyOn(modelGroups, 'readModelGroupSessionBinding').mockReturnValue(binding);
     const task = fixture();
-    const validateCurrent = vi.fn(() => { throw new Error('model group binding changed'); });
-    const guarded = batchPermissionGuard('task', expected, {
-      owner: () => expected,
-      busy: task.busy,
-      leased: task.leased,
-      validateCurrent,
-    });
-    await expect(guarded.run(async () => true)).rejects.toThrow('model group binding changed');
-    expect(validateCurrent).toHaveBeenCalledOnce();
+    await expect(task.commit()).resolves.toBe(true);
+    expect(task.stored()).toBe('bypassPermissions');
+    expect(readBinding).not.toHaveBeenCalled();
     expect(hasSendToSessionLock('task')).toBe(false);
   });
 
@@ -262,7 +260,12 @@ describe('idle-only batch permission commit', () => {
     expect(writePendingSwitch).not.toHaveBeenCalled();
   });
 
-  it.each(['running', 'changed', 'stale', 'paused', 'idle'] as const)('guards desktop batch switches through IPC when the task is %s', async state => {
+  it.each(['running', 'changed', 'stale', 'paused', 'bound', 'bound during switch', 'idle'] as const)('guards desktop batch switches through IPC when the task is %s', async state => {
+    let bound = state === 'bound';
+    const readBinding = vi.spyOn(modelGroups, 'readModelGroupSessionBinding').mockImplementation(id => {
+      expect(hasSendToSessionLock(id)).toBe(true);
+      return bound ? binding : null;
+    });
     const ipc = new IpcHarness();
     const store = testModelChoiceStore(() => 'owner');
     const pendingSwitches = createPendingAgentSwitchRegistry(store);
@@ -271,11 +274,12 @@ describe('idle-only batch permission commit', () => {
       pendingSwitches,
       withSessionLock: withSendToSessionLock,
       createBatchGuard: (_event, id, snapshot) => batchPermissionGuard(id, snapshot, {
-        owner: () => expected, busy: () => running || !!pendingSwitches.get(id),
+        operation: 'model', owner: () => expected, busy: () => running || !!pendingSwitches.get(id),
       }),
       getSessionRow: async (id: string) => {
         expect(hasSendToSessionLock(id)).toBe(true);
         if (state === 'running') running = true;
+        if (state === 'bound during switch') bound = true;
         if (state === 'changed') db.exec("UPDATE sessions SET model = 'newer'");
         return { id, ...expected, status: 'active', agentDeviceId: null, remoteHostId: null, sdkSessionId: null, orcaRole: null };
       },
@@ -294,7 +298,11 @@ describe('idle-only batch permission commit', () => {
       expect((await store.read('task'))?.choice.kind).toBe('manual');
     } else {
       await expect(result).rejects.toMatchObject({ code: state === 'running' ? 'SESSION_RUNNING' : 'PRECONDITION_FAILED' });
-      if (state === 'stale' || state === 'paused') expect(takeover).not.toHaveBeenCalled();
+      if (state === 'stale' || state === 'paused' || state === 'bound') expect(takeover).not.toHaveBeenCalled();
+      if (bound) {
+        expect(readBinding).toHaveBeenCalledWith('task', { repair: false });
+        expect(hasSendToSessionLock('task')).toBe(false);
+      }
       expect(pendingSwitches.get('task')).toBeUndefined();
       expect(await store.read('task')).toBeNull();
     }
