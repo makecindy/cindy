@@ -987,7 +987,7 @@ it('keeps a device id superseded for sharing a transport key known through the w
   await vi.waitFor(() => expect(socket.knowsPeer('b-controller')).toBe(true));
   expect([socket.supports('b-controller'), socket.knowsPeer('c-controller-renamed'), socket.certificateFor('b-controller')]).toEqual([false, true, undefined]);
 });
-it('reconnects an official worker with the same credential after repeated HTTP upgrade refusals', async () => {
+it('reconnects an official worker with the same credential after repeated HTTP upgrade refusals and a live 4401', async () => {
   const f = await network(false);
   f.host.stop();
   const refusingRelay = new WebSocketServer({ host: '127.0.0.1', port: 0, verifyClient: () => false });
@@ -1030,6 +1030,12 @@ it('reconnects an official worker with the same credential after repeated HTTP u
   expect(attempts[3] - attempts[2]).toBeGreaterThanOrEqual(345);
   await expect(f.controller.openLink('a-host', openPayload), 'host reachable after restart').resolves.toMatchObject({ appVersion: 'test' });
   expect(await f.controller.invoke('a-host', { channel: 'test:echo', args: ['recovered'] })).toMatchObject({ ok: true, result: 'recovered' });
+  const issues: string[] = [];
+  host.onConnectionIssue(issue => { if (issue) issues.push(issue.kind); });
+  live.close(4401, 'access unavailable');
+  await vi.waitFor(() => expect(attempts).toHaveLength(5), { timeout: 3000 });
+  await host.waitUntilOnline(3000);
+  expect(issues).not.toContain('device-removed');
 });
 it('applies a member revocation immediately, rejects its cached restart and keeps another peer usable', async () => {
   const f = await network(false); serve(f.host);
@@ -1419,6 +1425,7 @@ it.each(['network-changed', 'send-errors', 'udp-blackhole'] as const)(
     const initialPort = (tA.dial as { udp: { port: number } }).udp.port;
     lan = new LanDiscovery({
       identity: owner,
+      peers: () => new Map(),
       networkId: bootstrap.networkId,
       port: initialPort,
       interfaceAddress: '127.0.0.1',

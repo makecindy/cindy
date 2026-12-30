@@ -29,7 +29,7 @@ import { CodexAgent } from '@cindy/maker-core/agents/codex';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { Maker, PiAgent } from '@cindy/maker-core';
 import { scanPiCustomizations } from '@cindy/maker-core/customization-scanner';
-import type { AgentDeps, AgentKind, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, ClaudeCommandGateAdapter, EngineKind, MakerDeps, MakerMemoryManager } from '@cindy/maker-core';
+import type { AgentDeps, AgentKind, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, ClaudeCommandGateAdapter, EngineKind, MakerDeps, MakerMemoryManager, Session } from '@cindy/maker-core';
 import { pluginEngineStartFastMode } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { installPluginEnginesCore } from '../../../desktop/src/main/maker-host/acpHostCore.js';
 import { getPluginHarnessRegistry } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
@@ -53,7 +53,7 @@ import { getHostOutboundPathSnapshotFor, resolveHostOutboundProxy } from '../out
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import { removeLegacyCodexAuthAlias } from '../../../desktop/src/main/maker-host/codex-auth-link.js';
 import { codexSharedAuthLinkUnavailableReason } from '../../../desktop/src/shared/codexAuthReason.js';
-import { commitHostCodexDisconnectBoundary, detachSuppressedLegacyCodexHardlink, readHostCodexDisconnectReason, readHostCodexInvalidation, readHostCodexRecoveryRequirement } from './codex-invalidation.js';
+import { commitHostCodexDisconnectBoundary, createHostCodexRecoveryVerifier, detachSuppressedLegacyCodexHardlink, finalizeHostCodexLoginRecoveryScope, readHostCodexDisconnectReason, readHostCodexInvalidation, readHostCodexRecoveryRequirement } from './codex-invalidation.js';
 import { createHostCodexSystemLogin, detectHostCodexCredentialScope, resolveHostSystemCodexAuthPath } from './codex-system-login.js';
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY, isAnthropicWireModel } from '../../../desktop/src/main/maker-host/claude-gateway-config.js';
 import { createPiAuthAdapter } from '../../../desktop/src/main/maker-host/pi-auth.js';
@@ -409,6 +409,15 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
   const systemAuthPath = systemLogin.systemAuthPath;
   let logoutOperation: Promise<void> | null = null;
   let logoutsStarted = 0;
+  let loginOperationsInFlight = 0;
+  const recoveryVerifier = createHostCodexRecoveryVerifier({
+    codexHome,
+    systemAuthPath,
+    isCurrent: current,
+    isProfileHeld,
+    loginInProgress: () => loginOperationsInFlight > 0 || Boolean(accounts?.isCodexAccountLoginActive?.('openai')),
+    logoutInProgress: () => logoutOperation !== null,
+  });
   const runLogout = async (accountService: NonNullable<typeof accounts>) => {
     try {
       accountService.cancelCodexAccountLogin('openai');
@@ -498,18 +507,34 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
       if (!accounts) throw new Error('Codex account service is unavailable');
       if (logoutOperation) await logoutOperation.catch(() => undefined);
       const logoutsAtStart = logoutsStarted;
+      loginOperationsInFlight += 1;
       try {
         const result = await accounts.loginCodexAccount('openai', current, undefined, {
           mode: options?.mode === 'device-code' ? 'device-code' : 'browser', onProgress: options?.onProgress,
         });
         if (!result.ok || !current()) return { authenticated: false, errorReason: result.reason ?? 'owner_changed' };
         if (logoutsStarted !== logoutsAtStart) return { authenticated: false, errorReason: 'login_cancelled' };
+        const invalidated = readHostCodexInvalidation(codexHome, systemAuthPath);
+        if (invalidated) {
+          result.rollbackCredentials?.();
+          return { authenticated: false, errorReason: invalidated.reason, credentialScope: invalidated.credentialScope };
+        }
+        if (!finalizeHostCodexLoginRecoveryScope(codexHome, systemAuthPath)) {
+          result.rollbackCredentials?.();
+          return { authenticated: false, errorReason: 'login_finalize_error:failed_to_persist_auth_boundary' };
+        }
         try { bindNativeProviderAuth('openai', { instanceIsolated: true }); }
         catch (error) { result.rollbackCredentials?.(); throw error; }
         if (current()) await systemLogin.reconcileAfterLogin();
         if (current()) await native?.afterLogin?.();
-        return accounts.codexAccountState('openai');
-      } finally { if (current()) native?.onAuthBoundary?.(); }
+        const state = accounts.codexAccountState('openai');
+        if (!state.authenticated) return state;
+        const recovery = readHostCodexRecoveryRequirement(codexHome, systemAuthPath);
+        return recovery ? { ...state, recoveryRequiredReason: recovery.reason, credentialScope: recovery.credentialScope } : state;
+      } finally {
+        loginOperationsInFlight -= 1;
+        if (current()) native?.onAuthBoundary?.();
+      }
     },
     cancelLogin() { accounts?.cancelCodexAccountLogin('openai'); },
     async logout() {
@@ -553,13 +578,15 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
       return { CODEX_HOME: codexHome, ...(gateway?.credential ? { XDT_CODEX_API_KEY: gateway.credential } : {}) };
     },
   });
-  return adapter;
+  return Object.assign(adapter, {
+    verifyRecoveryWithAccountRpc: <T>(read: () => Promise<T>) => recoveryVerifier.verifyRecoveryWithAccountRpc(read),
+  });
 }
 
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
   options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory' | 'providerGroupDevices' | 'readProviderGroupBinding'> & {
-    checkTurnProvider?: ReturnType<typeof createTurnProviderCheck>;
+    checkTurnProvider?: (session: Session) => Promise<void>;
     modelContext?: Pick<ReturnType<typeof createHostModelContext>, 'getSelectableCatalog' | 'resolveContextProviderId'>;
   },
 ) {
@@ -681,6 +708,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const modelContext = options.codexRuntime?.modelContext ?? createHostModelContext({
     readGatewayKey: () => options.gateway?.credential || null, hasCodexOAuthLogin: () => false,
     codexAccountState: id => options.providerConfig.codexAccounts.codexAccountState(id),
+    projectCatalog: config.piGoogleAiUltra?.projectCatalog,
   });
   const startOptions = createHostStartOptions({
     onWorktreeChanged: options.onWorktreeChanged,
@@ -730,7 +758,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getCatalog: modelContext.getSelectableCatalog, resolveContextProviderId: modelContext.resolveContextProviderId,
     getCodexHome: () => path.join(options.userDataDir, 'codex-home'), getCodexBinaryPath: () => codexBinaryPath,
   }) : null;
-  const piModelResolvers = createPiModelResolvers({ getCatalog: getActiveCatalog, resolveContextProviderId: resolveModelContextProviderId });
+  const piModelResolvers = createPiModelResolvers({ getCatalog: () => config.piGoogleAiUltra?.projectCatalog(getActiveCatalog()) ?? getActiveCatalog(), resolveContextProviderId: resolveModelContextProviderId });
   const commandConcurrencyGate = createCommandConcurrencyGate({
     readMaxConcurrent: () => {
       const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
@@ -892,13 +920,15 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     claudeProxy, providerConfig: config,
     ensureSharedGlobalSkills: () => options.sharedGlobalSkills?.ensureSharedGlobalSkills() ?? Promise.resolve(),
   });
+  const resolvePiNativeProviders = config.piGoogleAiUltra?.wrapProviders(piNativeProviders.resolvePiNativeProviders)
+    ?? piNativeProviders.resolvePiNativeProviders;
   const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const pi = options.piBinaryPath
     ? new PiAgent(explicitPorts<AgentDeps>({
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_CODEX_READS,
         ...PORTS_ONLY_CLAUDE_AND_CODEX_READ,
-        auth: withServicePath(piAuth, options.servicePath),
+        auth: withServicePath(config.piGoogleAiUltra?.wrapAuth(piAuth) ?? piAuth, options.servicePath),
         getLocalPiHttpsProxy: async env => hasProxyEnvConfig(env)
           ? undefined
           : ensureCliProxyBridge(resolveHostOutboundProxy),
@@ -943,7 +973,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           : path.join(options.userDataDir, 'pi-native-compat-overrides.json'),
         resolvePiNativeCompatOverride: (providerId, modelId, routeKey) =>
           piNativeCompatOverrides.readPiNativeCompatOverride(providerId, modelId, routeKey),
-        resolvePiNativeProviders: (ctx) => piNativeProviders.resolvePiNativeProviders(ctx),
+        resolvePiNativeProviders: (ctx) => resolvePiNativeProviders(ctx),
         isNativeProviderSourceConnected: piNativeProviders.subscriptionSourceConnected,
         spawnPiSubagentRunner: (request) => spawnHostPiSubagentRunner(request),
         resolvePiManagedPackageResources: piPackages.deps.resolvePiManagedPackageResources,
@@ -1011,10 +1041,11 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const capabilitiesByAgent = Object.fromEntries(
     Object.entries(agents).map(([kind, instance]) => [kind, instance.capabilities]),
   );
-  const checkTurnProvider = createTurnProviderCheck({
+  const checkSelectedProvider = createTurnProviderCheck({
     listProviderViews: options.providerConfig.currentViews,
     isGroupTask: options.isProviderGroupTask ?? (() => false),
   });
+  const checkTurnProvider = config.piGoogleAiUltra?.guardTurn(checkSelectedProvider, () => maker) ?? checkSelectedProvider;
   const deviceStarter = options.deviceLink && (options.providerGroupDevices?.guardStarter ?? (starter => starter))(createHostScheduleAgentStarter({
     link: options.deviceLink,
     readProviderGroupBinding: options.readProviderGroupBinding,
@@ -1036,6 +1067,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     codexPath: codexBinaryPath,
     mcpProviders,
     prepareMcpBridge: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
+    ...(options.makerMemory ? { makerMemory: () => options.makerMemory } : {}),
+    ...(options.sharedModels.canInheritProjectMemory ? { canInheritProjectMemory: options.sharedModels.canInheritProjectMemory } : {}),
+    ...(options.sharedModels.credentialConsentSkipped ? { skipCredentialConsent: options.sharedModels.credentialConsentSkipped } : {}),
     managedSkills: options.getManagedSkills,
     disabledSkillPaths: readRuntimeDisabledSkillPaths,
     ghostRoster: options.getGhostRosterPrompt,
@@ -1214,6 +1248,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     }
   };
   return { getRipgrepBinaryPath: runtimeConfigs.getRipgrepBinaryPath, maker, agent, codex, pi, checkTurnProvider, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
+    verifyCodexRecoveryWithAccountRpc: codexAuth.verifyRecoveryWithAccountRpc,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
     codexCustomProviderHostChange: codexDeferred.customProviderHostChange,
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,

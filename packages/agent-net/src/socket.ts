@@ -5,7 +5,6 @@ import type { PortableSocketOptions, SocketClient, SocketUplink } from './socket
 import { isUsableIpv6Candidate, type TransportOptions } from './types.js';
 import { createCoreTransport } from './transport.js';
 import { LanDiscovery } from './lan.js';
-import { BonjourDiscovery } from './bonjour.js';
 import os from 'node:os';
 import type { KeyObject } from 'node:crypto';
 import { NativeTransport } from './nativeTransport.js';
@@ -126,15 +125,8 @@ export class AgentNetSocket extends PortableSocket {
           webrtcRuntime: options.webrtcRuntime, webrtcRole: options.webrtcRole,
         });
       },
-      createDiscovery: request => {
-        const lan = new LanDiscovery({ ...request, identity: options.client.identity, interfaceAddress: options.bindAddress });
-        const bonjour = new BonjourDiscovery(lan, request.port);
-        return {
-          start() { lan.start(); bonjour.start(); },
-          updatePort(port: number) { lan.updatePort(port); bonjour.updatePort(port); },
-          close() { lan.close(); bonjour.close(); },
-        };
-      },
+      createDiscovery: request => new LanDiscovery({ ...request, identity: options.client.identity,
+        interfaceAddress: options.bindAddress, bonjour: true }),
     };
     if (options.scoped === true && options.udp === false && options.lanDiscovery === false && !options.native && !options.webrtcRuntime) {
       relayOnlyBindings.add(bindings);

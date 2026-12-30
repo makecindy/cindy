@@ -131,7 +131,8 @@ export function wireProfileModels(ports: ProfileModelsServices) {
     providerCatalog: {
       listPresets: () => getActiveCatalog().presets ?? [],
       getModelRegistry: () => getActiveCatalog().modelRegistry,
-      scanLocalCli: () => scanHostLocalCli(hostCindyCodexHome(ports.profileDir)),
+      scanLocalCli: includeLocalPi => scanHostLocalCli(hostCindyCodexHome(ports.profileDir),
+        includeLocalPi && ports.providerConfig?.piGoogleAiUltra.hasLocalLogin()),
       getPendingClaudeStartupProbe: () => !ports.inputQueue.isHeldForDesktop() && ports.claudeStartupProbe?.owner === activeOwnerScopeKey()
         ? ports.claudeStartupProbe.done : undefined,
     },

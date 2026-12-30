@@ -2464,6 +2464,44 @@ describe('maker SEND transaction', () => {
     expect(pluginContinue.autoReviewUserText).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
   });
 
+  it('gives a queued Worker the latest Lead authorization instead of the one it kept in memory', async () => {
+    const limit = 'Run node --test once.';
+    const grant = 'That limit covered the last round only; run node --check once.';
+    const queuedHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [
+        {
+          clientId: 'lead-1',
+          role: 'user',
+          createdAt: 1,
+          content: limit,
+          agentMeta: { delivery: 'turn', autoReviewUserText: limit },
+        },
+        {
+          clientId: 'lead-2',
+          role: 'user',
+          createdAt: 2,
+          content: grant,
+          agentMeta: { delivery: 'turn', autoReviewUserText: grant },
+        },
+      ]),
+    });
+    await createMakerSendTransaction(queuedHarness.deps).sendToAgentAccepted(
+      'session-1',
+      'Check the syntax now.',
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    const sendOpts = vi.mocked(queuedHarness.session.send).mock.calls[0]?.[1];
+    expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+    expect(appendAutoReviewUserIntent(limit, 'Check the syntax now.', sendOpts)).toEqual({
+      earlierUserMessages: [limit],
+      currentUserMessage: grant,
+    });
+  });
+
   it('preserves prior verified owner intent across startupContinueQueuedItem and subsequent scheduled follow-ups', async () => {
     const initialHistory: AutoReviewHistoryMessage[] = [
       {
@@ -4945,6 +4983,48 @@ describe('maker SEND transaction', () => {
       accepted: false,
     });
     expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts and cleans direct OSS materializations when signal aborts during materialization before persistence', async () => {
+    const controller = new AbortController();
+    const cleanupBeforeAcceptance = vi.fn(async () => {});
+    const materializeDirectSendOssAttachments = vi.fn(async () => {
+      controller.abort();
+      return {
+        message: { type: 'user', content: 'materialized' },
+        sendOpts: undefined,
+        cleanupBeforeAcceptance,
+      };
+    });
+    const session = createSession();
+    const { deps } = createDeps({
+      getSession: vi.fn(() => session),
+      materializeDirectSendOssAttachments,
+    });
+    const transaction = createMakerSendTransaction(deps);
+
+    await expect(
+      transaction.sendToAgentAccepted(
+        'session-1',
+        { type: 'user', content: 'hello' },
+        undefined,
+        {
+          signal: controller.signal,
+          persistUserMessage: {
+            clientId: 'client-oss-abort',
+            content: 'hello',
+          },
+        },
+      ),
+    ).resolves.toMatchObject({
+      accepted: false,
+      reason: 'cancelled-before-dispatch',
+    });
+
+    expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
+    expect(deps.prepareSendUserMessage).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(session.send).not.toHaveBeenCalled();
   });
 
   it('preserves local media when onAccepted persisted the row before a late abort returns accepted=false', async () => {

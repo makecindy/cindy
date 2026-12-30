@@ -14,6 +14,8 @@ export default {
   },
   notCovered: 'PDF/Drawio previews and real network; actual group layout and native input use synthetic host data. Short-main read checks supply a focused-host signal to the hidden Electron window.',
   cases: {
+    'thread-focus-return': { about: 'A completed sidebar jump does not replay when returning to a long topic',
+      viewport: { width: 500, height: 720 }, data: { ...thread, threadPanel: true, threadFocusReturn: true } },
     'unread-backlog': { about: 'Open at message 201 of 1200, continue reading, then skip directly to the latest',
       data: { ...thread, messages: 1200, entryReadSequence: '200', unreadBacklog: true } },
     'read-elsewhere': { about: 'Keep the same page when another client reads the whole backlog while away',
@@ -50,6 +52,25 @@ export default {
     }
   },
   async check(page, ui) {
+    if (ui.data.threadFocusReturn) {
+      const viewport = page.locator('[data-group-mention-viewport]');
+      const distance = () => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+      await page.locator('[data-bot-group-message-id="reply-4"] [data-group-locate-highlight]:not([hidden])').waitFor();
+      assert.ok(await distance() > 500);
+      await viewport.hover();
+      await page.mouse.wheel(0, 10000);
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-group-mention-viewport]');
+        return el && el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
+      });
+      await page.getByTestId('leave-group').evaluate(el => el.click());
+      await page.getByTestId('return-group').click();
+      await page.locator('[data-bot-group-message-id]').first().waitFor();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await ui.capture('return-to-topic');
+      assert.ok(await distance() <= 1, 'returning should show the latest reply');
+      return;
+    }
     if (ui.data.shortMainRead) return checkShortMainRead(page, ui);
     if (ui.data.processDisclosure) return checkProcessDisclosure(page, ui);
     const timeline = page.getByTestId('bot-group-timeline');

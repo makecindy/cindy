@@ -1275,6 +1275,97 @@ describe('Ghost plugin detail sections', () => {
     expect(onUse).toHaveBeenCalledTimes(1);
   });
 
+  it('renders both chat and panel toggle buttons when a plugin declares command and tab panel', () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const onUse = vi.fn();
+    const onTogglePanel = vi.fn();
+    const view = render(
+      <GhostPluginDetailView
+        ghost={null}
+        detail={{ ...detail, canUse: true, tabPanel: true }}
+        panelStatus={null}
+        onBack={vi.fn()}
+        onToggle={vi.fn()}
+        onUse={onUse}
+        onTogglePanel={onTogglePanel}
+        panelOpen={false}
+        onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()}
+        onUninstall={vi.fn()}
+        toggleDisabled={false}
+      />,
+    );
+
+    const chat = screen.getByRole('button', { name: 'settings.ghosts.detail.chatAction' });
+    const openPanel = screen.getByRole('button', { name: 'settings.ghosts.detail.openPanelAction' });
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.useAction' })).toBeNull();
+    fireEvent.click(chat);
+    fireEvent.click(openPanel);
+    expect(onUse).toHaveBeenCalledTimes(1);
+    expect(onTogglePanel).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      <GhostPluginDetailView
+        ghost={null}
+        detail={{ ...detail, canUse: true, tabPanel: true }}
+        panelStatus={null}
+        onBack={vi.fn()}
+        onToggle={vi.fn()}
+        onUse={onUse}
+        onTogglePanel={onTogglePanel}
+        panelOpen
+        onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()}
+        onUninstall={vi.fn()}
+        toggleDisabled={false}
+      />,
+    );
+
+    const closePanel = screen.getByRole('button', { name: 'settings.ghosts.detail.closePanelAction' });
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.openPanelAction' })).toBeNull();
+    fireEvent.click(closePanel);
+    expect(onTogglePanel).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders only the panel toggle button for a tab-panel plugin without a command', () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const onTogglePanel = vi.fn();
+    render(
+      <GhostPluginDetailView
+        ghost={null}
+        detail={{ ...detail, canUse: false, tabPanel: true }}
+        panelStatus={null}
+        onBack={vi.fn()}
+        onToggle={vi.fn()}
+        onUse={vi.fn()}
+        onTogglePanel={onTogglePanel}
+        panelOpen={false}
+        onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()}
+        onUninstall={vi.fn()}
+        toggleDisabled={false}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.chatAction' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.openPanelAction' }));
+    expect(onTogglePanel).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])('keeps the stale OAuth scope badge visible with authorization expired = %s', expired => {
     vi.stubGlobal(
       'ResizeObserver',
@@ -1323,6 +1414,16 @@ describe('Ghost plugin detail sections', () => {
     expect(header.queryByText('settings.ghosts.page.oauthAuthorizationExpired') !== null).toBe(expired);
     expect(header.queryByText('settings.ghosts.page.oauthReconnectSuggestedInSource') !== null).toBe(!expired);
     expect(configuration.getByTestId('ghost-settings-webview')).toBeTruthy();
+  });
+
+  it.each([true, false])('names the computer in the header of an enabled remote plugin (enabled: %s)', enabled => {
+    const ghost = { manifest: { schemaVersion: 2, id: 'jira', name: 'Jira', version: '1.0.0', kind: 'chip', entry: 'main.js' },
+      dir: '', enabled, approval: { state: 'approved', revision: 'rev-1' }, oauthReauthorizationSuggested: {} } as unknown as InstalledGhost;
+    render(<GhostPluginDetailView remote remoteAccountNotice="Reconnect on Study Mac" ghost={ghost} detail={toGhostPluginDetail(ghost)}
+      panelStatus={null} onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()} onUpdateFromFile={vi.fn()}
+      onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(screen.queryByText('Reconnect on Study Mac') !== null).toBe(enabled);
+    expect(screen.queryByText('settings.ghosts.page.oauthReconnectSuggested')).toBeNull();
   });
 
   it('keeps the detail surface on one centered content grid', () => {

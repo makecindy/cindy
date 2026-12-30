@@ -758,6 +758,18 @@ describe('remote plugin management receipt lifetime', () => {
 });
 
 describe('remote plugin management receipt boundaries', () => {
+  it('adds only the reconnect location to the snapshot sent to another computer', async () => {
+    const f = fixture();
+    const plain = await f.invoke('snapshot', {}) as unknown as { ghosts: InstalledGhost[] };
+    f.deps.reconnectSuggestion = ghost => ghost.namespace === null ? {} : { sourcePluginName: 'Private source' };
+    expect(await f.invoke('snapshot', {})).toEqual({ ...plain, ghosts: [
+      { ...plain.ghosts[0], accountReconnect: 'here' }, { ...plain.ghosts[1], accountReconnect: 'source' },
+    ] });
+    f.deps.reconnectSuggestion = ghost => { if (ghost.namespace === null) throw new Error('unreadable'); return {}; };
+    expect(await f.invoke('snapshot', {})).toEqual({ ...plain, ghosts: [
+      plain.ghosts[0], { ...plain.ghosts[1], accountReconnect: 'here' },
+    ] });
+  });
   it('binds preference reads and writes to the physical instance, approval and live controller', async () => {
     const f = fixture();
     const read = vi.fn(() => ({ revision: 'a'.repeat(64), configurationRefs: [] }));

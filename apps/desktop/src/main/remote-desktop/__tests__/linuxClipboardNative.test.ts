@@ -23,6 +23,7 @@ vi.mock('node:util', () => ({ promisify: () => h.exec }));
 vi.mock('node:fs', () => ({ accessSync: vi.fn(), constants: { X_OK: 1 } }));
 import {
   readLinuxClipboardSnapshot,
+  releaseLinuxClipboard,
   stopLinuxClipboardWriter,
   supportsLinuxClipboard,
   writeLinuxClipboard,
@@ -104,6 +105,29 @@ it('lets a local copy write and read back without the remote lock probe', async 
     text: 'link',
   });
   expect(h.unlocked).not.toHaveBeenCalled();
+});
+it('releases only content Cindy still owns', async () => {
+  const own = async () => {
+    const stdout = new EventEmitter();
+    const child = Object.assign(new EventEmitter(), {
+      stdout,
+      stderr: { resume: vi.fn() },
+      stdin: { on: vi.fn(), write: vi.fn(() => stdout.emit('data', Buffer.from('ready\n'))) },
+      kill: vi.fn(),
+    });
+    child.kill.mockImplementation(() => child.emit('exit'));
+    h.spawn.mockReturnValue(child);
+    await writeLinuxClipboard({ text: 'synced' }, () => true);
+    return child;
+  };
+  const replaced = await own();
+  replaced.emit('exit');
+  await expect(releaseLinuxClipboard()).resolves.toBe(false);
+  expect(replaced.kill).not.toHaveBeenCalled();
+  const current = await own();
+  await expect(releaseLinuxClipboard()).resolves.toBe(true);
+  expect(current.kill).toHaveBeenCalledOnce();
+  await expect(releaseLinuxClipboard()).resolves.toBe(false);
 });
 afterEach(() => {
   vi.unstubAllEnvs();
