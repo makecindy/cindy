@@ -597,7 +597,10 @@ function createServiceInvoke(deps) {
             },
             getPending: () => deps.interactions.getPending?.(requestId),
         });
-        const accepted = deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, requestId, rawDecision);
+        const accepted = await deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, requestId, rawDecision, {
+            trustedLocalRenderer: context.trustedNativeClient === true,
+            remote: Boolean(getDeviceLinkInvokeContext()),
+        });
         return { status: accepted ? 200 : 404, body: { ok: accepted, accepted } };
     }
     if (url.pathname === '/api/input/projection') {
