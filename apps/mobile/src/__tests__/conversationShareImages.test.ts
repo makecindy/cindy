@@ -768,3 +768,241 @@ it("redacts resolved component content before either capture path renders it", (
   expect(html).toContain("配置");
   expect(text).toContain("配置");
 });
+
+it("exports tables, steps, repeats, badges, responsive layouts and control nodes while omitting hidden or collapsed branches", () => {
+  const narrow = { op: "lt", args: [{ ref: "$width" }, 600] };
+  const wide = { op: "if", args: [narrow, false, true] };
+  const ops = [
+    {
+      id: "costs",
+      kind: "table",
+      props: {
+        label: "各季度费用",
+        columns: [
+          { key: "q", label: "季度" },
+          { key: "v", label: "金额" },
+        ],
+        rows: [
+          { q: "一季度", v: "1200元" },
+          { q: "二季度", v: "3400元" },
+        ],
+      },
+    },
+    {
+      id: "approval",
+      kind: "steps",
+      props: {
+        label: "审批进度",
+        items: [
+          { label: "提交申请", status: "done" },
+          { label: "财务复核", status: "current" },
+          { label: "经理驳回", status: "failed", detail: "缺少发票" },
+        ],
+      },
+    },
+    {
+      id: "todos",
+      kind: "repeat",
+      props: {
+        label: "待办",
+        as: "item",
+        items: [
+          { n: "订酒店", s: "未完成" },
+          { n: "买车票", s: "已买" },
+        ],
+      },
+    },
+    { id: "todoName", kind: "text", parent: "todos", props: { text: { ref: "item.n" } } },
+    { id: "todoStatus", kind: "badge", parent: "todos", props: { value: { ref: "item.s" } } },
+    { id: "hiddenBox", kind: "stack", props: { hidden: true } },
+    { id: "hiddenNote", kind: "text", parent: "hiddenBox", props: { text: "先别告诉客户的底价" } },
+    { id: "wideOnly", kind: "text", props: { text: "宽屏版内容", hidden: narrow } },
+    { id: "mobileOnly", kind: "text", props: { text: "手机版内容", hidden: wide } },
+    { id: "collapsed", kind: "details", props: { label: "更多说明", default: false } },
+    { id: "collapsedBody", kind: "text", parent: "collapsed", props: { text: "折叠详情内容" } },
+    { id: "switcher", kind: "tabs" },
+    { id: "tabA", kind: "stack", parent: "switcher", props: { label: "页签甲" } },
+    { id: "tabB", kind: "stack", parent: "switcher", props: { label: "页签乙" } },
+    { id: "tabAText", kind: "text", parent: "tabA", props: { text: "已选中页内容" } },
+    { id: "tabBText", kind: "text", parent: "tabB", props: { text: "未选中页内容" } },
+    { id: "plain", kind: "text", props: { text: "普通文字" } },
+    { id: "summary", kind: "stat", props: { label: "合计", value: 4600 } },
+    {
+      id: "trend",
+      kind: "chart",
+      props: { label: "走势", variant: "bar", data: [{ label: "甲项", value: 7 }] },
+    },
+  ];
+  const body =
+    "```cindy-ui\n" +
+    ops
+      .map((node, index) =>
+        JSON.stringify({ version: 1, seq: index + 1, op: "create", ...node }),
+      )
+      .join("\n") +
+    "\n```";
+  const messages = [{ clientId: "rich-components", kind: "assistant" as const, body }];
+  const colors = {
+    background: lightColors.surface,
+    border: lightColors.border,
+    codeSurface: lightColors.chatCodeSurface,
+    inlineCode: lightColors.chatInlineCodeText,
+    surfaceChip: lightColors.surfaceChip,
+    surfaceElevated: lightColors.surfaceElevated,
+    textPrimary: lightColors.textPrimary,
+    textSecondary: lightColors.textSecondary,
+    textTertiary: lightColors.textTertiary,
+    syntax: {},
+  };
+  const html = buildConversationShareHtml({
+    allShareableIds: ["rich-components"],
+    colors,
+    contentWidth: 390,
+    selectedMessages: messages,
+  });
+  const svg = buildConversationShareSvgLayout({
+    allShareableIds: ["rich-components"],
+    colors,
+    width: 390,
+    messages,
+  })
+    .bubbles.flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+    .join("");
+  const expected = [
+    "一季度",
+    "1200元",
+    "二季度",
+    "3400元",
+    "提交申请",
+    "财务复核",
+    "经理驳回",
+    "缺少发票",
+    "订酒店",
+    "买车票",
+    "未完成",
+    "已买",
+    "手机版内容",
+    "已选中页内容",
+    "普通文字",
+    "合计",
+    "4,600",
+    "走势",
+    "甲项",
+  ];
+  const forbidden = [
+    "先别告诉客户的底价",
+    "宽屏版内容",
+    "折叠详情内容",
+    "未选中页内容",
+  ];
+  for (const output of [html, svg]) {
+    for (const token of expected) expect(output).toContain(token);
+    for (const token of forbidden) expect(output).not.toContain(token);
+  }
+  const wideHtml = buildConversationShareHtml({
+    allShareableIds: ["rich-components"],
+    colors,
+    contentWidth: 720,
+    selectedMessages: messages,
+  });
+  const wideSvg = buildConversationShareSvgLayout({
+    allShareableIds: ["rich-components"],
+    colors,
+    width: 720,
+    messages,
+  })
+    .bubbles.flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+    .join("");
+  for (const output of [wideHtml, wideSvg]) {
+    expect(output).toContain("宽屏版内容");
+    expect(output).not.toContain("手机版内容");
+  }
+});
+
+it("evaluates per-item hidden flags, charts inside repeats, and omits awaited plugin results", () => {
+  const ops = [
+    {
+      id: "cards",
+      kind: "repeat",
+      props: {
+        as: "item",
+        items: [
+          { name: "可见项", score: 15, skip: false },
+          { name: "隐藏项", score: 842, skip: true },
+        ],
+      },
+    },
+    {
+      id: "cardText",
+      kind: "text",
+      parent: "cards",
+      props: { text: { ref: "item.name" }, hidden: { ref: "item.skip" } },
+    },
+    {
+      id: "cardChart",
+      kind: "chart",
+      parent: "cards",
+      props: {
+        variant: "bar",
+        hidden: { ref: "item.skip" },
+        data: [{ label: "得分", value: { ref: "item.score" } }],
+      },
+    },
+    {
+      id: "runCall",
+      kind: "button",
+      props: {
+        label: "查询",
+        call: { plugin: "demo", tool: "fetch", args: {}, result: "receipt" },
+      },
+    },
+    {
+      id: "awaitedText",
+      kind: "text",
+      props: { text: { op: "concat", args: ["回执：", { ref: "receipt.id" }] } },
+    },
+  ];
+  const body =
+    "```cindy-ui\n" +
+    ops
+      .map((node, index) =>
+        JSON.stringify({ version: 1, seq: index + 1, op: "create", ...node }),
+      )
+      .join("\n") +
+    "\n```";
+  const messages = [{ clientId: "rich-repeat-edge", kind: "assistant" as const, body }];
+  const colors = {
+    background: lightColors.surface,
+    border: lightColors.border,
+    codeSurface: lightColors.chatCodeSurface,
+    inlineCode: lightColors.chatInlineCodeText,
+    surfaceChip: lightColors.surfaceChip,
+    surfaceElevated: lightColors.surfaceElevated,
+    textPrimary: lightColors.textPrimary,
+    textSecondary: lightColors.textSecondary,
+    textTertiary: lightColors.textTertiary,
+    syntax: {},
+  };
+  const html = buildConversationShareHtml({
+    allShareableIds: ["rich-repeat-edge"],
+    colors,
+    contentWidth: 390,
+    selectedMessages: messages,
+  });
+  const svg = buildConversationShareSvgLayout({
+    allShareableIds: ["rich-repeat-edge"],
+    colors,
+    width: 390,
+    messages,
+  })
+    .bubbles.flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+    .join("");
+  for (const output of [html, svg]) {
+    expect(output).toContain("可见项");
+    expect(output).toContain("得分");
+    expect(output).toContain("15");
+    expect(output).not.toContain("隐藏项");
+    expect(output).not.toContain("842");
+    expect(output).not.toContain("回执：");
+  }
+});
