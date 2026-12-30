@@ -184,28 +184,29 @@ async function startDesktop(): Promise<void> {
     handover.checking('service-registration-stat');
     service = findService(handover.record);
     let expectedRelease: CutoverReleaseIdentity | undefined;
-    const switchable = !service && verify && CURRENT_CINDY_REGION !== 'dev';
-    const switching = switchable && (result !== undefined || managedHandoverStarted({
-      source, appData, region: CURRENT_CINDY_REGION, platform: process.platform,
-    }, handover.record));
-    if (switching || (switchable && handoverSwitch.open())) {
-      handover.select('managed');
-      handover.checking('managed-route');
-      const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
-        appData, platform: process.platform }, process.resourcesPath, async () => {
-        const check = await verify();
-        expectedRelease = check.release;
-        return check;
-      }, result, handover.record, desktopCredentialKey(app.getName(), async () => {
-        await app.whenReady();
-        safeStorage.isEncryptionAvailable();
-      })).catch((error: unknown) => {
-        if (switching || handoverSwitch.abandon() === 'refused') throw error;
-        handover.reject(error);
-        return 'legacy' as const;
-      });
-      if (route === 'coordinate') exit(0);
-      managedAttach = route === 'attach';
+    if (!service && verify && CURRENT_CINDY_REGION !== 'dev') {
+      const switching = result !== undefined || managedHandoverStarted({
+        source, appData, region: CURRENT_CINDY_REGION, platform: process.platform,
+      }, handover.record);
+      if (switching || handoverSwitch.open()) {
+        handover.select('managed');
+        handover.checking('managed-route');
+        const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
+          appData, platform: process.platform }, process.resourcesPath, async () => {
+          const check = await verify();
+          expectedRelease = check.release;
+          return check;
+        }, result, handover.record, desktopCredentialKey(app.getName(), async () => {
+          await app.whenReady();
+          safeStorage.isEncryptionAvailable();
+        })).catch((error: unknown) => {
+          if (switching || handoverSwitch.abandon() === 'refused') throw error;
+          handover.reject(error);
+          return 'legacy' as const;
+        });
+        if (route === 'coordinate') exit(0);
+        managedAttach = route === 'attach';
+      }
     }
     handover.checking('linux-target');
     const linuxTarget = linuxPaths && linuxDesktopTarget(linuxPaths, source, resetId);
