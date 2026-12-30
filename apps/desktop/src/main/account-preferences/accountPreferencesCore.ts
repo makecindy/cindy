@@ -29,16 +29,33 @@ export function isAccountPreferenceConflict(error: unknown): boolean {
   return error instanceof AccountPreferenceError && error.code === 'REVISION_CONFLICT';
 }
 
+export function invalidAccountPreferenceResponse(): AccountPreferenceError {
+  return new AccountPreferenceError('INVALID_RESPONSE');
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPreferenceRow(row: unknown): row is AccountPreferenceRow & { key: string } {
+  return isRecord(row) && typeof row.key === 'string' && row.key.length > 0 && row.value !== undefined
+    && Number.isSafeInteger(row.revision) && (row.revision as number) >= 0;
+}
+
+function selectPreferenceRow(response: unknown, key: string): AccountPreferenceRow {
+  const rows = isRecord(response) && Object.keys(response).length === 0 ? [] : response;
+  if (!Array.isArray(rows) || !rows.every(isPreferenceRow)) throw invalidAccountPreferenceResponse();
+  const row = rows.find((item) => item.key === key);
+  return row ? { value: row.value, revision: row.revision } : { value: null, revision: 0 };
+}
+
 export function createAccountPreferences(ports: {
   request: AccountPreferenceRequest;
   operationPrefix: string;
 }): AccountPreferences {
   async function read(key: string, assertCurrent?: () => void): Promise<AccountPreferenceRow> {
-    const rows = await ports.request(`/preferences?key=${encodeURIComponent(key)}`, { method: 'GET', assertCurrent });
-    const row = Array.isArray(rows)
-      ? (rows as Array<{ key?: unknown; value?: unknown; revision?: unknown } | null>).find((item) => item?.key === key)
-      : undefined;
-    return { value: row?.value ?? null, revision: typeof row?.revision === 'number' ? row.revision : 0 };
+    const response = await ports.request(`/preferences?key=${encodeURIComponent(key)}`, { method: 'GET', assertCurrent });
+    return selectPreferenceRow(response, key);
   }
 
   async function write(key: string, value: unknown, expectedRevision: number, assertCurrent?: () => void): Promise<number> {

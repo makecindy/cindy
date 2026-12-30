@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "Não foi possível ligar ao serviço em segundo plano do Cindy. Inicia o serviço neste computador e abre o Cindy.",
     "HOST_BUSY": "O serviço em segundo plano do Cindy está a iniciar ou ocupado. Tenta novamente dentro de instantes. Se continuar sem responder, envia o código abaixo ao suporte.",
     "HANDOVER_PENDING": "A transferência do perfil ficou incompleta. Inicia a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não voltes à versão anterior nem apagues ficheiros manualmente.",
-    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automatizações, por isso o Cindy não mudou para o serviço em segundo plano. As tuas rotinas e dados continuam intactos. Abre o Cindy de novo para tentar outra vez. Se a mensagem voltar a aparecer, envia ao suporte os nomes dos Amigos indicados abaixo."
+    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automatizações, por isso o Cindy não mudou para o serviço em segundo plano. As tuas rotinas e dados continuam intactos. Abre o Cindy de novo para tentar outra vez. Se a mensagem voltar a aparecer, envia ao suporte os nomes dos Amigos indicados abaixo.",
+    "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (sessões do navegador integrado, definições da interface, rascunhos e posições de janela). Os ficheiros originais continuam intactos. Podes tentar novamente ou abrir a Cindy sem os copiar.",
+    "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
+    "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",
+    "WINDOW_DATA_COPY_CANCEL": "Sair"
   },
   "antigravityVerification": {
     "title": "Valide a sua Conta Google",
@@ -12520,6 +12524,7 @@
         "server": "Erro do servidor. Tente novamente mais tarde.",
         "network": "Falha na ligação. Verifique a rede e o URL."
       },
+      "headersUnreadable": "Não é possível ler os cabeçalhos guardados neste dispositivo. Edite para voltar a introduzir os cabeçalhos ou elimine este servidor.",
       "editAria": "Editar",
       "deleteAria": "Eliminar",
       "addCustom": {
@@ -12545,6 +12550,7 @@
         "tokenSaved": "Guardado",
         "tokenHelp": "Utilizado para autenticação: Claude envia-o como um cabeçalho Authorization: Bearer; Codex apenas suporta autenticação Bearer.",
         "headers": "Cabeçalhos (opcional)",
+        "headersUnreadableHelp": "Não é possível ler os cabeçalhos guardados neste dispositivo. Introduza novos cabeçalhos e guarde para os substituir, ou deixe em branco para manter os dados encriptados existentes.",
         "headerNamePlaceholder": "Nome do cabeçalho",
         "headerValuePlaceholder": "Valor",
         "addHeader": "Adicionar cabeçalho",
@@ -13346,6 +13352,9 @@
           "line": "A ligação cai repetidamente",
           "title": "A ligação cai repetidamente",
           "body": "Verifique primeiro a rede. Se continuar assim, reinicie o Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Não foi possível verificar o registo no Agent-Net"
         },
         "relay-down": {
           "state": "Este computador, só direto",
@@ -15522,6 +15531,51 @@
   "bots": {
     "rosterLoadFailed": "Não foi possível carregar os amigos",
     "rosterReload": "Recarregar amigos",
+    "decisions": {
+      "waiting_one": "{{count}} decisão à sua espera",
+      "waiting_other": "{{count}} decisões à sua espera",
+      "waiting_many": "{{count}} decisões à sua espera",
+      "allDone": "Tudo decidido",
+      "mainChat": "Conversa principal",
+      "thisComputer": "este computador",
+      "runsOn": "Executa em {{device}}",
+      "recommended": "Recomendado",
+      "condition": "Adicionar uma condição (opcional)",
+      "reply": "Escreva a sua resposta",
+      "send": "Enviar",
+      "deny": "Não permitir",
+      "allowOnce": "Permitir uma vez",
+      "visual": "Precisa de ver as imagens para escolher.",
+      "failed_one": "{{count}} falhou",
+      "failed_other": "{{count}} falharam",
+      "failed_many": "{{count}} falharam",
+      "openTask": "Abrir tarefa",
+      "openMain": "Abrir conversa principal",
+      "recovered": "Recuperado ou já tratado",
+      "problem": {
+        "interrupted": "Parou a meio.",
+        "attention": "Algo precisa de si.",
+        "blocked": "Está bloqueado e precisa de si.",
+        "config": "A configuração está incompleta.",
+        "signIn": "A conta do modelo terminou sessão ou não tem acesso.",
+        "quota": "A quota do modelo esgotou-se."
+      },
+      "openTopic": "Abrir tópico",
+      "openToChoose": "Ver imagens e escolher",
+      "offline": "Esse computador está offline. Trate disto quando voltar a ligar-se.",
+      "elsewhere": "Tratado noutro local",
+      "ended": "Já tinha terminado e a sua resposta não foi usada",
+      "allowed": "Permitido uma vez",
+      "denied": "Não permitido",
+      "answered": "Respondido: {{answer}}",
+      "unconfirmed": "Entrega ainda não confirmada. Veja o resultado no tópico.",
+      "retry": "Não foi entregue. Pode tentar novamente.",
+      "open": {
+        "complex": "Isto tem de ser tratado no tópico original.",
+        "long": "O conteúdo é longo. Leia-o na íntegra no tópico antes de decidir.",
+        "unavailable": "Não é possível carregar o conteúdo agora. Consulte o tópico."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Precisa da sua confirmação",
       "error": "Precisa de atenção",
@@ -19842,6 +19896,15 @@
       "progressCheckout": "A fazer checkout",
       "progressRefreshingIndex": "A atualizar o índice"
     },
+    "repositoryTrust": {
+      "title": "Confiar neste repositório git?",
+      "description": "Esta pasta está num repositório git que pertence a outra conta do sistema. É comum em pastas criadas por um administrador e em unidades externas ou de rede.",
+      "effect": "As definições de um repositório de confiança podem executar programas neste computador. A sua escolha fica guardada na configuração global do git, pelo que os terminais e outras ferramentas também confiarão nele. Confie apenas se souber de onde veio.",
+      "declineHint": "Se não confiar, pode usá-lo na mesma como uma pasta normal, sem funcionalidades do git.",
+      "confirm": "Confiar no repositório",
+      "decline": "Não confiar",
+      "failed": "Não foi possível guardar a sua escolha. A pasta será aberta como uma pasta normal."
+    },
     "worktree": {
       "detecting": "A detetar o ambiente…",
       "detectFailed": "Falha na deteção do ambiente; worktree indisponível de momento",
@@ -20078,6 +20141,7 @@
       "credentialSwitchDeferred": "Fornecedor de modelos alterado — a alteração entra em vigor quando a tarefa atual terminar.",
       "effortRuntimeDirty": "O esforço de raciocínio ainda está a ser atualizado. Aguarde um momento e volte a enviar.",
       "steerNotSent": "Mensagem não enviada. O encaminhamento está temporariamente indisponível; o rascunho foi mantido.",
+      "clearNotDelivered": "A conversa não foi limpa. Execute /clear novamente.",
       "credentialSwitchApplied": "A mudança de fornecedor de modelos já está em vigor.",
       "credentialSwitchFailed": "A mudança de fornecedor de modelos falhou. Escolha novamente o modelo.",
       "credentialSwitchKeptSettings": "A alteração não foi concluída. A tarefa continuará a usar as definições anteriores.",
@@ -21485,6 +21549,7 @@
       "openModelFailed": "Falha ao abrir o modelo",
       "modelLoading": "A carregar modelo 3D…",
       "modelLoadFailed": "Falha ao carregar o modelo 3D",
+      "modelRemoteOnly": "Por agora, os modelos 3D só podem ser rodados no computador da tarefa.",
       "videoCopied": "Vídeo copiado",
       "copyVideo": "Copiar vídeo",
       "revealVideo": "Mostrar vídeo na pasta",
@@ -21494,6 +21559,11 @@
       "audioDescriptionCopied": "Descrição copiada",
       "revealAudio": "Mostrar áudio na pasta",
       "audioUnavailable": "Áudio indisponível",
+      "audioLoading": "A carregar áudio. Clique para cancelar",
+      "audioSlow": "A rede está lenta. Ainda a carregar…",
+      "audioUnreachable": "Não é possível contactar o computador da tarefa. Tente novamente quando estiver online.",
+      "audioMissing": "Este ficheiro de áudio já não está no computador da tarefa.",
+      "audioLoadFailed": "Não foi possível carregar o áudio.",
       "audioUntitled": "Sem título",
       "soundEffectUntitled": "Efeito sonoro sem título",
       "revealSoundEffect": "Mostrar efeito sonoro na pasta"
@@ -26996,7 +27066,7 @@
       "title": {
         "permissionDenied": "Não é possível aceder ao diretório da worktree",
         "gitCryptLocked": "O repositório git-crypt não está desbloqueado",
-        "dubiousOwnership": "Propriedade duvidosa do repositório git",
+        "dubiousOwnership": "Este repositório git pertence a outra conta do sistema",
         "lfsError": "Falha na sincronização git-lfs",
         "notAGitRepo": "O diretório atual não é um repositório git",
         "gitNotInstalled": "git não detetado",
@@ -27005,7 +27075,7 @@
       "hint": {
         "permissionDenied": "Verifique as permissões do diretório ou escolha outro diretório de trabalho e tente novamente.",
         "gitCryptLocked": "Execute `git-crypt unlock` num terminal e tente novamente.",
-        "dubiousOwnership": "A adição automática de safe.directory também falhou; verifique manualmente a configuração global do git.",
+        "dubiousOwnership": "Abra o Cindy no computador onde está o repositório, escolha novamente a pasta e confirme que confia nele.",
         "lfsError": "Certifique-se de que o git-lfs está instalado e consegue aceder ao remoto, ou execute `git lfs pull`.",
         "notAGitRepo": "Mude o diretório de trabalho para a raiz de um repositório git.",
         "gitNotInstalled": "Instale o git e certifique-se de que está no PATH do sistema.",

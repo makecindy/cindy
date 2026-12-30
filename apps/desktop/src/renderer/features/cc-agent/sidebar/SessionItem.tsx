@@ -51,7 +51,7 @@ import { toast } from '@/lib/toast';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
-import { buildSessionInfoPieces, SessionInfoMeta } from './SessionInfoMeta';
+import { buildSessionInfoPieces, PluginTaskPrLink, SessionInfoMeta } from './SessionInfoMeta';
 import { useTaskInfoWorktree } from './sessionWorktreeInfo';
 import { useSessionUnmerged } from './useSessionUnmerged';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
@@ -1250,6 +1250,14 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
 
       {!isEditing && (
         <div className="group/slot relative ml-auto flex h-6 shrink-0 items-center justify-end">
+          {wantsPrInfo && !infoPrRef && !remoteDeviceId && !showRightStatus && !archivePending && ordinalBadgeLabel == null && (
+            <PluginTaskPrLink
+              sessionId={session.id}
+              isActive={isActive}
+              className="mr-1"
+              separator={infoPieces.length ? 'text' : undefined}
+            />
+          )}
           <div className="grid h-6 grid-cols-[max-content] items-center justify-items-end">
             <div
               className={cn(

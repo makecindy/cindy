@@ -1344,6 +1344,7 @@ interface ElectronAPI {
   botMarket: import('../shared/botMarket').BotMarketApi;
   companionImport: import('@cindy/maker-shared/companion-import').CompanionImportApi;
   modelFavoritesHost: import('../shared/modelFavoritesSync').ModelFavoritesHostApi;
+  hostModelFavorites?: import('../shared/modelFavoritesSync').HostModelFavoritesApi;
   setupMigration: import('../shared/setupMigration').SetupMigrationApi;
   platform: string;
   /** 当前 Desktop 构建是否具备 Beta 更新渠道。 */
@@ -1355,13 +1356,14 @@ interface ElectronAPI {
     cb: (material: import('../shared/windowBackdrop').WindowsBackdropMaterial) => void,
   ) => () => void;
   osRelease: string;
+  networkFileKey?: string;
   /** Running application bundle name as it appears in a macOS file picker. */
   macPermissionAppName?: string;
   appVersion: string;
   /** 当前进程是否经 ARM64 转译运行(Apple 芯片上的 Intel 包)。 */
   getArm64Translation?: () => Promise<boolean>;
   /** 运行期端点清单(main 启动时远程 → 缓存 → 烘焙解析;重启生效)。 */
-  clientEndpoints: { websiteUrl: string };
+  clientEndpoints: { websiteUrl: string; shareBaseUrl: string };
   appDisplayVersion: string;
   appDisplayVersionDetail: string;
   preferredSystemLocale: ApplicationMenuLocale;
@@ -1881,9 +1883,15 @@ interface ElectronAPI {
     ) => () => void;
     /** 会话批量取卡(历史回放):一次查出本会话全部卡片(含 turn 级自绘卡)。 */
     taskArchiveStatus: (id: string) => Promise<import('@cindy/maker-shared/ghost-card-task-archive').TaskArchiveSnapshot>;
-    listCardsBySession: (sessionId: string) => Promise<{
-      cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number }>;
-    }>;
+    listCardsBySession: {
+      (sessionId: string): Promise<{
+        cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number }>;
+      }>;
+      (query: import('../shared/ghostCardTaskPr').TaskPrQuery): Promise<{
+        taskPrs: import('../shared/ghostCardTaskPr').PluginTaskPr[];
+        taskPrPlugins?: [string, string][];
+      }>;
+    };
     /** 会话切换上报(did-session-switched 数据源;单向 send,main 去重+资格门)。 */
     noteSessionFocused: (sessionId: string | null) => void;
     /** 订阅槽①:意识钩子熔断(连续失败降级只旁听,renderer 弹提示)。 */
@@ -2064,7 +2072,7 @@ interface ElectronAPI {
     recommendations: (pluginIds?: string[]) => Promise<import('../shared/pluginMarket').PluginMarketItem[]>;
     snapshot: () => Promise<import('../shared/pluginMarket').PluginMarketSnapshot>;
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => Promise<import('../shared/pluginMarket').PluginMarketDetail>;
-    organizationPreviews: (ids: string[]) => Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]>;
+    groupPreviews: (ids: string[], scope?: 'public' | 'organization') => Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]>;
     publicSharePreview: (url: string) => Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview | null>;
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions) => Promise<import('../shared/share').ShareContent>;
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean) => Promise<import('../shared/share').SharePreparation>;
@@ -2273,6 +2281,7 @@ interface ElectronAPI {
     updateHistoryEntry: (id: string, text: string, rawText?: string) => void;
     deleteHistoryEntry: (id: string) => void;
     onDataChanged: (callback: (payload: VoiceInputDataSnapshot) => void) => () => void;
+    onFlushPendingSettings?: (callback: () => Promise<unknown> | void) => () => void;
     /** 「识别我的声音」:模型与声纹都留在本机,Renderer 只拿到状态。 */
     speakerFilter: {
       getStatus: () => Promise<VoiceSpeakerFilterStatusData>;
@@ -2537,7 +2546,7 @@ interface ElectronAPI {
    * 弹出窗口自身(sidebarWindowPreload)另有 getAssignment / 握手 / mergeBack 等。
    */
   sidebarTabWindow: {
-    groupPluginShare?: Pick<ElectronAPI['pluginMarket'], 'query' | 'organizationPreviews' | 'publicSharePreview' | 'prepareShare'>;
+    groupPluginShare?: Pick<ElectronAPI['pluginMarket'], 'query' | 'groupPreviews' | 'publicSharePreview'>;
     navigateGroupTopic?: (
       tabId: string,
       target: import('../shared/sidebarTabWindow').SidebarGroupTopicNavigation,
@@ -4637,6 +4646,7 @@ interface ElectronAPI {
     mimeType: string;
     suggestedName?: string;
   }) => Promise<{ url: string; filename: string }>;
+  readImagePreviewSize: (params: { url: string }) => Promise<{ width: number; height: number }>;
   /** Read a cached image as base64 (renderer-side fallback path). */
   readCachedImageAsBase64: (params: {
     url: string;
@@ -5407,6 +5417,7 @@ interface ElectronAPI {
   worktreeDetectCwd: (req: {
     cwd: string;
   }) => Promise<import('@/lib/worktree.types').DetectCwdResp>;
+  worktreeRepositoryTrust?: (req: import('../shared/repositoryTrust').RepositoryTrustRequest) => Promise<import('../shared/repositoryTrust').RepositoryTrustReply>;
   worktreeGetForSession: (
     sessionId: string,
   ) => Promise<import('@/lib/worktree.types').WorktreeMeta | null>;
@@ -5680,7 +5691,7 @@ interface ElectronAPI {
     onChanged: (
       cb: (data: import('@/lib/gitContext.types').GitContextSnapshot) => void,
     ) => () => void;
-    onPrRefsChanged: (cb: (data: { sessionId: string }) => void) => () => void;
+    onPrRefsChanged: (cb: (data: { sessionId: string; pluginTaskPrOnly?: true }) => void) => () => void;
     onPrStatusChanged: (
       cb: (
         data: import('@/lib/gitContext.types').PrStatusResult,

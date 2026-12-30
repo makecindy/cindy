@@ -863,8 +863,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
-      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
-      if (offered.has(extended.channel)) entry = extended;
+      const channel = [`${entry.channel}:v3`, `${entry.channel}:v2`].find(name => offered.has(name));
+      if (channel) entry = findHostIpcEntry(channel)!;
     }
     if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
       const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
@@ -887,6 +887,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     }
     if (entry.channel === 'maker:memory:tidy-status') {
       const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+    }
+    if (entry.channel === 'maker:mcp:custom:list') {
+      const extended = findHostIpcEntry('maker:mcp:custom:list:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
     if (entry.channel === 'maker:schedule:test-pre-run-hook') {

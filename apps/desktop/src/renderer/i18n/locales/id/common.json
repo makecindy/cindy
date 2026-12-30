@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "Layanan latar belakang Cindy tidak terhubung. Jalankan layanan di komputer ini, lalu buka Cindy.",
     "HOST_BUSY": "Layanan latar belakang Cindy sedang dimulai atau sibuk. Coba lagi sebentar lagi. Jika tetap tidak merespons, kirim kode di bawah ke tim dukungan.",
     "HANDOVER_PENDING": "Serah terima profil belum selesai. Jalankan layanan latar belakang Cindy dengan versi yang sama atau lebih baru untuk melanjutkan. Jangan kembali ke versi lama atau menghapus berkas secara manual.",
-    "ROUTINES_WAITING": "Beberapa Rekan masih memiliki Rutinitas lama yang belum diubah menjadi Otomasi, sehingga Cindy belum beralih ke layanan latar belakang. Rutinitas dan data Anda tidak berubah. Buka kembali Cindy untuk mencoba lagi. Jika pesan ini muncul lagi, kirim nama Rekan di bawah ini ke tim dukungan."
+    "ROUTINES_WAITING": "Beberapa Rekan masih memiliki Rutinitas lama yang belum diubah menjadi Otomasi, sehingga Cindy belum beralih ke layanan latar belakang. Rutinitas dan data Anda tidak berubah. Buka kembali Cindy untuk mencoba lagi. Jika pesan ini muncul lagi, kirim nama Rekan di bawah ini ke tim dukungan.",
+    "WINDOW_DATA_COPY_FAILED": "Tidak dapat menyalin data jendela sebelumnya (login peramban bawaan, pengaturan tampilan, draf, dan posisi jendela). Berkas asli tetap utuh. Anda dapat mencoba lagi atau membuka Cindy tanpa menyalinnya.",
+    "WINDOW_DATA_COPY_RETRY": "Coba lagi",
+    "WINDOW_DATA_COPY_SKIP": "Lanjut tanpa menyalin",
+    "WINDOW_DATA_COPY_CANCEL": "Keluar"
   },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",
@@ -12394,6 +12398,7 @@
         "server": "Kesalahan server. Coba lagi nanti.",
         "network": "Koneksi gagal. Periksa jaringan dan URL."
       },
+      "headersUnreadable": "Header tersimpan tidak dapat dibaca di perangkat ini. Edit untuk memasukkan ulang header, atau hapus server ini.",
       "editAria": "Ubah",
       "deleteAria": "Hapus",
       "addCustom": {
@@ -12419,6 +12424,7 @@
         "tokenSaved": "Tersimpan",
         "tokenHelp": "Untuk autentikasi: Claude mengirimnya sebagai header Authorization: Bearer; Codex hanya mendukung autentikasi Bearer.",
         "headers": "Header (opsional)",
+        "headersUnreadableHelp": "Header tersimpan tidak dapat dibaca di perangkat ini. Masukkan header baru lalu simpan untuk menggantinya, atau biarkan kosong untuk mempertahankan data terenkripsi yang ada.",
         "headerNamePlaceholder": "Nama header",
         "headerValuePlaceholder": "Nilai",
         "addHeader": "Tambah header",
@@ -13204,6 +13210,9 @@
           "line": "Terus terputus",
           "title": "Koneksi terus terputus",
           "body": "Periksa jaringan dulu. Jika terus begitu, mulai ulang Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Pendaftaran Agent-Net tidak dapat diverifikasi"
         },
         "relay-down": {
           "state": "Komputer ini, hanya langsung",
@@ -15314,6 +15323,47 @@
   "bots": {
     "rosterLoadFailed": "Tidak dapat membaca daftar rekan",
     "rosterReload": "Baca ulang rekan",
+    "decisions": {
+      "waiting_other": "{{count}} menunggu keputusan Anda",
+      "allDone": "Semua sudah diputuskan",
+      "mainChat": "Obrolan utama",
+      "thisComputer": "komputer ini",
+      "runsOn": "Berjalan di {{device}}",
+      "recommended": "Disarankan",
+      "condition": "Tambahkan syarat (opsional)",
+      "reply": "Tulis jawaban Anda",
+      "send": "Kirim",
+      "deny": "Jangan izinkan",
+      "allowOnce": "Izinkan sekali",
+      "visual": "Anda perlu melihat gambar untuk memilih.",
+      "failed_other": "{{count}} gagal",
+      "openTask": "Buka tugas",
+      "openMain": "Buka obrolan utama",
+      "recovered": "Sudah pulih atau ditangani",
+      "problem": {
+        "interrupted": "Terhenti di tengah jalan.",
+        "attention": "Ada yang perlu Anda tangani.",
+        "blocked": "Tersendat dan perlu bantuan Anda.",
+        "config": "Pengaturan belum lengkap.",
+        "signIn": "Akun model keluar atau tidak punya akses.",
+        "quota": "Kuota model habis."
+      },
+      "openTopic": "Buka topik",
+      "openToChoose": "Lihat gambar lalu pilih",
+      "offline": "Komputer itu sedang offline. Tangani setelah tersambung lagi.",
+      "elsewhere": "Sudah ditangani di tempat lain",
+      "ended": "Ini sudah berakhir, jawaban Anda tidak digunakan",
+      "allowed": "Diizinkan sekali",
+      "denied": "Tidak diizinkan",
+      "answered": "Dijawab: {{answer}}",
+      "unconfirmed": "Belum dipastikan terkirim. Lihat hasilnya di topik.",
+      "retry": "Tidak terkirim. Anda bisa mencoba lagi.",
+      "open": {
+        "complex": "Ini harus ditangani di topik aslinya.",
+        "long": "Isinya panjang. Baca lengkap di topik sebelum memutuskan.",
+        "unavailable": "Isi belum dapat dimuat. Lihat di topik."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Menunggu konfirmasimu",
       "error": "Perlu perhatian",
@@ -19579,6 +19629,15 @@
       "progressCheckout": "Melakukan checkout",
       "progressRefreshingIndex": "Menyegarkan indeks"
     },
+    "repositoryTrust": {
+      "title": "Percayai repositori git ini?",
+      "description": "Folder ini berada di repositori git milik akun sistem lain. Ini umum terjadi pada folder yang dibuat administrator atau yang ada di drive eksternal maupun drive jaringan.",
+      "effect": "Pengaturan di dalam repositori tepercaya dapat menjalankan program di komputer ini. Pilihan Anda disimpan di konfigurasi git global, sehingga terminal dan alat lain juga akan memercayai repositori ini. Percayai hanya jika Anda tahu asalnya.",
+      "declineHint": "Jika tidak dipercayai, folder ini tetap bisa dipakai sebagai folder biasa tanpa fitur git.",
+      "confirm": "Percayai Repositori",
+      "decline": "Jangan Percayai",
+      "failed": "Pilihan Anda tidak dapat disimpan. Folder akan dibuka sebagai folder biasa."
+    },
     "worktree": {
       "detecting": "Mendeteksi lingkungan…",
       "detectFailed": "Deteksi lingkungan gagal; worktree belum tersedia",
@@ -19814,6 +19873,7 @@
       "credentialSwitchDeferred": "Sumber model sudah dialihkan; berlaku setelah tugas saat ini selesai.",
       "effortRuntimeDirty": "Tingkat penalaran masih diperbarui, tunggu sebentar lalu kirim lagi",
       "steerNotSent": "Tidak terkirim. Penyisipan pesan sementara tidak tersedia; drafmu tetap disimpan",
+      "clearNotDelivered": "Percakapan tidak dikosongkan. Jalankan /clear lagi.",
       "credentialSwitchApplied": "Pengalihan sumber model sudah berlaku.",
       "credentialSwitchFailed": "Pengalihan sumber model gagal. Pilih model lagi.",
       "credentialSwitchKeptSettings": "Pergantian kali ini tidak selesai; tugas tetap memakai pengaturan sebelumnya.",
@@ -21232,6 +21292,7 @@
       "openModelFailed": "Gagal membuka model",
       "modelLoading": "Memuat model 3D…",
       "modelLoadFailed": "Gagal memuat model 3D",
+      "modelRemoteOnly": "Untuk saat ini, model 3D hanya bisa diputar di komputer tempat tugas berada.",
       "videoCopied": "Video disalin",
       "copyVideo": "Salin video",
       "revealVideo": "Tampilkan video di direktori",
@@ -21241,6 +21302,11 @@
       "audioDescriptionCopied": "Deskripsi disalin",
       "revealAudio": "Tampilkan audio di direktori",
       "audioUnavailable": "Audio tidak tersedia",
+      "audioLoading": "Memuat audio. Klik untuk membatalkan",
+      "audioSlow": "Jaringan lambat. Masih memuat…",
+      "audioUnreachable": "Komputer tempat tugas berada tidak dapat dihubungi. Coba lagi setelah komputer itu online.",
+      "audioMissing": "Berkas audio ini sudah tidak ada di komputer tempat tugas berada.",
+      "audioLoadFailed": "Audio tidak dapat dimuat.",
       "audioUntitled": "Tanpa nama",
       "soundEffectUntitled": "Efek suara tanpa nama",
       "revealSoundEffect": "Tampilkan efek suara di direktori"
@@ -26590,7 +26656,7 @@
       "title": {
         "permissionDenied": "Tidak punya akses ke direktori worktree",
         "gitCryptLocked": "Repositori git-crypt belum dibuka kuncinya",
-        "dubiousOwnership": "Kepemilikan repositori git mencurigakan",
+        "dubiousOwnership": "Repositori git ini milik akun sistem lain",
         "lfsError": "Sinkronisasi git-lfs gagal",
         "notAGitRepo": "Direktori saat ini bukan repositori git",
         "gitNotInstalled": "Git tidak terdeteksi",
@@ -26599,7 +26665,7 @@
       "hint": {
         "permissionDenied": "Periksa izin direktori atau ganti direktori kerja, lalu coba lagi.",
         "gitCryptLocked": "Jalankan `git-crypt unlock` di terminal, lalu coba lagi.",
-        "dubiousOwnership": "Penambahan safe.directory otomatis tetap gagal. Periksa konfigurasi git global secara manual.",
+        "dubiousOwnership": "Buka Cindy di komputer tempat repositori ini berada, pilih kembali foldernya, lalu konfirmasi bahwa Anda memercayainya.",
         "lfsError": "Pastikan git-lfs terpasang dan bisa mengakses remote, atau jalankan `git lfs pull`.",
         "notAGitRepo": "Ganti direktori kerja ke akar repositori git.",
         "gitNotInstalled": "Pasang git dan pastikan ada di PATH sistem.",

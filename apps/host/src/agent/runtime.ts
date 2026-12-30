@@ -17,6 +17,8 @@ import { mkdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import type { SubscriptionAccountRouting } from '../../../desktop/src/main/subscription-accounts/agentCore.js';
+import { effectiveSourceIdForModel } from '@cindy/model-providers';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -29,7 +31,7 @@ import { CodexAgent } from '@cindy/maker-core/agents/codex';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { Maker, PiAgent } from '@cindy/maker-core';
 import { scanPiCustomizations } from '@cindy/maker-core/customization-scanner';
-import type { AgentDeps, AgentKind, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, ClaudeCommandGateAdapter, EngineKind, MakerDeps, MakerMemoryManager } from '@cindy/maker-core';
+import type { AgentDeps, AgentKind, BaseAgent, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, ClaudeCommandGateAdapter, EngineKind, MakerDeps, MakerMemoryManager, Session } from '@cindy/maker-core';
 import { pluginEngineStartFastMode } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { installPluginEnginesCore } from '../../../desktop/src/main/maker-host/acpHostCore.js';
 import { getPluginHarnessRegistry } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
@@ -586,7 +588,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
   options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory' | 'providerGroupDevices' | 'readProviderGroupBinding'> & {
-    checkTurnProvider?: ReturnType<typeof createTurnProviderCheck>;
+    checkTurnProvider?: (session: Session) => Promise<void>;
     modelContext?: Pick<ReturnType<typeof createHostModelContext>, 'getSelectableCatalog' | 'resolveContextProviderId'>;
   },
 ) {
@@ -672,7 +674,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const codexAuth = createCodexLocalCliAuth(options.gateway, options.resolveProviderRoute, path.join(options.userDataDir, 'codex-home'), options.providerConfig.codexAccounts, options.providerConfig,
     options.codexRuntime ? {
       invalidate: (reason, context) => options.codexRuntime!.invalidateNative(reason, context),
-      onAuthBoundary: () => options.codexRuntime!.subscriptions.bridge.clearChatgptBridgeCredentialCache(),
+      onAuthBoundary() { options.codexRuntime!.subscriptions.bridge.clearChatgptBridgeCredentialCache(); options.providerConfig.subscriptionAccounts?.loginChanged('openai'); },
       afterLogin: () => options.codexRuntime!.authBoundary.afterLogin(),
       afterLogout: () => options.codexRuntime!.authBoundary.afterLogout(),
       systemLogin: options.codexRuntime!.systemLogin,
@@ -708,6 +710,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const modelContext = options.codexRuntime?.modelContext ?? createHostModelContext({
     readGatewayKey: () => options.gateway?.credential || null, hasCodexOAuthLogin: () => false,
     codexAccountState: id => options.providerConfig.codexAccounts.codexAccountState(id),
+    projectCatalog: config.piGoogleAiUltra?.projectCatalog,
   });
   const startOptions = createHostStartOptions({
     onWorktreeChanged: options.onWorktreeChanged,
@@ -757,7 +760,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getCatalog: modelContext.getSelectableCatalog, resolveContextProviderId: modelContext.resolveContextProviderId,
     getCodexHome: () => path.join(options.userDataDir, 'codex-home'), getCodexBinaryPath: () => codexBinaryPath,
   }) : null;
-  const piModelResolvers = createPiModelResolvers({ getCatalog: getActiveCatalog, resolveContextProviderId: resolveModelContextProviderId });
+  const piModelResolvers = createPiModelResolvers({ getCatalog: () => config.piGoogleAiUltra?.projectCatalog(getActiveCatalog()) ?? getActiveCatalog(), resolveContextProviderId: resolveModelContextProviderId });
   const commandConcurrencyGate = createCommandConcurrencyGate({
     readMaxConcurrent: () => {
       const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
@@ -919,13 +922,15 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     claudeProxy, providerConfig: config,
     ensureSharedGlobalSkills: () => options.sharedGlobalSkills?.ensureSharedGlobalSkills() ?? Promise.resolve(),
   });
+  const resolvePiNativeProviders = config.piGoogleAiUltra?.wrapProviders(piNativeProviders.resolvePiNativeProviders)
+    ?? piNativeProviders.resolvePiNativeProviders;
   const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const pi = options.piBinaryPath
     ? new PiAgent(explicitPorts<AgentDeps>({
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_CODEX_READS,
         ...PORTS_ONLY_CLAUDE_AND_CODEX_READ,
-        auth: withServicePath(piAuth, options.servicePath),
+        auth: withServicePath(config.piGoogleAiUltra?.wrapAuth(piAuth) ?? piAuth, options.servicePath),
         getLocalPiHttpsProxy: async env => hasProxyEnvConfig(env)
           ? undefined
           : ensureCliProxyBridge(resolveHostOutboundProxy),
@@ -970,7 +975,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           : path.join(options.userDataDir, 'pi-native-compat-overrides.json'),
         resolvePiNativeCompatOverride: (providerId, modelId, routeKey) =>
           piNativeCompatOverrides.readPiNativeCompatOverride(providerId, modelId, routeKey),
-        resolvePiNativeProviders: (ctx) => piNativeProviders.resolvePiNativeProviders(ctx),
+        resolvePiNativeProviders: (ctx) => resolvePiNativeProviders(ctx),
         isNativeProviderSourceConnected: piNativeProviders.subscriptionSourceConnected,
         spawnPiSubagentRunner: (request) => spawnHostPiSubagentRunner(request),
         resolvePiManagedPackageResources: piPackages.deps.resolvePiManagedPackageResources,
@@ -1023,25 +1028,35 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         scanLocalCustomizations: undefined,
       }))
     : null;
-  const agent = claudeAgent && (config.claudeAccounts?.wrap(claudeAgent, {
-    getState: claudeAuth.getState, readProviderGroupBinding: options.readProviderGroupBinding, routedAccount: readModelGroupRoutedAccount,
-  }) ?? claudeAgent);
+  const { subscriptionAccounts } = config;
+  subscriptionAccounts?.attachCodex(codex);
+  const onAccounts = <T extends BaseAgent>(agent: T, routing: SubscriptionAccountRouting): T => subscriptionAccounts?.wrap(agent, {
+    readProviderGroupBinding: options.readProviderGroupBinding, routedAccount: readModelGroupRoutedAccount, ...routing,
+  }) ?? agent;
+  const agent = claudeAgent && onAccounts(claudeAgent, { getState: claudeAuth.getState });
   const agents = {
     ...(agent ? { 'claude-code': agent } : {}),
-    ...(codex ? { codex } : {}),
-    ...(pi ? { pi } : {}),
+    ...(codex ? { codex: onAccounts(codex, {
+      getState: codexAuth.getState,
+      resolveCodexHistoryHome: async threadId => (await options.codexRuntime?.codexHistory.readCodexThreadStorageReadOnly(threadId))?.historyHome,
+      resolveDefaultProvider: async model => model
+        ? effectiveSourceIdForModel(await config.publicViews(Boolean(options.gateway?.credential)), null, model, 'codex') : null,
+    }) } : {}),
+    ...(pi ? { pi: onAccounts(pi, { getState: piAuth.getState }) } : {}),
   };
   options.providerConfig.codexAccounts.setCodexAccountRetirement(id => retireHostCodexAccountUsage(id, async () => {
     if (id === 'openai') await codex?.disposeLocalHostForCredentialChange('Host OpenAI credentials changed');
     else await codex?.disposeAccountHosts(id);
+    subscriptionAccounts?.loginChanged(id, false);
   }));
   const capabilitiesByAgent = Object.fromEntries(
     Object.entries(agents).map(([kind, instance]) => [kind, instance.capabilities]),
   );
-  const checkTurnProvider = createTurnProviderCheck({
+  const checkSelectedProvider = createTurnProviderCheck({
     listProviderViews: options.providerConfig.currentViews,
     isGroupTask: options.isProviderGroupTask ?? (() => false),
   });
+  const checkTurnProvider = config.piGoogleAiUltra?.guardTurn(checkSelectedProvider, () => maker) ?? checkSelectedProvider;
   const deviceStarter = options.deviceLink && (options.providerGroupDevices?.guardStarter ?? (starter => starter))(createHostScheduleAgentStarter({
     link: options.deviceLink,
     readProviderGroupBinding: options.readProviderGroupBinding,

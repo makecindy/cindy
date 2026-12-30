@@ -8,13 +8,17 @@ import { lstatSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
 import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
+import {
+  inspectCustomVersionHandoverState,
+  prepareCustomVersionForHandoverWithRollback,
+} from './profileHandoverCustomVersion.js';
 import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
 import {
   isValidStoredWindowsBootIdentity,
   isWindowsBootIdentityV2,
 } from './localDb/schemaMigrationBootIdentity.js';
 import {
-  evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, isManagedStartFailure, profileWitnessScope,
+  evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, exitUnadoptedError, isManagedStartFailure, profileWitnessScope,
   sameCheckpointRecord, spawnNotStartedError, verifyAdoptedRebootRoute, type RecoveryWitness,
 } from './profileHandoverRecoveryCore.js';
 import { AdmissionError, admissionDiagnosticCode, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
@@ -447,6 +451,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
               guard();
               const endpointFile = join(target, 'host-endpoint.json');
               const snap = platform === 'linux' ? null : ports.readMacReceipt(join(source, 'handover-reboot.sqlite'));
+              const linuxSealed = platform === 'linux' ? present(join(paths.receipt, 'registry', 'sealed')) : undefined;
               const rollback = evaluateFirstStartRollback({
                 failure: error,
                 platform,
@@ -459,12 +464,14 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
                 expectedWitnessBoot: checkpoint.witnessBoot ?? checkpoint.boot,
                 expectedFingerprint: checkpoint.fingerprint,
                 witness: snap?.reboot ?? null,
+                linuxTargetSealed: linuxSealed,
               });
               if (rollback !== 'block') {
                 verify(true);
                 await publish({ ...checkpoint, started: false });
                 verify(true);
-                requireMatch(ports.hostState(plan) === 'absent' && !present(endpointFile) && !isHostProfileAdopted(target));
+                requireMatch(ports.hostState(plan) === 'absent' && !present(endpointFile) && !isHostProfileAdopted(target) &&
+                  (platform !== 'linux' || !present(join(paths.receipt, 'registry', 'sealed'))));
                 return { stage: rollback === 'reboot' ? 'awaiting_system_reboot' : 'endpoint' };
               }
               stage = 'startup';
@@ -536,7 +543,7 @@ function locations(input: Installation) {
   const source = verifiedSource(rawSource, paths.source, platform);
   requireMatch(['darwin', 'linux', 'win32'].includes(platform) && version && version.trim() === version);
   const linux = platform === 'linux';
-  return { paths, target: linux ? paths.target : source,
+  return { paths, source, target: linux ? paths.target : source,
     file: linux ? paths.receipt : join(source, 'handover-reboot.sqlite') };
 }
 
@@ -559,7 +566,7 @@ function verifyLinuxTarget(paths: LinuxPaths, allowPending: boolean): 'sealed' |
 }
 
 export async function managedRoute(input: Installation, result?: string, diagnostic?: StartupDiagnostic) {
-  const { paths, target, file } = locations(input);
+  const { paths, source, target, file } = locations(input);
   if (result && result !== 'CLIENT') {
     if (result === 'REBOOT') {
       const checkpoint = loadCheckpoint(input);
@@ -612,7 +619,12 @@ export async function managedRoute(input: Installation, result?: string, diagnos
     return 'coordinate';
   }
   if (result) throw recoveryFailure('VERIFY');
-  return present(file) ? 'coordinate' : 'retire';
+  if (!present(file)) {
+    const customVersion = inspectCustomVersionHandoverState(source, input.platform);
+    if (customVersion === 'defer' || customVersion === 'refuse') return 'legacy';
+    return 'retire';
+  }
+  return 'coordinate';
 }
 
 function bundle(resources: string, input: Installation) {
@@ -654,6 +666,11 @@ let retirement: { input: Installation; resources: string; scope: string; owner?:
 export function hasManagedRetirement() { return !!retirement; }
 export function requestManagedRetirement(owner: Owner) {
   if (!retirement || retirement.owner || !owner.dataOwnerId?.trim() || !Number.isSafeInteger(owner.generation)) return false;
+  const customVersion = inspectCustomVersionHandoverState(retirement.input.source, retirement.input.platform);
+  if (customVersion === 'defer' || customVersion === 'refuse') {
+    retirement = undefined;
+    return false;
+  }
   retirement.owner = { ...owner };
   return true;
 }
@@ -663,13 +680,21 @@ export function pendingManagedRetirement(profile: string, owner: Owner) {
   check();
   const checkProfile = () => requireMatch(physical(verifiedSource(profile, input.source, input.platform)) === scope);
   checkProfile();
-  return async () => {
+  const prepared = prepareCustomVersionForHandoverWithRollback(input.source, input.platform);
+  if (!prepared.ready) {
+    retirement = undefined;
+    return;
+  }
+  const launch = async () => {
     check();
     checkProfile();
     const child = hostChild(input, resources, 'coordinate', managedBinding(input));
     await once(child, 'spawn');
     child.unref();
   };
+  return Object.assign(launch, {
+    restoreCustomVersionSelection: prepared.restoreIfAborted,
+  });
 }
 
 export async function enterManagedDesktop(
@@ -687,7 +712,7 @@ export async function enterManagedDesktop(
       : input;
     const route = await managedRoute(verifiedInput, result, diagnostic);
     check();
-    if (route === 'attach') return route;
+    if (route === 'attach' || route === 'legacy') return route;
     assertSamePhysicalFile(process.execPath, bundle(resources, input).desktop, input.platform);
     if (route === 'retire') {
       retirement = { input, resources, scope: physical(input.source, input.platform), check };
@@ -865,6 +890,10 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
             const staleOnly = !present(endpointFile) || (!!stale && sameEndpoint(readEndpoint(target), stale));
             requireMatch(staleOnly);
             throw exitRebootError(75);
+          }
+          if (input.platform === 'linux' && launched && launched.exitCode !== null && launched.exitCode !== 0 &&
+            !launched.signalCode && !present(endpointFile)) {
+            throw exitUnadoptedError(launched.exitCode);
           }
           requireMatch(launched && launched.exitCode === null && !launched.signalCode);
           await delay(100, undefined, { signal });

@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
     "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
     "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
-    "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support."
+    "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support.",
+    "WINDOW_DATA_COPY_FAILED": "Could not copy your previous window data (built-in browser logins, interface settings, drafts, and window positions). Your original files are untouched. You can retry, or open Cindy without copying them.",
+    "WINDOW_DATA_COPY_RETRY": "Retry",
+    "WINDOW_DATA_COPY_SKIP": "Continue without copying",
+    "WINDOW_DATA_COPY_CANCEL": "Quit"
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
@@ -12410,6 +12414,7 @@
         "server": "Server error. Try again later.",
         "network": "Connection failed. Check the network and URL."
       },
+      "headersUnreadable": "Saved headers are unreadable on this device. Edit to re-enter headers, or delete this server.",
       "editAria": "Edit",
       "deleteAria": "Delete",
       "addCustom": {
@@ -12435,6 +12440,7 @@
         "tokenSaved": "Saved",
         "tokenHelp": "Used for auth: Claude sends it as an Authorization: Bearer header; Codex only supports Bearer auth.",
         "headers": "Headers (optional)",
+        "headersUnreadableHelp": "Saved headers cannot be read on this device. Enter new headers and save to replace them, or leave blank to keep the existing encrypted data.",
         "headerNamePlaceholder": "Header name",
         "headerValuePlaceholder": "Value",
         "addHeader": "Add header",
@@ -13228,6 +13234,9 @@
           "line": "Keeps disconnecting",
           "title": "The connection keeps dropping",
           "body": "Check your network first. If it keeps happening, restart Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net enrollment could not be verified"
         },
         "relay-down": {
           "state": "This computer, direct only",
@@ -15363,6 +15372,49 @@
   "bots": {
     "rosterLoadFailed": "Could not load buddies",
     "rosterReload": "Reload buddies",
+    "decisions": {
+      "waiting_one": "{{count}} waiting for you",
+      "waiting_other": "{{count}} waiting for you",
+      "allDone": "All decided",
+      "mainChat": "Main chat",
+      "thisComputer": "this computer",
+      "runsOn": "Runs on {{device}}",
+      "recommended": "Recommended",
+      "condition": "Add a condition (optional)",
+      "reply": "Write your answer",
+      "send": "Send",
+      "deny": "Don't allow",
+      "allowOnce": "Allow once",
+      "visual": "You need to see the images to choose.",
+      "failed_one": "{{count}} failed",
+      "failed_other": "{{count}} failed",
+      "openTask": "Open session",
+      "openMain": "Open main chat",
+      "recovered": "Recovered or already handled",
+      "problem": {
+        "interrupted": "It stopped partway.",
+        "attention": "Something needs you.",
+        "blocked": "It is stuck and needs you.",
+        "config": "Setup is incomplete, so it cannot work yet.",
+        "signIn": "The model account is signed out or has no access.",
+        "quota": "The model quota is used up."
+      },
+      "openTopic": "Open topic",
+      "openToChoose": "View images to choose",
+      "offline": "That computer is offline. Handle this once it reconnects.",
+      "elsewhere": "Handled elsewhere",
+      "ended": "This has already ended, so your answer wasn't used",
+      "allowed": "Allowed once",
+      "denied": "Not allowed",
+      "answered": "Answered: {{answer}}",
+      "unconfirmed": "Not confirmed as delivered yet. Check the result in the topic.",
+      "retry": "It wasn't delivered. You can try again.",
+      "open": {
+        "complex": "This one needs to be handled in its topic.",
+        "long": "This is long. Read it in full in its topic before deciding.",
+        "unavailable": "The details can't be loaded right now. Open the topic to see them."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Needs your confirmation",
       "error": "Needs attention",
@@ -19632,6 +19684,15 @@
       "progressCheckout": "Checking out",
       "progressRefreshingIndex": "Refreshing index"
     },
+    "repositoryTrust": {
+      "title": "Trust this git repository?",
+      "description": "This folder is in a git repository that belongs to another system account. This is common for folders created by an administrator, on external drives or on network drives.",
+      "effect": "Settings inside a trusted repository can run programs on this computer. Your choice is saved in your global git settings, so terminals and other tools will trust this repository too. Only trust it if you know where it came from.",
+      "declineHint": "If you don’t trust it, you can still use it as a regular folder, without git features.",
+      "confirm": "Trust Repository",
+      "decline": "Don’t Trust",
+      "failed": "Couldn’t save your choice. The folder will open as a regular folder."
+    },
     "worktree": {
       "detecting": "Detecting environment…",
       "detectFailed": "Environment detection failed; worktree unavailable for now",
@@ -19867,6 +19928,7 @@
       "credentialSwitchDeferred": "Model provider switched — it takes effect after the current session finishes.",
       "effortRuntimeDirty": "Reasoning effort is still updating. Wait a moment, then send again.",
       "steerNotSent": "Message not sent. Steer is temporarily unavailable; your draft has been kept.",
+      "clearNotDelivered": "Conversation wasn’t cleared. Run /clear again.",
       "credentialSwitchApplied": "Model provider switch is now in effect.",
       "credentialSwitchFailed": "Model provider switch failed. Choose the model again.",
       "credentialSwitchKeptSettings": "The switch didn’t complete. The session will keep using its previous settings.",
@@ -21285,6 +21347,7 @@
       "openModelFailed": "Failed to open model",
       "modelLoading": "Loading 3D model…",
       "modelLoadFailed": "Failed to load 3D model",
+      "modelRemoteOnly": "3D models can only be rotated on the computer this session is on for now.",
       "videoCopied": "Video copied",
       "copyVideo": "Copy video",
       "revealVideo": "Reveal video in folder",
@@ -21294,6 +21357,11 @@
       "audioDescriptionCopied": "Description copied",
       "revealAudio": "Reveal audio in folder",
       "audioUnavailable": "Audio unavailable",
+      "audioLoading": "Loading audio. Click to cancel",
+      "audioSlow": "The network is slow. Still loading…",
+      "audioUnreachable": "Can’t reach the computer this session is on. Try again once it’s online.",
+      "audioMissing": "This audio file is no longer on the computer this session is on.",
+      "audioLoadFailed": "Couldn’t load this audio.",
       "audioUntitled": "Untitled",
       "soundEffectUntitled": "Untitled sound effect",
       "revealSoundEffect": "Reveal sound effect in folder"
@@ -26665,7 +26733,7 @@
       "title": {
         "permissionDenied": "Cannot access worktree directory",
         "gitCryptLocked": "git-crypt repository is not unlocked",
-        "dubiousOwnership": "Dubious git repository ownership",
+        "dubiousOwnership": "This git repository belongs to another system account",
         "lfsError": "git-lfs sync failed",
         "notAGitRepo": "Current directory is not a git repository",
         "gitNotInstalled": "git not detected",
@@ -26674,7 +26742,7 @@
       "hint": {
         "permissionDenied": "Check directory permissions or pick a different working directory and retry.",
         "gitCryptLocked": "Run `git-crypt unlock` in a terminal and try again.",
-        "dubiousOwnership": "Auto-adding safe.directory didn't fix it. Check your global git config manually.",
+        "dubiousOwnership": "Open Cindy on the computer that has this repository, choose the folder again and confirm that you trust it.",
         "lfsError": "Make sure git-lfs is installed and can reach the remote, or run `git lfs pull`.",
         "notAGitRepo": "Switch the working directory to a git repository root.",
         "gitNotInstalled": "Install git and ensure it is on the system PATH.",
