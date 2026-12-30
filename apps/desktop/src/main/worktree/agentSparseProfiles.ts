@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { resolveHandoffBaseRepo } from '../maker-ipc/handoffWorktree.js';
+import { getUserDataDir } from '../userDataPath.js';
 import { detectCwd } from './detectCwd.js';
-import { get as getForSession, getAll as listAll } from './worktreeStoreCore.js';
+import { getForRead, readWorktreesForRead } from './worktreeStore.js';
 import { listDetailedSparseProfiles } from './sparseProfiles.js';
 
 export async function readAgentSparseProfiles(directory: string) {
@@ -10,8 +11,8 @@ export async function readAgentSparseProfiles(directory: string) {
   }
   const resolved = await resolveHandoffBaseRepo({
     detectCwd: cwd => detectCwd(cwd, { repairSafeDirectory: false }),
-    getForSession,
-    listAll,
+    getForSession: getForRead,
+    listAll: () => readWorktreesForRead(getUserDataDir()),
   }, undefined, directory);
   if (!resolved.baseRepo) {
     return { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: 'Could not resolve a Git repository for repo_dir.' };

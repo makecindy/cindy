@@ -3092,12 +3092,27 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           fs.writeFileSync(path.join(repo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
             default_profile: 'docs', profiles: { docs: { sparse_paths: ['docs/'], lfs_exclude: ['*'] } },
           }));
-          const list = includeDetails => desktop.invoke('host', {
-            channel: 'worktree:list-sparse-profiles', args: [{ baseRepo: repo, ...(includeDetails ? { includeDetails } : {}) }],
+          const list = (includeDetails, baseRepo = repo) => desktop.invoke('host', {
+            channel: 'worktree:list-sparse-profiles', args: [{ baseRepo, ...(includeDetails ? { includeDetails } : {}) }],
           });
           assert.deepEqual((await list(false)).result, { defaultProfile: 'docs', profiles: [{ id: 'docs', pathCount: 1 }] });
           const details = await list(true);
           assert.deepEqual(details.result?.profiles, [{ id: 'docs', pathCount: 1, sparsePaths: ['docs'], skipLfsSmudge: true }]);
+          const linked = path.join(repo, '.cindy-worktrees', 'linked');
+          git('worktree', 'add', '--detach', linked, 'main');
+          const subdir = path.join(linked, 'docs');
+          fs.mkdirSync(subdir);
+          const registry = path.join(profile, 'worktrees.json');
+          const backup = JSON.stringify({ worktrees: { [sessionId]: { sessionId, baseRepo: repo, path: linked } } });
+          assert.equal(fs.existsSync(registry), false);
+          fs.writeFileSync(registry + '.bak', backup, { flag: 'wx' });
+          try {
+            assert.deepEqual((await list(true, subdir)).result, details.result);
+            assert.equal(fs.existsSync(registry), false);
+            assert.equal(fs.readFileSync(registry + '.bak', 'utf8'), backup);
+          } finally {
+            fs.rmSync(registry + '.bak', { force: true });
+          }
           const sparse = await send({ deviceId: 'host', sessionId: randomUUID() }, {
             sender, message: 'Work on documentation',
             create: async () => ({ permissionMode: 'ask', projectDir: null, workingDir: repo, useWorktree: true,
