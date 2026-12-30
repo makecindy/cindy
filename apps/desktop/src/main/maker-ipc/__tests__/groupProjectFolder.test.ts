@@ -73,6 +73,9 @@ describe('group execution project', () => {
       ({ ok: true as const, sessionId: input.sessionId ?? `task-${++created}` }));
     const findRegistered = vi.fn(async (repo: { kind: 'github'; repo: string } | { kind: 'git'; host: string; path: string }) => {
       if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['/work/cindy'];
+      if (repo.kind === 'github' && repo.repo === 'integrations/terraform-provider-github') return ['/work/terraform-provider-github'];
+      if (repo.kind === 'github' && repo.repo === 'customer-stories/test') return ['/work/customer-stories-test'];
+      if (repo.kind === 'github' && repo.repo === 'watching/demo') return ['/work/watching-demo'];
       if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['/work/app'];
       return [];
     });
@@ -128,8 +131,20 @@ describe('group execution project', () => {
     expect(switched.sessionId).toBe('task-2');
     expect(records['g:thread:topic']?.projectDir).toBe('/work/app');
 
+    const switchedIntegrations = await follow('改看 https://github.com/integrations/terraform-provider-github/pull/1');
+    expect(switchedIntegrations.sessionId).toBe('task-3');
+    expect(records['g:thread:topic']?.projectDir).toBe('/work/terraform-provider-github');
+
+    const switchedCustomerStories = await follow('改看 https://github.com/customer-stories/test');
+    expect(switchedCustomerStories.sessionId).toBe('task-4');
+    expect(records['g:thread:topic']?.projectDir).toBe('/work/customer-stories-test');
+
+    const switchedWatching = await follow('改看 https://github.com/watching/demo');
+    expect(switchedWatching.sessionId).toBe('task-5');
+    expect(records['g:thread:topic']?.projectDir).toBe('/work/watching-demo');
+
     const unregisteredGithub = await follow('再看 https://github.com/other/unregistered/pull/9');
-    expect(unregisteredGithub.sessionId).toBe('task-3');
+    expect(unregisteredGithub.sessionId).toBe('task-6');
     expect(records['g:thread:topic']?.projectDir).toBeNull();
   });
 
@@ -137,6 +152,9 @@ describe('group execution project', () => {
     const findRegistered = vi.fn(async (repo: { kind: 'github'; repo: string } | { kind: 'git'; host: string; path: string }) => {
       if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['/work/cindy'];
       if (repo.kind === 'github' && repo.repo === 'actions/checkout') return ['/work/checkout'];
+      if (repo.kind === 'github' && repo.repo === 'integrations/terraform-provider-github') return ['/work/terraform-provider-github'];
+      if (repo.kind === 'github' && repo.repo === 'customer-stories/test') return ['/work/customer-stories-test'];
+      if (repo.kind === 'github' && repo.repo === 'watching/demo') return ['/work/watching-demo'];
       if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['/work/app'];
       if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/dup') return ['/work/dup-a', '/work/dup-b'];
       return [];
@@ -153,6 +171,12 @@ describe('group execution project', () => {
       .toEqual({ dir: '/work/app', auto: true, continueConversation: false });
     expect(await run('看一下 https://github.com/actions/checkout/pull/1'))
       .toEqual({ dir: '/work/checkout', auto: true, continueConversation: false });
+    expect(await run('看一下 https://github.com/integrations/terraform-provider-github 参考 https://docs.google.com/document/d/abc/edit'))
+      .toEqual({ dir: '/work/terraform-provider-github', auto: true, continueConversation: false });
+    expect(await run('看一下 https://github.com/customer-stories/test'))
+      .toEqual({ dir: '/work/customer-stories-test', auto: true, continueConversation: false });
+    expect(await run('看一下 https://github.com/watching/demo'))
+      .toEqual({ dir: '/work/watching-demo', auto: true, continueConversation: false });
 
     expect(await run('按这个改 https://docs.google.com/document/d/abc/edit'))
       .toEqual({ dir: '/buddy', auto: true, continueConversation: true });

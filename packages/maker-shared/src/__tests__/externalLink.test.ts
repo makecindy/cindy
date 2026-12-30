@@ -16,6 +16,8 @@ describe('externalLinkLabel', () => {
     ['https://github.com/makecindy/cindy/releases/tag/v1.2.0', 'makecindy/cindy@v1.2.0'],
     ['https://github.com/makecindy/cindy', 'makecindy/cindy'],
     ['https://github.com/makecindy/cindy.git', 'makecindy/cindy'],
+    ['https://github.com/integrations/terraform-provider-github', 'integrations/terraform-provider-github'],
+    ['https://github.com/customer-stories/test', 'customer-stories/test'],
     ['https://github.com/settings/tokens', 'github.com/settings/tokens'],
     ['https://github.com/events/universe', 'github.com/events/universe'],
     ['https://github.com/codespaces/new', 'github.com/codespaces/new'],
@@ -46,5 +48,8 @@ describe('externalLinkLabel', () => {
     expect(GITHUB_RESERVED_OWNERS.has('user-attachments')).toBe(true);
     expect(GITHUB_RESERVED_OWNERS.has('copilot')).toBe(true);
     expect(GITHUB_RESERVED_OWNERS.has('actions')).toBe(false);
+    expect(GITHUB_RESERVED_OWNERS.has('integrations')).toBe(false);
+    expect(GITHUB_RESERVED_OWNERS.has('customer-stories')).toBe(false);
+    expect(GITHUB_RESERVED_OWNERS.has('watching')).toBe(false);
   });
 });
