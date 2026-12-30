@@ -515,4 +515,54 @@ describe('dated model snapshot inheritance', () => {
       });
     },
   );
+
+  it('does not inherit capabilities across incomparable YYYY-MM-DD and MMDD snapshots on any runtime', () => {
+    const isolated = build([
+      {
+        id: 'private-1-flash-2026-12-14',
+        name: 'YMD Snapshot',
+        discoveredMetadata: { contextWindow: 128000, efforts: ['low', 'high'], supportsImageInput: true },
+      },
+      { id: 'private-1-flash-1017', name: 'MMDD Snapshot' },
+    ]);
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const mmdd = isolated.models[agent]![1]!;
+      expect(mmdd.contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+      expect(mmdd.efforts).toEqual([]);
+      expect(mmdd.supportsImageInput).not.toBe(true);
+    }
+
+    const withUndatedAndEarlier = build([
+      { id: 'private-1-flash', name: 'Base', discoveredMetadata: { contextWindow: 64000, efforts: ['low'] } },
+      {
+        id: 'private-1-flash-2026-12-14',
+        name: 'YMD Snapshot',
+        discoveredMetadata: { contextWindow: 256000, efforts: ['low', 'high', 'max'], supportsImageInput: true },
+      },
+      { id: 'private-1-flash-0801', name: 'Earlier MMDD', discoveredMetadata: { maxOutputTokens: 16000 } },
+      { id: 'private-1-flash-1017', name: 'Later MMDD' },
+    ]);
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const ymd = withUndatedAndEarlier.models[agent]![1]!;
+      const mmdd = withUndatedAndEarlier.models[agent]![3]!;
+      expect(ymd).toMatchObject({ contextWindow: 256000, efforts: ['low', 'high', 'max'], supportsImageInput: true });
+      expect(ymd.maxOutput).not.toBe(16000);
+      expect(mmdd).toMatchObject({ contextWindow: 64000, maxOutput: 16000, efforts: ['low'] });
+      expect(mmdd.supportsImageInput).not.toBe(true);
+    }
+
+    const withImportPath = build([
+      {
+        id: 'deepseek-v4.1-flash-2026-12-14',
+        name: 'YMD Snapshot',
+        discoveredMetadata: { contextWindow: 512000, supportsImageInput: true },
+      },
+      { id: 'deepseek-v4.1-flash-1017', name: 'MMDD Snapshot' },
+    ], 'openai-chat');
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const mmdd = withImportPath.models[agent]![1]!;
+      expect(mmdd.contextWindow).not.toBe(512000);
+      expect(mmdd.supportsImageInput).not.toBe(true);
+    }
+  });
 });

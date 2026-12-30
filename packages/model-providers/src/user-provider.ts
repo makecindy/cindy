@@ -703,32 +703,36 @@ export function buildUserProvider(
       ));
     };
     const priorGenerations = new Map<ResolvedModel, {
-      family: string; version: number[]; snapshot?: ModelSnapshotDate; layers: GenerationLayer[]; end: number; defaults: ModelMetadata;
+      family: string; version: number[]; snapshot?: ModelSnapshotDate; layers: GenerationLayer[]; defaults: ModelMetadata;
     }>();
     for (const { family, shared, local } of groups.values()) {
       const layers = [...shared, ...local].sort((a, b) => compareModelGenerations(a, b));
       const lastModelLayer = layers.findLast(layer => layer.model)!;
-      const cumulative: ModelMetadata = {};
       let end = 0;
-      let defaults: ModelMetadata = {};
+      let precedingLayers: GenerationLayer[] | undefined;
+      let defaults: ModelMetadata | undefined;
       layers.forEach((layer, index) => {
         if (index === 0 || compareModelGenerations(layers[index - 1], layer) !== 0) {
           end = index;
-          defaults = { ...cumulative };
+          precedingLayers = undefined;
+          defaults = undefined;
         }
         if (layer.model) {
+          if (!precedingLayers || !defaults) {
+            precedingLayers = layers.slice(0, end).filter(candidate => isPrecedingModelGeneration(candidate, layer));
+            defaults = {};
+            for (const candidate of precedingLayers) mergeModelMetadataLayer(defaults, candidate.metadata);
+          }
           priorGenerations.set(layer.model, {
             family,
             version: layer.version,
             ...(layer.snapshot ? { snapshot: layer.snapshot } : {}),
-            layers,
-            end,
+            layers: precedingLayers,
             defaults,
           });
         }
-        if (compareModelGenerations(layer, lastModelLayer) < 0) {
-          if (layer.model) layer.metadata = readGenerationLayer(layer.model);
-          mergeModelMetadataLayer(cumulative, layer.metadata);
+        if (layer.model && compareModelGenerations(layer, lastModelLayer) < 0) {
+          layer.metadata = readGenerationLayer(layer.model);
         }
       });
     }
@@ -763,7 +767,7 @@ export function buildUserProvider(
         const includeImport = importedGeneration?.family === prior.family &&
           isPrecedingModelGeneration(importedGeneration, prior);
         if (includeImport || codingPlanDefaults.length) {
-          const layers = prior.layers.slice(0, prior.end);
+          const layers = [...prior.layers];
           if (includeImport && imported) {
             const at = layers.findIndex(layer => {
               const order = compareModelGenerations(layer, importedGeneration);
