@@ -51,8 +51,10 @@ export function SidebarWindowLayout() {
   const { setDisplayLocale } = useLocale();
   ensureGhostPanelsRegistered();
   useGhostPanelsSync();
+  const needsActiveTurnSyncOnShowRef = useRef(false);
   useEffect(() => {
     makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false, ownsRemoteListCache: false });
+    makerChatStore.syncActiveTurnsFromMain();
   }, []);
   const isMac = window.electronAPI?.platform === 'darwin';
   const [ctx, setContextState] = useState<SidebarWindowContext | null>(null);
@@ -170,11 +172,16 @@ export function SidebarWindowLayout() {
     const offVisibility = window.electronAPI.rightSidebarWindow.onVisibilityChanged((payload) => {
       const revision = ++visibilityRevisionRef.current;
       if (!payload.visible) {
+        needsActiveTurnSyncOnShowRef.current = true;
         clearRetryTimer();
         setWindowVisible(false);
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         setWindowChromeRevision((revision) => revision + 1);
       } else {
+        if (needsActiveTurnSyncOnShowRef.current) {
+          needsActiveTurnSyncOnShowRef.current = false;
+          makerChatStore.syncActiveTurnsFromMain();
+        }
         clearRetryTimer();
         setWindowVisible(false);
         const contextRevision = contextRevisionRef.current;

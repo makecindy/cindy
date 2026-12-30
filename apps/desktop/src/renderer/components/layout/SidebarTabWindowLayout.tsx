@@ -80,11 +80,14 @@ export function SidebarTabWindowLayout() {
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [teardownSeq, setTeardownSeq] = useState(0);
   const tearingDown = teardownSeq > 0;
+  const needsActiveTurnSyncOnShowRef = useRef(false);
   const tearingDownRef = useRef(false);
 
   const pendingSelection = useRef<SidebarTabWindowAssignmentPayload | null>(null);
   const applyAssignment = useCallback((next: SidebarTabWindowAssignmentPayload) => {
     if (tearingDownRef.current) return;
+    needsActiveTurnSyncOnShowRef.current = false;
+    makerChatStore.syncActiveTurnsFromMain();
     const previous = tabAssignmentsRef.current;
     const assignedAt = Date.now();
     const current = new Map<string, HostedTabAssignment>(next.tabs.map(({ tabId }) => [
@@ -199,7 +202,13 @@ export function SidebarTabWindowLayout() {
       api?.onVisibilityChanged?.((payload) => {
         setWindowVisible(payload.visible);
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-        if (!payload.visible) setWindowChromeRevision((revision) => revision + 1);
+        if (!payload.visible) {
+          needsActiveTurnSyncOnShowRef.current = true;
+          setWindowChromeRevision((revision) => revision + 1);
+        } else if (needsActiveTurnSyncOnShowRef.current && tabAssignmentsRef.current !== null) {
+          needsActiveTurnSyncOnShowRef.current = false;
+          makerChatStore.syncActiveTurnsFromMain();
+        }
       }) ?? undefined
     );
   }, [api]);

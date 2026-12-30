@@ -458,6 +458,43 @@ describe('desktop message error state boundaries', () => {
     });
   });
 
+  it('does not resurrect a running turn when a live status event completes while listActive is in flight', async () => {
+    let resolveListActive!: (value: unknown) => void;
+    listActiveMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveListActive = resolve; }),
+    );
+    makerChatStore.syncActiveTurnsFromMain();
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: { type: 'status', data: { status: 'Idle', isRunning: false } },
+    });
+    resolveListActive([
+      { sessionId: SESSION_ID, agentKind: 'claude-code', isTurnRunning: true },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(makerChatStore.getSnapshot(SESSION_ID).isStreaming).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);
+  });
+
+  it('drops stale syncActiveTurnsFromMain results after data owner generation changes', async () => {
+    let resolveListActive!: (value: unknown) => void;
+    listActiveMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveListActive = resolve; }),
+    );
+    makerChatStore.syncActiveTurnsFromMain();
+    setDataOwnerGeneration('other-owner', 99);
+    resolveListActive([
+      { sessionId: SESSION_ID, agentKind: 'claude-code', isTurnRunning: true },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(makerChatStore.getSnapshot(SESSION_ID).isStreaming).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);
+  });
+
   it('clears persisted error markers, actionRequired, and recovery waits on clearSession fallback', async () => {
     seedRichTerminalError('persisted-err-reset');
     await makerChatStore.clearError(SESSION_ID);
