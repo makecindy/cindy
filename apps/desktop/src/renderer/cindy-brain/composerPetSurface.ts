@@ -71,6 +71,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       let minDragLeft = 0, maxDragLeft = 0, minLift = 0;
       let ratio = .28, moving = false, frame = 0, positionFrame = 0;
       let visible = true;
+      let scopeResetPending = false;
       let pointer: PointerEvent | undefined;
       let requested: { left: number; lift: number; settled: boolean } | undefined;
       let press: { id: number; x: number; y: number; left: number; lift: number; dragging: boolean } | undefined;
@@ -92,6 +93,12 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       };
       const emitCleanup = (kind: 'typingend' | 'cancel' | 'land' | 'leave', data?: { left: number }) => {
         if (canSend()) send({ kind, ...data });
+      };
+      const publishActivity = () => {
+        if (!live()) return;
+        const reset = scopeResetPending;
+        scopeResetPending = false;
+        send({ kind: 'activity', state: activity, ...(reset && { reset }) });
       };
       const move = (x: number, y: number) => {
         const airborne = moving || press?.dragging;
@@ -139,6 +146,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         element.style.visibility = box.width < width || box.top - bounds.top < height - overhang ? 'hidden' : '';
         move(moving || press?.dragging ? left : ratio * maxLeft, lift);
         syncStatus(box);
+        if (scopeResetPending) publishActivity();
         emit('layout', { width, height, overhang, composerHeight: box.height, maxLeft, minDragLeft, maxDragLeft,
           minLift, maxLift, left, lift, reducedMotion: motion.reduced(), activity, status });
       };
@@ -284,10 +292,11 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
           layout();
         },
         menu: id => emit('menu', { id }),
-        activity: state => emit('activity', { state }),
-        switchScope(next) {
+        activity: publishActivity,
+        switchScope() {
           reset();
-          emit('activity', { state: next, reset: true });
+          scopeResetPending = true;
+          publishActivity();
           syncStatus();
         },
         typing(caret) {

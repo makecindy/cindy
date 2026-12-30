@@ -245,6 +245,34 @@ it('releases capture, stops sending and restores fresh layout when the plugin hi
   disconnect();
 });
 
+it.each(['visibility', 'anchor'] as const)('syncs a hidden scope change when %s is restored last', last => {
+  const { surface, send, disconnect } = fixture({ requireAnchor: true });
+  const field = document.createElement('div');
+  field.getBoundingClientRect = () => new DOMRect(180, 420, 400, 80);
+  document.body.append(field);
+  surface.anchor(field);
+  surface.activity('running');
+  surface.visibility(false);
+  surface.anchor(null);
+  send.mockClear();
+  surface.switchScope('waiting');
+  surface.switchScope('running');
+  surface.activity('idle');
+  const restore = {
+    visibility: () => surface.visibility(true),
+    anchor: () => surface.anchor(field),
+  };
+  restore[last === 'visibility' ? 'anchor' : 'visibility']();
+  expect(send).not.toHaveBeenCalled();
+  restore[last]();
+  expect(send).toHaveBeenNthCalledWith(1, { kind: 'activity', state: 'idle', reset: true });
+  expect(send).toHaveBeenNthCalledWith(2, expect.objectContaining({ kind: 'layout', activity: 'idle' }));
+  surface.visibility(false);
+  surface.visibility(true);
+  expect(send.mock.calls.filter(([event]) => event.reset === true)).toHaveLength(1);
+  disconnect();
+});
+
 it('reports only the relative status target and state and clears it when hidden', async () => {
   const { strip, surface, send, disconnect } = fixture();
   expect(send).toHaveBeenCalledWith(expect.objectContaining({ kind: 'layout', status: null }));
