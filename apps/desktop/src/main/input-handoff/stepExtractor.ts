@@ -525,6 +525,18 @@ function sameWebArea(a: ScreenControl, b: ScreenControl, controlAreas?: Readonly
   return controlAreas.get(a.id) === controlAreas.get(b.id);
 }
 
+function formContext(
+  fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>,
+  anchor: ScreenControl | undefined,
+  otpFieldIds?: ReadonlySet<string>,
+  controlAreas?: ReadonlyMap<string, string>,
+) {
+  const scoped = anchor ? fields.filter((field) => sameWebArea(field, anchor, controlAreas)) : fields;
+  const hasContact = scoped.some(isContactField);
+  const hasCodeField = scoped.some((field) => isOtpCodeField(field, hasContact, otpFieldIds));
+  return { scoped, hasContact, hasCodeField };
+}
+
 function isInlineOtpSend(
   controls: ScreenControl[],
   index: number,
@@ -534,11 +546,8 @@ function isInlineOtpSend(
 ): boolean {
   const button = controls[index];
   if (!isBareSendAction(button) || !run.length) return false;
-  const runInArea = run.filter((field) => sameWebArea(field, button, controlAreas));
-  if (!runInArea.length) return false;
-  const hasContact = runInArea.some(isContactField);
-  const hasOtp = runInArea.some((field) => isOtpCodeField(field, hasContact, otpFieldIds));
-  if (!hasContact && !hasOtp) return false;
+  const { scoped: runInArea, hasContact, hasCodeField: hasOtp } = formContext(run, button, otpFieldIds, controlAreas);
+  if (!runInArea.length || (!hasContact && !hasOtp)) return false;
   if (!hasOtp) {
     if (runInArea.some((field) => field.multiline)) return false;
     const previous = runInArea[runInArea.length - 1];
@@ -569,15 +578,31 @@ function primaryActionIndex(
     i > lastField && isOwnerField(control));
   const end = nextField < 0 ? controls.length : nextField;
   const formFields: Array<Extract<InputHandoffControl, { kind: 'text' }>> = [];
+  let sawPostOtpSubmit = false;
   for (let i = 0; i <= lastField; i++) {
     const control = controls[i];
-    if (isOwnerField(control) && !away.has(control.id)) formFields.push(control);
-    else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, formFields, otpFieldIds, controlAreas)) {
+    if (isOwnerField(control) && !away.has(control.id)) {
+      if (sawPostOtpSubmit && isContactField(control)) {
+        formFields.length = 0;
+        sawPostOtpSubmit = false;
+      }
+      formFields.push(control);
+    } else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, formFields, otpFieldIds, controlAreas)) {
       formFields.length = 0;
+      sawPostOtpSubmit = false;
+    } else if (
+      isSubmitAction(control) && !isSendCodeHelper(control) && !isBareSendAction(control) &&
+      formContext(formFields, control, otpFieldIds, controlAreas).hasCodeField
+    ) {
+      sawPostOtpSubmit = true;
     }
   }
-  const hasContact = formFields.some(isContactField);
-  const hasCodeField = formFields.some((control) => isOtpCodeField(control, hasContact, otpFieldIds));
+  const { hasCodeField } = formContext(
+    formFields,
+    lastField >= 0 ? controls[lastField] : undefined,
+    otpFieldIds,
+    controlAreas,
+  );
   if (lastField >= 0) {
     const exact = controls.findIndex((control, i) =>
       i > lastField && i < end && isExactFormEndAction(control) && (!hasCodeField || !isBareSendAction(control)));

@@ -1549,6 +1549,121 @@ describe('logical field plans', () => {
       }
     });
 
+    it.each(['https://example.test/f', 'https://other.test/f'])(
+      'scopes OTP and contact context to the active web area (%s) while keeping embedded OTP inputs working',
+      (iframeUrl) => {
+        for (const verifyButton of ['Verify', 'Continue', 'Next']) {
+          const enPhone = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+            node('0.1', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 80, 600, 150] }),
+            node('0.1.1', 'AXTextField', { title: 'Verification code', depth: 3, frame: [100, 100, 300, 30] }),
+            node('0.1.2', 'AXButton', { title: verifyButton, depth: 3, frame: [100, 150, 140, 36] }),
+            node('0.2', 'AXTextField', { title: 'Phone', frame: [100, 300, 300, 30] }),
+            node('0.3', 'AXButton', { title: 'Send code', frame: [100, 350, 140, 36] }),
+            node('0.4', 'AXButton', { title: 'Continue with password', frame: [100, 400, 220, 36] }),
+          ]));
+          expect(enPhone.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+          expect(applyFieldPlan(enPhone, [
+            { label: 'OTP', contentType: 'text', targets: [{ label: 'Verification code' }] },
+            { label: 'Phone', contentType: 'text', targets: [{ label: 'Phone' }] },
+          ])).toBe(true);
+          expect(enPhone.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+        }
+
+        for (const verifyButton of ['验证', '下一步']) {
+          const zhPhone = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+            node('0.1', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 80, 600, 150] }),
+            node('0.1.1', 'AXTextField', { title: '验证码', depth: 3, frame: [100, 100, 300, 30] }),
+            node('0.1.2', 'AXButton', { title: verifyButton, depth: 3, frame: [100, 150, 140, 36] }),
+            node('0.2', 'AXTextField', { title: '手机号', frame: [100, 300, 300, 30] }),
+            node('0.3', 'AXButton', { title: '发送验证码', frame: [100, 350, 140, 36] }),
+            node('0.4', 'AXButton', { title: '继续使用密码登录', frame: [100, 400, 220, 36] }),
+          ]));
+          expect(zhPhone.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送验证码']);
+        }
+
+        const promoEmailIframe = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 80, 600, 150] }),
+          node('0.1.1', 'AXTextField', { title: 'Email', depth: 3, frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: 'Code', frame: [100, 300, 300, 30] }),
+          node('0.3', 'AXButton', { title: 'Send code', frame: [100, 350, 140, 36] }),
+          node('0.4', 'AXButton', { title: 'Next', frame: [100, 400, 140, 36] }),
+        ]));
+        expect(promoEmailIframe.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+
+        const embeddedOtpZh = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 150, 600, 50] }),
+          node('0.2.1', 'AXTextField', { title: '验证码', depth: 3, frame: [100, 160, 300, 30] }),
+          node('0.3', 'AXButton', { title: '发送验证码', frame: [100, 250, 140, 36] }),
+          node('0.4', 'AXButton', { title: '登录', frame: [100, 300, 140, 36] }),
+        ]));
+        expect(embeddedOtpZh.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+
+        const embeddedOtpEn = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: 'Phone', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 150, 600, 50] }),
+          node('0.2.1', 'AXTextField', { title: 'Verification code', depth: 3, frame: [100, 160, 300, 30] }),
+          node('0.3', 'AXButton', { title: 'Send code', frame: [100, 250, 140, 36] }),
+          node('0.4', 'AXButton', { title: 'Next', frame: [100, 300, 140, 36] }),
+        ]));
+        expect(embeddedOtpEn.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Next']);
+
+        const standaloneOtpZh = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 150, 600, 50] }),
+          node('0.1.1', 'AXTextField', { title: '验证码', depth: 3, frame: [100, 160, 300, 30] }),
+          node('0.2', 'AXButton', { title: '发送验证码', frame: [100, 250, 140, 36] }),
+          node('0.3', 'AXButton', { title: '下一步', frame: [100, 300, 140, 36] }),
+        ]));
+        expect(standaloneOtpZh.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['下一步']);
+
+        const standaloneOtpEn = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 150, 600, 50] }),
+          node('0.1.1', 'AXTextField', { title: 'Verification code', depth: 3, frame: [100, 160, 300, 30] }),
+          node('0.2', 'AXButton', { title: 'Send code', frame: [100, 250, 140, 36] }),
+          node('0.3', 'AXButton', { title: 'Next', frame: [100, 300, 140, 36] }),
+        ]));
+        expect(standaloneOtpEn.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Next']);
+      },
+    );
+
+    it('starts a new form context on the same page when a contact field follows an OTP step submit button', () => {
+      const samePageEn = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: 'Verify', frame: [100, 150, 140, 36] }),
+        node('0.3', 'AXTextField', { title: 'Phone', frame: [100, 300, 300, 30] }),
+        node('0.4', 'AXButton', { title: 'Send code', frame: [100, 350, 140, 36] }),
+        node('0.5', 'AXButton', { title: 'Continue with password', frame: [100, 400, 220, 36] }),
+      ]));
+      expect(samePageEn.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+
+      const samePageZh = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '验证码', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '验证', frame: [100, 150, 140, 36] }),
+        node('0.3', 'AXTextField', { title: '手机号', frame: [100, 300, 300, 30] }),
+        node('0.4', 'AXButton', { title: '发送验证码', frame: [100, 350, 140, 36] }),
+        node('0.5', 'AXButton', { title: '继续使用密码登录', frame: [100, 400, 220, 36] }),
+      ]));
+      expect(samePageZh.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送验证码']);
+
+      const phoneSendCodeOtpLogin = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送验证码', frame: [420, 100, 120, 30] }),
+        node('0.3', 'AXTextField', { title: '验证码', frame: [100, 160, 300, 30] }),
+        node('0.4', 'AXButton', { title: '登录', frame: [100, 220, 140, 36] }),
+      ]));
+      expect(phoneSendCodeOtpLogin.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+    });
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);
