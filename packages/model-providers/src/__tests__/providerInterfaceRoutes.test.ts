@@ -635,4 +635,120 @@ describe('dated snapshot interface inheritance', () => {
       wireModelId: 'alpha-1-1214',
     });
   });
+
+  it('respects published modelIdentity exact IDs before inheriting dated snapshot routes', () => {
+    const baseRegistry: ModelRegistry = {
+      schemaVersion: 6,
+      updatedAt: '2026-12-22T00:00:00Z',
+      interfaceProfiles: [
+        {
+          id: 'demo-chat',
+          providerId: 'demo',
+          api: 'openai-completions',
+          baseUrl: 'https://demo.example/v1',
+          inputBaseUrls: ['https://demo.example/v1'],
+          defaultFor: ['claude-code'],
+        },
+        {
+          id: 'demo-responses',
+          providerId: 'demo',
+          api: 'openai-responses',
+          baseUrl: 'https://demo.example/responses',
+          inputBaseUrls: ['https://demo.example/v1'],
+        },
+        {
+          id: 'demo-anthropic',
+          providerId: 'demo',
+          api: 'anthropic-messages',
+          baseUrl: 'https://demo.example/anthropic',
+          inputBaseUrls: ['https://demo.example/v1'],
+        },
+      ],
+      models: [
+        {
+          id: 'private-1',
+          name: 'Private 1',
+          routes: [{
+            providerId: 'demo',
+            modelId: 'private-1',
+            agents: ['claude-code'],
+            interfaces: [{ profileId: 'demo-responses' }],
+            preferredInterfaces: { 'claude-code': ['demo-responses'] },
+          }],
+        },
+      ],
+    };
+
+    const exactIdentityRegistry: ModelRegistry = {
+      ...baseRegistry,
+      modelIdentity: {
+        families: [{ id: 'private', label: 'Private', ids: ['private-1-1214'] }],
+      },
+    };
+
+    const inheritedWithoutExactRule = providerInterfaceModelRoute<ProviderRuntimeModelConfig>(
+      { id: 'private-1-1214', name: 'Private 1214' },
+      'claude-code',
+      'demo',
+      'https://demo.example/v1',
+      false,
+      baseRegistry,
+    );
+    expect(inheritedWithoutExactRule.selectedInterface).toMatchObject({
+      profileId: 'demo-responses',
+      wireModelId: 'private-1-1214',
+    });
+
+    const exactModelRoute = providerInterfaceModelRoute<ProviderRuntimeModelConfig>(
+      { id: 'private-1-1214', name: 'Private 1214' },
+      'claude-code',
+      'demo',
+      'https://demo.example/v1',
+      false,
+      exactIdentityRegistry,
+    );
+    expect(exactModelRoute.selectedInterface).toMatchObject({
+      profileId: 'demo-chat',
+      wireModelId: 'private-1-1214',
+    });
+    expect(
+      availableModelInterfaces(
+        exactIdentityRegistry,
+        'demo',
+        'private-1-1214',
+        'https://demo.example/v1',
+        'claude-code',
+      ).map(choice => choice.profileId),
+    ).toEqual(['demo-chat', 'demo-responses', 'demo-anthropic']);
+
+    const snapshotOfExactWithOwnRoute: ModelRegistry = {
+      ...exactIdentityRegistry,
+      models: [
+        ...exactIdentityRegistry.models,
+        {
+          id: 'private-1-1214',
+          name: 'Private 1 1214',
+          routes: [{
+            providerId: 'demo',
+            modelId: 'private-1-1214',
+            agents: ['claude-code'],
+            interfaces: [{ profileId: 'demo-anthropic' }],
+            preferredInterfaces: { 'claude-code': ['demo-anthropic'] },
+          }],
+        },
+      ],
+    };
+    const exactSnapshotRoute = providerInterfaceModelRoute<ProviderRuntimeModelConfig>(
+      { id: 'private-1-1214-20260101', name: 'Private 1214 Snapshot' },
+      'claude-code',
+      'demo',
+      'https://demo.example/v1',
+      false,
+      snapshotOfExactWithOwnRoute,
+    );
+    expect(exactSnapshotRoute.selectedInterface).toMatchObject({
+      profileId: 'demo-anthropic',
+      wireModelId: 'private-1-1214-20260101',
+    });
+  });
 });
