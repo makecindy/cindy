@@ -407,6 +407,9 @@
       "moved": "{{from}}에서 {{to}}(으)로 옮김",
       "modelChanged": "여기서는 {{from}}을(를) 사용할 수 없어 {{to}}(으)로 계속합니다",
       "anotherComputer": "다른 컴퓨터"
+    },
+    "headerChip": {
+      "waiting": "{{name}} 이동 대기"
     }
   },
   "taskMigration": {

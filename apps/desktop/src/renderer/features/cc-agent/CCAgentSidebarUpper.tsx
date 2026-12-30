@@ -3131,7 +3131,6 @@ function ExpandedView({
           localTask: session,
           choice,
           name,
-          t,
           move,
           onFailed: reportFailure,
         });

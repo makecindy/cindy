@@ -14,11 +14,28 @@ export type PluginPublisherPutDisposition =
   | 'cancelled_incomplete'
   | 'cancelled_uncertain';
 
+const UPLOAD_NETWORK_CODES = [
+  'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
+  'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN',
+] as const;
+
+function networkDiagnosticCode(error: unknown) {
+  for (const item of [error, error instanceof Error ? error.cause : undefined]) {
+    if (!item || typeof item !== 'object' || !('code' in item)) continue;
+    const { code } = item;
+    const knownCode = UPLOAD_NETWORK_CODES.find(value => value === code);
+    if (knownCode) return knownCode;
+  }
+  return 'OTHER' as const;
+}
+
 export class PluginPublisherPutError extends Error {
   constructor(
     message: string,
     readonly disposition: PluginPublisherPutDisposition,
     readonly status = 0,
+    readonly diagnosticCode: ReturnType<typeof networkDiagnosticCode> | 'HTTP' | 'UPLOAD_TIMEOUT' = status ? 'HTTP' : 'OTHER',
   ) {
     super(message);
     this.name = 'PluginPublisherPutError';
@@ -193,11 +210,15 @@ async function putLocalFileWith(
           ? 'Plugin package upload stalled or exceeded the session window'
           : 'Plugin package upload stalled before any bytes were sent',
         bytesSent > 0 ? 'commit_same_upload' : 'retry_same_url',
+        0,
+        'UPLOAD_TIMEOUT',
       );
     }
     throw new PluginPublisherPutError(
       error instanceof Error ? error.message : String(error),
       stream ? classifyNetworkFailure(error, counting) : 'retry_same_url',
+      0,
+      networkDiagnosticCode(error),
     );
   } finally {
     settled = true;
