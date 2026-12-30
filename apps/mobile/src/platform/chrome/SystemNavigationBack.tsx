@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useAdaptiveWindow } from '../AdaptiveWindowContext';
 import { useTheme } from '@/theme';
+import { useSessionSidebarCollapsedIntent, type SessionSidebarToggleState } from '@/session/sessionSidebarIntent';
 import { useNavigationCallback } from './useNavigationCallback';
 
 export function useSystemNavigationBack() {
@@ -14,17 +15,18 @@ export function useSystemNavigationBack() {
 export function SystemNavigationBack({ onPress, label, disabled = false, close = false, available = true, hideBackButton = false, newTask, sidebarToggle }: {
   hideBackButton?: boolean;
   newTask?: { onPress(): void; label: string };
-  sidebarToggle?: { collapsed: boolean; onToggle(): void };
+  sidebarToggle?: SessionSidebarToggleState;
   onPress(): void; label: string; disabled?: boolean; close?: boolean; available?: boolean;
 }) {
   const enabled = useSystemNavigationBack();
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const sidebarCollapsed = useSessionSidebarCollapsedIntent();
   const pressBack = useNavigationCallback(onPress);
   const pressNewTask = useNavigationCallback(newTask?.onPress);
-  const pressSidebarToggle = useNavigationCallback(sidebarToggle?.onToggle);
+  const pressSidebarToggle = useNavigationCallback(sidebarToggle && (() => sidebarToggle.onToggle()));
   const newTaskLabel = newTask?.label;
-  const sidebarToggleLabel = sidebarToggle ? t(sidebarToggle.collapsed ? 'home.drawer.openA11y' : 'home.drawer.closeA11y') : undefined;
+  const sidebarToggleLabel = sidebarToggle ? t(sidebarCollapsed ? 'home.drawer.openA11y' : 'home.drawer.closeA11y') : undefined;
   const screenOptions = useMemo(() => ({
     headerShown: enabled && available,
     headerTransparent: true,

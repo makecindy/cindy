@@ -192,6 +192,7 @@ export interface SelfHostedRelayDeploymentView {
   deployedAt: string;
   active: boolean;
   upgradeAvailable: boolean;
+  updateIncomplete?: boolean;
 }
 
 export interface SelfHostedRelayState {

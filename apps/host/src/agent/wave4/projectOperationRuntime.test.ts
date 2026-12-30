@@ -334,6 +334,29 @@ for (const kind of ['pendingImports', 'reconcile', 'upsertSchedule', 'removeSche
   });
 }
 
+for (const migration of [false, true]) {
+  test('rejects unreadable project schedules before writing (migration=' + migration + ')', async t => {
+    const { repo, file, upsert, count, consents } = await fixture(t);
+    const legacy = path.join(repo, '.xdmaker', 'automations', 'schedules.json');
+    const original = Buffer.from(migration ? JSON.stringify({ version: 1, schedules: [{ ...config, id: 'old' }] }) : '{');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, original);
+    if (migration) {
+      fs.mkdirSync(path.dirname(legacy), { recursive: true });
+      fs.writeFileSync(legacy, 'legacy');
+    }
+    const kind = migration ? 'migration-incomplete' : 'parse-error';
+    await assert.rejects(upsert(), {
+      code: 'PRECONDITION_FAILED',
+      message: `Project schedules could not be read (${kind}). This change was not saved, and the existing file was left unchanged.`,
+    });
+    assert.deepEqual(fs.readFileSync(file), original);
+    if (migration) assert.equal(fs.readFileSync(legacy, 'utf8'), 'legacy');
+    assert.equal(count(), 0);
+    assert.equal(consents(), 0);
+  });
+}
+
 test('model validation and in-flight retirement precede file publication and scheduler mutation', async t => {
   const { services, state, upsert, count, file, runtime } = await fixture(t);
   assert.throws(() => createProjectOperationRuntime(services));
@@ -762,3 +785,19 @@ for (const outcome of ['success', 'failure'] as const) {
     });
   }
 }
+
+test('preserves the original save failure when rollback path verification fails after root revocation', async t => {
+  const { scheduler, repo, upsert, count, file } = await fixture(t);
+  const realCreate = scheduler.create.bind(scheduler);
+  const createMock = t.mock.method(scheduler, 'create', async (input: Parameters<typeof realCreate>[0]) => {
+    assert.equal(fs.existsSync(file), true);
+    await forgetProjectRootIdentity(repo, () => {});
+    throw new Error('scheduler create failed');
+  });
+  try {
+    await assert.rejects(upsert(), /scheduler create failed/);
+    assert.equal(count(), 0);
+  } finally {
+    createMock.mock.restore();
+  }
+});

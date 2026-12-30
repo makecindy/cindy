@@ -1,3 +1,4 @@
+import { inheritedSessionSpeed } from '../../../shared/pluginEngines';
 import { imText } from './imText';
 import type { Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
 
@@ -47,7 +48,7 @@ export async function openChannelSession<T>(
     providerId: route.providerId,
     ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
     ...(route.effort !== undefined ? { effort: route.effort } : {}),
-    ...(route.fastMode !== undefined ? { fastMode: route.fastMode } : {}),
+    ...(route.fastMode !== undefined ? inheritedSessionSpeed(route.agentKind, route.fastMode) : {}),
     permissionMode: route.permissionMode,
     ...(route.workspaceKind ? { workspaceKind: route.workspaceKind } : {}),
     workingDir: route.workingDir,

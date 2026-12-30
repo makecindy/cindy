@@ -1105,6 +1105,33 @@ describe('pending image gallery updates', () => {
 });
 
 describe('gallery prefetch boundaries', () => {
+  it('shows the cached copy notice only while viewing the fallback original', async () => {
+    const images = ['a', 'b'].map<ImageLightboxProps['images'][number]>(key => {
+      const url = `xdt-file://open?path=%2Fworkspace%2F${key}.png`;
+      return { key, title: key, url, payload: { kind: 'media', title: key, body: '',
+        media: { kind: 'image', url, previewable: false } } };
+    });
+    await act(async () => { mount({
+      images, initialUrl: images[0].url,
+      onResolveRemoteMedia: async media => ({
+        url: media.thumbnail ? 'file:///preview.png' : media.url === images[0].url ? 'file:///old.png' : 'file:///new.png',
+        cachedOriginalFallback: !media.thumbnail && media.url === images[0].url,
+        ossKey: '', mimeType: 'image/png', size: 100, expiresAt: '2099-01-01', previewable: true,
+      }),
+    }); });
+    const notice = 'message.lightbox.cachedOriginal';
+    expect(container.textContent).not.toContain(notice);
+    const load = () => runtime.nodes.get('Image').onLoad({ source: { width: 400, height: 800 } });
+    expect(runtime.nodes.get('Image').source.uri).toBe('file:///old.png');
+    await act(async () => { load(); });
+    expect(container.textContent).toContain(notice);
+    runtime.renderPageIndex = 1;
+    await act(async () => { runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 400 } } }); });
+    expect(runtime.nodes.get('Image').source.uri).toBe('file:///new.png');
+    await act(async () => { load(); });
+    expect(container.textContent).not.toContain(notice);
+  });
+
   it('decodes the tapped image first and measures each displayed layer once without paths', async () => {
     const images = ['a', 'b', 'c'].map<ImageLightboxProps['images'][number]>(key => {
       const url = `xdt-image://private/${key}.png`;

@@ -5,11 +5,12 @@ import {
   preventMiddleClickAutoscroll,
   type SidebarClickModifiers,
 } from '@/lib/sidebarNewWindowActivation';
+import { COMPACT_TEAMMATE_ROW_CLASS } from './teammateRowStyle';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
 import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateRowStatus } from './TeammateStatusDot';
 import { groupActivitySessionIds, groupTeammateStatus } from './teammateRosterStatus';
-import { memo, useId, useMemo, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useId, useMemo, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Pin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -29,7 +30,7 @@ import {
   type BotGroupSidebarPlanPreview,
 } from './botGroupPresentation';
 import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
-import { botGroupUnreadCount } from './botReadState';
+import { botGroupUnreadCount, subscribeBotReadState } from './botReadState';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import {
   BotNestedExpandToggle,
@@ -39,6 +40,8 @@ import {
 } from './BotSidebarNestedTasks';
 import type { BotProfile } from './botStore';
 import type { BotWorkspaceTasksSummary } from './useBotWorkspaceData';
+
+const noopSubscribe = () => () => {};
 
 function waitingLaneActivity(
   bot: BotProfile | undefined,
@@ -57,6 +60,7 @@ export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
   bots,
   now,
   selected,
+  compact = false,
   pinned = false,
   statusOverride,
   nestedSummary,
@@ -72,6 +76,7 @@ export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
   bots: readonly BotProfile[];
   now?: number;
   selected: boolean;
+  compact?: boolean;
   pinned?: boolean;
   statusOverride?: TeammateStatus;
   nestedSummary?: BotWorkspaceTasksSummary;
@@ -172,7 +177,12 @@ export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
   };
 
   const mutedClass = selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
-  const unread = botGroupUnreadCount(group);
+  const getUnread = useCallback(() => botGroupUnreadCount(group), [group]);
+  const unread = useSyncExternalStore(
+    group.serverUnread ? noopSubscribe : subscribeBotReadState,
+    getUnread,
+    getUnread,
+  );
   const activityAt = botGroupActivityAt(group);
   const isExternalGroup = group.conversationKind !== 'direct' && group.external === true;
   const rowLabel = isExternalGroup ? `${group.name}, ${t('bots.groupChat.externalBadge')}` : group.name;
@@ -199,7 +209,7 @@ export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
       }}
       className={cn(
         'group relative flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors',
-        SIDEBAR_LIST_ROW_HEIGHT_CLASS,
+        compact ? COMPACT_TEAMMATE_ROW_CLASS : SIDEBAR_LIST_ROW_HEIGHT_CLASS,
         selected
           ? SIDEBAR_LIST_ROW_ACTIVE_CLASS
           : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
@@ -208,7 +218,7 @@ export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
       <button type="button" {...companionDragProps(`/bots/groups/${encodeURIComponent(group.id)}`, group.name)} onContextMenu={openMenuFromPointer} onKeyDown={openMenuFromKeyboard} aria-label={rowLabel} aria-describedby={subtitleId} aria-current={selected ? 'page' : undefined}
         aria-haspopup={onOpenMenu ? 'menu' : undefined}
         className="absolute inset-0 w-full rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" />
-      <span className="pointer-events-none relative flex shrink-0"><BotGroupSidebarAvatar members={group.members} group={group} />
+      <span className="pointer-events-none relative flex shrink-0"><BotGroupSidebarAvatar compact={compact} members={group.members} group={group} />
       </span>
       <span className="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1.5">
@@ -246,7 +256,7 @@ export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
         </span>
       </span>
       {nestedTasks ? (
-        <span className="absolute right-2 bottom-2 z-10 flex items-center">
+        <span className={cn('absolute right-2 z-10 flex items-center', compact ? 'bottom-1' : 'bottom-2')}>
           <BotNestedExpandToggle
             expanded={nestedExpanded}
             count={nestedTasks.awaitingCount}

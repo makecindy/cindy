@@ -150,6 +150,29 @@ describe('installed Computer Use contract', () => {
     expect(() => adaptComputerDriverArgs('scroll', point, older)).toThrow('does not accept x');
   });
 
+  it('forwards post_action_wait only when the driver advertises it and silently keeps the default otherwise', () => {
+    const advertised = new Map([['click', {
+      properties: { pid: {}, window_id: {}, element_token: {}, post_action_wait: {} },
+      additionalProperties: false,
+    }]]);
+    expect(adaptComputerDriverArgs('click', {
+      pid: 1, window_id: 2, element_token: 's01234567:0', post_action_wait: 'none',
+    }, advertised)).toEqual({
+      pid: 1, window_id: 2, element_token: 's01234567:0', post_action_wait: 'none',
+    });
+    const older = new Map([['click', {
+      properties: { pid: {}, window_id: {}, element_token: {} },
+      additionalProperties: false,
+    }]]);
+    expect(adaptComputerDriverArgs('click', {
+      pid: 1, window_id: 2, element_token: 's01234567:0', post_action_wait: 'none',
+    }, older)).toEqual({ pid: 1, window_id: 2, element_token: 's01234567:0' });
+    const openSchema = new Map([['click', { additionalProperties: true }]]);
+    expect(adaptComputerDriverArgs('click', {
+      pid: 1, window_id: 2, element_token: 's01234567:0', post_action_wait: 'none',
+    }, openSchema)).toEqual({ pid: 1, window_id: 2, element_token: 's01234567:0' });
+  });
+
   it('rejects unavailable tools and incompatible arguments before dispatch', () => {
     expect(() => adaptComputerDriverArgs('missing', {}, schemas)).toThrow('does not advertise');
     expect(() => adaptComputerDriverArgs('list_windows', {}, new Map())).toThrow(expect.objectContaining({

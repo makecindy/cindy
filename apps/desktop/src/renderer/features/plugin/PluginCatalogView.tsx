@@ -183,7 +183,7 @@ function PluginCatalogList({ catalog, aside, overlay }: {
                   installedCount={installedTotal}
                   marketCount={market.total}
                   onValueChange={value => {
-                    if (value === 'market' && tab !== 'market') market.onScope('official');
+                    if (value === 'market' && tab !== 'market') market.onScope('all');
                     onSelectTab(value);
                     alignTabs();
                   }}

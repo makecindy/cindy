@@ -267,6 +267,8 @@ async function doStart(
         agentKind: active.agentKind,
         workingDir: active.workingDir,
         ...(active.memoryScopeKey ? { memoryScopeKey: active.memoryScopeKey } : {}),
+        ...(active.memoryProjectOnly ? { memoryProjectOnly: true } : {}),
+        ...(active.isMemoryAccessAllowed ? { isMemoryAccessAllowed: active.isMemoryAccessAllowed } : {}),
         ...(active.remoteHostId ? { remoteHostId: active.remoteHostId } : {}),
         vendorOptions: active.vendorOptions,
         sessionId: active.sessionId,

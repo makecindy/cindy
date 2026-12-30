@@ -17,7 +17,7 @@ import {
   parseResolvedMediaInvocationGuide,
   type ResolvedMediaInvocationGuide,
 } from '../../shared/mediaInvocation.js';
-import { supportsMediaCapability } from '../cindy-media/mediaCapabilities.js';
+import { isGuideDeclaredOnlyCapability, supportsMediaCapability } from '../cindy-media/mediaCapabilities.js';
 import { listSharedImageModels } from '../cindy-media/sharedImageCatalog.js';
 import { supportsLegacyMediaInput } from '../cindy-media/legacyMediaInvocation.js';
 import { listProviderMediaModels, providerMediaGuideOfficialOnly, providerMediaGuideScope, providerMediaGuideProtocol, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
@@ -761,8 +761,10 @@ export async function listExecutableMediaModels(
   } = {},
 ): Promise<ExecutableMediaModelsResult> {
   const includeSharedImages = options.includeSharedImages ?? true;
-  const providerModels =
-    includeSharedImages && capabilities.every((capability) => capability === 'image.generate')
+  const guideDeclaredOnly = capabilities.some(isGuideDeclaredOnlyCapability);
+  const providerModels = guideDeclaredOnly
+    ? []
+    : includeSharedImages && capabilities.every((capability) => capability === 'image.generate')
       ? await availableProviderMediaModels(capabilities, true)
       : mapProviderMediaModels(listProviderMediaModels(capabilities), capabilities);
   if (options.skipGateway || (!options.includeDisabled && isProviderDisabled(readModelDisableOverrides(), CINDY_AI_PROVIDER_ID)))
@@ -800,6 +802,7 @@ export async function listExecutableMediaModels(
       gatewayModels.push({ ...model, providerId: CINDY_AI_PROVIDER_ID });
       continue;
     }
+    if (guideDeclaredOnly) continue;
     unavailable.push(
       snapshot.unavailableByModel.get(model.id) ?? {
         modelId: model.id,
@@ -813,6 +816,6 @@ export async function listExecutableMediaModels(
   return {
     models,
     unavailable,
-    candidateCount: candidates.length + providerModels.length,
+    candidateCount: gatewayModels.length + unavailable.length + providerModels.length,
   };
 }

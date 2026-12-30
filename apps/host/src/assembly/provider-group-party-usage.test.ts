@@ -99,7 +99,7 @@ function setup(t: TestContext, options: { withUsage?: boolean } = {}) {
   let router = {};
   let externalLoad = createProviderGroupExternalLoad({ now: () => Date.now() });
   const lifetime = new AbortController();
-  const inbound = createProviderGroupInbound({
+  const inbound = createProviderGroupInbound({ readLocalReservePercent: () => 0, 
     lifetime: lifetime.signal,
     localDeviceId: () => SELF,
     sameAccount: peer => !isProviderSharePeer(peer),

@@ -31,6 +31,15 @@ describe('isExplicitFailedToolResult', () => {
 });
 
 describe('collectGeneratedFiles', () => {
+  it('does not promote failed or unpaired results to delivered files', () => {
+    const content = JSON.stringify({ ok: true, xdt_delivered_files: [{ url: 'xdt-file://open?path=%2Fexports%2Fa.pdf' }] });
+    expect(collectGeneratedFiles([
+      { ...toolUse('mcp__cindy__deliver_files', {}), toolUseId: 'failed' },
+      { role: 'tool_result', toolUseId: 'failed', content, toolResultIsError: true },
+      { role: 'tool_result', toolUseId: 'orphan', content },
+    ], WORKDIR)).toEqual([]);
+  });
+
   it('leads with explicit originals in delivery order and keeps other downloaded files', () => {
     const a = { url: 'xdt-file://local/?path=%2Fwork%2Fa.pdf' };
     const b = { url: 'xdt-file://local/?path=%2Fwork%2Fb.docx' };

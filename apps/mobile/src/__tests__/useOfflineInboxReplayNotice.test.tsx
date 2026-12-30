@@ -42,3 +42,20 @@ it('keeps a single actionable reason and does not label mixed conflicts as new a
   act(() => result.current.report({ ...task, sessionId: 'second' }, 'snooze-failed'));
   expect(result.current.message).toBe('offlineChangesSkipped 2');
 });
+
+it('waits to dismiss reconnect notices until the surface is visible', () => {
+  vi.useFakeTimers();
+  const { result, rerender } = renderHook(
+    ({ visible }) => useOfflineInboxReplayNotice(visible),
+    { initialProps: { visible: false } },
+  );
+  const task = createOfflineCompleteIntent('one', 'hidden', { title: 'Review' });
+  act(() => result.current.report(task, 'dirty-worktree'));
+  act(() => vi.advanceTimersByTime(10000));
+  expect(result.current.message).toBe('offlineCompleteRejectedDirty Review');
+  rerender({ visible: true });
+  act(() => vi.advanceTimersByTime(5999));
+  expect(result.current.message).toBe('offlineCompleteRejectedDirty Review');
+  act(() => vi.advanceTimersByTime(1));
+  expect(result.current.message).toBeNull();
+});

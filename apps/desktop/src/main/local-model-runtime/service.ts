@@ -170,6 +170,7 @@ interface ActivePull {
   abort: AbortController;
   stopReason: 'pause' | 'cancel' | null;
   digests: Set<string>;
+  downloading: boolean;
 }
 
 export class PullAbortedError extends Error {
@@ -223,6 +224,12 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       if (ollamaModelRefsEqual(key, name)) return owner;
     }
     return undefined;
+  }
+
+  function recordUnclaimed(name: string, owner: LocalModelOwnerScope, overwrite = true): void {
+    if (!overwrite && unclaimedOwner(name)) return;
+    clearUnclaimed(name);
+    unclaimedByName.set(canonicalOllamaModelRef(name), owner);
   }
 
   function clearUnclaimed(name: string): void {
@@ -607,6 +614,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       abort: new AbortController(),
       stopReason: null,
       digests: new Set<string>(restored?.digests ?? []),
+      downloading: false,
     };
     actives.set(name, op);
     let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
@@ -638,6 +646,10 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       if (!checkpointTimer) checkpointTimer = setTimeout(write, 1_000);
     };
     checkpoint(true);
+    let pulled = false;
+    let confirmedAbsent = false;
+    let sawSuccess = false;
+    let settled = false;
     const run = (async () => {
       deps.onStatus?.({ runtime: 'ollama', kind: 'pulling', appInstalled: true });
       const layers = new Map<string, { completed: number; total: number }>();
@@ -658,14 +670,20 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         try {
           const tags = await fetchOllamaTags(fetchImpl);
           alreadyLocal = tagsIncludeModel(tags, name);
+          confirmedAbsent = !alreadyLocal;
         } catch {
           alreadyLocal = false;
         }
         opts?.beforeDispatch?.();
         if (!alreadyLocal) {
+          op.downloading = true;
           await streamPull(
             name,
             (event) => {
+              if (!event.error && typeof event.status === 'string' && event.status.toLowerCase() === 'success') {
+                sawSuccess = true;
+                if (confirmedAbsent) clearUnclaimed(name);
+              }
               if (event.digest) op.digests.add(event.digest);
               const fromStatus = /sha256:([a-f0-9]{64})/i.exec(event.status ?? '');
               if (fromStatus) op.digests.add(`sha256:${fromStatus[1]}`);
@@ -673,6 +691,8 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
             },
             opts?.signal ? AbortSignal.any([op.abort.signal, opts.signal]) : op.abort.signal,
           );
+          pulled = true;
+          if (confirmedAbsent) clearUnclaimed(name);
         }
         disarmCheckpoint();
         await pendingCheckpoint;
@@ -680,7 +700,13 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         if (opts?.ownerStillActive?.() !== false) await forgetPaused(name, check);
         const { model, agents } = await describePulledModel(name);
         if (managedOllamaRemovalGeneration() !== removalGeneration) {
+          if (opts?.ownerStillActive?.() === false) {
+            if (opts?.owner && pulled) recordUnclaimed(name, opts.owner, confirmedAbsent);
+            opts?.beforeDispatch?.();
+            throw new OwnerChangedError();
+          }
           log.info('skip managed upsert after provider removed during pull', { name });
+          settled = true;
           return;
         }
         const upserted = await upsertManagedOllamaModel(model, agents, {
@@ -688,11 +714,16 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         });
         if (!upserted.ok) {
           if (upserted.code === 'OWNER_CHANGED') {
-            if (opts?.owner) unclaimedByName.set(name, opts.owner);
+            if (opts?.owner) recordUnclaimed(name, opts.owner, pulled && confirmedAbsent);
             throw new OwnerChangedError();
           }
           throw new Error('MANAGED_ID_CONFLICT');
         }
+        const held = unclaimedOwner(name);
+        if ((pulled && confirmedAbsent) || !held || (opts?.owner && held.dataOwnerId === opts.owner.dataOwnerId)) {
+          clearUnclaimed(name);
+        }
+        settled = true;
         emitter.flush();
         const done: LocalModelPullProgress = {
           name,
@@ -704,7 +735,11 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         publish(done);
       } catch (error) {
         disarmCheckpoint();
-        const aborted = op.stopReason ?? (isAbortError(error) ? 'cancel' : null);
+        const ownerInactive = opts?.ownerStillActive?.() === false || error instanceof OwnerChangedError;
+        if (opts?.owner && ownerInactive && (pulled || sawSuccess)) {
+          recordUnclaimed(name, opts.owner, confirmedAbsent);
+        }
+        const aborted = !pulled ? (op.stopReason ?? (isAbortError(error) ? 'cancel' : null)) : null;
         if (aborted) {
           emitter.flush();
           const stopped: LocalModelPullProgress = {
@@ -736,6 +771,9 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     })().finally(async () => {
       disarmCheckpoint();
       await pendingCheckpoint;
+      if (!settled && (pulled || sawSuccess) && opts?.owner && opts.ownerStillActive?.() === false) {
+        recordUnclaimed(name, opts.owner, confirmedAbsent);
+      }
       if (actives.get(name) === op) actives.delete(name);
     });
     op.promise = run;
@@ -883,6 +921,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         if (!tagsIncludeModel(tags, name) || !isDeepStrictEqual(paused(name), record)) throw new OwnerChangedError();
       }
       await deleteModel(name);
+      clearUnclaimed(name);
       return await removeManagedOllamaModel(name, { stillActive: opts?.ownerStillActive });
     } finally {
       cleaning.delete(key);
@@ -915,6 +954,8 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     if (!current) return false;
     const named = tags.filter((tag) => {
       if (!isOllamaModelName(tag.name)) return false;
+      const active = findActive(tag.name);
+      if (active?.downloading && active.owner && (!owner || active.owner.dataOwnerId !== owner.dataOwnerId)) return false;
       const held = unclaimedOwner(tag.name);
       if (!held) return true;
       return Boolean(owner && held.dataOwnerId === owner.dataOwnerId);
@@ -927,7 +968,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       }
     }
     const retainCanonicalIds = new Set([
-      ...named.map((tag) => canonicalOllamaModelRef(tag.name)),
+      ...tags.filter((tag) => isOllamaModelName(tag.name)).map((tag) => canonicalOllamaModelRef(tag.name)),
       ...keepPullNames().map((name) => canonicalOllamaModelRef(name)),
     ]);
     const result = await upsertManagedOllamaModels(entries, {

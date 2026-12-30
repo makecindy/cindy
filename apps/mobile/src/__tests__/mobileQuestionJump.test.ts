@@ -66,6 +66,16 @@ it('needs no requests for a visible target or for one already in the live tail',
   expect(h.page).not.toHaveBeenCalled();
 });
 
+it('returns to an already loaded question above missing pages without any request', async () => {
+  const h = harness();
+  await h.tail.restoreCachedView(async () => ({ ...h.tail.getSnapshot(), ready: true,
+    items: historyPage([h.late]).items, hasMore: true, nextCursor: h.late.id,
+    earlier: { windows: [{ items: historyPage([row('target', 1)]).items, hasMore: false, nextCursor: null }], loading: false } }));
+  expect(await locateMobileQuestion({ ...h.input, detachedReading: true })).toEqual({ kind: 'tail' });
+  expect(h.around).not.toHaveBeenCalled();
+  expect(h.page).not.toHaveBeenCalled();
+});
+
 it('merges only the current session around a raw target without requesting any history page', async () => {
   const h = harness();
   expect(await locateMobileQuestion(h.input)).toEqual({ kind: 'tail' });
@@ -460,3 +470,11 @@ it.each(['another reading window', 'another jump in the same window'])(
       await act(async () => { next.resolve([]); await second; });
     } finally { await act(async () => root.unmount()); }
   });
+
+it('finds a linked early message through the question jump once the first history page is ready', async () => {
+  const { input, tail, mergeRaw } = harness();
+  await tail.refresh();
+  const result = await locateMobileQuestion(input);
+  expect(result?.kind).toBe('section');
+  expect(mergeRaw).not.toHaveBeenCalled();
+});

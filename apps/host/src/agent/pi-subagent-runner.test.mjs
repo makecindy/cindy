@@ -179,12 +179,13 @@ function stageRealRun(root, runId, { ignoreTerm = false } = {}) {
   const runDir = path.join(root, 'runs', runId);
   fs.mkdirSync(runDir, { recursive: true });
   const piPids = path.join(root, `${runId}-pi.pids`);
-  const fakePi = path.join(root, `${runId}-fake-pi.cjs`);
-  fs.writeFileSync(fakePi, `#!${process.execPath}
+  const fakePi = path.join(root, `${runId}-fake-pi`);
+  fs.writeFileSync(fakePi, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(`${fakePi}.cjs`, `
 require('node:fs').appendFileSync(${JSON.stringify(piPids)}, process.pid + '\\n');
 process.stdin.resume();
 setInterval(() => {}, 1000);
-`, { mode: 0o755 });
+`);
   const runner = ignoreTerm
     ? `process.on('SIGTERM', () => {});
 require('node:child_process').spawn(${JSON.stringify(fakePi)}, [], { stdio: 'ignore', detached: true }).unref();

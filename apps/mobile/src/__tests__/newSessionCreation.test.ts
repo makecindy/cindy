@@ -13,6 +13,7 @@ vi.mock('@/session/mobileDurableOutbox', () => ({
   persistCancelledCreationDraft: persistCancelledDraft,
   suspendCreationDraftForCleanup: vi.fn(async () => {}),
   getCurrentMobileOutboxRecords: editOutbox.records,
+  holdDurableOutboxCreation: () => () => {},
   isDurableOutboxCreationHeld: () => false,
   mobileDurableOutbox: { update: editOutbox.update, subscribe: () => () => {}, reconcileDrafts: async () => {} },
 }));

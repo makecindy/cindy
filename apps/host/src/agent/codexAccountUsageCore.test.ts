@@ -11,7 +11,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/m
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
-import { defaultPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { defaultPool, migrateLegacyCodexAccounts, readLegacyCodexAccountId, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { peekCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -92,9 +92,9 @@ async function fixture(test: TestContext, { pool = true } = {}) {
   } as Parameters<typeof createHostAgentGraph>[0]);
   const scope = activeOwnerScopeKey();
   const current = () => activeOwnerScopeKey() === scope && !isAppSessionBoundaryPending();
-  const identity = async () => {
+  const identity = async (providerId?: string) => {
     try {
-      const { tokens } = JSON.parse(await fs.promises.readFile(path.join(home, 'auth.json'), 'utf8'));
+      const { tokens } = JSON.parse(await fs.promises.readFile(path.join(providerId ? providerConfig.codexAccounts.codexAccountHome(providerId) : home, 'auth.json'), 'utf8'));
       return { email: JSON.parse(Buffer.from(tokens.id_token.split('.')[1], 'base64url').toString()).email as string, accountId: tokens.account_id as string };
     } catch { return { email: null, accountId: null }; }
   };
@@ -338,4 +338,43 @@ test('a write that started before a hold is dropped even when it resumes after t
   await reading;
   assert.equal(f.row()?.legacySnapshot.primary.usedPercent, 21);
   assert.equal(await f.shown(), 21);
+});
+
+for (const mode of ['active', 'held', 'released'] as const) {
+  test(`a second Codex connection checks its own login when the profile is ${mode}`, async t => {
+    const f = await fixture(t);
+    const id = 'openai-second';
+    await migrateLegacyCodexAccounts([{ providerId: id }], { preserveDefault: true, legacyDefault: true });
+    const home = f.codexAccounts.codexAccountHome(id);
+    fs.mkdirSync(home, { recursive: true });
+    const replace = (login: Login) => fs.writeFileSync(path.join(home, 'auth.json'), authFile(login), { mode: 0o600 });
+    replace(SECOND);
+    await f.read(82);
+    f.state.percent = 31;
+    await f.usage.readCodexRateLimits(id);
+    if (mode !== 'active') f.hold();
+    assert.equal(used(await f.usage.readAccount('codex', id)), 31);
+    replace(FIRST);
+    if (mode === 'released') f.release();
+    assert.equal(used(await f.usage.readAccount('codex', id)), null);
+    assert.equal(await f.shown(), 82);
+    if (mode === 'held') assert.equal((await f.usage.readCodexRateLimits(id)).rateLimits.primary, null);
+  });
+}
+
+test('subscription usage checks a migrated Codex connection against its own login', async t => {
+  const f = await fixture(t);
+  const id = 'openai-second';
+  await migrateLegacyCodexAccounts([{ providerId: id }], { preserveDefault: true, legacyDefault: true });
+  const accountId = readLegacyCodexAccountId(id)!;
+  const home = f.codexAccounts.codexAccountHome(id);
+  fs.mkdirSync(home, { recursive: true });
+  const replace = (login: Login) => fs.writeFileSync(path.join(home, 'auth.json'), authFile(login), { mode: 0o600 });
+  replace(SECOND);
+  f.database().prepare('INSERT INTO account_usage_snapshots VALUES (?, ?, 1)').run('codex:' + accountId,
+    JSON.stringify({ appServerBuckets: { codex: saved(31) }, updatedAt: Date.now(), accountFingerprint: label(SECOND) }));
+  const visible = async () => (await readDefaultSubscriptionUsage('openai')).accounts.some(account => (account as { windows: unknown[] }).windows.length > 0);
+  assert.equal(await visible(), true);
+  replace(FIRST);
+  assert.equal(await visible(), false);
 });

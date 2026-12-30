@@ -206,10 +206,10 @@ const answer = (id: string, sequence: number, extra: object) => makeMessage({
   id, sequence, authorKind: 'bot', authorBotId: 'bot-1', authorName: 'Aster', content: id, ...extra,
 } as Partial<BotGroupMessageView>);
 
-async function mount(replies: BotGroupMessageView[], ready: string, topic = 'root-1', tabId = 'tab-1') {
+async function mount(replies: BotGroupMessageView[], ready: string, topic = 'root-1', tabId = 'tab-1', pluginMarket?: object, rootContent?: string) {
   installElectronApi();
-  Object.assign(window.electronAPI, { sidebarTabWindow: { navigateGroupTopic } });
-  const root = makeMessage({ id: topic });
+  Object.assign(window.electronAPI, { sidebarTabWindow: { navigateGroupTopic, groupPluginShare: pluginMarket } });
+  const root = makeMessage({ id: topic, ...(rootContent && { content: rootContent }) });
   const group = makeGroup({
     messages: [root],
     round: { roundId: 'round-1', status: 'running', roundLimit: 1, turns: 0, speakers: [speaker(topic), speaker('other-topic')] },
@@ -224,6 +224,7 @@ async function mount(replies: BotGroupMessageView[], ready: string, topic = 'roo
   const content = <GroupThreadTabBody state={{ groupId: 'g1', rootId: topic }} ctx={ctx} />;
   render(<ConfirmDialogProvider><Tooltip.Provider>{content}</Tooltip.Provider></ConfirmDialogProvider>);
   await screen.findByText(ready);
+  return ctx;
 }
 
 async function click(button: HTMLElement) {
@@ -242,6 +243,30 @@ afterEach(() => {
 });
 
 describe('detached topic window remaining session entries', () => {
+  it('uses the verified public plugin label in the tab title and opens its market page', async () => {
+    mocks.sidebar = true;
+    mocks.tab = true;
+    const pluginId = 'c' + '9'.repeat(24);
+    const url = 'https://share.example/s/' + 'n'.repeat(32);
+    const publicSharePreview = vi.fn().mockResolvedValue({ pluginId, name: 'Shared tasks', description: null });
+    const ctx = await mount([], 'Shared tasks', 'root-1', 'tab-1', { publicSharePreview }, url);
+    await click(screen.getByText('Shared tasks'));
+    await vi.waitFor(() => expect(navigateGroupTopic).toHaveBeenCalledWith('tab-1', { type: 'plugin', pluginId }));
+    expect(ctx.patchState).toHaveBeenCalledWith({ title: expect.stringContaining('[settings.tabs.ghosts]') });
+    expect(publicSharePreview).toHaveBeenCalledExactlyOnceWith(url);
+  });
+
+  it('opens a plugin from a detached reply in the owning main window', async () => {
+    mocks.sidebar = true;
+    mocks.tab = true;
+    const pluginId = 'c' + '3'.repeat(24);
+    const plugin = { pluginId, name: 'Team calendar', scope: 'organization', sourceType: 'server', icon: null };
+    await mount([makeMessage({ id: 'plugin-reply', sequence: 2, content: 'See below\n[[cindy:org-plugin:' + pluginId + ']]' })],
+      'See below', 'root-1', 'tab-1', { organizationPreviews: async () => [plugin] });
+    await click(await screen.findByText(plugin.name));
+    await vi.waitFor(() => expect(navigateGroupTopic).toHaveBeenCalledWith('tab-1', { type: 'plugin', pluginId }));
+  });
+
   it('opens the original conversation from a bot reply menu through the main window', async () => {
     mocks.sidebar = true;
     mocks.tab = true;

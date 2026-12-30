@@ -15,6 +15,10 @@
     "recovered": "Restored",
     "syncingHint": "Updating content from your computer."
   },
+  "slow": {
+    "title": "Slow connection, retrying",
+    "hint": "Your network is slow. Content syncs automatically once connected."
+  },
   "syncFailed": "Sync failed",
   "resync": "Resync",
   "resyncing": "Resyncing",

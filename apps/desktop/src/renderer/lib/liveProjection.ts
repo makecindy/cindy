@@ -294,7 +294,10 @@ export function projectLiveView(host: Document, view: Document) {
   }
   function onInput(e: Event) {
     if (e.target) {
-      changes.set(e.target as Node, new Set(['attributes']));
+      const target = e.target as Node;
+      const set = changes.get(target) ?? new Set<string>();
+      set.add('attributes');
+      changes.set(target, set);
       queue();
     }
   }

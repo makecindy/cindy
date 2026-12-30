@@ -280,7 +280,6 @@ export function AgentActivityBridge() {
         !preferencesHydrated || !localEnabled) return;
     const readRegistration = native.getPushRegistration?.bind(native);
     let resumeTimer: ReturnType<typeof setTimeout> | undefined;
-    let leaving = false;
     let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
     const scheduleSnoozeWake = (
       sessions: ReturnType<typeof remoteSessionStore.getHomeSessions>,
@@ -421,7 +420,7 @@ export function AgentActivityBridge() {
         })) return undefined;
       }
       return null;
-    }, native, () => leaving || (AppState.currentState === "active" && resumeTimer === undefined),
+    }, native, () => AppState.currentState === "active" && resumeTimer === undefined,
     readRegistration
       ? async () => (await readRegistration()).isStale === true
       : undefined);
@@ -448,11 +447,7 @@ export function AgentActivityBridge() {
       if (state === "active") {
         resumeTimer = setTimeout(() => { resumeTimer = undefined; resume(); }, RESUME_SYNC_DELAY_MS);
       } else {
-        if (resumePending) {
-          leaving = true;
-          controller.sync(true);
-          leaving = false;
-        }
+        if (resumePending) controller.flush();
         clearInterval(heartbeat);
         heartbeat = undefined;
         if (snoozeTimer !== undefined) {

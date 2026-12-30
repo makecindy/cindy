@@ -5,12 +5,17 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 
 import { LspJsonRpcClient } from '../lsp/server/jsonrpc.js';
+import { LspServerProcess } from '../lsp/server/lsp-server-process.js';
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 
 function connect(maxMessageBytes?: number) {
   const stdout = new EventEmitter();
-  const stdin = { writable: true, write: vi.fn(), end: vi.fn(), on: vi.fn() };
+  const stdin = Object.assign(new EventEmitter(), {
+    writable: true,
+    write: vi.fn(),
+    end: vi.fn(),
+  });
   const child = Object.assign(new EventEmitter(), {
     stdin,
     stdout,
@@ -24,7 +29,7 @@ function connect(maxMessageBytes?: number) {
   const client = new LspJsonRpcClient({ command: 'lsp', args: [], spawnOptions: {}, logger, maxMessageBytes });
   client.spawnProcess();
   const send = (chunk: Buffer) => stdout.emit('data', chunk);
-  return { client, send, stdin, logger, child };
+  return { client, send, stdin, stdout, logger, child };
 }
 
 function frame(message: object): Buffer {
@@ -152,5 +157,123 @@ describe('LSP stdout framing', () => {
     for (let i = 0; i < 16; i++) send(Buffer.alloc(1024, 65));
     expect(child.kill).toHaveBeenCalledTimes(1);
     await expect(result).rejects.toThrow('header');
+  });
+
+  it('fails all pending requests, records the failure, and closes the child when stdin errors', async () => {
+    const { client, stdin, child } = connect();
+    const first = client.request('first');
+    const second = client.request('second');
+    stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    await expect(first).rejects.toThrow('write EPIPE');
+    await expect(second).rejects.toThrow('write EPIPE');
+    expect(client.isUsable()).toBe(false);
+    expect(client.describeFailure('fallback')).toContain('write EPIPE');
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails sibling pending requests and closes the child when a stdin write callback errors', async () => {
+    const { client, stdin, child } = connect();
+    const first = client.request('first');
+    stdin.write.mockImplementationOnce((_payload: Buffer, cb?: (err?: Error | null) => void) => {
+      queueMicrotask(() => cb?.(new Error('write EPIPE')));
+      return true;
+    });
+    const second = client.request('second');
+    await expect(second).rejects.toThrow('write EPIPE');
+    await expect(first).rejects.toThrow('write EPIPE');
+    expect(client.isUsable()).toBe(false);
+    expect(client.describeFailure('fallback')).toContain('write EPIPE');
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails pending requests and marks transport unusable when stdout ends unexpectedly without exit', async () => {
+    const { client, stdout, child } = connect();
+    const pending = client.request('pending');
+    stdout.emit('end');
+    expect(client.isUsable()).toBe(false);
+    await expect(pending).rejects.toThrow('stdout closed unexpectedly');
+    expect(client.describeFailure('fallback')).toContain('stdout closed unexpectedly');
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails pending requests and closes the child when stdout emits an error', async () => {
+    const { client, stdout, child } = connect();
+    const pending = client.request('pending');
+    stdout.emit('error', new Error('read EIO'));
+    await expect(pending).rejects.toThrow('read EIO');
+    expect(client.isUsable()).toBe(false);
+    expect(client.describeFailure('fallback')).toContain('read EIO');
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the child exit code when stdout ends right before exit', async () => {
+    const { client, stdout, child } = connect();
+    const pending = client.request('pending');
+    stdout.emit('end');
+    child.emit('exit', 3, null);
+    await expect(pending).rejects.toThrow('language server exited unexpectedly (3)');
+    expect(client.describeFailure('fallback')).toContain('language server exited unexpectedly (3)');
+  });
+
+  it('fails pending requests and closes the child when a notify write errors', async () => {
+    const { client, stdin, child } = connect();
+    const pending = client.request('pending');
+    stdin.write.mockImplementationOnce((_payload: Buffer, cb?: (err?: Error | null) => void) => {
+      queueMicrotask(() => cb?.(new Error('write EPIPE')));
+      return true;
+    });
+    client.notify('textDocument/didOpen', { textDocument: { uri: 'file:///a.ts' } });
+    await expect(pending).rejects.toThrow('write EPIPE');
+    expect(client.isUsable()).toBe(false);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds LspServerProcess.shutdown when the server ignores the shutdown RPC', async () => {
+    const stdout = new EventEmitter();
+    const stdin = Object.assign(new EventEmitter(), {
+      writable: true,
+      write: vi.fn((payload: Buffer) => {
+        const text = payload.toString('utf8');
+        if (text.includes('"method":"initialize"')) {
+          queueMicrotask(() => stdout.emit('data', frame({ id: 1, result: {} })));
+        }
+        return true;
+      }),
+      end: vi.fn(),
+    });
+    const child = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+      exitCode: null,
+      signalCode: null,
+      kill: vi.fn(() => queueMicrotask(() => child.emit('exit', null, 'SIGTERM'))),
+    });
+    vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcessWithoutNullStreams);
+    const logger = { trace: vi.fn(), info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const proc = new LspServerProcess({
+      command: 'lsp',
+      args: [],
+      cwd: '/tmp',
+      logger,
+      shutdownTimeoutMs: 30,
+    });
+    proc.spawn();
+    await proc.initialize('file:///tmp');
+    await proc.shutdown();
+    expect(logger.warn).toHaveBeenCalledWith(
+      'LSP shutdown request failed',
+      expect.objectContaining({ message: expect.stringContaining('timeout after 30ms') }),
+    );
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(proc.isUsable()).toBe(false);
+  });
+
+  it('ignores late stdin errors after close', async () => {
+    const { client, stdin, child } = connect();
+    await client.close('done');
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(() => stdin.emit('error', new Error('write EPIPE'))).not.toThrow();
+    expect(child.kill).toHaveBeenCalledTimes(1);
   });
 });

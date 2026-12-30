@@ -50,6 +50,51 @@ describe('shared image request', () => {
   });
 });
 
+describe('remote utility text request', () => {
+  const start = {
+    op: 'utility-text', action: 'start', requestId: runId, providerId: 'openai', agentKind: 'codex',
+    model: 'gpt-6-luna', prompt: 'Name this chat',
+  };
+  const relay = 'a'.repeat(32);
+
+  it('round-trips every action and drops unknown fields', () => {
+    const full = {
+      ...start, systemPrompt: 'Be brief', responseInstructions: 'One line', maxTokens: 32, timeoutMs: 12_000,
+      reasoningEffort: 'minimal', disableReasoning: true, relay, reshareKey: 'b'.repeat(32),
+    };
+    expect(parseRemoteAgentRequest({ ...start, extraField: 'ignored' })).toEqual(start);
+    expect(parseRemoteAgentRequest(full)).toEqual(full);
+    for (const request of [
+      { op: 'utility-text', action: 'list' },
+      { op: 'utility-text', action: 'list', relay, reshareKey: 'b'.repeat(32) },
+      { op: 'utility-text', action: 'read', requestId: runId },
+      { op: 'utility-text', action: 'release', requestId: runId, relay },
+    ]) expect(parseRemoteAgentRequest(request)).toEqual(request);
+  });
+
+  it.each([
+    ['an unknown agent', { agentKind: 'other' }],
+    ['an empty prompt', { prompt: '' }],
+    ['an oversized prompt', { prompt: 'x'.repeat(200_001) }],
+    ['oversized instructions', { systemPrompt: 'x'.repeat(32_769) }],
+    ['a zero token limit', { maxTokens: 0 }],
+    ['an excessive timeout', { timeoutMs: 60_001 }],
+    ['an unknown effort', { reasoningEffort: 'xhigh' }],
+    ['a non-boolean reasoning flag', { disableReasoning: 'yes' }],
+    ['a malformed relay', { relay: '../bad' }],
+    ['a reshare key without a relay', { reshareKey: relay }],
+  ])('rejects %s', (_label, change) => {
+    expect(() => parseRemoteAgentRequest({ ...start, ...change })).toThrow('REMOTE_AGENT_INVALID');
+  });
+
+  it('parses the optional capability', () => {
+    const caps = { version: 1, maxRuns: 10, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
+    expect(parseRemoteAgentCaps(caps).utilityText).toBeUndefined();
+    expect(parseRemoteAgentCaps({ ...caps, utilityText: true }).utilityText).toBe(true);
+    expect(parseRemoteAgentCaps({ ...caps, utilityText: 'true' }).utilityText).toBeUndefined();
+  });
+});
+
 describe('remote decisions request', () => {
   const start = {
     op: 'decisions', action: 'start', requestId: runId, providerId: 'openai',

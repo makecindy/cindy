@@ -16,7 +16,7 @@ import { LEGACY_MANAGED_WORKTREE_DIR_NAME } from '@cindy/maker-shared/worktree-p
 import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { recentWorkdirs, sessionPrRefs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../desktop/src/main/logger.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.ts';
@@ -55,6 +55,76 @@ function replaceMetadata(file: string, contents: string | Buffer): void {
   }
 }
 
+const GIT_TEMPLATE_POINTER_FILES = [
+  'repo/.cindy-worktrees/linked/.git',
+  'repo/.cindy-worktrees/idle/.git',
+  'repo/.cindy-worktrees/foreign/.git',
+  'repo/quarantine/.git',
+  'outside/.git',
+  'repo/nested-checkout/.git',
+  'repo/.git/worktrees/linked/gitdir',
+  'repo/.git/worktrees/idle/gitdir',
+  'repo/.git/worktrees/foreign/gitdir',
+  'repo/.git/worktrees/quarantine/gitdir',
+  'repo/.git/worktrees/outside/gitdir',
+  'other-repo/.git/worktrees/nested-checkout/gitdir',
+] as const;
+
+const DISABLE_AUTO_MAINTENANCE_CONFIG = '\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n\tautoDetach = false\n';
+
+function initTestRepo(dir: string) {
+  execFileSync('git', ['init', '-b', 'main'], {
+    cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  fs.appendFileSync(path.join(dir, '.git', 'config'), DISABLE_AUTO_MAINTENANCE_CONFIG);
+}
+
+let gitTemplateRoot: string | null = null;
+
+function ensureGitTemplateRoot(): string {
+  if (gitTemplateRoot) return gitTemplateRoot;
+  const templateRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-nav-tpl-')));
+  try {
+    const repo = path.join(templateRoot, 'repo');
+    fs.mkdirSync(repo);
+    const git = (...args: string[]) => execFileSync('git', args, {
+      cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    initTestRepo(repo);
+    git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '--allow-empty', '-m', 'initial');
+    git('branch', 'feature/one');
+    const linked = path.join(repo, '.cindy-worktrees', 'linked');
+    git('worktree', 'add', '-b', 'cindy/linked', linked, 'main');
+    const idle = path.join(repo, '.cindy-worktrees', 'idle');
+    git('worktree', 'add', '-b', 'cindy/idle', idle, 'main');
+    const foreign = path.join(repo, '.cindy-worktrees', 'foreign');
+    git('worktree', 'add', '-b', 'cindy/foreign', foreign, 'main');
+    const quarantine = path.join(repo, 'quarantine');
+    git('worktree', 'add', '--detach', quarantine, 'main');
+    for (const checkout of [foreign, quarantine]) fs.mkdirSync(path.join(checkout, 'subdir'));
+    const outside = path.join(templateRoot, 'outside');
+    git('worktree', 'add', '-b', 'outside', outside, 'main');
+    const otherRepo = path.join(templateRoot, 'other-repo');
+    fs.mkdirSync(otherRepo);
+    const otherGit = (...args: string[]) => git('-C', otherRepo, ...args);
+    initTestRepo(otherRepo);
+    otherGit('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '--allow-empty', '-m', 'initial');
+    const nested = path.join(repo, 'nested-checkout');
+    otherGit('worktree', 'add', '--detach', nested, 'main');
+    gitTemplateRoot = templateRoot;
+    return templateRoot;
+  } catch (error) {
+    fs.rmSync(templateRoot, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+test.after(() => {
+  if (!gitTemplateRoot) return;
+  fs.rmSync(gitTemplateRoot, { recursive: true, force: true });
+  gitTemplateRoot = null;
+});
+
 async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   context.mock.method(os, 'loadavg', () => [0, 0, 0]);
   const t = lifoCleanup(context);
@@ -73,39 +143,46 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
     syncBuiltinESMExports();
     t.after(() => { spawn.mock.restore(); exec.mock.restore(); syncBuiltinESMExports(); });
   }
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-nav-')));
+  const templateRoot = ensureGitTemplateRoot();
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-nav-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.cpSync(templateRoot, root, { recursive: true });
+  const templateResolved = fs.realpathSync(templateRoot);
+  const templateCandidates = [
+    templateRoot,
+    templateRoot.split(path.sep).join('/'),
+    templateResolved,
+    templateResolved.split(path.sep).join('/'),
+  ].filter((value, index, list) => list.indexOf(value) === index).sort((a, b) => b.length - a.length);
+  const rootPosix = root.split(path.sep).join('/');
+  const templatePattern = new RegExp(
+    templateCandidates.map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'),
+    process.platform === 'win32' ? 'gi' : 'g',
+  );
+  for (const rel of GIT_TEMPLATE_POINTER_FILES) {
+    const pointerFile = path.join(root, rel);
+    const updated = fs.readFileSync(pointerFile, 'utf8').replace(templatePattern, () => rootPosix);
+    assert.ok(updated.includes(rootPosix), `expected rewritten git pointer in ${rel}`);
+    fs.chmodSync(pointerFile, 0o666);
+    fs.unlinkSync(pointerFile);
+    fs.writeFileSync(pointerFile, updated);
+  }
   const profile = path.join(root, 'profile');
   const repo = path.join(root, 'repo');
   fs.mkdirSync(profile);
-  fs.mkdirSync(repo);
   configureUserDataDir(profile);
   configureAppDataDir(path.join(root, 'app-data'));
   const git = (...args: string[]) => execFileSync('git', args, {
     cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   });
-  git('init', '-b', 'main');
-  git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '--allow-empty', '-m', 'initial');
-  git('branch', 'feature/one');
   const linked = path.join(repo, '.cindy-worktrees', 'linked');
-  git('worktree', 'add', '-b', 'cindy/linked', linked, 'main');
   const idle = path.join(repo, '.cindy-worktrees', 'idle');
-  git('worktree', 'add', '-b', 'cindy/idle', idle, 'main');
   const foreign = path.join(repo, '.cindy-worktrees', 'foreign');
-  git('worktree', 'add', '-b', 'cindy/foreign', foreign, 'main');
   const quarantine = path.join(repo, 'quarantine');
-  git('worktree', 'add', '--detach', quarantine, 'main');
-  for (const checkout of [foreign, quarantine]) fs.mkdirSync(path.join(checkout, 'subdir'));
   const outside = path.join(root, 'outside');
-  git('worktree', 'add', '-b', 'outside', outside, 'main');
   fs.symlinkSync(outside, path.join(repo, 'directory-alias'), 'junction');
   const otherRepo = path.join(root, 'other-repo');
-  fs.mkdirSync(otherRepo);
-  const otherGit = (...args: string[]) => git('-C', otherRepo, ...args);
-  otherGit('init', '-b', 'main');
-  otherGit('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '--allow-empty', '-m', 'initial');
   const nested = path.join(repo, 'nested-checkout');
-  otherGit('worktree', 'add', '--detach', nested, 'main');
 
   const meta = { sessionId: 'session-a', name: 'linked', path: linked, baseRepo: repo,
     branch: 'cindy/linked', sourceBranch: 'main', createdAt: '2026-12-06T00:00:00.000Z' };
@@ -136,6 +213,8 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
   db.exec('CREATE TABLE ' + getTableName(sessions) + ' (' + Object.values(getTableColumns(sessions))
     .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+  db.exec('CREATE TABLE ' + getTableName(sessionPrRefs) + ' (' + Object.values(getTableColumns(sessionPrRefs))
+    .map(column => column.name + ' ' + column.getSQLType()).join(',') + ')');
   db.exec('CREATE TABLE ' + getTableName(recentWorkdirs) + ' (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
   const insertSession = db.prepare('INSERT INTO sessions (id, source, status, workspace_kind, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, ?, ?, ?, ?)');
   for (let i = 0; i < nonRepoRoots; i++) {
@@ -246,12 +325,12 @@ test('Host scoped overview probes only a small sample of the selected repository
 });
 
 test('Host scoped overview distinguishes unchecked projects from confirmed empty ones', { timeout: 25_000 }, async t => {
-  const { root, otherRepo, outside, db, git, invoke } = await fixture(t);
+  const { root, otherRepo, outside, db, invoke } = await fixture(t);
   const plain = path.join(root, 'plain');
   const removed = path.join(root, 'removed');
   const lone = path.join(root, 'lone');
   for (const dir of [plain, lone]) fs.mkdirSync(dir);
-  git('-C', lone, 'init', '-b', 'main');
+  initTestRepo(lone);
   const broken = path.join(root, 'broken');
   fs.mkdirSync(broken);
   fs.writeFileSync(path.join(broken, '.git'), 'gitdir: ../gone/worktrees/linked\n');
@@ -290,14 +369,14 @@ function captureMainLog(scopes = ['idleWorktreeCleanup']) {
 }
 
 test('Host records a damaged repository without its path or Git output, and not a plain directory', { timeout: 25_000 }, async t => {
-  const { root, db, git, invoke } = await fixture(t);
+  const { root, db, invoke } = await fixture(t);
   const plain = path.join(root, 'plain');
   const damaged = path.join(root, 'damaged');
   for (const dir of [plain, damaged]) {
     fs.mkdirSync(dir);
     await drizzle(db).insert(recentWorkdirs).values({ path: dir, lastUsedAt: 1 });
   }
-  git('-C', damaged, 'init', '-b', 'main');
+  initTestRepo(damaged);
   fs.writeFileSync(path.join(damaged, '.git', 'config'), '[core\nsynthetic-config-marker\n');
   const logged = captureMainLog();
   const selected = async (dir: string) => {
@@ -514,7 +593,7 @@ for (const state of ['unregistered folder', 'other repository', 'other linked ch
       } else if (state === 'other linked checkout') git('-C', otherRepo, 'worktree', 'add', '--detach', idle, 'main');
       else {
         fs.mkdirSync(idle);
-        if (state === 'other repository') git('-C', idle, 'init', '-b', 'main');
+        if (state === 'other repository') initTestRepo(idle);
         if (state === 'invalid .git folder') fs.mkdirSync(path.join(idle, '.git'));
       }
     }
@@ -537,7 +616,7 @@ async function closedParentFixture(context: TestContext) {
   const project = async (name: string) => {
     const dir = path.join(root, name);
     fs.mkdirSync(dir);
-    git('-C', dir, 'init', '-b', 'main');
+    initTestRepo(dir);
     git('-C', dir, '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '--allow-empty', '-m', 'initial');
     await drizzle(db).insert(recentWorkdirs).values({ path: dir, lastUsedAt: 1 });
     return dir;
@@ -791,12 +870,58 @@ test('Host measures only the registered local session worktree and shares the si
   }
   assert.deepEqual(responses[0].body.result, responses[1].body.result);
   assert.deepEqual((await request('session-a', 'own-size-cached')).body.result, responses[0].body.result);
+  assert.equal('approximate' in responses[0].body.result, false);
+  const precise = await invoke('worktree:current-size:v2', [{ sessionId: 'session-a', viewId: 'own-size-v2' }]);
+  assert.equal(precise.status, 200);
+  assert.deepEqual(precise.body.result, { ...responses[0].body.result, approximate: false });
+  assert.equal((await invoke('worktree:current-size:v2', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
   assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
     [[process.platform === 'win32' ? 'current-size:robocopy' : 'current-size:du', 1]]);
   if (process.platform === 'darwin') assert.deepEqual(priorityCommands, ['du']);
   db.prepare("UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'").run();
   assert.equal((await request('session-a', 'remote-size')).body.result, null);
   assert.equal((await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
+});
+
+test('unmerged status answers only for local tasks without a pull request and leaves the repository unchanged', { timeout: 20_000 }, async t => {
+  const { db, git, repo, linked, idle, invoke } = await fixture(t);
+  const read = async (...sessionIds: string[]) => {
+    const response = await invoke('worktree:unmerged-status:v1', [{ sessionIds }]);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return Object.fromEntries(response.body.result.items.map((item: { sessionId: string; state: string }) => [item.sessionId, item.state]));
+  };
+  assert.deepEqual(await read('session-a', 'session-idle', 'session-b', 'missing'),
+    { 'session-a': 'none', 'session-idle': 'none', 'session-b': 'none', missing: 'none' });
+
+  fs.writeFileSync(path.join(linked, 'feature.txt'), 'feature');
+  git('-C', linked, 'add', 'feature.txt');
+  const metadata = path.join(repo, '.git');
+  const staged = fingerprint(metadata, true);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'uncommitted' });
+  assert.deepEqual(fingerprint(metadata, true), staged);
+  git('-C', linked, '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-m', 'feature');
+  const committed = fingerprint(metadata);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'unmerged' });
+  assert.deepEqual(fingerprint(metadata), committed);
+
+  worktreeProbeMetrics.reset();
+  const addRef = db.prepare(`INSERT INTO session_pr_refs (id, session_id, provider, host, owner, repo, pr_number, url, association_source, removed_at)
+    VALUES (?, ?, 'github', 'github.com', 'example', 'demo', ?, 'https://example.invalid/pr', ?, ?)`);
+  addRef.run('legacy', 'session-a', 1, 'legacy', null);
+  addRef.run('removed', 'session-a', 2, 'explicit', 1);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'unmerged' });
+  addRef.run('shown', 'session-idle', 3, 'explicit', null);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'unmerged' });
+  db.prepare("UPDATE sessions SET worktree_path = ? WHERE id = 'session-idle'").run(linked);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'none' });
+  db.exec("DELETE FROM session_pr_refs; UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'");
+  assert.deepEqual(await read('session-a'), { 'session-a': 'none' });
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+  assert.equal(fs.existsSync(idle), true);
+
+  for (const input of [{ sessionIds: Array(9).fill('session-a') }, { sessionIds: [''] }, { sessionIds: ['session-a'], path: linked }]) {
+    assert.equal((await invoke('worktree:unmerged-status:v1', [input])).status, 400);
+  }
 });
 
 test('current size shares the registered checkout cache with a local borrower', { timeout: 15_000 }, async t => {
@@ -859,6 +984,20 @@ test('current size accepts a subproject of the registered repository and rejects
   db.prepare("UPDATE sessions SET worktree_path = ? WHERE id = 'session-a'").run(linked);
   db.exec("UPDATE sessions SET remote_host_id = 'remote' WHERE id = 'session-a'");
   assert.equal(await measure(project), null);
+});
+
+test('current size accepts a borrowed checkout for a subproject of the registered repository', { timeout: 15_000 }, async t => {
+  const { db, repo, linked, invoke } = await fixture(t);
+  const project = path.join(repo, 'apps', 'first');
+  fs.mkdirSync(project, { recursive: true });
+  const own = await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'borrowed-subproject-own' }]);
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  assert.ok(own.body.result.bytes > 0);
+  db.prepare("UPDATE sessions SET status = 'active', worktree_path = NULL, working_dir = ?, project_dir = ? WHERE id = 'session-idle'")
+    .run(linked, project);
+  const borrowed = await invoke('worktree:current-size:v1', [{ sessionId: 'session-idle', viewId: 'borrowed-subproject' }]);
+  assert.equal(borrowed.status, 200, JSON.stringify(borrowed.body));
+  assert.deepEqual(borrowed.body.result, own.body.result);
 });
 
 test('current size measures a registered local checkout without a project directory', { timeout: 15_000 }, async t => {
@@ -1282,7 +1421,7 @@ test('the shared status probe protects a checkout with a populated submodule', {
   fs.mkdirSync(path.join(linked, 'child'));
   assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: false, state: 'clean' });
 
-  inCheckout('init', '-b', 'main', 'child');
+  initTestRepo(path.join(linked, 'child'));
   const before = fingerprint(root, true);
   assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: true, state: 'check-failed' });
   const candidates = await read('cleanup-candidates', { baseRepo: repo });

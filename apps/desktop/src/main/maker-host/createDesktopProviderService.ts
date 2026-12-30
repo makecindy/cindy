@@ -34,6 +34,7 @@ import {
   readCreatedSubscriptionProviders,
   readCreatedSubscriptionProvidersIfReadable,
   readMergedProviderAccount,
+  detachMissingProviders,
   restoreAutoMergedLegacyCodexAccounts,
   resolveSubscriptionPoolProvider,
 } from '../subscription-accounts/placement.js';
@@ -48,6 +49,7 @@ import {
   parseCatalog,
   isModelDisabled,
   isProviderDisabled,
+  runtimeCustomProviderId,
   storedCustomProviderId,
   xaiAccountKey,
   type Catalog,
@@ -155,6 +157,7 @@ import {
 } from './model-discovery/openai-media.js';
 import { clearXaiMediaModels } from './model-discovery/xai-media.js';
 import { organizationProviderLogoKind } from '../organizationProviderLogo.js';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { getAuthState } from '../authManager.js';
 import { getCindyAiProviderName, getCindyAiProviderLogoKind } from '../cindyAiProviderName.js';
 import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -426,6 +429,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
         await loadXaiModelsFromDiskCache();
         void refreshXaiModelsFromHttp();
         void refreshOpenAiMediaModels();
+        warmPiGoogleAiUltraCatalog();
         activeLoaded = true;
         return catalog;
       })
@@ -721,6 +725,9 @@ export async function refreshCustomProvidersIntoCatalog(
           isCurrent,
         },
       );
+      await detachMissingProviders(new Set(next.map(config => runtimeCustomProviderId(config.id))), () => {
+        if (!isCurrent()) throw new Error('Provider list changed');
+      });
     } catch {
       log.warn('restoring pooled subscription accounts did not complete');
     }
@@ -928,7 +935,7 @@ function subscriptionProvidersOfKind(kind: 'openai' | 'anthropic'): string[] {
 
 let poolRefreshOwner = '';
 const poolRefreshes = new Map<string, { flight?: Promise<void>; retryAt: number; failures: number }>();
-function refreshProviderPool(providerId: string, wait: boolean): Promise<void> {
+function refreshProviderPool(providerId: string, wait: boolean, backgroundQuota = false): Promise<void> {
   const owner = activeOwnerScopeKey();
   if (poolRefreshOwner !== owner) {
     poolRefreshOwner = owner;
@@ -947,10 +954,11 @@ function refreshProviderPool(providerId: string, wait: boolean): Promise<void> {
     && poolRefreshes.get(providerId) === slot;
   const flight = Promise.resolve().then(async () => {
     if (!current()) return;
-    await refreshSubscriptionPool(providerId);
+    const mode = backgroundQuota ? 'background' : false;
+    await refreshSubscriptionPool(providerId, mode);
     if (!current()) return;
     if (ref.kind === 'openai') await refreshSubscriptionPoolCodexModels(false, providerId);
-    else await refreshSubscriptionPoolClaudeModels(false, providerId);
+    else await refreshSubscriptionPoolClaudeModels(mode, providerId);
     if (current()) {
       slot.failures = 0;
       slot.retryAt = 0;
@@ -970,14 +978,21 @@ function refreshProviderPool(providerId: string, wait: boolean): Promise<void> {
   return wait ? flight : Promise.resolve();
 }
 
-function refreshProviderPools(providerIds: readonly string[], options: ConnectionReadOptions): Promise<void> {
+function passiveProviderRead(options: ConnectionReadOptions, picker = options.pickerPoolsReady): boolean {
+  return !!options.backgroundQuota || (!options.allowSideEffects && !options.waitForDiscovery
+    && (picker === true || getDeviceLinkInvokeContext()?.channel === 'maker:provider:list'));
+}
+
+function refreshProviderPools(providerIds: readonly string[], options: ConnectionReadOptions, picker = false): Promise<void> {
   if (options.snapshotOnly) return Promise.resolve();
   return Promise.all(providerIds.map(id => {
     const kind = resolveSubscriptionPoolProvider(id)?.kind;
     const models = kind === 'openai' ? readSubscriptionPoolCodexModels(id) : readSubscriptionPoolClaudeModels(id);
-    const hasSnapshot = (hasConnectedSubscriptionPool(id) && !!models?.length)
-      || lastConfirmedSubscriptionModelsAt(id) !== undefined;
-    return refreshProviderPool(id, options.waitForDiscovery === true || (options.allowSideEffects && !hasSnapshot));
+    const connected = hasConnectedSubscriptionPool(id);
+    if (connected && options.backgroundQuota?.resetProviders?.has(id)) return Promise.resolve();
+    const hasSnapshot = (connected && !!models?.length) || lastConfirmedSubscriptionModelsAt(id) !== undefined;
+    const wait = options.waitForDiscovery === true || (options.allowSideEffects && !hasSnapshot);
+    return refreshProviderPool(id, wait, passiveProviderRead(options, picker));
   })).then(() => undefined);
 }
 
@@ -1061,7 +1076,7 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
     getCatalog: getDesktopSelectableBaseCatalog,
     refreshPickerPools: (providers, options) => {
       if (!options.snapshotOnly) warmPiGoogleAiUltraCatalog();
-      return refreshProviderPools(providers.map(provider => provider.id), options);
+      return refreshProviderPools(providers.map(provider => provider.id), options, true);
     },
     projectCatalog: (catalog, routingCatalog, include, includeLastConfirmed) => {
       const projected = projectSubscriptionPoolCatalog(piGoogleAiUltraCatalog(catalog), routingCatalog, include, includeLastConfirmed);
@@ -1069,16 +1084,18 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
     },
     connection: {
       xd: () => getAppCapabilities().canUseCindyGateway && readClaudeApiKey() != null,
-      anthropic: async ({ allowSideEffects, waitForDiscovery, snapshotOnly, includeBoundAccounts, pickerPoolsReady }) => {
+      anthropic: async (options) => {
+        const { allowSideEffects, waitForDiscovery, snapshotOnly, includeBoundAccounts, pickerPoolsReady } = options;
         if (readPool('anthropic')) {
           if (!snapshotOnly && !pickerPoolsReady) {
-            await refreshProviderPools(subscriptionProvidersOfKind('anthropic'), { allowSideEffects, waitForDiscovery });
+            await refreshProviderPools(subscriptionProvidersOfKind('anthropic'), options);
           }
           return hasConnectedSubscriptionPool('anthropic', { includeBoundAccounts });
         }
         if (snapshotOnly) return hasClaudeNativeLogin();
         if (!isNativeProviderAuthBound('anthropic') && isNativeProviderAuthRevoked('anthropic')) return false;
-        await readClaudeCliLoginStatus({ maxAgeMs: 30_000,
+        const passive = passiveProviderRead(options) && hasClaudeNativeLogin();
+        await readClaudeCliLoginStatus({ maxAgeMs: passive ? 10 * 60_000 : 30_000,
           staleWhileRevalidate: !waitForDiscovery && (!allowSideEffects || peekClaudeCliLoginStatus() !== null) });
         if (!allowSideEffects) return hasClaudeNativeLogin();
         await claimNativeProviderAuthOnRead(
@@ -1094,10 +1111,11 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
         }
         return hasClaudeNativeLogin();
       },
-      openai: async ({ allowSideEffects, waitForDiscovery, snapshotOnly, includeBoundAccounts, pickerPoolsReady }) => {
+      openai: async (options) => {
+        const { allowSideEffects, snapshotOnly, includeBoundAccounts, pickerPoolsReady } = options;
         if (readPool('openai')) {
           if (!snapshotOnly && !pickerPoolsReady) {
-            await refreshProviderPools(subscriptionProvidersOfKind('openai'), { allowSideEffects, waitForDiscovery });
+            await refreshProviderPools(subscriptionProvidersOfKind('openai'), options);
           }
           return hasConnectedSubscriptionPool('openai', { includeBoundAccounts });
         }
@@ -1105,8 +1123,16 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
       },
       xai: () => hasGrokOAuthLogin(),
     },
-    genericOAuthConnected: (providerId) => providerId === PI_GOOGLE_AI_ULTRA_PROVIDER
-      ? !!piGoogleAiUltraAuthFile() : hasGenericOAuthLogin(storedCustomProviderId(providerId)),
+    genericOAuthConnected: (providerId, options) => {
+      if (providerId !== PI_GOOGLE_AI_ULTRA_PROVIDER) {
+        return hasGenericOAuthLogin(storedCustomProviderId(providerId));
+      }
+      const connected = !!piGoogleAiUltraAuthFile();
+      if (connected && options?.allowSideEffects && !options.snapshotOnly) {
+        warmPiGoogleAiUltraCatalog();
+      }
+      return connected;
+    },
     codexAccountConnected: (providerId, options) => resolveSubscriptionPoolProvider(providerId)
       ? hasConnectedSubscriptionPool(providerId, options) : codexAccountState(providerId).authenticated,
     subscriptionPoolConnected: hasConnectedSubscriptionPool,
@@ -1178,7 +1204,7 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
             readModelDisableOverrides(),
           )
             .filter((model) =>
-              (['image.generate', 'image.edit', 'video.generate', 'video.image_to_video'] as const).some(
+              (['image.generate', 'image.edit', 'video.generate', 'video.image_to_video', 'video.draft_to_video'] as const).some(
                 (capability) =>
                   isMediaModelExecutable(
                     model.id,

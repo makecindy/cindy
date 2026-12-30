@@ -12,6 +12,8 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { useFoldableExpandedState, __test_internals } from '@/session/expandedBlockMemory';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 import { TeammateProcess } from '@/session/TeammateProcess';
+import { commandStepImages, latestWorkFoldImages } from '@cindy/maker-shared/tool-process-media';
+import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import { workStepStatusKey } from '@/session/WorkTimeline';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { buildMessageHierarchyLayout } from '@/session/messageHierarchyLayout';
@@ -107,20 +109,22 @@ const {
   createReleaseTurnTopAnchor: (
     anchoredTurnTopKeyRef: { current: string | null },
     anchoredTurnTopTargetIndexRef: { current: number | null },
-    disclosureResizePendingRef?: { current: Map<string, boolean> },
+    disclosureResizePendingRef?: { current: Map<string, { row: string; step: 'opening' | 'open' | 'closed' }> },
   ) => (expanding?: boolean | null, disclosureKey?: string) => void;
 }>(
   [
-    ['WorkGroupCard', 'WorkLineRow', 'ExpandedWorkThinkingRow', 'FoldablePanel']
+    ['collectMobileFoldImages', 'WorkGroupCard', 'WorkLineRow', 'ExpandedWorkThinkingRow', 'FoldablePanel']
       .map((name) => rendererFunction(name).getText(rendererSource))
       .join('\n'),
-    'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, disclosureResizePendingRef = { current: new Map() }, disclosureUnmeasuredRef = { current: new Set() }) {',
+    'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, disclosureResizePendingRef = { current: new Map() }, disclosureViewportRef = { current: null }) {',
     releaseTurnTopAnchorCode,
     '  return releaseTurnTopAnchor;',
     '}',
     'return { WorkGroupCard, ExpandedWorkThinkingRow, FoldablePanel, createReleaseTurnTopAnchor };',
   ].join('\n'),
   {
+    listDataRef: { current: [] },
+    listRef: { current: null },
     useState: React.useState,
     useId: React.useId,
     useRef: React.useRef,
@@ -195,6 +199,9 @@ const {
     projectLiveMobileWorkActivities,
     projectRunningMobileToolActivities,
     collectDeferredRunningMobileToolLines,
+    commandStepImages,
+    latestWorkFoldImages,
+    userImageTileHeight,
   },
 );
 
@@ -223,7 +230,7 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     const nearBottomRef = { current: initialAnchor.key === null };
     const inspectSpy = vi.fn();
     const releaseSpy = vi.fn();
-    const disclosureResizePendingRef = { current: new Map<string, boolean>() };
+    const disclosureResizePendingRef = { current: new Map<string, { row: string; step: 'opening' | 'open' | 'closed' }>() };
     const state = {
       processLeadingSpace: null as number | null,
       alignItemsAtEnd: true,
@@ -419,12 +426,12 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     expect(preview).not.toBeNull();
     act(() => preview.click());
     expect(h.releaseSpy).toHaveBeenCalledWith(null, `work-group:${childKey}`);
-    expect(h.disclosureResizePendingRef.current.get(`work-group:${parentKey}`)).toBe(true);
+    expect(h.disclosureResizePendingRef.current.get(`work-group:${parentKey}`)?.step).toBe('opening');
     expect(h.disclosureResizePendingRef.current.has(`work-group:${childKey}`)).toBe(false);
     expect(host.querySelector('[data-testid="message.workLine"]')).toBeNull();
     const header = host.querySelector<HTMLButtonElement>('[data-testid="message.workGroupToggle"]')!;
     act(() => header.click());
-    expect(h.disclosureResizePendingRef.current.get(`work-group:${parentKey}`)).toBe(false);
+    expect(h.disclosureResizePendingRef.current.get(`work-group:${parentKey}`)?.step).toBe('closed');
   });
 
   it('preserves ProcessDisclosureViewport invocation for TeammateProcess', () => {

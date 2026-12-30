@@ -176,8 +176,7 @@ export function buildTelegramAdapter(
       if (event.speaker.isOwner === true) return undefined;
       return createTelegramGuestTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
-    turnPolicyOptionalForMode: (mode) =>
-      mode === 'bypassPermissions' && isCompanion(),
+    isCompanionBot: isCompanion,
     groupHistoryAccessFor: (event): GroupHistoryAccessScope | undefined => {
       const lane = decodeTelegramLaneUserId(event.senderId);
       if (

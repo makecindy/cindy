@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
+import { useSettingsSearchParams } from './settingsSearchContext';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowRight,
@@ -56,6 +57,7 @@ import {
   type NativeHarness,
 } from '../../../shared/sessionImport';
 import { normalizeWorkingDirForGrouping } from '../../../shared/workingDir';
+import { OriginalSessionsCard } from './OriginalSessionsCard';
 import { SessionShareImportWizard } from './SessionShareImportWizard';
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 
@@ -159,7 +161,7 @@ export function SessionImportSection() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const formatSize = useFormatSize();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, replaceSearchParams] = useSettingsSearchParams();
   const projectParam = searchParams.get('project');
 
   const [scan, setScan] = useState<ImportScanResult | null>(() => cachedScan);
@@ -202,7 +204,7 @@ export function SessionImportSection() {
   }, [runScan]);
 
   useEffect(() => {
-    void loadImportJob().catch(() => undefined);
+    void loadImportJob({ restoreLatest: true }).catch(() => undefined);
   }, [loadImportJob]);
 
   const projectKey = useMemo(() => (projectParam ? platformKey(projectParam) : null), [projectParam]);
@@ -317,8 +319,8 @@ export function SessionImportSection() {
   const clearProjectFilter = useCallback(() => {
     const next = new URLSearchParams(searchParams);
     next.delete('project');
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams]);
 
   let body: React.ReactNode;
   if (job) {
@@ -501,6 +503,8 @@ export function SessionImportSection() {
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]">
         {body}
       </section>
+
+      <OriginalSessionsCard cwd={projectParam} onOpenTask={(taskId) => navigate(`/cc-agent/${taskId}`)} />
 
       <ConfirmDialog
         open={confirmOpen}
@@ -859,9 +863,11 @@ function ImportJobPanel({
 
   const relocate = useCallback(async (item: ImportItemView) => {
     if (!item.sessionId) return;
-    const picked = await window.electronAPI.showOpenDirectoryDialog();
-    if (picked.canceled || !picked.path) return;
     try {
+      const picked = window.electronAPI.hostClientMode
+        ? await window.electronAPI.dialog.showOpenDirectory({ writableGrantScope: item.sessionId })
+        : await window.electronAPI.showOpenDirectoryDialog();
+      if (!picked?.path || ('canceled' in picked ? picked.canceled : !picked.success)) return;
       await window.electronAPI.localDb.sessionImport.relocate(item.sessionId, picked.path);
       setRelocated((prev) => new Set(prev).add(item.key));
       emitRefresh();

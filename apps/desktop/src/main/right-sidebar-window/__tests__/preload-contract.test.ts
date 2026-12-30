@@ -51,6 +51,34 @@ it('routes detached file previews and thumbnails through their dedicated IPCs', 
   ]);
 });
 
+it.each([
+  {
+    method: 'readFileBytes',
+    channel: 'read-file-bytes',
+    params: { filePath: path.resolve('report.pdf'), maxSize: 1024 },
+    result: { bytes: new Uint8Array([37, 80, 68, 70]), size: 4 },
+  },
+  {
+    method: 'readSpreadsheetPreview',
+    channel: 'read-spreadsheet-preview',
+    params: { filePath: path.resolve('report.xlsx'), sheetIndex: 1, maxRows: 50, maxColumns: 20 },
+    result: {
+      sheetNames: ['Summary', 'Details'], sheetIndex: 1, sheetName: 'Details', rows: [['a', 'b']],
+      totalRows: 1, totalColumns: 2, truncatedRows: false, truncatedColumns: false,
+    },
+  },
+])('forwards detached $method to $channel with its result and rejection intact', async ({ method, channel, params, result }) => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api[method]).toBeTypeOf('function');
+  bridge.invoke.mockClear().mockResolvedValueOnce(result);
+  await expect(api[method](params)).resolves.toBe(result);
+  expect(bridge.invoke.mock.calls).toEqual([[channel, params]]);
+  const failure = new Error('[PERMISSION_DENIED] path is not allowed');
+  bridge.invoke.mockRejectedValueOnce(failure);
+  await expect(api[method](params)).rejects.toBe(failure);
+});
+
 it('lists last-turn changes in detached reviews without exposing mutations', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
@@ -136,6 +164,23 @@ it('derives Worker preference scope through the detached preload', async () => {
   expect(api.workerPrefsOwnerScopeKey('detached-owner')).toBe('a'.repeat(20));
   expect(bridge.sendSync).toHaveBeenCalledWith('worker-prefs:owner-scope-key', 'detached-owner');
   expect(topLevel).toContain('workerPrefsOwnerScopeKey');
+});
+
+it('shares composer label copies through the detached preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const id = api.composerClipboard.register('mention', 'payload');
+  expect(api.composerClipboard.resolve('mention', id)).toBe('payload');
+  expect(topLevel).toContain('composerClipboard');
+});
+
+it('requests Worker label suggestions through the detached preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.orcaSuggestWorkerLabels).toBeTypeOf('function');
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ui: 'ui-designer' });
+  await expect(api.orcaSuggestWorkerLabels(['UI设计师'])).resolves.toEqual({ ui: 'ui-designer' });
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('orca:suggest-worker-labels', ['UI设计师']);
 });
 
 function extractBlock(src: string, key: string): string | null {

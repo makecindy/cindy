@@ -19,6 +19,7 @@ export const appPreferenceSchema = z.strictObject({
   showIgnoredDirectories: z.boolean().optional(),
   homeUsageDashboard: z.boolean().optional(),
   promptRecommendations: z.boolean().optional(),
+  sessionRecap: z.boolean().optional(),
   worktreeModelNaming: z.boolean().optional(),
   sidebarPinned: z.enum(['text', 'card', 'list']).optional(),
   sidebarTasks: z.enum(['text', 'list']).optional(),

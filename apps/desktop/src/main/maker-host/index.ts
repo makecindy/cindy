@@ -48,6 +48,7 @@ import { builtinAgentKindOrNull } from './engineKind.js';
 import { readCodexThreadStorageReadOnly, prepareCodexResumeSession, resolveCodexThreadStorage, recordCodexThreadLocation } from './codex-thread-storage.js';
 import { createSessionArchiveSync, prepareArchiveSessions } from './session-archive-sync.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { pluginEngineStartFastMode } from '../maker-ipc/pluginEnginesIpc.js';
 import { readSessionSenderMessageAnchor } from '../maker-ipc/senderMessageAnchor.js';
 import { setSessionArchiveSyncRequester } from '../localDb/sessionArchiveSync.js';
 import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -162,6 +163,7 @@ import {
   getOrcaWorkerReportQueue,
   getSessionActiveInputClientIds,
   getSessionInputProvenance,
+  hasQueuedWorkerUserInput,
   isActiveInputOwnerAuthored,
   confirmTaskAction,
   isActiveInputAccountScoped,
@@ -202,6 +204,7 @@ import {
   trustReceivedShareCredentialConsent,
 } from '../device-link/providerShareGuest.js';
 import { t } from '../i18n.desktop.js';
+import { createAutoReviewAskText } from './autoReviewAskText.js';
 import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
 import { readOrcaReportRecord } from '../maker-ipc/orcaReportRecord.js';
@@ -259,6 +262,7 @@ import { createReadImageHook } from './claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardEvaluator } from './claude-hooks/desktop-input-shell-guard-hook.js';
 import { createMacosHeadlessChromeShellGuardEvaluator } from './claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from './agent-resource-settings-store.js';
+import { heavyCommandLimit } from './cpu-pressure.js';
 import { createCommandConcurrencyGate } from './command-concurrency-gate.js';
 import {
   deriveAvailableModels,
@@ -568,11 +572,13 @@ export const reviewAutoPermissionAction: AutoReviewDelegate = createAutoPermissi
   managesRetries: true,
   resolveRequestTimeoutMs: () => AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   requestText: (request, prompt, { signal }) => requestAutoReviewText(prompt, signal, request.sessionId),
+  hostAskText: createAutoReviewAskText(t),
 });
 const reviewToolLoop = createToolLoopReviewer({
   requestText: (prompt, opts) => requestUtilityText(getMaker(), prompt, { ...opts, source: 'tool-loop-review' }),
 });
 
+reviewAutoPermissionAction.hasQueuedWorkerUserInput = sessionId => hasQueuedWorkerUserInput(sessionId);
 reviewAutoPermissionAction.prepareRequest = async request => {
   if (!autoReviewContextResolver) throw new Error('Authorization context is not ready');
   return autoReviewContextResolver(request);
@@ -1373,7 +1379,10 @@ export function getMaker(): Maker {
     ];
     _mcpProviders['claude-code'] = claudeMcpProviders;
     const commandConcurrencyGate = createCommandConcurrencyGate({
-      readMaxConcurrent: () => readAgentResourceSettings().maxConcurrentCommands,
+      readMaxConcurrent: () => {
+        const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
+        return { total, heavy: heavyCommandLimit(total, capToolchainThreads) };
+      },
       log: desktopMakerLogger.child('command-gate'),
     });
     const claudeCommandGate: ClaudeCommandGateAdapter = {
@@ -1640,7 +1649,8 @@ export function getMaker(): Maker {
       get binaryPath() { return codexPath(); },
       logger: desktopMakerLogger,
       disableCodexPluginRuntime: true,
-      registerLocalCodexAppServerProcess: ({ pid, role, child }) => registerCodexProcessRole(pid, role, child),
+      registerLocalCodexAppServerProcess: ({ pid, role, child, sessionId }) =>
+        registerCodexProcessRole(pid, role, child, sessionId ?? null),
       mcpProviders: codexMcpProviders,
       get capabilityRouting() {
         return codexCapabilityRouting.capabilityRouting();
@@ -2682,6 +2692,7 @@ export function getMaker(): Maker {
       },
       getGhostRosterPrompt: getEngineGhostRosterPrompt,
       listSessionSkills: desktopPluginEngineSkillLister,
+      resolveStartFastMode: pluginEngineStartFastMode,
     });
     botRuntimeResourcePreflight = async (opts) => {
       const preflightOpts = { ...opts };
@@ -3141,6 +3152,49 @@ export async function softCloseCcSessionsForHost(
     } catch (e) {
       desktopMakerLogger.warn('softCloseCcSessionsForHost: close failed', {
         sessionId: s.id,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+}
+
+export async function stopLocalManagedCliRuntime(kind: 'claude-code' | 'codex'): Promise<void> {
+  const maker = _maker;
+  if (maker) {
+    const closeActiveLocal = async (): Promise<void> => {
+      const active = maker
+        .listActiveSessions()
+        .filter((s) => s.agentKind === kind && !s.remoteHostId && !s.agentDeviceId);
+      for (const session of active) {
+        try {
+          await withRehydrateCloseSuppressed(session.id, async () => {
+            await maker.closeSession(session.id);
+          });
+        } catch (e) {
+          desktopMakerLogger.warn('stopLocalManagedCliRuntime: close session failed', {
+            kind,
+            sessionId: session.id,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      }
+    };
+    await closeActiveLocal();
+    try {
+      await maker.closeLocalAgentSessionsForEngine(kind);
+    } catch (e) {
+      desktopMakerLogger.warn('stopLocalManagedCliRuntime: close local app sessions failed', {
+        kind,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+    await closeActiveLocal();
+  }
+  if (kind === 'codex' && _codexAgent) {
+    try {
+      await _codexAgent.disposeAllLocalHosts('Managed Codex CLI uninstalled');
+    } catch (e) {
+      desktopMakerLogger.warn('stopLocalManagedCliRuntime: dispose codex hosts failed', {
         error: e instanceof Error ? e.message : String(e),
       });
     }

@@ -8,13 +8,14 @@ export interface HostMixedAccountAllocatorDeps extends Omit<MixedAccountPorts, '
 }
 
 export function createHostMixedAccountAllocator({ facts, ...ports }: HostMixedAccountAllocatorDeps) {
+  const kind = ports.kind ?? 'openai';
   const allocator = createMixedAccountAllocator({
     ...ports,
-    subscription: (accountId, check) => facts.facts('openai', accountId, check),
-    knownSubscription: accountId => facts.known('openai', accountId),
+    subscription: (accountId, check) => facts.facts(kind, accountId, check),
+    knownSubscription: accountId => facts.known(kind, accountId),
     ...(facts.credentialOf && facts.rejectCredential ? {
-      credential: (accountId: string) => facts.credentialOf?.('openai', accountId),
-      rejectCredential: (accountId: string, failure: { owner: string; credential: string }) => facts.rejectCredential?.('openai', accountId, failure),
+      credential: (accountId: string) => facts.credentialOf?.(kind, accountId),
+      rejectCredential: (accountId: string, failure: { owner: string; credential?: string }) => facts.rejectCredential?.(kind, accountId, failure),
     } : {}),
   });
   const stop = facts.onAccountChange(change => {

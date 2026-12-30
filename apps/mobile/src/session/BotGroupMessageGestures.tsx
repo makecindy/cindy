@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
-import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
 import { ArrowUpRight, Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Pencil, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -292,6 +292,28 @@ function GlassCard({ style, pill = false, testID, children }: {
   );
 }
 
+function MessageMenuStack({ progress, alignRight, side, children }: {
+  progress: SharedValue<number>;
+  alignRight: boolean;
+  side?: 'above' | 'below';
+  children: ReactNode;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const startY = side === 'below' ? -spacing.sm : side === 'above' ? spacing.sm : 6;
+  const transformOrigin = side ? `${alignRight ? 'right' : 'left'} ${side === 'above' ? 'bottom' : 'top'}` : undefined;
+  const panelStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateY: interpolate(progress.value, [0, 1], [startY, 0], Extrapolation.CLAMP) },
+      { scale: interpolate(progress.value, [0, 1], [0.94, 1], Extrapolation.CLAMP) },
+    ],
+  }));
+  return (
+    <Animated.View style={[styles.overlayStack, alignRight && styles.overlayStackRight, { transformOrigin }, panelStyle]}>
+      {children}
+    </Animated.View>
+  );
+}
+
 export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOpenEmojiPicker, onSelectText, onClose }: {
   target: BotGroupMessageOverlayTarget | null;
   reactions: readonly ChatReaction[] | undefined;
@@ -349,12 +371,6 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   }, [target, renderedTarget, scrimOpacity, panelProgress]);
 
   const scrimStyle = useAnimatedStyle(() => ({ opacity: scrimOpacity.value }));
-  const panelStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateY: interpolate(panelProgress.value, [0, 1], [6, 0], Extrapolation.CLAMP) },
-      { scale: interpolate(panelProgress.value, [0, 1], [0.94, 1], Extrapolation.CLAMP) },
-    ],
-  }));
 
   if (!renderedTarget) return null;
 
@@ -465,6 +481,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const maxTop = Math.max(minTop, bottom - estimatedHeight);
   let anchoredTop: number | null = null;
   let anchoredMenuHeight: number | null = null;
+  let side: 'above' | 'below' | undefined;
   if (anchorRect) {
     const below = anchorRect.y + anchorRect.height + spacing.sm;
     const above = anchorRect.y - estimatedHeight - spacing.sm;
@@ -472,13 +489,17 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     const spaceBelow = bottom - below;
     const minimumAnchoredHeight = quickBarHeight + 44;
     if (below <= maxTop) {
+      side = 'below';
       anchoredTop = Math.max(minTop, below);
     } else if (above >= minTop) {
+      side = 'above';
       anchoredTop = Math.min(maxTop, above);
     } else if (spaceBelow >= minimumAnchoredHeight && spaceBelow >= spaceAbove) {
+      side = 'below';
       anchoredTop = below;
       anchoredMenuHeight = spaceBelow;
     } else if (spaceAbove >= minimumAnchoredHeight) {
+      side = 'above';
       anchoredTop = Math.max(minTop, anchorRect.y - spacing.sm - Math.min(estimatedHeight, spaceAbove));
       anchoredMenuHeight = spaceAbove;
     } else {
@@ -506,7 +527,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
           paddingRight: menuPaddingRight,
           alignItems: alignRight ? 'flex-end' : 'flex-start',
         }]}>
-          <Animated.View style={[styles.overlayStack, alignRight && styles.overlayStackRight, panelStyle]}>
+          <MessageMenuStack progress={panelProgress} alignRight={alignRight} side={side}>
             {showQuickBar ? (
               <GlassCard pill style={styles.quickBarWrap} testID="botGroup.messageMenu.quickReactions">
                 <View style={[styles.quickBar, scrollQuickReactions && { width: quickBarWidth }]}>
@@ -558,7 +579,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
                 ))}
               </ScrollView>
             </GlassCard>
-          </Animated.View>
+          </MessageMenuStack>
         </View>
       </View>
     </Modal>

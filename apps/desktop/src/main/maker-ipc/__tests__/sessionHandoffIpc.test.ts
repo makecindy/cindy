@@ -856,7 +856,7 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
       await expect(within({
         action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
-        patch: { harness: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', fastMode: true },
+        patch: { harness: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', fastMode: 'turbo' as never },
       })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
       expect(await within({
         action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
@@ -1062,6 +1062,27 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       queuedMessageId: 'remote-task-action:receipt-steer-fallback',
       steerFallbackReason: 'INPUT_BOUNDARY_BUSY',
     });
+  });
+
+  it('does not report a busy boundary when a handoff expires during steering', async () => {
+    const live = {
+      isTurnRunning: () => true, getTurnGeneration: () => 1,
+      capabilities: { sameTurnSteer: { supported: true } },
+    };
+    const now = vi.spyOn(Date, 'now').mockReturnValue(999);
+    try {
+      expect(await attemptHandoffSteer({
+        delivery: 'steer',
+        getLiveSession: () => live,
+        buildItem: async () => ({ clientId: 'handoff', expiresAtMs: 1000 } as AgentInputQueuedMessage),
+        steerControlInput: async () => {
+          now.mockReturnValue(1000);
+          return 'not-attempted';
+        },
+      })).toEqual({ kind: 'fallback' });
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('handles all attemptHandoffSteer outcomes and fallback reasons cleanly', async () => {

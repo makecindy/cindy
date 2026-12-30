@@ -9,7 +9,6 @@ import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type Database from 'better-sqlite3';
 
-import { createBetterSqliteDatabase } from './betterSqliteFactory';
 import { runMigrations } from './migrate';
 import { configureMigrationRuntime } from './migrationRuntime';
 import {
@@ -24,7 +23,7 @@ import { installScheduleIndexWriteCounters } from './scheduleIndexWrites.js';
 import { acquireSchemaStartupLease, type SchemaMigrationLease } from './schemaMigrationLease';
 import { runSchemaStartupPolicy } from './schemaStartupPolicy';
 import { configureSqliteVecExtPath, loadSqliteVec, resetSqliteVecState } from './sqliteVecLoader';
-import { startupOpenFailure, startupOpenTarget } from './startupOpenRetry.js';
+import { openWithStartupRetry } from './startupOpenRetry.js';
 import * as schema from './schema';
 import { createLogger } from '../logger';
 
@@ -59,70 +58,6 @@ export interface OpenedOwnerDatabase {
   db: Database.Database;
   drizzle: BetterSQLite3Database<typeof schema>;
   dbPath: string;
-}
-
-function applyPragmas(db: Database.Database): void {
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.pragma('synchronous = NORMAL');
-  db.pragma('temp_store = FILE');
-  db.pragma('journal_size_limit = 67108864');
-  db.pragma('wal_autocheckpoint = 4000');
-  db.pragma('mmap_size = 268435456');
-  db.pragma('cache_size = -65536');
-  db.pragma('busy_timeout = 5000');
-  db.pragma('analysis_limit = 1000');
-}
-
-function openWithPragmas(dbPath: string): Database.Database {
-  const db = createBetterSqliteDatabase(dbPath);
-  try {
-    applyPragmas(db);
-    ensureCjkFtsTempTriggersInstalled(db);
-    return db;
-  } catch (error) {
-    try {
-      db.close();
-    } catch {
-    }
-    throw error;
-  }
-}
-
-async function openWithStartupRetry(
-  dbPath: string,
-  assertAdmission: (() => void) | undefined,
-): Promise<Database.Database> {
-  const target = startupOpenTarget(dbPath);
-  for (let attempt = 1; ; attempt++) {
-    try {
-      const db = openWithPragmas(dbPath);
-      if (attempt > 1) log.info(JSON.stringify({ event: 'localDb.open.recovered', attempt }));
-      return db;
-    } catch (error) {
-      const { sqliteCode, retryDelayMs } = startupOpenFailure(error, attempt);
-      if (retryDelayMs === undefined) {
-        log.error(JSON.stringify({ event: 'localDb.open.failed', attempt, sqliteCode }));
-        throw error;
-      }
-      if (target === null) {
-        log.error(JSON.stringify({ event: 'localDb.open.unverifiedTarget', attempt, sqliteCode }));
-        throw error;
-      }
-      log.warn(JSON.stringify({ event: 'localDb.open.retry', attempt, sqliteCode, retryDelayMs }));
-      await new Promise<void>(resolve => setTimeout(resolve, retryDelayMs));
-      try {
-        assertAdmission?.();
-      } catch (admissionError) {
-        log.info(JSON.stringify({ event: 'localDb.open.cancelled', attempt }));
-        throw admissionError;
-      }
-      if (startupOpenTarget(dbPath) !== target) {
-        log.error(JSON.stringify({ event: 'localDb.open.targetChanged', attempt, sqliteCode }));
-        throw error;
-      }
-    }
-  }
 }
 
 export async function openOwnerDatabase(
@@ -174,7 +109,7 @@ export async function openOwnerDatabase(
     }
     assertAdmission?.();
     if (writerLease) prepareModelDefaultsProfile(dbPath);
-    db = await openWithStartupRetry(dbPath, assertAdmission);
+    db = await openWithStartupRetry(dbPath, log, () => assertAdmission?.());
     const vec = loadSqliteVec(db);
 
     await runSchemaStartupPolicy({

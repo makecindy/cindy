@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { constants, type BigIntStats } from 'node:fs';
+import fsp from 'node:fs/promises';
 
 import {
   GHOST_CINDY_JOB_TTL_MS,
@@ -8,23 +8,39 @@ import {
   type GhostDirectMediaOperation,
   type GhostDirectMediaResponse,
 } from '../../shared/ghost.js';
-import type { MediaAsyncPollGuide, ResolvedMediaInvocationGuide } from '../../shared/mediaInvocation.js';
+import type {
+  MediaAsyncPollGuide,
+  MediaMultipartFileGuide,
+  ResolvedMediaInvocationGuide,
+} from '../../shared/mediaInvocation.js';
 import { isAudioOnlyWebm } from '@cindy/maker-shared/webm-audio';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import type { GatewayMediaBillingRecorder, GatewayVideoBillingTarget, prepareGatewayMediaBilling } from '../usage/gatewayMediaBilling.js';
 import { readGatewayVideoBilling, type GatewayVideoBillingProjection } from '../usage/gatewayVideoSettlementHeader.js';
 import { videoSettlementBinding, videoSettlementTask, type VideoSettlementTask, type VideoSettlementObserver } from '../usage/gatewayVideoSettlementObservation.js';
 
-const MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
+const DEFAULT_PAYLOAD_BYTES = 32 * 1024 * 1024;
+const MAX_GUIDE_REQUEST_BYTES = 128 * 1024 * 1024;
+const MAX_GUIDE_RESPONSE_BYTES = 64 * 1024 * 1024;
+const MAX_MULTIPART_BOUNDARY_BYTES = 70;
+const MULTIPART_BOUNDARY_LINE_BYTES = 2 + MAX_MULTIPART_BOUNDARY_BYTES + 2;
+const MULTIPART_CLOSING_BOUNDARY_BYTES = 2 + MAX_MULTIPART_BOUNDARY_BYTES + 4;
 const MAX_REQUEST_MS = 180_000;
 const MAX_VIDEO_REFERENCES = 128;
+const MANAGED_MEDIA_HASH_RE = /^[a-f0-9]{64}$/;
+const IMAGE_MIME_EXTENSIONS: Readonly<Record<string, string>> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+};
 
 export interface PluginMediaRequestContext {
   owner: string;
   instance: string;
   sessionId?: string;
   isCurrent(): boolean;
-  resolveAudio(hash: string): Promise<string | undefined>;
+  resolveMedia(hash: string): Promise<string | undefined>;
   writeFence?: () => void;
 }
 
@@ -105,35 +121,248 @@ async function readResponse(response: Response, limit: number): Promise<Buffer |
   }
 }
 
-async function audioForm(body: Record<string, unknown>, hash: unknown, context: PluginMediaRequestContext): Promise<FormData | undefined> {
-  if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash) || Object.hasOwn(body, 'file')) return undefined;
-  const fields = Object.entries(body);
-  if (fields.some(([, value]) => typeof value !== 'string')) return undefined;
-  const remainingBytes = MAX_PAYLOAD_BYTES - Buffer.byteLength(JSON.stringify(body));
-  if (remainingBytes <= 0) return undefined;
-  const path = await context.resolveAudio(hash);
-  if (!path || !context.isCurrent()) return undefined;
-  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+function usesInvocationGuide(
+  operation: GhostDirectMediaOperation,
+): operation is 'image.generate' | 'image.edit' | 'video.generate' {
+  return operation === 'image.generate' || operation === 'image.edit' || operation === 'video.generate';
+}
+
+type ReadBoundedFileResult =
+  | { ok: true; bytes: Uint8Array<ArrayBuffer> }
+  | { ok: false; reason: 'too_large' | 'unreadable' };
+
+function sameFileIdentity(
+  left: Pick<BigIntStats, 'dev' | 'ino'>,
+  right: Pick<BigIntStats, 'dev' | 'ino'>,
+): boolean {
+  if (left.ino === 0n || left.ino !== right.ino) return false;
+  if (left.dev === right.dev) return true;
+  return process.platform === 'win32' && (left.dev === 0n || right.dev === 0n);
+}
+
+async function readBoundedFile(
+  filePath: string,
+  maxBytes: number,
+  context: PluginMediaRequestContext,
+): Promise<ReadBoundedFileResult> {
+  if (maxBytes <= 0) return { ok: false, reason: 'too_large' };
+  let before: BigIntStats;
   try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.size === 0 || stat.size > remainingBytes) return undefined;
-    const bytes = new Uint8Array(stat.size);
+    before = await fsp.lstat(filePath, { bigint: true });
+  } catch {
+    return { ok: false, reason: 'unreadable' };
+  }
+  if (!context.isCurrent()) return { ok: false, reason: 'unreadable' };
+  if (before.isSymbolicLink() || !before.isFile() || before.size === 0n) {
+    return { ok: false, reason: 'unreadable' };
+  }
+  const maxBigBytes = BigInt(maxBytes);
+  if (before.size > maxBigBytes) return { ok: false, reason: 'too_large' };
+  let file: Awaited<ReturnType<typeof fsp.open>>;
+  try {
+    const readFlags = constants.O_RDONLY
+      | (process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW ?? 0))
+      | (constants.O_NONBLOCK ?? 0);
+    file = await fsp.open(filePath, readFlags);
+  } catch {
+    return { ok: false, reason: 'unreadable' };
+  }
+  try {
+    const stat = await file.stat({ bigint: true });
+    if (!context.isCurrent()) return { ok: false, reason: 'unreadable' };
+    if (
+      stat.isSymbolicLink()
+      || !stat.isFile()
+      || stat.size === 0n
+      || !sameFileIdentity(before, stat)
+    ) {
+      return { ok: false, reason: 'unreadable' };
+    }
+    if (stat.size > maxBigBytes) return { ok: false, reason: 'too_large' };
+    const bytes = new Uint8Array(Number(stat.size));
     for (let offset = 0; offset < bytes.length;) {
       const part = await file.read(bytes, offset, bytes.length - offset, offset);
-      if (part.bytesRead === 0) return undefined;
+      if (!context.isCurrent() || part.bytesRead === 0) return { ok: false, reason: 'unreadable' };
       offset += part.bytesRead;
     }
-    const sniffed = sniffMediaMime(bytes);
-    const mime = sniffed === 'video/webm' && isAudioOnlyWebm(bytes) ? 'audio/webm' : sniffed;
-    const extension = mime === 'audio/mpeg' ? 'mp3' : mime === 'audio/mp4' ? 'm4a' : mime?.startsWith('audio/') ? mime.slice(6) : undefined;
-    if (!mime || !extension) return undefined;
-    const form = new FormData();
-    for (const [name, value] of fields) form.append(name, value as string);
-    form.append('file', new Blob([bytes], { type: mime }), `audio.${extension}`);
-    return form;
+    const afterHandle = await file.stat({ bigint: true });
+    const afterPath = await fsp.lstat(filePath, { bigint: true });
+    if (
+      !context.isCurrent()
+      || afterPath.isSymbolicLink()
+      || !afterPath.isFile()
+      || !sameFileIdentity(stat, afterHandle)
+      || !sameFileIdentity(stat, afterPath)
+      || afterHandle.size !== stat.size
+      || afterPath.size !== stat.size
+    ) {
+      return { ok: false, reason: 'unreadable' };
+    }
+    return { ok: true, bytes };
+  } catch {
+    return { ok: false, reason: 'unreadable' };
   } finally {
     await file.close();
   }
+}
+
+function escapeMultipartParam(value: string): string {
+  return value.replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22');
+}
+
+function multipartScalarBytes(name: string, value: string): number {
+  const normalizedValue = value.replace(/\r\n|\r|\n/g, '\r\n');
+  const header = `Content-Disposition: form-data; name="${escapeMultipartParam(name)}"\r\n\r\n`;
+  return MULTIPART_BOUNDARY_LINE_BYTES + Buffer.byteLength(header) + Buffer.byteLength(normalizedValue) + 2;
+}
+
+function multipartFileOverheadBytes(formField: string, filename: string, contentType: string): number {
+  const header = `Content-Disposition: form-data; name="${escapeMultipartParam(formField)}"; filename="${escapeMultipartParam(filename)}"\r\nContent-Type: ${contentType}\r\n\r\n`;
+  return MULTIPART_BOUNDARY_LINE_BYTES + Buffer.byteLength(header) + 2;
+}
+
+async function audioForm(body: Record<string, unknown>, hash: unknown, context: PluginMediaRequestContext): Promise<FormData | undefined> {
+  if (typeof hash !== 'string' || !MANAGED_MEDIA_HASH_RE.test(hash) || Object.hasOwn(body, 'file')) return undefined;
+  const fields = Object.entries(body);
+  if (fields.some(([, value]) => typeof value !== 'string')) return undefined;
+  let remainingBytes = DEFAULT_PAYLOAD_BYTES - MULTIPART_CLOSING_BOUNDARY_BYTES;
+  for (const [name, value] of fields) {
+    remainingBytes -= multipartScalarBytes(name, value as string);
+  }
+  const minFileOverhead = multipartFileOverheadBytes('file', 'audio.', 'audio/');
+  const maxFileBytes = remainingBytes - minFileOverhead;
+  if (maxFileBytes <= 0) return undefined;
+  const path = await context.resolveMedia(hash);
+  if (!path || !context.isCurrent()) return undefined;
+  const readResult = await readBoundedFile(path, maxFileBytes, context);
+  if (!readResult.ok || !context.isCurrent()) return undefined;
+  const bytes = readResult.bytes;
+  const sniffed = sniffMediaMime(bytes);
+  const mime = sniffed === 'video/webm' && isAudioOnlyWebm(bytes) ? 'audio/webm' : sniffed;
+  const extension = mime === 'audio/mpeg' ? 'mp3' : mime === 'audio/mp4' ? 'm4a' : mime?.startsWith('audio/') ? mime.slice(6) : undefined;
+  if (!mime || !extension) return undefined;
+  const filename = `audio.${extension}`;
+  if (multipartFileOverheadBytes('file', filename, mime) + bytes.byteLength > remainingBytes) return undefined;
+  const form = new FormData();
+  for (const [name, value] of fields) form.append(name, value as string);
+  form.append('file', new Blob([bytes], { type: mime }), filename);
+  return form;
+}
+
+async function imageEditForm(
+  body: Record<string, unknown>,
+  rawFiles: unknown,
+  fileGuides: readonly MediaMultipartFileGuide[],
+  maxRequestBytes: number,
+  context: PluginMediaRequestContext,
+): Promise<{ ok: true; form: FormData } | { ok: false; errorCode: string; message: string }> {
+  const filesByBodyField = new Map(fileGuides.map(guide => [guide.bodyField, guide]));
+  const reservedFields = new Set(fileGuides.flatMap(guide => [guide.bodyField, guide.formField]));
+  const scalarFields: Array<[string, string]> = [];
+  for (const [field, value] of Object.entries(body)) {
+    if (reservedFields.has(field)) {
+      return failure('INVALID_INPUT', 'multipart 表单字段不能与文件字段重名，请通过 files 提供图片哈希');
+    }
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string') {
+      scalarFields.push([field, value]);
+      continue;
+    }
+    if (typeof value === 'boolean') {
+      scalarFields.push([field, String(value)]);
+      continue;
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      scalarFields.push([field, String(value)]);
+      continue;
+    }
+    return failure('INVALID_INPUT', 'multipart 普通表单字段仅支持字符串、有限数字或布尔值');
+  }
+
+  const files = record(rawFiles);
+  if (!files) {
+    return failure('INVALID_INPUT', 'multipart 图像编辑必须通过 files 提供受管图片哈希');
+  }
+  const planned: Array<{ guide: MediaMultipartFileGuide; hashes: string[] }> = [];
+  let totalFiles = 0;
+  for (const [field, rawValue] of Object.entries(files)) {
+    if (rawValue === undefined) continue;
+    const fileGuide = filesByBodyField.get(field);
+    if (!fileGuide) {
+      return failure('INVALID_INPUT', 'files 包含当前模型未声明的文件字段');
+    }
+    if (fileGuide.kind !== 'image') {
+      return failure('UNAVAILABLE', '此模型的图像编辑接口包含不支持的媒体文件类型');
+    }
+    const hashes = Array.isArray(rawValue) ? rawValue : [rawValue];
+    if (hashes.length === 0 || hashes.length > fileGuide.maxItems) {
+      return failure('INVALID_INPUT', 'files 中的图片数量超出模型接口限制');
+    }
+    if (hashes.some(hash => typeof hash !== 'string' || !MANAGED_MEDIA_HASH_RE.test(hash))) {
+      return failure('INVALID_INPUT', 'files 仅支持 64 位十六进制受管媒体哈希');
+    }
+    planned.push({ guide: fileGuide, hashes: hashes as string[] });
+    totalFiles += hashes.length;
+  }
+  if (totalFiles === 0) {
+    return failure('INVALID_INPUT', 'multipart 图像编辑至少需要提供一张受管图片');
+  }
+
+  let remainingBytes = maxRequestBytes - MULTIPART_CLOSING_BOUNDARY_BYTES;
+  for (const [name, value] of scalarFields) {
+    remainingBytes -= multipartScalarBytes(name, value);
+  }
+  if (remainingBytes <= 0) {
+    return failure('INVALID_INPUT', '请求体超过媒体接口大小限制');
+  }
+
+  const form = new FormData();
+  for (const [name, value] of scalarFields) form.append(name, value);
+
+  for (const { guide: fileGuide, hashes } of planned) {
+    for (const [index, hash] of hashes.entries()) {
+      if (!context.isCurrent()) return denied();
+      const minFileOverhead = multipartFileOverheadBytes(
+        fileGuide.formField,
+        `${fileGuide.bodyField}-${index + 1}.png`,
+        'image/png',
+      );
+      const maxFileBytes = remainingBytes - minFileOverhead;
+      if (maxFileBytes <= 0) {
+        return failure('INVALID_INPUT', '请求体超过媒体接口大小限制');
+      }
+      const filePath = await context.resolveMedia(hash);
+      if (!context.isCurrent()) return denied();
+      if (!filePath) {
+        return failure('INVALID_INPUT', '仅支持当前插件有权使用的受管图片文件');
+      }
+      const readResult = await readBoundedFile(filePath, maxFileBytes, context);
+      if (!context.isCurrent()) return denied();
+      if (!readResult.ok) {
+        return readResult.reason === 'too_large'
+          ? failure('INVALID_INPUT', '请求体超过媒体接口大小限制')
+          : failure('INVALID_INPUT', '仅支持当前插件有权使用的有界图片文件');
+      }
+      const mime = sniffMediaMime(readResult.bytes);
+      const extension = mime ? IMAGE_MIME_EXTENSIONS[mime] : undefined;
+      if (!mime || !extension) {
+        return failure('INVALID_INPUT', '仅支持 PNG、JPEG、WebP 或 GIF 图片文件');
+      }
+      const filename = `${fileGuide.bodyField}-${index + 1}.${extension}`;
+      const partBytes = multipartFileOverheadBytes(fileGuide.formField, filename, mime) + readResult.bytes.byteLength;
+      remainingBytes -= partBytes;
+      if (remainingBytes < 0) {
+        return failure('INVALID_INPUT', '请求体超过媒体接口大小限制');
+      }
+      form.append(
+        fileGuide.formField,
+        new Blob([readResult.bytes], { type: mime }),
+        filename,
+      );
+    }
+  }
+
+  return { ok: true, form };
 }
 
 export function createPluginMediaRequester(deps: Dependencies) {
@@ -160,10 +389,11 @@ export function createPluginMediaRequester(deps: Dependencies) {
     let method: 'GET' | 'POST' = 'POST';
     let headers: Record<string, string> = {};
     let timeoutMs = MAX_REQUEST_MS;
-    let maxResponseBytes = MAX_PAYLOAD_BYTES;
-    let maxRequestBytes = MAX_PAYLOAD_BYTES;
+    let maxResponseBytes = DEFAULT_PAYLOAD_BYTES;
+    let maxRequestBytes = DEFAULT_PAYLOAD_BYTES;
     let taskIdPath: string[] | undefined;
     let pollGuide: MediaAsyncPollGuide | undefined;
+    let multipartFiles: readonly MediaMultipartFileGuide[] | undefined;
     let wireBody: BodyInit | undefined;
     let settlementTask: VideoSettlementTask | undefined;
 
@@ -191,19 +421,40 @@ export function createPluginMediaRequester(deps: Dependencies) {
           }
         }
       } else {
-        if (operation === 'image.generate' || operation === 'video.generate') {
+        if (usesInvocationGuide(operation)) {
           const { guide } = await deps.getGuide(model);
           if (!context.isCurrent()) return denied();
           const media = guide.operations.find(item => item.capability === operation);
-          if (!media || media.request.bodyEncoding === 'multipart') {
-            return failure('UNAVAILABLE', '此模型没有可用的 Cindy AI JSON 媒体接口');
+          if (!media) {
+            return failure('UNAVAILABLE', '此模型没有可用的 Cindy AI 媒体接口');
+          }
+          if (operation === 'image.edit' && media.response.mode === 'async') {
+            return failure('UNAVAILABLE', '此模型的图像编辑接口为异步，Cindy AI 媒体直调暂不支持');
+          }
+          if (media.request.bodyEncoding === 'multipart') {
+            if (operation !== 'image.edit') {
+              return failure('UNAVAILABLE', '此模型没有可用的 Cindy AI JSON 媒体接口');
+            }
+            const declaredFiles = media.request.multipartFiles;
+            const guideModelPath = media.request.bodyModelPath;
+            if (
+              !declaredFiles?.length
+              || !declaredFiles.some(item => item.kind === 'image')
+              || (guideModelPath && (
+                guideModelPath.length !== 1
+                || declaredFiles.some(item => item.bodyField === guideModelPath[0] || item.formField === guideModelPath[0])
+              ))
+            ) {
+              return failure('UNAVAILABLE', '此模型的图像编辑接口配置无效');
+            }
+            multipartFiles = declaredFiles;
           }
           path = media.request.path;
           modelPath = media.request.bodyModelPath;
           headers = media.request.headers ?? {};
           timeoutMs = Math.min(timeoutMs, media.request.timeoutMs);
-          maxRequestBytes = Math.min(maxRequestBytes, media.request.maxRequestBytes);
-          maxResponseBytes = Math.min(maxResponseBytes, media.request.maxResponseBytes);
+          maxRequestBytes = Math.min(MAX_GUIDE_REQUEST_BYTES, media.request.maxRequestBytes);
+          maxResponseBytes = Math.min(MAX_GUIDE_RESPONSE_BYTES, media.request.maxResponseBytes);
           if (operation === 'video.generate' && media.response.mode === 'async') {
             taskIdPath = media.response.taskIdPath;
             pollGuide = media.response.poll;
@@ -217,9 +468,18 @@ export function createPluginMediaRequester(deps: Dependencies) {
         if (!body || (Object.hasOwn(body, 'model') && body.model !== model)) {
           return failure('INVALID_INPUT', '请求体无效或模型字段与指定模型不一致');
         }
-        const modelBody = modelPath ? withField(body, modelPath, model) : body;
+        const modelBody = modelPath
+          ? withField(body, modelPath, model)
+          : Object.fromEntries(Object.entries(body).filter(([field]) => field !== 'model'));
         if (!modelBody) return failure('INVALID_INPUT', '请求体中的模型与指定模型不一致');
-        if (operation === 'audio.transcribe') {
+        if (operation === 'image.edit' && !multipartFiles && request.files !== undefined) {
+          return failure('INVALID_INPUT', '此模型的图像编辑接口使用 JSON 请求体，不支持 files 字段');
+        }
+        if (multipartFiles) {
+          const built = await imageEditForm(modelBody, request.files, multipartFiles, maxRequestBytes, context);
+          if (!built.ok) return context.isCurrent() ? built : denied();
+          wireBody = built.form;
+        } else if (operation === 'audio.transcribe') {
           wireBody = await audioForm(modelBody, request.audioHash, context);
           if (!wireBody) return context.isCurrent()
             ? failure('INVALID_INPUT', '仅支持当前插件有权使用的有界音频文件和文本表单字段') : denied();
@@ -240,7 +500,7 @@ export function createPluginMediaRequester(deps: Dependencies) {
     let billing: GatewayMediaBillingRecorder | undefined;
     const finalBilling: { projection?: GatewayVideoBillingProjection; target?: GatewayVideoBillingTarget } = {};
     try {
-      if (operation === 'image.generate' || operation === 'video.generate') {
+      if (usesInvocationGuide(operation)) {
         if (!context.isCurrent() || !deps.allowsModel(model, operation)) return denied();
         billing = await deps.prepareBilling({ model, sessionId: context.sessionId,
           ...(context.writeFence ? { preSend: context.writeFence } : {}),
