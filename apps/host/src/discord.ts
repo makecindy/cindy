@@ -203,6 +203,17 @@ export function createHostDiscord(ports: HostDiscordPorts) {
   };
 
   return {
+    personalDiscordIm(check: () => void) {
+      check();
+      assertRunning();
+      return {
+        im,
+        assertCurrent() {
+          check();
+          assertRunning();
+        },
+      };
+    },
     chatSource(check: () => void): ImChatSource {
       check();
       return {

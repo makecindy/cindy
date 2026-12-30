@@ -1,8 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { getDbClient } from './client/current.js';
 import type {
+  OrcaLeadAssignmentReportCoverage,
+  OrcaLeadAssignmentSettlementState,
   OrcaPeerCollabTxArgs,
   OrcaPeerCollabTxResult,
+  OrcaReviewNoticeDeliveryState,
+  OrcaReviewNoticePairReceipts,
+  OrcaReviewNoticeRecipientRole,
+  OrcaReviewNoticeStoredReceipt,
   OrcaTeamLinkDecisionSource,
   OrcaTeamLinkRecord,
   OrcaTeamMessageChannelKind,
@@ -11,8 +17,14 @@ import type {
 } from './worker/opHandlers/orcaPeerCollabTx.js';
 
 export type {
+  OrcaLeadAssignmentReportCoverage,
+  OrcaLeadAssignmentSettlementState,
   OrcaPeerCollabTxArgs,
   OrcaPeerCollabTxResult,
+  OrcaReviewNoticeDeliveryState,
+  OrcaReviewNoticePairReceipts,
+  OrcaReviewNoticeRecipientRole,
+  OrcaReviewNoticeStoredReceipt,
   OrcaTeamLinkDecisionSource,
   OrcaTeamLinkRecord,
   OrcaTeamMessageChannelKind,
@@ -68,6 +80,8 @@ export interface OrcaPeerCollabStore {
     replyToMessageIds?: string[];
     correctsMessageId?: string;
     assignmentId?: string | null;
+    initialAssignmentSettlement?: OrcaLeadAssignmentSettlementState;
+    initialAssignmentReportCoverage?: OrcaLeadAssignmentReportCoverage;
     body: string;
     deliveryMode: OrcaTeamMessageDeliveryMode;
     now?: number;
@@ -148,6 +162,7 @@ export interface OrcaPeerCollabStore {
   listPendingVoidNotices(params?: {
     teamId?: string;
     limit?: number;
+    afterCursor?: { createdAt: number; id: string };
   }): Promise<OrcaTeamMessageRecord[]>;
   voidPendingForMember(params: {
     teamId: string;
@@ -168,7 +183,44 @@ export interface OrcaPeerCollabStore {
     callerRole: 'lead' | 'worker';
     channelKind?: OrcaTeamMessageChannelKind;
     limit?: number;
+    summaryMaxChars?: number;
   }): Promise<OrcaTeamMessageRecord[]>;
+  recordReviewNoticeReceipt(params: {
+    teamId: string;
+    reportMessageId: string;
+    correctionId: string;
+    recipient: OrcaReviewNoticeRecipientRole;
+    clientId: string;
+    targetSessionId: string;
+    state: Exclude<OrcaReviewNoticeDeliveryState, 'not_sent'>;
+    errorCode?: string | null;
+    allowResolveInFlight?: boolean;
+    now?: number;
+  }): Promise<OrcaPeerCollabTxResult>;
+  markPeerUserMessageConfirmed(params: {
+    sessionId: string;
+    clientId: string;
+    actualClientId?: string;
+  }): Promise<boolean>;
+  hasConfirmedUserHandoff(params: {
+    sessionId: string;
+    clientId: string;
+  }): Promise<{ ok: true; confirmed: boolean } | { ok: false }>;
+  reconcileConfirmedPendingPeerMessages(params: {
+    teamId: string;
+    excludeClientIds?: string[];
+    now?: number;
+  }): Promise<OrcaTeamMessageRecord[]>;
+  reconcilePendingPeerMessage(params: {
+    messageId: string;
+    coordinatorChecked?: boolean;
+    coordinatorInQueue?: boolean;
+    coordinatorRetryable?: boolean;
+    coordinatorMergedIntoId?: string;
+    coordinatorUncertain?: boolean;
+    coordinatorRemoved?: boolean;
+    now?: number;
+  }): Promise<OrcaPeerCollabTxResult>;
   getMessageById(params: {
     teamId: string;
     messageId: string;
@@ -184,16 +236,50 @@ export interface OrcaPeerCollabStore {
     adoptedMessages: OrcaTeamMessageRecord[];
     correctionsByAdoptedId: Record<string, OrcaTeamMessageRecord[]>;
   }>;
-  reconcilePendingPeerMessage(params: {
-    messageId: string;
-    coordinatorChecked?: boolean;
-    coordinatorInQueue?: boolean;
-    coordinatorRetryable?: boolean;
-    coordinatorMergedIntoId?: string;
-    coordinatorUncertain?: boolean;
-    coordinatorRemoved?: boolean;
+  listTeamPeerGraph(params: {
+    teamId: string;
+    mode?: 'full' | 'wait' | 'review';
+    includeMessageIds?: string[];
+    excludeNoticeClientIds?: string[];
+  }): Promise<{
+    links: OrcaTeamLinkRecord[];
+    messages: OrcaTeamMessageRecord[];
+    closedByNoticeQuestionIds?: string[];
+    uncertainByNoticeQuestionIds?: string[];
+  }>;
+  getMessagesByIds(params: {
+    teamId: string;
+    messageIds: string[];
+    includeBody?: boolean;
+  }): Promise<OrcaTeamMessageRecord[]>;
+  listActivePeerCollabTeams(): Promise<string[]>;
+  voidPendingForTeam(params: {
+    teamId: string;
+    reasonCode: string;
+    reasonMessage: string;
+    excludeMessageIds?: string[];
+    confirmedQueuedMessageIds?: string[];
     now?: number;
-  }): Promise<OrcaPeerCollabTxResult>;
+  }): Promise<OrcaTeamMessageRecord[]>;
+  recordLeadAssignmentSettlement?(params: {
+    teamId: string;
+    senderSessionId: string;
+    assignmentId: string;
+    settlement?: OrcaLeadAssignmentSettlementState | null;
+    onlyIfCurrent?: OrcaLeadAssignmentSettlementState;
+    reportCoverage?: OrcaLeadAssignmentReportCoverage;
+    removeQueuedReportIds?: string[];
+  }): Promise<OrcaLeadAssignmentSettlementState | null>;
+  getLeadAssignmentSettlements?(params: {
+    teamId: string;
+    senderSessionId: string;
+    assignmentIds: string[];
+  }): Promise<Record<string, OrcaLeadAssignmentSettlementState>>;
+  getLeadAssignmentReportCoverage?(params: {
+    teamId: string;
+    senderSessionId: string;
+    assignmentIds?: string[];
+  }): Promise<Record<string, OrcaLeadAssignmentReportCoverage>>;
 }
 
 export function createOrcaPeerCollabStore(
@@ -248,6 +334,12 @@ export function createOrcaPeerCollabStore(
         ...(params.replyToMessageIds?.length ? { replyToMessageIds: params.replyToMessageIds } : {}),
         ...(params.correctsMessageId ? { correctsMessageId: params.correctsMessageId } : {}),
         ...(params.assignmentId !== undefined ? { assignmentId: params.assignmentId } : {}),
+        ...(params.initialAssignmentSettlement
+          ? { initialAssignmentSettlement: params.initialAssignmentSettlement }
+          : {}),
+        ...(params.initialAssignmentReportCoverage
+          ? { initialAssignmentReportCoverage: params.initialAssignmentReportCoverage }
+          : {}),
         body: params.body,
         deliveryMode: params.deliveryMode,
         now: params.now ?? Date.now(),
@@ -347,6 +439,7 @@ export function createOrcaPeerCollabStore(
         action: 'listPendingVoidNotices',
         ...(params?.teamId ? { teamId: params.teamId } : {}),
         ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+        ...(params?.afterCursor ? { afterCursor: params.afterCursor } : {}),
       });
       return res.ok && res.messages ? res.messages : [];
     },
@@ -381,9 +474,63 @@ export function createOrcaPeerCollabStore(
         callerRole: params.callerRole,
         ...(params.channelKind ? { channelKind: params.channelKind } : {}),
         ...(params.limit !== undefined ? { limit: params.limit } : {}),
+        ...(params.summaryMaxChars !== undefined ? { summaryMaxChars: params.summaryMaxChars } : {}),
       });
       return res.ok && res.messages ? res.messages : [];
     },
+    recordReviewNoticeReceipt: (params) =>
+      runTx({
+        action: 'recordReviewNoticeReceipt',
+        teamId: params.teamId,
+        reportMessageId: params.reportMessageId,
+        correctionId: params.correctionId,
+        recipient: params.recipient,
+        clientId: params.clientId,
+        targetSessionId: params.targetSessionId,
+        state: params.state,
+        ...(params.errorCode !== undefined ? { errorCode: params.errorCode } : {}),
+        ...(params.allowResolveInFlight ? { allowResolveInFlight: true } : {}),
+        now: params.now ?? Date.now(),
+      }),
+    markPeerUserMessageConfirmed: async (params) => {
+      const res = await runTx({
+        action: 'markPeerUserMessageConfirmed',
+        sessionId: params.sessionId,
+        clientId: params.clientId,
+        ...(params.actualClientId ? { actualClientId: params.actualClientId } : {}),
+      });
+      return res.ok && res.updated === true;
+    },
+    hasConfirmedUserHandoff: async (params) => {
+      const res = await runTx({
+        action: 'hasConfirmedUserHandoff',
+        sessionId: params.sessionId,
+        clientId: params.clientId,
+      });
+      if (!res.ok) return { ok: false as const };
+      return { ok: true as const, confirmed: res.updated === true };
+    },
+    reconcileConfirmedPendingPeerMessages: async (params) => {
+      const res = await runTx({
+        action: 'reconcileConfirmedPendingPeerMessages',
+        teamId: params.teamId,
+        ...(params.excludeClientIds?.length ? { excludeClientIds: params.excludeClientIds } : {}),
+        now: params.now ?? Date.now(),
+      });
+      return res.ok && res.messages ? res.messages : [];
+    },
+    reconcilePendingPeerMessage: (params) =>
+      runTx({
+        action: 'reconcilePendingPeerMessage',
+        messageId: params.messageId,
+        ...(params.coordinatorChecked ? { coordinatorChecked: true } : {}),
+        ...(params.coordinatorInQueue ? { coordinatorInQueue: true } : {}),
+        ...(params.coordinatorRetryable ? { coordinatorRetryable: true } : {}),
+        ...(params.coordinatorMergedIntoId ? { coordinatorMergedIntoId: params.coordinatorMergedIntoId } : {}),
+        ...(params.coordinatorUncertain ? { coordinatorUncertain: true } : {}),
+        ...(params.coordinatorRemoved ? { coordinatorRemoved: true } : {}),
+        now: params.now ?? Date.now(),
+      }),
     getMessageById: (params) =>
       runTx({
         action: 'getMessageById',
@@ -407,17 +554,111 @@ export function createOrcaPeerCollabStore(
           }
         : { report: null, adoptedMessages: [], correctionsByAdoptedId: {} };
     },
-    reconcilePendingPeerMessage: (params) =>
-      runTx({
-        action: 'reconcilePendingPeerMessage',
-        messageId: params.messageId,
-        ...(params.coordinatorChecked ? { coordinatorChecked: true } : {}),
-        ...(params.coordinatorInQueue ? { coordinatorInQueue: true } : {}),
-        ...(params.coordinatorRetryable ? { coordinatorRetryable: true } : {}),
-        ...(params.coordinatorMergedIntoId ? { coordinatorMergedIntoId: params.coordinatorMergedIntoId } : {}),
-        ...(params.coordinatorUncertain ? { coordinatorUncertain: true } : {}),
-        ...(params.coordinatorRemoved ? { coordinatorRemoved: true } : {}),
+    listTeamPeerGraph: async (params) => {
+      const res = await runTx({
+        action: 'listTeamPeerGraph',
+        teamId: params.teamId,
+        ...(params.mode ? { mode: params.mode } : {}),
+        ...(params.includeMessageIds?.length ? { includeMessageIds: params.includeMessageIds } : {}),
+        ...(params.excludeNoticeClientIds?.length ? { excludeNoticeClientIds: params.excludeNoticeClientIds } : {}),
+      });
+      return res.ok
+        ? {
+            links: res.links ?? [],
+            messages: res.messages ?? [],
+            ...(res.closedByNoticeQuestionIds ? { closedByNoticeQuestionIds: res.closedByNoticeQuestionIds } : {}),
+            ...(res.uncertainByNoticeQuestionIds
+              ? { uncertainByNoticeQuestionIds: res.uncertainByNoticeQuestionIds }
+              : {}),
+          }
+        : { links: [], messages: [] };
+    },
+    getMessagesByIds: async (params) => {
+      if (params.messageIds.length === 0) return [];
+      const res = await runTx({
+        action: 'getMessagesByIds',
+        teamId: params.teamId,
+        messageIds: params.messageIds,
+        ...(params.includeBody ? { includeBody: true } : {}),
+      });
+      if (!res.ok || !Array.isArray(res.messages)) {
+        throw new Error(
+          res.ok
+            ? 'Failed to read Orca peer messages by IDs'
+            : (res.message || res.errorCode || 'Failed to read Orca peer messages by IDs'),
+        );
+      }
+      return res.messages;
+    },
+    listActivePeerCollabTeams: async () => {
+      const res = await runTx({ action: 'listActivePeerCollabTeams' });
+      return res.ok && res.teamIds ? res.teamIds : [];
+    },
+    voidPendingForTeam: async (params) => {
+      const res = await runTx({
+        action: 'voidPendingForTeam',
+        teamId: params.teamId,
+        reasonCode: params.reasonCode,
+        reasonMessage: params.reasonMessage,
+        ...(params.excludeMessageIds?.length ? { excludeMessageIds: params.excludeMessageIds } : {}),
+        ...(params.confirmedQueuedMessageIds?.length
+          ? { confirmedQueuedMessageIds: params.confirmedQueuedMessageIds }
+          : {}),
         now: params.now ?? Date.now(),
-      }),
+      });
+      return res.ok && res.voidedMessages ? res.voidedMessages : [];
+    },
+    recordLeadAssignmentSettlement: async (params) => {
+      const res = await runTx({
+        action: 'recordLeadAssignmentSettlement',
+        teamId: params.teamId,
+        senderSessionId: params.senderSessionId,
+        assignmentId: params.assignmentId,
+        ...(params.settlement !== undefined ? { settlement: params.settlement } : {}),
+        ...(params.onlyIfCurrent ? { onlyIfCurrent: params.onlyIfCurrent } : {}),
+        ...(params.reportCoverage ? { reportCoverage: params.reportCoverage } : {}),
+        ...(params.removeQueuedReportIds?.length
+          ? { removeQueuedReportIds: params.removeQueuedReportIds }
+          : {}),
+      });
+      if (!res.ok) {
+        throw new Error(res.message || res.errorCode || 'Failed to persist lead assignment settlement');
+      }
+      return res.leadAssignmentSettlement ?? null;
+    },
+    getLeadAssignmentSettlements: async (params) => {
+      if (params.assignmentIds.length === 0) return {};
+      const res = await runTx({
+        action: 'getLeadAssignmentSettlements',
+        teamId: params.teamId,
+        senderSessionId: params.senderSessionId,
+        assignmentIds: params.assignmentIds,
+      });
+      if (!res.ok || !res.leadAssignmentSettlements) {
+        throw new Error(
+          res.ok
+            ? 'Failed to read lead assignment settlements'
+            : (res.message || res.errorCode || 'Failed to read lead assignment settlements'),
+        );
+      }
+      return res.leadAssignmentSettlements;
+    },
+    getLeadAssignmentReportCoverage: async (params) => {
+      if (params.assignmentIds && params.assignmentIds.length === 0) return {};
+      const res = await runTx({
+        action: 'getLeadAssignmentReportCoverage',
+        teamId: params.teamId,
+        senderSessionId: params.senderSessionId,
+        ...(params.assignmentIds ? { assignmentIds: params.assignmentIds } : {}),
+      });
+      if (!res.ok || !res.leadAssignmentReportCoverages) {
+        throw new Error(
+          res.ok
+            ? 'Failed to read lead assignment report coverage'
+            : (res.message || res.errorCode || 'Failed to read lead assignment report coverage'),
+        );
+      }
+      return res.leadAssignmentReportCoverages;
+    },
   };
 }

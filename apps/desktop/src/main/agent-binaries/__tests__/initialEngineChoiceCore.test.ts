@@ -7,6 +7,7 @@ function createFixture(overrides: Partial<InitialEngineChoicePorts> = {}) {
   const ports: InitialEngineChoicePorts = {
     isQuitting: () => quitting,
     needsChoice: () => needsChoice,
+    isUnattended: () => false,
     isWindows: false,
     userDataPath: () => '/tmp/cindy-user-data',
     translate: (key) => key,
@@ -42,6 +43,31 @@ describe('createInitialEngineChoiceRunner', () => {
     await expect(runner.ensure(vi.fn())).resolves.toBe(true);
     expect(ports.showPrompt).not.toHaveBeenCalled();
     expect(ports.selectInitialEngineRoot).not.toHaveBeenCalled();
+  });
+
+  it('uses the default directory without prompting on an unattended machine', async () => {
+    const { ports } = createFixture({ isUnattended: () => true });
+    const runner = createInitialEngineChoiceRunner(ports);
+
+    await expect(Promise.all([runner.ensure(vi.fn()), runner.ensure(vi.fn())])).resolves.toEqual([true, true]);
+    expect(ports.selectInitialEngineRoot).toHaveBeenCalledExactlyOnceWith('');
+    expect(ports.syncEngineRootProcessMarkers).toHaveBeenCalledOnce();
+    expect(ports.showPrompt).not.toHaveBeenCalled();
+  });
+
+  it('continues startup without a warning when an unattended machine cannot save the default', async () => {
+    const { ports } = createFixture({
+      isUnattended: () => true,
+      selectInitialEngineRoot: vi.fn(() => {
+        throw new Error('unavailable');
+      }),
+    });
+    const runner = createInitialEngineChoiceRunner(ports);
+
+    await expect(runner.ensure(vi.fn())).resolves.toBe(true);
+    expect(ports.onEngineRootError).toHaveBeenCalledOnce();
+    expect(ports.showPrompt).not.toHaveBeenCalled();
+    expect(ports.showWarning).not.toHaveBeenCalled();
   });
 
   it('aborts immediately without prompting when app is already quitting', async () => {

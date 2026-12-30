@@ -22,15 +22,21 @@ export class AgentNetSharingError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryAt?: number) { super(code); }
 }
 
-export async function readBoundedSharingText(response: Response, afterChunk: () => void = () => {}): Promise<string> {
+type SharingResponseKind = 'directory' | 'request';
+
+async function readBoundedSharingText(response: Response, kind: SharingResponseKind, afterChunk: () => void = () => {}): Promise<string> {
   const length = response.headers.get('content-length');
   if (length && /^\d+$/.test(length) && Number(length) > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
+  const readFailed = (cause: unknown): never => {
+    if (kind === 'directory' && response.status === 200) throw new Error('INVALID_SHARING_RESPONSE', { cause });
+    throw cause;
+  };
   let text: string;
   if (response.body?.getReader) {
     const reader = response.body.getReader(), parts: Uint8Array[] = []; let size = 0;
     try {
       for (;;) {
-        const next = await reader.read(); afterChunk();
+        const next = await reader.read().catch(readFailed); afterChunk();
         if (next.done) break;
         size += next.value.length;
         if (size > MAX_CONTROL_BYTES) { await reader.cancel(); throw new Error('SHARING_RESPONSE_TOO_LARGE'); }
@@ -38,9 +44,21 @@ export async function readBoundedSharingText(response: Response, afterChunk: () 
       }
       text = decodeUtf8(concatBytes(parts));
     } finally { reader.releaseLock(); }
-  } else text = await response.text();
+  } else text = await response.text().catch(readFailed);
   if (utf8(text).length > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
   return text;
+}
+export async function readSharingJson(response: Response, kind: SharingResponseKind, afterChunk?: () => void): Promise<unknown> {
+  let text: string;
+  try { text = await readBoundedSharingText(response, kind, afterChunk); }
+  catch (error) {
+    if (kind === 'directory' && (response.status === 401 || response.status === 403)) return undefined;
+    throw error;
+  }
+  try { return JSON.parse(text); } catch {
+    if (response.ok || (kind === 'request' && response.status !== 429)) throw new Error('INVALID_SHARING_RESPONSE');
+    return undefined;
+  }
 }
 export function sharingCardLifetimeMs(card: string): number | undefined {
   const parts = card.split('.');
@@ -151,17 +169,15 @@ export class AgentNetSharingClient {
       const clockAdjusted = response.redirected
         ? this.clockOffsets.hasDiverged(this.base, signedOffset)
         : this.clockOffsets.syncFromDateHeader(this.base, extractDateHeader(response.headers), signedOffset);
-      const text = await readBoundedSharingText(response, () => { if (!options.observeResponse) this.current(options.isCurrent); });
-      let value: any;
-      try {
-        value = JSON.parse(text);
-      } catch {
-        if (response.status !== 429) throw new Error('INVALID_SHARING_RESPONSE');
-      }
+      const providerList = options.method === 'GET'
+        && (resource === '/api/device-link/provider-shares' || resource === '/api/device-link/provider-shares/received');
+      const value = await readSharingJson(response, providerList ? 'directory' : 'request', () => {
+        if (!options.observeResponse) this.current(options.isCurrent);
+      });
       if (!response.ok) {
         this.current(options.isCurrent);
-        const errorCode = typeof value?.error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(value.error.code)
-          ? value.error.code : 'AGENT_NET_SHARING_FAILED';
+        const code = (value as { error?: { code?: unknown } } | null)?.error?.code;
+        const errorCode = typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : 'AGENT_NET_SHARING_FAILED';
         const retryableAuthCode = (response.status === 401
             && (errorCode === 'ACCOUNT_AUTH_INVALID' || errorCode === 'PRIVATE_IDENTITY_INVALID' || errorCode === 'PROOF_INVALID'))
           || (response.status === 403 && Boolean(options.applicant)
