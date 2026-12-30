@@ -4,6 +4,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.util.Log
 import androidx.annotation.RequiresApi
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -17,6 +18,7 @@ internal class VoiceCallRoute(
   private var fallbackPending = true
   private var requested: AudioDeviceInfo? = null
   private var hadExternal = false
+  private var reportedEnumerationFailure = false
 
   private val callbacks = Executor { task ->
     try {
@@ -46,7 +48,13 @@ internal class VoiceCallRoute(
   }
 
   private fun refresh() {
-    val available = runCatching { manager.availableCommunicationDevices }.getOrElse { return }
+    val available = runCatching { manager.availableCommunicationDevices }.getOrElse {
+      if (!reportedEnumerationFailure) {
+        reportedEnumerationFailure = true
+        Log.w("VoiceCallRoute", "refresh: COMMUNICATION_DEVICE_ENUMERATION_FAILED")
+      }
+      return
+    }
     val current = runCatching { manager.communicationDevice }.getOrElse { return }
     val external = available.filter { it.isExternal() }
     val wasExternal = hadExternal

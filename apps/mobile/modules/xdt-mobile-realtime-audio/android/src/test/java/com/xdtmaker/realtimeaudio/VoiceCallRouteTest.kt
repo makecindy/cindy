@@ -3,9 +3,11 @@ package com.xdtmaker.realtimeaudio
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.util.Log
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkStatic
 import io.mockk.runs
 import io.mockk.slot
 import io.mockk.verify
@@ -58,6 +60,24 @@ class VoiceCallRouteTest {
     val listener = selection.captured
     executor.captured.execute { listener.onCommunicationDeviceChanged(device) }
     drain()
+  }
+
+  @Test
+  fun reportsEnumerationFailureOnceAndRoutesWhenDevicesRecover() {
+    mockkStatic(Log::class) {
+      every { Log.w(any(), any<String>()) } returns 0
+      every { manager.availableCommunicationDevices } throws IllegalStateException("private device details")
+      route.start()
+      devices.captured.onAudioDevicesAdded(arrayOf(headset))
+      drain()
+      verify(exactly = 1) { Log.w("VoiceCallRoute", "refresh: COMMUNICATION_DEVICE_ENUMERATION_FAILED") }
+      verify(exactly = 0) { manager.setCommunicationDevice(any()) }
+
+      every { manager.availableCommunicationDevices } returns internal + headset
+      select(speaker)
+      route.stop()
+      assertEquals(listOf("headset", "clear"), actions)
+    }
   }
 
   @Test
