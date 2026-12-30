@@ -6481,6 +6481,7 @@ export interface GhostPipePreviewRequest {
   reuseExisting?: boolean;
   slot?: string;
   reload?: boolean;
+  pauseWhenHidden?: boolean;
 }
 
 export type GhostPipePreviewResult =
