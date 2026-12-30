@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { apiFetchRaw } from '@/api/client';
-import { groupPluginPage, prepareGroupPluginShare, readGroupPluginPreview, readOrganizationGroupPlugin } from '@/plugins/groupPluginShare';
+import { groupPluginPage, readGroupMarketPreviews, readGroupPluginPreview, readOrganizationGroupPlugin } from '@/plugins/groupPluginShare';
 
 vi.mock('@/api/client', () => ({ apiFetchRaw: vi.fn() }));
 vi.mock('@/config/env', () => ({
@@ -25,15 +25,14 @@ it('only reconstructs public links from a valid share ID on the active share hos
 });
 
 it('queries authenticated summaries without reading manifests or public share data', async () => {
-  const { readOrganizationGroupPreviews } = await import('@/plugins/groupPluginShare');
   const authorized = vi.fn().mockResolvedValue({ schemaVersion: 2, currentOrganization: null,
     results: [{ key: '0', status: 'unavailable' }], removals: [] });
-  expect(await readOrganizationGroupPreviews([id], authorized)).toEqual([]);
+  expect(await readGroupMarketPreviews([id], authorized)).toEqual([]);
   const failed = vi.fn().mockResolvedValue({ schemaVersion: 2,
     currentOrganization: { organizationId: 'org-1', orgSlug: 'acme', pluginPrefix: 'acme' },
     organizationAccessError: { code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE', message: 'Unavailable' },
     results: [{ key: '0', status: 'unavailable' }], removals: [] });
-  await expect(readOrganizationGroupPreviews([id], failed)).rejects.toThrow('PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE');
+  await expect(readGroupMarketPreviews([id], failed)).rejects.toThrow('PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE');
   expect(authorized).toHaveBeenCalledExactlyOnceWith('/api/plugins/resolve?usage=none', expect.objectContaining({
     method: 'POST', baseUrl: 'https://plugin.invalid', body: { targets: [{ pluginId: id, key: '0' }] },
   }));
@@ -64,17 +63,18 @@ it('uses the signed-in market for enterprise reads and never calls the share ser
   expect(api).not.toHaveBeenCalled();
 });
 
-it('creates shares without account details or a local package and uses the bound URL', async () => {
-  api.mockResolvedValueOnce(response);
-  expect(await prepareGroupPluginShare(id)).toBe(url);
-  expect(api).toHaveBeenCalledWith('/api/shares', expect.objectContaining({
-    baseUrl: 'https://share.invalid', method: 'POST', token: null, redirect: 'error',
-    body: { reference: id, kind: 'plugin', includeAttribution: false, lang: 'zh-CN', region: 'cn' },
+it('loads public market cards in one batch without sending credentials or creating shares', async () => {
+  const authorized = vi.fn();
+  api.mockResolvedValueOnce({ schemaVersion: 2, currentOrganization: null, removals: [], results: [{ key: '0', status: 'unavailable' }] });
+  await expect(readGroupMarketPreviews([id], authorized, 'public')).resolves.toEqual([]);
+  expect(authorized).not.toHaveBeenCalled();
+  expect(api).toHaveBeenCalledExactlyOnceWith('/api/plugins/resolve?usage=none', expect.objectContaining({
+    baseUrl: 'https://plugin.invalid', method: 'POST', token: null, redirect: 'error', body: { targets: [{ key: '0', pluginId: id }] },
   }));
 });
 
 it('rejects local and forged links without requesting any local snapshot', async () => {
-  await expect(prepareGroupPluginShare('local:dev')).rejects.toThrow();
+  await expect(readGroupMarketPreviews(['local:dev'], vi.fn(), 'public')).rejects.toThrow();
   expect(await readGroupPluginPreview(url.replace('share.invalid', 'share.invalid.evil'))).toBeNull();
   expect(api).not.toHaveBeenCalled();
   api.mockResolvedValueOnce({ ...response, kind: 'local-plugin' });
@@ -83,11 +83,9 @@ it('rejects local and forged links without requesting any local snapshot', async
   expect(api).toHaveBeenCalledTimes(1);
 });
 
-it('accepts a changed ID only when the public reference resolves to that canonical plugin', async () => {
-  const legacy = 'c' + '2'.repeat(24);
-  api.mockResolvedValueOnce(response).mockResolvedValueOnce(plugin);
-  await expect(prepareGroupPluginShare(legacy)).resolves.toBe(url);
-  expect(api).toHaveBeenLastCalledWith('/api/public/plugins/' + legacy, expect.objectContaining({ baseUrl: 'https://plugin.invalid', token: null }));
-  api.mockResolvedValueOnce(response).mockResolvedValueOnce({ ...plugin, pluginId: legacy });
-  await expect(prepareGroupPluginShare(legacy)).rejects.toThrow();
+it('reads a previously generated public link without creating a replacement', async () => {
+  const previous = url.slice(0, -32) + 'z'.repeat(32);
+  api.mockResolvedValueOnce({ ...response, url: previous, shareId: previous.slice(-32) });
+  await expect(readGroupPluginPreview(previous)).resolves.toMatchObject({ pluginId: id, name: plugin.name });
+  expect(api).toHaveBeenCalledExactlyOnceWith('/api/shares/' + previous.slice(-32), expect.objectContaining({ token: null }));
 });

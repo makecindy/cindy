@@ -14,6 +14,7 @@ import {
   rowEffortOf,
   rowFastOn,
 } from "./modelPickerRows";
+import { codexEffortDescription } from "./modelQuickConfig";
 export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -107,6 +108,7 @@ export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
             <ComposerNativeRow
               key={id}
               title={effortLabelFor(p.model, id, p.capabilities)}
+              subtitle={codexEffortDescription(t, p.agentKind, p.model.efforts, id, { topTiersOnly: true }) ?? undefined}
               selected={id === effort}
               disabled={p.disabled}
               onPress={() => {
