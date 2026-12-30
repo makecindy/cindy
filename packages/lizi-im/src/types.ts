@@ -148,6 +148,7 @@ export interface IMMessageEvent {
     messageId?: string;
     author: string;
     text: string;
+    senderId?: string;
     isBot?: boolean;
     attachmentCount?: number;
     unavailableAttachments?: string[];
