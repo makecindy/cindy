@@ -20,6 +20,13 @@ export interface PersistedUpgradeRecord {
   rolledBackRelease: { version: string; sha256: string } | null;
 }
 
+export interface StartupLaunchDecision {
+  rolledBack: boolean;
+  restoredVersion: string | null;
+  activeVersion: string | null;
+  rollbackUnavailable: boolean;
+}
+
 const DEFAULT_UPGRADE_RECORD: PersistedUpgradeRecord = {
   stagedVersion: null,
   stagedSha256: null,
@@ -223,6 +230,12 @@ async function swapSymlinkAtomic(linkPath: string, targetPath: string): Promise<
   }
 }
 
+type PointerReadOutcome =
+  | { kind: 'ok'; version: string }
+  | { kind: 'missing' }
+  | { kind: 'invalid' }
+  | { kind: 'error'; code: string };
+
 export class VersionedDaemonStore {
   readonly paths: RemoteDaemonPaths;
 
@@ -251,22 +264,70 @@ export class VersionedDaemonStore {
     await writeAtomicJson(this.paths.upgradeStateFile, record, 0o600);
   }
 
-  async readActiveVersion(): Promise<string | null> {
+  private async readPointerStateDetailed(): Promise<{
+    json: PointerReadOutcome;
+    link: PointerReadOutcome;
+  }> {
+    let json: PointerReadOutcome;
     try {
       const raw = await fs.readFile(this.paths.currentPointerFile, 'utf8');
-      const parsed = JSON.parse(raw) as { version?: unknown };
-      if (typeof parsed.version === 'string' && isSafeVersionString(parsed.version)) {
-        return parsed.version;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          typeof (parsed as { version?: unknown }).version === 'string' &&
+          isSafeVersionString((parsed as { version: string }).version)
+        ) {
+          json = { kind: 'ok', version: (parsed as { version: string }).version };
+        } else {
+          json = { kind: 'invalid' };
+        }
+      } catch {
+        json = { kind: 'invalid' };
       }
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        json = { kind: 'missing' };
+      } else if (code === 'EISDIR') {
+        json = { kind: 'invalid' };
+      } else {
+        json = { kind: 'error', code: typeof code === 'string' ? code : 'UNKNOWN' };
+      }
     }
+
+    let link: PointerReadOutcome;
     try {
       const resolved = await fs.readlink(this.paths.currentLink);
       const base = path.basename(resolved);
-      return isSafeVersionString(base) ? base : null;
-    } catch {
-      return null;
+      link = isSafeVersionString(base) ? { kind: 'ok', version: base } : { kind: 'invalid' };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        link = { kind: 'missing' };
+      } else if (code === 'EINVAL') {
+        link = { kind: 'invalid' };
+      } else {
+        link = { kind: 'error', code: typeof code === 'string' ? code : 'UNKNOWN' };
+      }
     }
+
+    return { json, link };
+  }
+
+  async readPointerState(): Promise<{ jsonVersion: string | null; linkVersion: string | null }> {
+    const { json, link } = await this.readPointerStateDetailed();
+    return {
+      jsonVersion: json.kind === 'ok' ? json.version : null,
+      linkVersion: link.kind === 'ok' ? link.version : null,
+    };
+  }
+
+  async readActiveVersion(): Promise<string | null> {
+    const { jsonVersion, linkVersion } = await this.readPointerState();
+    return jsonVersion ?? linkVersion;
   }
 
   async stageVersion(params: {
@@ -478,33 +539,137 @@ export class VersionedDaemonStore {
     return next;
   }
 
-  async evaluateStartupRollback(params: {
+  async prepareStartupLaunch(params: {
     maxAttempts?: number;
     nowMs?: number;
-  } = {}): Promise<{ rolledBack: boolean; restoredVersion: string | null }> {
+    launchingVersion?: string;
+  } = {}): Promise<StartupLaunchDecision> {
     const maxAttempts = params.maxAttempts ?? 2;
     const record = await this.readUpgradeRecord();
-    if (!record.pendingCommitVersion) {
-      return { rolledBack: false, restoredVersion: null };
+    const pointers = await this.readPointerStateDetailed();
+    const jsonVersion = pointers.json.kind === 'ok' ? pointers.json.version : null;
+    const linkVersion = pointers.link.kind === 'ok' ? pointers.link.version : null;
+    const pointerSelected = jsonVersion ?? linkVersion;
+    const selected = params.launchingVersion ?? pointerSelected;
+    const pending = record.pendingCommitVersion;
+
+    if (!pending) {
+      return {
+        rolledBack: false,
+        restoredVersion: null,
+        activeVersion: selected,
+        rollbackUnavailable: false,
+      };
     }
+
+    const jsonUncertain = pointers.json.kind === 'error';
+    const linkUncertain =
+      pointers.link.kind === 'error' && (pointers.json.kind !== 'ok' || pointers.json.version !== pending);
+    if (jsonUncertain || linkUncertain) {
+      throw new Error('REMOTE_DAEMON_POINTER_READ_FAILED');
+    }
+
+    if (
+      params.launchingVersion !== undefined &&
+      params.launchingVersion !== pending &&
+      pointerSelected === pending
+    ) {
+      throw new Error('REMOTE_DAEMON_PENDING_ACTIVATION_VERSION_MISMATCH');
+    }
+
+    let effectiveLinkVersion = linkVersion;
+    if (
+      jsonVersion !== null &&
+      jsonVersion !== pending &&
+      linkVersion === pending
+    ) {
+      const activeDir = versionDirectoryFor(this.paths, jsonVersion);
+      const activeExists = await fs
+        .stat(activeDir)
+        .then((s) => s.isDirectory())
+        .catch(() => false);
+      if (!activeExists) {
+        throw new Error('REMOTE_DAEMON_ACTIVE_VERSION_MISSING');
+      }
+      await swapSymlinkAtomic(this.paths.currentLink, activeDir);
+      effectiveLinkVersion = jsonVersion;
+    }
+
+    if (selected === null) {
+      return {
+        rolledBack: false,
+        restoredVersion: null,
+        activeVersion: null,
+        rollbackUnavailable: false,
+      };
+    }
+
+    if (selected !== pending) {
+      const dualConfirmedOld =
+        jsonVersion === selected &&
+        effectiveLinkVersion === selected &&
+        pointerSelected === selected &&
+        (selected === record.previousVersion || selected === record.activeVersion);
+      if (record.applyAttempts >= maxAttempts && dualConfirmedOld) {
+        const selectedDir = versionDirectoryFor(this.paths, selected);
+        const selectedExists = await fs
+          .stat(selectedDir)
+          .then((s) => s.isDirectory())
+          .catch(() => false);
+        if (selectedExists) {
+          await this.writeUpgradeRecord({
+            ...record,
+            activeVersion: selected,
+            stagedVersion: record.stagedVersion === pending ? null : record.stagedVersion,
+            stagedSha256: record.stagedVersion === pending ? null : record.stagedSha256,
+            stagedAt: record.stagedVersion === pending ? null : record.stagedAt,
+            pendingCommitVersion: null,
+            applyAttempts: 0,
+          });
+        }
+      }
+      return {
+        rolledBack: false,
+        restoredVersion: null,
+        activeVersion: selected,
+        rollbackUnavailable: false,
+      };
+    }
+
     if (record.applyAttempts < maxAttempts) {
       await this.writeUpgradeRecord({
         ...record,
         applyAttempts: record.applyAttempts + 1,
       });
-      return { rolledBack: false, restoredVersion: null };
+      return {
+        rolledBack: false,
+        restoredVersion: null,
+        activeVersion: pending,
+        rollbackUnavailable: false,
+      };
     }
+
     const fallback = record.previousVersion;
     if (!fallback || !isSafeVersionString(fallback)) {
-      return { rolledBack: false, restoredVersion: null };
+      return {
+        rolledBack: false,
+        restoredVersion: null,
+        activeVersion: pending,
+        rollbackUnavailable: true,
+      };
     }
     const fallbackDir = versionDirectoryFor(this.paths, fallback);
     const exists = await fs
       .stat(fallbackDir)
-      .then(() => true)
+      .then((s) => s.isDirectory())
       .catch(() => false);
     if (!exists) {
-      return { rolledBack: false, restoredVersion: null };
+      return {
+        rolledBack: false,
+        restoredVersion: null,
+        activeVersion: pending,
+        rollbackUnavailable: true,
+      };
     }
 
     await swapSymlinkAtomic(this.paths.currentLink, fallbackDir);
@@ -518,11 +683,25 @@ export class VersionedDaemonStore {
       pendingCommitVersion: null,
       applyAttempts: 0,
       lastRollbackAt: params.nowMs ?? Date.now(),
-      rolledBackRelease: record.stagedVersion === record.pendingCommitVersion && record.stagedSha256
-        ? { version: record.pendingCommitVersion, sha256: record.stagedSha256 }
+      rolledBackRelease: record.stagedVersion === pending && record.stagedSha256
+        ? { version: pending, sha256: record.stagedSha256 }
         : null,
     });
-    return { rolledBack: true, restoredVersion: fallback };
+    return {
+      rolledBack: true,
+      restoredVersion: fallback,
+      activeVersion: fallback,
+      rollbackUnavailable: false,
+    };
+  }
+
+  async evaluateStartupRollback(params: {
+    maxAttempts?: number;
+    nowMs?: number;
+    launchingVersion?: string;
+  } = {}): Promise<{ rolledBack: boolean; restoredVersion: string | null }> {
+    const { rolledBack, restoredVersion } = await this.prepareStartupLaunch(params);
+    return { rolledBack, restoredVersion };
   }
 
   async pruneOldVersions(keepVersions: readonly string[]): Promise<void> {

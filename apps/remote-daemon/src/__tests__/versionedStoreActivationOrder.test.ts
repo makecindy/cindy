@@ -184,7 +184,7 @@ describe('VersionedDaemonStore activation write ordering and failure rollback', 
     expect((await store.readUpgradeRecord()).pendingCommitVersion).toBe('2.0.0');
   });
 
-  it('rolls back after 3 crashes via existing startup logic if killed right after currentLink swap', async () => {
+  it('reconciles currentLink back to 1.0.0 without blacklisting 2.0.0 if killed right after currentLink swap while currentPointerFile still selects 1.0.0', async () => {
     const daemonRoot = path.join(tmpRoot, 'daemon-kill-after-link');
     const store = new VersionedDaemonStore(daemonRoot);
     await seedInstalledVersion(tmpRoot, store, '1.0.0');
@@ -210,8 +210,23 @@ describe('VersionedDaemonStore activation write ordering and failure rollback', 
       await reachedLink.promise;
       const restarted = new VersionedDaemonStore(daemonRoot);
       expect(await readCurrentLinkVersion(restarted)).toBe('2.0.0');
+      expect(await restarted.readActiveVersion()).toBe('1.0.0');
       expect((await restarted.readUpgradeRecord()).pendingCommitVersion).toBe('2.0.0');
-      await assertThreeCrashRollback(restarted, '1.0.0', '2.0.0', v2.sha256);
+      expect(await restarted.evaluateStartupRollback({ maxAttempts: 2 })).toEqual({
+        rolledBack: false,
+        restoredVersion: null,
+      });
+      expect(await readCurrentLinkVersion(restarted)).toBe('1.0.0');
+      expect(await restarted.readActiveVersion()).toBe('1.0.0');
+      const afterEval = await restarted.readUpgradeRecord();
+      expect(afterEval.applyAttempts).toBe(0);
+      expect(afterEval.rolledBackRelease).toBeNull();
+      expect(afterEval.stagedVersion).toBe('2.0.0');
+      expect(afterEval.stagedSha256).toBe(v2.sha256);
+      const committed = await restarted.commitRunningVersion('1.0.0');
+      expect(committed.pendingCommitVersion).toBeNull();
+      expect(committed.stagedVersion).toBe('2.0.0');
+      expect(committed.stagedSha256).toBe(v2.sha256);
     } finally {
       releaseLink.resolve();
       await actPromise.catch(() => {});
@@ -377,7 +392,21 @@ describe('VersionedDaemonStore activation write ordering and failure rollback', 
     expect(record.applyAttempts).toBe(0);
 
     failLinkRestore = false;
-    await assertThreeCrashRollback(store, '1.0.0', '2.0.0', v2.sha256);
+    expect(await store.evaluateStartupRollback({ maxAttempts: 2 })).toEqual({
+      rolledBack: false,
+      restoredVersion: null,
+    });
+    expect(await readCurrentLinkVersion(store)).toBe('1.0.0');
+    expect(await store.readActiveVersion()).toBe('1.0.0');
+    const afterReconcile = await store.readUpgradeRecord();
+    expect(afterReconcile.applyAttempts).toBe(0);
+    expect(afterReconcile.rolledBackRelease).toBeNull();
+    expect(afterReconcile.stagedVersion).toBe('2.0.0');
+    expect(afterReconcile.stagedSha256).toBe(v2.sha256);
+    const committed = await store.commitRunningVersion('1.0.0');
+    expect(committed.pendingCommitVersion).toBeNull();
+    expect(committed.stagedVersion).toBe('2.0.0');
+    expect(committed.stagedSha256).toBe(v2.sha256);
   });
 
   it('clears pendingCommitVersion on currentLink failure only when link restore succeeds', async () => {

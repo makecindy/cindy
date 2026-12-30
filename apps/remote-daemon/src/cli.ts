@@ -69,19 +69,21 @@ export async function runCli(argv: string[]): Promise<number> {
   if (command === 'start') {
     const store = new VersionedDaemonStore(rootDir);
     const managed = rest.includes('--managed');
-    const reportStartup = managed ? createWindowsStartupLog(store.paths.logsDir) : undefined;
-    const rollback = managed ? null : await store.evaluateStartupRollback();
-    if (rollback?.rolledBack) {
-      process.stderr.write(
-        `[cindy-remote-daemon] rolled back failed activation to version ${rollback.restoredVersion}\n`,
-      );
-      return 75;
-    }
-
     const portRaw = parseArgValue(rest, '--port') ?? process.env.CINDY_REMOTE_DAEMON_PORT;
     const port = portRaw ? Number.parseInt(portRaw, 10) : 0;
     const synthetic = rest.includes('--synthetic');
     const version = parseArgValue(rest, '--version') ?? REMOTE_DAEMON_VERSION;
+    const reportStartup = managed ? createWindowsStartupLog(store.paths.logsDir) : undefined;
+    const launch = managed ? null : await store.prepareStartupLaunch({ launchingVersion: version });
+    if (launch?.rollbackUnavailable) {
+      throw new Error('REMOTE_DAEMON_STARTUP_ROLLBACK_UNAVAILABLE');
+    }
+    if (launch?.rolledBack) {
+      process.stderr.write(
+        `[cindy-remote-daemon] rolled back failed activation to version ${launch.restoredVersion}\n`,
+      );
+      return 75;
+    }
 
     const mediaBinaryPath = managed && process.platform === 'win32'
       ? await prepareWindowsMediaRuntime(store, version, entry, { synthetic }).catch(async (error) => {

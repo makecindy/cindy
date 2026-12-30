@@ -33,17 +33,16 @@ export async function superviseDaemon(options: {
   process.on('SIGTERM', stop);
   try {
     while (!stopping) {
-      const before = await store.readUpgradeRecord();
-      const rollback = await store.evaluateStartupRollback({ maxAttempts: MAX_START_ATTEMPTS });
-      if (!rollback.rolledBack && before.pendingCommitVersion && before.applyAttempts >= MAX_START_ATTEMPTS) {
+      const launch = await store.prepareStartupLaunch({ maxAttempts: MAX_START_ATTEMPTS });
+      if (launch.rollbackUnavailable) {
         throw new Error('REMOTE_DAEMON_STARTUP_ROLLBACK_UNAVAILABLE');
       }
-      if (rollback.rolledBack) {
+      if (launch.rolledBack) {
         if (reportStartup) await reportStartup({ event: 'rolled_back' });
-        process.stderr.write('[cindy-remote-daemon] rolled back failed activation to version ' + rollback.restoredVersion + '\n');
+        process.stderr.write('[cindy-remote-daemon] rolled back failed activation to version ' + launch.restoredVersion + '\n');
       }
 
-      const version = await store.readActiveVersion();
+      const version = launch.activeVersion;
       if (!version) throw new Error('REMOTE_DAEMON_NO_ACTIVE_VERSION');
       if (stopping) break;
       const versionDir = versionDirectoryFor(store.paths, version);
