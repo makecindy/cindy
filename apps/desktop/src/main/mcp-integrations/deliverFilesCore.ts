@@ -19,13 +19,15 @@ const blocked = /^(?:[\\/]{2}|[\\/]\?\?[\\/])|[\0\r\n]|(?:^|[\\/])(?:\.env(?:\.[
 const outside = (relative: string) => /^(?:\.\.(?:[\\/]|$)|[\\/]|[A-Za-z]:)/.test(relative);
 const failure = (message: string) => ({ ok: false as const, errorCode: 'DELIVERY_FAILED', message });
 
+const allowed = (value: string) => !blocked.test(value) && isPathAllowedAgainst(value, getSensitiveMediaBlocklist());
+const expired = () => failure('任务或权限已改变，请重试。');
+
 export function deliveryReference(target: string, size: number, title?: string) {
   return { url: toolFileUrl(target), size, ...(title?.trim() ? { title: title.trim() } : {}) };
 }
 
 async function checkLocalFile(input: string, ctx: DeliveryContext, checks: Array<() => boolean>) {
   const candidate = path.resolve(ctx.workingDir, input);
-  const allowed = (value: string) => !blocked.test(value) && isPathAllowedAgainst(value, getSensitiveMediaBlocklist());
   if (!allowed(candidate)) return failure('不能交付敏感文件。');
   const target = await fs.realpath(candidate);
   if (!allowed(target)) return failure('不能交付敏感文件。');
@@ -57,6 +59,50 @@ async function checkLocalFile(input: string, ctx: DeliveryContext, checks: Array
   }
 }
 
+async function diagnoseBatch(
+  files: readonly { path: string }[],
+  start: number,
+  ctx: DeliveryContext,
+  isCurrent: () => boolean,
+  fallback: ReturnType<typeof failure>,
+) {
+  if (ctx.remoteHostId || start + 1 === files.length) return fallback;
+  const root = path.resolve(ctx.workingDir);
+  if (!files.every(({ path: name }) => name && name.trim() === name && name !== '.' && name !== '..'
+    && !/[\\/:]/.test(name) && allowed(path.join(root, name)))) return fallback;
+
+  const missing: number[] = [];
+  const empty: number[] = [];
+  try {
+    if (!isCurrent()) return expired();
+    if (!await authorizedSessionPathStillBound(root, root)) return fallback;
+    const before = await fs.lstat(root, { bigint: true });
+    if (!before.isDirectory()) return fallback;
+    for (let i = start; i < files.length; i++) {
+      if (!isCurrent()) return expired();
+      const target = path.join(root, files[i]!.path);
+      const stat = await fs.lstat(target, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!stat) missing.push(i + 1);
+      else if (!stat.isFile() || stat.nlink !== 1n) return fallback;
+      else if (stat.size === 0n) empty.push(i + 1);
+      else if (i === start) return fallback;
+    }
+    if (missing.length + empty.length < 2) return fallback;
+    const after = await fs.lstat(root, { bigint: true });
+    if (before.dev !== after.dev || before.ino !== after.ino || before.ctimeNs !== after.ctimeNs
+      || !await authorizedSessionPathStillBound(root, root)) return fallback;
+  } catch {
+    return fallback;
+  }
+  if (!isCurrent()) return expired();
+  const absent = missing.length ? `第 ${missing.join('、')} 个文件未找到。` : '';
+  const zero = empty.length ? `第 ${empty.join('、')} 个文件为空。` : '';
+  return failure(`本批未交付。${absent}${zero}请核对后整批重试。`);
+}
+
 async function checkRemoteFile(input: string, ctx: DeliveryContext, host: string) {
   const target = path.posix.resolve(ctx.workingDir, input);
   const rel = path.posix.relative(ctx.workingDir, target);
@@ -72,9 +118,10 @@ export async function deliverFiles(files: readonly { path: string; title?: strin
   if (!files.length || files.length > 20) return failure('一次可交付 1–20 个文件。');
   const refs = new Map<string, ReturnType<typeof deliveryReference>>();
   const checks = [ctx.isCurrent];
+  const isCurrent = () => checks.every(check => check());
   const versions: Array<() => Promise<boolean>> = [];
   for (const [index, file] of files.entries()) {
-    if (!checks.every(check => check())) return failure('任务或权限已改变，请重试。');
+    if (!isCurrent()) return expired();
     if (!file.path.trim() || blocked.test(file.path)) return failure('路径无效或涉及敏感文件。');
     try {
       const result = ctx.remoteHostId
@@ -82,7 +129,10 @@ export async function deliverFiles(files: readonly { path: string; title?: strin
         : await checkLocalFile(file.path, ctx, checks);
       if (!result.ok) return result;
       const { target, size } = result;
-      if (!Number.isSafeInteger(size) || size <= 0) return failure(`第 ${index + 1} 个文件为空或大小无效。`);
+      if (!Number.isSafeInteger(size) || size <= 0) {
+        const invalid = failure(`第 ${index + 1} 个文件为空或大小无效。`);
+        return size === 0 ? diagnoseBatch(files, index, ctx, isCurrent, invalid) : invalid;
+      }
       if (files.length > 1 && result.stillCurrent) versions.push(result.stillCurrent);
       if (refs.has(target)) continue;
       const ref = deliveryReference(target, size, file.title);
@@ -91,14 +141,16 @@ export async function deliverFiles(files: readonly { path: string; title?: strin
           + '&remoteHostId=' + encodeURIComponent(ctx.remoteHostId) + '&workdir=' + encodeURIComponent(ctx.workingDir);
       }
       refs.set(target, ref);
-    } catch {
-      return failure(`第 ${index + 1} 个文件无法读取，请检查路径与权限。`);
+    } catch (error) {
+      const unreadable = failure(`第 ${index + 1} 个文件无法读取，请检查路径与权限。`);
+      return (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+        ? diagnoseBatch(files, index, ctx, isCurrent, unreadable) : unreadable;
     }
   }
-  if (!checks.every(check => check())) return failure('任务或权限已改变，请重试。');
+  if (!isCurrent()) return expired();
   if (versions.length) {
     const valid = await Promise.all(versions.map(check => check().catch(() => false)));
-    if (!checks.every(check => check())) return failure('任务或权限已改变，请重试。');
+    if (!isCurrent()) return expired();
     const changed = valid.indexOf(false);
     if (changed !== -1) return failure(`第 ${changed + 1} 个文件已改变或无法读取，请核对后重试。`);
   }
