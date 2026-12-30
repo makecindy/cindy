@@ -482,9 +482,14 @@ function isContactField(control: ScreenControl): boolean {
     (control.contentType === 'tel' || control.contentType === 'email' || control.contentType === 'username');
 }
 
-function isOtpCodeField(control: ScreenControl, hasContact: boolean): boolean {
+function isOtpCodeField(
+  control: ScreenControl,
+  hasContact: boolean,
+  otpFieldIds?: ReadonlySet<string>,
+): boolean {
   return isOwnerField(control) && !control.multiline && (
     control.contentType === 'one-time-code' ||
+    !!otpFieldIds?.has(control.id) ||
     OTP_LABEL.test(control.label) ||
     (!!control.placeholder && OTP_LABEL.test(control.placeholder)) ||
     (hasContact && /^(?:code|pin|otp|口令)$/i.test(control.label))
@@ -504,24 +509,29 @@ function isInlineOtpSend(
   controls: ScreenControl[],
   index: number,
   run: Array<Extract<InputHandoffControl, { kind: 'text' }>>,
+  otpFieldIds?: ReadonlySet<string>,
 ): boolean {
   if (!isBareSendAction(controls[index]) || !run.length) return false;
   const hasContact = run.some(isContactField);
-  const hasOtp = run.some((field) => isOtpCodeField(field, hasContact));
+  const hasOtp = run.some((field) => isOtpCodeField(field, hasContact, otpFieldIds));
   if (!hasContact && !hasOtp) return false;
   for (let i = index + 1; i < controls.length; i++) {
     const candidate = controls[i];
     if (isOwnerField(candidate)) {
       return hasOtp
-        ? candidate.contentType === 'password' && !isOtpCodeField(candidate, hasContact)
-        : isOtpCodeField(candidate, true);
+        ? candidate.contentType === 'password' && !isOtpCodeField(candidate, hasContact, otpFieldIds)
+        : isOtpCodeField(candidate, true, otpFieldIds);
     }
     if (isFormEndAction(candidate)) return false;
   }
   return false;
 }
 
-function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>): number {
+function primaryActionIndex(
+  controls: ScreenControl[],
+  away: ReadonlySet<string>,
+  otpFieldIds?: ReadonlySet<string>,
+): number {
   const lastField = controls.reduce((last, control, i) =>
     isOwnerField(control) && !away.has(control.id) ? i : last, -1);
   const nextField = lastField < 0 ? -1 : controls.findIndex((control, i) =>
@@ -531,10 +541,10 @@ function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>
   for (let i = 0; i <= lastField; i++) {
     const control = controls[i];
     if (isOwnerField(control) && !away.has(control.id)) formFields.push(control);
-    else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, formFields)) formFields.length = 0;
+    else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, formFields, otpFieldIds)) formFields.length = 0;
   }
   const hasContact = formFields.some(isContactField);
-  const hasCodeField = formFields.some((control) => isOtpCodeField(control, hasContact));
+  const hasCodeField = formFields.some((control) => isOtpCodeField(control, hasContact, otpFieldIds));
   if (lastField >= 0) {
     const exact = controls.findIndex((control, i) =>
       i > lastField && i < end && isExactFormEndAction(control) && (!hasCodeField || !isBareSendAction(control)));
@@ -625,7 +635,9 @@ function planTargets(fields: Array<Extract<InputHandoffControl, { kind: 'text' }
 
 export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): boolean {
   const fields = step.shown.filter((c): c is Extract<InputHandoffControl, { kind: 'text' }> => c.kind === 'text');
+  const hadContact = fields.some(isContactField);
   const used = new Set<string>();
+  const otpFieldIds = new Set<string>();
   const replacements: Array<{ control: typeof fields[number]; binding: ControlBinding }> = [];
   for (const field of plan) {
     const matches = field.targets.map((target) => planTargets(fields, target.label, step.bindings));
@@ -644,6 +656,9 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
     const secure = textBindings.some((b) => b.secure) || field.contentType === 'password';
     const control = { ...originals[0], label: clip(field.label), contentType: secure ? 'password' as const : field.contentType };
     if (!originals.every((c) => c.filled)) delete control.filled;
+    if (field.contentType === 'one-time-code' || originals.some((c) => isOtpCodeField(c, hadContact))) {
+      otpFieldIds.add(control.id);
+    }
     replacements.push({ control, binding: {
       ...textBindings[0], secure, nativeSecure: textBindings[0].secure,
       ...(split ? { segments: textBindings.map((b, i) => ({ ...b, length: field.targets[i].length! })) } : {}),
@@ -670,7 +685,7 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
   const away = new Set(
     step.controls.filter((control) => isOwnerField(control) && !shownIds.has(control.id)).map((control) => control.id),
   );
-  const primary = primaryActionIndex(step.controls, away);
+  const primary = primaryActionIndex(step.controls, away, otpFieldIds);
   if (primary >= 0) (step.controls[primary] as Extract<ScreenControl, { kind: 'button' }>).primary = true;
   warnForEmbeddedPasswords(step.source, step.controls, step.bindings);
   step.signature = signatureOf(step.source, step.controls);

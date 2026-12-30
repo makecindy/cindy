@@ -937,6 +937,164 @@ describe('logical field plans', () => {
       expect(resendOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
     });
 
+    it.each([
+      ['验证码', '发送验证码', '下一步'],
+      ['Verification code', 'Send code', 'Next'],
+    ])(
+      'preserves masked OTP semantics after applyFieldPlan renames %s to bare Code (%s / %s)',
+      (origLabel, resendLabel, nextLabel) => {
+        const withNext = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: origLabel, secure: true, frame: [100, 200, 300, 30] }),
+          node('0.2', 'AXButton', { title: resendLabel, frame: [420, 200, 120, 30] }),
+          node('0.3', 'AXButton', { title: nextLabel, frame: [100, 260, 140, 36] }),
+        ]));
+        expect(applyFieldPlan(withNext, [{
+          label: 'Code',
+          contentType: 'one-time-code',
+          targets: [{ label: origLabel }],
+        }])).toBe(true);
+        expect(withNext.shown).toMatchObject([{ kind: 'text', label: 'Code', contentType: 'password' }]);
+        expect(withNext.hasSecure).toBe(true);
+        expect(withNext.bindings.get(withNext.shown[0].id)).toMatchObject({ kind: 'text', secure: true, nativeSecure: true });
+        expect(withNext.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([nextLabel]);
+
+        const textTypedPlan = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: origLabel, secure: true, frame: [100, 200, 300, 30] }),
+          node('0.2', 'AXButton', { title: resendLabel, frame: [420, 200, 120, 30] }),
+          node('0.3', 'AXButton', { title: nextLabel, frame: [100, 260, 140, 36] }),
+        ]));
+        expect(applyFieldPlan(textTypedPlan, [{
+          label: 'Code',
+          contentType: 'text',
+          targets: [{ label: origLabel }],
+        }])).toBe(true);
+        expect(textTypedPlan.shown).toMatchObject([{ kind: 'text', label: 'Code', contentType: 'password' }]);
+        expect(textTypedPlan.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([nextLabel]);
+
+        const resendOnly = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: origLabel, secure: true, frame: [100, 200, 300, 30] }),
+          node('0.2', 'AXButton', { title: resendLabel, frame: [420, 200, 120, 30] }),
+        ]));
+        expect(applyFieldPlan(resendOnly, [{
+          label: 'Code',
+          contentType: 'one-time-code',
+          targets: [{ label: origLabel }],
+        }])).toBe(true);
+        expect(resendOnly.shown).toMatchObject([{ kind: 'text', label: 'Code', contentType: 'password' }]);
+        expect(resendOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+      },
+    );
+
+    it('treats a masked field without OTP wording as OTP when the plan declares one-time-code while preserving security and signature', () => {
+      const withNext = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Passcode', secure: true, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送验证码', frame: [420, 200, 120, 30] }),
+        node('0.3', 'AXButton', { title: '下一步', frame: [100, 260, 140, 36] }),
+      ]));
+      const baseline = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Code', secure: true, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送验证码', frame: [420, 200, 120, 30] }),
+        node('0.3', 'AXButton', { title: '下一步', frame: [100, 260, 140, 36] }),
+      ]));
+      expect(applyFieldPlan(withNext, [{
+        label: 'Code',
+        contentType: 'one-time-code',
+        targets: [{ label: 'Passcode' }],
+      }])).toBe(true);
+      expect(withNext.shown).toMatchObject([{ kind: 'text', label: 'Code', contentType: 'password' }]);
+      expect(withNext.hasSecure).toBe(true);
+      expect(withNext.bindings.get(withNext.shown[0].id)).toMatchObject({ kind: 'text', secure: true, nativeSecure: true });
+      expect(withNext.signature).toBe(baseline.signature);
+      expect(withNext.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['下一步']);
+
+      const resendOnly = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Passcode', secure: true, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送验证码', frame: [420, 200, 120, 30] }),
+      ]));
+      expect(applyFieldPlan(resendOnly, [{
+        label: 'Code',
+        contentType: 'one-time-code',
+        targets: [{ label: 'Passcode' }],
+      }])).toBe(true);
+      expect(resendOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+
+      const embedded = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXWebArea', { url: 'https://other.example/otp', frame: [100, 180, 400, 100] }),
+        node('0.1.1', 'AXTextField', { title: 'Passcode', secure: true, frame: [120, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送验证码', frame: [420, 200, 120, 30] }),
+        node('0.3', 'AXButton', { title: '下一步', frame: [100, 260, 140, 36] }),
+      ]));
+      expect(applyFieldPlan(embedded, [{
+        label: 'Code',
+        contentType: 'one-time-code',
+        targets: [{ label: 'Passcode' }],
+      }])).toBe(true);
+      expect(embedded.source.warning).toBe('embedded-frame');
+      expect(embedded.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['下一步']);
+    });
+
+    it('keeps plain OTP, phone-plus-OTP, and ordinary password field plans consistent', () => {
+      const plainOtp = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '验证码', frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送验证码', frame: [420, 200, 120, 30] }),
+        node('0.3', 'AXButton', { title: '下一步', frame: [100, 260, 140, 36] }),
+      ]));
+      expect(applyFieldPlan(plainOtp, [{
+        label: 'Code',
+        contentType: 'one-time-code',
+        targets: [{ label: '验证码' }],
+      }])).toBe(true);
+      expect(plainOtp.shown).toMatchObject([{ kind: 'text', label: 'Code', contentType: 'one-time-code' }]);
+      expect(plainOtp.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['下一步']);
+
+      const withPhone = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXTextField', { title: '验证码', secure: true, frame: [100, 250, 300, 30] }),
+        node('0.3', 'AXButton', { title: '发送验证码', frame: [420, 250, 120, 30] }),
+        node('0.4', 'AXButton', { title: '下一步', frame: [100, 310, 140, 36] }),
+      ]));
+      expect(applyFieldPlan(withPhone, [
+        { label: 'Phone number', contentType: 'text', targets: [{ label: '手机号' }] },
+        { label: 'Code', contentType: 'one-time-code', targets: [{ label: '验证码' }] },
+      ])).toBe(true);
+      expect(withPhone.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['下一步']);
+
+      const passwordAsCode = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/share', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Password', secure: true, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: 'Send code', frame: [100, 260, 140, 36] }),
+        node('0.3', 'AXButton', { title: 'Continue editing', frame: [260, 260, 160, 36] }),
+      ]));
+      expect(applyFieldPlan(passwordAsCode, [{
+        label: 'Code',
+        contentType: 'text',
+        targets: [{ label: 'Password' }],
+      }])).toBe(true);
+      expect(passwordAsCode.shown).toMatchObject([{ kind: 'text', label: 'Code', contentType: 'password' }]);
+      expect(passwordAsCode.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+
+      const ordinaryPassword = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Password', secure: true, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: 'Sign in', frame: [100, 260, 140, 36] }),
+      ]));
+      expect(applyFieldPlan(ordinaryPassword, [{
+        label: 'Password',
+        contentType: 'password',
+        targets: [{ label: 'Password' }],
+      }])).toBe(true);
+      expect(ordinaryPassword.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in']);
+    });
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);
