@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict';
 import base from '../provider-share-sources/ui-page.mjs';
 
+const clippedControls = (pane) => pane.evaluate((root) => {
+  const clipped = [];
+  for (const node of root.querySelectorAll('button, input, [role="switch"], [role="combobox"], [role="checkbox"], a[href]')) {
+    const box = node.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) continue;
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      const overflow = getComputedStyle(parent).overflowX;
+      if (overflow === 'auto' || overflow === 'scroll') break;
+      const edge = parent.getBoundingClientRect();
+      if ((overflow !== 'visible' || parent === root) && (box.right > edge.right + 1 || box.left < edge.left - 1)) {
+        clipped.push(`${node.getAttribute('aria-label') ?? node.textContent.trim()} (${Math.round(box.right - edge.right)}px)`);
+        break;
+      }
+      if (parent === root) break;
+    }
+  }
+  return clipped;
+});
+
 export default {
   name: 'provider-share-switching',
   entry: './fixture.tsx',
@@ -11,7 +30,7 @@ export default {
   cases: {
     default: { about: 'Sharing opens beside the provider list, keeps its header fixed, and stays open while switching providers' },
     narrow: { about: 'The provider list folds into one row and the sharing header stays fixed', viewport: { width: 460, height: 760 } },
-    tight: { about: 'Just wide enough for the list beside sharing: header buttons wrap instead of being cut off', viewport: { width: 566, height: 760 } },
+    tight: { about: 'Just wide enough for the list beside sharing, with a weighted computer group, requests and unused links: every control stays reachable', viewport: { width: 566, height: 760 } },
   },
   async ready(page) {
     await page.getByTestId('provider-share-entry').waitFor();
@@ -35,12 +54,18 @@ export default {
     await page.getByTestId('provider-usage-row').first().waitFor();
     const actions = page.getByTestId('provider-detail-actions').filter({ visible: true }).getByRole('button');
     assert.equal(await actions.count(), 2);
-    const pane = await sharing.boundingBox();
-    for (const action of await actions.all()) {
-      const box = await action.boundingBox();
-      assert.ok(box.x >= pane.x && box.x + box.width <= pane.x + pane.width, 'header buttons stay inside the sharing pane');
-    }
     await ui.capture('sharing-top');
+    if (ui.case === 'tight') {
+      await page.getByTestId('provider-share-pending-row').waitFor();
+      await page.getByTestId('provider-share-reshare-row').waitFor();
+      await page.getByTestId('provider-share-unused-link-row').waitFor();
+      assert.equal(await page.getByTestId('provider-group-member').count(), 4);
+      await page.getByTestId('provider-group-section').evaluate(node => node.scrollIntoView({ block: 'start' }));
+      await ui.capture('sharing-group');
+      await scroll.evaluate(node => { node.scrollTop = node.scrollHeight; });
+      await ui.capture('sharing-usage');
+    }
+    assert.deepEqual(await clippedControls(sharing), [], 'every sharing control stays inside its card');
     if (ui.case === 'tight') return;
 
     const before = await back.boundingBox();

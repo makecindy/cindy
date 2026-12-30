@@ -501,7 +501,7 @@ export function ProviderShareManagePage({
                 )}
               >
                 <ShareAvatar displayName={item.request.displayName} avatarUrl={item.request.avatarUrl} />
-                <div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
+                <div className="flex min-w-[min(100%,200px)] flex-1 flex-col gap-0.5">
                   <div className="flex flex-wrap items-baseline gap-2 text-13">
                     <span className="font-medium text-[var(--text-primary)]">{item.request.displayName}</span>
                     <span className="text-12 text-[var(--text-secondary)]">{t('providerShare.manage.pending.applying')}</span>
@@ -524,7 +524,7 @@ export function ProviderShareManagePage({
                     </p>
                   )}
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <Button
                     variant="secondary"
                     size="sm"
@@ -559,7 +559,7 @@ export function ProviderShareManagePage({
                 )}
               >
                 <ShareAvatar displayName={item.reshare.name} avatarUrl={item.reshare.avatarUrl} />
-                <div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
+                <div className="flex min-w-[min(100%,200px)] flex-1 flex-col gap-0.5">
                   <div className="flex flex-wrap items-baseline gap-2 text-13">
                     <span className="font-medium text-[var(--text-primary)]">{item.reshare.name}</span>
                     <span className="text-12 text-[var(--text-secondary)]">
@@ -572,7 +572,7 @@ export function ProviderShareManagePage({
                     <span>{t('providerShare.manage.reshare.usageHint', { name: item.reshare.name, owner: providerShareMemberName(item.owner) })}</span>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <Button
                     variant="secondary"
                     size="sm"
@@ -616,7 +616,7 @@ export function ProviderShareManagePage({
                   index > 0 && 'border-t border-[var(--settings-theme-card-border)]',
                 )}
               >
-                <div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
+                <div className="flex min-w-[min(100%,200px)] flex-1 flex-col gap-0.5">
                   <span className="text-13 font-medium text-[var(--text-primary)]">
                     {t('providerShare.manage.unusedLinks.createdAt', { time: time.relative(Date.parse(item.createdAt)) })}
                   </span>
