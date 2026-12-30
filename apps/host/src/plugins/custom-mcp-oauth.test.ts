@@ -765,3 +765,46 @@ test('a single corrupt OAuth .enc file degrades to available without breaking ot
   assert.equal(baseStore.read(healthyKey) !== null, true);
   assert.doesNotThrow(() => hostOAuth.forgetMcpOAuth(corrupt.id, { ...corrupt, url: 'https://corrupt-new.example.test/mcp' }));
 });
+
+test('a persistently corrupt OAuth record logs once until it recovers', async (context) => {
+  const t = lifoCleanup(context);
+  const config: CustomMcpConfig = {
+    id: 'flaky_mcp',
+    name: 'Flaky MCP',
+    transport: 'http',
+    url: 'https://flaky.example.test/mcp',
+    headers: {},
+  };
+  const key = hostCustomMcpOAuthStorageKey(OWNER_ID, config.id);
+  let corrupt = true;
+  let reports = 0;
+  const hostOAuth = createHostCustomMcpOAuth({
+    ownerId: OWNER_ID,
+    reportCorruptRecord: () => { reports += 1; },
+    credentials: {
+      read(requested: string) {
+        if (requested === key && corrupt) throw new Error('SAFE_STORAGE_DECRYPT_FAILED');
+        return null;
+      },
+      write: () => {},
+      remove: () => {},
+    },
+    readCustomMcpToken: () => null,
+    getCustomMcpServer: async () => config,
+    isCurrent: () => true,
+    assertCurrent: () => {},
+    isProfileHeld: () => false,
+    profileHoldGeneration: () => 0,
+    assertWritable: () => {},
+  });
+  t.after(() => hostOAuth.close());
+
+  for (let i = 0; i < 5; i += 1) hostOAuth.oauthState(config);
+  assert.equal(reports, 1);
+  corrupt = false;
+  hostOAuth.oauthState(config);
+  corrupt = true;
+  hostOAuth.oauthState(config);
+  hostOAuth.oauthState(config);
+  assert.equal(reports, 2);
+});

@@ -27,6 +27,7 @@ export interface HostCustomMcpOAuthPorts {
   assertWritable(): void;
   onProfileHold?(listener: () => void): () => void;
   onRelogin?(): void;
+  reportCorruptRecord?(): void;
   now?(): number;
 }
 
@@ -52,6 +53,7 @@ function parseStoredOAuth(raw: string | null): StoredOAuth | undefined {
 export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
   const entries = new Map<string, HostMcpOAuth>();
   const pending = new Set<string>();
+  const corruptRecords = new Set<string>();
   const activeConnections = new Set<AppConnection>();
   let closed = false;
   let holdGeneration = ports.profileHoldGeneration();
@@ -150,9 +152,15 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
 
   function readStoredRaw(key: string): string | null {
     try {
-      return ports.credentials.read(key);
+      const raw = ports.credentials.read(key);
+      corruptRecords.delete(key);
+      return raw;
     } catch {
-      log.warn('MCP_OAUTH_CORRUPT_RECORD');
+      if (!corruptRecords.has(key)) {
+        corruptRecords.add(key);
+        if (ports.reportCorruptRecord) ports.reportCorruptRecord();
+        else log.warn('MCP_OAUTH_CORRUPT_RECORD');
+      }
       return null;
     }
   }
@@ -341,6 +349,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
     abortCycle(new Error('MCP_OAUTH_CHANGED'));
     entries.clear();
     pending.clear();
+    corruptRecords.clear();
   }
 
   return {
