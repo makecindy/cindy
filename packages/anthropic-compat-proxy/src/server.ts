@@ -3910,15 +3910,16 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         let attemptTarget = target;
         let outboundHeaders = headers;
         let preparedUpstreamPath: string | undefined;
+        let preparedAuthorization: (() => boolean) | undefined;
+        const revoke = (): void => {
+          settle('host-authorization-revoked', 'cancelled');
+          upstreamReqForEarlyClose?.destroy();
+          connection.upstreamSocket?.destroy();
+          clientSocket.destroy();
+        };
         if (opts.prepareWebSocketRequest) {
           const prepared = await opts.prepareWebSocketRequest(webSocketCtx);
           if (settled || clientSocket.destroyed) return;
-          const revoke = (): void => {
-            settle('host-authorization-revoked', 'cancelled');
-            upstreamReqForEarlyClose?.destroy();
-            connection.upstreamSocket?.destroy();
-            clientSocket.destroy();
-          };
           if (prepared.signal.aborted) { revoke(); return; }
           removeAuthorizationListener?.();
           prepared.signal.addEventListener('abort', revoke, { once: true });
@@ -3938,12 +3939,18 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
             preparedUpstreamPath = prepared.upstreamPath;
           }
           authorizeWebSocket = prepared.authorize;
+          preparedAuthorization = prepared.authorize;
           onUpgradeFailure = prepared.onUpgradeFailure;
           if (prepared.transforms && !opts.webSocketTransforms) throw new Error('WEBSOCKET_TRANSFORMS_REQUIRE_UNCOMPRESSED_NEGOTIATION');
           preparedTransforms = prepared.transforms;
         }
         const outbound = await resolveOutboundForTarget(attemptTarget, reqId, attempt);
         if (settled || clientSocket.destroyed) return;
+        if (preparedAuthorization) {
+          let authorized = false;
+          try { authorized = preparedAuthorization(); } catch { authorized = false; }
+          if (!authorized) { revoke(); return; }
+        }
         let attemptSettled = false;
 
       const inboundPath = url.replace(/^\/v1(?=\/|$)/, '') || '/';

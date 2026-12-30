@@ -384,6 +384,42 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
     expect(upstream.requests).toHaveLength(0);
   });
 
+  it('does not dispatch when authorization is revoked during outbound proxy resolution', async () => {
+    const upstream = await startUpgradeUpstream();
+    const upstreamPort = Number(new URL(upstream.url).port);
+    const socks = await startSocks5Stub({ tunnelToPort: upstreamPort });
+    cleanups.push(() => socks.close());
+    let authorized = true;
+    let resolverCalled = false;
+    proxy = await createAnthropicCompatProxy({
+      upstream: 'http://unused.invalid', transformRequest: [],
+      resolveWebSocketUpstream: () => 'http://upstream.invalid:8080/backend-api/codex',
+      resolveOutboundProxy: async () => {
+        resolverCalled = true;
+        authorized = false;
+        return `socks5://127.0.0.1:${socks.port}`;
+      },
+      prepareWebSocketRequest: async ({ headers }) => ({
+        headers: { ...headers, authorization: 'Bearer captured-before-lookup' },
+        signal: new AbortController().signal,
+        authorize: () => authorized,
+      }),
+    });
+    const endpoint = new URL(proxy.url);
+    const socket = connect(Number(endpoint.port), endpoint.hostname); sockets.add(socket);
+    await new Promise<void>((resolve, reject) => {
+      socket.once('error', reject); socket.once('connect', () => resolve());
+    });
+    socket.write(upgradeRequest('/codex/responses', endpoint.host));
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('client socket remained open after authorization revoked')), 2_000);
+      socket.once('error', reject);
+      socket.once('close', () => { clearTimeout(timer); resolve(); });
+    });
+    expect(resolverCalled).toBe(true);
+    expect(upstream.requests).toHaveLength(0);
+  });
+
   it('forwards the upgrade handshake, strips /v1, and pipes buffered bytes both ways', async () => {
     const upstream = await startUpgradeUpstream();
     proxy = await createAnthropicCompatProxy({
