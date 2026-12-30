@@ -411,6 +411,7 @@ export function useSessionMessageNavigation(
               questions: options.resolveAskAnchor.questions,
               isPending: true,
               assumeNewerMessages: true,
+              allowPendingAnchorTarget: false,
             });
             if (!resolved || resolved.resolveAroundAnchor) {
               toast.error(t('ccAgent.search.jumpFailed'));
