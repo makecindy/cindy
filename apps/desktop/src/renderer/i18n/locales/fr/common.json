@@ -12445,6 +12445,9 @@
         "keepCurrent": "Conserver la visibilité actuelle",
         "requireOne": "Choisissez au moins un service ou un membre",
         "tooMany": "{{kind}} : {{max}} au maximum, {{count}} sélectionnés. Retirez-en d’abord.",
+        "payloadTooLarge": "La liste de visibilité dépasse 512 Kio. Retirez des éléments et réessayez.",
+        "previousPage": "Page précédente",
+        "nextPage": "Page suivante",
         "notFound": "Introuvable",
         "ambiguous": "Plusieurs personnes portent ce nom. Choisissez dans le sélecteur.",
         "unresolvedLabel": "Noms non reconnus",
@@ -13343,6 +13346,9 @@
           "line": "Coupures à répétition",
           "title": "La connexion ne cesse de se couper",
           "body": "Vérifiez d’abord votre réseau. Si cela persiste, redémarrez Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "L’inscription à Agent-Net n’a pas pu être vérifiée"
         },
         "relay-down": {
           "state": "Cet ordinateur, direct uniquement",
@@ -15519,6 +15525,51 @@
   "bots": {
     "rosterLoadFailed": "Impossible de charger les amis",
     "rosterReload": "Recharger les amis",
+    "decisions": {
+      "waiting_one": "{{count}} décision vous attend",
+      "waiting_other": "{{count}} décisions vous attendent",
+      "waiting_many": "{{count}} décisions vous attendent",
+      "allDone": "Tout est décidé",
+      "mainChat": "Discussion principale",
+      "thisComputer": "cet ordinateur",
+      "runsOn": "S’exécute sur {{device}}",
+      "recommended": "Recommandé",
+      "condition": "Ajouter une condition (facultatif)",
+      "reply": "Écrivez votre réponse",
+      "send": "Envoyer",
+      "deny": "Ne pas autoriser",
+      "allowOnce": "Autoriser une fois",
+      "visual": "Il faut voir les images pour choisir.",
+      "failed_one": "{{count}} échec",
+      "failed_other": "{{count}} échecs",
+      "failed_many": "{{count}} échecs",
+      "openTask": "Ouvrir la tâche",
+      "openMain": "Ouvrir le chat principal",
+      "recovered": "Rétabli ou déjà traité",
+      "problem": {
+        "interrupted": "Interrompu en cours de route.",
+        "attention": "Votre attention est requise.",
+        "blocked": "Bloqué, votre intervention est requise.",
+        "config": "La configuration est incomplète.",
+        "signIn": "Le compte du modèle est déconnecté ou sans accès.",
+        "quota": "Le quota du modèle est épuisé."
+      },
+      "openTopic": "Ouvrir le sujet",
+      "openToChoose": "Voir les images pour choisir",
+      "offline": "Cet ordinateur est hors ligne. Réessayez une fois reconnecté.",
+      "elsewhere": "Traité ailleurs",
+      "ended": "Déjà terminé, votre réponse n’a pas été utilisée",
+      "allowed": "Autorisé une fois",
+      "denied": "Non autorisé",
+      "answered": "Réponse : {{answer}}",
+      "unconfirmed": "Envoi pas encore confirmé. Vérifiez le résultat dans le sujet.",
+      "retry": "Non envoyé. Vous pouvez réessayer.",
+      "open": {
+        "complex": "À traiter dans le sujet d’origine.",
+        "long": "Le contenu est long. Lisez-le en entier dans le sujet avant de décider.",
+        "unavailable": "Impossible de charger le contenu pour le moment. Consultez le sujet."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Attend votre confirmation",
       "error": "Requiert votre attention",
