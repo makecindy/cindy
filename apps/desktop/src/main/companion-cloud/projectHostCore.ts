@@ -36,6 +36,12 @@ export async function teammateStoreMemoryDirs(ownerRoot: string, botId: string):
 export async function backupTeammateProject(ownerRoot: string, botId: string, target: string): Promise<void> {
   if (!await readTeammateProjectMode(botId)) return;
   const workspace = teammateWorkspace(ownerRoot, botId);
+  const carryover = path.join(workspace, BOT_V2_CARRYOVER_FILE);
+  const draft = await fs.lstat(carryover).catch((error: unknown) => {
+    if (missing(error)) return null;
+    throw error;
+  });
+  if (draft) await fs.copyFile(carryover, path.join(target, `project-${BOT_V2_CARRYOVER_FILE}`), fs.constants.COPYFILE_EXCL);
   const copies: Array<[string, string]> = [
     [teammateProjectMemoryDir(workspace), 'project-memories'],
     [path.join(workspace, '.agents', 'skills'), 'project-skills'],

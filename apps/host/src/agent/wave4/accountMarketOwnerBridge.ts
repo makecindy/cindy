@@ -268,7 +268,7 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
       consumeRemovalNotice: bind('consumeRemovalNotice'),
       snapshot: (options?: Parameters<OwnerMarket['snapshot']>[0]) => snapshot({ ...options, discoveryOnly: true }),
       query: bind('query'),
-      organizationPreviews: bind('organizationPreviews'),
+      groupPreviews: bind('groupPreviews'),
       recommendations: bind('recommendations'), lookup: bind('lookup'), detail: bind('detail'),
       reviewTarget: bind('reviewTarget'), reviews: bind('reviews'), myReview: bind('myReview'),
       putMyReview: bind('putMyReview'), localIcons: bind('localIcons'),

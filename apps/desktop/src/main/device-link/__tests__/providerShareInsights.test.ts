@@ -95,6 +95,39 @@ function fixture() {
 const request = { version: 1, includeUsage: true };
 describe('provider share insights', () => {
   afterEach(() => vi.restoreAllMocks());
+  it('binds group quota to the authenticated viewer and limits approved reshares to local quota only', async () => {
+    const { deps, state } = fixture();
+    const key = 'a'.repeat(32);
+    let approved = true;
+    const budget = vi.fn(async () => null);
+    const reshareQuota = vi.fn(async () => ({ group: true, partial: false, accounts: [] }));
+    const read = createProviderShareInsightsReader({
+      ...deps, budget, tokenLimit: budget, reshareQuota,
+      reshareAllows: (peer, candidate) => approved && peer === 'upstream-guest' && candidate === key,
+    });
+    const direct = { version: 1, includeUsage: false };
+    await read('direct-guest', direct);
+    expect(deps.quota).toHaveBeenCalledWith('provider', { shareId: 'share', memberId: 'member' });
+    budget.mockClear();
+    const relay = { ...direct, reshareKey: key };
+    await expect(read('other', relay)).rejects.toThrow('PERMISSION_DENIED');
+    await expect(read('upstream-guest', { ...relay, includeUsage: true })).rejects.toThrow('INVALID_PARAMS');
+    await expect(read('upstream-guest', { ...relay, reshareKey: '' })).rejects.toThrow('INVALID_PARAMS');
+    const result = await read('upstream-guest', relay);
+    expect(reshareQuota).toHaveBeenCalledWith('provider');
+    expect(deps.quota).toHaveBeenCalledTimes(1);
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(budget).not.toHaveBeenCalled();
+    expect(result).not.toHaveProperty('memberBudget');
+    expect(result).not.toHaveProperty('memberTokenLimit');
+    expect(read.isCurrent('upstream-guest', result)).toBe(true);
+    approved = false;
+    expect(read.isCurrent('upstream-guest', result)).toBe(false);
+    approved = true;
+    state.visibility.quota = false;
+    expect((await read('upstream-guest', relay)).quota).toBeNull();
+    expect(reshareQuota).toHaveBeenCalledTimes(1);
+  });
   it('projects only the authenticated member budget independently of quota visibility', async () => {
     const { state, deps } = fixture();
     state.visibility = { quota: false, usage: false, revision: 0 };

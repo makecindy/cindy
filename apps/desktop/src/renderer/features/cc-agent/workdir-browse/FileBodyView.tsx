@@ -183,7 +183,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const saveTargetRef = useRef({});
-  const saveInFlightRef = useRef<{ target: object; promise: Promise<boolean> } | null>(null);
+  const saveInFlightRef = useRef<{
+    target: object;
+    promise: Promise<boolean>;
+    queuedManualSave?: Promise<boolean>;
+  } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const editorRef = useRef<PlaintextEditorHandle>(null);
   const getSelectedSourceText = useCallback(
@@ -512,10 +516,16 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     if (!allowEdit) return true;
     if (!relPath) return true;
     const target = saveTargetRef.current;
-    while (saveInFlightRef.current?.target === target) {
-      const pending = saveInFlightRef.current.promise;
-      await pending.catch(() => false);
-      if (saveTargetRef.current !== target) return false;
+    const pending = saveInFlightRef.current;
+    if (pending?.target === target) {
+      const afterWrite = async () => {
+        await pending.promise.catch(() => false);
+        if (saveTargetRef.current !== target) return false;
+        return writeToDiskRef.current?.(opts) ?? false;
+      };
+      if (opts?.silent) return afterWrite();
+      pending.queuedManualSave ??= afterWrite();
+      return pending.queuedManualSave;
     }
     if (!opts?.silent) editorRef.current?.flushPendingChanges?.();
     const editorValue = editorRef.current?.getValue();
@@ -616,10 +626,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           latestDiskRef.current = { kind: 'text', relPath, ...saved };
         }
         onSaved?.(saved);
-        if (!opts?.silent) {
+        const fullySaved = isCurrent() && !hasUnsavedEdits();
+        if (!opts?.silent && fullySaved) {
           toast.success(t('ccAgent.workdirBrowse.fileBody.saved'));
         }
-        return isCurrent() && !hasUnsavedEdits();
+        return fullySaved;
       } catch (err) {
         const msg = String(err);
         if (isCurrent()) {
@@ -647,7 +658,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     }
   }, [allowEdit, isNotUtf8, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, hasUnsavedEdits]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     writeToDiskRef.current = writeToDisk;
   }, [writeToDisk]);
 
@@ -713,7 +724,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       if (!canEdit || !editMode) return false;
       const focusedFileEditor = document.activeElement?.closest('[data-file-save-owner]');
       if (focusedFileEditor && focusedFileEditor !== bodyRootRef.current) return false;
-      if (!saving) void writeToDisk();
+      void writeToDisk();
       return true;
     },
     { enabled: visible, stopImmediate: true },

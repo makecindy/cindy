@@ -59,6 +59,7 @@ export const REGIONAL_IM_CHANNELS = [
   'wechatBot:reset-working-directory',
   'wechatBot:set-companion',
   'wechatBot:set-sync-desktop-replies',
+  'wechatBot:set-long-task-processing-notice',
   'wechatBot:unbind',
   'wecomGroupNotification:clear',
   'wecomGroupNotification:get-state',
@@ -693,6 +694,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
       captureAccountGeneration: () => isValid(deliver) ? session.accountEpoch : null,
       isAccountGenerationCurrent: token => token === session.accountEpoch && isValid(deliver),
       isCompatibilityDisabled: () => overrides.isWechatCompatibilityDisabled?.() === true,
+      processingNoticesEnabled: () => { check(); return readWechatChannelSettings(session.root).longTaskProcessingNotice !== false; },
     }, createWechatMediaStaging({
       ownerPath(...parts) { deliver(); return path.join(session.root, ...parts); },
       blobStore: hostBlobStore,
@@ -1180,6 +1182,13 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
               const [enabled] = args;
               if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'WECHAT_SYNC_DESKTOP_REPLIES_INVALID');
               const result = await live.operations.setSyncDesktopReplies(enabled, domesticScope);
+              delivery();
+              return result;
+            }
+            if (channel === 'wechatBot:set-long-task-processing-notice') {
+              const [enabled] = args;
+              if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'WECHAT_LONG_TASK_PROCESSING_NOTICE_INVALID');
+              const result = await live.operations.setLongTaskProcessingNotice(enabled, domesticScope);
               delivery();
               return result;
             }

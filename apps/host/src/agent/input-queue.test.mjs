@@ -8,11 +8,13 @@ import { createHostTaskBusy } from './session-close.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createTurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { profileReleaseFixture } from '../test-support/profile-release-fixture.mjs';
-import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
+import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.ts';
+import { assertSharedGuestMemoryAllowed, isSharedGuestMemoryConfirmedForTurn } from '../../../desktop/src/main/maker-host/sharedGuestMemoryGuard.ts';
 import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, CONTINUE_AFTER_ERROR_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
@@ -27,8 +29,8 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { getTableColumns, getTableName } from 'drizzle-orm';
-import { mediaBlobs, mediaRefs } from '../../../desktop/src/main/localDb/schema.ts';
+import { eq, getTableColumns, getTableName } from 'drizzle-orm';
+import { mediaBlobs, mediaRefs, messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { createBlobStore } from '../../../desktop/src/main/cindy-media/blobStore.ts';
 import { createMediaIngest } from '../../../desktop/src/main/cindy-media/ingestCore.ts';
 import { createMediaRefCompensationJournal } from '../../../desktop/src/main/cindy-media/refCompensationJournal.ts';
@@ -1956,6 +1958,240 @@ test('a remote input keeps its source device and tells the model', async () => {
   assert.deepEqual(h.queue.maintenanceTurns(['remote-note', 'remote-note']), {
     count: 3, devices: [{ name: 'Test phone', count: 1 }, { name: 'Test desktop', count: 1 }],
   });
+});
+
+function sharedTaskMember(sessionId, name, access = {}) {
+  const author = { sharedTaskId: 'share-1', sessionId, memberId: `member-${name}`, accountId: `account-${name}`, displayName: name };
+  const denied = new Set(access.denied);
+  const sharedTask = { author, isCurrent: () => !access.revoked, authorize: operation => !access.revoked && !denied.has(operation) };
+  const controllerDeviceId = sharedTaskGuestPeer(author.sharedTaskId, author.memberId, `${name}-device`);
+  return { author, access, controllerDeviceId,
+    as: (channel, run) => runDeviceLinkInvokeContext({ controllerDeviceId, controllerPlatform: 'darwin', channel, sharedTask }, run),
+    withoutCapture: (channel, run) => runDeviceLinkInvokeContext({ controllerDeviceId, controllerPlatform: 'darwin', channel }, run) };
+}
+const queuedAuthors = (h, id) => h.queue.projection(id).pendingQueue.map(row => [row.clientId, row.sharedTaskAuthor?.memberId ?? null]);
+
+test('a shared task message records its member and runs under member limits', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'shared-send';
+  const guest = sharedTaskMember(id, 'guest');
+  await enqueue(h, id, { clientId: 'owner', text: 'owner request' });
+  const session = h.maker.getSession(id);
+  assert.equal(isSharedGuestTurnActive(id), false);
+  assert.doesNotThrow(() => assertSharedGuestMemoryAllowed(id));
+  assert.equal(session.sendOptions[0].executionActor?.kind === 'guest', false);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the owner turn settled');
+
+  await guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'member', text: 'member request',
+    sharedTask: { author: { ...guest.author, memberId: 'someone-else' }, isCurrent: () => true, authorize: () => true },
+    sharedTaskAuthor: { ...guest.author, memberId: 'someone-else' } }, undefined, {}));
+  await waitFor(() => session.sent.length === 2);
+  assert.equal(isSharedGuestTurnActive(id), true);
+  assert.throws(() => assertSharedGuestMemoryAllowed(id), /unavailable in this shared guest turn/);
+  const row = h.persisted.find(message => message.clientId === 'member' && message.role === 'user');
+  assert.deepEqual(row.agentMeta.sharedTaskAuthor, guest.author);
+  assert.notDeepEqual(session.sendOptions[1].executionActor, session.sendOptions[0].executionActor);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the member turn settled');
+
+  await h.queue.enqueue(id, { clientId: 'owner-again', text: 'owner follow-up' });
+  await waitFor(() => session.sent.length === 3);
+  assert.equal(isSharedGuestTurnActive(id), false);
+  assert.doesNotThrow(() => assertSharedGuestMemoryAllowed(id));
+  assert.equal(h.persisted.find(message => message.clientId === 'owner-again').agentMeta?.sharedTaskAuthor, undefined);
+});
+
+test('a shared task message attaches the member permission policy when the engine supports it', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'shared-policy';
+  const guest = sharedTaskMember(id, 'guest');
+  const session = await h.maker.createSession({ id, agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp', permissionMode: 'ask' });
+  session.capabilities.turnPermissionPolicy = { supported: { supported: true } };
+  await guest.as('maker:input:enqueue', () => enqueue(h, id, { clientId: 'member', text: 'member request' }));
+  assert.ok(session.sendOptions[0].turnPermissionPolicy);
+  assert.equal(isSharedGuestTurnActive(id), true);
+  assert.equal(isSharedGuestMemoryConfirmedForTurn(session), true);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the member turn settled');
+  await h.queue.enqueue(id, { clientId: 'owner', text: 'owner request' });
+  await waitFor(() => session.sent.length === 2);
+  assert.equal(session.sendOptions[1].turnPermissionPolicy, undefined);
+  assert.equal(isSharedGuestMemoryConfirmedForTurn(session), false);
+});
+
+test('auto review keeps member messages apart from the owner request', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'shared-review';
+  const guest = sharedTaskMember(id, 'guest');
+  const readIntent = async options => options.resolveAutoReviewUserIntent
+    ? options.resolveAutoReviewUserIntent() : options[AUTO_REVIEW_USER_INTENT];
+  await enqueue(h, id, { clientId: 'owner', text: 'Review the draft.' });
+  const session = h.maker.getSession(id);
+  session.emit({ type: 'done' });
+  await guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'member', text: 'Deploy the app.' }, undefined, {}));
+  await waitFor(() => session.sent.length === 2);
+  const memberIntent = await readIntent(session.sendOptions[1]);
+  assert.equal(memberIntent, '');
+  session.emit({ type: 'done' });
+  await h.queue.enqueue(id, { clientId: 'continue', text: 'continue' });
+  await waitFor(() => session.sent.length === 3);
+  const intent = JSON.stringify(await readIntent(session.sendOptions[2]) ?? null);
+  assert.match(intent, /continue/);
+  assert.doesNotMatch(intent, /Deploy the app/);
+});
+
+test('steering a shared task records its member and keeps stored authors', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'shared-steer';
+  const guest = sharedTaskMember(id, 'guest');
+  const other = sharedTaskMember(id, 'other');
+  await enqueue(h, id, { clientId: 'owner', text: 'start' });
+  const session = h.maker.getSession(id);
+  assert.equal(isSharedGuestTurnActive(id), false);
+  await guest.as('maker:input:steer', () => h.queue.steer(id, { clientId: 'direct', text: 'member direction' }));
+  assert.equal(session.steerOptions.length, 1);
+  assert.deepEqual(h.persisted.find(row => row.clientId === 'direct').agentMeta.sharedTaskAuthor, guest.author);
+  assert.equal(isSharedGuestTurnActive(id), true);
+  assert.throws(() => assertSharedGuestMemoryAllowed(id), /unavailable in this shared guest turn/);
+
+  await guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'queued', text: 'member queued' }, undefined, {}));
+  await assert.rejects(async () => other.as('maker:input:steer', () => h.queue.steer(id,
+    { clientId: 'queued', text: 'member queued' }, undefined, { removeFromQueue: true })), /PERMISSION_DENIED/);
+  assert.deepEqual(queuedAuthors(h, id), [['queued', 'member-guest']]);
+  assert.equal(await h.queue.steer(id, { clientId: 'queued', text: 'member queued' }, undefined, { removeFromQueue: true }), true);
+  assert.deepEqual(h.persisted.find(row => row.clientId === 'queued').agentMeta.sharedTaskAuthor, guest.author);
+});
+
+test('members edit and withdraw only their own queued shared task messages', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'shared-edit';
+  const guest = sharedTaskMember(id, 'guest');
+  const other = sharedTaskMember(id, 'other');
+  await h.queue.ensureQueueRestored(id);
+  h.queue.setInteractionLock(id, 'hold', true);
+  await h.queue.enqueue(id, { clientId: 'owner', text: 'owner text' });
+  await guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'mine', text: 'first text' }, undefined, {}));
+  await other.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'theirs', text: 'other text' }, undefined, {}));
+  assert.deepEqual(queuedAuthors(h, id), [['owner', null], ['mine', 'member-guest'], ['theirs', 'member-other']]);
+  for (const clientId of ['owner', 'theirs']) {
+    await assert.rejects(async () => guest.as('maker:input:update-text', () => h.queue.updateText(id, clientId, 'changed')), /PERMISSION_DENIED/);
+    await assert.rejects(async () => guest.as('maker:input:update-content', () => h.queue.updateContent(id, clientId, { clientId, text: 'changed' })), /PERMISSION_DENIED/);
+    await assert.rejects(async () => guest.as('maker:input:remove', () => h.queue.remove(id, clientId)), /PERMISSION_DENIED/);
+  }
+  await guest.as('maker:input:update-text', () => h.queue.updateText(id, 'mine', 'second text'));
+  assert.equal(h.queue.projection(id).pendingQueue[1].text, 'second text');
+  await guest.as('maker:input:update-content', () => h.queue.updateContent(id, 'mine', { clientId: 'mine', text: 'third text' }));
+  assert.equal(h.queue.projection(id).pendingQueue[1].text, 'third text');
+  await h.queue.updateText(id, 'mine', 'owner edit');
+  assert.deepEqual(queuedAuthors(h, id), [['owner', null], ['mine', 'member-guest'], ['theirs', 'member-other']]);
+  await guest.as('maker:input:remove', () => h.queue.remove(id, 'mine'));
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => [row.clientId, row.text]), [['owner', 'owner text'], ['theirs', 'other text']]);
+});
+
+test('shared task input is refused without current member access', async t => {
+  t = lifoCleanup(t);
+  const id = 'shared-access';
+  const preparing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let holdRead = false;
+  const h = createHarness({ readSession: async sessionId => {
+    if (holdRead) { preparing.resolve(); await release.promise; }
+    return { id: sessionId, status: 'active', agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp',
+      providerId: 'xd', permissionMode: 'ask', planModeEnabled: false };
+  } });
+  t.after(() => h.queue.dispose());
+  await enqueue(h, id, { clientId: 'owner', text: 'start' });
+  const session = h.maker.getSession(id);
+  const refused = async (label, run) => {
+    await assert.rejects(async () => run('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: `${label}-send`, text: label }, undefined, {})), /PERMISSION_DENIED/);
+    await assert.rejects(async () => run('maker:input:steer', () => h.queue.steer(id, { clientId: `${label}-steer`, text: label })), /PERMISSION_DENIED/);
+  };
+  await refused('missing', sharedTaskMember(id, 'guest').withoutCapture);
+  await refused('revoked', sharedTaskMember(id, 'guest', { revoked: true }).as);
+  await refused('denied', sharedTaskMember(id, 'guest', { denied: ['input.send'] }).as);
+  await refused('elsewhere', sharedTaskMember('another-task', 'guest').as);
+
+  const leaving = sharedTaskMember(id, 'guest');
+  holdRead = true;
+  const pending = leaving.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'late', text: 'late' }, undefined, {}));
+  pending.catch(() => {});
+  await preparing.promise;
+  leaving.access.revoked = true;
+  release.resolve();
+  await assert.rejects(pending, /PERMISSION_DENIED/);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+  assert.deepEqual(session.sent, ['start']);
+  assert.deepEqual(h.persisted.filter(row => row.role === 'user').map(row => row.clientId), ['owner']);
+});
+
+test('a member continuing an interrupted schedule stays the recorded author', async t => {
+  t = lifoCleanup(t);
+  const id = 'shared-schedule';
+  const guest = sharedTaskMember(id, 'guest');
+  const contexts = [];
+  const h = createHarness({ resumeInterruptedScheduleRun: (sessionId, enqueuePrompt) => runOutsideDeviceLinkInvokeContext(async () => {
+    contexts.push(getDeviceLinkInvokeContext());
+    return { completion: enqueuePrompt(scheduledInput({ sessionId })) };
+  }) });
+  t.after(() => h.queue.dispose());
+  await guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'continue', text: CONTINUE_AFTER_APP_EXIT_PROMPT }, undefined, {}));
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  assert.deepEqual(contexts, [null]);
+  assert.equal(isSharedGuestTurnActive(id), true);
+  assert.deepEqual(h.persisted.find(row => row.role === 'user').agentMeta.sharedTaskAuthor, guest.author);
+});
+
+test('member access is checked again before a prepared schedule continuation is accepted', async t => {
+  t = lifoCleanup(t);
+  const id = 'shared-schedule-revoked';
+  const guest = sharedTaskMember(id, 'guest');
+  const queued = [];
+  const h = createHarness({ resumeInterruptedScheduleRun: (sessionId, enqueuePrompt) => runOutsideDeviceLinkInvokeContext(async () => ({
+    completion: enqueuePrompt(scheduledInput({ sessionId, onQueuedPermissions: () => { queued.push(sessionId); guest.access.revoked = true; } })),
+  })) });
+  t.after(() => h.queue.dispose());
+  await assert.rejects(guest.as('maker:input:enqueue', () => h.queue.enqueue(id,
+    { clientId: 'continue', text: CONTINUE_AFTER_APP_EXIT_PROMPT }, undefined, {})), /PERMISSION_DENIED/);
+  assert.deepEqual(queued, [id]);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+  assert.deepEqual(h.persisted, []);
+});
+
+test('an engine started by a member message does not keep the member request context', async t => {
+  t = lifoCleanup(t);
+  const id = 'shared-start';
+  const guest = sharedTaskMember(id, 'guest');
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const create = h.maker.createSession;
+  const contexts = [];
+  h.maker.createSession = opts => { contexts.push(getDeviceLinkInvokeContext()?.sharedTask ?? null); return create(opts); };
+  await guest.as('maker:input:enqueue', () => enqueue(h, id, { clientId: 'member', text: 'member request' }));
+  assert.deepEqual(contexts, [null]);
+  assert.deepEqual(h.persisted.find(row => row.clientId === 'member').agentMeta.sharedTaskAuthor, guest.author);
+});
+
+test('a queued shared task message keeps its author after a restart', async t => {
+  t = lifoCleanup(t);
+  const id = 'shared-restart';
+  const guest = sharedTaskMember(id, 'guest');
+  const snapshots = new Map();
+  const persistence = {
+    persistQueueSnapshot: async (sessionId, items) => { snapshots.set(sessionId, structuredClone(items)); },
+    loadQueueSnapshot: async sessionId => structuredClone(snapshots.get(sessionId) ?? []),
+  };
+  const first = createHarness(persistence);
+  await enqueue(first, id, { clientId: 'owner', text: 'start' });
+  await guest.as('maker:input:enqueue', () => first.queue.enqueue(id, { clientId: 'mine', text: 'member queued' }, undefined, {}));
+  await first.queue.dispose();
+  const restarted = createHarness(persistence); t.after(() => restarted.queue.dispose());
+  await restarted.queue.ensureQueueRestored(id);
+  assert.deepEqual(queuedAuthors(restarted, id).filter(([clientId]) => clientId === 'mine'), [['mine', 'member-guest']]);
 });
 
 for (const action of ['enqueue', 'steer']) {
@@ -4132,6 +4368,37 @@ test('the Host records each turn end inbox policy so a silent completion survive
   h.maker.getSession(id).emit({ type: 'done', data: {} });
   await recordedTurn;
   assert.deepEqual(recorded, [[id, undefined]]);
+});
+
+test('the Host records silence only on the trigger of a completed turn that was silenced', { timeout: 30_000 }, async t => {
+  t = lifoCleanup(t);
+  ensureUnitOwner();
+  const db = unitDatabase.drizzle;
+  const sessionOf = { ordinary: 'silent-triggers', failed: 'silent-trigger-failed', silenced: 'silent-triggers' };
+  const letters = Object.keys(sessionOf);
+  for (const id of new Set(Object.values(sessionOf))) {
+    db.insert(sessions).values({ id, source: 'bot', workingDir: '/tmp', createdAt: 0, updatedAt: 0 }).run();
+    t.after(() => { db.delete(messages).where(eq(messages.sessionId, id)).run(); db.delete(sessions).where(eq(sessions.id, id)).run(); });
+  }
+  db.insert(messages).values(letters.map((clientId, index) => ({ id: `row-${clientId}`, clientId, sessionId: sessionOf[clientId], role: 'user',
+    content: JSON.stringify(clientId), agentMeta: JSON.stringify({ delivery: 'turn' }), createdAt: index }))).run();
+  const metaOf = clientId => JSON.parse(db.select().from(messages).where(eq(messages.id, `row-${clientId}`)).get().agentMeta);
+  let recorded = () => {};
+  const h = createHarness({ turnNotificationRegistry: createTurnNotificationRegistry(), recordTurnInboxPolicy: () => recorded() });
+  t.after(() => h.queue.dispose());
+  const runTurn = async (clientId, count, silent, end) => {
+    const id = sessionOf[clientId];
+    await enqueueUntilSent(h, id, { clientId, text: clientId }, count, trustedHandoff(silent ? { silent } : {}));
+    const settled = new Promise(resolve => { recorded = resolve; });
+    h.maker.getSession(id).emit(end);
+    await settled;
+  };
+  await runTurn('ordinary', 1, false, { type: 'done', data: {} });
+  await runTurn('failed', 1, true, { type: 'error', data: { message: 'boom', isTerminal: true } });
+  await runTurn('silenced', 2, true, { type: 'done', data: {} });
+  await waitFor(() => metaOf('silenced').turnSilenced);
+  assert.deepEqual(letters.map(clientId => [metaOf(clientId).delivery, metaOf(clientId).turnSilenced]),
+    [['turn', undefined], ['turn', undefined], ['turn', true]]);
 });
 
 for (const [kind, handoff] of [

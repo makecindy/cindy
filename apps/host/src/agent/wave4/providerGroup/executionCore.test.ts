@@ -2189,6 +2189,23 @@ test('a turn that already ran on the shared computer keeps its lease when the tu
   }
 });
 
+test('short shared quota and overload failures reach the group router with their distinct causes', async t => {
+  for (const cause of ['usage-limit', 'overload'] as const) {
+    const f = await sharedGroup(t, [SHARE, LOCAL], undefined, { shareExecutor: 'reachable' });
+    const mark = t.mock.method(f.core.runtime.ownerScope().router, 'markCooling');
+    const usageResetAt = Date.now() + 90_000;
+    const error = cause === 'usage-limit'
+      ? Object.assign(new Error('quota'), { sdkError: 'rate_limit', usageResetAt })
+      : Object.assign(new Error('currently overloaded'), { errorStatus: 529 });
+    const result = await f.run(f.turn, () => ({ kind: 'not-started', error }));
+    assert.equal(result.error, null);
+    assert.equal(mark.mock.calls.length, 1);
+    const [provider, member, until, model, reason] = mark.mock.calls[0]!.arguments;
+    assert.deepEqual([provider, member, model, reason], ['anthropic', SHARE.key, 'claude-fable-5-2', cause]);
+    if (cause === 'usage-limit') assert.equal(until, usageResetAt);
+  }
+});
+
 test('a later turn that cannot be sent leaves the standing lease alone, and moving the task off the shared computer gives it back once', async t => {
   const open = async (members: readonly object[] = [SHARE, LOCAL]) => {
     const f = await sharedGroup(t, members, undefined, { shareExecutor: 'reachable' });
