@@ -10,7 +10,6 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
-  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -20,6 +19,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import {
+  ensureAttachedClientDataDirs,
   prepareAttachedClientDataDir,
   resolveAttachedClientDataPlan,
 } from '../attachedClientDataCore.js';
@@ -62,6 +62,8 @@ function seedLegacyDesktopProfile(profileDir: string, externalTarget: string): v
   mkdirSync(path.join(browserDir, 'Local Storage', 'leveldb'), { recursive: true });
   writeFileSync(path.join(browserDir, 'Local Storage', 'leveldb', '000005.ldb'), 'site-ls');
   writeFileSync(path.join(browserDir, 'Local Storage', 'leveldb', 'LOCK'), '');
+  mkdirSync(path.join(browserDir, 'IndexedDB', 'https_example.com_0.indexeddb.leveldb'), { recursive: true });
+  writeFileSync(path.join(browserDir, 'IndexedDB', 'https_example.com_0.indexeddb.leveldb', '000001.ldb'), 'site-idb');
   writeFileSync(path.join(browserDir, 'Preferences'), '{"browser":true}');
   mkdirSync(path.join(browserDir, 'Service Worker', 'Database'), { recursive: true });
   writeFileSync(path.join(browserDir, 'Service Worker', 'Database', 'meta'), 'sw-meta');
@@ -138,13 +140,13 @@ describe('attachedWindowDataCopyCore', () => {
     const copiedBrowser = path.join(plan.sessionDataDir, WINDOW_DATA_BROWSER_PARTITION_REL);
     expect(readFileSync(path.join(copiedBrowser, 'Network', 'Cookies'), 'utf8')).toBe('encrypted-cookies');
     expect(readFileSync(path.join(copiedBrowser, 'Local Storage', 'leveldb', '000005.ldb'), 'utf8')).toBe('site-ls');
+    expect(
+      readFileSync(path.join(copiedBrowser, 'IndexedDB', 'https_example.com_0.indexeddb.leveldb', '000001.ldb'), 'utf8'),
+    ).toBe('site-idb');
     expect(readFileSync(path.join(copiedBrowser, 'Preferences'), 'utf8')).toBe('{"browser":true}');
-    expect(readFileSync(path.join(copiedBrowser, 'Service Worker', 'Database', 'meta'), 'utf8')).toBe('sw-meta');
-    for (const skipped of ['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'Crashpad', 'blob_storage', 'LOCK']) {
+    for (const skipped of ['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'Crashpad', 'blob_storage', 'Service Worker', 'LOCK']) {
       expect(existsSync(path.join(copiedBrowser, skipped))).toBe(false);
     }
-    expect(existsSync(path.join(copiedBrowser, 'Service Worker', 'CacheStorage'))).toBe(false);
-    expect(existsSync(path.join(copiedBrowser, 'Service Worker', 'ScriptCache'))).toBe(false);
 
     for (const file of WINDOW_DATA_ROOT_FILES) {
       expect(readFileSync(path.join(plan.root, file), 'utf8')).toBe(JSON.stringify({ file, x: 100 }));
@@ -484,136 +486,65 @@ describe('attachedWindowDataCopyCore', () => {
     expect(formatWindowDataCopyErrorCode({ code: '../bad/path' })).toBe('UNKNOWN');
   });
 
-  it('serializes concurrent skip against an active copy and reclaims stale dead-PID copy locks', async () => {
-    const root = mkRoot('cindy-wcopy-lock-');
+  it('keeps target intact and leaves no partial copy when another launch skips mid-copy without locks', async () => {
+    const root = mkRoot('cindy-wcopy-mid-skip-');
     const appDataDir = path.join(root, 'appData');
     const profileDir = path.join(appDataDir, 'Cindy');
+    const outsideFile = path.join(root, 'outside.txt');
     mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-    writeFileSync(path.join(profileDir, 'window-state.json'), '{"x":77}');
+    writeFileSync(outsideFile, 'outside');
+    seedLegacyDesktopProfile(profileDir, outsideFile);
 
+    const platform = process.platform === 'win32' ? 'win32' : 'darwin';
     const plan = resolveAttachedClientDataPlan({
       appDataDir,
       profileDir,
       region: 'global',
-      platform: 'darwin',
+      platform,
       sameDirectoryCutover: true,
     })!;
 
-    const lockDir = path.join(plan.parent, `.${plan.name}.copy-lock`);
-    mkdirSync(lockDir, { mode: 0o700 });
-    writeFileSync(path.join(lockDir, 'pid'), '99999999', 'utf8');
-
-    const staleRecovered = await runAttachedWindowDataStartupCopy({
-      plan,
-      platform: 'darwin',
-      isCloudGuest: () => false,
-      onWarn: () => {},
-      prepareDialog: async () => () => {},
-      promptChoice: async () => 'abort',
-      createEmptyTarget: () => {},
-      lockPollMs: 5,
-    });
-    expect(staleRecovered).toBe('continue');
-    expect(existsSync(lockDir)).toBe(false);
-    expect(readFileSync(path.join(plan.root, 'window-state.json'), 'utf8')).toBe('{"x":77}');
-
-    rmSync(plan.root, { recursive: true, force: true });
-    let releaseOtherCopy: () => void = () => {};
-    const otherCopyStarted = new Promise<void>((resolve) => {
-      releaseOtherCopy = resolve;
-    });
-    const emptyTargetSpy = vi.fn();
-    let skipWaitPolls = 0;
-
-    const skipOutcome = await runAttachedWindowDataStartupCopy({
-      plan,
-      platform: 'darwin',
-      isCloudGuest: () => false,
-      onWarn: () => {},
-      prepareDialog: async () => () => {},
-      promptChoice: async () => {
-        mkdirSync(lockDir, { mode: 0o700 });
-        writeFileSync(path.join(lockDir, 'pid'), String(process.ppid), 'utf8');
-        releaseOtherCopy();
-        return 'skip';
+    let skipTriggered = false;
+    let skipOutcome: string | undefined;
+    const copyResult = copyAttachedWindowDataOnce(plan, {
+      platform,
+      fsOps: {
+        copyFileSync: (src, dest, mode) => {
+          copyFileSync(src, dest, mode);
+          if (!skipTriggered) {
+            skipTriggered = true;
+            ensureAttachedClientDataDirs(plan, platform);
+          }
+        },
       },
-      createEmptyTarget: emptyTargetSpy,
+    });
+    expect(skipTriggered).toBe(true);
+    expect(copyResult).toEqual({ status: 'skipped-existing' });
+    expect(readdirSync(plan.parent).filter((name) => name.includes('.copying-'))).toEqual([]);
+    expect(existsSync(path.join(plan.root, 'window-state.json'))).toBe(false);
+    expect(existsSync(plan.sessionDataDir)).toBe(true);
+    expect(existsSync(plan.crashDumpsDir)).toBe(true);
+    expect(readFileSync(path.join(profileDir, 'window-state.json'), 'utf8')).toBe(
+      JSON.stringify({ file: 'window-state.json', x: 100 }),
+    );
+    expect(readFileSync(path.join(profileDir, WINDOW_DATA_BROWSER_PARTITION_REL, 'Network', 'Cookies'), 'utf8')).toBe(
+      'encrypted-cookies',
+    );
+
+    const skipEmptySpy = vi.fn();
+    skipOutcome = await runAttachedWindowDataStartupCopy({
+      plan,
+      platform,
+      isCloudGuest: () => false,
+      onWarn: () => {},
+      prepareDialog: async () => () => {},
+      promptChoice: async () => 'skip',
+      createEmptyTarget: skipEmptySpy,
       retryDelaysMs: [],
-      lockPollMs: 5,
-      sleep: async () => {
-        skipWaitPolls += 1;
-        await otherCopyStarted;
-        if (skipWaitPolls === 2) {
-          copyAttachedWindowDataOnce(plan, { platform: 'darwin' });
-          rmSync(lockDir, { recursive: true, force: true });
-        }
-      },
-      copy: () => { throw Object.assign(new Error('transient fail'), { code: 'EIO' }); },
+      copy: () => { throw Object.assign(new Error('failed'), { code: 'EIO' }); },
     });
-
     expect(skipOutcome).toBe('relaunch');
-    expect(skipWaitPolls).toBeGreaterThanOrEqual(2);
-    expect(emptyTargetSpy).not.toHaveBeenCalled();
-    expect(readFileSync(path.join(plan.root, 'window-state.json'), 'utf8')).toBe('{"x":77}');
-    expect(existsSync(lockDir)).toBe(false);
-
-    rmSync(plan.root, { recursive: true, force: true });
-    const copyCalled = vi.fn();
-    const pidFailOutcome = await runAttachedWindowDataStartupCopy({
-      plan,
-      platform: 'darwin',
-      isCloudGuest: () => false,
-      onWarn: () => {},
-      prepareDialog: async () => () => {},
-      promptChoice: async () => 'abort',
-      createEmptyTarget: () => {},
-      retryDelaysMs: [],
-      writeLockPid: () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); },
-      copy: () => {
-        copyCalled();
-        return { status: 'nothing-to-copy' };
-      },
-    });
-    expect(pidFailOutcome).toBe('abort');
-    expect(copyCalled).not.toHaveBeenCalled();
-    expect(existsSync(lockDir)).toBe(false);
-
-    mkdirSync(lockDir, { mode: 0o700 });
-    writeFileSync(path.join(lockDir, 'pid'), String(process.pid), 'utf8');
-    const selfPidRecovered = await runAttachedWindowDataStartupCopy({
-      plan,
-      platform: 'darwin',
-      isCloudGuest: () => false,
-      onWarn: () => {},
-      prepareDialog: async () => () => {},
-      promptChoice: async () => 'abort',
-      createEmptyTarget: () => {},
-      lockPollMs: 5,
-    });
-    expect(selfPidRecovered).toBe('continue');
-    expect(existsSync(lockDir)).toBe(false);
-
-    rmSync(plan.root, { recursive: true, force: true });
-    mkdirSync(lockDir, { mode: 0o700 });
-    const recycledPidFile = path.join(lockDir, 'pid');
-    writeFileSync(recycledPidFile, String(process.ppid), 'utf8');
-    const oldTime = new Date(Date.now() - 60_000);
-    utimesSync(recycledPidFile, oldTime, oldTime);
-    utimesSync(lockDir, oldTime, oldTime);
-    const recycledPidRecovered = await runAttachedWindowDataStartupCopy({
-      plan,
-      platform: 'darwin',
-      isCloudGuest: () => true,
-      onWarn: () => {},
-      prepareDialog: async () => () => {},
-      promptChoice: async () => 'abort',
-      createEmptyTarget: () => {},
-      lockPollMs: 5,
-      staleLockGraceMs: 50,
-    });
-    expect(recycledPidRecovered).toBe('continue');
-    expect(existsSync(lockDir)).toBe(false);
-    expect(readFileSync(path.join(plan.root, 'window-state.json'), 'utf8')).toBe('{"x":77}');
+    expect(skipEmptySpy).not.toHaveBeenCalled();
   });
 
   it('publishes cleanly under concurrent startup race and slow-fs without leaving partial targets or temp dirs', async () => {
