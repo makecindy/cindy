@@ -1816,7 +1816,14 @@ var cindyMail = (function () {
           if (edit.savedAttachments?.has(message.mailAttachment))
             return { ok: true, accepted: true };
           if (recoveryReadFailed) {
-            if (!await cleanupPendingReference()) await persistUnconfirmedPending();
+            const cleaned = await cleanupPendingReference();
+            if (edit.savedAttachments?.has(message.mailAttachment))
+              return { ok: true, accepted: true };
+            if (!cleaned) {
+              await persistUnconfirmedPending();
+              if (edit.savedAttachments?.has(message.mailAttachment))
+                return { ok: true, accepted: true };
+            }
             discardUnsavedAttachment();
             edit.error = recordFailure('pending');
             await showMailDraft({ callId: record.callId }, selected, edit.readBack, edit.error.message, key, edit.fields, true, false, undefined, () => liveForAttachment(), copy);

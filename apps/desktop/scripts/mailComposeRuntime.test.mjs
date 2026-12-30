@@ -37,6 +37,7 @@ function fixture({
   recordLimits,
   continueAgent,
   sendCard,
+  beforeLock,
 } = {}) {
   let kv = copy(initialKv),
     hostRecordDoc = null,
@@ -146,12 +147,15 @@ function fixture({
     navigator: {
       locks: {
         request(name, fn) {
-          const next = (locks.get(name) || Promise.resolve()).then(fn);
-          locks.set(
-            name,
-            next.catch(() => {}),
-          );
-          return next;
+          const start = () => {
+            const next = (locks.get(name) || Promise.resolve()).then(fn);
+            locks.set(
+              name,
+              next.catch(() => {}),
+            );
+            return next;
+          };
+          return beforeLock ? beforeLock(name).then(start) : start();
         },
       },
     },
@@ -4518,4 +4522,56 @@ test('an image removed before handoff stays removed after a failed removal card 
   await f.advance(2000);
   assert.equal(f.current().editor.bodyHtml.includes('cid-remove-before-handoff'), false);
   assert.equal(f.current().attachments.some((file) => file.filename === 'pic.png'), true);
+});
+
+test('a save completed while pending cleanup waits is accepted as the handoff outcome', async () => {
+  let armRecoveryRead = false;
+  let getting;
+  let key;
+  let expectCleanupRequests = false;
+  let heldFirst;
+  const releaseFirst = Promise.withResolvers();
+  let f;
+  f = fixture({
+    richText: true,
+    beforeLock: async (name) => {
+      if (!expectCleanupRequests || name !== 'mail-compose:' + key) return;
+      if (!heldFirst) {
+        heldFirst = true;
+        await releaseFirst.promise;
+      } else {
+        releaseFirst.resolve();
+      }
+    },
+    sendCard: async (card) => {
+      if (card.type !== 'mail-draft-records') return;
+      if (card.op === 'mutate' && JSON.stringify(card.upsert).includes('pendingAttachments')) {
+        armRecoveryRead = true;
+        return;
+      }
+      if (card.op === 'read' && armRecoveryRead) {
+        armRecoveryRead = false;
+        expectCleanupRequests = true;
+        getting = f.tool('get');
+      }
+    },
+  });
+  await f.present();
+  key = f.cards.at(-1).draft.key;
+  f.loseNextRecordMutateResponse();
+  f.failReadAfterLostResponse();
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-save-during-cleanup',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'during-cleanup.txt', bytes: 5, contentId: 'cid-during-cleanup' },
+  });
+  await getting;
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-save-during-cleanup');
+  assert.equal(receipt?.status, 'accepted');
+  await f.advance(2000);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'during-cleanup.txt').length, 1);
 });
