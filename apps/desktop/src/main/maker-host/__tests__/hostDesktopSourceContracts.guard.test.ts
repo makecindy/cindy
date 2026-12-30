@@ -195,7 +195,7 @@ it('gates every legacy-only provider group registration on the one cutover flag 
   expect(fastPolicy).toMatch(/hostOwned:\s*isDesktopProviderGroupHostOwned/);
   expect(sessionPrefs).toMatch(/const updateAtomically = hostOwnedGroupWrite\(\s*isDesktopProviderGroupHostOwned,/);
   expect(coolingStore).toMatch(/export const writeProviderGroupCooling = hostOwnedGroupWrite\(\s*isDesktopProviderGroupHostOwned,/);
-  expect(read(path.join(pgDir, 'runtime.ts'))).toMatch(/writeCooling:\s*\(value\)\s*=>\s*\{\s*void writeProviderGroupCooling\(value\)\.catch\(/);
+  expect(read(path.join(pgDir, 'runtime.ts'))).toMatch(/writeCooling:\s*\(value,\s*recovered\)\s*=>\s*\{\s*void writeProviderGroupCooling\(value,\s*undefined,\s*recovered\)\.catch\(/);
   expect(registration).toMatch(/rebalanceDecision:\s*hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned,/);
   expect(registration).toMatch(/rebalancePreference:\s*hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned,/);
   for (const kept of [
@@ -229,6 +229,21 @@ describe('Host owner-scoped desktop events', () => {
     expect(bootstrap).toMatch(
       /if \(isHostActiveOwnerPush\(channel\)\) \{\s*if \(!authManager\.getAuthState\(\)\.ownerBoundaryPending\) deliverPluginPush\(channel, payload, ownerStamp\);\s*return;/,
     );
+  });
+});
+
+describe('remote text production wiring', () => {
+  it('passes the explicit local model entry to Desktop remote hosting', () => {
+    const install = call(read(desktopIndex), 'installRemoteAgentHost(');
+    expect(install).toMatch(/getTextGenerator:\(\)=>requestExplicitUtilityText[,}]/);
+  });
+
+  it('resolves the current Host one-shot port when remote hosting requests it', () => {
+    const hosting = call(read(path.join(hostSrc, 'main.ts')), 'createHostBuiltinRemoteHosting(');
+    expect(hosting).toMatch(/getOneShot:\(\)=>agentGraph\?\.autoReview\.oneShot[,}]/);
+    expect(hosting).toContain('holdGeneration:inputQueue.profileHoldGeneration');
+    expect(hosting).toContain('assertAccepting:()=>maintenance.assertAccepting()');
+    expect(hosting).toContain('assertWritable:assertHostIpcWritable');
   });
 });
 
@@ -311,7 +326,9 @@ describe('Host main.ts wiring', () => {
     for (const teardown of ['beginHostOwnerHandoff()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
       assert.ok(invalidate.indexOf(teardown) > invalidateBoundary, `${teardown} runs inside the invalidation boundary`);
     }
-    const stop = main.slice(main.indexOf('const runStop = (owner: HostStopOwner) => {'), main.indexOf('const hostStop = assembleHostStop('));
+    const stop = main.slice(main.indexOf('const runDrain = (owner: HostStopOwner): Promise<void> => {'), main.indexOf('const hostStop = wireHostWindowsShutdown('));
+    const stopWiring = call(main, 'wireHostWindowsShutdown(');
+    assert.ok(stopWiring.includes(',runDrain,') || stopWiring.includes('{runDrain,') || stopWiring.includes(',runDrain}'));
     const stopBoundary = call(stop, 'finishHostShutdown(');
     assert.ok(stopBoundary.startsWith('finishHostShutdown(ownerBoundary,server,{'));
     assert.ok(stopBoundary.includes('handoff:()=>beginHostOwnerHandoff()'));
@@ -320,8 +337,11 @@ describe('Host main.ts wiring', () => {
     assert.ok(reap > 0 && dispose.indexOf('awaitdisposeOwnerRuntime();') > reap);
     const shutdownBoundary = call(shutdown, 'runOwnerBoundary(');
     assert.ok(shutdownBoundary.startsWith('runOwnerBoundary(boundary,{beforeDispose:async()=>{'));
-    assert.ok(call(shutdownBoundary, 'beforeDispose:async()=>{').includes('server.stopAccepting(ports.handoff())'));
+    assert.ok(call(shutdownBoundary, 'beforeDispose:async()=>{').includes('server.stopAccepting(ports.handoff(),stopOptions)'));
     assert.ok(shutdownBoundary.endsWith('dispose:ports.dispose})'));
+    const windowsShutdown = read(path.join(hostSrc, 'assembly/windows-shutdown.ts'));
+    assert.ok(windowsShutdown.includes('shutdown: () => options.runDrain(owner),'));
+    assert.ok(windowsShutdown.includes('return options.runDrain(WINDOWS_SHUTDOWN_OWNER);'));
     const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
     assert.match(handoff, /beginAppSessionBoundary\(\);[\s\S]*await withNativeSkillHandoff\(/);
     const server = read(path.join(hostSrc, 'server.mjs'));
@@ -412,7 +432,9 @@ describe('Host main.ts wiring', () => {
     const callers = sources.filter(file => read(file).includes('reapCodexToolTreesSync('));
     assert.deepEqual(callers, [path.join(hostSrc, 'main.ts')]);
     assert.equal(main.split('reapCodexToolTreesSync(').length - 1, 1);
-    const stop = main.slice(main.indexOf('const runStop = (owner: HostStopOwner) => {'), main.indexOf('const hostStop = assembleHostStop('));
+    const stop = main.slice(main.indexOf('const runDrain = (owner: HostStopOwner): Promise<void> => {'), main.indexOf('const hostStop = wireHostWindowsShutdown('));
+    const stopWiring = call(main, 'wireHostWindowsShutdown(');
+    assert.ok(stopWiring.includes(',runDrain,') || stopWiring.includes('{runDrain,') || stopWiring.includes(',runDrain}'));
     assert.ok(stop.includes('reapCodexToolTreesSync();'));
     assert.ok(stop.indexOf('reapCodexToolTreesSync();') < stop.indexOf('await disposeOwnerRuntime();'));
     const dispose = main.slice(main.indexOf('async function disposeOwnerRuntime('));

@@ -407,6 +407,9 @@
       "moved": "Dipindahkan dari {{from}} ke {{to}}",
       "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
       "anotherComputer": "komputer lain"
+    },
+    "headerChip": {
+      "waiting": "Akan pindah ke {{name}}"
     }
   },
   "taskMigration": {
@@ -733,7 +736,8 @@
           "amount": "Perkiraan biaya"
         },
         "estimateNote": "Jumlah diperkirakan dari harga satuan lokal dan tidak mencerminkan tagihan penyedia yang sebenarnya.",
-        "moreAria": "Tindakan lain untuk {{name}}"
+        "moreAria": "Tindakan lain untuk {{name}}",
+        "statusPendingAcceptance": "Menunggu"
       },
       "removeConfirm": {
         "title": "Hapus berbagi dengan {{name}}?",
@@ -961,7 +965,10 @@
       "rejectedTitle": "Permintaan berbagi ditolak",
       "rejectedBody": "{{name}} menolak membagikan {{provider}}",
       "reshareTitle": "Permintaan penggunaan baru",
-      "reshareBody": "{{name}} ingin memakai {{provider}} yang kamu bagikan lewat grup penyedia milik {{owner}}"
+      "reshareBody": "{{name}} ingin memakai {{provider}} yang kamu bagikan lewat grup penyedia milik {{owner}}",
+      "invitationTitle": "{{name}} mengundang Anda menggunakan {{provider}}",
+      "invitationMultipleTitle": "{{count}} penyedia jarak jauh menunggu diaktifkan",
+      "invitationBody": "Klik untuk membuka Pengaturan → Penyedia Model untuk mengaktifkan"
     },
     "runLimits": {
       "title": "Batas tugas jarak jauh",
@@ -1020,6 +1027,56 @@
       "updated": "Diperbarui {{time}}",
       "usageTitle": "Detail penggunaan",
       "allowUsageDescription": "Saat aktif, semua pengguna dari berbagi ini bisa melihat nama panggilan dan rincian riwayat penggunaan pemilik serta semua pengguna lain."
+    },
+    "custody": {
+      "title": "Pengelolaan di Konsol Perusahaan",
+      "rowTitle": "Kelola di Konsol Perusahaan",
+      "disabledHint": "Saat diaktifkan, secara bawaan hanya Anda yang dapat mengelola berbagi ini di konsol. Anda dapat menambahkan anggota organisasi secara langsung atau mengundang rekan sebagai kolaborator.",
+      "activeSummaryEmpty": "Belum ada kolaborator · Hanya menyinkronkan sisa jatah lokal",
+      "activeSummaryOne": "Kolaborator: {{name}} · Hanya menyinkronkan sisa jatah lokal",
+      "activeSummaryMany": "Kolaborator: {{name}} (total {{count}}) · Hanya menyinkronkan sisa jatah lokal",
+      "remoteOnlyHint": "Aktifkan atau nonaktifkan pengelolaan di “{{deviceName}}”.",
+      "openConsole": "Buka Konsol Perusahaan",
+      "enableFailed": "Gagal mengaktifkan pengelolaan. Coba lagi.",
+      "disableFailed": "Gagal menghentikan pengelolaan. Coba lagi.",
+      "openConsoleFailed": "Tidak dapat membuka Konsol Perusahaan. Coba lagi.",
+      "stopConfirm": {
+        "title": "Hentikan pengelolaan konsol perusahaan untuk “{{provider}}”?",
+        "description": "Kolaborator tidak akan dapat mengelola lagi dan cuplikan jatah di konsol akan dihapus. Anggota yang sudah bergabung tetap dipertahankan. Hapus anggota terlebih dahulu jika komputer ini tidak lagi digunakan.",
+        "confirm": "Hentikan Pengelolaan"
+      },
+      "legacyDisabledHint": "Pengelolaan di Konsol Perusahaan tidak tersedia dalam mode koneksi saat ini. Izinkan koneksi kompatibel untuk mengaktifkannya.",
+      "legacyDisabledActiveHint": "Koneksi kompatibel nonaktif dalam mode koneksi saat ini, sehingga anggota baru dan tautan berbagi tidak tersedia. Hentikan pengelolaan atau izinkan koneksi kompatibel.",
+      "legacyDisabledError": "Mode koneksi ini memblokir pengelolaan Konsol Perusahaan dan tautan kompatibel untuk penyedia yang dikelola. Izinkan koneksi kompatibel terlebih dahulu.",
+      "desktopDeviceRequired": "Aktifkan pengelolaan dari komputer desktop yang terdaftar.",
+      "featureDisabled": "Pengelolaan Konsol Perusahaan belum diaktifkan untuk organisasi ini.",
+      "alreadyStopped": "Pengelolaan Konsol Perusahaan sudah dihentikan.",
+      "rateLimited": "Terlalu banyak permintaan. Coba lagi nanti.",
+      "permissionDenied": "Anda tidak memiliki izin untuk mengubah pengaturan ini.",
+      "unavailable": "Layanan pengelolaan sedang tidak tersedia. Coba lagi.",
+      "loadFailed": "Tidak dapat memuat status pengelolaan Konsol Perusahaan.",
+      "retry": "Coba lagi",
+      "existingMembersHint": "{{count}} pengguna yang ada tetap tidak terpengaruh dan tampil bersama di daftar admin Anda."
+    },
+    "invitation": {
+      "title": "{{name}} mengundang Anda menggunakan {{provider}}. Aktifkan?",
+      "factAutoRoute": "Setelah diaktifkan, penyedia muncul di daftar model dan dapat dipilih otomatis; Anda bisa keluar kapan saja",
+      "factAutoRouteDetail": "Jika dilewati sekarang, statusnya tetap nonaktif hingga Anda mengaktifkannya di Pengaturan → Penyedia Model.",
+      "ownerPausedHint": "Berbagi ini sedang dijeda. Setelah diaktifkan, akses tersedia segera setelah dilanjutkan.",
+      "decline": "Tolak",
+      "later": "Nanti saja",
+      "enable": "Aktifkan",
+      "pendingBadge": "Menunggu",
+      "detailHeading": "Belum diaktifkan",
+      "detailDescription": "Nonaktif secara bawaan sebelum diaktifkan — tidak muncul di daftar model dan tidak dipilih otomatis. Setelah diaktifkan, tugas berjalan di komputer {{name}}, dan percakapan serta file yang dibaca AI melewati dan disimpan di sana.",
+      "donePausedTitle": "{{provider}} milik {{name}} diaktifkan",
+      "donePausedDescription": "Berbagi ini sedang dijeda. Akan muncul di daftar model setelah dilanjutkan.",
+      "enabledToast": "{{provider}} milik {{name}} diaktifkan",
+      "enabledPausedToast": "{{provider}} milik {{name}} diaktifkan — tersedia setelah dilanjutkan",
+      "declinedToast": "Undangan {{provider}} dari {{name}} ditolak",
+      "toastMultiple": "{{count}} penyedia jarak jauh menunggu untuk diaktifkan",
+      "toastAction": "Tinjau",
+      "revokedToast": "Undangan ini tidak lagi tersedia."
     }
   },
   "providerGroup": {
@@ -1749,6 +1806,8 @@
     "PRECONDITION_FAILED": "Tindakan ini tidak bisa dijalankan dalam kondisi saat ini. Coba lagi nanti.",
     "PROVIDER_GROUP_CHANGED": "Grup penyedia diubah di tempat lain, jadi tindakan ini tidak dijalankan. Tinjau pengaturan terbaru lalu ulangi.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Model tidak diganti. Cindy tidak bisa mengukur pemakaian konteks sehingga tidak dapat memastikan apakah model tujuan bisa menampungnya. Pertahankan model saat ini atau buat tugas baru.",
+    "MODEL_CONTEXT_LIMIT_SMALLER_WINDOW": "Belum tersimpan. Tugas yang memakai model ini mendekati atau melebihi batas konteks yang lebih kecil. Padatkan konteks tugas itu, lalu coba lagi.",
+    "MODEL_CONTEXT_LIMIT_HIGH_USAGE": "Belum tersimpan. Tugas yang memakai model ini sudah menggunakan hampir seluruh jendela konteks. Padatkan konteks tugas itu, lalu coba lagi.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan jendela konteks model saat ini. Periksa pengaturan jendela untuk model kustom. Jika tidak bisa diubah, pertahankan model saat ini atau buat tugas baru.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan jendela konteks model tujuan. Untuk model kustom, di komputer tempat koneksinya dikonfigurasi, buka “Pengaturan → Penyedia model”, pilih koneksinya, buka “Pengaturan lanjutan” model tersebut, lalu isi “Batas konteks” dengan ukuran jendela sebenarnya. Setelah itu, pilih kembali modelnya. Jika tidak bisa diubah, pilih model lain atau buat tugas baru.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Model tidak diganti: tugas jarak jauh ini tidak bisa menyiapkan konteks dengan aman untuk jendela yang lebih kecil. Pertahankan model saat ini, atau pilih model tujuan di tugas baru.",
@@ -5043,6 +5102,7 @@
         "errors": {
           "nameRequired": "Nama tampilan wajib diisi",
           "runtimeRequired": "Konfigurasikan setidaknya satu runtime (isi base URL dan model-nya)",
+          "noAuthLoopbackOnly": "Tanpa autentikasi, hanya alamat loopback yang diizinkan. Untuk layanan LAN, atur penerusan port lokal lalu masukkan alamat lokalnya (misalnya http://127.0.0.1:11434).",
           "baseUrlInvalid": "Base URL harus berupa alamat http(s) yang valid",
           "baseUrlRequired": "Isi Base URL runtime ini, atau kembalikan protokolnya ke default",
           "contextWindowInvalid": "Jendela konteks harus bilangan bulat positif yang valid (pemisah boleh dipakai antar kelompok angka)",
@@ -5106,7 +5166,7 @@
           "apiKey": "API key",
           "oauth": "Akun langganan",
           "none": "Tanpa autentikasi",
-          "noneHelp": "Untuk Proxy lokal atau self-hosted yang tepercaya. Cindy menghapus kredensial langganan dan header akun bawaan CLI, lalu meneruskan permintaan ke endpoint tersebut.",
+          "noneHelp": "Tanpa autentikasi, hanya alamat loopback yang diizinkan. Cindy menghapus kredensial langganan dan header akun bawaan CLI, lalu meneruskan permintaan ke endpoint tersebut.",
           "oauthHelp": "Untuk penyedia yang mendukung login OAuth. Pilih alur browser atau kode perangkat, lalu mulai login dari daftar penyedia setelah disimpan. Kredensial disimpan di perangkat ini.",
           "flowLabel": "Alur OAuth",
           "flow": {
@@ -10665,7 +10725,7 @@
         },
         "emptyFiltered": "Tidak ada Plugin yang cocok",
         "useAria": "Pakai {{name}}",
-        "usePanelAction": "Pakai",
+        "usePanelAction": "Buka panel",
         "chatAction": "Obrolan",
         "chatAria": "Obrolan dengan {{name}}",
         "manageAction": "Kelola",
@@ -11486,6 +11546,8 @@
         "readmeTitle": "Tentang",
         "useAction": "Pakai",
         "chatAction": "Obrolan",
+        "openPanelAction": "Buka panel",
+        "closePanelAction": "Tutup panel",
         "enabledLabel": "Aktif",
         "disabledLabel": "Nonaktif",
         "useDisabled": "Aktifkan Plugin ini dulu",
@@ -12122,6 +12184,9 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Ada versi lain yang sedang ditinjau. Lihat atau batalkan pengajuan itu dulu.",
           "PLUGIN_PENDING_DELIST_EXISTS": "Permintaan penghapusan dari pasar sedang ditinjau untuk plugin ini. Tunggu hingga selesai sebelum mengajukan versi baru.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Plugin lokal berubah setelah ringkasan ditampilkan. Muat ulang ringkasan lalu periksa lagi.",
+          "CONTRIBUTION_UPLOAD_UNCONFIRMED": "Unggahan paket Plugin belum dapat dikonfirmasi. Kirim ulang Plugin untuk mencoba mengunggahnya lagi.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "Hasil pengajuan ini belum terkonfirmasi. Periksa daftar publikasi untuk melihat apakah sudah masuk peninjauan, atau coba lagi nanti.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Versi lain dari plugin ini masih memiliki pengajuan yang belum terkonfirmasi. Tunggu hingga pengajuan itu selesai atau periksa statusnya sebelum mengirim versi baru.",
           "PLUGIN_DISABLED_BY_ADMIN": "Dihapus dari daftar oleh admin. Hanya admin yang dapat menampilkannya kembali di daftar.",
           "PLUGIN_REVIEW_REQUIRED": "Belum ada versi yang disetujui, jadi Plugin ini tidak dapat ditampilkan di daftar.",
           "PLUGIN_REVIEW_FINAL": "Versi ini sudah ditinjau, jadi peninjauannya tidak dapat dibatalkan.",
@@ -12254,6 +12319,9 @@
         "keepCurrent": "Pertahankan visibilitas saat ini",
         "requireOne": "Pilih setidaknya satu departemen atau anggota",
         "tooMany": "{{kind}}: maksimal {{max}}, {{count}} dipilih. Hapus beberapa terlebih dahulu.",
+        "payloadTooLarge": "Daftar visibilitas melebihi 512 KiB. Hapus beberapa entri dan coba lagi.",
+        "previousPage": "Halaman sebelumnya",
+        "nextPage": "Halaman berikutnya",
         "notFound": "Tidak ditemukan",
         "ambiguous": "Beberapa orang memiliki nama ini. Pilih di pemilih.",
         "unresolvedLabel": "Nama yang tidak cocok",
@@ -12326,6 +12394,7 @@
         "server": "Kesalahan server. Coba lagi nanti.",
         "network": "Koneksi gagal. Periksa jaringan dan URL."
       },
+      "headersUnreadable": "Header tersimpan tidak dapat dibaca di perangkat ini. Edit untuk memasukkan ulang header, atau hapus server ini.",
       "editAria": "Ubah",
       "deleteAria": "Hapus",
       "addCustom": {
@@ -12351,6 +12420,7 @@
         "tokenSaved": "Tersimpan",
         "tokenHelp": "Untuk autentikasi: Claude mengirimnya sebagai header Authorization: Bearer; Codex hanya mendukung autentikasi Bearer.",
         "headers": "Header (opsional)",
+        "headersUnreadableHelp": "Header tersimpan tidak dapat dibaca di perangkat ini. Masukkan header baru lalu simpan untuk menggantinya, atau biarkan kosong untuk mempertahankan data terenkripsi yang ada.",
         "headerNamePlaceholder": "Nama header",
         "headerValuePlaceholder": "Nilai",
         "addHeader": "Tambah header",
@@ -13136,6 +13206,9 @@
           "line": "Terus terputus",
           "title": "Koneksi terus terputus",
           "body": "Periksa jaringan dulu. Jika terus begitu, mulai ulang Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Pendaftaran Agent-Net tidak dapat diverifikasi"
         },
         "relay-down": {
           "state": "Komputer ini, hanya langsung",
@@ -15246,6 +15319,47 @@
   "bots": {
     "rosterLoadFailed": "Tidak dapat membaca daftar rekan",
     "rosterReload": "Baca ulang rekan",
+    "decisions": {
+      "waiting_other": "{{count}} menunggu keputusan Anda",
+      "allDone": "Semua sudah diputuskan",
+      "mainChat": "Obrolan utama",
+      "thisComputer": "komputer ini",
+      "runsOn": "Berjalan di {{device}}",
+      "recommended": "Disarankan",
+      "condition": "Tambahkan syarat (opsional)",
+      "reply": "Tulis jawaban Anda",
+      "send": "Kirim",
+      "deny": "Jangan izinkan",
+      "allowOnce": "Izinkan sekali",
+      "visual": "Anda perlu melihat gambar untuk memilih.",
+      "failed_other": "{{count}} gagal",
+      "openTask": "Buka tugas",
+      "openMain": "Buka obrolan utama",
+      "recovered": "Sudah pulih atau ditangani",
+      "problem": {
+        "interrupted": "Terhenti di tengah jalan.",
+        "attention": "Ada yang perlu Anda tangani.",
+        "blocked": "Tersendat dan perlu bantuan Anda.",
+        "config": "Pengaturan belum lengkap.",
+        "signIn": "Akun model keluar atau tidak punya akses.",
+        "quota": "Kuota model habis."
+      },
+      "openTopic": "Buka topik",
+      "openToChoose": "Lihat gambar lalu pilih",
+      "offline": "Komputer itu sedang offline. Tangani setelah tersambung lagi.",
+      "elsewhere": "Sudah ditangani di tempat lain",
+      "ended": "Ini sudah berakhir, jawaban Anda tidak digunakan",
+      "allowed": "Diizinkan sekali",
+      "denied": "Tidak diizinkan",
+      "answered": "Dijawab: {{answer}}",
+      "unconfirmed": "Belum dipastikan terkirim. Lihat hasilnya di topik.",
+      "retry": "Tidak terkirim. Anda bisa mencoba lagi.",
+      "open": {
+        "complex": "Ini harus ditangani di topik aslinya.",
+        "long": "Isinya panjang. Baca lengkap di topik sebelum memutuskan.",
+        "unavailable": "Isi belum dapat dimuat. Lihat di topik."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Menunggu konfirmasimu",
       "error": "Perlu perhatian",
@@ -20458,6 +20572,10 @@
         }
       }
     },
+    "silentTurns": {
+      "title_one": "{{count}} kolaborasi latar belakang ditangani",
+      "title_other": "{{count}} kolaborasi latar belakang ditangani"
+    },
     "imageDelivery": {
       "stored": "Gambar sudah dikirim",
       "failed": "Pengiriman gambar gagal. Coba lagi untuk mengirim ulang gambar yang sudah ada.",
@@ -20876,6 +20994,8 @@
       "inputItemLimit": "Permintaan ini berisi terlalu banyak item masukan. Buat tugas baru dengan hanya menyertakan informasi yang diperlukan untuk melanjutkan.",
       "contextOverflow": "Permintaan ini melebihi batas konteks model. Mulai tugas baru dengan tujuan dan informasi yang diperlukan untuk melanjutkan. Jika teks atau lampiran terlalu besar, kirim dalam beberapa bagian.",
       "piContextWindowEstimate": "Menurut perkiraan lokal, menyertakan hasil alat dapat melampaui batas konteks model. Karena itu, permintaan ini tidak dikirim ke model. Ringkas konteks lalu coba lagi, atau mulai tugas baru dengan masukan yang lebih singkat.",
+      "piContextWindowBudget": "Setelah hasil alat dipersingkat, pemeriksaan lokal memperkirakan permintaan ini memerlukan {{estimatedInput, number}} token. Masukan hanya dapat memakai {{availableInput, number}} token (total {{contextWindow, number}}, dengan {{outputReserve, number}} dicadangkan untuk keluaran). Permintaan ini tidak dikirim ke model. Ringkas konteks lalu coba lagi, atau mulai tugas baru dengan masukan yang lebih singkat.",
+      "piOllamaContextNearLimit": "Konteks mungkin mendekati batas berjalan model dan model lokal mengembalikan kesalahan templat. Ringkas konteks lalu coba lagi, kurangi ukuran hasil satu alat, atau mulai tugas baru dengan informasi yang diperlukan untuk melanjutkan.",
       "attachmentAccessDeniedTitle": "Cindy tidak bisa membaca lampiran sumber, pesan tidak terkirim.",
       "attachmentSourceUnavailableNamed": "“{{name}}” tidak lagi tersedia",
       "attachmentSourceUnavailable": "Ada lampiran yang tidak lagi tersedia",
@@ -21517,6 +21637,10 @@
           "freeSpace": "Sisa tersedia"
         },
         "estimate": {
+          "acpNote": "Perkiraan teks yang dikirim Cindy dan terlihat. Tidak mencakup instruksi dan alat mesin, riwayat internal terkompresi, atau tokenisasi aktual. Ditampilkan terpisah dari total masukan dan konteks yang dilaporkan.",
+          "engineUsageUnavailable": "Penggunaan konteks mesin tidak tersedia",
+          "mcpTrimmed": "≈ {{tokens}} token (batas 12 KB diterapkan)",
+          "mcpUntrimmed": "≈ {{tokens}} token (deklarasi lengkap)",
           "title": "Estimasi teks",
           "delivery": "Pengiriman jawaban",
           "host": "Aturan Cindy",
@@ -21912,6 +22036,7 @@
       "REMOTE_AGENT_EXPIRED": "Tugas ini sudah berakhir di komputer yang menjalankan Agent. Kirim ulang pesanmu.",
       "REMOTE_AGENT_NOT_FOUND": "Tugas ini sudah berakhir di komputer yang menjalankan Agent. Kirim ulang pesanmu.",
       "REMOTE_AGENT_BUSY": "Terlalu banyak tugas berjalan di komputer itu. Akhiri beberapa tugas lalu coba lagi.",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "Terlalu banyak tugas bersama dimulai dalam waktu singkat. Coba lagi nanti. Anda tetap dapat menggunakan tugas yang sudah ada.",
       "REMOTE_AGENT_UNSUPPORTED": "Agent ini tidak tersedia di komputer itu. Pasang atau masuk di sana dulu, lalu coba lagi, atau pilih Agent lain.",
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "Komputer ini tidak bisa melanjutkan status berjalan tugas sebelumnya. Pilih model dari komputer atau penyedia lain untuk melanjutkan lewat serah terima konteks; pesan asli tetap disimpan.",
       "REMOTE_AGENT_INVALID": "Terjadi kesalahan saat berkomunikasi dengan komputer yang menjalankan Agent. Coba lagi; jika terus terjadi, perbarui Cindy di kedua komputer ke versi terbaru.",
@@ -23976,7 +24101,23 @@
     "ultra": "Ultra",
     "persistent": "Persisten"
   },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Respons cepat dengan penalaran ringan",
+      "medium": "Kecepatan dan kedalaman penalaran seimbang",
+      "high": "Penalaran lebih dalam untuk tugas sulit",
+      "xhigh": "Penalaran lanjutan untuk masalah kompleks",
+      "max": "Penalaran terdalam satu Agent; tidak memecah Subagent secara otomatis",
+      "ultra": "Memecah Subagent paralel secara otomatis untuk tugas kompleks bertahap",
+      "persistent": "Kerja otonom jangka panjang; tidak memecah Subagent secara otomatis"
+    }
+  },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pemilihan model Pi perlu dikonfirmasi karena jendela konteksnya lebih kecil",
+      "highContextUsage": "Pemilihan model Pi diblokir karena tugas ini sudah memakai sebagian besar jendela konteksnya. Ringkas konteks, lalu coba lagi.",
+      "windowUnconfirmed": "Pemilihan model Pi perlu dikonfirmasi karena jendela konteks tidak dapat diverifikasi. Konfirmasi pergantian di tugas, lalu coba lagi."
+    },
     "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
     "feishuUnavailable": "Hasil tetap di komputer ini. Periksa koneksi Feishu dan percakapan yang ditautkan.",
     "feishuConfirmChanged": "Rencana atau tautannya berubah. Buka kembali detail untuk mengonfirmasi.",
@@ -26469,7 +26610,7 @@
       "ccBinaryMissingTitle": "Komponen Claude Code belum siap",
       "ccBinaryMissingDescription": "Komponen Claude Code belum terpasang, jadi fitur ini belum bisa dipakai. Sambungkan ke jaringan, lalu buka “Pengaturan → Tentang” untuk memulai pemasangan.",
       "codexBinaryMissingTitle": "Komponen Codex belum siap",
-      "codexBinaryMissingDescription": "Komponen Codex belum siap, jadi fitur ini belum bisa dipakai. Coba lagi nanti, atau buka “Penyedia model” untuk memeriksa status koneksi Codex.",
+      "codexBinaryMissingDescription": "Komponen Codex belum terpasang, jadi fitur ini belum bisa dipakai. Sambungkan ke jaringan, lalu buka “Pengaturan → Tentang” untuk memulai pemasangan.",
       "piBinaryMissingTitle": "Komponen Pi belum siap",
       "piBinaryMissingDescription": "Komponen Pi belum siap, jadi fitur ini belum bisa dipakai. Coba lagi nanti, atau buka “Pengaturan → Tentang” untuk mengelola atau memulihkan Pi.",
       "goToSettings": "Buka pengaturan",

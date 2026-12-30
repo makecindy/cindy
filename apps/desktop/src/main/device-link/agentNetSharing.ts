@@ -50,6 +50,7 @@ import {
 import { createLogger } from '../logger.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { wakeProviderShareDelegationRechecks } from './providerShareDelegationChecks.js';
+import { providerShareSource, shareSourceConfirmed, type ProviderShareSourceList } from './providerShareSourceCore.js';
 
 const providerListLog = createLogger('provider-share:authority');
 const SHARING_4XX_BACKOFF_MS = [60_000, 2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000] as const;
@@ -1118,6 +1119,17 @@ export function retireAgentNetSharingGuest(kind: Kind, resourceId: string): void
   const route = agentNetSharingRoute(kind, resourceId);
   if (route?.memberId && !route.retired) remember(owner(), { ...route, retired: true });
 }
+function filterCachedReceivedList(cached: unknown[], memberId: string): unknown[] {
+  const filtered = cached.filter(row => (row as { memberId?: string })?.memberId !== memberId);
+  const rawInvitations = (cached as { invitations?: readonly { shareId: string; memberId: string }[] }).invitations;
+  if (rawInvitations !== undefined) {
+    Object.defineProperty(filtered, 'invitations', {
+      value: rawInvitations.filter(inv => inv.memberId !== memberId),
+      enumerable: false,
+    });
+  }
+  return filtered;
+}
 export function forgetAgentNetProviderShareMember(memberId: string, route: AgentNetSharingRoute | null): void {
   const key = providerListKey(true, route);
   let state: Session;
@@ -1126,13 +1138,13 @@ export function forgetAgentNetProviderShareMember(memberId: string, route: Agent
     if (route === null && agentNetAllowsLegacy() && isAgentNetSharingVaultUnreadableError(error)) {
       const authority = providerAuthority?.key === providerAuthorityOwnerKey() ? providerAuthority : undefined;
       const cached = authority?.lists.get(key);
-      if (cached) authority!.lists.set(key, cached.filter(row => (row as { memberId?: string })?.memberId !== memberId));
+      if (cached) authority!.lists.set(key, filterCachedReceivedList(cached, memberId));
       return;
     }
     throw error;
   }
   const cached = state.lists.get(key);
-  if (cached) state.lists.set(key, cached.filter(row => (row as { memberId?: string })?.memberId !== memberId));
+  if (cached) state.lists.set(key, filterCachedReceivedList(cached, memberId));
   for (const read of state.providerListReads) if (read.key === key) read.departedMembers.add(memberId);
 }
 export function rememberAgentNetSharingService(selected: AgentNetSharingRoute): void {
@@ -1962,8 +1974,15 @@ async function listLegacyProviderSharesWithoutVault(
   let retryAfterMs = 60_000;
   if (!health.failed && unconfirmedCommit) retryAfterMs = Math.min(retryAfterMs, 5_000);
   if (health.failed) retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, Math.max(0, health.failures - 1)));
+  const rawInvitations = received && legacyUsable
+    ? (items as { invitations?: readonly { shareId: string; memberId: string }[] }).invitations
+    : undefined;
+  const invitations = received && legacyUsable
+    ? (rawInvitations ?? []).filter(inv => !rows.has(inv.shareId))
+    : undefined;
   return {
     shares: [...rows.values()],
+    ...(invitations !== undefined ? { invitations } : {}),
     unavailableShareIds: [...unavailable],
     shareBudgets,
     authorityCurrent,
@@ -1993,30 +2012,25 @@ function providerListOrigins(state: Session, received: boolean, selected: AgentN
   }
   return origins;
 }
-function providerShareSource(route: AgentNetSharingRoute | null): string {
-  if (!route) return JSON.stringify(['legacy', getActiveAuthRealm()]);
-  return JSON.stringify([route.v, route.networkId, route.rootPublicKey, ...(route.networkId.startsWith('private:') ? [] : [route.region])]);
-}
 export function ownedProviderShareSource(shareId: string): string {
-  return providerShareSource(agentNetSharingRoute('provider-share', shareId));
+  return providerShareSource(agentNetSharingRoute('provider-share', shareId), getActiveAuthRealm());
 }
 export function newProviderShareSource(): string {
-  return providerShareSource(selectedAgentNetSharingRoute('provider-share'));
+  return providerShareSource(selectedAgentNetSharingRoute('provider-share'), getActiveAuthRealm());
 }
 export function legacyProviderShareSource(): string {
-  return providerShareSource(null);
+  return providerShareSource(null, getActiveAuthRealm());
 }
-function reachableProviderShareLists(): { source: string; key: string }[] {
+function reachableProviderShareLists(): ProviderShareSourceList[] {
   const selected = selectedAgentNetSharingRoute('provider-share');
   const routes = [...providerListOrigins(owner(), false, selected).values(), ...(agentNetAllowsLegacy() ? [null] : [])];
-  return routes.map(route => ({ source: providerShareSource(route), key: providerListKey(false, route) }));
+  return routes.map(route => ({ source: providerShareSource(route, getActiveAuthRealm()), key: providerListKey(false, route) }));
 }
 export function reachableProviderShareSources(): string[] {
   return [...new Set(reachableProviderShareLists().map(list => list.source))];
 }
 export function providerShareSourceConfirmed(source: string, confirmed: (listKey: string) => boolean): boolean {
-  const lists = reachableProviderShareLists().filter(list => list.source === source);
-  return lists.length > 0 && lists.every(list => confirmed(list.key));
+  return shareSourceConfirmed(reachableProviderShareLists(), source, confirmed);
 }
 function poolPinPayload(shareId: string, memberId: string,
   source: Pick<PoolTarget, 'networkId' | 'rootPublicKey' | 'hostDeviceId'>, providerId: string) {
@@ -2180,8 +2194,19 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
             ? [member] : change.status === 'removed' ? [] : [{ ...member, status: change.status }]),
         }));
       }
+      const rawInvitations = received
+        ? (listed as { invitations?: readonly { shareId: string; memberId: string }[] }).invitations
+        : undefined;
       const items = source.departedMembers.size
         ? listed.filter(row => !source.departedMembers.has((row as { memberId?: string })?.memberId ?? '')) : listed;
+      if (received && rawInvitations !== undefined) {
+        const filteredInvitations = source.departedMembers.size
+          ? rawInvitations.filter(inv => !source.departedMembers.has(inv.memberId))
+          : rawInvitations;
+        if (items !== listed || filteredInvitations !== rawInvitations) {
+          Object.defineProperty(items, 'invitations', { value: filteredInvitations, enumerable: false });
+        }
+      }
       const ids = new Set<string>();
       for (const item of items) {
         const row = item as { shareId: string; hostDeviceId: string; memberId?: string; status?: string;
@@ -2411,6 +2436,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   const rows = new Map<string, unknown>(), unavailable = new Set<string>();
   const rowSources = new Map<string, string>();
   const shareBudgets: { shareId: string; remainingMs: number }[] = [];
+  const invitationsByMember = new Map<string, { shareId: string; memberId: string }>();
   for (const source of activeSources) {
     const items = state.lists.get(source.key) ?? [];
     if (!usable.has(source.key) && source.route) for (const route of known) {
@@ -2430,10 +2456,29 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
       if (failedSources.has(source.key)) retained.add(row.shareId);
       if (!usable.has(source.key)) unavailable.add(row.shareId);
     }
+    if (received && usable.has(source.key)) {
+      const sourceInvitations = (items as { invitations?: readonly { shareId: string; memberId: string }[] }).invitations;
+      if (sourceInvitations) {
+        for (const invitation of sourceInvitations) {
+          if (!invitationsByMember.has(invitation.memberId)) {
+            invitationsByMember.set(invitation.memberId, invitation);
+          }
+        }
+      }
+    }
   }
+  const invitationsAuthoritative = received
+    && activeSources.some(source => usable.has(source.key))
+    && activeSources.every(source => usable.has(source.key) || (
+      Boolean(source.route)
+      && !((state.lists.get(source.key) as { invitations?: readonly unknown[] } | undefined)?.invitations?.length)
+    ));
+  const mergedInvitations = invitationsAuthoritative
+    ? [...invitationsByMember.values()].filter(inv => !rows.has(inv.shareId))
+    : undefined;
   assertListScope();
   if (received) projectPoolRoutes(state, rows, id => !unavailable.has(id) && !retained.has(id), retained);
-  return { shares: [...rows.values()], unavailableShareIds: [...unavailable], shareBudgets,
+  return { shares: [...rows.values()], ...(mergedInvitations !== undefined ? { invitations: mergedInvitations } : {}), unavailableShareIds: [...unavailable], shareBudgets,
     authorityCurrent,
     authoritySource: (shareId: string) => rowSources.get(shareId),
     authorityConfirmed: (sourceKey: string) => confirmedSources.has(sourceKey),
