@@ -538,6 +538,11 @@ import {
 } from '@/lib/issueConfirmDraftStore';
 import { clearUserMessageEditDrafts } from '@/lib/userMessageEditDrafts';
 import {
+  discardQueueComposerEditSession,
+  getQueueComposerEdit,
+  reconcileQueueComposerEditWithProjection,
+} from '@/lib/queueComposerEditStore';
+import {
   canStartComposerSteer,
   canStartQueuedSteer,
   deriveErrorRetryText,
@@ -4202,6 +4207,7 @@ function _purgeSession(
   if (!opts?.keepWindowCards) {
     windowSystemCards.delete(sessionId);
     clearUserMessageEditDrafts(sessionId);
+    discardQueueComposerEditSession(sessionId, { ignoreSaving: true, releaseLock: true });
   }
   localHistoryClears.delete(sessionId);
   discardPendingTextDelta(sessionId);
@@ -4266,7 +4272,8 @@ function _evictLruIfNeeded(protectSessionId?: string): void {
       return (
         s &&
         !_isSessionBusy(id, s) &&
-        !_activeViewSessions.has(id)
+        !_activeViewSessions.has(id) &&
+        !getQueueComposerEdit(id)
       );
     });
     if (!candidate) break;
@@ -6359,6 +6366,13 @@ function applyInputProjection(
   syncProjectedSteerImageNames(projection.sessionId, projectedState);
   if (projectedState?.error && projectedState.errorPersistId) {
     loadActivePersistedErrorRow(projection.sessionId, projectedState.errorPersistId);
+  }
+  if (projectedState) {
+    reconcileQueueComposerEditWithProjection(
+      projection.sessionId,
+      projectedState.pendingQueue,
+      projectedState.queueEditLocks,
+    );
   }
   logAutoResumeHandoffBanner(projection.sessionId, beforeProjection, sessions.get(projection.sessionId));
   if (deferredPersistFromProjection.payload) {
@@ -11347,6 +11361,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             }
             if (terminal) {
               removeRemoteSessionActivityEntry(p.sessionId, push.deviceId);
+              discardQueueComposerEditSession(p.sessionId, {
+                expectedDeviceId: push.deviceId,
+                ignoreSaving: true,
+                releaseLock: true,
+              });
             }
           }
           break;
@@ -11514,8 +11533,17 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
   );
 
   const offSessionPatch = window.electronAPI.localDb.sessionsPush?.onPatched?.(({ sessionId, patch }, ownerStamp) => {
-    if (!isCurrentLocalLiveIngress(ownerStamp) || typeof patch.clearedAt !== 'string') return;
-    applyLocalHistoryClearPatch(sessionId, patch.clearedAt);
+    if (!isCurrentLocalLiveIngress(ownerStamp)) return;
+    if (patch.status === 'archived' || patch.status === 'deleted') {
+      discardQueueComposerEditSession(sessionId, {
+        expectedDeviceId: null,
+        ignoreSaving: true,
+        releaseLock: true,
+      });
+    }
+    if (typeof patch.clearedAt === 'string') {
+      applyLocalHistoryClearPatch(sessionId, patch.clearedAt);
+    }
   });
   if (offSessionPatch) ipcUnsubscribers.push(offSessionPatch);
 
