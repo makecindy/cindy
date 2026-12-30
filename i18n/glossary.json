@@ -4770,6 +4770,7 @@
         "desktop:chat.remoteError.REMOTE_COMPAT_MODE_UNSUPPORTED",
         "desktop:chat.rewind.errors.remoteNotSupported",
         "desktop:chat.systemCard.context.noLiveSession",
+        "desktop:chat.systemCard.contextRebuild.labelNewSession",
         "desktop:chat.userMessage.forkErrors.codexStateUnavailable",
         "desktop:chat.rewind.errors.noLiveQuery",
         "desktop:chat.userMessage.forkErrors.unsupportedHistory",
@@ -5005,7 +5006,24 @@
         "mobile/relay:settings.selfHostedHint",
         "mobile/relay:settings.sharedHint",
         "mobile/session:remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE",
-        "mobile/sharedTask:login"
+        "mobile/sharedTask:login",
+        "desktop:settings.sessionImport.original.cannotContinue",
+        "desktop:settings.sessionImport.original.confirm.body",
+        "desktop:settings.sessionImport.original.confirm.title",
+        "desktop:settings.sessionImport.original.description",
+        "desktop:settings.sessionImport.original.empty",
+        "desktop:settings.sessionImport.original.issue.cannot-continue",
+        "desktop:settings.sessionImport.original.issue.failed",
+        "desktop:settings.sessionImport.original.issue.missing-dir",
+        "desktop:settings.sessionImport.original.issue.not-listed",
+        "desktop:settings.sessionImport.original.loading",
+        "desktop:settings.sessionImport.original.marker.from",
+        "desktop:settings.sessionImport.original.marker.shown",
+        "desktop:settings.sessionImport.original.marker.unavailable",
+        "desktop:settings.sessionImport.original.notListable",
+        "desktop:settings.sessionImport.original.open",
+        "desktop:settings.sessionImport.original.title",
+        "desktop:settings.sessionImport.original.truncated"
       ],
       "alsoAllowed": {
         "zh-CN": [

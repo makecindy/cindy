@@ -15,6 +15,7 @@ import {
   sameGithubLogin,
 } from '../../shared/cindyMakePersonalRemote.js';
 import { assertNoGitOperation, commitPersonalFiles } from './localHistory.js';
+import { isMakeGitVersionSupported, parseGitVersion } from './doctor.js';
 import { PERSONAL_UPSTREAM_REF, type ContentGit } from './sourceContent.js';
 import { uncarriedChanges } from './carriedChanges.js';
 import { CINDY_PERSONAL_BRANCH } from './sourcePaths.js';
@@ -899,10 +900,10 @@ export class PersonalRemoteController {
 
   private async requireGitVersion(): Promise<void> {
     if (this.gitChecked) return;
-    const match = /git version (\d+)\.(\d+)/.exec(await this.git(['--version']));
-    const [major, minor] = match ? [Number(match[1]), Number(match[2])] : [0, 0];
-    if (major < 2 || (major === 2 && minor < 36)) throw remoteError('gitOutdated');
-    this.canReplay = major > 2 || minor >= 40;
+    const version = parseGitVersion(await this.git(['--version']));
+    if (!version || !isMakeGitVersionSupported(version[0], version[1]))
+      throw remoteError('gitOutdated');
+    this.canReplay = version[0] > 2 || version[1] >= 40;
     this.gitChecked = true;
   }
 

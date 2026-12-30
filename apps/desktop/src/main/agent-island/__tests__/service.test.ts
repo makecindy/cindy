@@ -37,6 +37,7 @@ import {
   type AgentIslandSoundSettings,
 } from '../../../shared/agentIsland.js';
 import { AGENT_ISLAND_DISPLAY_CONFIG } from '../displayConfig.js';
+import { syncAgentIslandGroupChat, type AgentIslandState } from '../state.js';
 import { handOffCompletedUnread, registerAwaitingQuestionSource, writeCompletedUnreadHandoff } from '../completedUnreadHandoff.js';
 import { ownerScopedPath } from '../../dataOwnerPath.js';
 import { clearOrcaManualInterruptTestingState, forgetKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../maker-ipc/orcaManualInterrupt.js';
@@ -9710,6 +9711,37 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['new-pinned-child']);
   }, 20_000);
 
+  it('hides group bot and group-origin local tasks under hideGroupChat fallback rules', async () => {
+    const { isLocalSessionHiddenByFallbackRules } = await import('../sidebarFacts.js');
+    const rules = {
+      hideAutomations: false,
+      hideIm: false,
+      hideTaskCreated: false,
+      hideGroupChat: true,
+      hideTeammates: false,
+    };
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'bot', title: 'Group lane', pinnedAt: null, hasCreatedBySession: false,
+      workingDir: '/repo', projectDir: '/repo', companionRole: 'group',
+    }, rules)).toBe(true);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Group child', pinnedAt: null, hasCreatedBySession: true,
+      createdByGroup: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(true);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Group Cindy root', pinnedAt: null, hasCreatedBySession: false,
+      isGroupAssistant: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(true);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Pinned group Cindy root', pinnedAt: 1, hasCreatedBySession: false,
+      isGroupAssistant: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(false);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Private buddy child', pinnedAt: null, hasCreatedBySession: true,
+      createdByGroup: false, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(false);
+  });
+
   it('keeps brand-new task-created local tasks visible on the island when awaiting permission or errored under hideTaskCreated', async () => {
     const { AgentIslandService } = await import('../service.js');
     const published: AgentIslandDisplayState[] = [];
@@ -10103,6 +10135,30 @@ describe('restored unread results in the phone share', () => {
     return after;
   }
 
+  it('keeps a completed task in phone snapshots across idle release until the matching read', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-unread-'));
+    storageDirs.push(dir);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Report', archivedAt: null } as never);
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' });
+    const service = await launch(dir);
+    const meta = { sessionId: 'idle', agentKind: 'codex' } as const;
+    service.handleUserPrompt(meta, 'write the report');
+    service.handleAgentEvent(meta, textEvent('Ready.', true));
+    service.handleAgentEvent(meta, doneEvent());
+    const token = service.getLocalTaskOverview()[0]?.completionToken;
+    expect(token).toBeTruthy();
+    service.handleSessionClosed(meta.sessionId, { reason: 'process-closed' });
+    const expected = [expect.objectContaining({
+      sessionId: 'idle', isTurnRunning: false, activityAttention: true,
+      activityPhase: 'completed', activityCompletionToken: token,
+    })];
+    expect(service.listPublishableActiveSessions()).toEqual(expected);
+    service.handleSessionAttentionCleared('idle', 'explicit', 'previous', { fromRemote: true });
+    expect(service.listPublishableActiveSessions()).toEqual(expected);
+    service.handleSessionAttentionCleared('idle', 'explicit', token, { fromRemote: true });
+    expect(service.listPublishableActiveSessions()).toEqual([]);
+  });
+
   it('keeps counting an unread result after the desktop restarts, under its real title', async () => {
     const service = await restartWithUnreadResults(['s1']);
     expect(service.getForegroundTaskActivity()).toMatchObject({
@@ -10471,11 +10527,14 @@ describe('completed unread handed off across a restart', () => {
     const { dir, token } = await quitWithUnreadResult();
     const service = await restart(dir);
     expect(service.getTaskOverview().filter((row) => row.sessionId === 's1')).toHaveLength(1);
-    expect(service.listRestoredActiveSessions()).toEqual([expect.objectContaining({
+    expect(service.listPublishableActiveSessions()).toEqual([expect.objectContaining({
       sessionId: 's1', isTurnRunning: false, activityPhase: 'completed', activityAttention: true, activityCompletionToken: token,
     })]);
     service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'add the charts');
-    expect(service.listRestoredActiveSessions()).toEqual([]);
+    expect(service.listPublishableActiveSessions()).toEqual([expect.objectContaining({
+      sessionId: 's1', isTurnRunning: false, activityPhase: 'running', activityAttention: false,
+    })]);
+    expect(service.listPublishableActiveSessions()[0]).not.toHaveProperty('activityCompletionToken');
   });
 
   describe('when a scheduled follow-up runs on a restored result', () => {
@@ -11081,7 +11140,7 @@ describe('async questions handed off across a restart', () => {
       service.replaySessionActivity((payload) => { replayed.push(payload as never); });
       expect(replayed.filter((payload) => payload.sessionId === 's1').at(-1)).toMatchObject({ phase: 'needs-interaction', attention: true, isTurnRunning: false });
       expect(pushedAfterReplay(service)).toMatchObject({ phase: 'needs-interaction', attention: true, isTurnRunning: false });
-      expect(service.listRestoredActiveSessions().find((row) => row.sessionId === 's1')).toMatchObject({ activityPhase: 'needs-interaction', activityAttention: true });
+      expect(service.listPublishableActiveSessions().find((row) => row.sessionId === 's1')).toMatchObject({ activityPhase: 'needs-interaction', activityAttention: true });
     };
     const silentSchedule = { kind: 'scheduler', scheduleId: 'follow-up', runId: 'auto-9' } as unknown as AgentEvent['turnOrigin'];
 
@@ -11138,7 +11197,7 @@ describe('async questions handed off across a restart', () => {
       service.replaySessionActivity();
       expect(mocks.tapWindowBroadcast.mock.calls.some(([, payload]) => (payload as { sessionId?: string; phase?: string }).sessionId === 's1'
         && (payload as { phase?: string }).phase === 'needs-interaction')).toBe(false);
-      expect(service.listRestoredActiveSessions()).toEqual([]);
+      expect(service.listPublishableActiveSessions()).toEqual([]);
     });
 
     it('waits for the task facts before telling the phone, then tells it once they arrive', async () => {
@@ -11149,7 +11208,7 @@ describe('async questions handed off across a restart', () => {
       const service = await restart(dir);
       service.subscribeTaskOverview(() => { service.getForegroundTaskActivity(); });
       expect(lastPush()).toBeUndefined();
-      expect(service.listRestoredActiveSessions()).toEqual([]);
+      expect(service.listPublishableActiveSessions()).toEqual([]);
       mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' } as never);
       for (const resolve of waiting.splice(0)) resolve({ status: 'active', kind: 'task' });
       await waitingStays(service);
@@ -11577,14 +11636,14 @@ describe('async questions handed off across a restart', () => {
 
   it('reports a restored question as waiting in the full active-session list used by phones', async () => {
     const service = await restart(await quitAsking());
-    expect(service.listRestoredActiveSessions()).toEqual([expect.objectContaining({
+    expect(service.listPublishableActiveSessions()).toEqual([expect.objectContaining({
       sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
     })]);
     service.noteAcceptedUserInput('s1');
-    expect(service.listRestoredActiveSessions().some((row) => row.sessionId === 's1')).toBe(false);
+    expect(service.listPublishableActiveSessions().some((row) => row.sessionId === 's1')).toBe(false);
 
     const both = await restart(await quitAsking({ unread: true }));
-    expect(both.listRestoredActiveSessions().filter((row) => row.sessionId === 's1')).toEqual([expect.objectContaining({
+    expect(both.listPublishableActiveSessions().filter((row) => row.sessionId === 's1')).toEqual([expect.objectContaining({
       sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
     })]);
   });
@@ -11595,9 +11654,9 @@ describe('async questions handed off across a restart', () => {
     const clock = vi.spyOn(Date, 'now');
     try {
       clock.mockReturnValue(base);
-      const first = service.listRestoredActiveSessions();
+      const first = service.listPublishableActiveSessions();
       clock.mockReturnValue(base + 60_000);
-      const second = service.listRestoredActiveSessions();
+      const second = service.listPublishableActiveSessions();
       expect(first).toEqual([expect.objectContaining({
         sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
       })]);
@@ -11613,7 +11672,7 @@ describe('async questions handed off across a restart', () => {
     const service = await restart(await quitAsking({
       asking: false, unread: true, source: () => [{ sessionId: 's1', minutes: 120, questions: [card('q1')] }],
     }));
-    const rows = service.listRestoredActiveSessions().filter((row) => row.sessionId === 's1');
+    const rows = service.listPublishableActiveSessions().filter((row) => row.sessionId === 's1');
     expect(rows).toEqual([expect.objectContaining({
       sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
     })]);
@@ -11627,7 +11686,7 @@ describe('async questions handed off across a restart', () => {
     service.handleUserPrompt(meta, 'also add charts', { clientId: 'user-1' });
     service.handleAgentEvent(meta, doneEvent());
     expect(service.getForegroundTaskActivity().waitingCount).toBe(1);
-    expect(service.listRestoredActiveSessions().filter((row) => row.sessionId === 's1')).toEqual([expect.objectContaining({
+    expect(service.listPublishableActiveSessions().filter((row) => row.sessionId === 's1')).toEqual([expect.objectContaining({
       sessionId: 's1', activityPhase: 'needs-interaction', activityAttention: true,
     })]);
   });
@@ -11871,5 +11930,414 @@ describe('Leads with running Workers on the phone', () => {
     await settleAsyncReads();
     expect(service.getLocalTaskOverview().map((row) => row.sessionId)).not.toContain('lead');
     expect('getPhoneTaskOverview' in service ? (service as { getPhoneTaskOverview(): { sessionId: string }[] }).getPhoneTaskOverview().map((row) => row.sessionId) : []).toContain('lead');
+  });
+});
+
+describe('publishable active sessions match replaySessionActivity', () => {
+  const storageDirs: string[] = [];
+  afterEach(() => {
+    for (const dir of storageDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    vi.useRealTimers();
+  });
+
+  async function launch(dir: string) {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+      getManualUnreadStorageScope: () => ({ userDataDir: dir, ownerId: 'test-owner' }),
+    });
+    service.setEnabled(false);
+    return service;
+  }
+
+  function replayedPublishableIds(service: AgentIslandService): string[] {
+    const replayed: Array<{ sessionId: string; phase: string; attention?: boolean }> = [];
+    service.replaySessionActivity((payload) => { replayed.push(payload as never); });
+    return replayed
+      .filter((p) => p.phase === 'running' || p.phase === 'needs-interaction' || p.attention === true)
+      .map((p) => p.sessionId);
+  }
+
+  it('includes idle-released <24h unread, >24h ledger unread, teammate-task unread, and silenced relay holds', async () => {
+    vi.useFakeTimers();
+    const base = new Date('2026-06-01T00:00:00Z').getTime();
+    vi.setSystemTime(base);
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-publishable-'));
+    storageDirs.push(dir);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Task', archivedAt: null } as never);
+    mocks.readSessionInboxFacts.mockImplementation(async (id: string) => (
+      id === 'teammate-unread'
+        ? { status: 'active', kind: 'teammate-task', teammate: true }
+        : { status: 'active', kind: 'task' }
+    ) as never);
+    const service = await launch(dir);
+    try {
+      service.handleUserPrompt({ sessionId: 'ledger-old', agentKind: 'codex' }, 'old work');
+      service.handleAgentEvent({ sessionId: 'ledger-old', agentKind: 'codex' }, doneEvent());
+      service.handleSessionClosed('ledger-old', { reason: 'process-closed' });
+
+      vi.setSystemTime(base + 25 * 60 * 60 * 1_000);
+      service.handleSessionClosed('ledger-old', { reason: 'process-closed' });
+
+      service.handleUserPrompt({ sessionId: 'idle-unread', agentKind: 'pi' }, 'fresh work');
+      service.handleAgentEvent({ sessionId: 'idle-unread', agentKind: 'pi' }, doneEvent());
+      service.handleSessionClosed('idle-unread', { reason: 'process-closed' });
+
+      service.handleUserPrompt({ sessionId: 'teammate-unread', agentKind: 'claude-code' }, 'partner work');
+      service.handleAgentEvent({ sessionId: 'teammate-unread', agentKind: 'claude-code' }, doneEvent());
+      service.handleSessionClosed('teammate-unread', { reason: 'process-closed' });
+
+      service.handleScheduleEvent({ type: 'silenced', scheduleId: 'sched-hold', runId: 'run-hold', sessionId: 'held-quiet' });
+      service.handleUserPrompt({ sessionId: 'held-quiet', agentKind: 'codex' }, 'quiet run');
+      service.handleAgentEvent({ sessionId: 'held-quiet', agentKind: 'codex' }, doneEvent());
+      service.handleSessionClosed('held-quiet', { reason: 'process-closed' });
+
+      const rows = service.listPublishableActiveSessions();
+      const byId = new Map(rows.map((row) => [row.sessionId, row]));
+      expect([...byId.keys()].sort()).toEqual(replayedPublishableIds(service).sort());
+      expect(byId.get('idle-unread')).toMatchObject({ activityPhase: 'completed', activityAttention: true, isTurnRunning: false });
+      expect(byId.get('ledger-old')).toMatchObject({ activityPhase: 'completed', activityAttention: true, isTurnRunning: false });
+      expect(byId.get('teammate-unread')).toMatchObject({ activityPhase: 'completed', activityAttention: true, isTurnRunning: false });
+      expect(byId.get('held-quiet')).toMatchObject({ activityPhase: 'running', activityAttention: false, isTurnRunning: false });
+    } finally {
+      service.resetRuntimeState();
+    }
+  });
+
+  it('excludes archived sessions, expired errors, group chats, and completed orca workers', async () => {
+    vi.useFakeTimers();
+    const base = new Date('2026-06-01T00:00:00Z').getTime();
+    vi.setSystemTime(base);
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-publishable-filter-'));
+    storageDirs.push(dir);
+    const service = await launch(dir);
+    try {
+      service.handleUserPrompt({ sessionId: 'archived-1', agentKind: 'codex' }, 'archive me');
+      service.handleAgentEvent({ sessionId: 'archived-1', agentKind: 'codex' }, doneEvent());
+      service.handleSessionStatusChanged('archived-1', 'archived');
+
+      service.handleUserPrompt({ sessionId: 'expired-err', agentKind: 'codex' }, 'fail');
+      service.handleAgentEvent({ sessionId: 'expired-err', agentKind: 'codex' }, { type: 'error', data: { message: 'boom', isTerminal: true } } as AgentEvent);
+      service.handleSessionClosed('expired-err', { reason: 'process-closed' });
+
+      markKnownOrcaWorkerSession('worker-done');
+      service.handleUserPrompt({ sessionId: 'worker-done', agentKind: 'codex' }, 'worker task');
+      service.handleAgentEvent({ sessionId: 'worker-done', agentKind: 'codex' }, doneEvent());
+
+      service.handleUserPrompt({ sessionId: 'read-done', agentKind: 'codex' }, 'read task');
+      service.handleAgentEvent({ sessionId: 'read-done', agentKind: 'codex' }, doneEvent());
+      service.handleSessionAttentionCleared('read-done', 'explicit');
+
+      const internalState = (service as unknown as { state: AgentIslandState }).state;
+      syncAgentIslandGroupChat(internalState, 'grp-1', {
+        groupId: 'grp-1',
+        name: 'Team',
+        messageId: 'm-1',
+        preview: 'hello',
+        mentioned: true,
+        lastMessageAt: base,
+        members: [],
+      }, [], '@you', base);
+
+      vi.setSystemTime(base + 5 * 60 * 60 * 1_000);
+
+      expect(service.listPublishableActiveSessions()).toEqual([]);
+      expect(replayedPublishableIds(service)).toEqual([]);
+    } finally {
+      forgetKnownOrcaWorkerSession('worker-done');
+      service.resetRuntimeState();
+    }
+  });
+
+  it('validates cold-restored unread entries before publishing and excludes archived or group rows', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-publishable-restore-'));
+    storageDirs.push(dir);
+    const now = Date.now();
+    writeCompletedUnreadHandoff(dir, 'test-owner', [
+      { sessionId: 'restored-teammate', completionToken: 'tok-tm', completedAt: now - 60_000 },
+      { sessionId: 'restored-archived', completionToken: 'tok-arch', completedAt: now - 60_000 },
+      { sessionId: 'restored-group', completionToken: 'tok-grp', completedAt: now - 60_000 },
+    ], []);
+    const pendingRows = new Map<string, PromiseWithResolvers<unknown>>();
+    mocks.getSessionRowSnapshot.mockImplementation(((id?: string) => {
+      const deferred = Promise.withResolvers<unknown>();
+      if (id) pendingRows.set(id, deferred);
+      return deferred.promise;
+    }) as never);
+    const pendingFacts = Promise.withResolvers<Record<string, unknown>>();
+    mocks.readSessionInboxFacts.mockImplementation(async (id: string) => {
+      const map = await pendingFacts.promise;
+      return (map[id] ?? null) as never;
+    });
+    mocks.readAgentIslandCompanion.mockImplementation(async (id: string) => (
+      id === 'restored-group'
+        ? { botId: 'b1', groupId: 'g1', companion: { name: 'Group', groupName: 'Team', hue: 'blue', glyph: 'G', glyphIsInitial: true } }
+        : null
+    ));
+    const service = await launch(dir);
+    try {
+      expect(service.listPublishableActiveSessions()).toEqual([]);
+      expect(replayedPublishableIds(service)).toEqual([]);
+
+      pendingRows.get('restored-teammate')?.resolve({ status: 'active', title: 'Partner Task', archivedAt: null, agentKind: 'pi' });
+      pendingRows.get('restored-archived')?.resolve({ status: 'archived', title: 'Old Task', archivedAt: now });
+      pendingRows.get('restored-group')?.resolve({ status: 'active', title: 'Group Chat', archivedAt: null, source: 'bot' });
+      pendingFacts.resolve({
+        'restored-teammate': { status: 'active', kind: 'teammate-task', teammate: true },
+        'restored-archived': { status: 'archived', kind: 'task' },
+        'restored-group': { status: 'active', kind: 'task' },
+      });
+
+      await vi.waitFor(() => {
+        expect(service.listPublishableActiveSessions().map((row) => row.sessionId)).toEqual(['restored-teammate']);
+      });
+      expect(replayedPublishableIds(service)).toEqual(['restored-teammate']);
+      expect(service.listPublishableActiveSessions()[0]).toMatchObject({
+        sessionId: 'restored-teammate',
+        agentKind: 'pi',
+        activityPhase: 'completed',
+        activityAttention: true,
+        activityCompletionToken: 'tok-tm',
+      });
+    } finally {
+      service.resetRuntimeState();
+    }
+  });
+
+  it('loads inbox facts for question-only cold restores after verification without repeated polling', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-publishable-qonly-'));
+    storageDirs.push(dir);
+    const now = Date.now();
+    writeCompletedUnreadHandoff(dir, 'test-owner', [], [
+      {
+        sessionId: 'q-only',
+        until: now + 3_600_000,
+        questions: [{ clientId: 'card-q1', requestId: 'q1', until: now + 3_600_000 }],
+      },
+    ]);
+    mocks.verifyRestoredAsyncQuestions.mockResolvedValue([
+      { clientId: 'card-q1', requestId: 'q1', until: now + 3_600_000 },
+    ]);
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' } as never);
+    mocks.tapWindowBroadcast.mockClear();
+    const service = await launch(dir);
+    try {
+      expect(service.listPublishableActiveSessions()).toEqual([]);
+      await vi.waitFor(() => {
+        expect(mocks.tapWindowBroadcast.mock.calls.some(([channel, payload]) =>
+          channel === SESSION_ACTIVITY_CHANNEL
+          && (payload as { sessionId?: string; phase?: string }).sessionId === 'q-only'
+          && (payload as { phase?: string }).phase === 'needs-interaction')).toBe(true);
+      });
+      expect(service.listPublishableActiveSessions()).toEqual([expect.objectContaining({
+        sessionId: 'q-only',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        activityAttention: true,
+      })]);
+      expect(replayedPublishableIds(service)).toEqual(['q-only']);
+    } finally {
+      service.resetRuntimeState();
+    }
+  });
+
+  it('omits success action summary for manual unread entries and excludes hidden sessions', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-publishable-manual-'));
+    storageDirs.push(dir);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Task', archivedAt: null } as never);
+    const service = await launch(dir);
+    try {
+      const marked = await service.handleManualUnreadMarked('manual-1');
+      expect(marked.marked).toBe(true);
+      const row = service.listPublishableActiveSessions().find((item) => item.sessionId === 'manual-1');
+      expect(row).toMatchObject({
+        sessionId: 'manual-1',
+        activityPhase: 'completed',
+        activityAttention: true,
+        activityCompletionToken: marked.completionToken,
+      });
+      expect(row).not.toHaveProperty('activityCurrentActionSummary');
+
+      mocks.isSessionHiddenSync.mockImplementation((id: string) => id === 'manual-1');
+      expect(service.listPublishableActiveSessions().some((item) => item.sessionId === 'manual-1')).toBe(false);
+
+      service.handlePageSessionUpdate('page-unread', 'running');
+      expect(service.listPublishableActiveSessions().some((item) => item.sessionId === 'page-unread')).toBe(false);
+    } finally {
+      mocks.isSessionHiddenSync.mockReturnValue(false);
+      service.resetRuntimeState();
+    }
+  });
+});
+
+describe('same-account issue confirmation', () => {
+  async function setup(isCurrentOwner = () => true) {
+    const { AgentIslandService } = await import('../service.js');
+    const { IssueConfirmBridge } = await import('../../github-issue/issueConfirmBridge.js');
+    const service = new AgentIslandService({ getMainWindow: () => null });
+    const send = vi.fn();
+    const muted = vi.fn(() => false);
+    const bridge = new IssueConfirmBridge({
+      broadcast: vi.fn(), timeoutMs: 100,
+      activity: {
+        service: () => service, muted, send,
+        generation: () => 7, detail: () => 'Needs reply', title: () => 'Task',
+      },
+    });
+    const sessionId = 'ordinary';
+    const draft = { title: 'private title', body: 'private body', type: 'bug' as const };
+    const request = () => {
+      const result = bridge.request(sessionId, draft, {
+        appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1',
+        harness: 'Claude Code', modelId: 'private', region: 'cn',
+      }, { platform: { kind: 'platform', login: 'private' } }, undefined, isCurrentOwner);
+      return { result, id: bridge.pendingSnapshots(sessionId).at(-1)!.request.requestId };
+    };
+    return { service, sessionId, send, muted, bridge, draft, request };
+  }
+
+  it.each(['queued follow-up preview', 'image-only dispatch after stop'] as const)(
+    'shows one card and submits once for a live turn with %s',
+    async (scenario) => {
+      const { submitGithubIssueWithConfirm } = await import('../../github-issue/githubIssueSubmitService.js');
+      const { service, sessionId, send, bridge, draft } = await setup();
+      const meta = { sessionId, agentKind: 'claude-code' as const };
+      service.handleUserPrompt(meta, 'first turn');
+      if (scenario === 'image-only dispatch after stop') {
+        service.handleSessionStopped(sessionId);
+        bridge.cleanupForSession(sessionId, 'session_aborted');
+        service.handleUserPromptDispatching(sessionId);
+      }
+      const interaction = bridge.captureInteraction(sessionId);
+      const postIssue = vi.fn(async () => ({ githubIssue: { number: 1, url: 'https://example.org/1' } }));
+      const result = await submitGithubIssueWithConfirm({
+        getAppVersion: () => '1',
+        getOsInfo: () => ({ platform: 'darwin', arch: 'arm64', osVersion: '1' }),
+        getTurnModelId: async () => 'private',
+        getRegion: () => 'cn',
+        getFallbackLocale: () => 'en',
+        getSubmitterName: () => 'Tester',
+        resolveSubmissionChoices: async () => {
+          if (scenario === 'queued follow-up preview') service.handleUserPrompt(meta, 'follow-up');
+          return { platform: { kind: 'platform', login: 'private' } };
+        },
+        confirm: async (id, prepared, env, choices, name) => {
+          const decision = bridge.request(id, prepared, env, choices, name, () => true, interaction);
+          await Promise.resolve();
+          const cards = bridge.pendingSnapshots(id);
+          expect(cards).toHaveLength(1);
+          const { requestId } = cards[0].request;
+          expect(service.getNotificationRequestIds(id)).toEqual([requestId]);
+          expect(send).toHaveBeenCalledTimes(1);
+          bridge.resolve(requestId, { confirmed: true, ...prepared, publicName: name });
+          return decision;
+        },
+        postIssue,
+      }, { ...meta, ...draft, workingDir: '/repo' });
+      expect(result.ok).toBe(true);
+      expect(postIssue).toHaveBeenCalledTimes(1);
+      expect(bridge.pendingSnapshots(sessionId)).toEqual([]);
+    },
+  );
+
+  it.each(['stop before cleanup', 'cleanup alone', 'stop and cleanup'] as const)(
+    'rejects a late issue confirmation after %s',
+    async (boundary) => {
+      const { service, sessionId, send, bridge, draft } = await setup();
+      const meta = { sessionId, agentKind: 'claude-code' as const };
+      service.handleUserPrompt(meta, 'first turn');
+      const interaction = bridge.captureInteraction(sessionId);
+      if (boundary !== 'cleanup alone') service.handleSessionStopped(sessionId);
+      if (boundary !== 'stop before cleanup') bridge.cleanupForSession(sessionId, 'session_aborted');
+      if (boundary !== 'cleanup alone') {
+        service.handleUserPrompt(meta, 'replacement turn');
+        service.handleUserPromptDispatching(sessionId);
+      }
+
+      const result = bridge.request(sessionId, draft, {
+        appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1',
+        harness: 'Claude Code', modelId: 'private', region: 'cn',
+      }, { platform: { kind: 'platform', login: 'private' } }, undefined, () => true, interaction);
+      await Promise.resolve();
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
+      expect(send).not.toHaveBeenCalled();
+      expect(bridge.pendingSnapshots(sessionId)).toEqual([]);
+      expect(await result).toEqual({ confirmed: false, reason: 'session_aborted' });
+    },
+  );
+
+  it('skips a queued phone alert when stop precedes bridge cleanup', async () => {
+    const { service, sessionId, send, bridge, request } = await setup();
+    const pending = request();
+    service.handleSessionStopped(sessionId);
+    await Promise.resolve();
+    bridge.cleanupForSession(sessionId, 'session_aborted');
+    expect(await pending.result).toEqual({ confirmed: false, reason: 'session_aborted' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('clears expired local activity without retiring notifications under a different owner', async () => {
+    let owned = true;
+    const { service, sessionId, send, request } = await setup(() => owned);
+    vi.useFakeTimers();
+    try {
+      const pending = request();
+      await Promise.resolve();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([pending.id]);
+      owned = false;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending.result).toEqual({ confirmed: false, reason: 'timeout' });
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
+      expect(service.getSessionActivitySnapshot(sessionId)?.phase).not.toBe('needs-interaction');
+      expect(retireAnsweredMobileNotifications).not.toHaveBeenCalledWith(sessionId, pending.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tracks each request independently and sends only generic text', async () => {
+    const { service, sessionId, send, bridge, draft, request } = await setup();
+    const first = request();
+    const second = request();
+    await Promise.resolve();
+    expect(service.getSessionActivitySnapshot(sessionId)).toMatchObject({
+      phase: 'needs-interaction', interactionKind: 'issue_confirm',
+    });
+    expect(send.mock.calls).toEqual([first, second].map(({ id }) => [{
+      sessionId, eventId: id, requestId: id, title: 'Task', kind: 'needs-reply',
+      fallbackBody: 'Needs reply', generation: 7,
+    }]));
+    bridge.resolve(first.id, { confirmed: true, ...draft, publicName: 'Tester' });
+    expect(await first.result).toMatchObject({ confirmed: true });
+    expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith(sessionId, first.id);
+    expect(service.getNotificationRequestIds(sessionId)).toEqual([second.id]);
+    expect(service.getSessionActivitySnapshot(sessionId)?.phase).toBe('needs-interaction');
+    bridge.resolve(second.id, { confirmed: false });
+    expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith(sessionId, second.id);
+    expect(service.getSessionActivitySnapshot(sessionId)?.phase).not.toBe('needs-interaction');
+  });
+
+  it('skips a delayed alert after confirmation and clears a muted request on timeout', async () => {
+    const { service, sessionId, send, muted, bridge, draft, request } = await setup();
+    vi.useFakeTimers();
+    try {
+      const first = request();
+      bridge.resolve(first.id, { confirmed: true, ...draft, publicName: 'Tester' });
+      await first.result;
+      expect(send).not.toHaveBeenCalled();
+      muted.mockReturnValue(true);
+      const second = request();
+      await Promise.resolve();
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([second.id]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await second.result).toEqual({ confirmed: false, reason: 'timeout' });
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
+      expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith(sessionId, second.id);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

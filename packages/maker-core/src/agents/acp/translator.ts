@@ -4,6 +4,7 @@ import { createTwoFilesPatch } from 'diff';
 import { isClaudeSubagentToolName } from '@cindy/maker-shared/agent-task';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
+  ACP_POLICY_REFUSAL_REASON,
   extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
@@ -28,6 +29,7 @@ import {
   asNonEmptyString,
   asRecord,
   normalizeToolCallFields,
+  type AcpCindyRefusal,
   type AcpPlanEntry,
   type AcpRecord,
   type AcpPromptUsageReceipt,
@@ -58,7 +60,7 @@ export interface AcpUpdateTranslatorOptions {
 }
 
 export type AcpTurnOutcome =
-  | { stopReason: AcpStopReason; denialSummary?: string; contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'> }
+  | { stopReason: AcpStopReason; policyRefusal?: AcpCindyRefusal; denialSummary?: string; contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'> }
   | { error: string; reason?: string; signals?: Record<string, unknown>; contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'> };
 
 function clip(text: string): string {
@@ -483,13 +485,16 @@ export class AcpUpdateTranslator {
       return events;
     }
     if (isRefusalStop) {
+      const policyRefusal = outcome.policyRefusal;
       events.push({
         type: 'error',
         data: {
           ...(receipt && { type: 'acp/prompt_end', ...receipt, ...timing }),
-          message: 'The model provider blocked this response under its safety policy.',
+          message: policyRefusal
+            ? (policyRefusal.message ?? 'The plugin engine declined this turn under its access policy.')
+            : 'The model provider blocked this response under its safety policy.',
           isTerminal: true,
-          reason: PROVIDER_SAFETY_REFUSAL_REASON,
+          reason: policyRefusal ? ACP_POLICY_REFUSAL_REASON : PROVIDER_SAFETY_REFUSAL_REASON,
           ...planOwner,
           stopReason: outcome.stopReason,
         },
@@ -508,6 +513,7 @@ export class AcpUpdateTranslator {
         type: 'acp/prompt_end',
         status: outcome.stopReason === 'cancelled' ? 'cancelled' : 'completed',
         result: denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result),
+        ...(denialSummary && { replyDelivered: true }),
         stopReason: outcome.stopReason,
         ...(autoReviewBlocked ? { is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED' } : {}),
         ...receipt,

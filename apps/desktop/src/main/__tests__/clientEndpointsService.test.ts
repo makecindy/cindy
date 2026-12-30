@@ -52,6 +52,7 @@ vi.mock('../logger', () => ({
 import {
   activateClientEndpointRealm,
   captureNetLogAround,
+  createUnattendedManifestRetry,
   prepareEndpointNetLogFile,
   promptRetryDialog,
   verifyEndpointNetLogCapture,
@@ -747,6 +748,27 @@ describe('弹框前的自动重试(mac 首装瞬时失败自愈)', () => {
     expect(sleep).toHaveBeenCalledTimes(2);
     expect(promptRetry).toHaveBeenCalledTimes(1);
     expect(result).toBeNull();
+  });
+});
+
+describe('无人值守的云桌面', () => {
+  it('配置类失败不弹框，按递增间隔重试，服务恢复后继续启动', async () => {
+    const sleep = vi.fn(async (_ms: number) => {});
+    const exitApp = vi.fn();
+    let attempts = 0;
+    const endpoints = await resolveClientEndpointsBlocking({
+      fetchManifest: async () => {
+        attempts += 1;
+        return attempts <= 6 ? { ok: false, detail: 'http-404' } : { ok: true, text: FULL_MANIFEST };
+      },
+      promptRetry: createUnattendedManifestRetry(sleep),
+      exitApp,
+    });
+
+    expect(endpoints?.authApiBaseUrl).toBe('https://auth.remote.example.com');
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([15_000, 30_000, 60_000, 120_000, 300_000, 300_000]);
+    expect(showMessageBoxSync).not.toHaveBeenCalled();
+    expect(exitApp).not.toHaveBeenCalled();
   });
 });
 
