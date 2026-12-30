@@ -1459,7 +1459,7 @@ export function WorkerTeamView({
                   <span
                     tabIndex={0}
                     data-testid="worker-team-peer-orchestration-remote-hint"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
                   >
                     <Waypoints size={13} aria-hidden />
                     {t('orca.peerLink.remoteLeadEntryBadge')}
@@ -1474,7 +1474,7 @@ export function WorkerTeamView({
                   <span
                     tabIndex={0}
                     data-testid="worker-team-peer-orchestration-ssh-hint"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
                   >
                     <Waypoints size={13} aria-hidden />
                     {t('orca.peerLink.sshProjectEntryBadge')}
