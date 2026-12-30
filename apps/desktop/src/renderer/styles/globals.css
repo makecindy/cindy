@@ -1853,7 +1853,7 @@ body.resizing-pane [data-ghost-webview] {
 }
 
 [data-message-scrolling] .msg-stream-items,
-[data-message-scrolling] .msg-stream-items * {
+[data-message-scrolling] .msg-stream-items *:not(.moves-while-scrolling) {
   transition-property: none;
 }
 
@@ -3979,19 +3979,19 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
 
 .teammate-unread-pill {
   position: absolute;
-  right: -1.5px;
-  bottom: -1.5px;
+  right: -0.5px;
+  bottom: -0.5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 11px;
-  min-width: 11px;
-  padding: 0 3px;
+  height: 13px;
+  min-width: 13px;
+  padding: 0 3.5px;
   border-radius: 9999px;
   background-color: var(--bot-avatar-unread-pill-bg);
   color: var(--bot-unread-fg);
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
-  font-size: 7.5px;
+  font-size: 9px;
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -4007,8 +4007,23 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
 }
 
 .teammate-unread-pill-single {
-  width: 11px;
+  width: 13px;
   padding: 0;
+  letter-spacing: 0;
+}
+
+.teammate-unread-pill-overflow {
+  padding: 0 3px;
+  font-size: 8.5px;
+  letter-spacing: -0.04em;
+}
+
+.teammate-unread-pill-plus {
+  position: relative;
+  top: -0.5px;
+  font-size: 0.85em;
+  line-height: 1;
+  margin-left: 0.2px;
 }
 
 .teammate-unread-pill-mention {

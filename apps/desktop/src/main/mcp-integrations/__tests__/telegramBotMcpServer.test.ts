@@ -228,7 +228,13 @@ describe('cindy_telegram_bot sends into the current lane', () => {
             messageId: '-100|501',
             file: 'chart.png',
           });
-          expect(t.sendMedia).toHaveBeenLastCalledWith('g/-100/7', { kind: 'photo', absPath: fs.realpathSync.native(inside), caption: 'c' });
+          expect(t.sendMedia).toHaveBeenLastCalledWith('g/-100/7', expect.objectContaining({
+            kind: 'photo',
+            absPath: fs.realpathSync.native(inside),
+            caption: 'c',
+            assertCurrent: expect.any(Function),
+            expectedFileIdentity: expect.objectContaining({ realPath: fs.realpathSync.native(inside) }),
+          }));
           expect(await call('send_media', { kind: 'document', path: outside })).toMatchObject({
             ok: false,
             errorCode: 'PERMISSION_DENIED',
@@ -292,7 +298,7 @@ describe('cindy_telegram_bot sends into the current lane', () => {
         async (call) => {
           const r = await call('download_file', { file_id: 'f1', file_name: 'a.pdf' });
           expect(r).toMatchObject({ ok: true, fileName: 'a.pdf', size: 1 });
-          expect(String(r.absPath).startsWith(path.join(workingDir, TELEGRAM_DOWNLOAD_SUBDIR))).toBe(true);
+          expect(String(r.absPath).startsWith(path.join(fs.realpathSync.native(workingDir), TELEGRAM_DOWNLOAD_SUBDIR))).toBe(true);
         },
         { workingDir },
       );
@@ -396,7 +402,7 @@ describe('background reply media', () => {
     const t = fakeTransport();
     let active = true;
     const release = beginTelegramReplyMediaScope({
-      sessionId: 's-1', sessionInstanceId: 'i-1', scope: { im: t, laneUserId: 'g/-100/7' },
+      sessionId: 's-1', sessionInstanceId: 'i-1', scope: { im: t, laneUserId: 'g/-100/7', requesterIsOwner: true },
       isActive: () => active,
     });
     try {
@@ -408,9 +414,9 @@ describe('background reply media', () => {
             ['file_id', 'telegram-file-id', 'fileId'],
           ]) {
             expect(await call('send_media', { kind, [source]: value, caption: 'result', reply_to_message_id: '81' })).toMatchObject({ ok: true });
-            expect(t.sendMedia).toHaveBeenLastCalledWith('g/-100/7', {
-              kind, [transportField]: value, caption: 'result', replyToMessageId: '81',
-            });
+            expect(t.sendMedia).toHaveBeenLastCalledWith('g/-100/7', expect.objectContaining({
+              kind, [transportField]: value, caption: 'result', replyToMessageId: '81', assertCurrent: expect.any(Function),
+            }));
           }
         }
         expect(await call('send_text', { text: 'hi' })).toMatchObject({ errorCode: 'NO_ACTIVE_TELEGRAM_SCOPE' });

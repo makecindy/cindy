@@ -183,6 +183,7 @@ import { createLogger } from '../../desktop/src/main/logger.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, getDataOwnerLifetime, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
+import { readAgentSparseProfiles } from '../../desktop/src/main/worktree/agentSparseProfiles.js';
 import { readMobileWorktreeBranches } from '../../desktop/src/main/device-link/mobileWorktreeBranches.js';
 import { createSharedTaskContextUsageGuard } from '../../desktop/src/main/maker-ipc/sharedTaskContextUsage.js';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
@@ -1113,7 +1114,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     const body = requireObject(raw);
     const baseRepo = requireString(body.baseRepo, 'baseRepo');
-    const result = await worktrees.listSparseProfiles(baseRepo);
+    const result = body.includeDetails === true
+      ? await readAgentSparseProfiles(baseRepo)
+      : await worktrees.listSparseProfiles(baseRepo);
+    if ('ok' in result && !result.ok) throwIpcError('INVALID_PARAMS', result.message);
     assertCurrent();
     return result;
   });
@@ -2998,8 +3002,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     dispatch.setRemoteAgentHandler({
       handle: async (controller, raw) => {
         assertCurrent();
-        const op = raw && typeof raw === 'object' ? (raw as { op?: unknown }).op : undefined;
-        if (op !== 'close' && op !== 'reply') deps.maintenance?.assertAccepting();
+        const request = raw && typeof raw === 'object' ? raw as { op?: unknown; action?: unknown } : undefined;
+        const op = request?.op;
+        const textDelivery = op === 'text' && (request?.action === 'read' || request?.action === 'release');
+        if (op !== 'close' && op !== 'reply' && !textDelivery) deps.maintenance?.assertAccepting();
         if (op !== 'caps' && op !== 'poll' && op !== 'close' && op !== 'reply') refuseWhileHeld();
         return host.handle(controller, raw);
       },

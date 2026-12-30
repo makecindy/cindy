@@ -407,6 +407,9 @@
       "moved": "Moved from {{from}} to {{to}}",
       "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
       "anotherComputer": "another computer"
+    },
+    "headerChip": {
+      "waiting": "Moving to {{name}}"
     }
   },
   "taskMigration": {
@@ -733,7 +736,8 @@
           "amount": "Est. Cost"
         },
         "estimateNote": "Amounts are estimated from local unit prices and don’t reflect the provider’s actual bill.",
-        "moreAria": "More actions for {{name}}"
+        "moreAria": "More actions for {{name}}",
+        "statusPendingAcceptance": "Pending"
       },
       "removeConfirm": {
         "title": "Remove Sharing with {{name}}?",
@@ -961,7 +965,10 @@
       "rejectedTitle": "Share Request Declined",
       "rejectedBody": "{{name}} declined to share {{provider}}",
       "reshareTitle": "New Usage Request",
-      "reshareBody": "{{name}} wants to use your shared {{provider}} through {{owner}}’s computer group"
+      "reshareBody": "{{name}} wants to use your shared {{provider}} through {{owner}}’s computer group",
+      "invitationTitle": "{{name}} invited you to use {{provider}}",
+      "invitationMultipleTitle": "{{count}} remote providers are waiting to be enabled",
+      "invitationBody": "Click to open Settings → Model Providers to enable"
     },
     "runLimits": {
       "title": "Remote session limits",
@@ -1020,6 +1027,56 @@
       "updated": "Updated {{time}}",
       "usageTitle": "Usage Details",
       "allowUsageDescription": "When enabled, everyone using this shared provider can view the sharer’s and every other user’s display names and detailed usage history."
+    },
+    "custody": {
+      "title": "Enterprise Console Custody",
+      "rowTitle": "Manage in Enterprise Console",
+      "disabledHint": "When enabled, only you can manage this share in the console by default. You can add organization members directly or invite colleagues as collaborators.",
+      "activeSummaryEmpty": "No collaborators added · Syncs local remaining allowance only",
+      "activeSummaryOne": "Collaborator: {{name}} · Syncs local remaining allowance only",
+      "activeSummaryMany": "Collaborators: {{name}} and {{count}} total · Syncs local remaining allowance only",
+      "remoteOnlyHint": "Turn custody on or off on “{{deviceName}}”.",
+      "openConsole": "Open Enterprise Console",
+      "enableFailed": "Could not enable custody. Try again.",
+      "disableFailed": "Could not stop custody. Try again.",
+      "openConsoleFailed": "Could not open the Enterprise Console. Try again.",
+      "stopConfirm": {
+        "title": "Stop Enterprise Console custody for “{{provider}}”?",
+        "description": "Collaborators will lose access and the console allowance snapshot will be cleared. Existing members will stay. Remove members first if this computer is no longer in use.",
+        "confirm": "Stop Custody"
+      },
+      "legacyDisabledHint": "Enterprise Console custody is unavailable in the current connection mode. Allow compatible connections to enable it.",
+      "legacyDisabledActiveHint": "Compatible connections are off in the current connection mode, so new members and share links are unavailable. Stop custody or allow compatible connections.",
+      "legacyDisabledError": "This connection mode blocks Enterprise Console custody and compatible links for hosted providers. Allow compatible connections first.",
+      "desktopDeviceRequired": "Enable custody from a registered desktop computer.",
+      "featureDisabled": "Enterprise Console custody is not enabled for this organization.",
+      "alreadyStopped": "Enterprise Console custody is already stopped.",
+      "rateLimited": "Too many requests. Try again later.",
+      "permissionDenied": "You do not have permission to change this custody setting.",
+      "unavailable": "Custody service is unavailable right now. Try again.",
+      "loadFailed": "Could not load Enterprise Console custody status.",
+      "retry": "Retry",
+      "existingMembersHint": "{{count}} existing users stay unaffected and appear together in your admin roster."
+    },
+    "invitation": {
+      "title": "{{name}} invited you to use {{provider}}. Enable it?",
+      "factAutoRoute": "Once enabled, it appears in the model list and may be auto-selected; you can leave anytime",
+      "factAutoRouteDetail": "If you skip for now, it stays disabled until you enable it in Settings → Model Providers.",
+      "ownerPausedHint": "The owner paused this share. Once enabled, it becomes available as soon as they resume it.",
+      "decline": "Decline",
+      "later": "Not now",
+      "enable": "Enable",
+      "pendingBadge": "Pending",
+      "detailHeading": "Not enabled yet",
+      "detailDescription": "Disabled by default until enabled — it won’t appear in the model list or be auto-selected. Once enabled, the agent runs on {{name}}’s computer, and conversations plus files read by AI pass through and are stored there.",
+      "donePausedTitle": "Enabled {{name}}’s {{provider}}",
+      "donePausedDescription": "The owner paused this share. It will appear in the model list as soon as they resume it.",
+      "enabledToast": "Enabled {{name}}’s {{provider}}",
+      "enabledPausedToast": "Enabled {{name}}’s {{provider}} — available once they resume it",
+      "declinedToast": "Declined {{name}}’s {{provider}}",
+      "toastMultiple": "{{count}} remote providers waiting to be enabled",
+      "toastAction": "Review",
+      "revokedToast": "This invitation is no longer available."
     }
   },
   "providerGroup": {
@@ -1749,6 +1806,8 @@
     "PRECONDITION_FAILED": "This action isn’t available in the current state.",
     "PROVIDER_GROUP_CHANGED": "The computer group changed elsewhere, so this action was not applied. Review the latest settings and try again.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Model not switched. Cindy can’t verify how much context this session uses, so it can’t tell whether the target model can fit it. Keep the current model or start a new session.",
+    "MODEL_CONTEXT_LIMIT_SMALLER_WINDOW": "Not saved. The smaller window puts a session using this model near or over its limit. Compact the context in that session and try again.",
+    "MODEL_CONTEXT_LIMIT_HIGH_USAGE": "Not saved. A session using this model has used most of its context window. Compact the context in that session and try again.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Model not switched: Cindy can’t verify the current model’s context window. Check the window setting for a custom model. If it can’t be changed, keep the current model or start a new session.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Model not switched: Cindy can’t verify the target model’s context window. For a custom model, on the computer where its connection is configured, go to Settings → Providers, select its connection, open the model’s “Advanced settings”, and set “Context limit” to the model’s actual window. Then select the model again. If it can’t be changed, choose another model or start a new session.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Model not switched: this remote session can’t safely prepare its context for the smaller window. Keep the current model, or choose the target model in a new session.",
@@ -5057,6 +5116,7 @@
         "errors": {
           "nameRequired": "Display name is required",
           "runtimeRequired": "Configure at least one runtime (its base URL and models)",
+          "noAuthLoopbackOnly": "Without authentication, only loopback addresses are allowed. For a LAN service, set up local port forwarding and enter the forwarded address (e.g. http://127.0.0.1:11434).",
           "baseUrlInvalid": "Base URL must be a valid http(s) address",
           "baseUrlRequired": "Enter this runtime's Base URL, or switch its protocol back to the default",
           "contextWindowInvalid": "Context window must be a valid positive integer (separators allowed between digit groups)",
@@ -5120,7 +5180,7 @@
           "apiKey": "API key",
           "oauth": "Subscription account",
           "none": "No authentication",
-          "noneHelp": "For local or trusted self-hosted proxies. Cindy removes the CLI's subscription credentials and account headers before forwarding requests.",
+          "noneHelp": "Without authentication, only loopback addresses are allowed. Cindy removes the CLI's subscription credentials and account headers before forwarding requests.",
           "oauthHelp": "For providers that support OAuth sign-in. Choose a browser or device-code flow, then sign in from the provider list after saving. Credentials stay on this device.",
           "flowLabel": "OAuth flow",
           "flow": {
@@ -10680,7 +10740,7 @@
         },
         "emptyFiltered": "No matching plugins",
         "useAria": "Use {{name}}",
-        "usePanelAction": "Use",
+        "usePanelAction": "Open panel",
         "chatAction": "Chat",
         "chatAria": "Chat with {{name}}",
         "manageAction": "Manage",
@@ -11501,6 +11561,8 @@
         "readmeTitle": "About",
         "useAction": "Use Plugin",
         "chatAction": "Chat",
+        "openPanelAction": "Open panel",
+        "closePanelAction": "Close panel",
         "enabledLabel": "Enabled",
         "disabledLabel": "Disabled",
         "useDisabled": "Enable this Plugin before using it",
@@ -12138,6 +12200,7 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Another version is under review. View or cancel that review first.",
           "PLUGIN_PENDING_DELIST_EXISTS": "A delist request is under review for this plugin. Wait until it finishes before submitting a new version.",
           "CONTRIBUTION_PACKAGE_CHANGED": "The installed plugin changed after the summary was shown. Refresh and check it again.",
+          "CONTRIBUTION_UPLOAD_UNCONFIRMED": "The plugin package upload couldn’t be confirmed. Submit the plugin again to retry the upload.",
           "CONTRIBUTION_RESULT_UNCONFIRMED": "The submission result is not confirmed yet. Check your published plugins to see whether it entered review, or try again later.",
           "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Another version of this plugin still has an unconfirmed submission. Wait for that submission to finish or check its status before submitting a new version.",
           "PLUGIN_DISABLED_BY_ADMIN": "Unlisted by an admin. Only an admin can list it again.",
@@ -12272,6 +12335,9 @@
         "keepCurrent": "Keep current visibility",
         "requireOne": "Choose at least one department or member",
         "tooMany": "{{kind}}: up to {{max}}, {{count}} selected. Remove some first.",
+        "payloadTooLarge": "The visibility list exceeds 512 KiB. Remove some entries and try again.",
+        "previousPage": "Previous page",
+        "nextPage": "Next page",
         "notFound": "Not found",
         "ambiguous": "Several people share this name. Choose in the picker.",
         "unresolvedLabel": "Unmatched names",
@@ -13162,6 +13228,9 @@
           "line": "Keeps disconnecting",
           "title": "The connection keeps dropping",
           "body": "Check your network first. If it keeps happening, restart Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net enrollment could not be verified"
         },
         "relay-down": {
           "state": "This computer, direct only",
@@ -15297,6 +15366,49 @@
   "bots": {
     "rosterLoadFailed": "Could not load buddies",
     "rosterReload": "Reload buddies",
+    "decisions": {
+      "waiting_one": "{{count}} waiting for you",
+      "waiting_other": "{{count}} waiting for you",
+      "allDone": "All decided",
+      "mainChat": "Main chat",
+      "thisComputer": "this computer",
+      "runsOn": "Runs on {{device}}",
+      "recommended": "Recommended",
+      "condition": "Add a condition (optional)",
+      "reply": "Write your answer",
+      "send": "Send",
+      "deny": "Don't allow",
+      "allowOnce": "Allow once",
+      "visual": "You need to see the images to choose.",
+      "failed_one": "{{count}} failed",
+      "failed_other": "{{count}} failed",
+      "openTask": "Open session",
+      "openMain": "Open main chat",
+      "recovered": "Recovered or already handled",
+      "problem": {
+        "interrupted": "It stopped partway.",
+        "attention": "Something needs you.",
+        "blocked": "It is stuck and needs you.",
+        "config": "Setup is incomplete, so it cannot work yet.",
+        "signIn": "The model account is signed out or has no access.",
+        "quota": "The model quota is used up."
+      },
+      "openTopic": "Open topic",
+      "openToChoose": "View images to choose",
+      "offline": "That computer is offline. Handle this once it reconnects.",
+      "elsewhere": "Handled elsewhere",
+      "ended": "This has already ended, so your answer wasn't used",
+      "allowed": "Allowed once",
+      "denied": "Not allowed",
+      "answered": "Answered: {{answer}}",
+      "unconfirmed": "Not confirmed as delivered yet. Check the result in the topic.",
+      "retry": "It wasn't delivered. You can try again.",
+      "open": {
+        "complex": "This one needs to be handled in its topic.",
+        "long": "This is long. Read it in full in its topic before deciding.",
+        "unavailable": "The details can't be loaded right now. Open the topic to see them."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Needs your confirmation",
       "error": "Needs attention",
@@ -20513,6 +20625,10 @@
         }
       }
     },
+    "silentTurns": {
+      "title_one": "Handled {{count}} background exchange",
+      "title_other": "Handled {{count}} background exchanges"
+    },
     "imageDelivery": {
       "stored": "Image delivered",
       "failed": "Image delivery failed. Retry transferring the existing image.",
@@ -20932,6 +21048,7 @@
       "contextOverflow": "This request exceeds the model’s context limit. Start a new session with your goal and the details you need to continue. If your input or attachments are large, split them into smaller parts.",
       "piContextWindowEstimate": "A local check estimated that including the tool results might exceed the model’s context limit, so this request wasn’t sent to the model. Compact the context and try again, or start a new session with less input.",
       "piContextWindowBudget": "The local check estimated this request at {{estimatedInput, number}} tokens after shortening tool results. Only {{availableInput, number}} input tokens are available ({{contextWindow, number}} total, with {{outputReserve, number}} reserved for output). This request wasn’t sent to the model. Compact the context and try again, or start a new session with less input.",
+      "piOllamaContextNearLimit": "Context may be close to the model’s running limit, and the local model returned a template error. Compact the context and try again, reduce the size of a single tool output, or start a new session with the details you need to continue.",
       "attachmentAccessDeniedTitle": "Cindy cannot read the source attachment; the message was not sent.",
       "attachmentSourceUnavailableNamed": "“{{name}}” is no longer available",
       "attachmentSourceUnavailable": "An attachment is no longer available",
@@ -21972,6 +22089,7 @@
       "REMOTE_AGENT_EXPIRED": "This session already ended on the computer running the Agent. Send your message again.",
       "REMOTE_AGENT_NOT_FOUND": "This session already ended on the computer running the Agent. Send your message again.",
       "REMOTE_AGENT_BUSY": "Too many sessions are running on the other computer. End some of them and try again.",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "Too many shared sessions started in a short time. Try again later. You can keep using existing sessions.",
       "REMOTE_AGENT_UNSUPPORTED": "This Agent isn't available on the other computer. Install or sign in to it there, or pick another Agent.",
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "This computer cannot resume the session’s previous runtime state. Select a model from another computer or provider to continue with a context handoff. Existing messages are kept.",
       "REMOTE_AGENT_INVALID": "Something went wrong talking to the computer running the Agent. Try again; if it keeps happening, update Cindy on both computers.",
@@ -24056,6 +24174,17 @@
     "max": "Maximum",
     "ultra": "Ultra",
     "persistent": "Persistent"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Fast responses with light reasoning",
+      "medium": "Balanced speed and reasoning depth",
+      "high": "Deeper reasoning for harder work",
+      "xhigh": "Extended reasoning for complex problems",
+      "max": "Deepest single-Agent reasoning; does not proactively spawn Subagents",
+      "ultra": "Automatically spawns parallel Subagents for complex multi-step work",
+      "persistent": "Long-running autonomous work; does not proactively spawn Subagents"
+    }
   },
   "scheduler": {
     "piModelSelection": {
@@ -26556,7 +26685,7 @@
       "ccBinaryMissingTitle": "Claude Code component not ready",
       "ccBinaryMissingDescription": "The Claude Code component is not installed yet, so this feature cannot be used. Connect to the network, then open Settings → About to install it.",
       "codexBinaryMissingTitle": "Codex component not ready",
-      "codexBinaryMissingDescription": "The Codex component is not ready yet, so this feature cannot be used. Try again later or check the Codex connection in Settings → Providers.",
+      "codexBinaryMissingDescription": "The Codex component is not installed yet, so this feature cannot be used. Connect to the network, then open Settings → About to install it.",
       "piBinaryMissingTitle": "Pi component not ready",
       "piBinaryMissingDescription": "The Pi component is not ready yet, so this feature cannot be used. Try again later, or open Settings → About to manage or restore Pi.",
       "goToSettings": "Open Settings",

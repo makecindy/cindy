@@ -6208,9 +6208,10 @@ export default async function cindyBridge(piApi: any) {
     if (!field) return { request: payload };
     const rows = payload[field];
     const toolBlock = (part: any) => part?.type === 'tool_result' || part?.functionResponse != null;
-    if (!rows.some((row: any) => row?.role === 'tool' || row?.type === 'function_call_output'
-        || (Array.isArray(row?.content) && row.content.some(toolBlock))
-        || (Array.isArray(row?.parts) && row.parts.some(toolBlock)))) return { request: payload };
+    const isToolRow = (row: any) => row?.role === 'tool' || row?.type === 'function_call_output'
+      || (Array.isArray(row?.content) && row.content.some(toolBlock))
+      || (Array.isArray(row?.parts) && row.parts.some(toolBlock));
+    if (!rows.some(isToolRow)) return { request: payload };
 
     const config = field === 'contents' ? payload.config : undefined;
     const ceiling = config?.maxOutputTokens ?? payload.max_output_tokens ?? payload.max_completion_tokens ?? payload.max_tokens;
@@ -6219,41 +6220,31 @@ export default async function cindyBridge(piApi: any) {
     const thinkingBudget = payload.thinking?.type === 'enabled' ? payload.thinking.budget_tokens : undefined;
     const reserve = Number.isSafeInteger(thinkingBudget) && thinkingBudget > 0
       ? Math.max(outputReserve, thinkingBudget + 1) : outputReserve;
-    function rowCost(partRows: any[]) {
+    function estimateJsonTokens(value: any) {
       let images = 0;
       let separatorAllowance = 0;
-      const json = JSON.stringify(partRows, (key, value) => {
+      const json = JSON.stringify(value, (key, item) => {
         if (key) separatorAllowance += 2;
-        if (value?.type === 'image_url' || value?.type === 'input_image' || value?.type === 'image'
-            || value?.inlineData?.mimeType?.startsWith?.('image/')) {
+        if (item?.type === 'image_url' || item?.type === 'input_image' || item?.type === 'image'
+            || item?.inlineData?.mimeType?.startsWith?.('image/')) {
           images++;
           return null;
         }
-        return value;
+        return item;
       });
       let units = json.length + separatorAllowance;
-      for (let i = 0; i < json.length; i++) if (json.charCodeAt(i) > 127) units += 7;
+      for (let i = 0; i < json.length; i++) if (json.charCodeAt(i) > 127) units += 3;
       return Math.ceil(units / 4) + 1200 * images;
     }
+    function rowCost(partRows: any[]) {
+      return estimateJsonTokens(partRows);
+    }
     function measure(messages: any[]) {
-      let images = 0;
-      let separatorAllowance = 0;
-      const json = JSON.stringify([
+      return estimateJsonTokens([
         messages, payload.instructions, payload.system, payload.tools, payload.tool_choice,
         payload.response_format, payload.text?.format, config?.systemInstruction, config?.tools,
         config?.responseSchema, config?.responseJsonSchema,
-      ], (key, value) => {
-        if (key) separatorAllowance += 2;
-        if (value?.type === 'image_url' || value?.type === 'input_image' || value?.type === 'image'
-            || value?.inlineData?.mimeType?.startsWith?.('image/')) {
-          images++;
-          return null;
-        }
-        return value;
-      });
-      let units = json.length + separatorAllowance;
-      for (let i = 0; i < json.length; i++) if (json.charCodeAt(i) > 127) units += 7;
-      return Math.ceil(units / 4) + 1200 * images;
+      ]);
     }
     const lastAssistant = fitLastAssistant(rows);
     const usage = ctx?.getContextUsage?.();
@@ -6285,11 +6276,11 @@ export default async function cindyBridge(piApi: any) {
 
     const notice = '\n[Tool output shortened to fit context. Request a smaller range if needed.]';
     function preview(text: string, limit: number) {
-      if (text.length * 2 <= limit) return text;
+      if (text.length <= limit) return text;
       let cost = 0;
       let end = 0;
       for (let i = 0; i < text.length; i++) {
-        cost += text.charCodeAt(i) > 127 ? 8 : 1;
+        cost += text.charCodeAt(i) > 127 ? 4 : 1;
         if (cost + notice.length + 1 <= limit * 4) end = i + 1;
         if (cost > limit * 4) {
           if (end && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
@@ -6298,14 +6289,15 @@ export default async function cindyBridge(piApi: any) {
       }
       return text;
     }
-    function project(limit: number) {
+    function project(limit: number, startIndex = 0) {
       const content = (value: any): any => {
         if (typeof value === 'string') return preview(value, limit);
         if (!Array.isArray(value)) return value;
         return value.map(block => typeof block?.text === 'string' && ['text', 'input_text', 'output_text'].includes(block.type)
           ? { ...block, text: preview(block.text, limit) } : block);
       };
-      return rows.map((row: any) => {
+      return rows.map((row: any, index: number) => {
+        if (index < startIndex) return row;
         if (row?.role === 'tool') return { ...row, content: content(row.content) };
         if (row?.type === 'function_call_output') return { ...row, output: content(row.output) };
         if (Array.isArray(row?.content) && row.content.some(toolBlock)) {
@@ -6325,6 +6317,14 @@ export default async function cindyBridge(piApi: any) {
         }
         return row;
       });
+    }
+    if (trustedTokens !== null && window - trustedTokens >= reserve && rows.slice(lastAssistant + 1).some(isToolRow)) {
+      for (let limit = Math.max(32, Math.floor(window / 4)); ; limit = Math.max(32, Math.floor(limit / 2))) {
+        const messages = project(limit, lastAssistant + 1);
+        const remaining = window - measureInput(messages);
+        if (remaining >= reserve) return { request: withOutputLimit({ ...payload, [field]: messages }, remaining) };
+        if (limit === 32) break;
+      }
     }
     for (let limit = Math.max(32, Math.floor(window / 4)); ; limit = Math.max(32, Math.floor(limit / 2))) {
       const messages = project(limit);

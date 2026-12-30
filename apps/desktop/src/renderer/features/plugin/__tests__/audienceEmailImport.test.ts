@@ -24,10 +24,13 @@ describe('plugin visibility email import', () => {
     expect(paste('a@example.test\r\n b@example.test\r\n').added).toEqual(['a@example.test', 'b@example.test']);
   });
 
-  it('counts existing email rules toward the limit without truncating the import', () => {
-    const addresses = Array.from({ length: 500 }, (_, index) => 'user' + index + '@example.test').join('\n');
-    expect(previewEmails(addresses, { members: [], emails: [] }).total).toBe(500);
-    expect(previewEmails(addresses, { members: [], emails: ['another@example.test'] })).toMatchObject({ total: 501 });
+  it('imports all 5,000 CSV addresses and counts existing rules without truncation', async () => {
+    const rows = Array.from({ length: 5000 }, (_, index) => 'user' + index + '@example.test');
+    const file = new File([['email', ...rows].join('\r\n')], 'members.csv');
+    const addresses = await readEmailFile(file);
+    expect(previewEmails(addresses, { members: [], emails: [] })).toMatchObject({ total: 5000, added: rows });
+    expect(previewEmails(addresses, { members: [], emails: [rows[0]!] })).toMatchObject({ total: 5000, duplicates: 1 });
+    expect(previewEmails(addresses, { members: [], emails: ['another@example.test'] })).toMatchObject({ total: 5001 });
     expect(previewEmails('broken@ ' + 'a'.repeat(320) + '@example.test', { members: [], emails: [] }).added).toEqual([]);
   });
 
