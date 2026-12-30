@@ -964,7 +964,7 @@ test('6. mixed OpenAI pool with an API key member never secretly falls back to t
     auth: { method: 'apiKey' },
     runtimes: { codex: { baseUrl: 'https://api.openai.com/v1', models: [{ id: CODEX_MODEL, name: CODEX_MODEL }] } },
   } as never);
-  f.config.mutationSecrets.writeKey('work-key', 'codex', 'sk-synthetic-mixed-pool-key');
+  f.config.mutationSecrets.writeKey('work-key', 'codex', 'fake-test-key-mixed-pool');
   await f.config.list();
   await saveApiKeyPoolMembers('openai', [{ connectionId: 'work-key' }], () => {});
 
@@ -1056,7 +1056,7 @@ test('8. deleted API key connection (#26830) refuses bound tasks without primary
     auth: { method: 'apiKey' },
     runtimes: { codex: { baseUrl: 'https://api.openai.com/v1', models: [{ id: CODEX_MODEL, name: CODEX_MODEL }] } },
   } as never);
-  f.config.mutationSecrets.writeKey('merged-key', 'codex', 'sk-synthetic-deleted-key');
+  f.config.mutationSecrets.writeKey('merged-key', 'codex', 'fake-test-key-deleted');
   await f.config.list();
 
   await placeSubscriptionAccount('openai', SECOND, 'merged-key');
@@ -1122,7 +1122,7 @@ test('9. #26606 production group-storage wiring refuses deleted custom providers
     auth: { method: 'apiKey' },
     runtimes: { codex: { baseUrl: 'https://api.openai.com/v1', models: [{ id: CODEX_MODEL, name: CODEX_MODEL }] } },
   } as never);
-  f.config.mutationSecrets.writeKey('gone-custom-26606', 'codex', 'sk-synthetic-gone-custom');
+  f.config.mutationSecrets.writeKey('gone-custom-26606', 'codex', 'fake-test-key-gone-custom');
   await f.config.list();
   await f.createSessionRow('non-group-deleted-provider', 'codex', 'gone-custom-26606', CODEX_MODEL);
   await deleteCustomProvider('gone-custom-26606');
@@ -1217,7 +1217,7 @@ test('9. #26606 production group-storage wiring refuses deleted custom providers
     auth: { method: 'apiKey' },
     runtimes: { codex: { baseUrl: 'https://api.openai.com/v1', models: [{ id: CODEX_MODEL, name: CODEX_MODEL }] } },
   } as never);
-  f.config.mutationSecrets.writeKey('mixed-key-26606', 'codex', 'sk-synthetic-mixed-26606');
+  f.config.mutationSecrets.writeKey('mixed-key-26606', 'codex', 'fake-test-key-mixed-26606');
   await f.config.list();
   await saveApiKeyPoolMembers('openai', [{ connectionId: 'mixed-key-26606' }], () => {});
   await f.registerGroup('openai');
@@ -2029,7 +2029,7 @@ test('13. stale binding left after post-commit clear failure (hold/authority los
       auth: { method: 'apiKey' },
       runtimes: { codex: { baseUrl: 'https://api.openai.com/v1', models: [{ id: CODEX_MODEL, name: CODEX_MODEL }] } },
     } as never);
-    f.config.mutationSecrets.writeKey('single-custom-recovery', 'codex', 'sk-synthetic-single-custom');
+    f.config.mutationSecrets.writeKey('single-custom-recovery', 'codex', 'fake-test-key-single-custom');
     await f.config.list();
 
     await f.createSessionRow('grp-to-non-group', 'codex', 'single-custom-recovery', CODEX_MODEL);
