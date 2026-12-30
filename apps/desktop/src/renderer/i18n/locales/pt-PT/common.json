@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "Ligação estabelecida ao serviço local da Cindy",
     "SERVICE_HISTORY": "A aplicação e os dispositivos remotos partilham as mesmas tarefas. As tarefas em segundo plano continuam quando fecha a aplicação. O histórico anterior é guardado à parte. Para o consultar, desative o serviço de arranque e volte a abrir a Cindy.",
     "SERVICE_UPDATE": "A aplicação e o serviço em segundo plano usam compilações diferentes. Instale a mesma compilação para a mesma região e volte a abrir a Cindy.",
-    "WRITER_RESTART_REQUIRED": "A transferência foi registada. Reinicia o computador uma vez e inicia o serviço em segundo plano do Cindy. Se já reiniciaste, envia o código abaixo ao suporte.",
+    "WRITER_RESTART_REQUIRED": "A mudança já começou. Reinicia este computador uma vez e, depois, abre primeiro o Cindy. A primeira abertura pode demorar um ou dois minutos sem mostrar nenhuma janela. Não voltes a abrir o Cindy enquanto esperas. Se já reiniciaste, envia o código abaixo ao suporte em vez de reiniciares de novo.",
+    "HOST_RESTART_REQUIRED": "O serviço em segundo plano do Cindy não conseguiu iniciar e é preciso reiniciar o computador uma vez. Depois, volta a abrir o Cindy. Se já reiniciaste, envia o código abaixo ao suporte em vez de reiniciares de novo.",
     "WRITER_UPGRADE_REQUIRED": "Atualiza o Cindy e abre-o de novo para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil passou a usar o serviço em segundo plano do Cindy. Fecha a aplicação anterior e abre o cliente atualizado do Cindy.",
     "WRITER_STILL_RUNNING": "Uma versão antiga ou outra instância do Cindy ainda usa este perfil. Fecha-a por completo, incluindo na área de notificação, e tenta novamente.",
@@ -3275,6 +3276,7 @@
         "preview": "Experimentar agora",
         "previewStarting": "A abrir o ecrã de privacidade. Quando o ecrã estiver tapado, prima qualquer tecla para testar o bloqueio.",
         "previewUnavailable": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",
+        "lockerUnavailable": "Não foi possível ativar o ecrã de privacidade porque não foi encontrado nenhum bloqueador de ecrã disponível neste ambiente.",
         "delay": {
           "30": "30 s",
           "60": "1 min",
@@ -6104,6 +6106,16 @@
         "disabled": "LSP desativado — tem efeito nas novas sessões do Agent",
         "toggleFailed": "Falha ao ativar/desativar o LSP"
       }
+    },
+    "hostSwitch": {
+      "title": "Mudar para o serviço em segundo plano do Cindy",
+      "description": "As tarefas são executadas no serviço em segundo plano e continuam depois de saíres do Cindy. A mudança começa na próxima vez que abrires o Cindy. Depois disso, não é possível voltar a uma versão anterior.",
+      "confirmTitle": "Mudar para o serviço em segundo plano do Cindy?",
+      "confirmDescription": "O Cindy reinicia e começa a mudança. Depois, pede-te para reiniciares o computador uma vez. A partir daí, não é possível voltar a uma versão anterior do Cindy. Todas as contas deste computador mudam em conjunto.",
+      "confirmAction": "Ativar e reiniciar o Cindy",
+      "notStarted": "Não foi possível iniciar a mudança da última vez, por isso esta opção foi desativada. Podes continuar a usar o Cindy normalmente ou tentar de novo.",
+      "disabled": "Desativado. Este computador não vai mudar",
+      "failed": "Não foi possível guardar esta definição. Tenta novamente"
     },
     "betaChannel": {
       "title": "Canal beta",

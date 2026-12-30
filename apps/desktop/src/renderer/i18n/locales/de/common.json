@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "Mit dem lokalen Cindy-Dienst verbunden",
     "SERVICE_HISTORY": "Desktop und Ferngeräte teilen sich jetzt dieselben Aufgaben. Hintergrundaufgaben laufen nach dem Beenden der Desktop-App weiter. Ihr bisheriger Verlauf bleibt separat gespeichert. Deaktivieren Sie den Systemstartdienst und öffnen Sie Cindy erneut, um ihn zu sehen.",
     "SERVICE_UPDATE": "Desktop und Hintergrunddienst verwenden unterschiedliche Builds. Installieren Sie für beide denselben Build für dieselbe Region und öffnen Sie Cindy erneut.",
-    "WRITER_RESTART_REQUIRED": "Die Übergabe wurde erfasst. Starte den Computer einmal neu und starte dann den Cindy-Hintergrunddienst. Falls du schon neu gestartet hast, sende den Code unten an den Support.",
+    "WRITER_RESTART_REQUIRED": "Der Wechsel hat begonnen. Starte diesen Computer einmal neu und öffne danach zuerst Cindy. Der erste Start kann ein bis zwei Minuten dauern, ohne dass ein Fenster erscheint. Öffne Cindy in dieser Zeit nicht noch einmal. Falls du schon neu gestartet hast, sende den Code unten an den Support, statt noch einmal neu zu starten.",
+    "HOST_RESTART_REQUIRED": "Der Cindy-Hintergrunddienst konnte nicht starten. Dafür muss der Computer einmal neu gestartet werden. Öffne Cindy danach wieder. Falls du schon neu gestartet hast, sende den Code unten an den Support, statt noch einmal neu zu starten.",
     "WRITER_UPGRADE_REQUIRED": "Aktualisiere Cindy und öffne dieses Profil danach erneut.",
     "HOST_PROFILE_ADOPTED": "Dieses Profil nutzt jetzt den Cindy-Hintergrunddienst. Schließe die ältere App und öffne den aktualisierten Cindy-Client.",
     "WRITER_STILL_RUNNING": "Eine ältere oder weitere Instanz von Cindy nutzt dieses Profil noch. Beende sie vollständig, auch im Infobereich, und versuche es erneut.",
@@ -3227,6 +3228,7 @@
         "preview": "Jetzt ausprobieren",
         "previewStarting": "Der Sichtschutz wird geöffnet. Sobald der Bildschirm verdeckt ist, drücke eine beliebige Taste, um die Sperre zu testen.",
         "previewUnavailable": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar.",
+        "lockerUnavailable": "Der Sichtschutz ist in dieser Umgebung nicht verfügbar, da keine nutzbare Bildschirmsperre gefunden wurde.",
         "delay": {
           "30": "30 s",
           "60": "1 Min.",
@@ -6027,6 +6029,16 @@
         "disabled": "LSP deaktiviert – gilt für neue Sitzungen",
         "toggleFailed": "LSP konnte nicht umgeschaltet werden"
       }
+    },
+    "hostSwitch": {
+      "title": "Zum Cindy-Hintergrunddienst wechseln",
+      "description": "Aufgaben laufen im Hintergrunddienst und werden fortgesetzt, auch wenn du Cindy beendest. Der Wechsel beginnt beim nächsten Start von Cindy. Danach kannst du nicht zu einer älteren Version zurück.",
+      "confirmTitle": "Zum Cindy-Hintergrunddienst wechseln?",
+      "confirmDescription": "Cindy startet neu und beginnt mit dem Wechsel. Danach wirst du gebeten, den Computer einmal neu zu starten. Anschließend kannst du nicht zu einer älteren Cindy-Version zurück. Alle Konten auf diesem Computer wechseln gemeinsam.",
+      "confirmAction": "Aktivieren und Cindy neu starten",
+      "notStarted": "Der Wechsel konnte beim letzten Mal nicht beginnen, daher wurde dies deaktiviert. Du kannst Cindy wie gewohnt nutzen oder es erneut versuchen.",
+      "disabled": "Deaktiviert. Dieser Computer wechselt nicht",
+      "failed": "Diese Einstellung konnte nicht gespeichert werden. Versuche es erneut"
     },
     "betaChannel": {
       "title": "Beta-Kanal",

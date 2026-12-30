@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "Conexión establecida con el servicio local de Cindy",
     "SERVICE_HISTORY": "La aplicación de escritorio y los dispositivos remotos comparten las tareas. Las tareas en segundo plano continúan al cerrar la aplicación. Tu historial anterior se guarda por separado. Para verlo, desactiva el servicio de arranque y vuelve a abrir Cindy.",
     "SERVICE_UPDATE": "El escritorio y el servicio en segundo plano usan compilaciones distintas. Instala la misma compilación para la misma región y vuelve a abrir Cindy.",
-    "WRITER_RESTART_REQUIRED": "Se registró la transferencia. Reinicia el equipo una vez e inicia el servicio en segundo plano de Cindy. Si ya reiniciaste, envía el código de abajo a soporte.",
+    "WRITER_RESTART_REQUIRED": "El cambio ya empezó. Reinicia este equipo una vez y, después, abre primero Cindy. La primera vez puede tardar uno o dos minutos sin mostrar ninguna ventana; no vuelvas a abrirlo mientras tanto. Si ya lo reiniciaste, envía el código de abajo a soporte en lugar de reiniciarlo otra vez.",
+    "HOST_RESTART_REQUIRED": "El servicio en segundo plano de Cindy no pudo iniciarse y hay que reiniciar el equipo una vez. Después, vuelve a abrir Cindy. Si ya lo reiniciaste, envía el código de abajo a soporte en lugar de reiniciarlo otra vez.",
     "WRITER_UPGRADE_REQUIRED": "Actualiza Cindy y ábrelo de nuevo para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil ahora usa el servicio en segundo plano de Cindy. Cierra la aplicación anterior y abre el cliente actualizado de Cindy.",
     "WRITER_STILL_RUNNING": "Otra instancia o una versión anterior de Cindy sigue usando este perfil. Ciérrala por completo, también en la bandeja del sistema, e inténtalo de nuevo.",
@@ -3275,6 +3276,7 @@
         "preview": "Probar ahora",
         "previewStarting": "Abriendo la pantalla de privacidad. Cuando cubra la pantalla, pulsa cualquier tecla para probar el bloqueo.",
         "previewUnavailable": "No se pudo activar la pantalla de privacidad. Es posible que la pantalla de la computadora siga visible.",
+        "lockerUnavailable": "No se pudo activar la pantalla de privacidad porque no se encontró un bloqueador de pantalla disponible en este entorno.",
         "delay": {
           "30": "30 s",
           "60": "1 min",
@@ -6104,6 +6106,16 @@
         "disabled": "LSP deshabilitado: entra en vigor en sesiones nuevas",
         "toggleFailed": "No se pudo alternar LSP"
       }
+    },
+    "hostSwitch": {
+      "title": "Cambiar al servicio en segundo plano de Cindy",
+      "description": "Las tareas se ejecutan en el servicio en segundo plano y continúan aunque cierres Cindy. El cambio empieza la próxima vez que abras Cindy y después no podrás volver a una versión anterior.",
+      "confirmTitle": "¿Cambiar al servicio en segundo plano de Cindy?",
+      "confirmDescription": "Cindy se reinicia y empieza el cambio; después te pedirá reiniciar el equipo una vez. Luego no podrás volver a una versión anterior de Cindy. Todas las cuentas de este equipo cambian a la vez.",
+      "confirmAction": "Activar y reiniciar Cindy",
+      "notStarted": "La última vez no se pudo iniciar el cambio, por lo que se desactivó. Puedes seguir usando Cindy con normalidad o intentarlo de nuevo.",
+      "disabled": "Desactivado. Este equipo no cambiará",
+      "failed": "No se pudo guardar este ajuste. Inténtalo de nuevo"
     },
     "betaChannel": {
       "title": "Canal beta",

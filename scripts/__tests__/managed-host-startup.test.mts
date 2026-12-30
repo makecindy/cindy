@@ -414,7 +414,9 @@ test('verify-startup.mts 对篡改的 macOS 带 Host 包与不一致 build-info 
     migrationFiles: [],
     files,
     signing: { mode: 'developer-id+notarized' },
+    managedHost: true,
     awaitingStartup: true,
+    managedHost: true,
   });
   fs.writeFileSync(buildInfoPath, JSON.stringify(pending, null, 2) + '\n');
 
