@@ -9,8 +9,8 @@ import { join, dirname } from 'node:path';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
 import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
 import {
-  hasCustomVersionHandoverBlocker,
-  rollbackUnadoptedCustomVersionHandover,
+  inspectCustomVersionHandoverState,
+  prepareCustomVersionForHandover,
 } from './profileHandoverCustomVersion.js';
 import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
 import {
@@ -564,22 +564,12 @@ export async function managedRoute(input: Installation, result?: string, diagnos
     return 'coordinate';
   }
   if (result) throw recoveryFailure('VERIFY');
-  if (hasCustomVersionHandoverBlocker(source, input.platform)) {
-    if (!present(file)) return 'legacy';
-    rollbackUnadoptedCustomVersionHandover({
-      input,
-      source,
-      target,
-      file,
-      paths,
-      acquireManagedLock,
-      readManagedReceipt,
-      checkpointPath,
-      loadCheckpoint,
-    });
-    return 'legacy';
+  if (!present(file)) {
+    const customVersion = inspectCustomVersionHandoverState(source, input.platform);
+    if (customVersion === 'defer' || customVersion === 'refuse') return 'legacy';
+    return 'retire';
   }
-  return present(file) ? 'coordinate' : 'retire';
+  return 'coordinate';
 }
 
 function bundle(resources: string, input: Installation) {
@@ -621,7 +611,8 @@ let retirement: { input: Installation; resources: string; scope: string; owner?:
 export function hasManagedRetirement() { return !!retirement; }
 export function requestManagedRetirement(owner: Owner) {
   if (!retirement || retirement.owner || !owner.dataOwnerId?.trim() || !Number.isSafeInteger(owner.generation)) return false;
-  if (hasCustomVersionHandoverBlocker(retirement.input.source, retirement.input.platform)) {
+  const customVersion = inspectCustomVersionHandoverState(retirement.input.source, retirement.input.platform);
+  if (customVersion === 'defer' || customVersion === 'refuse') {
     retirement = undefined;
     return false;
   }
@@ -631,13 +622,13 @@ export function requestManagedRetirement(owner: Owner) {
 export function pendingManagedRetirement(profile: string, owner: Owner) {
   if (!retirement?.owner || retirement.owner.dataOwnerId !== owner.dataOwnerId || retirement.owner.generation !== owner.generation) return;
   const { input, resources, scope, check } = retirement;
-  if (hasCustomVersionHandoverBlocker(input.source, input.platform)) {
-    retirement = undefined;
-    return;
-  }
   check();
   const checkProfile = () => requireMatch(physical(verifiedSource(profile, input.source, input.platform)) === scope);
   checkProfile();
+  if (!prepareCustomVersionForHandover(input.source, input.platform)) {
+    retirement = undefined;
+    return;
+  }
   return async () => {
     check();
     checkProfile();

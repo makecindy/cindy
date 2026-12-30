@@ -1,164 +1,402 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
-  chmodSync,
+  existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
-  acquireHostAdmission,
-  AdmissionError,
-  WRITER_ADMISSION_LEDGER_FILE,
+  enterLegacyWriter,
+  isHostProfileAdopted,
 } from '@cindy/maker-core/handover-gate';
+import { retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
+import { linuxCutoverPaths } from '../../../desktop/src/main/linuxCutoverBinding.js';
 import {
-  cutoverScope,
-  publishWindowsTransportClose,
-  retirementFileIdentity,
-} from '../../../desktop/src/main/host-cutover-launch.js';
-import {
-  linuxCutoverPaths,
-  linuxDesktopTarget,
-  publishLinuxRetirement,
-  readLinuxCutover,
-} from '../../../desktop/src/main/linuxCutoverBinding.js';
-import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
+  inspectCustomVersionHandoverState,
+  prepareCustomVersionForHandover,
+} from '../../../desktop/src/main/profileHandoverCustomVersion.js';
 import { managedRoute } from '../../../desktop/src/main/profileHandoverLauncher.js';
-import { recoveryStage } from '../../../desktop/src/main/profileHandoverRecovery.js';
-import { sharedProfileFingerprint } from './retirement-coordinator.js';
+import { admitHostProfile } from './handover-admission.js';
+import { importLinuxProfileOnce } from './linux-profile-import.js';
+import { openRebootWitness } from './reboot-witness.js';
+import { prepareRetirementCutover } from './retirement-coordinator.js';
 
-function createTempProfile(t: test.TestContext, platform: 'darwin' | 'win32' | 'linux') {
-  const appData = realpathSync.native(mkdtempSync(join(tmpdir(), 'cutover-custom-ver-')));
-  const region = platform === 'linux' ? 'cn' : 'global';
-  const paths = linuxCutoverPaths(appData, region);
-  const { source } = paths;
-  const registry = join(source, '.dev-instances');
-  mkdirSync(registry, { recursive: true, mode: 0o700 });
-  t.after(() => {
-    if (platform === 'linux') {
-      try { chmodSync(registry, 0o700); } catch {}
-    }
-    rmSync(appData, { recursive: true, force: true });
-  });
-  return {
+const MACHINE = 'a'.repeat(64);
+const bootId = (platform: NodeJS.Platform) =>
+  platform === 'win32' ? `win32:v2:${randomUUID()}` : `${platform}:${randomUUID()}`;
+
+function createFixture(t: test.TestContext, platform: NodeJS.Platform = process.platform) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), `cindy-custom-cutover-${platform}-`)));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const appData = join(root, 'appData');
+  const drizzle = join(root, 'drizzle');
+  mkdirSync(appData, { recursive: true, mode: 0o700 });
+  mkdirSync(drizzle, { recursive: true, mode: 0o700 });
+  writeFileSync(join(drizzle, '0000_base.sql'), 'CREATE TABLE sample(id TEXT);\n');
+  const paths = linuxCutoverPaths(appData, 'global');
+  mkdirSync(paths.source, { recursive: true, mode: 0o700 });
+  mkdirSync(join(paths.source, '.dev-instances'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(paths.source, 'settings.json'), '{"theme":"dark"}\n');
+  const install = {
+    platform,
+    version: '1.0.0',
+    region: 'global' as const,
     appData,
-    paths,
-    source,
-    target: platform === 'linux' ? paths.target : source,
-    receiptFile: join(source, 'handover-reboot.sqlite'),
-    input: { platform: platform as NodeJS.Platform, version: '1.2.3', region, appData, source } as const,
+    source: paths.source,
   };
+  return { root, appData, drizzle, paths, source: paths.source, target: paths.target, install };
 }
 
-function writeDarwinReceipt(source: string, boot: string) {
-  const file = join(source, 'handover-reboot.sqlite');
-  const id = randomBytes(24).toString('hex');
-  writeFileSync(file, '', { mode: 0o600 });
-  const db = new DatabaseSync(file);
-  try {
-    db.exec('PRAGMA journal_mode=PERSIST; CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
-    db.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)').run(
-      id, boot, cutoverScope(source), retirementFileIdentity(file, 1n, false), 'test-owner', 1,
-    );
-    db.exec('CREATE TABLE IF NOT EXISTS clean_exit(id INTEGER PRIMARY KEY CHECK(id=1), boot TEXT, receipt TEXT, ledger TEXT, fingerprint TEXT, cohort TEXT, close_id TEXT, revision TEXT)');
-  } finally {
-    db.close();
-  }
-  return { file, id };
-}
-
-test('custom-version profiles stay legacy before handover and recover unadopted receipts under slow-fs across macOS, Windows, and Linux', async t => {
-  const darwinBoot = process.platform === 'darwin'
-    ? (await readSchemaMigrationBootIdentity())!
-    : `darwin:${randomUUID()}`;
-
-  {
-    const mac = createTempProfile(t, 'darwin');
-    mkdirSync(join(mac.source, 'cindy-versions'), { recursive: true });
-    writeFileSync(join(mac.source, 'cindy-versions', 'selected.json'), '{"id":"original"}');
-    await assert.rejects(sharedProfileFingerprint(mac.source), { code: 'HANDOVER_UNVERIFIED' });
-    assert.equal(await managedRoute(mac.input), 'legacy');
-    assert.equal(lstatSync(mac.receiptFile, { throwIfNoEntry: false }), undefined);
-
-    writeDarwinReceipt(mac.source, darwinBoot);
-    assert.equal(await managedRoute(mac.input), 'legacy');
-    assert.equal(lstatSync(mac.receiptFile, { throwIfNoEntry: false }), undefined);
-    assert.equal(lstatSync(`${mac.receiptFile}-journal`, { throwIfNoEntry: false }), undefined);
-  }
-
-  {
-    const win = createTempProfile(t, 'win32');
-    const winBoot = `win32:${randomUUID()}`;
-    mkdirSync(join(win.source, 'cindy-versions', 'versions'), { recursive: true });
-    assert.equal(await managedRoute(win.input), 'legacy');
-    publishWindowsTransportClose(win.source, winBoot, 'test-owner', 1, () => {});
-    assert.equal(await managedRoute(win.input), 'legacy');
-    assert.equal(lstatSync(win.receiptFile, { throwIfNoEntry: false }), undefined);
-
-    publishWindowsTransportClose(win.source, winBoot, 'test-owner', 2, () => {});
-    const lease = await acquireHostAdmission(win.source, {
-      async verifyRetirement() {},
-      async fenceDatabases() {},
-    }, true);
-    lease.release();
-    assert.equal(await managedRoute(win.input), 'coordinate');
-    assert.equal(lstatSync(win.receiptFile, { throwIfNoEntry: false })?.isFile(), true);
-  }
-
+function seedCustomVersionBundle(source: string, versionId: string) {
+  const versionDir = join(source, 'cindy-versions', 'versions', versionId);
+  const frameworks = join(versionDir, 'runtime', 'Cindy.app', 'Contents', 'Frameworks');
+  mkdirSync(join(frameworks, 'A'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(frameworks, 'A', 'ElectronFramework'), 'binary-fixture');
   if (process.platform !== 'win32') {
-    const lin = createTempProfile(t, 'linux');
-    const linBoot = `linux:${randomUUID()}`;
-    mkdirSync(join(lin.source, 'cindy-versions', 'launches'), { recursive: true });
-    writeFileSync(join(lin.source, 'cindy-versions', 'launches', `${randomUUID()}.json`), '{}');
-    await assert.rejects(sharedProfileFingerprint(lin.source), { code: 'HANDOVER_UNVERIFIED' });
-    assert.equal(await managedRoute(lin.input), 'legacy');
-
-    publishLinuxRetirement(lin.paths, lin.source, linBoot, 'test-owner', 1);
-    const receipt = readLinuxCutover(lin.paths);
-    const cpDigest = createHash('sha256').update(JSON.stringify([receipt.id])).digest('hex');
-    const cpPath = join(lin.appData, `.cindy-handover-cn-${cpDigest}.json`);
-    writeFileSync(cpPath, JSON.stringify({
-      id: receipt.id, boot: receipt.boot, owner: receipt.owner, generation: receipt.generation,
-      binding: 'b'.repeat(64), fingerprint: null, started: true,
-    }), { mode: 0o600 });
-    const lockDb = new DatabaseSync(join(lin.paths.target, 'cindy-host-service.lock.db'));
-    lockDb.exec('CREATE TABLE IF NOT EXISTS ownership_lock(id INTEGER PRIMARY KEY CHECK(id=1))');
-    lockDb.close();
-
-    assert.equal(await managedRoute(lin.input), 'legacy');
-    assert.equal(lstatSync(lin.paths.receipt, { throwIfNoEntry: false }), undefined);
-    assert.equal(lstatSync(cpPath, { throwIfNoEntry: false }), undefined);
-    assert.equal(linuxDesktopTarget(lin.paths, lin.source), undefined);
-
-    const linDirty = createTempProfile(t, 'linux');
-    mkdirSync(join(linDirty.source, 'cindy-versions', 'versions'), { recursive: true });
-    publishLinuxRetirement(linDirty.paths, linDirty.source, linBoot, 'test-owner', 1);
-    writeFileSync(join(linDirty.paths.target, 'cindy-account.db'), 'host-data');
-    const err = await managedRoute(linDirty.input).catch(e => e);
-    assert.ok(err instanceof AdmissionError);
-    assert.equal(recoveryStage(err), 'VERIFY');
-    assert.equal(lstatSync(linDirty.paths.receipt, { throwIfNoEntry: false })?.isDirectory(), true);
+    symlinkSync('A', join(frameworks, 'Current'));
   }
+  const versionJson = JSON.stringify({ protocol: 1, id: versionId, title: 'Custom Build' }) + '\n';
+  writeFileSync(join(versionDir, 'version.json'), versionJson);
+  const originalJson = JSON.stringify({
+    protocol: 1,
+    executable: '/Applications/Cindy.app/Contents/MacOS/Cindy',
+    resources: '/Applications/Cindy.app/Contents/Resources',
+    appPath: '/Applications/Cindy.app/Contents/Resources/app.asar',
+    profile: { userData: source, appName: 'Cindy', region: 'global', passive: false },
+  }) + '\n';
+  writeFileSync(join(source, 'cindy-versions', 'original.json'), originalJson);
+  return { versionDir, frameworks, versionJson, originalJson };
+}
 
-  {
-    const pending = createTempProfile(t, 'darwin');
-    mkdirSync(join(pending.source, 'cindy-versions', 'versions'), { recursive: true });
-    writeDarwinReceipt(pending.source, darwinBoot);
-    const db = new DatabaseSync(join(pending.source, WRITER_ADMISSION_LEDGER_FILE));
+const retiredBarrier = {
+  assertCurrent() {},
+  writers: async () => ({ complete: true, pids: [] as number[] }),
+  observedTreeExited: async () => false,
+  assertRebootWindowCovered() {},
+  transports: async () => ({
+    telegram: 'closed' as const,
+    discord: 'closed' as const,
+    feishu: 'closed' as const,
+  }),
+};
+
+async function runSameDirCutover(
+  source: string,
+  drizzle: string,
+  platform: 'darwin' | 'win32',
+  boot1: string,
+  boot2: string,
+) {
+  const witness = openRebootWitness(source);
+  try {
+    const preflight = await prepareRetirementCutover({
+      target: source,
+      barrier: retiredBarrier,
+      witness,
+      readBoot: async () => ({ machine: MACHINE, boot: boot1 }),
+    });
+    await assert.rejects(preflight.verifyRetirement(source), { code: 'WRITER_RESTART_REQUIRED' });
+    const witnessAfterPreflight = witness.read();
+    assert.ok(witnessAfterPreflight);
+    assert.equal(witnessAfterPreflight.boot, boot1);
+
+    const afterReboot = await prepareRetirementCutover({
+      target: source,
+      barrier: retiredBarrier,
+      witness,
+      readBoot: async () => ({ machine: MACHINE, boot: boot2 }),
+    });
+    const adopted = await admitHostProfile(source, drizzle, afterReboot);
     try {
-      db.exec('CREATE TABLE handover(minimum INTEGER NOT NULL, state TEXT NOT NULL, profile TEXT NOT NULL)');
-      db.prepare("INSERT INTO handover VALUES(1, 'pending', ?)").run(pending.source);
+      assert.equal(isHostProfileAdopted(source), true);
+      assert.equal(adopted.admission?.profile, source);
+      const shutdownFingerprint = await afterReboot.rememberShutdown();
+
+      const cleanReopen = await prepareRetirementCutover({
+        target: source,
+        barrier: retiredBarrier,
+        witness,
+        readBoot: async () => ({ machine: MACHINE, boot: boot2 }),
+        cleanRestart: fp => fp === shutdownFingerprint,
+      });
+      await cleanReopen.verifyRetirement(source);
+      return { platform, shutdownFingerprint };
     } finally {
-      db.close();
+      adopted.release();
     }
-    assert.equal(await managedRoute(pending.input), 'coordinate');
-    assert.equal(lstatSync(pending.receiptFile, { throwIfNoEntry: false })?.isFile(), true);
+  } finally {
+    witness.close();
   }
+}
+
+test('selected custom version resets selection to original, preserves bundle files with nested symlinks, completes Host cutover, and blocks Host-less legacy launch', async t => {
+  if (process.platform === 'linux') return;
+  const platform = process.platform === 'win32' ? 'win32' : 'darwin';
+  const f = createFixture(t, platform);
+  const versionId = randomUUID();
+  const seeded = seedCustomVersionBundle(f.source, versionId);
+  writeFileSync(join(f.source, 'cindy-versions', 'selected.json'), JSON.stringify({ id: versionId }) + '\n');
+  mkdirSync(join(f.source, 'cindy-versions', 'launches'), { recursive: true, mode: 0o700 });
+  const completedLaunch = join(f.source, 'cindy-versions', 'launches', `${randomUUID()}.json`);
+  writeFileSync(completedLaunch, JSON.stringify({ state: 'ready', parentPid: 999_999 }) + '\n');
+
+  assert.equal(inspectCustomVersionHandoverState(f.source, platform), 'reset-selection');
+  assert.equal(await managedRoute(f.install), 'retire');
+  assert.equal(existsSync(join(f.source, 'handover-reboot.sqlite')), false);
+
+  assert.equal(prepareCustomVersionForHandover(f.source, platform), true);
+  assert.deepEqual(JSON.parse(readFileSync(join(f.source, 'cindy-versions', 'selected.json'), 'utf8')), {
+    id: 'original',
+  });
+  assert.equal(readFileSync(join(seeded.versionDir, 'version.json'), 'utf8'), seeded.versionJson);
+  assert.equal(readFileSync(join(f.source, 'cindy-versions', 'original.json'), 'utf8'), seeded.originalJson);
+  if (process.platform !== 'win32') {
+    assert.equal(readlinkSync(join(seeded.frameworks, 'Current')), 'A');
+  }
+
+  const boot1 = bootId(platform);
+  const boot2 = bootId(platform);
+  await retireDesktopTransports(
+    f.source,
+    () => ({ dataOwnerId: 'owner-1', generation: 1 }),
+    () => true,
+    async () => {},
+    undefined,
+    true,
+  );
+  assert.equal(existsSync(join(f.source, 'handover-reboot.sqlite')), true);
+  assert.equal(await managedRoute(f.install), 'coordinate');
+
+  await runSameDirCutover(f.source, f.drizzle, platform, boot1, boot2);
+
+  assert.deepEqual(JSON.parse(readFileSync(join(f.source, 'cindy-versions', 'selected.json'), 'utf8')), {
+    id: 'original',
+  });
+  assert.equal(readFileSync(join(seeded.versionDir, 'version.json'), 'utf8'), seeded.versionJson);
+  assert.equal(readFileSync(join(seeded.frameworks, 'A', 'ElectronFramework'), 'utf8'), 'binary-fixture');
+  if (process.platform !== 'win32') {
+    assert.equal(readlinkSync(join(seeded.frameworks, 'Current')), 'A');
+  }
+  assert.throws(() => enterLegacyWriter(f.source), { code: 'HOST_PROFILE_ADOPTED' });
+});
+
+test('old versions directory without selected.json and selected missing version both cut over cleanly while preserving files', async t => {
+  if (process.platform === 'linux') return;
+  const platform = process.platform === 'win32' ? 'win32' : 'darwin';
+
+  const oldOnly = createFixture(t, platform);
+  const oldId = randomUUID();
+  const oldSeeded = seedCustomVersionBundle(oldOnly.source, oldId);
+  assert.equal(inspectCustomVersionHandoverState(oldOnly.source, platform), 'allow');
+  assert.equal(await managedRoute(oldOnly.install), 'retire');
+  assert.equal(prepareCustomVersionForHandover(oldOnly.source, platform), true);
+  assert.equal(existsSync(join(oldOnly.source, 'cindy-versions', 'selected.json')), false);
+  await runSameDirCutover(oldOnly.source, oldOnly.drizzle, platform, bootId(platform), bootId(platform));
+  assert.equal(readFileSync(join(oldSeeded.versionDir, 'version.json'), 'utf8'), oldSeeded.versionJson);
+
+  const missingTarget = createFixture(t, platform);
+  mkdirSync(join(missingTarget.source, 'cindy-versions'), { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(missingTarget.source, 'cindy-versions', 'selected.json'),
+    JSON.stringify({ id: randomUUID() }) + '\n',
+  );
+  assert.equal(inspectCustomVersionHandoverState(missingTarget.source, platform), 'reset-selection');
+  assert.equal(await managedRoute(missingTarget.install), 'retire');
+  assert.equal(prepareCustomVersionForHandover(missingTarget.source, platform), true);
+  assert.deepEqual(JSON.parse(readFileSync(join(missingTarget.source, 'cindy-versions', 'selected.json'), 'utf8')), {
+    id: 'original',
+  });
+  await runSameDirCutover(missingTarget.source, missingTarget.drizzle, platform, bootId(platform), bootId(platform));
+});
+
+test('power cut mid-handover with custom versions resumes cleanly on reopen before preflight, after preflight witness, and after adoption crash', async t => {
+  if (process.platform === 'linux') return;
+  const platform = process.platform === 'win32' ? 'win32' : 'darwin';
+  const f = createFixture(t, platform);
+  const versionId = randomUUID();
+  const seeded = seedCustomVersionBundle(f.source, versionId);
+  writeFileSync(join(f.source, 'cindy-versions', 'selected.json'), JSON.stringify({ id: versionId }) + '\n');
+
+  assert.equal(prepareCustomVersionForHandover(f.source, platform), true);
+  const boot1 = bootId(platform);
+  const boot2 = bootId(platform);
+  const boot3 = bootId(platform);
+  await retireDesktopTransports(
+    f.source,
+    () => ({ dataOwnerId: 'owner-crash', generation: 2 }),
+    () => true,
+    async () => {},
+    undefined,
+    true,
+  );
+
+  assert.equal(await managedRoute(f.install), 'coordinate');
+  const witness = openRebootWitness(f.source);
+  try {
+    const preflight = await prepareRetirementCutover({
+      target: f.source,
+      barrier: retiredBarrier,
+      witness,
+      readBoot: async () => ({ machine: MACHINE, boot: boot1 }),
+    });
+    await assert.rejects(preflight.verifyRetirement(f.source), { code: 'WRITER_RESTART_REQUIRED' });
+    const savedWitness = witness.read();
+    assert.ok(savedWitness);
+
+    assert.equal(await managedRoute(f.install), 'coordinate');
+    const sameBootRetry = await prepareRetirementCutover({
+      target: f.source,
+      barrier: retiredBarrier,
+      witness,
+      readBoot: async () => ({ machine: MACHINE, boot: boot1 }),
+    });
+    await assert.rejects(sameBootRetry.verifyRetirement(f.source), { code: 'WRITER_RESTART_REQUIRED' });
+    assert.equal(witness.read()?.fingerprint, savedWitness.fingerprint);
+
+    const afterReboot = await prepareRetirementCutover({
+      target: f.source,
+      barrier: retiredBarrier,
+      witness,
+      readBoot: async () => ({ machine: MACHINE, boot: boot2 }),
+    });
+    const adopted = await admitHostProfile(f.source, f.drizzle, afterReboot);
+    try {
+      assert.equal(isHostProfileAdopted(f.source), true);
+    } finally {
+      adopted.release();
+    }
+
+    const crashRecoveryBeforeReboot = await prepareRetirementCutover({
+      target: f.source,
+      barrier: retiredBarrier,
+      witness,
+      readBoot: async () => ({ machine: MACHINE, boot: boot2 }),
+      cleanRestart: () => false,
+    });
+    await assert.rejects(crashRecoveryBeforeReboot.verifyRetirement(f.source), { code: 'WRITER_RESTART_REQUIRED' });
+
+    const crashRecoveryAfterReboot = await prepareRetirementCutover({
+      target: f.source,
+      barrier: retiredBarrier,
+      witness,
+      readBoot: async () => ({ machine: MACHINE, boot: boot3 }),
+      cleanRestart: () => false,
+    });
+    await crashRecoveryAfterReboot.verifyRetirement(f.source);
+    assert.equal(readFileSync(join(seeded.versionDir, 'version.json'), 'utf8'), seeded.versionJson);
+  } finally {
+    witness.close();
+  }
+});
+
+test('Linux profile import preserves cindy-versions untouched in source without copying nested bundles to target', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const f = createFixture(t, 'linux');
+  const versionId = randomUUID();
+  const seeded = seedCustomVersionBundle(f.source, versionId);
+  writeFileSync(join(f.source, 'cindy-versions', 'selected.json'), JSON.stringify({ id: versionId }) + '\n');
+  mkdirSync(f.target, { recursive: true, mode: 0o700 });
+
+  assert.equal(prepareCustomVersionForHandover(f.source, 'linux'), true);
+  const imported = await importLinuxProfileOnce(f.source, f.target, () => {});
+  imported.finish();
+  assert.equal(existsSync(join(f.target, 'settings.json')), true);
+  assert.equal(existsSync(join(f.target, 'cindy-versions')), false);
+  assert.equal(existsSync(join(f.source, 'cindy-versions', 'versions', versionId, 'version.json')), true);
+  assert.equal(readlinkSync(join(seeded.frameworks, 'Current')), 'A');
+  assert.deepEqual(JSON.parse(readFileSync(join(f.source, 'cindy-versions', 'selected.json'), 'utf8')), {
+    id: 'original',
+  });
+});
+
+test('retirement coordinator still rejects tampered symlinks and hardlinks inside cindy-versions', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const cases: Array<{ name: string; tamper: (root: string) => void }> = [
+    {
+      name: 'symlinked cindy-versions root',
+      tamper: root => {
+        const outside = mkdtempSync(join(tmpdir(), 'cindy-outside-'));
+        t.after(() => rmSync(outside, { recursive: true, force: true }));
+        symlinkSync(outside, join(root, 'cindy-versions'));
+      },
+    },
+    {
+      name: 'symlinked versions directory',
+      tamper: root => {
+        const outside = mkdtempSync(join(tmpdir(), 'cindy-outside-'));
+        t.after(() => rmSync(outside, { recursive: true, force: true }));
+        mkdirSync(join(root, 'cindy-versions'), { recursive: true });
+        symlinkSync(outside, join(root, 'cindy-versions', 'versions'));
+      },
+    },
+    {
+      name: 'symlinked runtime inside version directory',
+      tamper: root => {
+        const outside = mkdtempSync(join(tmpdir(), 'cindy-outside-'));
+        t.after(() => rmSync(outside, { recursive: true, force: true }));
+        const vdir = join(root, 'cindy-versions', 'versions', randomUUID());
+        mkdirSync(vdir, { recursive: true });
+        symlinkSync(outside, join(vdir, 'runtime'));
+      },
+    },
+    {
+      name: 'hardlinked selected.json',
+      tamper: root => {
+        mkdirSync(join(root, 'cindy-versions'), { recursive: true });
+        const decoy = join(root, 'decoy.json');
+        writeFileSync(decoy, '{"id":"original"}\n');
+        linkSync(decoy, join(root, 'cindy-versions', 'selected.json'));
+      },
+    },
+    {
+      name: 'hardlinked launches record',
+      tamper: root => {
+        mkdirSync(join(root, 'cindy-versions', 'launches'), { recursive: true });
+        const decoy = join(root, 'decoy-launch.json');
+        writeFileSync(decoy, '{}');
+        linkSync(decoy, join(root, 'cindy-versions', 'launches', `${randomUUID()}.json`));
+      },
+    },
+    {
+      name: 'hardlinked pending.json',
+      tamper: root => {
+        mkdirSync(join(root, 'cindy-versions'), { recursive: true });
+        const decoy = join(root, 'decoy-pending.json');
+        writeFileSync(decoy, '{}');
+        linkSync(decoy, join(root, 'cindy-versions', 'pending.json'));
+      },
+    },
+  ];
+
+  for (const scenario of cases) {
+    const f = createFixture(t, 'darwin');
+    scenario.tamper(f.source);
+    assert.equal(inspectCustomVersionHandoverState(f.source, 'darwin'), 'refuse', scenario.name);
+    const witness = openRebootWitness(f.source);
+    try {
+      const cutover = await prepareRetirementCutover({
+        target: f.source,
+        barrier: retiredBarrier,
+        witness,
+        readBoot: async () => ({ machine: MACHINE, boot: bootId('darwin') }),
+      });
+      await assert.rejects(cutover.verifyRetirement(f.source), { code: 'HANDOVER_UNVERIFIED' }, scenario.name);
+    } finally {
+      witness.close();
+    }
+  }
+  assert.equal(lstatSync(tmpdir()).isDirectory(), true);
 });

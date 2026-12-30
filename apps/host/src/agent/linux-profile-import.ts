@@ -13,7 +13,7 @@ import {
 const run = promisify(execFile);
 const sourceTransient = new Set(['.dev-instances', 'SingletonLock', 'SingletonCookie', 'SingletonSocket',
   'DevToolsActivePort', 'host-endpoint.json', WRITER_ADMISSION_LEDGER_FILE, 'handover-reboot.sqlite',
-  'cindy-host-service.lock.db', 'dev-single-instance-lock']);
+  'cindy-host-service.lock.db', 'dev-single-instance-lock', 'cindy-versions']);
 const marker = '.host-profile-import';
 
 function refuse(): never { throw new AdmissionError('HANDOVER_UNVERIFIED'); }

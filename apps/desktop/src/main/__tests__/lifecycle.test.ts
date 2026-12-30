@@ -247,7 +247,7 @@ describe('runQuitDisposers', () => {
       const deps = {
         onQuit, resolveBusinessUserDataDir, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
         hasManagedRetirement: () => mode !== 'legacy' && mode !== 'routines' && mode !== 'custom-version',
-        hasCustomVersionHandoverBlocker: () => mode === 'custom-version',
+        prepareCustomVersionForHandover: () => mode !== 'custom-version',
         routineHandover: { blocked: async () => mode === 'routines' },
         process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
         app: { isPackaged: true, getPath: () => watchdogTmpDir },

@@ -1,36 +1,58 @@
-import { lstatSync, readdirSync, realpathSync, unlinkSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+} from 'node:fs';
 import { join } from 'node:path';
-import {
-  AdmissionError,
-  withUnadoptedProfile,
-  WRITER_ADMISSION_LEDGER_FILE,
-} from '@cindy/maker-core/handover-gate';
-import { isSqliteLockContention } from '@cindy/maker-core/runtime-owner-lock';
-import { CLIENT_REGISTRY_DIRECTORY, retirementFileIdentity } from './host-cutover-launch.js';
-import {
-  ownedDirectory,
-  readLinuxCutover,
-  withdrawLinuxCutover,
-  type LinuxPaths,
-} from './linuxCutoverBinding.js';
-import {
-  assertHandoverReceiptHasNoCleanExitRows,
-  withServiceLeaseExclusiveCheck,
-} from './localDb/handoverUnadoptedSqliteProbe.js';
-import { recoveryFailure } from './profileHandoverRecovery.js';
+import { renameSyncWithRetry, stageExclusiveFileSync } from './utils/atomicWriteFile.js';
 import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 
 const physicalPathIo = { lstatSync, realpathSync };
+const VERSION_ID = /^[a-f0-9-]{36}$/i;
 const LAUNCH_RECORD_FILE = /^[a-f0-9-]{36}\.json$/i;
-const HOST_RUNTIME_LEASE_FILE = /^cindy-host-runtime-.+\.lock\.db(?:-(?:wal|shm|journal))?$/;
-const ADOPTION_MARKER_TEMP_FILE = /^\.writer-admission\.adopted\.json\.\d+-[0-9a-f]{16}\.tmp$/;
-const HOST_SERVICE_LOCK_FILE = 'cindy-host-service.lock.db';
+const MAX_VERSION_JSON_BYTES = 256n * 1024n;
+
+export type CustomVersionHandoverState = 'allow' | 'reset-selection' | 'defer' | 'refuse';
+
+export interface CustomVersionInspectionOptions {
+  readonly isPidAlive?: (pid: number) => boolean;
+  readonly currentPid?: number;
+}
+
+function defaultPidAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code !== 'ESRCH';
+  }
+}
+
+function isPositivePid(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function isDisappearedError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
 
 function presentStat(filePath: string) {
   return lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
 }
 
-function verifyPhysicalEntry(targetPath: string, kind: 'file' | 'directory', platform: NodeJS.Platform): string | null {
+function verifyPhysicalEntry(
+  targetPath: string,
+  kind: 'file' | 'directory',
+  platform: NodeJS.Platform,
+): string | null {
   try {
     return resolveVerifiedWindowsPhysicalPath(physicalPathIo, targetPath, { kind, platform }).canonical;
   } catch {
@@ -38,248 +60,260 @@ function verifyPhysicalEntry(targetPath: string, kind: 'file' | 'directory', pla
   }
 }
 
-function readLaunchRecordNamesTolerantOfVanishedDirectory(launchesDir: string): string[] {
+function safeReaddir(directory: string): string[] | null {
   try {
-    return readdirSync(launchesDir);
+    return readdirSync(directory).sort();
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    if (isDisappearedError(error)) return null;
     throw error;
   }
 }
 
-export function hasCustomVersionHandoverBlocker(source: string, platform: NodeJS.Platform = process.platform): boolean {
+function readSmallRegularJson(
+  filePath: string,
+  platform: NodeJS.Platform,
+): { status: 'missing' } | { status: 'invalid' } | { status: 'malformed' } | { status: 'ok'; value: Record<string, unknown> } {
+  const stat = presentStat(filePath);
+  if (!stat) return { status: 'missing' };
+  if (!stat.isFile() || stat.nlink !== 1n || stat.size > MAX_VERSION_JSON_BYTES || !verifyPhysicalEntry(filePath, 'file', platform)) {
+    return { status: 'invalid' };
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (isDisappearedError(error)) return { status: 'missing' };
+    return { status: 'invalid' };
+  }
+  if (Buffer.byteLength(raw, 'utf8') > Number(MAX_VERSION_JSON_BYTES)) {
+    return { status: 'invalid' };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { status: 'malformed' };
+    }
+    return { status: 'ok', value: parsed as Record<string, unknown> };
+  } catch {
+    return { status: 'malformed' };
+  }
+}
+
+function validateRegularTree(directory: string, platform: NodeJS.Platform): boolean {
+  const entries = safeReaddir(directory);
+  if (entries === null) return true;
+  for (const name of entries) {
+    const childPath = join(directory, name);
+    const stat = presentStat(childPath);
+    if (!stat) continue;
+    if (stat.isFile()) {
+      if (stat.nlink !== 1n || !verifyPhysicalEntry(childPath, 'file', platform)) return false;
+      continue;
+    }
+    if (!stat.isDirectory() || !verifyPhysicalEntry(childPath, 'directory', platform)) return false;
+    if (!validateRegularTree(childPath, platform)) return false;
+  }
+  return true;
+}
+
+function validateVersionsDirectory(versionsDir: string, platform: NodeJS.Platform): boolean {
+  if (!verifyPhysicalEntry(versionsDir, 'directory', platform)) return false;
+  const versions = safeReaddir(versionsDir);
+  if (versions === null) return true;
+  for (const versionName of versions) {
+    const versionPath = join(versionsDir, versionName);
+    const versionStat = presentStat(versionPath);
+    if (!versionStat) continue;
+    if (versionStat.isFile()) {
+      if (versionStat.nlink !== 1n || !verifyPhysicalEntry(versionPath, 'file', platform)) return false;
+      continue;
+    }
+    if (!versionStat.isDirectory() || !verifyPhysicalEntry(versionPath, 'directory', platform)) return false;
+    const entries = safeReaddir(versionPath);
+    if (entries === null) continue;
+    for (const entryName of entries) {
+      const entryPath = join(versionPath, entryName);
+      const entryStat = presentStat(entryPath);
+      if (!entryStat) continue;
+      if (entryStat.isFile()) {
+        if (entryStat.nlink !== 1n || !verifyPhysicalEntry(entryPath, 'file', platform)) return false;
+        continue;
+      }
+      if (!entryStat.isDirectory() || !verifyPhysicalEntry(entryPath, 'directory', platform)) return false;
+      if (entryName !== 'runtime' && !validateRegularTree(entryPath, platform)) return false;
+    }
+  }
+  return true;
+}
+
+function hasLiveLaunchProcess(
+  launch: Record<string, unknown>,
+  isPidAlive: (pid: number) => boolean,
+): boolean {
+  if (launch.state !== 'pending' && launch.state !== 'starting') return false;
+  for (const field of ['parentPid', 'helperPid', 'claimedPid'] as const) {
+    const pid = launch[field];
+    if (isPositivePid(pid) && isPidAlive(pid)) return true;
+  }
+  return false;
+}
+
+function syncPosixDirectory(directory: string, platform: NodeJS.Platform): void {
+  if (platform === 'win32') return;
+  const fd = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function inspectCustomVersionHandoverState(
+  source: string,
+  platform: NodeJS.Platform = process.platform,
+  options: CustomVersionInspectionOptions = {},
+): CustomVersionHandoverState {
   const canonicalSource = verifyPhysicalEntry(source, 'directory', platform);
-  if (!canonicalSource) return false;
+  if (!canonicalSource) return 'refuse';
   const versionsRoot = join(canonicalSource, 'cindy-versions');
   const rootStat = presentStat(versionsRoot);
-  if (!rootStat) return false;
-  if (!rootStat.isDirectory()) return false;
+  if (!rootStat) return 'allow';
+  if (!rootStat.isDirectory()) return 'refuse';
   const canonicalVersionsRoot = verifyPhysicalEntry(versionsRoot, 'directory', platform);
-  if (!canonicalVersionsRoot) return false;
+  if (!canonicalVersionsRoot) return 'refuse';
 
-  let detected = false;
+  const isPidAlive = options.isPidAlive ?? defaultPidAlive;
+  const currentPid = options.currentPid ?? process.pid;
 
-  for (const fileName of ['selected.json', 'pending.json'] as const) {
-    const filePath = join(canonicalVersionsRoot, fileName);
-    const stat = presentStat(filePath);
+  const rootEntries = safeReaddir(canonicalVersionsRoot);
+  if (rootEntries === null) return 'allow';
+
+  for (const name of rootEntries) {
+    const entryPath = join(canonicalVersionsRoot, name);
+    const stat = presentStat(entryPath);
     if (!stat) continue;
-    if (!stat.isFile() || stat.nlink !== 1n || !verifyPhysicalEntry(filePath, 'file', platform)) {
-      return false;
+    if (name === 'versions') {
+      if (!stat.isDirectory() || !validateVersionsDirectory(entryPath, platform)) return 'refuse';
+      continue;
     }
-    detected = true;
+    if (name === 'launches') {
+      if (!stat.isDirectory() || !verifyPhysicalEntry(entryPath, 'directory', platform)) return 'refuse';
+      const launchFiles = safeReaddir(entryPath);
+      if (launchFiles === null) continue;
+      for (const launchName of launchFiles) {
+        const launchPath = join(entryPath, launchName);
+        const launchStat = presentStat(launchPath);
+        if (!launchStat) continue;
+        if (!launchStat.isFile() || launchStat.nlink !== 1n || !verifyPhysicalEntry(launchPath, 'file', platform)) {
+          return 'refuse';
+        }
+      }
+      continue;
+    }
+    if (stat.isFile()) {
+      if (stat.nlink !== 1n || !verifyPhysicalEntry(entryPath, 'file', platform)) return 'refuse';
+      continue;
+    }
+    if (!stat.isDirectory() || !verifyPhysicalEntry(entryPath, 'directory', platform)) return 'refuse';
+    if (!validateRegularTree(entryPath, platform)) return 'refuse';
   }
 
-  const versionsDir = join(canonicalVersionsRoot, 'versions');
-  const versionsStat = presentStat(versionsDir);
-  if (versionsStat) {
-    if (!versionsStat.isDirectory() || !verifyPhysicalEntry(versionsDir, 'directory', platform)) {
-      return false;
+  const pendingResult = readSmallRegularJson(join(canonicalVersionsRoot, 'pending.json'), platform);
+  if (pendingResult.status === 'invalid') return 'refuse';
+  if (pendingResult.status === 'ok') {
+    const pendingPid = pendingResult.value.pid;
+    const pendingId = pendingResult.value.id;
+    if (isPositivePid(pendingPid) && isPidAlive(pendingPid)) {
+      if (typeof pendingId === 'string' && VERSION_ID.test(pendingId)) {
+        const launchResult = readSmallRegularJson(join(canonicalVersionsRoot, 'launches', `${pendingId}.json`), platform);
+        if (launchResult.status === 'invalid') return 'refuse';
+        if (
+          launchResult.status === 'missing' ||
+          launchResult.status === 'malformed' ||
+          launchResult.value.state === 'pending' ||
+          launchResult.value.state === 'starting'
+        ) {
+          return 'defer';
+        }
+      } else {
+        return 'defer';
+      }
     }
-    detected = true;
   }
 
   const launchesDir = join(canonicalVersionsRoot, 'launches');
-  const launchesStat = presentStat(launchesDir);
-  if (launchesStat) {
-    if (!launchesStat.isDirectory() || !verifyPhysicalEntry(launchesDir, 'directory', platform)) {
-      return false;
-    }
-    for (const name of readLaunchRecordNamesTolerantOfVanishedDirectory(launchesDir)) {
-      if (!LAUNCH_RECORD_FILE.test(name)) continue;
-      const launchFile = join(launchesDir, name);
-      const stat = presentStat(launchFile);
-      if (!stat) continue;
-      if (!stat.isFile() || stat.nlink !== 1n || !verifyPhysicalEntry(launchFile, 'file', platform)) {
-        return false;
+  const launchEntries = safeReaddir(launchesDir);
+  if (launchEntries !== null) {
+    for (const launchName of launchEntries) {
+      if (!LAUNCH_RECORD_FILE.test(launchName)) continue;
+      const launchResult = readSmallRegularJson(join(launchesDir, launchName), platform);
+      if (launchResult.status === 'invalid') return 'refuse';
+      if (launchResult.status === 'ok' && hasLiveLaunchProcess(launchResult.value, isPidAlive)) {
+        return 'defer';
       }
-      detected = true;
     }
   }
 
-  return detected;
-}
-
-function withOptionalServiceLeaseLock(
-  directory: string,
-  platform: NodeJS.Platform,
-  operation: () => void,
-): void {
-  const serviceLock = join(directory, HOST_SERVICE_LOCK_FILE);
-  const stat = presentStat(serviceLock);
-  if (!stat) {
-    operation();
-    return;
+  const activeResult = readSmallRegularJson(join(canonicalVersionsRoot, 'active.json'), platform);
+  if (activeResult.status === 'invalid') return 'refuse';
+  if (activeResult.status === 'ok') {
+    const activePid = activeResult.value.pid;
+    const activeId = activeResult.value.id;
+    if (
+      typeof activeId === 'string' &&
+      activeId !== 'original' &&
+      isPositivePid(activePid) &&
+      activePid !== currentPid &&
+      isPidAlive(activePid)
+    ) {
+      return 'defer';
+    }
   }
-  if (!stat.isFile() || stat.nlink !== 1n || !verifyPhysicalEntry(serviceLock, 'file', platform)) {
-    throw recoveryFailure('VERIFY');
+
+  const selectedResult = readSmallRegularJson(join(canonicalVersionsRoot, 'selected.json'), platform);
+  if (selectedResult.status === 'invalid') return 'refuse';
+  if (selectedResult.status === 'missing') return 'allow';
+  if (selectedResult.status === 'ok' && selectedResult.value.id === 'original') return 'allow';
+  return 'reset-selection';
+}
+
+export function prepareCustomVersionForHandover(
+  source: string,
+  platform: NodeJS.Platform = process.platform,
+  options: CustomVersionInspectionOptions = {},
+): boolean {
+  const state = inspectCustomVersionHandoverState(source, platform, options);
+  if (state === 'defer' || state === 'refuse') return false;
+  if (state === 'allow') return true;
+
+  const canonicalSource = verifyPhysicalEntry(source, 'directory', platform);
+  if (!canonicalSource) return false;
+  const canonicalVersionsRoot = verifyPhysicalEntry(join(canonicalSource, 'cindy-versions'), 'directory', platform);
+  if (!canonicalVersionsRoot) return false;
+  const selectedPath = join(canonicalVersionsRoot, 'selected.json');
+  const existing = presentStat(selectedPath);
+  if (!existing) return inspectCustomVersionHandoverState(source, platform, options) === 'allow';
+  if (!existing.isFile() || existing.nlink !== 1n || !verifyPhysicalEntry(selectedPath, 'file', platform)) {
+    return false;
   }
-  withServiceLeaseExclusiveCheck(serviceLock, stat.size, operation);
-}
 
-function removeRegularSingleLinkFileIfPresent(filePath: string, platform: NodeJS.Platform): void {
-  const stat = presentStat(filePath);
-  if (!stat) return;
-  if (!stat.isFile() || stat.nlink !== 1n || !verifyPhysicalEntry(filePath, 'file', platform)) {
-    throw recoveryFailure('VERIFY');
-  }
-  unlinkSync(filePath);
-}
-
-export interface UnadoptedCustomVersionRollbackDeps<TInput, TSnapshot, TCheckpoint> {
-  readonly input: TInput & { readonly platform: NodeJS.Platform };
-  readonly source: string;
-  readonly target: string;
-  readonly file: string;
-  readonly paths: LinuxPaths;
-  acquireManagedLock(input: TInput): { assertCurrent(): void; release(): void } | null;
-  readManagedReceipt(file: string, windows: boolean): TSnapshot;
-  checkpointPath(input: TInput): string;
-  loadCheckpoint(input: TInput): TCheckpoint | null;
-}
-
-type ReceiptLike = {
-  readonly transport: {
-    readonly id: string;
-    readonly boot: string;
-    readonly owner: string;
-    readonly generation: number;
-    readonly identity: string;
-  };
-  readonly reboot: null | { readonly clean?: string | null };
-};
-
-type CheckpointLike = {
-  readonly id: string;
-  readonly boot: string;
-  readonly owner: string;
-  readonly generation: number;
-  readonly fingerprint: string | null;
-  readonly recovery?: unknown;
-};
-
-export function rollbackUnadoptedCustomVersionHandover<
-  TInput,
-  TSnapshot extends ReceiptLike,
-  TCheckpoint extends CheckpointLike,
->(deps: UnadoptedCustomVersionRollbackDeps<TInput, TSnapshot, TCheckpoint>): void {
-  const { input, source, target, file, paths } = deps;
-  const lock = deps.acquireManagedLock(input);
-  if (!lock) throw recoveryFailure('BUSY');
+  const staged = stageExclusiveFileSync(selectedPath, '{"id":"original"}\n', 0o600);
   try {
-    lock.assertCurrent();
-    if (!hasCustomVersionHandoverBlocker(source, input.platform)) {
-      throw recoveryFailure('VERIFY');
-    }
-
-    if (input.platform === 'linux') {
-      ownedDirectory(paths.source);
-      ownedDirectory(paths.target);
-      const receipt = readLinuxCutover(paths);
-      if (presentStat(join(paths.receipt, 'registry', 'sealed'))) {
-        throw recoveryFailure('VERIFY');
+    renameSyncWithRetry(staged, selectedPath, platform === 'win32', () => {
+      const current = presentStat(selectedPath);
+      if (
+        current &&
+        (!current.isFile() || current.nlink !== 1n || !verifyPhysicalEntry(selectedPath, 'file', platform))
+      ) {
+        throw new Error('HANDOVER_UNVERIFIED');
       }
-      const registryStat = presentStat(join(paths.source, '.dev-instances'));
-      if (!registryStat || !registryStat.isDirectory() || (registryStat.mode & 0o200n) === 0n) {
-        throw recoveryFailure('VERIFY');
-      }
-      const cpPath = deps.checkpointPath(input);
-      const cp = deps.loadCheckpoint(input);
-      if (cp) {
-        if (
-          cp.id !== receipt.id ||
-          cp.boot !== receipt.boot ||
-          cp.owner !== receipt.owner ||
-          cp.generation !== receipt.generation ||
-          cp.fingerprint !== null ||
-          cp.recovery !== undefined
-        ) {
-          throw recoveryFailure('VERIFY');
-        }
-      }
-      withUnadoptedProfile(paths.target, pending => {
-        if (pending) throw recoveryFailure('VERIFY');
-        const uid = process.getuid?.();
-        for (const name of readdirSync(paths.target)) {
-          const allowed =
-            name === WRITER_ADMISSION_LEDGER_FILE ||
-            name === `${WRITER_ADMISSION_LEDGER_FILE}-journal` ||
-            name === HOST_SERVICE_LOCK_FILE ||
-            name === `${HOST_SERVICE_LOCK_FILE}-journal`;
-          if (!allowed) throw recoveryFailure('VERIFY');
-          const stat = presentStat(join(paths.target, name));
-          if (!stat || !stat.isFile() || stat.nlink !== 1n || (uid !== undefined && stat.uid !== BigInt(uid))) {
-            throw recoveryFailure('VERIFY');
-          }
-        }
-        withOptionalServiceLeaseLock(paths.target, 'linux', () => {
-          lock.assertCurrent();
-          if (!hasCustomVersionHandoverBlocker(source, 'linux')) throw recoveryFailure('VERIFY');
-          if (readLinuxCutover(paths).id !== receipt.id) throw recoveryFailure('VERIFY');
-          withdrawLinuxCutover(paths, receipt.id);
-          removeRegularSingleLinkFileIfPresent(cpPath, 'linux');
-          removeRegularSingleLinkFileIfPresent(join(paths.target, HOST_SERVICE_LOCK_FILE), 'linux');
-          removeRegularSingleLinkFileIfPresent(join(paths.target, `${HOST_SERVICE_LOCK_FILE}-journal`), 'linux');
-        });
-      });
-      if (presentStat(paths.receipt)) throw recoveryFailure('VERIFY');
-      lock.assertCurrent();
-      return;
-    }
-
-    const windows = input.platform === 'win32';
-    withUnadoptedProfile(source, pending => {
-      if (pending) throw recoveryFailure('VERIFY');
-      for (const name of readdirSync(source)) {
-        if (
-          name === 'host-endpoint.json' ||
-          name === 'host-api-token' ||
-          name === CLIENT_REGISTRY_DIRECTORY ||
-          HOST_RUNTIME_LEASE_FILE.test(name) ||
-          ADOPTION_MARKER_TEMP_FILE.test(name)
-        ) {
-          throw recoveryFailure('VERIFY');
-        }
-      }
-      if (presentStat(`${file}-wal`) || presentStat(`${file}-shm`)) {
-        throw recoveryFailure('VERIFY');
-      }
-      withOptionalServiceLeaseLock(source, input.platform, () => {
-        lock.assertCurrent();
-        if (!hasCustomVersionHandoverBlocker(source, input.platform)) throw recoveryFailure('VERIFY');
-        const snap = deps.readManagedReceipt(file, windows);
-        if (windows) {
-          if (snap.reboot && snap.reboot.clean !== null) throw recoveryFailure('VERIFY');
-        } else {
-          assertHandoverReceiptHasNoCleanExitRows(file);
-        }
-        const cpPath = deps.checkpointPath(input);
-        const cp = deps.loadCheckpoint(input);
-        if (cp) {
-          if (
-            cp.id !== snap.transport.id ||
-            cp.boot !== snap.transport.boot ||
-            cp.owner !== snap.transport.owner ||
-            cp.generation !== snap.transport.generation ||
-            cp.recovery !== undefined
-          ) {
-            throw recoveryFailure('VERIFY');
-          }
-        }
-        if (retirementFileIdentity(file, 1n, windows) !== snap.transport.identity) {
-          throw recoveryFailure('VERIFY');
-        }
-        removeRegularSingleLinkFileIfPresent(cpPath, input.platform);
-        unlinkSync(file);
-        removeRegularSingleLinkFileIfPresent(`${file}-journal`, input.platform);
-      });
     });
-    if (presentStat(file)) throw recoveryFailure('VERIFY');
-    lock.assertCurrent();
-  } catch (error) {
-    if (error instanceof AdmissionError) throw error;
-    throw recoveryFailure(isSqliteLockContention(error) ? 'BUSY' : 'VERIFY');
-  } finally {
-    lock.release();
+    syncPosixDirectory(canonicalVersionsRoot, platform);
+  } catch {
+    try {
+      unlinkSync(staged);
+    } catch {}
+    return false;
   }
+  return inspectCustomVersionHandoverState(source, platform, options) === 'allow';
 }
