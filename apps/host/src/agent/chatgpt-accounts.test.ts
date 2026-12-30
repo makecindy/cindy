@@ -1210,7 +1210,7 @@ for (const [name, prepare] of Object.entries(LOGIN_PLACES)) {
     const f = await fixture(t);
     const accountId = await prepare(f);
     const connection = readLegacyCodexProviderId(accountId) ?? 'openai';
-    await writeAccountBindings(['task:task'], connection, accountId);
+    await writeAccountBindings(['task:task'], 'openai', accountId, connection);
     const before = f.savedLogins();
     const { access_token: token } = JSON.parse(fs.readFileSync(path.join(f.directoryOf(accountId), 'auth.json'), 'utf8')).tokens;
     const signIn = () => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId, loginKey: 'one' });

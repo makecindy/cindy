@@ -343,7 +343,7 @@ function assertSameAccountOwner(message = 'An authorized same-account device lin
   return source;
 }
 
-export function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown): SubscriptionAccountUsage | undefined {
+function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown): SubscriptionAccountUsage | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   if (provider === 'anthropic') {
     return { claude: raw as ClaudeSubscriptionUsageSnapshot };

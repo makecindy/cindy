@@ -623,7 +623,7 @@ test('a model found by refreshing the list can be chosen at once, by a new task 
     async disposeAccountHosts() {},
     async readAccountRateLimits() { return { rateLimits: { limitId: 'codex', planType: 'plus', ...f.codexWindow(10) } }; },
   };
-  f.accounts.attachCodex(engine as never);
+  f.accounts.attachCodex(engine as never, {} as never);
   t.after(() => setDiscoveredCodexModels([]));
   f.signIn('second@example.invalid', { main: 10 });
   const start = (model: string, task: string) => f.accounts.acquire('openai', model, [`task:${task}`]);
