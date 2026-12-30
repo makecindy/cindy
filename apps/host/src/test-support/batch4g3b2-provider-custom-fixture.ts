@@ -9,8 +9,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
-import { createHostIpcBindings } from './index.ts';
-import { createProviderSettingsQueues } from './provider-custom.ts';
+import { createHostIpcBindings } from '../ipc-bindings/index.ts';
+import { createProviderSettingsQueues } from '../ipc-bindings/provider-custom.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { holdError } from '../agent/profile-hold.ts';
@@ -33,8 +33,8 @@ import { createProviderGroupBindings } from '../../../desktop/src/main/provider-
 import { withProviderGroupMutation } from '../../../desktop/src/main/provider-group/managementScope.ts';
 import { customProviderHeaderStorageKey, customProviderSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.ts';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
-import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { lifoCleanup } from './cleanup.mjs';
+import { testAssemblyContext } from './assembly-context.mjs';
 import { createHostReplyScopes } from '../assembly/manifest.ts';
 
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;

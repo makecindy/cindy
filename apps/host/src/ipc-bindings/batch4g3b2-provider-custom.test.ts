@@ -41,7 +41,7 @@ import {
   seedForDelete,
   settled,
   type Fixture,
-} from './batch4g3b2-provider-custom-fixture.ts';
+} from '../test-support/batch4g3b2-provider-custom-fixture.ts';
 
 test('Host settings snapshots preserve catalog capacity and refresh the exact connection budget', async t => {
   const f = await createFixture(t);
