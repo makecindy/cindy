@@ -345,6 +345,47 @@ test('deleting an added connection removes its accounts and leaves the others', 
   await assert.rejects(f.run({ action: 'remove-provider' }), /Only providers created/);
 });
 
+test('a connection an account is being added to cannot be deleted until that sign-in ends', async t => {
+  const f = await fixture(t, { accounts: [{}, {}] });
+  const connection = await createSubscriptionProvider('anthropic', f.ids[1]!, 'Work', () => 'aaaaaaaa');
+  const reached = deferred<void>();
+  const answer = deferred<{ identity: string }>();
+  f.box.signIn = () => { reached.resolve(); return answer.promise; };
+  const adding = f.run({ action: 'add', providerId: connection, loginKey: 'one' });
+  await reached.promise;
+  const before = f.saved();
+
+  await assert.rejects(f.run({ action: 'remove-provider', providerId: connection }), { message: 'login_in_progress' });
+
+  assert.deepEqual(f.saved(), before);
+  answer.resolve({ identity: 'new@example.invalid' });
+  assert.equal(await adding, connection);
+  assert.equal(accountProviderId('anthropic', f.requests[0]!.accountId), connection);
+  assert.equal(await f.run({ action: 'remove-provider', providerId: connection }), 'anthropic');
+  assert.deepEqual(f.accountsNow().map(account => account.id), [f.ids[0]]);
+});
+
+for (const moment of ['while the person signs in', 'after the account got its place'] as const) {
+  test(`an account whose connection disappears ${moment} is not saved`, async t => {
+    const f = await fixture(t, { accounts: [{}] });
+    const connection = await createSubscriptionProvider('anthropic', f.ids[0]!, 'Work', () => 'aaaaaaaa');
+    const other = await createSubscriptionProvider('anthropic', f.ids[0]!, 'Other', () => 'bbbbbbbb');
+    let gone: Promise<void> | undefined;
+    const disappear = () => gone ??= deleteCreatedSubscriptionProvider(connection);
+    if (moment === 'while the person signs in') f.box.signIn = async () => { await disappear(); return { identity: 'new@example.invalid' }; };
+    else f.state.checking = () => { if (f.requests.length && accountProviderId('anthropic', f.requests[0]!.accountId) === connection) void disappear(); };
+
+    await assert.rejects(f.run({ action: 'add', providerId: connection, loginKey: 'one' }), { message: 'Unknown subscription provider' });
+
+    await gone;
+    f.state.checking = undefined;
+    assert.deepEqual(f.accountsNow().map(account => account.id), f.ids);
+    assert.deepEqual(Object.keys(readCreatedSubscriptionProviders()), [other]);
+    assert.equal(accountProviderId('anthropic', f.requests[0]!.accountId), 'anthropic', 'nothing points at the deleted connection');
+    assert.equal(f.commands.signingIn('anthropic'), false);
+  });
+}
+
 test('a change approved before the desktop app took over writes nothing after it hands back', async t => {
   const f = await fixture(t, { kind: 'openai', accounts: [{}, {}] });
   const connection = await createSubscriptionProvider('openai', f.ids[1]!, 'Work', () => 'aaaaaaaa');
