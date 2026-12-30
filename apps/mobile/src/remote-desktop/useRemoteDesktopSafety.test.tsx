@@ -61,7 +61,7 @@ const caps = {
   privacyScreen: false,
   hostMute: false,
 };
-function Probe({ focused = true }: { focused?: boolean }) {
+function Probe({ focused = true, viewOnly = false }: { focused?: boolean; viewOnly?: boolean }) {
   latest = useRemoteDesktopSafety(
     "computer",
     lease,
@@ -69,6 +69,9 @@ function Probe({ focused = true }: { focused?: boolean }) {
     focused,
     caps,
     h.request,
+    false,
+    false,
+    viewOnly,
   );
   return null;
 }
@@ -237,6 +240,46 @@ it("keeps host sync enabled across focus changes without sending redundant enabl
     h.request.mock.calls.filter(([message]) => message.op === "clipboardSync"),
   ).toHaveLength(1);
   expect(h.tick).toHaveBeenCalledTimes(2);
+});
+
+it("does not start or resume automatic clipboard sync in view-only mode", async () => {
+  await act(async () => root.render(createElement(Probe, { viewOnly: true })));
+  expect(h.tick).not.toHaveBeenCalled();
+  expect(h.request.mock.calls.some(([message]) => message.op === "clipboardSync")).toBe(false);
+
+  await act(async () => root.render(createElement(Probe, { viewOnly: false })));
+  expect(h.tick).toHaveBeenCalledTimes(1);
+});
+
+it("turns host clipboard sync off for view-only mode and on again afterwards", async () => {
+  const syncRequests = () =>
+    h.request.mock.calls
+      .map(([message]) => message)
+      .filter(({ op }) => op === "clipboardSync")
+      .map(({ lease, enabled }) => ({ lease, enabled }));
+  await act(async () => root.render(createElement(Probe)));
+  await act(async () => root.render(createElement(Probe, { viewOnly: true })));
+  expect(syncRequests()).toEqual([
+    { lease: "lease", enabled: true },
+    { lease: "lease", enabled: false },
+  ]);
+  await act(async () => root.render(createElement(Probe, { viewOnly: false })));
+  expect(syncRequests()).toEqual([
+    { lease: "lease", enabled: true },
+    { lease: "lease", enabled: false },
+    { lease: "lease", enabled: true },
+  ]);
+});
+
+it("keeps selected host protection active in view-only mode", async () => {
+  caps.privacyScreen = true;
+  caps.hostMute = true;
+  h.privacy = true;
+  h.hostMute = true;
+  await act(async () => root.render(createElement(Probe, { viewOnly: true })));
+  expect(h.request.mock.calls.map(([message]) => message.op)).toEqual(
+    expect.arrayContaining(["privacyScreen", "hostMute"]),
+  );
 });
 
 it("pauses background polling while manual clipboard work runs and resumes afterward", async () => {

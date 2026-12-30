@@ -570,6 +570,7 @@ async function estimateViaBoundedWalk(
           totalBytes += stat.size;
         }
       } catch {
+        approximate = true;
       }
     }
   }

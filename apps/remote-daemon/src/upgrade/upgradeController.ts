@@ -45,12 +45,12 @@ export class RemoteDaemonUpgradeController {
   private wasBusy = false;
   private applying = false;
   private reservedUntil = 0;
-  private pendingStages = 0;
+  private pendingOps = 0;
   private disposed = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
   private inflightApply: Promise<{ applied: boolean; reasons: UpgradeBlockReason[] }> | null = null;
-  private stageChain: Promise<unknown> = Promise.resolve();
+  private operationChain: Promise<unknown> = Promise.resolve();
 
   constructor(deps: RemoteDaemonUpgradeControllerDeps) {
     this.runningVersion = deps.runningVersion;
@@ -63,17 +63,30 @@ export class RemoteDaemonUpgradeController {
     this.onStateChange = deps.onStateChange;
   }
 
+  private enqueue<T>(run: () => Promise<T>): Promise<T> {
+    this.pendingOps++;
+    const next = this.operationChain.then(run, run).finally(() => {
+      this.pendingOps--;
+    });
+    this.operationChain = next.catch(() => {});
+    return next;
+  }
+
   async init(): Promise<void> {
-    const record = await this.store.readUpgradeRecord();
-    this.stagedVersion =
-      record.stagedVersion && record.stagedVersion !== this.runningVersion
-        ? record.stagedVersion
-        : null;
-    this.previousVersion = record.previousVersion;
-    this.stagedAt = this.stagedVersion ? record.stagedAt : null;
-    this.applyAttempts = record.applyAttempts;
-    this.sampleBusyReasons();
-    this.ensurePolling();
+    return this.enqueue(async () => {
+      if (this.disposed) return;
+      const record = await this.store.readUpgradeRecord();
+      if (this.disposed) return;
+      this.stagedVersion =
+        record.stagedVersion && record.stagedVersion !== this.runningVersion
+          ? record.stagedVersion
+          : null;
+      this.previousVersion = record.previousVersion;
+      this.stagedAt = this.stagedVersion ? record.stagedAt : null;
+      this.applyAttempts = record.applyAttempts;
+      this.sampleBusyReasons();
+      this.ensurePolling();
+    });
   }
 
   dispose(): void {
@@ -145,7 +158,7 @@ export class RemoteDaemonUpgradeController {
   }
 
   reserveIdleRestart(): boolean {
-    if (this.disposed || this.pendingStages > 0 || this.stagedVersion || this.isApplying ||
+    if (this.disposed || this.pendingOps > 0 || this.stagedVersion || this.isApplying ||
         this.sampleActivityBlockReasons().length > 0) return false;
     this.reservedUntil = this.now() + 15000;
     return true;
@@ -177,7 +190,8 @@ export class RemoteDaemonUpgradeController {
   }
 
   async stageUpgrade(request: StageUpgradeRequest): Promise<UpgradeStateSnapshot> {
-    const run = async (): Promise<UpgradeStateSnapshot> => {
+    return this.enqueue(async () => {
+      if (this.disposed) throw new Error('CINDY_DAEMON_UPGRADING');
       if (this.applying) return this.getSnapshot();
       if (this.isApplying) throw new Error('CINDY_DAEMON_UPGRADING');
       const nowMs = this.now();
@@ -190,19 +204,16 @@ export class RemoteDaemonUpgradeController {
         allowSameOrOlder: request.allowSameOrOlder,
         nowMs,
       });
+      if (this.disposed) throw new Error('CINDY_DAEMON_UPGRADING');
       this.stagedVersion = record.stagedVersion;
       this.previousVersion = record.previousVersion;
       this.stagedAt = record.stagedAt;
       this.applyAttempts = record.applyAttempts;
       this.emitState();
       this.ensurePolling();
-      await this.tryApplyIfIdle();
+      await this.runTryApplyIfIdle();
       return this.getSnapshot();
-    };
-    this.pendingStages++;
-    const next = this.stageChain.then(run, run).finally(() => { this.pendingStages--; });
-    this.stageChain = next.catch(() => {});
-    return next;
+    });
   }
 
   notifyActivityChanged(): void {
@@ -249,6 +260,10 @@ export class RemoteDaemonUpgradeController {
   }
 
   async tryApplyIfIdle(): Promise<{ applied: boolean; reasons: UpgradeBlockReason[] }> {
+    return this.enqueue(() => this.runTryApplyIfIdle());
+  }
+
+  private async runTryApplyIfIdle(): Promise<{ applied: boolean; reasons: UpgradeBlockReason[] }> {
     if (this.disposed) return { applied: false, reasons: ['already-applying'] };
     const firstReasons = this.evaluateBlockReasons();
     if (firstReasons.length > 0) {

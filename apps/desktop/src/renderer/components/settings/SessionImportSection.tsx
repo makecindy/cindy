@@ -57,6 +57,7 @@ import {
   type NativeHarness,
 } from '../../../shared/sessionImport';
 import { normalizeWorkingDirForGrouping } from '../../../shared/workingDir';
+import { OriginalSessionsCard } from './OriginalSessionsCard';
 import { SessionShareImportWizard } from './SessionShareImportWizard';
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 
@@ -502,6 +503,8 @@ export function SessionImportSection() {
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]">
         {body}
       </section>
+
+      <OriginalSessionsCard cwd={projectParam} onOpenTask={(taskId) => navigate(`/cc-agent/${taskId}`)} />
 
       <ConfirmDialog
         open={confirmOpen}

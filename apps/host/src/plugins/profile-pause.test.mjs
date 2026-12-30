@@ -1041,13 +1041,13 @@ test('enabling a plugin that still declares badge replays the retained unread st
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false, badge: true });
   await f.runtime.reconcile();
-  markGhostUnread(f.id, 'summary', 1);
+  markGhostUnread(f.id, 'summary', 1, true);
   await f.runtime.setEnabled(f.id, false);
   f.pushes.length = 0;
   await f.runtime.setEnabled(f.id, true);
   assert.equal(readGhostUnread(f.id)?.at, 1);
   assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
-    push.payload.ghostId === f.id && push.payload.unread === true));
+    push.payload.ghostId === f.id && push.payload.unread === true && push.payload.needsAction === true));
 });
 
 test('same-account hold->resume invalidates an in-flight reload', async t => {

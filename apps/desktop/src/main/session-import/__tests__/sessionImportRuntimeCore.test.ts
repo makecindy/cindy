@@ -42,8 +42,9 @@ it('resolves plugin routes first only for non-native imports', async () => {
   const f = fixture();
   const acp = { agentKind: 'acp', model: 'm', providerId: 'plugin', effort: 'low', permissionMode: 'ask', harnessLabel: 'Test' } as const;
   const pick = vi.fn(() => acp);
-  expect(await f.runtime.resolveRoute(undefined, 'deepseek', pick)).toBe(acp);
-  expect(pick).toHaveBeenCalledWith('deepseek', undefined, []);
+  const preferred = () => true;
+  expect(await f.runtime.resolveRoute(undefined, preferred, pick)).toBe(acp);
+  expect(pick).toHaveBeenCalledWith(preferred, undefined, []);
   expect(f.fallback).not.toHaveBeenCalled();
   expect(await f.runtime.resolveRoute('pi', undefined, pick)).toMatchObject({ agentKind: 'pi', model: 'fallback' });
   expect(pick).toHaveBeenCalledTimes(1);

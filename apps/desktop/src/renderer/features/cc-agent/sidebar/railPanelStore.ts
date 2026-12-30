@@ -1,4 +1,4 @@
-export type RailPanelSection = 'projects' | 'dialogues' | 'teammates';
+export type RailPanelSection = 'projects' | 'dialogues' | 'teammates' | 'sharedTasks';
 
 export interface RailPanelAnchor {
   right: number;
