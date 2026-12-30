@@ -6,6 +6,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
+import { resolvePnpmInvocation, usablePnpmExecPath } from './shared/pnpm-invocation.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_DIST_DIR = path.join(ROOT, 'apps/desktop/.vite/renderer/main_window');
@@ -171,11 +172,17 @@ export function renderBundleBudgetMarkdown(measurement, evaluation) {
 }
 
 function runRendererBuild() {
-  const result = spawnSync(
-    process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
+  const { command, args, env, ...options } = resolvePnpmInvocation(
     ['--filter', 'desktop', 'exec', 'vite', 'build', '--config', 'vite.renderer.config.ts'],
-    { cwd: ROOT, stdio: 'inherit' },
+    { npmExecPath: usablePnpmExecPath(process.env.npm_execpath, fs.existsSync) },
   );
+  const result = spawnSync(command, args, {
+    ...options,
+    cwd: ROOT,
+    stdio: 'inherit',
+    env: { ...process.env, ...env },
+  });
+  if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`Desktop renderer Vite build failed with exit code ${result.status ?? 'unknown'}`);
   }

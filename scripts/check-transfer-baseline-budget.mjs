@@ -6,6 +6,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { resolvePnpmInvocation, usablePnpmExecPath } from './shared/pnpm-invocation.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_BUDGET_PATH = path.join(ROOT, 'scripts/transfer-baseline-budget.json');
@@ -138,8 +139,7 @@ export function renderTransferBaselineMarkdown(evaluation) {
 }
 
 function runTransferBaseline(scope, outDir) {
-  const result = spawnSync(
-    process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
+  const { command, args, env, ...options } = resolvePnpmInvocation(
     [
       '--filter',
       'desktop',
@@ -150,16 +150,20 @@ function runTransferBaseline(scope, outDir) {
       'vitest.transfer-baseline.config.ts',
       'src/test/transfer-baseline/transferBaseline.bench.ts',
     ],
-    {
-      cwd: ROOT,
-      stdio: 'inherit',
-      env: {
-        ...process.env,
-        TRANSFER_BASELINE_SCOPE: scope,
-        TRANSFER_BASELINE_OUT: outDir,
-      },
-    },
+    { npmExecPath: usablePnpmExecPath(process.env.npm_execpath, fs.existsSync) },
   );
+  const result = spawnSync(command, args, {
+    ...options,
+    cwd: ROOT,
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      ...env,
+      TRANSFER_BASELINE_SCOPE: scope,
+      TRANSFER_BASELINE_OUT: outDir,
+    },
+  });
+  if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`transferBaseline.bench.ts failed with exit code ${result.status ?? 'unknown'}`);
   }
