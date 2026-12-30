@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ensureProjectGitInitialized } from '../../git-snapshot/projectGitBootstrap';
 import { detectCwd, detectCwdForHostRead, resetDetectCwdGitAvailabilityCacheForTests } from '../detectCwd';
 import { gitExec, normalizeSafeDirectorySpelling } from '../gitExec';
+import { invalidateWorktreeSizeCache, listWorktreeCleanupCandidates } from '../idleWorktreeCleanup';
 import { resolveRepositoryTrust } from '../repositoryTrustCore';
+import { WorktreeProbeQueue } from '../worktreeProbeQueue';
+import * as worktreeStore from '../worktreeStore';
 
 const OWNER_ENV = 'GIT_TEST_ASSUME_DIFFERENT_OWNER';
 let root: string;
@@ -128,22 +131,31 @@ describe('repositories that belong to another system account', () => {
 });
 
 describe('worktrees that Cindy manages', () => {
-  it('are trusted automatically only when their repository is already trusted', async () => {
+  it('work without prompts when owned by the current account, and require confirmation when owned by another account', async () => {
     const repo = createRepository('repo');
     const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'calm-lake'));
-    actAsAnotherAccount();
+    await expect(resolveRepositoryTrust(worktree)).resolves.toEqual({ status: 'settled' });
+    expect(trustedDirectories()).toEqual([]);
 
+    actAsAnotherAccount();
     await expect(gitExec(['status', '--porcelain'], worktree)).rejects.toMatchObject({ exitCode: 128 });
     expect(trustedDirectories()).toEqual([]);
 
     git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
+    await expect(gitExec(['rev-parse', '--abbrev-ref', 'HEAD'], worktree)).rejects.toMatchObject({ exitCode: 128 });
+    expect(trustedDirectories()).toEqual([spelled(repo)]);
+
+    const asked = await resolveRepositoryTrust(worktree);
+    if (asked.status !== 'confirm') throw new Error('Expected confirmation for foreign-owned worktree');
+    expect(path.resolve(asked.repository)).toBe(worktree);
+    await expect(resolveRepositoryTrust(worktree, asked.repository)).resolves.toEqual({ status: 'trusted' });
+    expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
     await expect(gitExec(['rev-parse', '--abbrev-ref', 'HEAD'], worktree)).resolves.toMatchObject({
       stdout: expect.stringContaining('calm-lake'),
     });
-    expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
   });
 
-  it('are trusted immediately during selection so read-only host probes succeed without asking', async () => {
+  it('make read-only host probes succeed after the user confirms a foreign-owned worktree', async () => {
     const repo = createRepository('repo');
     const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'calm-lake'));
     const chosen = path.join(worktree, 'packages', 'app');
@@ -154,7 +166,12 @@ describe('worktrees that Cindy manages', () => {
     await expect(detectCwdForHostRead(chosen, {})).resolves.toMatchObject({ isGitRepo: false, dubiousOwnership: true });
     expect(trustedDirectories()).toEqual([spelled(repo)]);
 
-    const reply = await resolveRepositoryTrust(chosen);
+    const asked = await resolveRepositoryTrust(chosen);
+    if (asked.status !== 'confirm') throw new Error('Expected confirmation for foreign-owned worktree');
+    expect(path.resolve(asked.repository)).toBe(worktree);
+    expect(trustedDirectories()).toEqual([spelled(repo)]);
+
+    const reply = await resolveRepositoryTrust(chosen, asked.repository);
     expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
     await expect(detectCwdForHostRead(chosen, {})).resolves.toMatchObject({
       isGitRepo: true, isInsideWorktree: true, currentBranch: 'calm-lake',
@@ -271,57 +288,95 @@ describe('worktrees that Cindy manages', () => {
     expect(fs.existsSync(marker)).toBe(false);
   });
 
-  it('still trust a normal managed worktree whose .git uses a relative gitdir pointer', async () => {
-    const repo = createRepository('repo');
-    const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'relative-wt'));
-    fs.writeFileSync(path.join(worktree, '.git'), 'gitdir: ../../.git/worktrees/relative-wt\n');
-    fs.writeFileSync(path.join(repo, '.git', 'worktrees', 'relative-wt', 'gitdir'), '../../../.cindy-worktrees/relative-wt/.git\n');
-    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
-    actAsAnotherAccount();
-
-    const reply = await resolveRepositoryTrust(worktree);
-    expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
-    await expect(detectCwdForHostRead(worktree, {})).resolves.toMatchObject({
-      isGitRepo: true, isInsideWorktree: true, currentBranch: 'relative-wt',
-    });
-    expect(reply).toEqual({ status: 'trusted' });
-  });
-
-  it('still trust a managed worktree under a valid non-ASCII UTF-8 repository path', async () => {
+  it('confirm and trust a foreign-owned managed worktree with relative gitdir, non-ASCII UTF-8 path, or valid symlinks', async () => {
     const repo = createRepository(path.join('项目', '主仓库'));
-    const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', '工作树'));
-    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
-    actAsAnotherAccount();
+    const relativeWt = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'relative-wt'));
+    fs.writeFileSync(path.join(relativeWt, '.git'), 'gitdir: ../../.git/worktrees/relative-wt\n');
+    fs.writeFileSync(path.join(repo, '.git', 'worktrees', 'relative-wt', 'gitdir'), '../../../.cindy-worktrees/relative-wt/.git\n');
 
-    const reply = await resolveRepositoryTrust(worktree);
-    expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
-    await expect(detectCwdForHostRead(worktree, {})).resolves.toMatchObject({
-      isGitRepo: true, isInsideWorktree: true, currentBranch: '工作树',
-    });
-    expect(reply).toEqual({ status: 'trusted' });
-  });
-
-  it('still trust a managed worktree whose gitdir and commondir traverse valid UTF-8 symlinks', async () => {
-    const repo = createRepository(path.join('项目', '符号链接主仓'));
-    const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', '符号链接工作树'));
+    const unicodeWt = addWorktree(repo, path.join(repo, '.cindy-worktrees', '工作树'));
     const repoAlias = path.join(root, '别名-有效路径');
     fs.symlinkSync(repo, repoAlias, 'junction');
-    fs.writeFileSync(
-      path.join(worktree, '.git'),
-      `gitdir: ${path.join(repoAlias, '.git', 'worktrees', '符号链接工作树')}\n`,
-    );
-    fs.writeFileSync(
-      path.join(repo, '.git', 'worktrees', '符号链接工作树', 'commondir'),
-      `${path.join(repoAlias, '.git')}\n`,
-    );
+    fs.writeFileSync(path.join(unicodeWt, '.git'), `gitdir: ${path.join(repoAlias, '.git', 'worktrees', '工作树')}\n`);
+    fs.writeFileSync(path.join(repo, '.git', 'worktrees', '工作树', 'commondir'), `${path.join(repoAlias, '.git')}\n`);
+
     git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
     actAsAnotherAccount();
 
-    const reply = await resolveRepositoryTrust(worktree);
-    expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
-    await expect(detectCwdForHostRead(worktree, {})).resolves.toMatchObject({
-      isGitRepo: true, isInsideWorktree: true, currentBranch: '符号链接工作树',
+    for (const [wt, branch] of [[relativeWt, 'relative-wt'], [unicodeWt, '工作树']] as const) {
+      const asked = await resolveRepositoryTrust(wt);
+      if (asked.status !== 'confirm') throw new Error('Expected confirmation');
+      expect(path.resolve(asked.repository)).toBe(wt);
+      await expect(resolveRepositoryTrust(wt, asked.repository)).resolves.toEqual({ status: 'trusted' });
+      await expect(detectCwdForHostRead(wt, {})).resolves.toMatchObject({
+        isGitRepo: true, isInsideWorktree: true, currentBranch: branch,
+      });
+    }
+    expect(trustedDirectories()).toEqual([spelled(repo), spelled(relativeWt), spelled(unicodeWt)]);
+  });
+
+  it('requires confirmation for a foreign-owned managed checkout instead of inheriting permanent trust', async () => {
+    const repo = createRepository('main');
+    const foreign = createRepository('foreign');
+    const marker = path.join(root, 'rewritten-checkout-hook-ran');
+    const program = path.join(root, 'rewritten-checkout-hook.sh');
+    fs.writeFileSync(program, `#!/bin/sh\necho ran > '${marker.replace(/\\/g, '/')}'\n`, { mode: 0o755 });
+    git(foreign, 'config', 'core.fsmonitor', program.replace(/\\/g, '/'));
+    const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'shared-wt'));
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
+    actAsAnotherAccount();
+
+    const asked = await resolveRepositoryTrust(worktree);
+    expect(asked).toMatchObject({ status: 'confirm' });
+    expect(asked.status === 'confirm' && path.resolve(asked.repository)).toBe(worktree);
+    expect(trustedDirectories()).toEqual([spelled(repo)]);
+
+    fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${path.join(foreign, '.git')}\n`);
+    await expect(gitExec(['status', '--porcelain'], worktree)).rejects.toMatchObject({
+      stderr: expect.stringContaining('dubious ownership'),
     });
-    expect(reply).toEqual({ status: 'trusted' });
+    expect(trustedDirectories()).toEqual([spelled(repo)]);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('clears cached ownership probe failures in storage overview after a repository is confirmed', async () => {
+    const repo = createRepository('repo');
+    const worktree = path.join(repo, '.cindy-worktrees', 'cached-probe');
+    fs.mkdirSync(path.dirname(worktree), { recursive: true });
+    git(repo, 'worktree', 'add', '-b', 'cindy/cached-probe', worktree);
+    actAsAnotherAccount();
+    const declined = await resolveRepositoryTrust(worktree);
+    if (declined.status !== 'confirm') throw new Error('Expected initial confirmation');
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
+    invalidateWorktreeSizeCache();
+    worktreeStore._setStoreForTests({ get: () => ({}), set: () => {} });
+    try {
+      const scan = () => listWorktreeCleanupCandidates(repo, {
+        probeScope: repo,
+        probeQueue: new WorktreeProbeQueue(() => false),
+        readActiveSessionPaths: async () => [],
+        listFailedRecyclePaths: async () => [],
+        listKeptRecyclePaths: async () => [],
+        hasKeepSentinel: () => false,
+        readRuntimeLeasePaths: async () => new Set(),
+        readRunningSessionPaths: async () => [],
+        readDefaultRef: async () => 'refs/heads/main',
+        estimateDiskBytes: async () => ({ bytes: 1024, approximate: false }),
+        withLegacyGuard: run => run(() => true),
+      }, { includeSizeTimestamp: true, demand: new AbortController().signal, page: { forceRefresh: true } });
+
+      const before = await scan();
+      expect(before.items[0]).toMatchObject({ category: 'protected', protectedReason: 'check-unavailable' });
+
+      const asked = await resolveRepositoryTrust(worktree);
+      if (asked.status !== 'confirm') throw new Error('Expected confirmation before trusting');
+      await expect(resolveRepositoryTrust(worktree, asked.repository)).resolves.toEqual({ status: 'trusted' });
+
+      const after = await scan();
+      expect(after.items[0]).toMatchObject({ category: 'safe' });
+    } finally {
+      worktreeStore._setStoreForTests(null);
+      invalidateWorktreeSizeCache();
+    }
   });
 });

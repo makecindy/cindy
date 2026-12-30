@@ -330,7 +330,12 @@ test('Host detects a managed worktree once local trust selection saves its trust
   assert.equal(before.isGitRepo, false);
   assert.equal(before.gitInstalled, true);
 
-  const reply = await resolveRepositoryTrust(linked);
+  const asked = await resolveRepositoryTrust(linked);
+  assert.equal(asked.status, 'confirm');
+  if (asked.status !== 'confirm') throw new Error('Expected confirmation');
+  assert.equal(path.resolve(asked.repository), linked);
+
+  const reply = await resolveRepositoryTrust(linked, asked.repository);
   const trusted = execFileSync('git', ['config', '--global', '--get-all', 'safe.directory'], {
     cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim().split('\n');

@@ -9,12 +9,10 @@ import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory
 
 import { killProcessTree } from '../scheduler-host/proc-util';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
-import { createLogger } from '../logger';
 import { DEFAULT_GIT_MAX_BUFFER } from './gitOutputLimits';
-import { MacGitProbeUncertainError, resolveMacGitProbe } from './macGitProbe.js';
+import { resolveMacGitProbe } from './macGitProbe.js';
 import { isLowPriorityGitScope } from './gitPriority';
 import { decodeStrictUtf8 } from './gitPathOutput.js';
-import { isManagedWorktreeOfTrustedRepository } from './managedWorktreeTrustCore.js';
 import {
   beginExecFileDiagnostic,
   execFileWithDiagnostics,
@@ -28,8 +26,6 @@ import { listWin32ProcessesNative } from '../utils/win32NativeProbe';
 import { backgroundWorktreeCommand, isWorktreeProbe } from './worktreeProbeQueue.js';
 
 export { getGitAvailableEpoch };
-
-const log = createLogger('gitExec');
 
 type GitScope = { assertCurrent(): void; bindCwd?: (directory: string) => string };
 type GitAdmission = GitScope & { committedRead?: GitScope; readingResult?: boolean };
@@ -68,10 +64,6 @@ export async function readCommittedGitResult<T>(read: (readOnly: boolean) => Pro
 export interface GitExecResult {
   stdout: string;
   stderr: string;
-}
-
-interface InternalGitExecResult extends GitExecResult {
-  stdoutRaw?: Buffer;
 }
 
 export class GitExecError extends Error {
@@ -280,8 +272,6 @@ function pidMayBeAliveForGit(pid: number): boolean {
   }
 }
 
-type InternalGitExecOpts = GitExecOpts & { captureRawStdio?: boolean };
-
 function execDetachedGit(
   file: string,
   args: string[],
@@ -323,9 +313,9 @@ function execDetachedGit(
 async function execFileOnce(
   args: readonly string[],
   cwd?: string,
-  opts?: InternalGitExecOpts,
+  opts?: GitExecOpts,
   isVersionProbe = false,
-): Promise<InternalGitExecResult> {
+): Promise<GitExecResult> {
   const env = opts?.extraEnv ? { ...process.env, ...opts.extraEnv } : undefined;
   if (process.platform !== 'darwin' || !opts?.avoidMacGitInstallPrompt) {
     return execSelectedGit('git', args, cwd, env, opts, isVersionProbe);
@@ -374,10 +364,10 @@ function execSelectedGit(
   args: readonly string[],
   cwd: string | undefined,
   env: NodeJS.ProcessEnv | undefined,
-  opts: InternalGitExecOpts | undefined,
+  opts: GitExecOpts | undefined,
   isVersionProbe = false,
-): Promise<InternalGitExecResult> {
-  const pending = new Promise<InternalGitExecResult>((resolve, reject) => {
+): Promise<GitExecResult> {
+  const pending = new Promise<GitExecResult>((resolve, reject) => {
     opts?.signal?.throwIfAborted();
     opts?.assertBeforeSpawn?.();
     const remaining = remainingDeadlineMs(opts?.deadlineAtMs, args);
@@ -434,7 +424,7 @@ function execSelectedGit(
         }
         reject(error);
       });
-    const resolveWithResult = (result: InternalGitExecResult) =>
+    const resolveWithResult = (result: GitExecResult) =>
       settle(() => {
         recordGitProcessObserved();
         diagnostic.succeed();
@@ -512,17 +502,11 @@ function execSelectedGit(
           );
           return;
         }
-        resolveWithResult(
-          opts?.captureRawStdio && stdoutBuffer
-            ? { stdout: stdoutStr, stderr: stderrStr, stdoutRaw: stdoutBuffer }
-            : { stdout: stdoutStr, stderr: stderrStr },
-        );
+        resolveWithResult({ stdout: stdoutStr, stderr: stderrStr });
       };
       const launchArgs = [...prefix, ...gitArgs];
       child = process.platform === 'win32'
-        ? opts?.captureRawStdio
-          ? execFile(command, launchArgs, { ...spawnOptions, encoding: 'buffer' }, onExit)
-          : execFile(command, launchArgs, spawnOptions, onExit)
+        ? execFile(command, launchArgs, spawnOptions, onExit)
         : execDetachedGit(command, launchArgs, spawnOptions, onExit);
       if (child.pid !== undefined) {
         child.once('close', startWorktreeProbeMetric(args.includes('rev-parse') ? 'rev-parse'
@@ -843,46 +827,8 @@ async function ensureGlobalSafeDirectory(targetPath: string, opts?: SafeDirector
   );
 }
 
-let automaticSafeDirectoryRepairEnabled = true;
-
-export function setAutomaticSafeDirectoryRepairEnabled(enabled: boolean): void {
-  automaticSafeDirectoryRepairEnabled = enabled;
-}
-
-const confirmationRequired = new Set<string>();
-
-function repositoryKey(repository: string): string {
-  const spelling = normalizeSafeDirectorySpelling(repository);
-  return process.platform === 'win32' ? spelling.toLowerCase() : spelling;
-}
-
-export function requireRepositoryConfirmation(repository: string): void {
-  confirmationRequired.add(repositoryKey(repository));
-}
-
 export async function saveConfirmedRepository(repository: string, opts?: SafeDirectoryGitOpts): Promise<void> {
   await ensureGlobalSafeDirectory(repository, opts);
-  confirmationRequired.delete(repositoryKey(repository));
-}
-
-export async function trustManagedRepository(repository: string, opts?: SafeDirectoryGitOpts): Promise<boolean> {
-  const key = repositoryKey(repository);
-  if (confirmationRequired.has(key)) return false;
-  const managed = await isManagedWorktreeOfTrustedRepository(repository, async (repo) => {
-    try {
-      const result = await execFileOnce(['rev-parse', '--git-common-dir'], repo, {
-        ...opts,
-        captureRawStdio: true,
-      });
-      return result.stdoutRaw ? decodeStrictUtf8(result.stdoutRaw) : decodeStrictUtf8(Buffer.from(result.stdout, 'utf8'));
-    } catch (cause) {
-      if (cause instanceof GitExecError && cause.exitCode !== null) return null;
-      throw cause;
-    }
-  });
-  if (!managed || confirmationRequired.has(key)) return false;
-  await ensureGlobalSafeDirectory(repository, opts);
-  return true;
 }
 
 export async function gitExec(
@@ -935,32 +881,8 @@ export async function gitExec(
   try {
     return await execute();
   } catch (err) {
-    if (!(err instanceof GitExecError)) throw err;
-    if (operation && cwd && err.cleanupUnconfirmed) quarantineGitDirectory(cwd);
-    if (err.cause?.code === 'ENOENT') throw err;
-
-    const dubiousPath = automaticSafeDirectoryRepairEnabled && opts?.repairSafeDirectory !== false
-      ? readDubiousRepositoryPath(err)
-      : null;
-    if (dubiousPath) {
-      const repairOptions = {
-        timeoutMs: opts?.timeoutMs, deadlineAtMs: opts?.deadlineAtMs, signal: opts?.signal,
-        avoidMacGitInstallPrompt: opts?.avoidMacGitInstallPrompt,
-      };
-      try {
-        if (await trustManagedRepository(dubiousPath, repairOptions)) {
-          return await execute();
-        }
-      } catch (cause) {
-        if (operation && cwd && cause instanceof GitExecError && cause.cleanupUnconfirmed) quarantineGitDirectory(cwd);
-        log.warn(
-          `gitExec auto safe.directory add failed for ${dubiousPath}:`,
-          cause instanceof Error ? cause.message : String(cause),
-        );
-        opts?.signal?.throwIfAborted();
-        if (cause instanceof MacGitProbeUncertainError) throw cause;
-        if (cause instanceof GitExecError && (cause.timedOut || cause.aborted)) throw cause;
-      }
+    if (err instanceof GitExecError && operation && cwd && err.cleanupUnconfirmed) {
+      quarantineGitDirectory(cwd);
     }
     throw err;
   }
