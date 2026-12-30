@@ -591,16 +591,22 @@ const syncBridge = createComposerDraftSyncBridge({
     if (update.op === 'clear') {
       cancelPendingDraftAttachments(localKey);
       cancelPersistDraft(key);
+      const nextBrowserComments =
+        update.browserComments !== undefined
+          ? update.browserComments
+          : (existing?.browserComments ?? []);
+      const browserCommentsChanged =
+        JSON.stringify(existing?.browserComments ?? []) !== JSON.stringify(nextBrowserComments);
       const hadContent = Boolean(
         (existing?.text && tiptapDocHasContent(existing.text)) ||
         (existing?.attachments.length ?? 0) > 0 ||
-        (existing?.browserComments?.length ?? 0) > 0,
+        browserCommentsChanged,
       );
       const next: ComposerDraft = {
         ...(existing ?? { text: null, attachments: [] }),
         text: null,
         attachments: [],
-        browserComments: [],
+        browserComments: nextBrowserComments,
       };
       if (draftHasContent(next)) {
         storeDraft(key, next);

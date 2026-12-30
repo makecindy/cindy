@@ -533,6 +533,12 @@ const BROWSER_COMMENT_KINDS = new Set<ComposerDraftBrowserCommentKind>([
 
 const MAX_BROWSER_COMMENT_STYLE_CHANGES = 64;
 const MAX_BROWSER_COMMENT_BASELINE_ENTRIES = 64;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH = 32_768;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_EDITABLE_TEXT_LENGTH = 32_768;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PROVENANCE_LENGTH = 8_192;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH = 32_768;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_SELECTOR_LENGTH = 4_096;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_ROLE_LENGTH = 128;
 
 function readNullableString(value: unknown, maxLen: number): string | null | undefined {
   if (value === null) return null;
@@ -567,8 +573,16 @@ function parseBrowserCommentDesignBaseline(
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
   const styles = readStringRecord(raw.styles, MAX_BROWSER_COMMENT_BASELINE_ENTRIES, 128, 2048);
-  const provenance = readStringRecord(raw.provenance, MAX_BROWSER_COMMENT_BASELINE_ENTRIES, 128, 4096);
-  const editableText = readNullableString(raw.editableText, 16_384);
+  const provenance = readStringRecord(
+    raw.provenance,
+    MAX_BROWSER_COMMENT_BASELINE_ENTRIES,
+    128,
+    COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PROVENANCE_LENGTH,
+  );
+  const editableText = readNullableString(
+    raw.editableText,
+    COMPOSER_DRAFT_BROWSER_COMMENT_MAX_EDITABLE_TEXT_LENGTH,
+  );
   if (!styles || !provenance || editableText === undefined) return undefined;
   return { styles, editableText, provenance };
 }
@@ -714,9 +728,9 @@ function parseBrowserCommentStyleChanges(
     if (
       !property ||
       typeof raw.previousValue !== 'string' ||
-      raw.previousValue.length > 2048 ||
+      raw.previousValue.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH ||
       typeof raw.value !== 'string' ||
-      raw.value.length > 2048
+      raw.value.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH
     ) {
       return null;
     }
@@ -730,7 +744,11 @@ export function parseComposerDraftBrowserComment(value: unknown): ComposerDraftB
   const raw = value as Record<string, unknown>;
   const id = readOptionalShortString(raw.id, 128);
   const markerNumber = readFiniteNonNegativeInt(raw.markerNumber);
-  const pageUrl = typeof raw.pageUrl === 'string' && raw.pageUrl.length <= 8192 ? raw.pageUrl : null;
+  const pageUrl =
+    typeof raw.pageUrl === 'string' &&
+    raw.pageUrl.length <= COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH
+      ? raw.pageUrl
+      : null;
   const target = parseBrowserCommentTarget(raw.target);
   const comment = typeof raw.comment === 'string' ? raw.comment : null;
   const screenshot = parseBrowserCommentScreenshot(raw.screenshot);

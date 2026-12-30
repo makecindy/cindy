@@ -139,7 +139,9 @@ describe('composer draft browserComments persistence', () => {
   });
 
   function attachHostDraftStore(options: { ownerScope?: () => string } = {}) {
-    let onChangedListener: ((event: ComposerDraftChangedEvent) => void) | null = null;
+    const onChangedListener: { current: ((event: ComposerDraftChangedEvent) => void) | null } = {
+      current: null,
+    };
     const ownerScope = options.ownerScope ?? (() => 'owner-a');
     const store = createComposerDraftStore({
       resolveOwnerScope: ownerScope,
@@ -153,7 +155,7 @@ describe('composer draft browserComments persistence', () => {
         }
       },
       onChanged: (event) => {
-        onChangedListener?.(event);
+        onChangedListener.current?.(event);
       },
     });
     const mutations: ComposerDraftMutation[] = [];
@@ -167,9 +169,9 @@ describe('composer draft browserComments persistence', () => {
         get: (sessionKey: string) => store.get(sessionKey),
         mutate: mutateSpy,
         onChanged: (cb: (event: ComposerDraftChangedEvent) => void) => {
-          onChangedListener = cb;
+          onChangedListener.current = cb;
           return () => {
-            if (onChangedListener === cb) onChangedListener = null;
+            if (onChangedListener.current === cb) onChangedListener.current = null;
           };
         },
       },
@@ -178,7 +180,7 @@ describe('composer draft browserComments persistence', () => {
       store,
       mutations,
       mutateSpy,
-      emitChanged: (event: ComposerDraftChangedEvent) => onChangedListener?.(event),
+      emitChanged: (event: ComposerDraftChangedEvent) => onChangedListener.current?.(event),
     };
   }
 
@@ -456,11 +458,18 @@ describe('composer draft browserComments persistence', () => {
 
     const remoteKey = remoteNewMakerDraftKey('peer-mac');
     appendBrowserCommentToDraft(remoteKey, makeBrowserComment({ id: 'comment-remote' }));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const remoteMutateCalls = remoteInvoke.mock.calls.filter(
-      ([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL,
-    );
-    expect(remoteMutateCalls).toEqual([]);
+    flushComposerDraftPersistence();
+    await Promise.resolve();
+    const remoteBrowserCommentMutates = remoteInvoke.mock.calls.filter(([, channel, args]) => {
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return false;
+      const mutation = Array.isArray(args) ? (args[0] as Record<string, unknown> | undefined) : undefined;
+      return (
+        mutation?.op === 'setBrowserComments' ||
+        mutation?.op === 'addAttachment' ||
+        JSON.stringify(mutation ?? {}).includes('comment-remote')
+      );
+    });
+    expect(remoteBrowserCommentMutates).toEqual([]);
 
     hostA.emitChanged({
       sessionKey: 'sess-1',
@@ -515,7 +524,9 @@ describe('composer draft browserComments persistence', () => {
     const firstGate = new Promise<void>((resolve) => {
       releaseFirstWrite = resolve;
     });
-    let onChangedListener: ((event: ComposerDraftChangedEvent) => void) | null = null;
+    const onChangedListener: { current: ((event: ComposerDraftChangedEvent) => void) | null } = {
+      current: null,
+    };
     const store = createComposerDraftStore({
       resolveOwnerScope: () => 'owner-a',
       resolveProfileRoot: () => tmpProfile,
@@ -523,7 +534,7 @@ describe('composer draft browserComments persistence', () => {
       hasDataOwner: () => true,
       isLocalStagedPathAllowed: (candidate) => path.isAbsolute(candidate),
       onChanged: (event) => {
-        onChangedListener?.(event);
+        onChangedListener.current?.(event);
       },
     });
     let heldOnce = false;
@@ -540,9 +551,9 @@ describe('composer draft browserComments persistence', () => {
           return store.mutate(mutation, { caller: 'local' });
         }),
         onChanged: (cb: (event: ComposerDraftChangedEvent) => void) => {
-          onChangedListener = cb;
+          onChangedListener.current = cb;
           return () => {
-            if (onChangedListener === cb) onChangedListener = null;
+            if (onChangedListener.current === cb) onChangedListener.current = null;
           };
         },
       },
@@ -557,7 +568,7 @@ describe('composer draft browserComments persistence', () => {
     await firstStartedPromise;
 
     appendBrowserCommentToDraft('sess-race', second);
-    onChangedListener?.({
+    onChangedListener.current?.({
       sessionKey: 'sess-race',
       op: 'setText',
       revision: 1,
@@ -582,5 +593,157 @@ describe('composer draft browserComments persistence', () => {
       expect(raw).toContain('comment-race-1');
       expect(raw).toContain('comment-race-2');
     });
+  });
+
+  it('keeps local browserComments when a remote device sends or manually clears, but clears them on remote deleted or local clear across windows', async () => {
+    const host = attachHostDraftStore();
+    setComposerDraftOwner('owner-a');
+    await waitForComposerDraftHydration();
+
+    const comment = makeBrowserComment({ id: 'comment-keep-remote', comment: 'unsent local web comment' });
+    saveDraft('sess-remote-clear', {
+      text: plainTextToTiptapDoc('text sent from phone'),
+      attachments: [makeRegularAttachment()],
+      browserComments: [comment],
+    });
+    flushComposerDraftPersistence();
+
+    const draftFile = path.join(tmpProfile, 'owner-a', 'composer-drafts.json');
+    await vi.waitFor(() => {
+      const raw = fs.readFileSync(draftFile, 'utf8');
+      expect(raw).toContain('text sent from phone');
+      expect(raw).toContain('comment-keep-remote');
+    });
+
+    const remoteSentRes = await host.store.mutate(
+      { op: 'clear', sessionKey: 'sess-remote-clear', reason: 'sent', updatedAt: Date.now() + 100 },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(
+      Boolean(
+        remoteSentRes.applied ||
+          (remoteSentRes.draft === null && remoteSentRes.clearedAt !== undefined),
+      ),
+    ).toBe(true);
+    expect(remoteSentRes.draft).toBeNull();
+
+    expect(getDraft('sess-remote-clear')?.text).toBeNull();
+    expect(getDraft('sess-remote-clear')?.attachments).toEqual([]);
+    expect(getDraft('sess-remote-clear')?.browserComments?.map((item) => item.id)).toEqual([
+      'comment-keep-remote',
+    ]);
+
+    resetComposerDraftSyncForTest();
+    const hostAfterRestart = attachHostDraftStore();
+    setComposerDraftOwner('owner-a');
+    await waitForComposerDraftHydration();
+
+    expect(getDraft('sess-remote-clear')?.text).toBeNull();
+    expect(getDraft('sess-remote-clear')?.attachments).toEqual([]);
+    expect(getDraft('sess-remote-clear')?.browserComments?.map((item) => item.id)).toEqual([
+      'comment-keep-remote',
+    ]);
+
+    await hostAfterRestart.store.mutate(
+      { op: 'clear', sessionKey: 'sess-remote-clear', reason: 'deleted', updatedAt: Date.now() + 200 },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(getDraft('sess-remote-clear')).toBeUndefined();
+
+    saveDraft('sess-local-win2', {
+      text: plainTextToTiptapDoc('desktop text'),
+      attachments: [],
+      browserComments: [makeBrowserComment({ id: 'comment-win2' })],
+    });
+    flushComposerDraftPersistence();
+    await vi.waitFor(() => {
+      expect(fs.readFileSync(draftFile, 'utf8')).toContain('comment-win2');
+    });
+
+    await hostAfterRestart.store.mutate(
+      { op: 'clear', sessionKey: 'sess-local-win2', reason: 'sent', updatedAt: Date.now() + 300 },
+      { caller: 'local' },
+    );
+    expect(getDraft('sess-local-win2')).toBeUndefined();
+  });
+
+  it('persists browserComments with long auxiliary page fields without truncating user comments or dropping sibling comments', async () => {
+    attachHostDraftStore();
+    setComposerDraftOwner('owner-a');
+    await waitForComposerDraftHydration();
+
+    const longEditableText = 'A'.repeat(25_000);
+    const longProvenance = `selector ${'.cls'.repeat(2_000)}, https://example.com/app.css`;
+    const longPageUrl = `https://example.com/page?state=${'q'.repeat(12_000)}`;
+    const userComment = 'keep every character of user comment intact';
+    const richComment = makeBrowserComment({
+      id: 'comment-long-aux',
+      markerNumber: 1,
+      pageUrl: longPageUrl,
+      comment: userComment,
+      target: {
+        ...makeBrowserComment({ markerNumber: 1 }).target,
+        targetSelector: `#${'id'.repeat(3_000)}`,
+        designBaseline: {
+          styles: { color: 'rgb(0, 0, 0)' },
+          editableText: longEditableText,
+          provenance: { color: longProvenance },
+        },
+      },
+      styleChanges: [
+        { property: 'text content', previousValue: longEditableText, value: 'updated text' },
+      ],
+    });
+    const siblingComment = makeBrowserComment({
+      id: 'comment-sibling',
+      markerNumber: 2,
+      comment: 'sibling still saved',
+    });
+
+    saveDraft('sess-long-aux', {
+      text: null,
+      attachments: [],
+      browserComments: [richComment, siblingComment],
+    });
+
+    const draftFile = path.join(tmpProfile, 'owner-a', 'composer-drafts.json');
+    await vi.waitFor(() => {
+      const raw = fs.readFileSync(draftFile, 'utf8');
+      expect(raw).toContain('comment-long-aux');
+      expect(raw).toContain('comment-sibling');
+    });
+
+    resetComposerDraftSyncForTest();
+    attachHostDraftStore();
+    setComposerDraftOwner('owner-a');
+    await waitForComposerDraftHydration();
+
+    const restored = getDraft('sess-long-aux')?.browserComments ?? [];
+    expect(restored.map((item) => item.id)).toEqual(['comment-long-aux', 'comment-sibling']);
+    expect(restored[0]?.comment).toBe(userComment);
+    expect(restored[1]?.comment).toBe('sibling still saved');
+
+    const oversizedComment = makeBrowserComment({
+      id: 'comment-oversized-user',
+      markerNumber: 3,
+      comment: 'U'.repeat(300_000),
+    });
+    saveDraft('sess-partial-oversized', {
+      text: null,
+      attachments: [],
+      browserComments: [siblingComment, oversizedComment],
+    });
+    await vi.waitFor(() => {
+      const parsed = JSON.parse(fs.readFileSync(draftFile, 'utf8')) as {
+        drafts?: Record<string, { browserComments?: Array<{ id: string }> }>;
+      };
+      expect(parsed.drafts?.['sess-partial-oversized']?.browserComments?.map((item) => item.id)).toEqual([
+        'comment-sibling',
+      ]);
+    });
+    expect(getDraft('sess-partial-oversized')?.browserComments?.map((item) => item.id)).toEqual([
+      'comment-sibling',
+      'comment-oversized-user',
+    ]);
   });
 });

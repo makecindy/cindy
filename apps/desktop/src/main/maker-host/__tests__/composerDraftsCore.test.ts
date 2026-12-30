@@ -1955,4 +1955,155 @@ describe('composerDraftsCore', () => {
     expect(staleWrite.applied).toBe(false);
     expect((await reloaded.get('sess-bc-core')).draft).toBeNull();
   });
+
+  it('preserves local browserComments on remote sent/manual clear, confirms remote caller, rejects late text, and fully clears on remote deleted or local clear', async () => {
+    const store = makeStore();
+    const comment = {
+      id: 'bc-remote-clear-1',
+      markerNumber: 1,
+      pageUrl: 'https://example.com/page',
+      target: {
+        kind: 'element' as const,
+        point: { x: 10, y: 20 },
+        viewport: { width: 1280, height: 720 },
+        region: null,
+        selectedText: null,
+        immediate: false,
+        targetTag: 'button',
+        targetLabel: 'Save',
+        targetRole: 'button',
+        targetSelector: '#save',
+        targetPath: 'html > body > button',
+        nearbyText: null,
+        themeVariant: 'light' as const,
+        designBaseline: null,
+        markerNumber: 1,
+      },
+      comment: 'keep this web annotation',
+      screenshot: {
+        id: 'shot-rc-1',
+        name: 'browser-comment-1.png',
+        mimeType: 'image/png',
+        size: 1024,
+        ext: '.png',
+        category: 'image' as const,
+        mediaUrl: BLOB_A,
+        addedAt: 1000,
+      },
+    };
+
+    clock = 1000;
+    const textRev = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-rc', text: 'sent from phone', updatedAt: 1000 },
+      { caller: 'local' },
+    );
+    const attRev = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-rc',
+        attachment: {
+          id: 'att-rc',
+          name: 'photo.png',
+          mimeType: 'image/png',
+          size: 512,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: BLOB_A,
+        },
+        updatedAt: 1005,
+      },
+      { caller: 'local' },
+    );
+    await store.mutate(
+      { op: 'setBrowserComments', sessionKey: 'sess-rc', browserComments: [comment], updatedAt: 1010 },
+      { caller: 'local' },
+    );
+
+    clock = 2000;
+    const remoteSentClear = await store.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-rc',
+        reason: 'sent',
+        baseRevision: attRev.revision,
+        updatedAt: 2000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    const mobileConfirmed = Boolean(
+      remoteSentClear &&
+        (remoteSentClear.applied ||
+          (remoteSentClear.draft === null && remoteSentClear.clearedAt !== undefined)),
+    );
+    expect(mobileConfirmed).toBe(true);
+    expect(remoteSentClear.applied).toBe(true);
+    expect(remoteSentClear.draft).toBeNull();
+    expect(remoteSentClear.clearedAt).toBeDefined();
+
+    const reloaded = makeStore();
+    const afterRemoteSent = await reloaded.get('sess-rc');
+    expect(afterRemoteSent.draft?.text).toBe('');
+    expect(afterRemoteSent.draft?.attachments).toEqual([]);
+    expect(afterRemoteSent.draft?.browserComments).toEqual([comment]);
+
+    const lateTextByBaseRev = await reloaded.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-rc',
+        text: 'stale text before clear',
+        baseRevision: textRev.revision,
+        updatedAt: 3000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(lateTextByBaseRev.applied).toBe(false);
+    expect(lateTextByBaseRev.draft).toBeNull();
+    expect(lateTextByBaseRev.clearedAt).toBe(remoteSentClear.clearedAt);
+
+    const lateTextByTimestamp = await reloaded.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-rc',
+        text: 'stale text without baseRev',
+        updatedAt: remoteSentClear.clearedAt! - 10,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-2' },
+    );
+    expect(lateTextByTimestamp.applied).toBe(false);
+    expect(lateTextByTimestamp.draft).toBeNull();
+    expect((await reloaded.get('sess-rc')).draft?.text).toBe('');
+    expect((await reloaded.get('sess-rc')).draft?.browserComments).toEqual([comment]);
+
+    const remoteManualClear = await reloaded.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-rc',
+        reason: 'manual',
+        updatedAt: 4000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(remoteManualClear.draft).toBeNull();
+    expect(remoteManualClear.clearedAt).toBeDefined();
+    expect(
+      Boolean(
+        remoteManualClear.applied ||
+          (remoteManualClear.draft === null && remoteManualClear.clearedAt !== undefined),
+      ),
+    ).toBe(true);
+    expect((await makeStore().get('sess-rc')).draft?.browserComments).toEqual([comment]);
+
+    const remoteDeletedClear = await reloaded.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-rc',
+        reason: 'deleted',
+        updatedAt: 5000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(remoteDeletedClear.applied).toBe(true);
+    expect(remoteDeletedClear.draft).toBeNull();
+    expect((await makeStore().get('sess-rc')).draft).toBeNull();
+  });
 });

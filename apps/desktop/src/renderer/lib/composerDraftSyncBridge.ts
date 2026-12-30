@@ -1,6 +1,14 @@
 import type { JSONContent } from '@tiptap/core';
 import {
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_EDITABLE_TEXT_LENGTH,
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH,
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PROVENANCE_LENGTH,
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_ROLE_LENGTH,
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_SELECTOR_LENGTH,
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH,
   COMPOSER_DRAFT_GET_CHANNEL,
+  COMPOSER_DRAFT_MAX_BROWSER_COMMENTS,
+  COMPOSER_DRAFT_MAX_BROWSER_COMMENTS_BYTES,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   COMPOSER_DRAFT_NEW_SESSION_KEY,
   createComposerDraftUnsupportedPeers,
@@ -9,11 +17,12 @@ import {
   isValidComposerDraftSessionKey,
   parseComposerDraftAnnotationImageSize,
   parseComposerDraftAnnotationStrokes,
-  parseComposerDraftBrowserComments,
+  parseComposerDraftBrowserComment,
   parseComposerDraftChangedEvent,
   parseComposerDraftGetResult,
   parseComposerDraftMutateResult,
   shouldPreuploadComposerDraftAttachment,
+  utf16ByteLength,
   type ComposerDraftAttachment,
   type ComposerDraftAttachmentCategory,
   type ComposerDraftAttachmentInput,
@@ -408,16 +417,104 @@ function toHostAttachmentInput(
   };
 }
 
+function truncateOptionalString(value: string | null, maxLen: number): string | null {
+  if (value === null) return null;
+  return value.length > maxLen ? value.slice(0, maxLen) : value;
+}
+
+function truncateStringRecord(
+  record: Record<string, string>,
+  maxValueLen: number,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(record)) {
+    if (count >= 64) break;
+    const safeKey = key.length > 128 ? key.slice(0, 128) : key;
+    if (
+      safeKey.length === 0 ||
+      safeKey === '__proto__' ||
+      safeKey === 'constructor' ||
+      safeKey === 'prototype'
+    ) {
+      continue;
+    }
+    out[safeKey] = value.length > maxValueLen ? value.slice(0, maxValueLen) : value;
+    count += 1;
+  }
+  return out;
+}
+
 function toHostBrowserComment(item: BrowserCommentDraftItem): ComposerDraftBrowserComment {
   const mediaUrl =
     item.screenshot.url && isValidComposerDraftBlobUrl(item.screenshot.url)
       ? item.screenshot.url
       : undefined;
+  const baseline = item.target.designBaseline;
+  const target: ComposerDraftBrowserComment['target'] = {
+    kind: item.target.kind,
+    point: { x: item.target.point.x, y: item.target.point.y },
+    viewport: { width: item.target.viewport.width, height: item.target.viewport.height },
+    region: item.target.region
+      ? {
+          x: item.target.region.x,
+          y: item.target.region.y,
+          width: item.target.region.width,
+          height: item.target.region.height,
+        }
+      : null,
+    selectedText: truncateOptionalString(item.target.selectedText, 32_768),
+    immediate: item.target.immediate,
+    targetTag: truncateOptionalString(item.target.targetTag, 128),
+    targetLabel: truncateOptionalString(item.target.targetLabel, 2048),
+    targetRole: truncateOptionalString(item.target.targetRole, COMPOSER_DRAFT_BROWSER_COMMENT_MAX_ROLE_LENGTH),
+    targetSelector: truncateOptionalString(
+      item.target.targetSelector,
+      COMPOSER_DRAFT_BROWSER_COMMENT_MAX_SELECTOR_LENGTH,
+    ),
+    targetPath: truncateOptionalString(
+      item.target.targetPath,
+      COMPOSER_DRAFT_BROWSER_COMMENT_MAX_SELECTOR_LENGTH,
+    ),
+    nearbyText: truncateOptionalString(item.target.nearbyText, 4096),
+    themeVariant: item.target.themeVariant,
+    designBaseline: baseline
+      ? {
+          styles: truncateStringRecord(baseline.styles, 2048),
+          editableText:
+            baseline.editableText === null ||
+            baseline.editableText.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_EDITABLE_TEXT_LENGTH
+              ? null
+              : baseline.editableText,
+          provenance: truncateStringRecord(
+            baseline.provenance,
+            COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PROVENANCE_LENGTH,
+          ),
+        }
+      : null,
+    markerNumber: item.target.markerNumber,
+  };
+  const styleChanges = item.styleChanges?.length
+    ? item.styleChanges.slice(0, 64).map((change) => ({
+        property: change.property.length > 128 ? change.property.slice(0, 128) : change.property,
+        previousValue:
+          change.previousValue.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH
+            ? change.previousValue.slice(0, COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH)
+            : change.previousValue,
+        value:
+          change.value.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH
+            ? change.value.slice(0, COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH)
+            : change.value,
+      }))
+    : undefined;
   return {
     id: item.id,
     markerNumber: item.markerNumber,
-    pageUrl: item.pageUrl,
-    target: structuredClone(item.target),
+    pageUrl:
+      item.pageUrl.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH
+        ? item.pageUrl.slice(0, COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH)
+        : item.pageUrl,
+    target,
     comment: item.comment,
     screenshot: {
       id: item.screenshot.id,
@@ -433,7 +530,7 @@ function toHostBrowserComment(item: BrowserCommentDraftItem): ComposerDraftBrows
       ...(item.screenshot.cacheUrlShared ? { cacheUrlShared: true as const } : {}),
       addedAt: 0,
     },
-    ...(item.styleChanges?.length ? { styleChanges: structuredClone(item.styleChanges) } : {}),
+    ...(styleChanges ? { styleChanges } : {}),
   };
 }
 
@@ -463,17 +560,30 @@ function fromHostBrowserComment(item: ComposerDraftBrowserComment): BrowserComme
 
 function normalizeHostBrowserComments(
   items: readonly BrowserCommentDraftItem[],
-): ComposerDraftBrowserComment[] | null {
-  if (items.length === 0) return [];
-  const parsed = parseComposerDraftBrowserComments(items.map(toHostBrowserComment));
-  if (!parsed || parsed.length !== items.length) return null;
-  return parsed;
+): { comments: ComposerDraftBrowserComment[]; complete: boolean } {
+  if (items.length === 0) return { comments: [], complete: true };
+  const comments: ComposerDraftBrowserComment[] = [];
+  for (const item of items) {
+    if (comments.length >= COMPOSER_DRAFT_MAX_BROWSER_COMMENTS) break;
+    const parsed = parseComposerDraftBrowserComment(toHostBrowserComment(item));
+    if (!parsed) continue;
+    const candidate = [...comments, parsed];
+    try {
+      if (utf16ByteLength(JSON.stringify(candidate)) > COMPOSER_DRAFT_MAX_BROWSER_COMMENTS_BYTES) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    comments.push(parsed);
+  }
+  return { comments, complete: comments.length === items.length };
 }
 
 function browserCommentsSignature(items: readonly BrowserCommentDraftItem[]): string {
-  const normalized = normalizeHostBrowserComments(items);
-  if (!normalized) return '';
-  return JSON.stringify(normalized);
+  const { comments, complete } = normalizeHostBrowserComments(items);
+  if (items.length > 0 && comments.length === 0 && !complete) return '';
+  return JSON.stringify(comments);
 }
 
 function isChannelNotAllowedError(error: unknown): boolean {
@@ -1125,8 +1235,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const hostCommentsSig = browserCommentsSignature(hostBrowserComments);
       syncedBrowserCommentsSigByKey.set(key, hostCommentsSig);
       const currentComments = adapter.getDraftSnapshot(localKey).browserComments ?? [];
+      const normalizedLocal = normalizeHostBrowserComments(currentComments);
       const localCommentsSig = browserCommentsSignature(currentComments);
-      const hasUnsyncableLocalComments = currentComments.length > 0 && localCommentsSig === '';
+      const hasUnsyncableLocalComments = !normalizedLocal.complete;
       const hasLocalCommentFlight =
         inFlightBrowserCommentsByKey.has(key) || queuedBrowserCommentsByKey.has(key);
       if (dirtyBrowserCommentsKeys.has(key) && !hasLocalCommentFlight && hostCommentsSig === localCommentsSig) {
@@ -1221,6 +1332,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     revision: number,
     remoteDeviceId?: string,
     sourceDeviceId?: string,
+    preservedBrowserComments?: BrowserCommentDraftItem[],
   ): void {
     const localKey = fromHostDraftSessionKey(sessionKey, remoteDeviceId);
     const key = scopedKey(localKey);
@@ -1241,6 +1353,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       localClearRevisionByKey.set(revKey, Math.max(localClearedRev, revision));
       return;
     }
+    const hadPendingLocalComments =
+      !remoteDeviceId &&
+      Boolean(preservedBrowserComments?.length) &&
+      (inFlightBrowserCommentsByKey.has(key) ||
+        queuedBrowserCommentsByKey.has(key) ||
+        dirtyBrowserCommentsKeys.has(key));
+    const hasUnsyncableLocalComments =
+      !remoteDeviceId &&
+      Boolean(preservedBrowserComments?.length) &&
+      !normalizeHostBrowserComments(adapter.getDraftSnapshot(localKey).browserComments ?? []).complete;
     lastRevisionByKey.set(revKey, revision);
     localClearRevisionByKey.set(revKey, Math.max(localClearedRev, revision));
     bumpClearEpoch(key);
@@ -1248,10 +1370,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     else syncedTextByHostKey.delete(revKey);
     observedLocalSpills.delete(key);
     syncedAttachmentIdsByKey.delete(key);
-    syncedBrowserCommentsSigByKey.delete(key);
     inFlightBrowserCommentsByKey.delete(key);
     queuedBrowserCommentsByKey.delete(key);
-    dirtyBrowserCommentsKeys.delete(key);
+    if (preservedBrowserComments?.length) {
+      syncedBrowserCommentsSigByKey.set(key, browserCommentsSignature(preservedBrowserComments));
+      if (!hadPendingLocalComments) dirtyBrowserCommentsKeys.delete(key);
+    } else {
+      syncedBrowserCommentsSigByKey.delete(key);
+      dirtyBrowserCommentsKeys.delete(key);
+    }
     dirtyRemoteTextByKey.delete(key);
     imeDeferredTextKeys.delete(key);
     imeCommittedTextByKey.delete(key);
@@ -1273,9 +1400,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       op: 'clear',
       text: null,
       attachments: [],
-      browserComments: [],
+      ...(preservedBrowserComments?.length
+        ? hadPendingLocalComments || hasUnsyncableLocalComments
+          ? {}
+          : { browserComments: preservedBrowserComments }
+        : { browserComments: [] }),
       targetDeviceId: remoteDeviceId,
     });
+    if (hadPendingLocalComments) {
+      void syncBrowserCommentsDiff(localKey, adapter.getDraftSnapshot(localKey).browserComments ?? []);
+    }
     if (!remoteDeviceId && sessionKey === COMPOSER_DRAFT_NEW_SESSION_KEY && sourceDeviceId) {
       for (const listener of [...remoteNewSessionClearedListeners]) {
         try {
@@ -1299,11 +1433,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (window.electronAPI?.hostClientMode && !remoteDeviceId && !isDataOwnerPushStampCurrent(ownerStamp)) return;
     const event = parseComposerDraftChangedEvent(rawEvent);
     if (!event) return;
+    const preservedComments =
+      !remoteDeviceId && event.op === 'clear' && event.draft?.browserComments?.length
+        ? event.draft.browserComments.map(fromHostBrowserComment)
+        : undefined;
     if (!remoteDeviceId && window.electronAPI?.hostClientMode) {
       const key = scopedKey(fromHostDraftSessionKey(event.sessionKey));
       if ((lastRevisionByKey.get(hostRevisionKey(key)) ?? -1) >= event.revision) return;
       if (event.op === 'clear' && event.clearedAt !== undefined) recordConsumedHostClear(hostRevisionKey(key), event.revision, event.clearedAt);
-      if (event.op === 'clear' && !canWithdrawProjection(fromHostDraftSessionKey(event.sessionKey))) {
+      if (
+        event.op === 'clear' &&
+        !canWithdrawProjection(fromHostDraftSessionKey(event.sessionKey), Boolean(preservedComments?.length))
+      ) {
         retainLocalDraftOverClear(event.sessionKey, event.revision);
         return;
       }
@@ -1313,7 +1454,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
     if (event.op === 'clear') {
-      applyClearEvent(event.sessionKey, event.revision, remoteDeviceId, event.sourceDeviceId);
+      applyClearEvent(
+        event.sessionKey,
+        event.revision,
+        remoteDeviceId,
+        event.sourceDeviceId,
+        preservedComments,
+      );
       return;
     }
     applyRecord(event.draft ?? {
@@ -1348,7 +1495,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     syncedBrowserCommentsSigByKey.delete(key);
   }
 
-  function canWithdrawProjection(localKey: string): boolean {
+  function canWithdrawProjection(localKey: string, ignoreBrowserComments = false): boolean {
     if (isComposingDraft(localKey)) return false;
     adapter.flushEditor(localKey);
     const key = scopedKey(localKey);
@@ -1357,14 +1504,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const attachments = syncedAttachmentIdsByKey.get(key);
     const localCommentsSig = browserCommentsSignature(current.browserComments ?? []);
     const syncedCommentsSig = syncedBrowserCommentsSigByKey.get(key) ?? '[]';
+    const commentsSynced =
+      ignoreBrowserComments ||
+      (!inFlightBrowserCommentsByKey.has(key) &&
+        !queuedBrowserCommentsByKey.has(key) &&
+        !dirtyBrowserCommentsKeys.has(key) &&
+        localCommentsSig !== '' &&
+        localCommentsSig === syncedCommentsSig);
     return Boolean(synced && !current.hasPendingLocalTextTimer
       && confirmedEdits.get(key) === (localEdits.get(key) ?? 0)
       && !inFlightTextByKey.has(key) && !queuedLocalTextByKey.has(key)
-      && !inFlightBrowserCommentsByKey.has(key) && !queuedBrowserCommentsByKey.has(key)
-      && !dirtyBrowserCommentsKeys.has(key)
+      && commentsSynced
       && !captureLocalComposerDraftStaging(key, current.text)
       && synced.richKey === JSON.stringify(current.text ?? null)
-      && localCommentsSig !== '' && localCommentsSig === syncedCommentsSig
       && current.attachments.every(file => attachments?.get(file.id) === attachmentSignature(file, 'local'))
       && current.attachments.length === (attachments?.size ?? 0));
   }
@@ -2652,10 +2804,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const revKey = hostRevisionKey(key);
     const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
 
-    const normalized = normalizeHostBrowserComments(browserComments);
-    if (!normalized) return;
+    const { comments: normalized, complete } = normalizeHostBrowserComments(browserComments);
     const nextSig = JSON.stringify(normalized);
     const prevSig = syncedBrowserCommentsSigByKey.get(key) ?? '[]';
+    if (browserComments.length > 0 && normalized.length === 0 && !complete && prevSig === '[]') {
+      return;
+    }
     const inFlight = inFlightBrowserCommentsByKey.get(key);
     if (!inFlight && !queuedBrowserCommentsByKey.has(key) && nextSig === prevSig) {
       dirtyBrowserCommentsKeys.delete(key);
@@ -2707,6 +2861,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           syncedBrowserCommentsSigByKey.set(key, nextSig);
           if (
             res.applied &&
+            complete &&
             confirmedSig !== nextSig &&
             !queuedBrowserCommentsByKey.has(key) &&
             browserCommentsSignature(adapter.getDraftSnapshot(localKey).browserComments ?? []) === nextSig

@@ -531,6 +531,19 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     );
   }
 
+  function preserveAnyWriteCursor(
+    scopeSessionKey: string,
+    existing: ComposerDraftRecord | null,
+  ): void {
+    if (lastAnyWriteByScopeSession.has(scopeSessionKey)) return;
+    lastAnyWriteByScopeSession.set(
+      scopeSessionKey,
+      existing
+        ? cursorFromRecord(existing)
+        : { revision: 0, updatedAt: 0, sourceKey: '' },
+    );
+  }
+
   function recordWriteCursor(
     map: Map<string, WriteCursor>,
     scopeSessionKey: string,
@@ -1073,6 +1086,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
 
       const sessionKey = parsed.sessionKey;
       const existing = state.drafts[sessionKey] ?? null;
+      const existingHasSharedContent = Boolean(
+        existing && (existing.text.trim().length > 0 || existing.attachments.length > 0),
+      );
       const existingClearedAt = state.clearedAt[sessionKey];
       const existingClearedRevision = state.clearedRevision[sessionKey];
       const opUpdatedAt = parsed.updatedAt ?? currentNow;
@@ -1082,6 +1098,27 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       if (parsed.op === 'setText') {
         if (utf16ByteLength(parsed.text) > COMPOSER_DRAFT_MAX_TEXT_BYTES) {
           throwIpcError('INVALID_PARAMS', 'draft text exceeds size limit');
+        }
+        if (existingClearedRevision !== undefined) {
+          const supersededByClear =
+            parsed.baseRevision !== undefined
+              ? parsed.baseRevision < existingClearedRevision
+              : existingClearedAt !== undefined &&
+                parsed.updatedAt !== undefined &&
+                parsed.updatedAt <= existingClearedAt;
+          if (supersededByClear) {
+            return {
+              applied: false,
+              draft:
+                context.caller === 'remote' && !existingHasSharedContent
+                  ? null
+                  : existing
+                    ? cloneRecordForRead(existing)
+                    : null,
+              revision: existing?.revision ?? existingClearedRevision,
+              ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
+            };
+          }
         }
         if (existing) {
           const textCursor =
@@ -1097,28 +1134,12 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           ) {
             return {
               applied: false,
-              draft: cloneRecord(existing),
+              draft: cloneRecordForRead(existing),
               revision: existing.revision,
             };
           }
         }
-        if (!existing && existingClearedRevision !== undefined) {
-          const supersededByClear =
-            parsed.baseRevision !== undefined
-              ? parsed.baseRevision < existingClearedRevision
-              : existingClearedAt !== undefined &&
-                parsed.updatedAt !== undefined &&
-                parsed.updatedAt <= existingClearedAt;
-          if (supersededByClear) {
-            return {
-              applied: false,
-              draft: null,
-              revision: existingClearedRevision,
-              ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
-            };
-          }
-        }
-        if (!existing && parsed.updatedAt !== undefined) {
+        if (!existingHasSharedContent && parsed.updatedAt !== undefined) {
           const lastTextWrite = lastTextWriteByScopeSession.get(scopeSessionKey);
           if (
             lastTextWrite?.sourceKey === sourceKey &&
@@ -1127,8 +1148,13 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           ) {
             return {
               applied: false,
-              draft: null,
-              revision: Math.max(0, state.nextRevision - 1),
+              draft:
+                context.caller === 'remote'
+                  ? null
+                  : existing
+                    ? cloneRecordForRead(existing)
+                    : null,
+              revision: existing?.revision ?? Math.max(0, state.nextRevision - 1),
               ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
             };
           }
@@ -1273,7 +1299,12 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           if (parsed.attachment.remoteRef) await cleanupSupersededMaterialized(attachment);
           return {
             applied: false,
-            draft: existing ? cloneRecord(existing) : null,
+            draft:
+              context.caller === 'remote' && !existingHasSharedContent
+                ? null
+                : existing
+                  ? cloneRecordForRead(existing)
+                  : null,
             revision:
               existing?.revision ??
               existingClearedRevision ??
@@ -1513,7 +1544,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           preserveTextWriteCursor(scopeSessionKey, existing);
           delete state.drafts[sessionKey];
           state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
-          delete state.clearedRevision[sessionKey];
+          if (existingClearedRevision === undefined) {
+            delete state.clearedRevision[sessionKey];
+          }
           recordWriteCursor(
             lastBrowserCommentsWriteByScopeSession,
             scopeSessionKey,
@@ -1574,19 +1607,14 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
         };
         preserveTextWriteCursor(scopeSessionKey, existing);
+        preserveAnyWriteCursor(scopeSessionKey, existing);
         state.drafts[sessionKey] = nextRecord;
-        delete state.clearedAt[sessionKey];
-        delete state.clearedRevision[sessionKey];
+        if (existingHasSharedContent) {
+          delete state.clearedAt[sessionKey];
+          delete state.clearedRevision[sessionKey];
+        }
         recordWriteCursor(
           lastBrowserCommentsWriteByScopeSession,
-          scopeSessionKey,
-          revision,
-          nextRecord.updatedAt,
-          sourceKey,
-          parsed.updatedAt,
-        );
-        recordWriteCursor(
-          lastAnyWriteByScopeSession,
           scopeSessionKey,
           revision,
           nextRecord.updatedAt,
@@ -1614,7 +1642,11 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       }
 
       const clearReason: ComposerDraftClearReason = parsed.reason ?? 'manual';
-      if (clearReason !== 'deleted' && existing) {
+      const preserveBrowserComments =
+        context.caller !== 'local' &&
+        clearReason !== 'deleted' &&
+        Boolean(existing?.browserComments?.length);
+      if (clearReason !== 'deleted' && existing && (!preserveBrowserComments || existingHasSharedContent)) {
         const anyCursor =
           lastAnyWriteByScopeSession.get(scopeSessionKey) ?? cursorFromRecord(existing);
         if (
@@ -1628,7 +1660,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         ) {
           return {
             applied: false,
-            draft: cloneRecord(existing),
+            draft: cloneRecordForRead(existing),
             revision: existing.revision,
           };
         }
@@ -1638,6 +1670,43 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       const clearTimestamp = Math.max(currentNow, opUpdatedAt, (existingClearedAt ?? 0) + 1);
       const hadExisting = existing !== null;
       const revision = state.nextRevision++;
+      if (preserveBrowserComments && existing?.browserComments?.length) {
+        const preservedRecord: ComposerDraftRecord = {
+          sessionKey,
+          text: '',
+          attachments: [],
+          browserComments: structuredClone(existing.browserComments),
+          revision,
+          updatedAt: clearTimestamp,
+          ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
+        };
+        state.drafts[sessionKey] = preservedRecord;
+        state.clearedAt[sessionKey] = clearTimestamp;
+        state.clearedRevision[sessionKey] = revision;
+        bumpClearEpoch(target.scope, sessionKey);
+        const pruned = pruneInPlace(state, currentNow);
+        await atomicWriteJson(target, read);
+        await reclaimUnreferencedAttachments(target, state, [
+          ...removedAttachments,
+          ...pruned.evictedAttachments,
+        ]);
+        const snapshot = cloneRecordForRead(preservedRecord);
+        emittedEvent = {
+          sessionKey,
+          op: 'clear',
+          draft: snapshot,
+          revision,
+          updatedAt: clearTimestamp,
+          clearedAt: clearTimestamp,
+          ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
+        };
+        return {
+          applied: existingHasSharedContent || clearReason !== 'manual',
+          draft: null,
+          revision,
+          clearedAt: clearTimestamp,
+        };
+      }
       delete state.drafts[sessionKey];
       state.clearedAt[sessionKey] = clearTimestamp;
       state.clearedRevision[sessionKey] = revision;
