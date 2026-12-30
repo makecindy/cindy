@@ -25,7 +25,7 @@ export function encodeProviderShareEnvelope(env: Envelope, supportsScope: boolea
 function encodeShare(env: Envelope, supportsScope: boolean, deviceScope: boolean): Envelope | null {
   const peer = deviceScope ? parseDeviceSharePeer(env.dst) : parseProviderSharePeer(env.dst);
   if (!peer) return null;
-  if (!supportsScope) throw new DeviceLinkError('VERSION_MISMATCH', 'share routing requires ' + (deviceScope ? DEVICE_SHARE_RELAY_CAPABILITY : PROVIDER_SHARE_RELAY_CAPABILITY));
+  if (!supportsScope) throw new DeviceLinkError('VERSION_MISMATCH', deviceScope ? 'device share routing requires ' + DEVICE_SHARE_RELAY_CAPABILITY : 'provider share routing requires ' + PROVIDER_SHARE_RELAY_CAPABILITY);
   if (!ROUTED_KINDS.has(env.kind)) throw new DeviceLinkError('BAD_REQUEST', 'invalid provider share frame kind');
   const { src: _src, sharedTask: _task, providerShare: _scope, deviceShare: _device, ...frame } = env;
   return { ...frame, dst: peer.deviceId, [deviceScope ? 'deviceShare' : 'providerShare']: {

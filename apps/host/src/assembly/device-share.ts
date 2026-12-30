@@ -1,6 +1,6 @@
-import { createHostSharedTaskNetworkPorts, type SharedTaskSelectionTransport } from '../../agent/wave4/sharedTaskSelectionCore.js';
-import type { DeviceShareRecovery } from '../../agent/wave4/deviceShareOwnerCore.js';
-import type { SharedWiringServices } from './services.js';
+import { createHostSharedTaskNetworkPorts, type SharedTaskSelectionTransport } from '../agent/wave4/sharedTaskSelectionCore.js';
+import type { DeviceShareRecovery } from '../agent/wave4/deviceShareOwnerCore.js';
+import type { SharedWiringServices } from './wiring/services.js';
 
 export type DeviceShareServices = Pick<SharedWiringServices,
   'account' | 'accountUser' | 'runtime' | 'profileDir' | 'serverApi' | 'captureOwnerCredentials' | 'admission' |

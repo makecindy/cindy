@@ -343,6 +343,7 @@ import { authorizeAgentNetPoolGuest } from './agentNetPoolGuest.js';
 import { installAgentNetSharingPolicy } from './agentNetSharingPolicy.js';
 import { authorizeAgentNetDeviceShare, captureAgentNetDeviceShareGuest } from './agentNetSharing.js';
 import { deviceShareHost } from './deviceShareRuntime.js';
+export { deviceShareCommand } from './deviceShareRuntime.js';
 import {
   isLinkedProviderShareConnecting, linkedProviderShareAdmission, linkedProviderShareSessionSocket,
   onLinkedProviderShareSocketState, setLinkedShareControlTransport, waitLinkedProviderShareSocket, wakeLinkedProviderShares,

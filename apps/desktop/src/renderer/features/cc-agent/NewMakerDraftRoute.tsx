@@ -7992,7 +7992,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
 
           try {
             const wd = selectedWorkingDir;
-            if (!sharedSessionId && wd && !isRemoteProjectDraft && persistedAgentKind !== 'pi' && persistedAgentKind !== 'acp') {
+            if (wd && !isRemoteProjectDraft && !sharedSessionId && persistedAgentKind !== 'pi' && persistedAgentKind !== 'acp') {
               const targetConvertKind = persistedAgentKind === 'cc' ? 'claude-code' : persistedAgentKind;
               const r =
                 prefetchedCrossAgentDetect &&

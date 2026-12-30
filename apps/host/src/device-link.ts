@@ -66,7 +66,7 @@ import { createHostWebTunnelTarget, type HostWebTunnelMachine } from './web-tunn
 import { localSshAccess, sshSettingsPublisher } from './agent/wave4/sshAccessCore.js';
 import { createHostSshAccessTarget, createHostSshTunnelTarget, runSshAccessCommand, type HostSshAccessMachine } from './ssh-access.js';
 import { attachHostPluginSyncLink, type HostPluginSyncLinkHandle } from './plugins/pluginDeviceSyncAssembly.js';
-import { captureDeviceShareRecovery, type DeviceShareServices } from './assembly/wiring/device-share.js';
+import { captureDeviceShareRecovery, type DeviceShareServices } from './assembly/device-share.js';
 import { createDeviceShareGuest } from './agent/wave4/deviceShareGuestCore.js';
 import { createDeviceShareOwner } from './agent/wave4/deviceShareOwnerCore.js';
 import { agentNetNodeSharingView, createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';

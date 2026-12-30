@@ -1,4 +1,3 @@
-import { deviceShareCommand } from './deviceShareRuntime.js';
 import { REMOTE_DESKTOP_CHANNEL, parseRemoteDesktopRequest } from '@cindy/device-link';
 import type { ViewerRelay } from '../remote-desktop-viewer/hostRelayCore.js';
 import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
@@ -131,6 +130,7 @@ import {
   rejoinThisDevice,
   openRemoteLink,
   closeRemoteLink,
+  deviceShareCommand,
   remoteInvoke,
   providerShareHostInvoke,
   remoteSubscribe,

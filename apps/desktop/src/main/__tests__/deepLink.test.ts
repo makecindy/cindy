@@ -265,7 +265,7 @@ describe('shared device invitation handoff', () => {
     const link = 'cindy://device-share/join?invitation=' + token + '&server=https%3A%2F%2Frelay.example.test';
     const send = vi.fn();
     setDeepLinkMainWindow({ isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
-      show: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), webContents: { isLoading: () => false, send } } as never);
+      show: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(), webContents: { isLoading: () => false, send } } as never);
     try {
       handleIncomingDeepLink(link, 'test');
       expect(send).toHaveBeenCalledWith('deep-link:navigate', { type: 'device-share-join', link });

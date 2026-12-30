@@ -30,7 +30,7 @@
     "edit": "Edit",
     "revoke": "Revoke access",
     "received": "Shared with me",
-    "revokeHint": "The invitation will stop working and active sessions will be stopped.",
+    "revokeHint": "Revoking access invalidates the invitation and stops running commands.",
     "joinHint": "Only join a device you trust. The remote computer processes session content and files.",
     "directory": "Working directory",
     "modelHint": "File contents and command output are sent to your selected model. Sessions pause while your provider is offline.",

@@ -1,4 +1,3 @@
-import { currentAgentNetClient } from './agentNetRuntime.js';
 import path from 'node:path';
 import { z } from 'zod';
 import { DEVICE_SHARE_CHANNEL, deviceShareHostPeer } from '@cindy/device-link';
@@ -19,6 +18,7 @@ import {
   agentNetSharingRoute, createAgentNetDeviceShare, joinAgentNetDeviceShare,
   listAgentNetDeviceShares, revokeAgentNetDeviceShare,
 } from './agentNetSharing.js';
+import { currentAgentNetClient } from './agentNetRuntime.js';
 
 function unavailable(): never { throw new Error('DEVICE_SHARE_UNAVAILABLE'); }
 
