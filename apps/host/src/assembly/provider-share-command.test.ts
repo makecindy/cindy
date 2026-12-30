@@ -4,20 +4,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import type { ProviderView } from '@cindy/model-providers';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { providerShareGuestPeer } from '@cindy/device-link';
 import {
-  activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp, getDataOwnerLifetime,
+  activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp, getDataOwnerLifetime, ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.ts';
+import { recordPluginHarnessActivity } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
 import { providerShareAgentDeviceId } from '../../../desktop/src/main/device-link/providerShareGuestCore.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { PARITY_ENDPOINT } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
 import { PROVIDER_SHARE_COMMAND_ACTIONS } from '../../../desktop/src/main/device-link/providerShareManagementRuntimeCore.ts';
 import type { ProviderGroupSharePorts } from '../agent/wave4/providerGroup/hostRuntimeCore.ts';
 import { providerShareLocalRoute } from '../agent/wave4/providerShareCommandRoutesCore.ts';
+import { createShareQuotaInputs } from '../agent/wave4/providerShareQuotaInputsCore.ts';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
 import type { DocumentRegistration, RequestDocumentScope } from './request-document.ts';
+import { createHostGroupStorage } from './provider-group-storage.ts';
 import { createHostProviderShareCommand, type HostProviderShareCommandDeps } from './provider-share-command.ts';
 
 const deviceId = 'host-command-device';
@@ -80,7 +84,7 @@ function setup(t: TestContext, overrides: Partial<HostProviderShareCommandDeps> 
       directory: { revocation: () => null, read: async () => { throw new Error('Unexpected directory read'); } },
     },
     authority: { lease: () => lease, leaseProfile: () => 'p1' },
-    quota: { quota: { result: async providerId => ({ providerId }) as never } },
+    quota: { quota: { result: async providerId => ({ providerId }) as never, accounts: async () => [] } },
     relay: {
       online: () => state.online,
       onChanged(listener) { relayListeners.add(listener); return () => { relayListeners.delete(listener); }; },
@@ -294,9 +298,25 @@ test('with every port provided, each local action is answered and every port fol
     },
     guestRequest: { authApiBaseUrl: () => PARITY_ENDPOINT },
     reshare: {},
+    custody: {
+      isOrgMember: () => true,
+      authEndpoint: () => PARITY_ENDPOINT,
+      serverApi: (async () => ({})) as never,
+      readiness: {
+        remoteControlEnabled: () => true,
+        remoteInvocationAllowed: () => true,
+        pluginEngineOffered: () => false,
+        pluginEngineView: () => undefined,
+        listProviders: async () => [],
+        deviceId: () => deviceId,
+      },
+      deviceName: () => 'TestHost',
+      resolveConsoleUrl: async () => null,
+      ownedChanged: () => undefined,
+    },
     guestRead: {},
   });
-  assert.deepEqual([...f.command.routes].sort(), ['guest-read', 'guest-request', 'owner-view', 'owner-write', 'policy', 'quota', 'reshare']);
+  assert.deepEqual([...f.command.routes].sort(), ['custody', 'guest-read', 'guest-request', 'owner-view', 'owner-write', 'policy', 'quota', 'reshare']);
   const ports = PROVIDER_SHARE_COMMAND_ACTIONS.flatMap(action => {
     const port = f.command.local(registration, action);
     assert.equal(port !== undefined, providerShareLocalRoute(action) !== undefined, action);
@@ -592,4 +612,430 @@ test('a reconnect republishes availability and refreshes received shares at once
   await f.command.availability.idle();
   assert.deepEqual(published, ['share-a', 'share-a']);
   assert.equal(f.command.lifecycle.runtimeKey(), key, 'the owner generation did not change');
+});
+
+test('command start syncs active custodies and schedules quota reports through createShareQuotaInputs, and stop cancels scheduled timers', async t => {
+  const scheduled: Array<{ id: number; fn: () => void; cancelled: boolean }> = [];
+  let nextTimerId = 1;
+  const custodyCalls: Array<{ method: string; path: string; body?: unknown }> = [];
+  const claudeReadOptions: Array<{ fresh?: boolean; background?: boolean } | undefined> = [];
+  const claudeProvider = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    source: 'builtin',
+    connected: true,
+    auth: { method: 'oauth', native: 'claude' },
+  } as unknown as ProviderView;
+  const quotaLifecycle = {
+    runtimeKey: () => 'r1',
+    complete: () => [],
+    refresh: async () => {},
+    memberExists: () => false,
+    captureMemberWrite() { throw new Error('unexpected member access'); },
+  };
+  const realQuota = createShareQuotaInputs({
+    lifecycle: () => quotaLifecycle,
+    capture: () => ({ scope: 'r1', check() {} }),
+    quotaGeneration: () => 0,
+    prepareLogins: async () => {},
+    liveUsage: () => undefined,
+    standaloneLogin: () => ({ usageFingerprint: 'fp-claude', generation: 1 }),
+    accountKind: () => 'org',
+    deviceLinkApiBaseUrl: () => PARITY_ENDPOINT,
+    modelAccessApiBaseUrl: () => PARITY_ENDPOINT,
+    providers: { listProviders: async () => [claudeProvider] },
+    usageService: {
+      readClaudeSubscription: async (_id, options) => {
+        claudeReadOptions.push(options);
+        return { updatedAt: Date.now(), fiveHour: { utilization: 20, resetsAt: null } };
+      },
+      readXaiSubscription: async () => null,
+      readCodexRateLimits: async () => { throw new Error('unexpected codex live read'); },
+    },
+    enterpriseQuota: {
+      triggerRefresh: async () => {},
+      readSnapshot: () => null,
+      readQuotaClear: () => null,
+    },
+    serverApi: (async () => { throw new Error('unexpected credit read'); }) as never,
+    pluginEngineSuspended: () => false,
+    pluginEnginePoolUsages: async () => [],
+    pool: () => undefined,
+    readUsage: async () => null,
+    legacyCodexProvider: () => undefined,
+  });
+  const f = setup(t, {
+    quota: { quota: realQuota },
+    custody: {
+      isOrgMember: () => true,
+      authEndpoint: () => PARITY_ENDPOINT,
+      serverApi: (async (reqPath: string, init: { method?: string; body?: unknown; beforeHop?: (url: string) => void; beforeDispatch?: () => void }) => {
+        init.beforeHop?.(PARITY_ENDPOINT);
+        init.beforeDispatch?.();
+        custodyCalls.push({ method: init.method ?? 'GET', path: reqPath, ...(init.body !== undefined ? { body: init.body } : {}) });
+        if (reqPath === '/api/me/provider-shares/custody') {
+          return {
+            enabled: true,
+            consoleUrlPath: '/personal/provider-shares',
+            items: [{
+              custodyId: 'custody-restart',
+              providerId: 'anthropic',
+              providerLabel: 'Anthropic',
+              deviceLinkShareId: 'share-a',
+              status: 'active',
+              collaboratorsCount: 1,
+              collaboratorPreview: [],
+              updatedAt: '2026-12-29T00:00:00.000Z',
+            }],
+          };
+        }
+        return {};
+      }) as never,
+      readiness: {
+        remoteControlEnabled: () => true,
+        remoteInvocationAllowed: () => true,
+        pluginEngineOffered: () => false,
+        pluginEngineView: () => undefined,
+        listProviders: async () => [],
+        deviceId: () => deviceId,
+      },
+      deviceName: () => 'TestHost',
+      resolveConsoleUrl: async () => null,
+      ownedChanged: () => undefined,
+      timers: {
+        random: () => 0,
+        scheduleTimer: fn => {
+          const entry = { id: nextTimerId++, fn, cancelled: false };
+          scheduled.push(entry);
+          return entry.id as unknown as ReturnType<typeof setTimeout>;
+        },
+        cancelTimer: handle => {
+          const found = scheduled.find(item => item.id === (handle as unknown as number));
+          if (found) found.cancelled = true;
+        },
+      },
+    },
+  });
+
+  await f.command.start();
+  assert.ok(await until(() => scheduled.length === 1), 'starting command fetches active custodies and schedules quota report');
+  assert.deepEqual(custodyCalls, [{ method: 'GET', path: '/api/me/provider-shares/custody' }]);
+  scheduled[0]!.fn();
+  assert.ok(await until(() => custodyCalls.some(call => call.path === '/api/me/provider-shares/custody/custody-restart/quota')));
+  const quotaPut = custodyCalls.find(call => call.path === '/api/me/provider-shares/custody/custody-restart/quota')!;
+  const snapshot = quotaPut.body as { accounts: Array<{ state: string; windows: Array<{ remainingPercent: number }> }> };
+  assert.equal(snapshot.accounts.length, 1);
+  assert.equal(snapshot.accounts[0]!.state, 'ready');
+  assert.equal(snapshot.accounts[0]!.windows[0]!.remainingPercent, 80);
+  assert.deepEqual(claudeReadOptions, [{ cacheOnly: true }]);
+  assert.ok(await until(() => scheduled.length === 2), 'completed quota report reschedules next interval timer');
+  await f.command.stop();
+  assert.equal(scheduled[1]!.cancelled, true);
+});
+
+test('Host custody requests fence every retry hop against hold and org-account drift', async t => {
+  let orgMember = true;
+  let capturedHop: { baseUrl: () => string; beforeHop?: (url: string) => void; beforeDispatch?: () => void; signal?: AbortSignal } | null = null;
+  const f = setup(t, {
+    custody: {
+      isOrgMember: () => orgMember,
+      authEndpoint: () => PARITY_ENDPOINT,
+      serverApi: (async (_reqPath: string, init: { baseUrl: string | (() => string); beforeHop?: (url: string) => void; beforeDispatch?: () => void; signal?: AbortSignal }) => {
+        const rawBase = init.baseUrl;
+        const resolveBase = typeof rawBase === 'function' ? rawBase : () => rawBase;
+        assert.equal(resolveBase(), PARITY_ENDPOINT);
+        init.beforeHop?.(PARITY_ENDPOINT);
+        init.beforeDispatch?.();
+        capturedHop = { baseUrl: resolveBase, beforeHop: init.beforeHop, beforeDispatch: init.beforeDispatch, signal: init.signal };
+        f.state.held = true;
+        f.notify();
+        assert.equal(init.signal?.aborted, true);
+        assert.throws(() => resolveBase(), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+        assert.throws(() => init.beforeHop?.(PARITY_ENDPOINT), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+        assert.throws(() => init.beforeDispatch?.(), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+        init.beforeHop?.(PARITY_ENDPOINT);
+        return {};
+      }) as never,
+      readiness: {
+        remoteControlEnabled: () => true,
+        remoteInvocationAllowed: () => true,
+        pluginEngineOffered: () => false,
+        pluginEngineView: () => undefined,
+        listProviders: async () => [],
+        deviceId: () => deviceId,
+      },
+      deviceName: () => 'TestHost',
+      resolveConsoleUrl: async () => null,
+      ownedChanged: () => undefined,
+    },
+  });
+
+  await f.command.start();
+  await until(() => capturedHop !== null);
+  assert.ok(capturedHop);
+  orgMember = false;
+  assert.throws(() => capturedHop!.beforeHop?.(PARITY_ENDPOINT), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+});
+
+test('Host custody resolves local provider group members from provider-groups.json and marks group snapshots', async t => {
+  const scheduled: Array<{ id: number; fn: () => void; cancelled: boolean }> = [];
+  let nextTimerId = 1;
+  const quotaReadIds: string[] = [];
+  let uploadedBody: unknown = null;
+  const groupStorage = createHostGroupStorage(() => null);
+  const f = setup(t, {
+    quota: {
+      quota: {
+        result: async () => ({ state: 'ready', updatedAt: 1, balance: null, windows: [] }),
+        accounts: async providerId => {
+          quotaReadIds.push(providerId);
+          return [{
+            state: 'ready',
+            updatedAt: providerId === 'anthropic' ? 1000 : 2000,
+            balance: null,
+            windows: [{ kind: 'session', label: `${providerId} 5h`, remainingPercent: providerId === 'anthropic' ? 70 : 90, resetsAt: null, windowMinutes: 300 }],
+          }];
+        },
+      },
+    },
+    custody: {
+      isOrgMember: () => true,
+      authEndpoint: () => PARITY_ENDPOINT,
+      readProviderGroup: providerId => groupStorage.groups.readProviderGroup(providerId),
+      serverApi: (async (reqPath: string, init: { method?: string; body?: unknown; beforeHop?: (url: string) => void; beforeDispatch?: () => void }) => {
+        init.beforeHop?.(PARITY_ENDPOINT);
+        init.beforeDispatch?.();
+        if (reqPath === '/api/me/provider-shares/custody') {
+          return {
+            enabled: true,
+            consoleUrlPath: '/personal/provider-shares',
+            items: [{
+              custodyId: 'custody-group',
+              providerId: 'anthropic',
+              providerLabel: 'Anthropic',
+              deviceLinkShareId: 'share-a',
+              status: 'active',
+              collaboratorsCount: 1,
+              collaboratorPreview: [],
+              updatedAt: '2026-12-29T00:00:00.000Z',
+            }],
+          };
+        }
+        uploadedBody = init.body;
+        return {};
+      }) as never,
+      readiness: {
+        remoteControlEnabled: () => true,
+        remoteInvocationAllowed: () => true,
+        pluginEngineOffered: () => false,
+        pluginEngineView: () => undefined,
+        listProviders: async () => [],
+        deviceId: () => deviceId,
+      },
+      deviceName: () => 'TestHost',
+      resolveConsoleUrl: async () => null,
+      ownedChanged: () => undefined,
+      timers: {
+        random: () => 0,
+        scheduleTimer: fn => {
+          const entry = { id: nextTimerId++, fn, cancelled: false };
+          scheduled.push(entry);
+          return entry.id as unknown as ReturnType<typeof setTimeout>;
+        },
+        cancelTimer: handle => {
+          const found = scheduled.find(item => item.id === (handle as unknown as number));
+          if (found) found.cancelled = true;
+        },
+      },
+    },
+  });
+
+  const groupsFile = ownerScopedUserDataPath('provider-group-prefs.json');
+  fs.mkdirSync(path.dirname(groupsFile), { recursive: true });
+  fs.writeFileSync(groupsFile, JSON.stringify({
+    groups: {
+      anthropic: {
+        strategy: 'balanced',
+        localAccountIds: ['anthropic-2'],
+        members: [
+          { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 2, weight: 1, paused: false },
+          { key: 'device:remote-host:anthropic', kind: 'device', agentDeviceId: 'remote-host', providerId: 'anthropic', limit: 2, weight: 1, paused: false },
+        ],
+      },
+    },
+  }));
+
+  await f.command.start();
+  assert.ok(await until(() => scheduled.length === 1));
+  scheduled[0]!.fn();
+  assert.ok(await until(() => uploadedBody !== null));
+  assert.deepEqual(quotaReadIds, ['anthropic', 'anthropic-2']);
+  const snapshot = uploadedBody as { group: boolean; partial: boolean; totalAccounts: number; accounts: Array<{ updatedAt: number }> };
+  assert.equal(snapshot.group, true);
+  assert.equal(snapshot.partial, true);
+  assert.equal(snapshot.totalAccounts, 2);
+  assert.deepEqual(snapshot.accounts.map(item => item.updatedAt), [1000, 2000]);
+});
+
+test('Host custody subscribes to activity signals for active quota refreshes and stops listening on stop()', async t => {
+  const scheduled: Array<{ id: number; fn: () => void; cancelled: boolean }> = [];
+  let nextTimerId = 1;
+  const readOptions: Array<{ cacheOnly?: boolean } | undefined> = [];
+  let quotaPuts = 0;
+  const f = setup(t, {
+    quota: {
+      quota: {
+        result: async () => ({ state: 'ready', updatedAt: 1, balance: null, windows: [] }),
+        accounts: async (_providerId, options) => {
+          readOptions.push(options);
+          return [{
+            state: 'ready',
+            updatedAt: 1,
+            balance: null,
+            windows: [{ kind: 'session', label: '5h', remainingPercent: 75, resetsAt: null, windowMinutes: 300 }],
+          }];
+        },
+      },
+    },
+    custody: {
+      isOrgMember: () => true,
+      authEndpoint: () => PARITY_ENDPOINT,
+      serverApi: (async (reqPath: string, init: { beforeHop?: (url: string) => void; beforeDispatch?: () => void }) => {
+        init.beforeHop?.(PARITY_ENDPOINT);
+        init.beforeDispatch?.();
+        if (reqPath === '/api/me/provider-shares/custody') {
+          return {
+            enabled: true,
+            consoleUrlPath: '/personal/provider-shares',
+            items: [{
+              custodyId: 'custody-plugin',
+              providerId: 'acp-plugin:ag:main',
+              providerLabel: 'Antigravity',
+              deviceLinkShareId: 'share-a',
+              status: 'active',
+              collaboratorsCount: 1,
+              collaboratorPreview: [],
+              updatedAt: '2026-12-29T00:00:00.000Z',
+            }],
+          };
+        }
+        quotaPuts += 1;
+        return {};
+      }) as never,
+      readiness: {
+        remoteControlEnabled: () => true,
+        remoteInvocationAllowed: () => true,
+        pluginEngineOffered: () => true,
+        pluginEngineView: () => undefined,
+        listProviders: async () => [],
+        deviceId: () => deviceId,
+      },
+      deviceName: () => 'TestHost',
+      resolveConsoleUrl: async () => null,
+      ownedChanged: () => undefined,
+      timers: {
+        random: () => 0,
+        scheduleTimer: fn => {
+          const entry = { id: nextTimerId++, fn, cancelled: false };
+          scheduled.push(entry);
+          return entry.id as unknown as ReturnType<typeof setTimeout>;
+        },
+        cancelTimer: handle => {
+          const found = scheduled.find(item => item.id === (handle as unknown as number));
+          if (found) found.cancelled = true;
+        },
+      },
+    },
+  });
+
+  await f.command.start();
+  assert.ok(await until(() => scheduled.length === 1));
+  scheduled[0]!.fn();
+  assert.ok(await until(() => quotaPuts === 1 && scheduled.length === 2));
+  assert.deepEqual(readOptions, [{ cacheOnly: true }]);
+
+  recordPluginHarnessActivity('ag:main');
+  scheduled[1]!.fn();
+  assert.ok(await until(() => quotaPuts === 2 && scheduled.length === 3));
+  assert.deepEqual(readOptions, [{ cacheOnly: true }, { cacheOnly: false }]);
+  await f.command.stop();
+  assert.equal(scheduled[2]!.cancelled, true);
+});
+
+test('Host command wires custody V1 routing into owner-write create-link even after custody is stopped', async t => {
+  let custodyLoaded = false;
+  const f = setup(t, {
+    agentNet: {
+      active: () => true,
+      allowsLegacy: () => false,
+      selectedRoute: () => ({ v: 3, kind: 'provider-share', resourceId: '', server: PARITY_ENDPOINT }),
+      alias: () => null,
+      route: () => null,
+    },
+    ownerWrite: {
+      authEndpoint: () => PARITY_ENDPOINT,
+      deviceId: () => deviceId,
+      link: {
+        remoteControlEnabled: () => true,
+        remoteInvocationAllowed: () => true,
+        pluginEngineOffered: () => false,
+        pluginEngineView: () => undefined,
+        listProviders: async () => [],
+        deviceId: () => deviceId,
+        linkFor: invitation => `${PARITY_ENDPOINT}/share/${invitation}`,
+      },
+      approvalWindows: { clearRequestQuiet: async () => undefined },
+    },
+    custody: {
+      isOrgMember: () => true,
+      authEndpoint: () => PARITY_ENDPOINT,
+      serverApi: (async (reqPath: string, init: { beforeHop?: (url: string) => void; beforeDispatch?: () => void }) => {
+        init.beforeHop?.(PARITY_ENDPOINT);
+        init.beforeDispatch?.();
+        if (reqPath === '/api/me/provider-shares/custody') {
+          custodyLoaded = true;
+          return {
+            enabled: true,
+            consoleUrlPath: '/personal/provider-shares',
+            items: [{
+              custodyId: 'custody-stopped',
+              providerId: 'anthropic',
+              providerLabel: 'Anthropic',
+              deviceLinkShareId: 'share-a',
+              status: 'stopped',
+              collaboratorsCount: 0,
+              collaboratorPreview: [],
+              updatedAt: '2026-12-29T00:00:00.000Z',
+            }],
+          };
+        }
+        return {};
+      }) as never,
+      readiness: {
+        remoteControlEnabled: () => true,
+        remoteInvocationAllowed: () => true,
+        pluginEngineOffered: () => false,
+        pluginEngineView: () => undefined,
+        listProviders: async () => [],
+        deviceId: () => deviceId,
+      },
+      deviceName: () => 'TestHost',
+      resolveConsoleUrl: async () => null,
+      ownedChanged: () => undefined,
+    },
+  });
+
+  await f.command.start();
+  assert.ok(await until(() => custodyLoaded));
+  await new Promise(resolve => setImmediate(resolve));
+  const createLinkPort = f.command.local(registration, 'create-link');
+  assert.ok(createLinkPort);
+  await assert.rejects(
+    createLinkPort.prepare({ action: 'create-link', providerId: 'anthropic' }, scope),
+    (error: { code?: string }) => error.code === 'REMOTE_AGENT_SHARE_LEGACY_DISABLED',
+  );
+  await assert.rejects(
+    createLinkPort.prepare({ action: 'create-link', providerId: 'openai' }, scope),
+    (error: { code?: string }) => error.code === 'UNSUPPORTED_CAPABILITY',
+  );
 });

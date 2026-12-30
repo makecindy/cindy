@@ -104,7 +104,7 @@ import {
   type OfflineInboxSignals,
 } from '@/session/offlineInboxSignals';
 import { createSessionStartingTracker, isInputHeldByHost, setSessionStartingSink } from '@/session/sessionStarting';
-import { clearRemoteHistoryViews, findRemoteHistoryView, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
+import { clearRemoteHistoryViews, findRemoteHistoryView, releaseRetainedHistory, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
 import { claimMessageDeletionReadingPosition, observeMessageDeletion, trackMessageDeletion, type MessageDeletionReceipt } from '@/session/messageDeletionReceipt';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
@@ -5374,6 +5374,7 @@ export const remoteSessionStore = {
     options: SessionMessageWriteOptions = {},
   ): void {
     if (!messageWriteAllowed(sessionId, options.authority)) return;
+    releaseRetainedHistory(sessionId);
     const textFlushed = flushPendingTextDelta(sessionId);
     const next = normalizeWindowForRetention(sessionId, normalizeMessages(list))
       .map(message => overlayLivePlanSnapshot(sessionId, message));
@@ -5453,6 +5454,7 @@ export const remoteSessionStore = {
         if (textFlushed || projectionSettled) emit();
         return false;
       }
+      releaseRetainedHistory(sessionId);
       const preserved = existing.filter((item) => messageKey(item).startsWith('mobile-system-'));
       const next = preserved.length > 0 ? preserved : [];
       if (!remoteMessageListsEqual(existing, next)) {
@@ -5475,6 +5477,7 @@ export const remoteSessionStore = {
       if (textFlushed || projectionSettled) emit();
       return false;
     }
+    releaseRetainedHistory(sessionId);
     const latestTailMessage = latestWindow[latestWindow.length - 1];
     const latestTailIsUser = latestTailMessage.role === 'user';
     const latestSendAt = latestUserSendAt(sessionId);
