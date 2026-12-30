@@ -306,6 +306,7 @@ export function createDeviceTaskOperations(ports: DeviceTaskOperationPorts) {
     },
     check: (force = true) => engine.check(force),
     settled: engine.settled,
+    readArchiveProtection: protection,
     refreshReadiness,
     requestCheck,
     dispose(): void {

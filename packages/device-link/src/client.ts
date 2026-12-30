@@ -237,6 +237,13 @@ function uuidFromBytes(bytes: Uint8Array): string {
 
 export const LINK_OPEN_LOST = 'LINK_OPEN_LOST';
 export const PEER_UNREACHABLE = 'PEER_UNREACHABLE';
+export const PEER_NOT_REACHED_MESSAGE = 'peer is listed online but could not be reached yet';
+export const PEER_NOT_REACHED_UNSENT_MESSAGE = `${PEER_NOT_REACHED_MESSAGE} (request not sent)`;
+
+export function isPeerNotReachedError(error: unknown): boolean {
+  return error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED'
+    && (error.message === PEER_NOT_REACHED_MESSAGE || error.message === PEER_NOT_REACHED_UNSENT_MESSAGE);
+}
 
 export interface WsWireEpochCheck {
   buffer: SharedArrayBuffer;
@@ -581,6 +588,7 @@ interface PendingRequest {
   noteFirstWrite?: () => void;
   cancel?: () => void;
   hasWritten(): boolean;
+  firstWriteSocket?: WsLike | null;
   resolve(env: Envelope): void;
   reject(err: DeviceLinkError): void;
   beforeDispatch?: () => void;
@@ -646,6 +654,8 @@ interface PendingReliableMessage {
   bytes: number;
   attempts: number;
   lastSentAt: number;
+  lastWriteMonotonicAt?: number;
+  overtakenByReopen?: boolean;
   sent: boolean;
   enqueuedAt: number;
   relaySigningSession?: object;
@@ -2964,6 +2974,7 @@ export class DeviceLinkClient {
         noteFirstWrite: () => {
           if (firstWriteAt !== undefined) return;
           firstWriteAt = this.monotonicNow();
+          pendingRequest.firstWriteSocket = this.ws;
           if (pendingRequest.linkOpenRetry) pendingRequest.linkOpenRetry.lastSentAt = firstWriteAt;
           detachCancel();
           lifecycle?.onFirstWrite?.();
@@ -4306,6 +4317,9 @@ export class DeviceLinkClient {
               const resume = this.planReliableSendResume(peer);
               this.commitReliableReceiveReady(env.src, peer);
               this.commitReliableSendResume(env.src, peer, resume);
+              if (resume.duplicateOpen) {
+                this.markPendingOvertakenByReopen(peer, p.linkOpenRetry?.firstWriteMonotonicAt());
+              }
               if (
                 Array.isArray(accepted?.capabilities)
                 && accepted.capabilities.includes(DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM)
@@ -4372,6 +4386,8 @@ export class DeviceLinkClient {
           || (isSharedTaskPeer(pending.dst) && env.sharedTask === undefined)
           || (isProviderSharePeer(pending.dst) && env.providerShare === undefined))) return true;
         const routeDeviceId = payload.dst ?? pending?.dst;
+        const notSent = unreachable && isSharedTaskPeer(pending?.dst) && (pending?.expectKind === 'link-accept'
+          || ((payload as { neverWritten?: unknown }).neverWritten === true && pending?.firstWriteSocket === this.ws));
         const rememberedGeneration = env.id
           ? this.consumeOutboundRouteGeneration(env.id, routeDeviceId)
           : undefined;
@@ -4416,7 +4432,7 @@ export class DeviceLinkClient {
             }
           }
           p.reject(unreachable
-            ? new DeviceLinkError('NOT_CONNECTED', 'peer is listed online but could not be reached yet')
+            ? new DeviceLinkError('NOT_CONNECTED', notSent ? PEER_NOT_REACHED_UNSENT_MESSAGE : PEER_NOT_REACHED_MESSAGE)
             : new DeviceLinkError(payload.code, payload.message));
           return true;
         }
@@ -5728,6 +5744,7 @@ export class DeviceLinkClient {
     }
     pending.attempts++;
     pending.lastSentAt = Date.now();
+    pending.lastWriteMonotonicAt = this.monotonicNow();
     if (pending.attempts === 1 && pending === peer.pending.values().next().value) {
       this.checkDirectAckProgress(pending.envelope.dst!, peer, pending);
     }
@@ -7557,6 +7574,16 @@ export class DeviceLinkClient {
     this.sendConfirmedGapHead(dst, peer, repair.throughSeq);
   }
 
+  private markPendingOvertakenByReopen(peer: PeerTransportState, openWrittenAt: number | undefined): void {
+    if (openWrittenAt === undefined || this.timing.transportMaxRetryAttempts <= 1) return;
+    for (const pending of peer.pending.values()) {
+      if (pending.sent && pending.path === 'relay' && pending.attempts === 1
+        && pending.lastWriteMonotonicAt !== undefined && pending.lastWriteMonotonicAt <= openWrittenAt) {
+        pending.overtakenByReopen = true;
+      }
+    }
+  }
+
   private sendConfirmedGapHead(dst: string, peer: PeerTransportState, throughSeq: number): void {
     peer.confirmedGapRepair = null;
     const head = peer.pending.values().next().value;
@@ -7943,9 +7970,10 @@ export class DeviceLinkClient {
   }
 
   private reliableMessageRetryDelayMs(peer: PeerTransportState, pending: PendingReliableMessage): number {
+    const scaledBytes = pending.overtakenByReopen && pending.attempts === 1 ? 1 : pending.bytes;
     const sizeIntervals = Math.min(
       RELIABLE_RETRY_MAX_SIZE_INTERVALS,
-      Math.ceil(pending.bytes / RELIABLE_RETRY_BYTES_PER_INTERVAL),
+      Math.ceil(scaledBytes / RELIABLE_RETRY_BYTES_PER_INTERVAL),
     );
     return pending.path === 'direct'
       ? retransmitBaseMs(peer.rtt, this.timing.transportRetryIntervalMs)
@@ -7954,7 +7982,7 @@ export class DeviceLinkClient {
         this.timing.transportRetryIntervalMs,
         sizeIntervals,
         pending.attempts,
-        pending.bytes,
+        scaledBytes,
       );
   }
 
@@ -8816,6 +8844,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function resetReliableSendRound(pending: PendingReliableMessage): void {
   pending.attempts = 0;
   pending.lastSentAt = 0;
+  pending.overtakenByReopen = undefined;
   pending.firstSentAt = undefined;
   pending.directAckWatch = undefined;
   pending.ackTimingUnusable = undefined;

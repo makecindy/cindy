@@ -11,7 +11,7 @@ export default {
     companions: { about: 'Bind two synthetic Buddies and cancel a collision with Ctrl+1' },
     default: { about: 'Round-trip a binding on an initially unbound row and restore a neighboring default', data: {} },
     'show-main-window': { about: 'Find the platform default, rebind it, handle a conflict, clear it and restore the default' },
-    'show-main-window-voice': { about: 'Keep an existing voice shortcut when it matches the new main-window default' },
+    'show-main-window-voice': { about: 'Respect voice bindings without enabling a main-window shortcut on opt-in platforms' },
     'show-main-window-account-switch': { about: 'Keep, restore and clear a saved main-window binding used by another account for voice input' },
     'reset-all-occupied': { about: 'See the occupied key when resetting all shortcuts, retain the prior settings and retry' },
   },
@@ -30,7 +30,7 @@ export default {
       const occupied = page.getByText(hint);
       await occupied.waitFor();
       if (ui.role !== 'before') {
-        const combo = { darwin: '⌥⌘C', win32: 'Ctrl+Alt+C', linux: 'Alt+Shift+A' }[ui.platform];
+        const combo = { darwin: '⌃⇧A', win32: 'Ctrl+Alt+C', linux: 'Alt+Shift+A' }[ui.platform];
         assert.equal(await occupied.textContent(), `${combo} · ${hint}`);
       }
       assert.equal(await shot.locator('kbd').last().textContent(), 'F18');
@@ -43,7 +43,7 @@ export default {
       return;
     }
     if (ui.case.startsWith('show-main-window')) {
-      if (ui.role === 'before' && ui.case !== 'show-main-window-account-switch') return;
+      if (ui.role === 'before' && ui.case === 'show-main-window-voice') return;
       const name = await ui.t('settings.shortcuts.items.show-main-window.label');
       await page.getByRole('textbox').fill(name);
       const row = page.locator('#settings-shortcut-show-main-window');
@@ -80,19 +80,24 @@ export default {
       }
       if (ui.case === 'show-main-window-voice') {
         await remove.waitFor({ state: 'detached' });
-        if (ui.platform !== 'linux') {
-          const yielded = row.getByText(await ui.t('settings.shortcuts.yielded.voice'));
+        const yielded = row.getByText(await ui.t('settings.shortcuts.yielded.voice'));
+        if (ui.platform === 'win32') {
           await yielded.waitFor();
           await ui.capture('reserved-for-voice');
           await ui.emit('release-voice-shortcut', null);
           await yielded.waitFor({ state: 'detached' });
           assert.ok(await remove.isEnabled());
+        } else {
+          assert.equal(await yielded.count(), 0);
+          await ui.emit('release-voice-shortcut', null);
+          assert.equal(await edit.innerText(), await ui.t('settings.shortcuts.clickToSet'));
         }
         return;
       }
-      const defaultKeys = { win32: ['Ctrl', 'Alt', 'C'], darwin: ['⌥', '⌘', 'C'], linux: [] }[ui.platform];
+      const defaultKeys = ui.platform === 'win32' ? ['Ctrl', 'Alt', 'C'] : [];
       const assertDefault = async () => {
         await edit.waitFor();
+        if (ui.role === 'before') return;
         assert.deepEqual(await edit.locator('kbd').allTextContents(), defaultKeys);
         if (defaultKeys.length) await remove.waitFor();
         else {

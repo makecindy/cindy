@@ -6,6 +6,7 @@ import {
   AccountPreferenceError,
   createAccountPreferenceChanges,
   createAccountPreferences,
+  invalidAccountPreferenceResponse,
   type AccountPreferenceRequest,
   type AccountPreferences,
 } from './accountPreferencesCore.js';
@@ -32,11 +33,16 @@ async function request(path: string, init: Parameters<AccountPreferenceRequest>[
     init.assertCurrent?.();
     if (await refresh().catch(() => false)) return request(path, init, true);
   }
-  const body = (await res.json().catch(() => null)) as { error?: { code?: unknown } } | null;
+  let readable = true;
+  const body = (await res.json().catch(() => {
+    readable = false;
+    return null;
+  })) as { error?: { code?: unknown } } | null;
   if (!res.ok) {
     const code = typeof body?.error?.code === 'string' ? body.error.code : 'FAILED';
     throw new AccountPreferenceError(code, res.status);
   }
+  if (!readable && init.method === 'GET') throw invalidAccountPreferenceResponse();
   return body;
 }
 

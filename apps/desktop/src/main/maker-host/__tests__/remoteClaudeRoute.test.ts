@@ -227,6 +227,24 @@ describe('resolveRemoteClaudeRoute — 远端无法表达的能力 → 明确报
     );
   });
 
+  it('rejects routes whose custom headers are unreadable even when an API key decision exists', async () => {
+    resolveProviderRouteDecision.mockResolvedValue({
+      providerId: 'broken-headers',
+      routing: {
+        upstream: 'https://partner.example/v1',
+        authStrategy: 'api-key-header',
+        headerOverrideState: 'unknown',
+      },
+      decision: {
+        upstreamOverride: 'https://partner.example/v1',
+        headerOverride: { 'x-api-key': 'invalid-readable-key' },
+      },
+    });
+    await expect(resolveRemoteClaudeRoute({ providerId: 'broken-headers', model: 'm' })).rejects.toThrow(
+      /REMOTE_PROVIDER_UNSUPPORTED/,
+    );
+  });
+
   it('路由凭证 mutation 窗口内 → REMOTE_PROVIDER_UPDATING(不误报不支持)', async () => {
     isProviderRouteMutationInProgress.mockReturnValue(true);
     await expect(resolveRemoteClaudeRoute({ providerId: 'my-provider', model: 'm' })).rejects.toThrow(

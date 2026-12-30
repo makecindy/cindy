@@ -89,6 +89,18 @@ describe('desktop beta recovery admission', () => {
     expect(deps.prepare).not.toHaveBeenCalled();
   });
 
+  it('never reaches the stable-release download or install once this computer runs on the Host', async () => {
+    await request('preview');
+    expect(deps.prepare).toHaveBeenCalledTimes(1);
+    deps.host = true;
+    await expect(request('install')).rejects.toThrow();
+    await expect(request('preview')).rejects.toThrow();
+    expect(await launchStartupBetaRecovery()).toBe(false);
+    expect(deps.prepare).toHaveBeenCalledTimes(1);
+    expect(deps.install).not.toHaveBeenCalled();
+    expect(deps.arm).not.toHaveBeenCalled();
+  });
+
   it('rejects unknown actions, untrusted senders, changed owners and a second window', async () => {
     await expect(request('bad' as BetaRecoveryAction)).rejects.toThrow();
     deps.check.mockImplementationOnce(() => { throw new Error('untrusted'); });

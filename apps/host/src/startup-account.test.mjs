@@ -109,6 +109,9 @@ function setup(overrides = {}) {
     LOCAL_PROFILE_DATA_OWNER_ID: 'local-v1',
     isHostRuntimeLivenessOpen,
     getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: null, generation: 0 }),
+    inputQueue: { isHeldForDesktop: () => false, profileHoldGeneration: () => 0 },
+    adoptHostLocalProfileForCloudOwner: async () => ({ status: 'no-local-db' }),
+    realpathSync: { native: (value) => value },
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
     profileOccupancy: { admission: null },
     maintenanceSupervision: {
@@ -522,6 +525,7 @@ function renewalHarness(t, server) {
     refreshHostSession: realRefreshHostSession, hostAccountVaultLock: () => task => task(),
     AuthRefreshBackoff, accessTokenRefreshDelayMs, isDefinitiveRefreshError, HostSessionMissingError, HostRefreshDeferredError,
     HostCrossRegionPersonalAccountError,
+    getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: null, generation: 0 }),
     eventHub: { publish() {} }, projectAuthState: () => ({}),
     invalidateHostSession: async (reason) => { invalidated.push(reason); },
   };

@@ -24,6 +24,7 @@ const CUSTOM_MCP_CONFIG_INPUT: HostIpcSchema = {
       values: { type: 'string' },
       optional: true,
     },
+    headersUnreadable: { type: 'boolean', optional: true },
   },
 };
 
@@ -48,6 +49,7 @@ const CUSTOM_MCP_LIST_ENTRY: HostIpcSchema = {
     transport: MCP_TRANSPORT,
     url: { type: 'string' },
     headers: { type: 'record', values: { type: 'string' } },
+    headersUnreadable: { type: 'boolean', optional: true },
     available: { type: 'boolean', optional: true },
     initializeIssue: { ...CUSTOM_MCP_INITIALIZE_ISSUE, optional: true },
   },
@@ -61,6 +63,7 @@ const CUSTOM_MCP_LIST_ENTRY_V2: HostIpcSchema = {
     transport: MCP_TRANSPORT,
     url: { type: 'string' },
     headers: { type: 'record', values: { type: 'string' } },
+    headersUnreadable: { type: 'boolean', optional: true },
     available: { type: 'boolean', optional: true },
     initializeIssue: { ...CUSTOM_MCP_INITIALIZE_ISSUE, optional: true },
     oauthState: { ...CUSTOM_MCP_OAUTH_STATE, optional: true },

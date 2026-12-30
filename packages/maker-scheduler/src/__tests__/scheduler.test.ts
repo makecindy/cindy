@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   Scheduler,
   DEFAULT_MAX_CONCURRENT_RUNS,
@@ -7,6 +7,7 @@ import {
   RUN_LEGACY_STALE_MS,
   STARTUP_MISFIRE_GRACE_MS,
 } from '../engine/scheduler.js';
+import { SCHEDULE_WEBHOOK_LIMITS, ScheduleWebhookQueue, type ScheduleWebhookQueueState } from '../webhook-queue.js';
 import type {
   Schedule,
   ScheduleRun,
@@ -12553,4 +12554,1440 @@ describe('Scheduler pause/delete during the pre-registration window', () => {
     expect(await storage.get(sch.id)).toMatchObject({ status: 'paused' });
     await h.scheduler.stop();
   });
+});
+
+describe('webhook dispatch when run records cannot be written', () => {
+  beforeEach(() => vi.useFakeTimers({ now: 1_000_000 }));
+  afterEach(() => vi.useRealTimers());
+
+  const busy = () => Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+  const modes = {
+    agent: {},
+    script: {
+      executionMode: 'script' as const, workspaceKind: 'project' as const, workingDir: '/repo',
+      scriptConfig: { command: 'echo ok', capabilities: [] },
+    },
+  };
+
+  async function connect(h: ReturnType<typeof makeHarness>, mode: keyof typeof modes = 'agent', maxRuns = 5) {
+    const schedule = await h.scheduler.create({ ...baseInput, ...modes[mode], webhookTrigger: { maxRuns } });
+    let saved: ScheduleWebhookQueueState = { endpoints: {} };
+    const onMaxRunsReached = vi.fn();
+    const queue = new ScheduleWebhookQueue({
+      load: async () => structuredClone(saved),
+      save: async (state) => { saved = state; },
+      getSchedule: (id) => h.scheduler.get(id),
+      isBusy: (id) => h.scheduler.getInflightCount(id) > 0,
+      onMaxRunsReached,
+      runStarted: async (id, runId) => {
+        const run = await h.scheduler.findRun(id, runId);
+        if (!run) return false;
+        return !!run.sessionId || (run.status !== 'running' && run.status !== 'interrupted')
+          || (await h.scheduler.get(id))?.executionMode === 'script';
+      },
+      fire: (id, webhook, onRunCreated) => h.scheduler.dispatchEvent(id, { kind: 'webhook', webhook, onRunCreated }),
+      now: () => Date.now(),
+    });
+    await queue.start();
+    const deliver = async () => {
+      await queue.accept(schedule.id, { deliveryId: 'a', event: 'push', receivedAt: Date.now() });
+      await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.debounceMs);
+    };
+    return { queue, schedule, deliver, onMaxRunsReached, endpoint: () => saved.endpoints[schedule.id]! };
+  }
+
+  function breakFireRecord(h: ReturnType<typeof makeHarness>) {
+    const state = { broken: true };
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (state.broken && !expected && 'lastFiredAt' in patch) throw busy();
+      return update(id, patch, expected);
+    };
+    return state;
+  }
+
+  it('runs a finished automation only once while both of its record writes keep failing', async () => {
+    const h = makeHarness({
+      runnerImpl: async (_schedule, ctx) => {
+        await ctx.onSessionBound?.('session-1');
+        return { sessionId: 'session-1' };
+      },
+    });
+    const updateRun = h.storage.updateRun.bind(h.storage);
+    h.storage.updateRun = async (runId, patch) => {
+      if ('sessionId' in patch || 'status' in patch) throw busy();
+      return updateRun(runId, patch);
+    };
+    const webhook = await connect(h);
+    await webhook.deliver();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.minGapMs * 6);
+
+    expect(h.runner.fire).toHaveBeenCalledTimes(1);
+    expect([...h.storage.runs.values()].map((run) => [run.status, run.sessionId])).toEqual([['running', undefined]]);
+    expect(webhook.endpoint()).toMatchObject({ pending: [], dispatched: 1 });
+    webhook.queue.stop();
+  });
+
+  it.each(['agent', 'script'] as const)('in %s mode keeps a request whose executor never started and runs it once', async (mode) => {
+    const h = makeHarness();
+    const fault = breakFireRecord(h);
+    const webhook = await connect(h, mode);
+    await webhook.deliver();
+
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(h.storage.runs.size).toBe(0);
+    expect(webhook.endpoint().dispatched ?? 0).toBe(0);
+    expect(webhook.endpoint().pending.map((item) => item.deliveryId)).toEqual(['a']);
+    fault.broken = false;
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.retryMs);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.minGapMs * 3);
+    expect(h.runner.fire).toHaveBeenCalledTimes(1);
+    expect(webhook.endpoint()).toMatchObject({ pending: [], dispatched: 1 });
+    webhook.queue.stop();
+  });
+
+  it('runs once after a long outage and settles the run limit once', async () => {
+    const h = makeHarness();
+    const fault = breakFireRecord(h);
+    const webhook = await connect(h, 'agent', 1);
+    await webhook.deliver();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.minGapMs * 2);
+
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(webhook.onMaxRunsReached).not.toHaveBeenCalled();
+    fault.broken = false;
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.minGapMs * 3);
+    expect(h.runner.fire).toHaveBeenCalledTimes(1);
+    expect(h.storage.runs.size).toBe(1);
+    expect(webhook.onMaxRunsReached.mock.calls).toEqual([[webhook.schedule.id, { maxRuns: 1, dispatched: 1 }]]);
+    webhook.queue.stop();
+  });
+
+  it('keeps a request the executor deferred when the reschedule cannot be written', async () => {
+    let failNextUpdate = false;
+    let deferred = false;
+    const h = makeHarness({
+      runnerImpl: async () => {
+        if (deferred) return { sessionId: 'session-1' };
+        deferred = true;
+        failNextUpdate = true;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (failNextUpdate) {
+        failNextUpdate = false;
+        throw busy();
+      }
+      return update(id, patch, expected);
+    };
+    const webhook = await connect(h);
+    await webhook.deliver();
+
+    expect(webhook.endpoint().pending.map((item) => item.deliveryId)).toEqual(['a']);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.minGapMs * 3);
+    expect(h.runner.fire).toHaveBeenCalledTimes(2);
+    expect(webhook.endpoint()).toMatchObject({ pending: [], dispatched: 1 });
+    webhook.queue.stop();
+  });
+
+  it('keeps dispatching past a running record that could not be removed until the sweep closes it', async () => {
+    const h = makeHarness({ maxConcurrentRuns: 1 });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    await h.scheduler.start();
+    try {
+      const dispatch = () => h.scheduler.dispatchEvent(schedule.id, {
+        kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+      });
+      vi.spyOn(h.storage, 'update').mockRejectedValueOnce(busy());
+      vi.spyOn(h.storage, 'deleteRun').mockRejectedValueOnce(busy());
+      expect((await dispatch()).deferred).toBe(true);
+      const [leftover] = [...h.storage.runs.values()];
+      expect(leftover!.status).toBe('running');
+      expect(h.scheduler.getInflightCount(schedule.id)).toBe(0);
+
+      expect((await dispatch()).deferred).toBeUndefined();
+      expect(h.runner.fire).toHaveBeenCalledTimes(1);
+      for (let tick = 0; tick < 8; tick += 1) {
+        h.clock.advance(RUN_HEARTBEAT_STALE_MS / 4);
+        await h.scheduler.tick();
+      }
+      expect(h.storage.runs.get(leftover!.id)!.status).toBe('interrupted');
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  function deferOnceThenFailReschedule() {
+    let calls = 0;
+    let failNextUpdate = false;
+    const h = makeHarness({
+      runnerImpl: async () => {
+        if (++calls > 1) return { sessionId: 'session-1' };
+        failNextUpdate = true;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (failNextUpdate) {
+        failNextUpdate = false;
+        throw busy();
+      }
+      return update(id, patch, expected);
+    };
+    return h;
+  }
+
+  it('still reports the deferral and keeps the timer when the reschedule cannot be written', async () => {
+    const h = deferOnceThenFailReschedule();
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const events: string[] = [];
+    h.scheduler.on('deferred', (event) => events.push(event.type));
+    h.clock.advance(5_000);
+    await h.scheduler.start();
+    try {
+      const result = await h.scheduler.dispatchEvent(schedule.id, {
+        kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+      });
+      expect(result.deferred).toBe(true);
+      expect(events).toContain('deferred');
+      expect(h.storage.runs.size).toBe(0);
+      h.clock.advance(25_000);
+      await h.scheduler.tick();
+      expect(h.runner.fire).toHaveBeenCalledTimes(2);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('leaves a deferred manual run failing as before when the reschedule cannot be written', async () => {
+    const h = deferOnceThenFailReschedule();
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+
+    await expect(h.scheduler.runNow(schedule.id)).rejects.toThrow('database is locked');
+  });
+
+  async function dispatchFailure(failure: unknown, stage: 'write' | 'reschedule' | 'delete-run') {
+    const warn = vi.fn();
+    let reschedule = false;
+    const h = makeHarness({
+      logger: { warn },
+      runnerImpl: async () => {
+        reschedule = true;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (stage === 'reschedule' && reschedule) {
+        reschedule = false;
+        throw failure;
+      }
+      if (stage !== 'reschedule' && !expected && patch && 'lastFiredAt' in patch) {
+        throw stage === 'write' ? failure : busy();
+      }
+      return update(id, patch, expected);
+    };
+    if (stage === 'delete-run') vi.spyOn(h.storage, 'deleteRun').mockRejectedValueOnce(failure);
+    const result = await h.scheduler.dispatchEvent(schedule.id, {
+      kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+    });
+    expect(result.deferred).toBe(true);
+    const message = stage === 'write'
+      ? 'webhook run not started, deferred'
+      : stage === 'reschedule'
+        ? 'webhook run deferred, reschedule not saved'
+        : 'webhook run not started, deferred cleanup failed';
+    const calls = warn.mock.calls.filter(([text]) => text === message);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toMatchObject({ scheduleId: schedule.id, runId: result.runId, stage });
+    return (calls[0]![1] as { error: string }).error;
+  }
+
+  it('logs a controlled error chain when a deferred webhook reschedule cannot be written', async () => {
+    const cause = Object.assign(new Error('Authorization: Bearer CHAIN_SECRET_28798'), { code: 'ENOSPC', errno: 28 });
+    const failure = Object.assign(new Error('prompt marker'), { code: 'SQLITE_BUSY', errno: 5, cause });
+    const summary = await dispatchFailure(failure, 'reschedule');
+    expect(summary).toContain('Error(code=SQLITE_BUSY, errno=5)');
+    expect(summary).toContain(' <- Error(code=ENOSPC, errno=28)');
+    expect(summary).not.toContain('CHAIN_SECRET_28798');
+    expect(summary).not.toContain('prompt marker');
+    expect(summary.length).toBeLessThanOrEqual(1024);
+  });
+
+  it('logs controlled chains for a fire record failure and its cleanup failure', async () => {
+    const updateFailure = Object.assign(new Error('database is locked'), {
+      code: 'SQLITE_BUSY',
+      errno: 5,
+      cause: Object.assign(new Error('disk full'), { code: 'ENOSPC', errno: 28 }),
+    });
+    const writeSummary = await dispatchFailure(updateFailure, 'write');
+    expect(writeSummary).toContain('Error(code=SQLITE_BUSY, errno=5)');
+    expect(writeSummary).toContain(' <- Error(code=ENOSPC, errno=28)');
+    const cleanupFailure = Object.assign(new Error('cannot delete'), { code: 'SQLITE_IOERR_DELETE', errno: 10 });
+    const cleanupSummary = await dispatchFailure(cleanupFailure, 'delete-run');
+    expect(cleanupSummary).toContain('Error(code=SQLITE_IOERR_DELETE, errno=10)');
+  });
+
+  it('logs both independent failures once and still returns deferred when cleanup also fails', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const updateFailure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const cleanupFailure = Object.assign(new Error('cannot delete'), { code: 'SQLITE_IOERR_DELETE', errno: 10 });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw updateFailure;
+      return update(id, patch, expected);
+    };
+    vi.spyOn(h.storage, 'deleteRun').mockRejectedValueOnce(cleanupFailure);
+    const result = await h.scheduler.dispatchEvent(schedule.id, {
+      kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+    });
+
+    expect(result.deferred).toBe(true);
+    expect(h.storage.runs.size).toBe(1);
+    const writeCalls = warn.mock.calls.filter(([message]) => message === 'webhook run not started, deferred');
+    const cleanupCalls = warn.mock.calls.filter(([message]) => message === 'webhook run not started, deferred cleanup failed');
+    expect(writeCalls).toHaveLength(1);
+    expect(cleanupCalls).toHaveLength(1);
+    expect(writeCalls[0]![1]).toMatchObject({ scheduleId: schedule.id, runId: result.runId, stage: 'write' });
+    expect(cleanupCalls[0]![1]).toMatchObject({ scheduleId: schedule.id, runId: result.runId, stage: 'delete-run' });
+    expect((writeCalls[0]![1] as { error: string }).error).toContain('SQLITE_BUSY');
+    expect((cleanupCalls[0]![1] as { error: string }).error).toContain('SQLITE_IOERR_DELETE');
+  });
+
+  it('keeps the deferred result when reading error fields throws', async () => {
+    const warn = vi.fn();
+    const failure = new Error('marker');
+    Object.defineProperty(failure, 'code', { get() { throw new Error('code getter marker'); } });
+    Object.defineProperty(failure, 'cause', { get() { throw new Error('cause getter marker'); } });
+    let reschedule = false;
+    const h = makeHarness({
+      logger: { warn },
+      runnerImpl: async () => {
+        reschedule = true;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (reschedule) {
+        reschedule = false;
+        throw failure;
+      }
+      return update(id, patch, expected);
+    };
+    const result = await h.scheduler.dispatchEvent(schedule.id, {
+      kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+    });
+
+    expect(result.deferred).toBe(true);
+    const calls = warn.mock.calls.filter(([message]) => message === 'webhook run deferred, reschedule not saved');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toMatchObject({ scheduleId: schedule.id, runId: result.runId, stage: 'reschedule' });
+    const summary = (calls[0]![1] as { error: string }).error;
+    expect(summary).toContain('UNKNOWN');
+    expect(summary).not.toContain('marker');
+  });
+
+  it('never logs raw error text while preserving whitelisted codes', async () => {
+    const cases: Array<{ error: unknown; markers: string[]; visible?: string[] }> = [
+      { error: new Error('提示词：整理测试清单甲'), markers: ['整理测试清单甲'] },
+      { error: new Error('日程标题：周三样例会议'), markers: ['周三样例会议'] },
+      { error: new Error('{"token":"FIELD_EXAMPLE_28798"}'), markers: ['FIELD_EXAMPLE_28798'] },
+      {
+        error: Object.assign(new Error('database is locked', { cause: new Error('Authorization: Bearer TEST_MARKER_28798') }), { code: 'SQLITE_BUSY', errno: 5 }),
+        markers: ['TEST_MARKER_28798'],
+        visible: ['SQLITE_BUSY', 'errno=5'],
+      },
+      { error: new Error('sample text ' + 'SYNTHETICEXAMPLE'.repeat(18)), markers: ['SYNTHETICEXAMPLE'.repeat(3)] },
+      { error: Object.assign(new Error('busy'), { name: 'NameExample28798' }), markers: ['NameExample28798'] },
+      { error: Object.assign(new Error('busy'), { code: 'LABEL_EXAMPLE_28798' }), markers: ['LABEL_EXAMPLE_28798'] },
+      { error: Object.assign(new Error('busy'), { errno: 'ExampleErrno28798' }), markers: ['ExampleErrno28798'] },
+      { error: new Error('open C:\\示例目录\\测试 报告甲.pdf'), markers: ['报告甲.pdf'] },
+      { error: new Error("open '/示例目录/测试 报告丁.pdf'"), markers: ['报告丁.pdf'] },
+      { error: new Error('open C:\\Sample Folder\\工作 资料 己.txt'), markers: ['工作 资料 己.txt'] },
+      { error: new Error('open /Users/Sample User/示例 目录/报告 戊.pdf'), markers: ['报告 戊.pdf'] },
+      { error: '文本样例丙', markers: ['文本样例丙'] },
+    ];
+    for (const sample of cases) {
+      const summary = await dispatchFailure(sample.error, 'write');
+      for (const marker of sample.markers) expect(summary).not.toContain(marker);
+      for (const visible of sample.visible ?? []) expect(summary).toContain(visible);
+      expect(summary.length).toBeLessThanOrEqual(1024);
+    }
+  });
+
+  it('keeps cause chains, records, aggregates, and cycles bounded', async () => {
+    const chain = Object.assign(new Error('outer'), {
+      code: 'SQLITE_BUSY',
+      errno: 5,
+      cause: Object.assign(new Error('middle'), {
+        code: 'EIO',
+        errno: 5,
+        cause: Object.assign(new Error('inner'), { code: 'ENOSPC', errno: 28 }),
+      }),
+    });
+    const chainSummary = await dispatchFailure(chain, 'write');
+    expect(chainSummary).toContain('code=SQLITE_BUSY');
+    expect(chainSummary).toContain('code=EIO');
+    expect(chainSummary).toContain('code=ENOSPC');
+
+    const recordSummary = await dispatchFailure({ code: 'SQLITE_BUSY', errno: 5 }, 'write');
+    expect(recordSummary).toContain('code=SQLITE_BUSY');
+    expect(recordSummary).toContain('errno=5');
+
+    const aggregateSummary = await dispatchFailure(
+      new AggregateError([new Error('{"token":"NESTED_SECRET_28798"}'), Object.assign(new Error('io'), { code: 'EIO' })], 'write failed'),
+      'delete-run',
+    );
+    expect(aggregateSummary).toContain('code=EIO');
+    expect(aggregateSummary).not.toContain('NESTED_SECRET_28798');
+    expect(aggregateSummary.length).toBeLessThanOrEqual(1024);
+
+    const cyclic = Object.assign(new Error('busy'), { code: 'SQLITE_BUSY', cause: null as unknown });
+    cyclic.cause = cyclic;
+    const cyclicSummary = await dispatchFailure(cyclic, 'write');
+    expect(cyclicSummary).toContain('code=SQLITE_BUSY');
+    expect(cyclicSummary.length).toBeLessThanOrEqual(1024);
+
+    let deep: unknown = Object.assign(new Error('level-5'), { code: 'EMFILE' });
+    for (const code of ['EEXIST', 'EBUSY', 'ENOSPC', 'EIO', 'SQLITE_BUSY']) {
+      deep = Object.assign(new Error('outer'), { code, cause: deep });
+    }
+    const deepSummary = await dispatchFailure(deep, 'write');
+    expect(deepSummary).toContain('code=SQLITE_BUSY');
+    expect(deepSummary).not.toContain('EMFILE');
+    expect(deepSummary.length).toBeLessThanOrEqual(1024);
+
+    const many = new AggregateError(
+      Array.from({ length: 12 }, (_, index) => Object.assign(new Error('branch'), { code: index === 0 ? 'EIO' : 'ENOSPC' })),
+      'many branches',
+    );
+    const manySummary = await dispatchFailure(many, 'delete-run');
+    expect(manySummary).toContain('code=EIO');
+    expect((manySummary.match(/code=ENOSPC/g) ?? []).length).toBeLessThanOrEqual(4);
+    expect(manySummary.length).toBeLessThanOrEqual(1024);
+  });
+
+  it('logs database transport and worker error codes on deferred write failures', async () => {
+    const rescheduleFailure = Object.assign(
+      new Error('Authorization: Bearer TRANSPORT_MARKER_NOT_SENT'),
+      { code: 'DB_TRANSPORT_NOT_SENT' },
+    );
+    const rescheduleSummary = await dispatchFailure(rescheduleFailure, 'reschedule');
+    expect(rescheduleSummary).toContain('Error(code=DB_TRANSPORT_NOT_SENT, errno=UNKNOWN)');
+    expect(rescheduleSummary).not.toContain('TRANSPORT_MARKER_NOT_SENT');
+
+    const cleanupFailure = Object.assign(
+      new Error('cleanup marker DB_TRANSPORT_OUTCOME_UNKNOWN'),
+      { code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' },
+    );
+    const cleanupSummary = await dispatchFailure(cleanupFailure, 'delete-run');
+    expect(cleanupSummary).toContain('Error(code=DB_TRANSPORT_OUTCOME_UNKNOWN, errno=UNKNOWN)');
+    expect(cleanupSummary).not.toContain('cleanup marker');
+
+    for (const code of ['DB_RPC_CANCELLED', 'WORKER_RPC_ERROR']) {
+      const summary = await dispatchFailure(
+        Object.assign(new Error('worker marker ' + code), { code }),
+        'write',
+      );
+      expect(summary).toContain('Error(code=' + code + ', errno=UNKNOWN)');
+      expect(summary).not.toContain('worker marker');
+    }
+
+    const unknownSummary = await dispatchFailure(
+      Object.assign(new Error('unknown marker'), { code: 'CUSTOM_CODE_28798' }),
+      'write',
+    );
+    expect(unknownSummary).toContain('Error(code=UNKNOWN, errno=UNKNOWN)');
+    expect(unknownSummary).not.toContain('CUSTOM_CODE_28798');
+  });
+
+  it('leaves the failure of a manual run as it was', async () => {
+    const h = makeHarness();
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const failure = busy();
+    vi.spyOn(h.storage, 'update').mockRejectedValueOnce(failure);
+
+    await expect(h.scheduler.runNow(schedule.id)).rejects.toBe(failure);
+    expect(h.storage.runs.size).toBe(1);
+  });
+
+  const dispatchDeferredWebhook = (
+    h: ReturnType<typeof makeHarness>,
+    scheduleId: string,
+  ) => h.scheduler.dispatchEvent(scheduleId, {
+    kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+  });
+
+  const warningsFor = (warn: ReturnType<typeof vi.fn>, message: string) =>
+    warn.mock.calls.filter(([text]) => text === message);
+
+  it('throttles repeated deferred webhook write and cleanup warnings on a five minute heartbeat', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const updateFailure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const cleanupFailure = Object.assign(new Error('cannot delete'), { code: 'SQLITE_IOERR_DELETE', errno: 10 });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw updateFailure;
+      return update(id, patch, expected);
+    };
+    vi.spyOn(h.storage, 'deleteRun').mockRejectedValue(cleanupFailure);
+
+    const results = [];
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      if (attempt > 0) h.clock.advance(30_000);
+      const result = await dispatchDeferredWebhook(h, schedule.id);
+      expect(result.deferred).toBe(true);
+      results.push(result);
+    }
+
+    const writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    const cleanupCalls = warningsFor(warn, 'webhook run not started, deferred cleanup failed');
+    expect(writeCalls).toHaveLength(2);
+    expect(cleanupCalls).toHaveLength(2);
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(writeCalls[0]![1]).toMatchObject({
+      scheduleId: schedule.id, runId: results[0]!.runId, stage: 'write',
+    });
+    expect(writeCalls[0]![1]).not.toHaveProperty('suppressedCount');
+    expect(writeCalls[1]![1]).toMatchObject({
+      scheduleId: schedule.id, runId: results[10]!.runId, stage: 'write', suppressedCount: 9,
+    });
+    expect(cleanupCalls[0]![1]).toMatchObject({
+      scheduleId: schedule.id, runId: results[0]!.runId, stage: 'delete-run',
+    });
+    expect(cleanupCalls[0]![1]).not.toHaveProperty('suppressedCount');
+    expect(cleanupCalls[1]![1]).toMatchObject({
+      scheduleId: schedule.id, runId: results[10]!.runId, stage: 'delete-run', suppressedCount: 9,
+    });
+  });
+
+  it('keeps warning windows per safe error summary and reports again on heartbeat or clock rollback', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const failureA = Object.assign(new Error('database is locked'), {
+      code: 'SQLITE_BUSY', errno: 5,
+    });
+    const failureB = Object.assign(new Error('cannot delete'), {
+      code: 'SQLITE_IOERR_DELETE', errno: 10,
+    });
+    let failure: unknown = failureA;
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw failure;
+      return update(id, patch, expected);
+    };
+
+    await dispatchDeferredWebhook(h, schedule.id);
+    h.clock.advance(30_001);
+    await dispatchDeferredWebhook(h, schedule.id);
+    let writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(1);
+
+    failure = failureB;
+    h.clock.advance(30_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(2);
+    expect(writeCalls[1]![1]).not.toHaveProperty('suppressedCount');
+
+    failure = failureA;
+    h.clock.advance(30_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(2);
+
+    h.clock.advance(210_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(3);
+    expect(writeCalls[2]![1]).toMatchObject({ suppressedCount: 2 });
+    const lastLogAt = h.clock.now();
+
+    h.clock.advance(30_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(3);
+    h.clock.setTo(lastLogAt - 1);
+    await dispatchDeferredWebhook(h, schedule.id);
+    writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(4);
+    expect(writeCalls[3]![1]).toMatchObject({ suppressedCount: 1 });
+  });
+
+  it('does not clear the write throttle for a null fire-record update and clears it after a successful write', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const failure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    let mode: 'fail' | 'null' | 'ok' = 'fail';
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) {
+        if (mode === 'fail') throw failure;
+        if (mode === 'null') return null;
+      }
+      return update(id, patch, expected);
+    };
+
+    await dispatchDeferredWebhook(h, schedule.id);
+    h.clock.advance(30_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    mode = 'null';
+    const nullResult = await dispatchDeferredWebhook(h, schedule.id);
+    expect(nullResult.deferred).toBeUndefined();
+    h.clock.advance(30_000);
+    mode = 'fail';
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+
+    h.clock.advance(210_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    let writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(2);
+    expect(writeCalls[1]![1]).toMatchObject({ suppressedCount: 2 });
+
+    h.clock.advance(30_000);
+    mode = 'ok';
+    const recovered = await dispatchDeferredWebhook(h, schedule.id);
+    expect(recovered.deferred).toBeUndefined();
+    h.clock.advance(30_000);
+    mode = 'fail';
+    await dispatchDeferredWebhook(h, schedule.id);
+    writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(3);
+    expect(writeCalls[2]![1]).not.toHaveProperty('suppressedCount');
+  });
+
+  it('keeps the reschedule throttle across null snapshots and clears it after a committed update', async () => {
+    const warn = vi.fn();
+    let mode: 'throw' | 'null' | 'ok' = 'throw';
+    let returnNullGet = false;
+    let reschedule = false;
+    const failure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const h = makeHarness({
+      logger: { warn },
+      runnerImpl: async () => {
+        reschedule = true;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (reschedule) {
+        reschedule = false;
+        if (mode === 'throw') throw failure;
+        if (mode === 'null') {
+          returnNullGet = true;
+          return null;
+        }
+      }
+      return update(id, patch, expected);
+    };
+    const get = h.storage.get.bind(h.storage);
+    h.storage.get = async (id) => {
+      if (returnNullGet) {
+        returnNullGet = false;
+        return null;
+      }
+      return get(id);
+    };
+
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run deferred, reschedule not saved')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    mode = 'null';
+    expect((await dispatchDeferredWebhook(h, schedule.id)).deferred).toBe(true);
+    expect(warningsFor(warn, 'webhook run deferred, reschedule not saved')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    mode = 'throw';
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run deferred, reschedule not saved')).toHaveLength(1);
+
+    h.clock.advance(240_000);
+    await dispatchDeferredWebhook(h, schedule.id);
+    let rescheduleCalls = warningsFor(warn, 'webhook run deferred, reschedule not saved');
+    expect(rescheduleCalls).toHaveLength(2);
+    expect(rescheduleCalls[1]![1]).toMatchObject({ suppressedCount: 1 });
+
+    h.clock.advance(30_000);
+    mode = 'ok';
+    await dispatchDeferredWebhook(h, schedule.id);
+    h.clock.advance(30_000);
+    mode = 'throw';
+    await dispatchDeferredWebhook(h, schedule.id);
+    rescheduleCalls = warningsFor(warn, 'webhook run deferred, reschedule not saved');
+    expect(rescheduleCalls).toHaveLength(3);
+    expect(rescheduleCalls[2]![1]).not.toHaveProperty('suppressedCount');
+  });
+
+  it('resets the cleanup throttle only after the run-record cleanup succeeds', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const writeFailure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const cleanupFailure = Object.assign(new Error('cannot delete'), {
+      code: 'SQLITE_IOERR_DELETE', errno: 10,
+    });
+    let failCleanup = true;
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw writeFailure;
+      return update(id, patch, expected);
+    };
+    const deleteRun = h.storage.deleteRun.bind(h.storage);
+    h.storage.deleteRun = async (id, options) => {
+      if (failCleanup) throw cleanupFailure;
+      return deleteRun(id, options);
+    };
+
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+    expect(warningsFor(warn, 'webhook run not started, deferred cleanup failed')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    failCleanup = false;
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+    expect(warningsFor(warn, 'webhook run not started, deferred cleanup failed')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    failCleanup = true;
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+    const cleanupCalls = warningsFor(warn, 'webhook run not started, deferred cleanup failed');
+    expect(cleanupCalls).toHaveLength(2);
+    expect(cleanupCalls[1]![1]).not.toHaveProperty('suppressedCount');
+  });
+
+  it('drops old throttle state when a schedule is recreated or deleted', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const failure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw failure;
+      return update(id, patch, expected);
+    };
+
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(1);
+
+    h.clock.advance(30_000);
+    await h.storage.delete(schedule.id);
+    await h.scheduler.restoreMovedSchedule(
+      { ...baseInput, targetSessionId: 'moved-session', webhookTrigger: {} },
+      { id: schedule.id, paused: false },
+    );
+    await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(2);
+
+    h.clock.advance(30_000);
+    await h.scheduler.delete(schedule.id);
+    await h.storage.insert({ ...schedule, targetSessionId: 'moved-session' });
+    await dispatchDeferredWebhook(h, schedule.id);
+    const writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(3);
+    expect(writeCalls[2]![1]).not.toHaveProperty('suppressedCount');
+  });
+
+  it('bounds throttle state to 64 keys and always logs a new key immediately', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const failure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw failure;
+      return update(id, patch, expected);
+    };
+    const schedules = [];
+    for (let index = 0; index < 65; index += 1) {
+      schedules.push(await h.scheduler.create({
+        ...baseInput, name: `test-${index}`, webhookTrigger: {},
+      }));
+    }
+    for (const schedule of schedules) await dispatchDeferredWebhook(h, schedule.id);
+    expect(warningsFor(warn, 'webhook run not started, deferred')).toHaveLength(65);
+
+    await dispatchDeferredWebhook(h, schedules[0]!.id);
+    let writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(66);
+    expect(writeCalls[65]![1]).not.toHaveProperty('suppressedCount');
+
+    await dispatchDeferredWebhook(h, schedules[64]!.id);
+    writeCalls = warningsFor(warn, 'webhook run not started, deferred');
+    expect(writeCalls).toHaveLength(66);
+  });
+
+  it('keeps deferred dispatch results and cleanup working when logging or throttle state throws', async () => {
+    let throwLogging = true;
+    const warn = vi.fn(() => {
+      if (throwLogging) throw new Error('logger broken');
+    });
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const failure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    let failWrite = true;
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (failWrite && !expected && patch && 'lastFiredAt' in patch) throw failure;
+      return update(id, patch, expected);
+    };
+
+    const logged = await dispatchDeferredWebhook(h, schedule.id);
+    expect(logged.deferred).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(h.storage.runs.size).toBe(0);
+
+    const internal = h.scheduler as unknown as {
+      webhookDeferredFailureLogs: Map<string, unknown>;
+    };
+    const originalGet = internal.webhookDeferredFailureLogs.get;
+    internal.webhookDeferredFailureLogs.get = () => {
+      throw new Error('throttle map broken');
+    };
+    const mapBroken = await dispatchDeferredWebhook(h, schedule.id);
+    expect(mapBroken.deferred).toBe(true);
+    internal.webhookDeferredFailureLogs.get = originalGet;
+
+    throwLogging = false;
+    await dispatchDeferredWebhook(h, schedule.id);
+    failWrite = false;
+    const originalDelete = internal.webhookDeferredFailureLogs.delete;
+    internal.webhookDeferredFailureLogs.delete = () => {
+      throw new Error('throttle cleanup broken');
+    };
+    const recovered = await dispatchDeferredWebhook(h, schedule.id);
+    expect(recovered.deferred).toBeUndefined();
+    internal.webhookDeferredFailureLogs.delete = originalDelete;
+  });
+});
+
+class RevisionedStorage extends InMemoryStorage {
+  override async update(id: string, patch: Partial<Schedule>, expected?: Schedule): Promise<Schedule | null> {
+    const current = await this.get(id);
+    if (!current) return null;
+    const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone', 'intervalMs', 'expireAt',
+      'lastFiredAt', 'nextFireAt', 'preRunHook', 'preRunPlugin', 'workingDir', 'targetSessionId', 'prTrigger',
+      'webhookTrigger', 'executionMode', 'scriptConfig'].some((key) => Object.hasOwn(patch, key));
+    const nextPatch = changesScheduling && patch.scheduleRevision === undefined
+      ? { ...patch, scheduleRevision: (current.scheduleRevision ?? 0) + 1 }
+      : patch;
+    return super.update(id, nextPatch, expected);
+  }
+  override async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
+    const ex = this.schedules.get(id);
+    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
+      || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
+    ex.nextFireAt = undefined;
+    ex.scheduleRevision = (ex.scheduleRevision ?? 0) + 1;
+    return { ...ex };
+  }
+}
+
+describe('deferred retry keeps edited fire times', () => {
+  function makeDeferredRun(options?: { storage?: InMemoryStorage; retryMs?: number }) {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    const h = makeHarness({
+      storage: options?.storage,
+      runnerImpl: async (s) => {
+        calls += 1;
+        if (calls === 1) {
+          started.resolve();
+          await gate.promise;
+          return {
+            sessionId: '', deferred: true, deferRetryMs: options?.retryMs ?? 90_000, deferReason: 'concurrency-gate',
+          };
+        }
+        return { sessionId: `done-${s.id}` };
+      },
+    });
+    return { h, started: started.promise, release: () => gate.resolve() };
+  }
+
+  it('keeps a one-shot time edited during a deferred run and fires it once', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    const deferredEvents: Array<Extract<SchedulerEvent, { type: 'deferred' }>> = [];
+    h.scheduler.on('deferred', (event) => deferredEvents.push(event));
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const editedNextAt = Date.UTC(2026, 0, 1, 1, 45);
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.scheduler.update(sch.id, { cronExpr: '45 1 * * *' });
+      release();
+      await firing;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', cronExpr: '45 1 * * *', nextFireAt: editedNextAt,
+      });
+      expect(deferredEvents).toHaveLength(1);
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      h.clock.setTo(editedNextAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: editedNextAt },
+      ]);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('keeps a pause made during a deferred one-shot', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.storage.update(sch.id, { status: 'paused' });
+      release();
+      await firing;
+      expect(await h.storage.get(sch.id)).toMatchObject({
+        status: 'paused',
+      });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('keeps a switch to manual made during a deferred one-shot', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.scheduler.update(sch.id, { manual: true });
+      release();
+      await firing;
+      expect(await h.storage.get(sch.id)).toMatchObject({
+        status: 'active', manual: true,
+      });
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('deletes during a deferred one-shot without throwing', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      const runId = h.fireCalls[0]!.ctx.runId;
+      await h.scheduler.delete(sch.id, { exemptRunId: runId });
+      release();
+      await firing;
+      expect(await h.storage.get(sch.id)).toBeNull();
+      expect(await h.storage.listRuns(sch.id)).toEqual([]);
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('keeps the retry after a same-time title edit and updatedAt change', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      h.clock.advance(1_000);
+      await h.scheduler.update(sch.id, { name: 'renamed' });
+      release();
+      await firing;
+      const retryAt = h.clock.now() + 90_000;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        name: 'renamed', status: 'active', nextFireAt: retryAt,
+      });
+      h.clock.setTo(retryAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: retryAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('keeps the retry after a deadline extension that bumps scheduleRevision', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const extended = Date.UTC(2026, 0, 1, 1, 25);
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.scheduler.update(sch.id, { expireAt: extended });
+      release();
+      await firing;
+      const retryAt = h.clock.now() + 90_000;
+      expect(retryAt).toBeLessThan(extended);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', expireAt: extended, nextFireAt: retryAt,
+      });
+      h.clock.setTo(retryAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: retryAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('honors a shortened deadline edit that bumps scheduleRevision instead of keeping a stale retry', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const shortened = Date.UTC(2026, 0, 1, 1, 15, 30);
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.scheduler.update(sch.id, { expireAt: shortened });
+      release();
+      await firing;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', expireAt: shortened, nextFireAt: undefined,
+      });
+      h.clock.setTo(shortened);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('keeps the retry after a same-value cron edit that bumps scheduleRevision', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.scheduler.update(sch.id, { cronExpr: sch.cronExpr });
+      release();
+      await firing;
+      const retryAt = h.clock.now() + 90_000;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', nextFireAt: retryAt,
+      });
+      h.clock.setTo(retryAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: retryAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('still logs a webhook keepTiming reschedule failure when the user edited the time', async () => {
+    const warn = vi.fn();
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const h = makeHarness({
+      logger: { warn },
+      runnerImpl: async () => {
+        started.resolve();
+        await gate.promise;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    try {
+      const sch = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+      const editedNextAt = Date.UTC(2026, 0, 1, 1, 45);
+      let failReschedule = false;
+      const update = h.storage.update.bind(h.storage);
+      h.storage.update = async (id, patch, expected) => {
+        if (failReschedule && expected && Object.hasOwn(patch, 'lastFiredAt')) {
+          throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+        }
+        return update(id, patch, expected);
+      };
+      const dispatch = h.scheduler.dispatchEvent(sch.id, {
+        kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+      });
+      await started;
+      failReschedule = true;
+      await h.scheduler.update(sch.id, { cronExpr: '45 1 * * *' });
+      gate.resolve();
+      const result = await dispatch;
+      expect(result.deferred).toBe(true);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', cronExpr: '45 1 * * *', nextFireAt: editedNextAt,
+      });
+      const calls = warn.mock.calls.filter(([message]) => message === 'webhook run deferred, reschedule not saved');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![1]).toMatchObject({ scheduleId: sch.id, runId: result.runId, stage: 'reschedule' });
+      expect(h.storage.runs.size).toBe(0);
+    } finally {
+      gate.resolve();
+      await h.scheduler.stop();
+    }
+  });
+
+  for (const recurring of [true, false]) {
+    it('keeps a retry after a recurrence-only edit from ' + recurring, async () => {
+      const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+      let firing: Promise<void> | undefined;
+      try {
+        await h.scheduler.start();
+        const sch = await h.scheduler.create({ ...baseInput, recurring, cronExpr: '15 1 * * *', timezone: 'UTC' });
+        h.clock.setTo(sch.nextFireAt!);
+        firing = h.scheduler.tick();
+        await started;
+        const edit = await h.scheduler.update(sch.id, { recurring: !recurring });
+        release();
+        await firing;
+        const result = (await h.storage.get(sch.id))!;
+        const samples = [90_000, 24 * 3600_000, 2 * 24 * 3600_000];
+        for (const elapsed of samples) {
+          h.clock.setTo(sch.nextFireAt! + elapsed);
+          await h.scheduler.tick();
+        }
+        expect(edit.recurring).toBe(!recurring);
+        expect(result.status).toBe('active');
+        expect(h.fireCalls.length).toBeGreaterThan(1);
+      } finally {
+        release();
+        if (firing) await firing;
+        await h.scheduler.stop();
+      }
+    });
+  }
+
+
+  for (const mode of ['unchanged-recurring', 'deadline-only', 'claimed-then-expired'] as const) {
+    it('handles a deferred schedule edit: ' + mode, async () => {
+      const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+      let firing: Promise<unknown> | undefined;
+      try {
+        await h.scheduler.start();
+        const sch = await h.scheduler.create({
+          ...baseInput,
+          recurring: mode === 'unchanged-recurring',
+          cronExpr: mode === 'deadline-only' ? '45 1 * * *' : '15 1 * * *',
+          timezone: 'UTC',
+        });
+        h.clock.setTo(Date.UTC(2026, 0, 1, 1, 15));
+        firing = mode === 'deadline-only' ? h.scheduler.runNow(sch.id) : h.scheduler.tick();
+        await started;
+        const edit = await h.scheduler.update(
+          sch.id,
+          mode === 'unchanged-recurring'
+            ? { cronExpr: sch.cronExpr }
+            : mode === 'deadline-only'
+              ? { expireAt: Date.UTC(2026, 0, 1, 1, 25) }
+              : { cronExpr: '17 1 * * *', expireAt: Date.UTC(2026, 0, 1, 1, 18) },
+        );
+        if (mode === 'unchanged-recurring') expect(edit.nextFireAt).toBe(Date.UTC(2026, 0, 2, 1, 15));
+        if (mode === 'deadline-only') expect(edit.nextFireAt).toBeUndefined();
+        if (mode === 'claimed-then-expired') expect(edit.nextFireAt).toBe(Date.UTC(2026, 0, 1, 1, 17));
+        if (mode === 'claimed-then-expired') h.clock.setTo(Date.UTC(2026, 0, 1, 1, 19));
+        release();
+        await firing;
+        const after = await h.storage.get(sch.id);
+        if (mode === 'claimed-then-expired') {
+          expect(after).toMatchObject({ status: 'expired', nextFireAt: undefined });
+          h.clock.advance(90_000);
+          await h.scheduler.tick();
+          expect(h.fireCalls).toHaveLength(1);
+        } else {
+          expect(after).toMatchObject({ status: 'active', nextFireAt: Date.UTC(2026, 0, 1, 1, 16, 30) });
+          h.clock.advance(90_000);
+          await h.scheduler.tick();
+          expect(h.fireCalls).toHaveLength(2);
+        }
+      } finally {
+        release();
+        if (firing) await firing;
+        await h.scheduler.stop();
+      }
+    });
+  }
+
+  it('keeps a time edited by changing the timezone during a deferred run', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const editedNextAt = Date.UTC(2026, 0, 1, 17, 15);
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      const edited = await h.scheduler.update(sch.id, { timezone: 'Asia/Shanghai' });
+      expect(edited.nextFireAt).toBe(editedNextAt);
+      release();
+      await firing;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', timezone: 'Asia/Shanghai', nextFireAt: editedNextAt,
+      });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      h.clock.setTo(editedNextAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: editedNextAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('keeps a time edited by changing the interval during a deferred run', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({ ...baseInput, recurring: false, intervalMs: 3_600_000 });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      const editedNextAt = h.clock.now() + 1_800_000;
+      const edited = await h.scheduler.update(sch.id, { intervalMs: 1_800_000 });
+      expect(edited.nextFireAt).toBe(editedNextAt);
+      release();
+      await firing;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', intervalMs: 1_800_000, nextFireAt: editedNextAt,
+      });
+      h.clock.setTo(sch.nextFireAt! + 90_000);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      h.clock.setTo(editedNextAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: editedNextAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('keeps a time edited between the deferred check and the write', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const editedNextAt = Date.UTC(2026, 0, 1, 1, 45);
+      const update = h.storage.update.bind(h.storage);
+      let raced = false;
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!raced && expected && Object.hasOwn(patch, 'nextFireAt') && !('cronExpr' in patch)) {
+          raced = true;
+          await h.scheduler.update(id, { cronExpr: '45 1 * * *' });
+        }
+        return update(id, patch, expected);
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      release();
+      await firing;
+      expect(raced).toBe(true);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', cronExpr: '45 1 * * *', nextFireAt: editedNextAt,
+      });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      h.clock.setTo(editedNextAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: editedNextAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('keeps a time edited by the user when the deferred write conflicts and rereads', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const editedNextAt = Date.UTC(2026, 0, 1, 1, 45);
+      const update = h.storage.update.bind(h.storage);
+      let conflicted = false;
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!conflicted && expected && Object.hasOwn(patch, 'nextFireAt') && !('cronExpr' in patch)) {
+          conflicted = true;
+          await h.scheduler.update(id, { cronExpr: '45 1 * * *' });
+          return null;
+        }
+        return update(id, patch, expected);
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      release();
+      await firing;
+      expect(conflicted).toBe(true);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', cronExpr: '45 1 * * *', nextFireAt: editedNextAt,
+      });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      h.clock.setTo(editedNextAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: editedNextAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('keeps a time edited during a deferred run when a newer run-now overlaps', async () => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    const h = makeHarness({
+      storage: new RevisionedStorage(),
+      runnerImpl: async () => {
+        const first = ++calls === 1;
+        if (first) {
+          started.resolve();
+          await gate.promise;
+        }
+        return { sessionId: '', deferred: true, deferRetryMs: first ? 90_000 : 150_000, deferReason: first ? 'older' : 'newer' };
+      },
+    });
+    let pending: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({ ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC' });
+      h.clock.setTo(sch.nextFireAt!);
+      pending = h.scheduler.tick();
+      await started.promise;
+      await h.scheduler.update(sch.id, { cronExpr: '45 1 * * *' });
+      h.clock.advance(1_000);
+      const newer = await h.scheduler.runNow(sch.id);
+      expect(newer.deferred).toBe(true);
+      const planBefore = (await h.storage.get(sch.id))?.nextFireAt;
+      expect(planBefore).toBeDefined();
+      gate.resolve();
+      await pending;
+      const planAfter = (await h.storage.get(sch.id))?.nextFireAt;
+      expect(planAfter).toEqual(planBefore);
+    } finally {
+      gate.resolve();
+      if (pending) await pending;
+      await h.scheduler.stop();
+    }
+  });
+
 });
