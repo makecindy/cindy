@@ -2010,6 +2010,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           });
         }
       };
+      if (requestedSendOpts.signal?.aborted) {
+        await cleanupRejectedMaterialization();
+        return toCompatibleMakerSendResult(
+          toDesktopSessionDispatchOutcome(
+            { accepted: false, reason: 'cancelled-before-dispatch' },
+            { source: 'maker-ipc', context: `SEND/${sessionId}/materialize` },
+          ),
+        );
+      }
       let normalized: IpcUserMessage;
       try {
         const replay = acceptedAttachmentReplay(requestedSendOpts);
