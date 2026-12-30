@@ -3240,7 +3240,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         requestChannel,
         async () => {
           reconnect?.assertCurrent();
-          const tracked = sendOpenLinkOnce(client, deviceId);
+          const tracked = sendOpenLinkOnce(
+            client,
+            deviceId,
+            false,
+            false,
+            false,
+            false,
+            reconnect ? NEEDS_FOREGROUND_OR_HOLD : undefined,
+          );
           const accepted = await tracked.request;
           if (clientRef.current !== client || !isCurrentOpenLink(deviceId, tracked)) {
             throw new DeviceLinkError('NOT_CONNECTED', 'history link was superseded');

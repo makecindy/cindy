@@ -532,6 +532,21 @@ describe('waiting for a computer that is reconnecting', () => {
     if (hold === 'kept') release();
   });
 
+  it('refuses a link opened together with a history read once the background hold is released', async () => {
+    const release = context.holdBackgroundConnection!();
+    await act(async () => { background(); await vi.advanceTimersByTimeAsync(100); });
+    const open = await start(requests['link-open']);
+    const history = await start(() => context.invoke('host', 'local-db:messages:view', ['session']));
+    await act(async () => { presence(true); await vi.advanceTimersByTimeAsync(0); });
+    expect([net.dials.length > 0, open.result(), history.result()]).toEqual([true, undefined, undefined]);
+    release();
+    await finishDial('relay');
+    await finishDial('relay');
+    expect(opens()).toBe(0);
+    expect(open.result()).toMatchObject({ error: { code: 'NOT_CONNECTED' } });
+    expect(history.result()?.error).toBeDefined();
+  });
+
   it('does not write an invoke whose app moved to the background after the computer returned', async () => {
     const invoke = await start(requests.invoke);
     await act(async () => { presence(true); await vi.advanceTimersByTimeAsync(0); });

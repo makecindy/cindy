@@ -67,9 +67,10 @@ it('preserves only the pending guest host already on the phone until the list co
   expect(state.link.closeLink).toHaveBeenLastCalledWith(peer);
 });
 
+const movedShare = { sharedTaskId: 'joined', sessionId: 'session', ownerAccountId: 'other', hostDeviceId: 'desktop', title: 'Share', revision: 2 };
 it.each([
   ['a complete list no longer has the share', [], 1],
-  ['the share moved to another computer', [{ sharedTaskId: 'joined', sessionId: 'session', ownerAccountId: 'other', hostDeviceId: 'desktop', title: 'Share', revision: 2 }], 2],
+  ['the share moved to another computer', [movedShare], 2],
   ['the list is incomplete', Object.assign([], { authorityIncomplete: true }), 2],
   ['the list could not read this share', Object.assign([], { unavailableSharedTaskIds: ['joined'] }), 2],
 ] as const)('decides whether a pending upload for a removed host may ask again when %s', async (_name, listed, attempts) => {
@@ -90,12 +91,16 @@ it.each([
   expect(await upload).toBeInstanceOf(Error);
 });
 
-it('stops a pending upload once a complete list confirms a removal that an incomplete list only suggested', async () => {
+it.each([
+  ['an incomplete list only suggested', Object.assign([], { authorityIncomplete: true })],
+  ['followed a move to a computer that could not be opened', [movedShare]],
+] as const)('stops a pending upload once a complete list confirms a removal that %s', async (_name, firstList) => {
   const peer = sharedTaskHostPeer('joined', 'old-desktop');
   state.link.sharedTaskAvailable = true;
   state.store.getSessions.mockReturnValue([{ id: 'session', deviceLinkDeviceId: peer, source: 'desktop' } as RemoteSession]);
   state.store.removeDevice.mockImplementation(() => { state.store.getSessions.mockReturnValue([]); });
-  state.api.list.mockResolvedValueOnce(Object.assign([], { authorityIncomplete: true }));
+  state.link.openLink.mockRejectedValue(new Error('synthetic open failure'));
+  state.api.list.mockResolvedValueOnce(firstList as unknown as SharedTaskListItem[]);
   let fail!: (error: Error) => void;
   const apiFetch = vi.fn(() => new Promise((_resolve, reject) => { fail = reject; }));
   const upload = presignMobileAttachmentUpload({ name: 'a.txt', size: 1, mimeType: 'text/plain' }, {

@@ -33,7 +33,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
   const { openLink, closeLink, invoke, getPresenceAvailability, readDeviceList } = useDeviceLinkActions();
   const { status: primaryStatus, sharedTaskAvailable, sharedTaskConnection } = useDeviceLinkSharedTaskState();
   const status = sharedTaskConnection?.status ?? primaryStatus;
-  const unconfirmedRemovals = useRef(new Set<string>());
+  const knownShares = useRef(new Set<string>());
   const [owned, setOwned] = useState<{ owner: ReturnType<typeof getMobileAuthOwner>; tasks: SharedTaskListItem[] } | null>(null);
   useEffect(() => {
     if (!isAuthenticated || status !== 'online' || sharedTaskAvailable !== true) {
@@ -82,16 +82,16 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
         for (const task of remoteSessionStore.getSessions()) {
           const peer = task.deviceLinkDeviceId;
           const share = peer ? parseSharedTaskPeer(peer) : null;
+          if (share) knownShares.current.add(share.sharedTaskId);
           if (peer && share && !peers.has(peer) && !all.pendingGuestPeers?.has(peer)) {
-            unconfirmedRemovals.current.add(share.sharedTaskId);
             closeLink(peer);
             remoteSessionStore.removeDevice(peer);
           }
         }
-        for (const sharedTaskId of unconfirmedRemovals.current) {
-          const removed = isShareRemoved(all, sharedTaskId);
-          if (removed) endSharedTaskAccess(sharedTaskId);
-          if (removed || all.some(task => task.sharedTaskId === sharedTaskId)) unconfirmedRemovals.current.delete(sharedTaskId);
+        for (const sharedTaskId of knownShares.current) {
+          if (!isShareRemoved(all, sharedTaskId)) continue;
+          endSharedTaskAccess(sharedTaskId);
+          knownShares.current.delete(sharedTaskId);
         }
         for (const task of tasks) {
           if (!current()) return null;
