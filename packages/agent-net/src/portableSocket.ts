@@ -1514,6 +1514,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     } else if (!previous) {
       this.reportLostLinkOpen(deviceId, (connection) => connection !== peer.connection);
     }
+    if (previous && this.peers.get(deviceId) === peer) this.options.onPeerReplaced?.(deviceId);
     const direct = channel.directAddress?.();
     if (direct) this.options.onDirectAddress?.(deviceId, direct);
     this.options.onPathChanged?.(deviceId, channel.path?.() ?? null);

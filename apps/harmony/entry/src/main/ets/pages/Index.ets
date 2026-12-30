@@ -3450,7 +3450,19 @@ struct Index {
     Stack({ alignContent: Alignment.Top }) {
       Stack({ alignContent: Alignment.BottomEnd }) {
         List({ space: 0, scroller: page === 'project' || page === 'automation' ? this.projectScroller : page === 'share' ? this.shareScroller : this.homeScroller }) {
-          if (page === 'home' && this.showsRemoteGuide()) {
+          if (page === 'home' && this.showsBuddies()) {
+            this.companionSection()
+          }
+          if (page === 'home' && !this.showSearch && !this.query.trim() && this.directoryData.companionGuide) {
+            ListItem() {
+              Column({ space: 12 }) {
+                Text(this.directoryData.companionGuide!.title).fontSize(16 * this.uiScale).fontColor($r('app.color.ink'))
+                PillAction({ label: managementText(this.interfaceLocale, this.directoryData.companionGuide!.reason === 'accessRevoked'
+                  ? 'remoteGuide.retryAccess' : 'remoteGuide.recheck'), available: !this.busy,
+                  onTap: () => this.run(() => this.workspace.checkHomeAccess()) })
+              }.id('home-computer-retry').width('100%').padding(24)
+            }
+          } else if (page === 'home' && this.showsRemoteGuide()) {
             ListItem() {
               HomeRemoteGuide({ guide: this.directoryData.homeGuide!, locale: this.interfaceLocale,
                 checking: this.busy, onCheck: () => this.run(() => this.workspace.checkHomeAccess()) })
@@ -3470,9 +3482,6 @@ struct Index {
               }.width('100%').padding(32)
             }
           } else {
-            if (page === 'home' && this.showsBuddies()) {
-              this.companionSection()
-            }
             LazyForEach(this.directorySource(page), (row: DirectoryItem<DirectoryEntry>) => {
               this.directoryItem(page, row.entry)
             }, (row: DirectoryItem<DirectoryEntry>) => row.key)

@@ -3,7 +3,7 @@ import bundleManager from '@ohos.bundle.bundleManager';
 import systemShare from '@hms.collaboration.systemShare';
 import pushService from '@hms.core.push.pushService';
 import notification from '@ohos.notificationManager';
-import { connectGuestNetwork } from './agentNetGuest';
+import { connectGuestNetwork, createAgentNetPorts } from './agentNetGuest';
 import { notificationTarget, taskLink } from './media';
 import { receiveWant } from './sso';
 import { cleanStaging, cleanExpiredShares, pickFile, uploadFile, uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview } from './nativeMedia';
@@ -114,7 +114,7 @@ export function installInputs(workspace) {
       return uploadFile(ctx, uri, token, transfer, existing, chatApi, name, sharedTaskId, media);
     },
     invalidateExternal() { sequence++; queued = null; },
-    connectGuestNetwork,
+    connectGuestNetwork, createAgentNetPorts,
     listen(fn) { listener = fn; if (queued) { const e = queued; queued = null; fn(e); } },
     async notificationSettings(context) {
       if (typeof notification.openNotificationSettings !== 'function') throw feedbackError('push_system');

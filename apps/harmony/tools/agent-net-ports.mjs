@@ -1,4 +1,6 @@
-let active;
+import { agentNetApiBaseUrl } from '../../../config/endpoint.json';
+
+let active, generation=0;
 const observers=new Set();
 const current=()=>{
   if (!active || !active.current()) throw Error('AGENT_NET_OWNER_CHANGED');
@@ -6,7 +8,9 @@ const current=()=>{
 };
 
 export function useSharingPorts(next) {
+  if (active===next) return ()=>{};
   active=next;
+  generation++;
   for(const notify of [...observers]) notify();
   return ()=>{
     if (active!==next) return;
@@ -20,7 +24,11 @@ export function subscribeMobileAuthOwner(listener) { observers.add(listener); re
 export const getActiveMobileSessionRealm=()=>'cn';
 export {authApiBaseUrl as AUTH_API_BASE_URL} from '../../../config/endpoint.json';
 export const currentMobileAgentNetIdentity=()=>null;
-export const getSelfHostedRelayRouteGeneration=()=>getMobileAuthOwner().generation;
+export const getOfficialAgentNetApiBaseUrl=()=>agentNetApiBaseUrl;
+export const getSelfHostedRelayRouteGeneration=()=>generation;
+export const subscribeSelfHostedRelayRoute=subscribeMobileAuthOwner;
+export const completeSelfHostedAgentNetMembership=async()=>{throw Error('AGENT_NET_PAIRING_REQUIRED');};
+export const mobileAgentNetIdentityRefused=()=>active?.refused===true;
 export const getActiveSelfHostedRelay=()=>active?.relay;
 export const isAgentNetOnlyRoute=route=>route?.agentNetOnly===true;
 export const getMobileAgentNetPreferences=()=>({ready:!!active,enabled:!!active,onlyEncrypted:false});

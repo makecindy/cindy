@@ -80,6 +80,7 @@ export interface PortableSocketOptions {
   onDelegationRequests?(requests: DelegationRequest[]): void;
   onDelegations?(delegations: Delegation[]): void;
   onPathChanged?(deviceId: string, path: 'direct' | 'relay' | null): void;
+  onPeerReplaced?(deviceId: string): void;
   onPeerDialSlow?(deviceId: string): void;
   onPeerDial?(deviceId: string, report: PeerDialReport): void;
   onDirectAddress?(deviceId: string, address: { address: string; port: number }): void;

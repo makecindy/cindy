@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
-import { AbortController as BundledAbortController } from './abort-controller.mjs';
+import { AbortController as BundledAbortController, AbortSignal as BundledAbortSignal } from './abort-controller.mjs';
 import traditionalStrings from '../entry/src/main/resources/lzh/element/string.json' with { type: 'json' };
 import simplifiedStrings from '../entry/src/main/resources/lzh_CN/element/string.json' with { type: 'json' };
 
@@ -118,6 +118,30 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
   assert.deepEqual(events.map(e => e.type), ['playing']);
 });
 
+test('Agent-Net signs an empty GET body even when the system encoder returns no bytes for empty text', async () => {
+  const source = new URL('./text-codec.mjs', import.meta.url);
+  const bundle = await build({
+    entryPoints: [fileURLToPath(source)], bundle: true, write: false, format: 'esm',
+    define: { 'globalThis.TextEncoder': 'undefined' },
+    plugins: [{ name: 'harmony-util', setup(b) {
+      b.onResolve({filter: /^@ohos\.util$/}, () => ({path: 'util', namespace: 'ohos'}));
+      b.onLoad({filter: /.*/, namespace: 'ohos'}, () => ({
+        contents: "export default {TextEncoder:class {encodeInto(text){return text ? Buffer.from(text) : undefined}}};"
+      }));
+    } }],
+  });
+  const { TextEncoder: Encoder } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  assert.deepEqual(new Encoder().encode(''), new Uint8Array(0));
+  assert.deepEqual([...new Encoder().encode('鸿蒙')], [...new TextEncoder().encode('鸿蒙')]);
+});
+
+test('Agent-Net revocation checks can bound their request with a timeout signal', async () => {
+  const signal = BundledAbortSignal.timeout(1);
+  await new Promise(resolve => signal.addEventListener('abort', resolve));
+  assert.equal(signal.aborted, true);
+  assert.equal(signal.reason.name, 'TimeoutError');
+});
+
 test('the bundled AbortController cancels shared connection code the same way as the standard one', () => {
   const observe = Controller => {
     const controller = new Controller();
@@ -156,7 +180,7 @@ async function nativeInputs(name) {
     './nativeMedia': 'export let cleanStaging,cleanExpiredShares,pickFile,uploadFile,uploadPublicAvatarFile,stageFilePreview,readPreviewBytes,downloadFilePreview;',
     './dictation': 'export let dictation;',
     './callAudio': 'export let callAudio, callPermission;',
-    './agentNetGuest': 'export let connectGuestNetwork;',
+    './agentNetGuest': 'export let connectGuestNetwork, createAgentNetPorts;',
     './sso': 'export function receiveWant(){}',
     './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid', chatApiBaseUrl='https://chat.test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskPeer=()=>null; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
   };

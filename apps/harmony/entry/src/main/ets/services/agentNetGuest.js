@@ -58,15 +58,15 @@ function sharingSocket(url,headers) {
   return port;
 }
 
-export function connectGuestNetwork(app,client,options) {
+export function createAgentNetPorts(app,client) {
   const accountId=app.session.id, generation=app.authEpoch, id=app.id;
   const cache=app.localCache;
-  const key=name=>[accountId,id,'agent-net-guest',name];
-  let closed=false, runtime;
+  const key=name=>[accountId,id,name.startsWith('cindy.agent-net.directory.') ? 'agent-net-account' : 'agent-net-guest',name];
+  let closed=false;
   const current=()=>!closed && app.session?.id===accountId && app.authEpoch===generation && app.client===client;
   const guard=()=>{if(!current())throw Error('AGENT_NET_OWNER_CHANGED');};
-  const ports={
-    id,current,engine,fetch:sharingFetch,socket:sharingSocket,
+  return {
+    id,current,guard,engine,fetch:sharingFetch,socket:sharingSocket,close:()=>{closed=true;},
     owner:{accountId,accountKey:'cn/'+accountId,generation},
     relay:app.settings.relays.route,
     readSecret:readSession,writeSecret:saveSession,
@@ -82,12 +82,17 @@ export function connectGuestNetwork(app,client,options) {
       return result;
     }
   };
+}
+
+export function connectGuestNetwork(app,client,options,ports=createAgentNetPorts(app,client)) {
+  const {guard}=ports;
+  let runtime;
   const enable=()=>{
     guard();
     runtime ??= bindAgentNetGuest(ports,client,options);
     return runtime;
   };
-  const readMarker=()=>cache.read(key('active')).catch(()=>{
+  const readMarker=()=>ports.readBook('active').catch(()=>{
     ready=undefined;
     return false;
   });
@@ -95,7 +100,7 @@ export function connectGuestNetwork(app,client,options) {
   return {
     async join(input,name) {
       guard();
-      await cache.write(key('active'),true);
+      await ports.writeBook('active',true);
       return enable().join(input,name);
     },
     async request(path,params,legacy) {
@@ -108,6 +113,6 @@ export function connectGuestNetwork(app,client,options) {
       return runtime ? runtime.request(path,params,legacy) : legacy();
     },
     mediaTarget(peer) {guard();return runtime?.mediaTarget(peer);},
-    close() { closed=true; runtime?.close(); runtime=undefined; }
+    close() { ports.close(); runtime?.close(); runtime=undefined; }
   };
 }

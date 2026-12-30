@@ -2,6 +2,21 @@
 
 2026-11-26，CN，Mate 90 Pro 模拟器，API 26 / OpenHarmony-7.0.0.105。正式 Desktop 版本为 0.1.148，连接使用官方 Device Link。内测可继续；签名真机、两账号及发行通路见 [M4 发行准备](m4-readiness.md)。
 
+## 2026-12-30 · 同账号 Agent-Net 远程任务
+
+基于 `41532fb672` 和本次鸿蒙修复，使用 DevEco Studio 26.0.0.865、SDK 26.0.0.105、HarmonyOS 7.0.0.107 手机模拟器（API 26）。常规未签名调试包 `com.xd.cindycn` 0.1.0 的 SHA-256 为 `e12d01b4d78939fa4dc2afc310e37d8fbc2cd2021bed71713177025797f41feb`。包内 9 项资源校验通过，安装后冷启动进入登录页。
+
+### 模拟器与本地测试电脑
+
+独立测试包使用虚构账号、伙伴和授权设备列表，关闭 Device Link 连接。鸿蒙端使用应用内的 ARM64 原生引擎、系统安全存储和网络接口。通过本机端口转发连接本地 Agent-Net 中继，测试电脑使用仓库内的 Node/WASM 传输与 Device Link 客户端，按测试数据响应任务请求。
+
+- 深色包 `com.xd.cindytrialtwo`（SHA-256 `13d5ec7e2955a5477fc5a3461d77cda9d8c3f3a729e4642bb99c5cd8d326ebd4`）。首次进入「所有电脑」，离线引导和「重新检查」出现在伙伴下方。电脑上线后，首页自动列出远程项目和任务。[电脑离线](ui-evidence/agent-net/offline-dark.jpg) · [电脑上线](ui-evidence/agent-net/home-dark.jpg)
+- 浅色包 `com.xd.cindyqa`（SHA-256 `7d50425e79ce647b5cdbed3dd18f6958642e5f4966ef263e6cf37f3432f6e492`）。从首页进入任务可读到历史消息。重启测试电脑后，手机自动重新订阅并重新拉取任务与消息。电脑离线后仍能查看已缓存的任务，重新上线后恢复同步。[恢复后的详情](ui-evidence/agent-net/task-light.jpg) · [离线缓存](ui-evidence/agent-net/cache-light.jpg)
+
+### 自动回归与待验范围
+
+同步主干前，混合连接测试同时加载两台测试电脑的任务。仅重启 Agent-Net 电脑时，Device Link 电脑保留原连接。同步主干后，重新构建并执行了上述模拟器流程，241 项鸿蒙测试和 353 项共享连接测试通过。自动化覆盖切换协议的签名确认、目录故障与证书不匹配、移除设备、退出后迟到的注册响应和共享访客隔离。签名真机、正式账号、线上中继、实际 Desktop 版本组合及真实切网仍待联调。
+
 ## 2026-12-25 · 设置与项目免打扰
 
 基于 `b162f5ad8f` 的本次鸿蒙改动，DevEco Studio 26.0.0.865，SDK 26.0.0.105。常规未签名调试包 `com.xd.cindycn` 0.1.0 的 SHA-256 为 `c752edcdb61e81df0ee3d17bd047f4f615613a63cfc00b1f2e3178f782866d9c`，随包资源校验通过。改动随新 HAP 交付。
