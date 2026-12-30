@@ -10,7 +10,7 @@ import { configureAppDataDir, getAppDataDir } from '../../../desktop/src/main/us
 import { relinkSharedCodexAuth } from '../../../desktop/src/main/maker-host/codex-auth-link.js';
 import { prepareCodexGlobalPluginsBridge } from '../../../desktop/src/main/maker-host/codex-global-plugins.js';
 import { prepareCodexGlobalSkillsLinks } from '../../../desktop/src/main/maker-host/codex-global-skills.js';
-import { readManagedCodexLinks } from './managedCodexLinksCore.js';
+import { isSafeManagedCodexTarget, readManagedCodexLinks } from './managedCodexLinksCore.js';
 import { createRecoveryStore, grantPath, removedScopePath, stopRequestPath } from '../../../remote-daemon/src/credentials/recovery.js';
 import { RemoteDaemonServer } from '../../../remote-daemon/src/edge/daemonServer.js';
 import { RemoteDaemonEdgeManager } from '../../../remote-daemon/src/edge/edgeManager.js';
@@ -908,7 +908,7 @@ test('untrusted targets, dot-dot relative links, and symlinks outside codex-home
     ['codex-home/skills/cindy-* with relative dot-dot target', (profile) => {
       const skillsDir = join(profile, 'codex-home', 'skills');
       mkdirSync(skillsDir, { recursive: true });
-      symlinkSync(relative(skillsDir, sharedSkillDir), join(skillsDir, 'cindy-cindy%3Alearn'), directoryLinkType);
+      symlinkSync(relative(skillsDir, sharedSkillDir), join(skillsDir, 'cindy-cindy%3Alearn'), 'dir');
     }],
     ['codex-home/skills/cindy-* pointing to forged dialogues layout', (profile) => {
       const forged = join(profile, 'dialogues', 'chat-1', 'ghost-install-state', 'skill-snapshots', 'rev');
@@ -1189,7 +1189,7 @@ test('untrusted codex-accounts and codex-global-plugins symlinks stay rejected',
     ['codex-accounts skill link with relative dot-dot is rejected', (profile) => {
       const skillsDir = join(profile, 'codex-accounts', ownerHash, providerId, 'skills');
       mkdirSync(skillsDir, { recursive: true });
-      symlinkSync(relative(skillsDir, homeCodexSkills), join(skillsDir, 'xdt-codex'), directoryLinkType);
+      symlinkSync(relative(skillsDir, homeCodexSkills), join(skillsDir, 'xdt-codex'), 'dir');
     }],
     ['codex-accounts skill link cycle via CODEX_HOME is rejected', (profile) => {
       const accountHome = join(profile, 'codex-accounts', ownerHash, providerId);
@@ -1220,7 +1220,7 @@ test('untrusted codex-accounts and codex-global-plugins symlinks stay rejected',
     ['plugins/cache marketplace with relative dot-dot is rejected', (profile) => {
       const cacheDir = join(profile, 'codex-home', 'plugins', 'cache');
       mkdirSync(cacheDir, { recursive: true });
-      symlinkSync(relative(cacheDir, marketA), join(cacheDir, 'market-a'), directoryLinkType);
+      symlinkSync(relative(cacheDir, marketA), join(cacheDir, 'market-a'), 'dir');
     }],
     ['plugins/cache marketplace pointing to regular file is rejected', (profile) => {
       const cacheDir = join(profile, 'codex-home', 'plugins', 'cache');
@@ -1260,7 +1260,7 @@ test('untrusted codex-accounts and codex-global-plugins symlinks stay rejected',
       const marketDir = join(profile, 'codex-home', 'plugins', 'cache', 'market-a');
       mkdirSync(marketDir, { recursive: true });
       writeFileSync(join(marketDir, '.cindy-capability-routing.json'), '{"schemaVersion":1}');
-      symlinkSync(relative(marketDir, pluginOne), join(marketDir, 'plugin-one'), directoryLinkType);
+      symlinkSync(relative(marketDir, pluginOne), join(marketDir, 'plugin-one'), 'dir');
     }],
     ['plugins/cache symlink nested deeper than plugin level is rejected', (profile) => {
       const nestedDir = join(profile, 'codex-home', 'plugins', 'cache', 'market-a', 'plugin-one');
@@ -1407,4 +1407,107 @@ test('managed codex link filesystem errors log only whitelisted diagnostic field
   assert.equal(fullLog.includes('raw-unlisted-marker'), false);
   assert.equal(fullLog.includes('raw-skill-marker'), false);
   assert.equal(fullLog.includes('EXDEV'), false);
+});
+
+test('Windows path rules reject relative dot-dot, drive-relative, and untrusted targets while accepting canonical Windows targets', async t => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-win32-rules-')));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const sampleDir = join(scratch, 'dir');
+  const sampleFile = join(scratch, 'file');
+  const sampleLink = join(scratch, 'link');
+  mkdirSync(sampleDir);
+  writeFileSync(sampleFile, 'ok');
+  symlinkSync(sampleDir, sampleLink, directoryLinkType);
+  const linkStat = lstatSync(sampleLink, { bigint: true });
+  const dirStat = lstatSync(sampleDir, { bigint: true });
+  const fileStat = lstatSync(sampleFile, { bigint: true });
+
+  assert.equal(isSafeManagedCodexTarget('C:\\Users\\Alice\\.codex\\auth.json', 'win32'), true);
+  assert.equal(isSafeManagedCodexTarget('C:/Users/Alice/.codex/auth.json', 'win32'), true);
+  assert.equal(isSafeManagedCodexTarget('\\\\?\\C:\\Users\\Alice\\.codex\\skills\\', 'win32'), true);
+  assert.equal(isSafeManagedCodexTarget('\\\\server\\share\\codex\\skills', 'win32'), true);
+  assert.equal(isSafeManagedCodexTarget('\\\\?\\UNC\\server\\share\\codex\\skills', 'win32'), true);
+  assert.equal(isSafeManagedCodexTarget('..\\..\\home\\.codex\\skills', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('../../home/.codex/skills', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('C:\\Users\\Alice\\.codex\\..\\other\\auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('C:/Users/Alice/.codex/../other/auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('\\\\?\\C:\\Users\\Alice\\.codex\\..\\auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('\\Users\\Alice\\.codex\\auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('/Users/Alice/.codex/auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('C:relative\\.codex\\auth.json', 'win32'), false);
+  assert.equal(isSafeManagedCodexTarget('\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\auth.json', 'win32'), false);
+
+  const home = 'C:\\Users\\Alice';
+  const appData = 'C:\\Users\\Alice\\AppData\\Roaming';
+  const profile = 'C:\\Users\\Alice\\AppData\\Roaming\\CindyGlobal';
+  const ownerHash = 'c'.repeat(64);
+  const authLink = `${profile}\\codex-home\\auth.json`;
+  const cindySkillLink = `${profile}\\codex-home\\skills\\cindy-cindy%3Alearn`;
+  const accountSkillLink = `${profile}\\codex-accounts\\${ownerHash}\\acct-1\\skills\\xdt-codex`;
+  const marketLink = `${profile}\\codex-home\\plugins\\cache\\community-market`;
+  const overlayMarker = `${profile}\\codex-home\\plugins\\cache\\routed-market\\.cindy-capability-routing.json`;
+  const overlayPluginLink = `${profile}\\codex-home\\plugins\\cache\\routed-market\\unchanged-plugin`;
+
+  const authTarget = '\\\\?\\C:\\Users\\Alice\\.codex\\auth.json';
+  const sharedSkillTarget = '\\\\?\\C:\\Users\\Alice\\AppData\\Roaming\\Cindy\\shared-system-skills\\.versions\\v108-abc\\learn\\';
+  const codexSkillsTarget = 'C:\\Users\\Alice\\.codex\\skills\\';
+  const marketTarget = 'C:/Users/Alice/.codex/plugins/cache/community-market/';
+  const overlayPluginTarget = '\\\\?\\C:\\Users\\Alice\\.codex\\plugins\\cache\\routed-market\\unchanged-plugin\\';
+
+  const makeWinChecker = (targets: Record<string, string>) =>
+    readManagedCodexLinks(profile, {
+      platform: 'win32',
+      appDataDir: appData,
+      homeDir: home,
+      env: {},
+      io: {
+        readlink: async (target) => {
+          const mapped = targets[target];
+          if (mapped === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          return mapped;
+        },
+        realpath: async (target) => {
+          const mapped = targets[target];
+          if (mapped !== undefined) return mapped.replace(/^\\\\\?\\/, '').replace(/[\\/]+$/, '');
+          return target;
+        },
+        stat: async () => fileStat,
+        lstat: async (target) => {
+          if (target === overlayMarker) return fileStat;
+          if (targets[target] !== undefined) return linkStat;
+          return dirStat;
+        },
+      },
+    });
+
+  const validChecker = await makeWinChecker({
+    [authLink]: authTarget,
+    [cindySkillLink]: sharedSkillTarget,
+    [accountSkillLink]: codexSkillsTarget,
+    [marketLink]: marketTarget,
+    [overlayPluginLink]: overlayPluginTarget,
+  });
+
+  assert.equal(await validChecker.verify(authLink, linkStat), authTarget);
+  assert.equal(await validChecker.verify(cindySkillLink, linkStat), sharedSkillTarget);
+  assert.equal(await validChecker.verify(accountSkillLink, linkStat), codexSkillsTarget);
+  assert.equal(await validChecker.verify(marketLink, linkStat), marketTarget);
+  assert.equal(await validChecker.verify(overlayPluginLink, linkStat), overlayPluginTarget);
+
+  const rejectedPairs: Array<[string, string, string]> = [
+    ['win32 cindy skill backslash dot-dot', cindySkillLink, '..\\..\\..\\Cindy\\shared-system-skills\\.versions\\v108-abc\\learn'],
+    ['win32 cindy skill forward-slash dot-dot', cindySkillLink, '../../../Cindy/shared-system-skills/.versions/v108-abc/learn'],
+    ['win32 cindy skill absolute embedded dot-dot', cindySkillLink, 'C:\\Users\\Alice\\AppData\\Roaming\\Cindy\\shared-system-skills\\..\\shared-system-skills\\.versions\\v108-abc\\learn'],
+    ['win32 account skill backslash dot-dot', accountSkillLink, '..\\..\\..\\..\\..\\..\\.codex\\skills'],
+    ['win32 marketplace backslash dot-dot', marketLink, '..\\..\\..\\..\\..\\..\\.codex\\plugins\\cache\\community-market'],
+    ['win32 overlay plugin backslash dot-dot', overlayPluginLink, '..\\..\\..\\..\\..\\..\\..\\.codex\\plugins\\cache\\routed-market\\unchanged-plugin'],
+    ['win32 auth drive-relative target', authLink, '\\Users\\Alice\\.codex\\auth.json'],
+    ['win32 cindy skill untrusted drive target', cindySkillLink, 'D:\\outside\\evil'],
+    ['win32 account skill untrusted target', accountSkillLink, 'C:\\Windows\\System32'],
+  ];
+
+  for (const [label, linkPath, badTarget] of rejectedPairs) {
+    const checker = await makeWinChecker({ [linkPath]: badTarget });
+    await assert.rejects(checker.verify(linkPath, linkStat), handoverUnverified, label);
+  }
 });
