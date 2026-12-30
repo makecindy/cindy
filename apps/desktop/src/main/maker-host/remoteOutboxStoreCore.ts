@@ -396,11 +396,6 @@ export interface CleanupDraftStagedFileOptions {
   expectedStagedFile?: FileSystemIdentity;
 }
 
-/**
- * Comparison key for staged draft paths. Uses the same rules as the ownership
- * check (`sameResolvedPath`) so reference tracking and cleanup eligibility agree
- * on Windows, where paths are case-insensitive.
- */
 export function draftStagedPathKey(
   stagedPath: string,
   platform: NodeJS.Platform = process.platform,
