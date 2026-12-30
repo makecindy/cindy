@@ -8,7 +8,6 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from 'react';
-import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { CONTENT_HEADER_HEIGHT_PX } from '@/components/layout/ContentHeader';
@@ -33,7 +32,6 @@ import {
 } from './companionDecisionStore';
 import { reconcileDecisionPanel, type CompanionDecision, type CompanionProblem, type DecisionPanelItem } from './companionDecisions';
 import { useRemoteBots } from './useRemoteBots';
-import { useSlideFollowingRows } from './useSlideFollowingRows';
 
 const PANEL_EXIT_MS = 200;
 const PANEL_SETTLED_MS = 750;
@@ -59,10 +57,10 @@ function entryLabel(t: ReturnType<typeof useTranslation>['t'], waiting: number, 
   ].filter(Boolean).join(' · ') || t('bots.decisions.allDone');
 }
 
-function DecisionPanelBody({ name, decisions, placement, onOpenOwn, onClose }: {
+function DecisionPanelBody({ name, decisions, placement, mainSessionId, onClose }: {
   name: string;
   decisions: readonly CompanionDecision[];
-  onOpenOwn?: (problem: CompanionProblem) => void;
+  mainSessionId: string;
   placement: DecisionPanelPlacement;
   onClose: () => void;
 }) {
@@ -128,9 +126,8 @@ function DecisionPanelBody({ name, decisions, placement, onOpenOwn, onClose }: {
 
   const openTopic = useCallback((decision: CompanionDecision) => {
     onClose();
-    if (decision.kind === 'problem' && decision.own && onOpenOwn) onOpenOwn(decision);
-    else void openDecisionTopic(decision, remoteBots, navigate);
-  }, [navigate, onClose, onOpenOwn, remoteBots]);
+    void openDecisionTopic(decision, remoteBots, navigate);
+  }, [navigate, onClose, remoteBots]);
 
   return (
     <>
@@ -153,6 +150,7 @@ function DecisionPanelBody({ name, decisions, placement, onOpenOwn, onClose }: {
               item={item}
               submission={getDecisionSubmission(item.decision.key)}
               entering={!initialIds.has(item.id)}
+              inMainChat={item.decision.contentSessionId === mainSessionId}
               allowClick={allowClick}
               onAnswered={focusPanel}
               onOpenTopic={openTopic}
@@ -190,14 +188,13 @@ function usePanelPresence(open: boolean, reducedMotion: boolean): { mounted: boo
   return { mounted: open || mounted, shown: open && shown };
 }
 
-function CompanionDecisionPanel({ open, onOpenChange, anchor, prefer, name, decisions, onOpenOwn }: {
+function CompanionDecisionPanel({ open, onOpenChange, anchor, name, decisions, mainSessionId }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   anchor: RefObject<HTMLButtonElement | null>;
-  prefer: 'beside' | 'above';
   name: string;
   decisions: readonly CompanionDecision[];
-  onOpenOwn?: (problem: CompanionProblem) => void;
+  mainSessionId: string;
 }) {
   const reducedMotion = useReducedMotion();
   const { mounted, shown } = usePanelPresence(open, reducedMotion);
@@ -206,8 +203,8 @@ function CompanionDecisionPanel({ open, onOpenChange, anchor, prefer, name, deci
     const rect = anchor.current?.getBoundingClientRect();
     if (!rect) return;
     const viewport = { width: window.innerWidth, height: window.innerHeight, top: CONTENT_HEADER_HEIGHT_PX + 8 };
-    setPlacement(decisionPanelPlacement(rect, viewport, prefer));
-  }, [anchor, prefer]);
+    setPlacement(decisionPanelPlacement(rect, viewport));
+  }, [anchor]);
   useLayoutEffect(() => {
     if (!mounted) {
       setPlacement(null);
@@ -250,115 +247,56 @@ function CompanionDecisionPanel({ open, onOpenChange, anchor, prefer, name, deci
             : 'pointer-events-none scale-[0.97] opacity-0 duration-[var(--motion-exit)]',
         )}
       >
-        <DecisionPanelBody name={name} decisions={decisions} placement={placement} onOpenOwn={onOpenOwn} onClose={close} />
+        <DecisionPanelBody name={name} decisions={decisions} placement={placement} mainSessionId={mainSessionId} onClose={close} />
       </PopoverContent>
     </Popover>
   );
-}
-
-const NO_DECISIONS: readonly CompanionDecision[] = [];
-const NO_PROBLEMS: readonly CompanionProblem[] = [];
-
-function useDecisionEntry(decisions: readonly CompanionDecision[] | undefined) {
-  const [open, setOpen] = useState(false);
-  const button = useRef<HTMLButtonElement | null>(null);
-  const current = decisions ?? NO_DECISIONS;
-  const toggle = useCallback(() => setOpen((value) => !value), []);
-  return { open, setOpen, toggle, button, decisions: current, visible: current.length > 0 || open };
 }
 
 function WaitingDot() {
   return <span className="size-1.5 shrink-0 rounded-full bg-[var(--card-status-awaiting)]" aria-hidden />;
 }
 
-export function CompanionDecisionStrip({ name, decisions = NO_DECISIONS, problems = NO_PROBLEMS, onOpenOwn, compact = false }: {
+export function CompanionDecisionReminder({ name, decisions, problems, mainSessionId }: {
   name: string;
-  decisions?: readonly CompanionDecision[];
-  problems?: readonly CompanionProblem[];
-  onOpenOwn?: (problem: CompanionProblem) => void;
-  compact?: boolean;
-}) {
-  const { t } = useTranslation();
-  const everything = useMemo(() => problems.length > 0 ? [...decisions, ...problems] : decisions, [decisions, problems]);
-  const entry = useDecisionEntry(everything);
-  const label = entryLabel(t, decisions.length, problems.length);
-  const both = decisions.length > 0 && problems.length > 0;
-  const slot = useRef<HTMLDivElement | null>(null);
-  useSlideFollowingRows(slot, entry.visible);
-  return (
-    <>
-      <div ref={slot} hidden={!entry.visible} data-companion-decision-strip={entry.visible || undefined}>
-        {entry.visible ? <button
-          ref={entry.button}
-          type="button"
-          aria-haspopup="dialog"
-          aria-expanded={entry.open}
-          aria-label={`${name} · ${label}`}
-          onClick={entry.toggle}
-          className={cn(
-            'flex h-7 w-full min-w-0 animate-fade-in items-center gap-1.5 rounded-lg motion-reduce:animate-none pr-2.5 text-left text-12 text-[var(--sidebar-nav-text)] transition-colors hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-            compact ? 'pl-[54px]' : 'pl-16',
-            entry.open && 'bg-sidebar-item-hover',
-          )}
-        >
-          {decisions.length > 0 || problems.length === 0 ? <>
-            <WaitingDot />
-            <span className="min-w-0 truncate tabular-nums">{entryLabel(t, decisions.length, 0)}</span>
-          </> : null}
-          {problems.length > 0 ? <span className={cn('flex min-w-0 items-center gap-1.5', both && 'ml-1')}>
-            <FailedDot />
-            <span className="min-w-0 truncate tabular-nums">{entryLabel(t, 0, problems.length)}</span>
-          </span> : null}
-          {both ? null : <ChevronRight size={12} className="shrink-0 text-[var(--sidebar-list-muted)]" aria-hidden />}
-        </button> : null}
-      </div>
-      <CompanionDecisionPanel
-        open={entry.open}
-        onOpenChange={entry.setOpen}
-        anchor={entry.button}
-        prefer="beside"
-        name={name}
-        decisions={entry.decisions}
-        onOpenOwn={onOpenOwn}
-      />
-    </>
-  );
-}
-
-export function CompanionDecisionReminder({ name, decisions, mainSessionId }: {
-  name: string;
-  decisions: readonly CompanionDecision[] | undefined;
+  decisions: readonly CompanionDecision[];
+  problems: readonly CompanionProblem[];
   mainSessionId: string;
 }) {
   const { t } = useTranslation();
-  const entry = useDecisionEntry(decisions);
-  const count = entry.decisions.length;
-  const onlyOwnCard = entry.decisions.every((decision) =>
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement | null>(null);
+  const everything = useMemo(() => problems.length > 0 ? [...decisions, ...problems] : decisions, [decisions, problems]);
+  const onlyOwnCard = problems.length === 0 && decisions.every((decision) =>
     decision.contentSessionId === mainSessionId && decision.requestId !== null);
-  if (!entry.open && (count === 0 || onlyOwnCard)) return null;
+  if (!open && onlyOwnCard) return null;
   return (
     <>
       <button
-        ref={entry.button}
+        ref={button}
         type="button"
         aria-haspopup="dialog"
-        aria-expanded={entry.open}
+        aria-expanded={open}
         data-companion-decision-reminder
-        onClick={entry.toggle}
+        onClick={() => setOpen((value) => !value)}
         className="flex h-8 max-w-full animate-fade-in items-center gap-2 self-start rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 text-13 text-[var(--text-primary)] transition-colors hover:bg-[var(--button-secondary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] motion-reduce:animate-none"
       >
-        <WaitingDot />
-        <span className="min-w-0 truncate tabular-nums">
-          {count > 0 ? t('bots.decisions.waiting', { count }) : t('bots.decisions.allDone')}
-        </span>
+        {decisions.length > 0 || problems.length === 0 ? <>
+          <WaitingDot />
+          <span className="min-w-0 truncate tabular-nums">{entryLabel(t, decisions.length, 0)}</span>
+        </> : null}
+        {problems.length > 0 ? <>
+          <FailedDot />
+          <span className="min-w-0 truncate tabular-nums">{entryLabel(t, 0, problems.length)}</span>
+        </> : null}
       </button>
       <CompanionDecisionPanel
-        open={entry.open}
-        onOpenChange={entry.setOpen}
-        anchor={entry.button}
-        prefer="above"
+        open={open}
+        onOpenChange={setOpen}
+        anchor={button}
         name={name}
-        decisions={entry.decisions}
+        decisions={everything}
+        mainSessionId={mainSessionId}
       />
     </>
   );

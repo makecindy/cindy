@@ -196,10 +196,11 @@ export function FailedDot() {
   return <span className="size-1.5 shrink-0 rounded-full bg-[var(--card-status-error)]" aria-hidden />;
 }
 
-export function CompanionDecisionCard({ item, submission, entering, allowClick, onAnswered, onOpenTopic }: {
+export function CompanionDecisionCard({ item, submission, entering, inMainChat, allowClick, onAnswered, onOpenTopic }: {
   item: DecisionPanelItem;
   submission?: DecisionSubmission;
   entering: boolean;
+  inMainChat: boolean;
   allowClick: () => boolean;
   onAnswered: () => void;
   onOpenTopic: (decision: CompanionDecision) => void;
@@ -270,7 +271,7 @@ export function CompanionDecisionCard({ item, submission, entering, allowClick, 
         <>
           {decision.kind === 'question' ? <QuestionAnswer decision={decision} submission={submission} {...answer} /> : null}
           {decision.kind === 'permission' ? <PermissionAnswer decision={decision} submission={submission} {...answer} /> : null}
-          {problem ? (
+          {problem && !inMainChat ? (
             <Button variant="secondary" compact className="self-start" onClick={() => { if (allowClick()) onOpenTopic(problem); }}>
               {t(problem.title ? 'bots.decisions.openTask' : 'bots.decisions.openMain')}
             </Button>

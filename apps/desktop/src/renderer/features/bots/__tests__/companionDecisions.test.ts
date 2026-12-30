@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PendingAskUser, PendingPermission } from '@/lib/makerChatStore';
 import {
-  companionStatusWithDecisions,
   decisionsForSource,
   projectCompanionDecisions,
   reconcileDecisionPanel,
@@ -151,13 +150,11 @@ describe('decision projection', () => {
     expect(projectCompanionDecisions([roster], () => null, () => false).decisions).toHaveLength(1);
   });
 
-  it('lights the dot exactly while there is something to open', () => {
+  it('waits for the recheck before offering a placeholder again', () => {
     const some = projectCompanionDecisions([source('s')], () => null, () => false);
     const settling = projectCompanionDecisions([source('s')], () => null, () => true);
-    expect(companionStatusWithDecisions('running', some)).toBe('awaiting');
+    expect(some.decisions).toHaveLength(1);
     expect(settling.decisions).toEqual([]);
-    expect(companionStatusWithDecisions('awaiting', settling)).not.toBe('awaiting');
-    expect(companionStatusWithDecisions('done', undefined)).toBe('done');
   });
 });
 
@@ -205,15 +202,18 @@ describe('decision panel items', () => {
 });
 
 describe('decision panel layout', () => {
-  it('opens beside the list, grows away from its anchor and fits a narrow window', () => {
-    const anchor = { left: 0, right: 260, top: 100, bottom: 128 };
-    expect(decisionPanelPlacement(anchor, { width: 1200, height: 800, top: 54 }, 'beside')).toMatchObject({ x: 268, y: 100, growth: 'end' });
-    const low = { ...anchor, top: 700, bottom: 728 };
-    expect(decisionPanelPlacement(low, { width: 1200, height: 800, top: 54 }, 'beside')).toMatchObject({ y: 728, growth: 'start' });
-    const narrow = decisionPanelPlacement(anchor, { width: 360, height: 600, top: 54 }, 'beside');
+  it('opens above its anchor, stays below the title bar and fits a narrow window', () => {
+    const anchor = { left: 300, top: 700, bottom: 728 };
+    expect(decisionPanelPlacement(anchor, { width: 1200, height: 800, top: 54 })).toMatchObject({ x: 300, y: 692, maxHeight: 692 - 54, growth: 'start' });
+    const narrow = decisionPanelPlacement(anchor, { width: 360, height: 800, top: 54 });
+    expect(narrow.x).toBeGreaterThanOrEqual(12);
     expect(narrow.x + narrow.width).toBeLessThanOrEqual(360 - 12);
-    expect(narrow.y + narrow.maxHeight).toBeLessThanOrEqual(600 - 12);
-    expect(decisionPanelPlacement(low, { width: 1200, height: 800, top: 54 }, 'above')).toMatchObject({ y: 692, maxHeight: 692 - 54, growth: 'start' });
+  });
+
+  it('opens below when the anchor sits too high', () => {
+    const placed = decisionPanelPlacement({ left: 300, top: 120, bottom: 150 }, { width: 1200, height: 800, top: 54 });
+    expect(placed).toMatchObject({ y: 158, growth: 'end' });
+    expect(placed.y + placed.maxHeight).toBeLessThanOrEqual(800 - 12);
   });
 
   it('notices displaced cards but ignores new ones', () => {

@@ -4,12 +4,12 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { ChatMessage, PendingAskUser } from '@/lib/makerChatStore';
 import type { AgentIslandSessionActivity } from '../../../../shared/agentIsland';
 import type { BotProfile } from '../botStore';
-import { companionStatusWithDecisions, projectCompanionDecisions, withOwnProblems, type DecisionContentState } from '../companionDecisions';
+import { projectCompanionDecisions, withOwnProblems, type DecisionContentState } from '../companionDecisions';
 import type { RemoteBot } from '../remoteBotRoster';
-import { localTeammateStatus, ownCompanionProblem, remoteTeammateStatus } from '../teammateRosterStatus';
+import { localTeammateStatus, remoteTeammateStatus } from '../teammateRosterStatus';
 import { classifyBotWorkspaceTasks } from '../useBotWorkspaceData';
 import type { AttentionWorker } from '../companionWorkerWaits';
-import { collectDecisionSources, groupWorkersByLead, questionContext, type DecisionSourceInput } from '../useCompanionDecisions';
+import { collectDecisionSources, groupWorkersByLead, ownCompanionProblem, questionContext, type DecisionSourceInput } from '../useCompanionDecisions';
 
 const waiting = { phase: 'needs-interaction' } as AgentIslandSessionActivity;
 const profile = {
@@ -40,18 +40,17 @@ function evaluate(input: EvaluateInput, tasks: Session[] = [], awaiting: string[
   const summary = classifyBotWorkspaceTasks(
     tasks, new Set(), new Map(awaiting.map((id) => [id, 'awaiting' as const])), new Map(), () => null);
   const { waiting: sources, failed } = collectDecisionSources({
-    bots: [], remoteBots: [], summary, workersByLead: new Map(), waitingSessionIds: new Set(), ...input, activities,
+    bots: [], remoteBots: [], summary, workersByLead: new Map(), waitingSessionIds: new Set(), mainSessionId: 'open-chat', ...input, activities,
   });
   const projected = projectCompanionDecisions(sources, (source) => contents[source.contentSessionId] ?? null, () => false, failed);
-  const base = input.bots?.length ? localTeammateStatus(input.bots[0]!, activities, false)
+  const base = input.bots?.length ? localTeammateStatus(input.bots[0]!, activities, false, input.waitingSessionIds)
     : input.remoteBots?.length ? remoteTeammateStatus(input.remoteBots[0]!, false) : 'idle';
   const before = mergeTeammateTaskStatus(base, summary);
-  const owner = input.bots?.[0] ?? input.remoteBots?.[0];
-  const state = withOwnProblems(projected, owner && base === 'error' ? [ownCompanionProblem(owner)] : [])!;
-  return { sources, count: state.decisions.length, requests: state.decisions.map((item) => item.requestId), problems: state.problems, before, after: companionStatusWithDecisions(before, state) };
+  const state = withOwnProblems(projected, [...input.bots ?? [], ...input.remoteBots ?? []].flatMap(ownCompanionProblem));
+  return { sources, count: state.decisions.length, requests: state.decisions.map((item) => item.requestId), problems: state.problems, before };
 }
 
-describe('waiting dot and decision list cover the same sessions', () => {
+describe('everything that lights the waiting dot can be answered from the main chat', () => {
   it.each([
     ['nothing', {}, [], [], 0],
     ['main chat', { bots: [profile], activities: new Map([['main', waiting]]) }, [], [], 1],
@@ -67,8 +66,7 @@ describe('waiting dot and decision list cover the same sessions', () => {
   ] as const)('%s', (_name, input, tasks, awaiting, count) => {
     const result = evaluate(input as EvaluateInput, [...tasks], [...awaiting]);
     expect(result.count).toBe(count);
-    expect(result.after === 'awaiting').toBe(count > 0);
-    if (result.before === 'awaiting') expect(result.count).toBeGreaterThan(0);
+    expect(result.before === 'awaiting').toBe(count > 0);
   });
 
   const worker = (id: string, extra: Partial<AttentionWorker> = {}): AttentionWorker => ({
@@ -77,7 +75,7 @@ describe('waiting dot and decision list cover the same sessions', () => {
   });
 
   it('lists every waiting worker instead of its lead', () => {
-    const { sources, count, after } = evaluate({
+    const { sources, count } = evaluate({
       workersByLead: groupWorkersByLead([worker('one'), worker('two'), worker('other', { leadSessionId: 'elsewhere' })]),
     }, [session('lead')], ['lead']);
     expect(sources.filter((source) => !source.fallback)).toEqual([
@@ -85,7 +83,6 @@ describe('waiting dot and decision list cover the same sessions', () => {
       expect.objectContaining({ sessionId: 'two', title: 'lead', lead: { sessionId: 'lead', deviceId: null } }),
     ]);
     expect(count).toBe(2);
-    expect(after).toBe('awaiting');
   });
 
   it('keeps the lead computer for navigation and the worker computer for the answer', () => {
@@ -109,9 +106,10 @@ describe('waiting dot and decision list cover the same sessions', () => {
   });
 
   it('lists a main chat or topic that holds a question before any activity signal arrives', () => {
-    const { sources, after } = evaluate({ bots: [profile], waitingSessionIds: new Set(['main', 'thread', 'group', 'old']) });
+    const { sources, before } = evaluate({ bots: [profile], waitingSessionIds: new Set(['main', 'thread', 'group', 'old']) });
     expect(sources.map((source) => source.sessionId)).toEqual(['main', 'thread']);
-    expect(after).toBe('awaiting');
+    expect(before).toBe('awaiting');
+    expect(evaluate({ bots: [profile], waitingSessionIds: new Set(['group', 'old']) }).before).not.toBe('awaiting');
   });
 
   it('counts requests rather than tasks and drops only the one that was answered', () => {
@@ -128,9 +126,7 @@ describe('waiting dot and decision list cover the same sessions', () => {
     expect(seen(['q'], ['first', 'second']).requests).toEqual(['q', 'first', 'second']);
     expect(seen([], ['first', 'second']).requests).toEqual(['first', 'second']);
     expect(seen([], ['second']).requests).toEqual(['second']);
-    const done = seen([], []);
-    expect(done.requests).toEqual([]);
-    expect(done.after).not.toBe('awaiting');
+    expect(seen([], []).requests).toEqual([]);
   });
 
   it('marks work on an ssh host as uncertain', () => {
@@ -147,7 +143,7 @@ it('does not call a question plain while the start of its turn is on an earlier 
   expect(questionContext([reply], ask, false)).toBe('plain');
 });
 
-describe('failed dot and problem list cover the same places', () => {
+describe('everything that lights the failed dot is named in the main chat', () => {
   const failed = { phase: 'error' } as AgentIslandSessionActivity;
   const interrupted = { interruptedTurnStartedAt: 1 };
   const far = { deviceLinkDeviceId: 'pc', deviceLinkDeviceName: 'PC' };
@@ -166,12 +162,11 @@ describe('failed dot and problem list cover the same places', () => {
     ['remote main chat', { remoteBots: [{ ...remoteBot, teammateActivity: { phase: 'error' } }] }, [], ['remote-main', 'pc', null]],
     ['remote main chat with an unknown connection', { remoteBots: [{ ...remoteBot, online: false, connectionKnown: false, teammateActivity: { phase: 'error' } }] }, [], ['remote-main', 'pc', null]],
     ['remote companion without a task', { remoteBots: [{ ...remoteBot, needsAttention: true }] }, [], ['remote-main', 'pc', 'attention']],
-    ['companion on an offline computer', { remoteBots: [{ ...remoteBot, online: false }] }, [], ['remote-main', 'pc', 'offline']],
   ] as const)('%s', (_name, input, tasks, [sessionId, deviceId, cause]) => {
-    const { problems, count, after } = evaluate(input as unknown as EvaluateInput, [...tasks]);
+    const { problems, count, before } = evaluate(input as unknown as EvaluateInput, [...tasks]);
     expect(problems).toEqual([expect.objectContaining({ sessionId, deviceId, cause })]);
     expect(count).toBe(0);
-    expect(after).toBe('error');
+    if (!('workersByLead' in input) && sessionId !== 'thread') expect(before).toBe('error');
   });
 
   it('has an entry whenever the merged status is an error, and none once the task runs again', () => {
@@ -181,7 +176,19 @@ describe('failed dot and problem list cover the same places', () => {
     expect(first.problems).toHaveLength(1);
     const resumed = evaluate({ bots: [profile] }, [{ ...broken, autoContinuePending: true }]);
     expect(resumed.problems).toEqual([]);
-    expect(resumed.after).not.toBe('error');
+    expect(resumed.before).not.toBe('error');
+  });
+
+  it('leaves out the failure the open chat already shows, but still says why the companion cannot work', () => {
+    const input: EvaluateInput = { bots: [profile], mainSessionId: 'main', activities: new Map([['main', failed], ['thread', failed]]) };
+    expect(evaluate(input).problems.map((problem) => problem.sessionId)).toEqual(['thread']);
+    const blocked = { ...profile, needsAttention: true, failureReason: 'provider_quota_limit' } as BotProfile;
+    expect(evaluate({ bots: [blocked], mainSessionId: 'main' }).problems)
+      .toEqual([expect.objectContaining({ sessionId: 'main', cause: 'quota' })]);
+  });
+
+  it('does not call a computer that is merely offline a failure', () => {
+    expect(evaluate({ remoteBots: [{ ...remoteBot, online: false }] }).problems).toEqual([]);
   });
 
   it('lists the main chat of a remote companion next to a failed task of its own', () => {
@@ -191,6 +198,6 @@ describe('failed dot and problem list cover the same places', () => {
 
   it('keeps failures out of the count of things to decide', () => {
     const both = evaluate({ bots: [profile] }, [session('ask'), session('broken', interrupted)], ['ask']);
-    expect([both.count, both.problems.length, both.after]).toEqual([1, 1, 'awaiting']);
+    expect([both.count, both.problems.length]).toEqual([1, 1]);
   });
 });

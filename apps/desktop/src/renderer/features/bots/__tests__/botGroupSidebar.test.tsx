@@ -102,7 +102,7 @@ vi.mock('../botGroupStore', () => ({
 }));
 vi.mock('@/lib/makerChatStore', () => {
   const running = new Map();
-  return { makerChatStore: { ensureInitialMessages: vi.fn(), getRunningSnapshot: () => running, subscribeAll: () => () => {}, subscribePendingInteractions: () => () => {}, peekPendingInteractions: () => null, refreshPendingInteractions: async () => true } };
+  return { makerChatStore: { ensureInitialMessages: vi.fn(), getRunningSnapshot: () => running, subscribeAll: () => () => {} } };
 });
 vi.mock('../BotDeleteDialog', () => ({ BotDeleteDialog: () => null }));
 vi.mock('../BotGroupCreateDialog', () => ({

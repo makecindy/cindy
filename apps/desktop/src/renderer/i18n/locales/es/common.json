@@ -15414,8 +15414,7 @@
       "recovered": "Recuperado o ya resuelto",
       "problem": {
         "interrupted": "Se interrumpió a medias.",
-        "offline": "Ese ordenador está sin conexión.",
-        "attention": "Algo requiere tu atención. Mira el chat principal.",
+        "attention": "Algo requiere tu atención.",
         "blocked": "Está bloqueado y te necesita.",
         "config": "Falta configuración y aún no puede trabajar.",
         "signIn": "La cuenta del modelo cerró sesión o no tiene acceso.",

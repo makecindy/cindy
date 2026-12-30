@@ -14,6 +14,6 @@ export function MainChatDecisionReminder({ bot, sessionId }: { bot: BotChatIdent
     bot: { id: bot.id, templateId: bot.templateId, deviceId: bot.deviceId, sessionId: bot.sessionId },
   }], [bot.id, bot.templateId, bot.deviceId, bot.sessionId]);
   const { nestedTasksByPartner } = useCompanionNestedTasks(partners, groups);
-  const decisions = useCompanionDecisions(partners, nestedTasksByPartner).get(ROW_KEY)?.decisions;
-  return <CompanionDecisionReminder name={bot.name} decisions={decisions} mainSessionId={sessionId} />;
+  const { decisions, problems } = useCompanionDecisions(partners[0]!.bot, nestedTasksByPartner.get(ROW_KEY), sessionId);
+  return <CompanionDecisionReminder name={bot.name} decisions={decisions} problems={problems} mainSessionId={sessionId} />;
 }

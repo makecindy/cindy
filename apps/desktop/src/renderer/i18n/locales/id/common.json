@@ -15202,8 +15202,7 @@
       "recovered": "Sudah pulih atau ditangani",
       "problem": {
         "interrupted": "Terhenti di tengah jalan.",
-        "offline": "Komputer itu sedang offline.",
-        "attention": "Ada yang perlu Anda tangani. Lihat obrolan utama.",
+        "attention": "Ada yang perlu Anda tangani.",
         "blocked": "Tersendat dan perlu bantuan Anda.",
         "config": "Pengaturan belum lengkap.",
         "signIn": "Akun model keluar atau tidak punya akses.",

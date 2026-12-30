@@ -41,7 +41,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
 }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
 
-import { CompanionDecisionReminder, CompanionDecisionStrip } from '../CompanionDecisionPanel';
+import { CompanionDecisionReminder } from '../CompanionDecisionPanel';
 import { finishDecisionSubmission, resetCompanionDecisionStoreForTests } from '../companionDecisionStore';
 import type { CompanionDecision, CompanionProblem } from '../companionDecisions';
 
@@ -58,9 +58,11 @@ const permission = (id: string): CompanionDecision => ({
   permission: { requestId: id, toolName: 'Bash', input: { command: 'git push origin main' } } as PendingPermission,
 });
 const visual = (id: string): CompanionDecision => ({ ...base(id), kind: 'visual', text: 'Which look?' });
-const strip = (decisions: readonly CompanionDecision[]) => <CompanionDecisionStrip name="Asuka" decisions={decisions} />;
+const strip = (decisions: readonly CompanionDecision[], problems: readonly CompanionProblem[] = []) =>
+  <CompanionDecisionReminder name="Asuka" decisions={decisions} problems={problems} mainSessionId="main" />;
+const capsule = () => document.querySelector<HTMLElement>('[data-companion-decision-reminder]');
 const openPanel = () => {
-  fireEvent.click(screen.getByRole('button', { name: /^Asuka/ }));
+  fireEvent.click(capsule()!);
   act(() => { vi.advanceTimersByTime(500); });
 };
 const settle = (id: string, outcome: InteractionOutcome) => act(() => finishDecisionSubmission(`:task:${id}`, outcome));
@@ -147,10 +149,10 @@ describe('companion decision panel', () => {
     expect(screen.getByText('bots.decisions.elsewhere')).toBeTruthy();
     act(() => { vi.advanceTimersByTime(1_000); });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByRole('button', { name: /^Asuka/ })).toBeNull();
+    expect(capsule()).toBeNull();
   });
 
-  it('measures the page again only when its own content changed, not on every sidebar refresh', () => {
+  it('measures the page again only when its own content changed, not on every refresh', () => {
     const measure = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
     const decisions = [question('one'), question('two')];
     const view = render(strip(decisions));
@@ -231,10 +233,9 @@ describe('failed tasks', () => {
   const problem = (id: string, extra: Partial<CompanionProblem> = {}): CompanionProblem => ({
     ...base(id, id), kind: 'problem', requestId: 'problem', error: null, errorReason: null, cause: null, onThisComputer: true, ...extra,
   });
-  const failed = (problems: readonly CompanionProblem[], decisions: readonly CompanionDecision[] = [], onOpenOwn?: () => void) =>
-    <CompanionDecisionStrip name="Asuka" decisions={decisions} problems={problems} onOpenOwn={onOpenOwn} />;
+  const failed = (problems: readonly CompanionProblem[], decisions: readonly CompanionDecision[] = []) => strip(decisions, problems);
 
-  it('shares one line with waiting items but counts separately', () => {
+  it('shares one capsule with waiting items but counts separately', () => {
     render(failed([problem('broken')], [question('one')]));
     expect(screen.getByRole('button').textContent).toBe('bots.decisions.waiting:1bots.decisions.failed:1');
   });
@@ -258,22 +259,28 @@ describe('failed tasks', () => {
     expect(document.querySelector('[data-decision-card]')?.textContent).toContain('fetch failed');
   });
 
-  it('opens the main chat when the companion itself needs attention', () => {
-    const onOpenOwn = vi.fn();
-    render(failed([problem('main', { title: '', cause: 'quota', own: true })], [], onOpenOwn));
+  it('says why the companion itself cannot work, without a button back to the chat that is already open', () => {
+    render(failed([problem('main', { title: '', cause: 'quota' })]));
+    openPanel();
+    const card = document.querySelector('[data-decision-card]')!;
+    expect(card.textContent).toContain('bots.decisions.problem.quota');
+    expect(card.querySelectorAll('button')).toHaveLength(0);
+  });
+
+  it('opens the main chat of the same companion on another computer', async () => {
+    mocks.sessionDevice = 'pc';
+    render(failed([problem('far-main', { title: '', cause: 'attention', deviceId: 'pc', deviceName: 'PC', onThisComputer: false })]));
     openPanel();
     act(() => { vi.advanceTimersByTime(500); });
-    fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.openMain' }));
-    expect(onOpenOwn).toHaveBeenCalledTimes(1);
-    expect(mocks.navigate).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.openMain' })); });
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/far-main?device=pc');
   });
 });
 
 describe('main chat reminder', () => {
   const placeAtTheBottom = () => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
     { x: 300, y: 700, left: 300, top: 700, right: 420, bottom: 730, width: 120, height: 30, toJSON: () => ({}) });
-  const reminder = (decisions: readonly CompanionDecision[]) =>
-    render(<CompanionDecisionReminder name="Asuka" decisions={decisions} mainSessionId="main" />);
+  const reminder = (decisions: readonly CompanionDecision[]) => render(strip(decisions));
 
   it('stays out of the way while the only waiting item is the card already above the composer', () => {
     reminder([question('one', 'main')]);
@@ -285,8 +292,7 @@ describe('main chat reminder', () => {
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(900);
-    const panel = (decisions: readonly CompanionDecision[]) =>
-      <CompanionDecisionReminder name="Asuka" decisions={decisions} mainSessionId="main" />;
+    const panel = strip;
     const view = render(panel([question('one'), question('two')]));
     fireEvent.click(screen.getByRole('button'));
     act(() => { vi.advanceTimersByTime(500); });
@@ -303,8 +309,7 @@ describe('main chat reminder', () => {
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(() => full);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => full);
-    const panel = (ids: string[]) =>
-      <CompanionDecisionReminder name="Asuka" decisions={ids.map((id) => question(id))} mainSessionId="main" />;
+    const panel = (ids: string[]) => strip(ids.map((id) => question(id)));
     const view = render(panel(['one']));
     fireEvent.click(screen.getByRole('button'));
     full = 400;

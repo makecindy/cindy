@@ -15151,8 +15151,7 @@
       "recovered": "已经恢复或处理过了",
       "problem": {
         "interrupted": "中途断了。",
-        "offline": "那台电脑离线了。",
-        "attention": "有事需要你处理，到主对话里看。",
+        "attention": "有事需要你处理。",
         "blocked": "卡住了，需要你处理。",
         "config": "还缺配置，暂时没法工作。",
         "signIn": "模型账号登录失效，或没有使用权限。",

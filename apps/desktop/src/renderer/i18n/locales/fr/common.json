@@ -15414,8 +15414,7 @@
       "recovered": "Rétabli ou déjà traité",
       "problem": {
         "interrupted": "Interrompu en cours de route.",
-        "offline": "Cet ordinateur est hors ligne.",
-        "attention": "Votre attention est requise. Consultez le chat principal.",
+        "attention": "Votre attention est requise.",
         "blocked": "Bloqué, votre intervention est requise.",
         "config": "La configuration est incomplète.",
         "signIn": "Le compte du modèle est déconnecté ou sans accès.",

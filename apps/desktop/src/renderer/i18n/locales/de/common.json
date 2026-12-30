@@ -15254,8 +15254,7 @@
       "recovered": "Läuft wieder oder schon erledigt",
       "problem": {
         "interrupted": "Mittendrin abgebrochen.",
-        "offline": "Dieser Computer ist offline.",
-        "attention": "Hier wirst du gebraucht. Sieh im Hauptchat nach.",
+        "attention": "Hier wirst du gebraucht.",
         "blocked": "Es hängt fest und braucht dich.",
         "config": "Die Einrichtung ist unvollständig.",
         "signIn": "Das Modellkonto ist abgemeldet oder hat keinen Zugriff.",

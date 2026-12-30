@@ -4,7 +4,6 @@ import {
   describePermissionAction,
   normalizeAskQuestions,
 } from '@cindy/maker-shared/interaction';
-import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { previewToolInput } from '@/components/new-chat/PermissionPrompt';
 import type {
   InteractionOutcome,
@@ -49,7 +48,7 @@ export interface DecisionSource {
   fallback?: boolean;
 }
 
-export type DecisionProblemCause = 'offline' | 'attention' | 'blocked' | 'config' | 'signIn' | 'quota';
+export type DecisionProblemCause = 'attention' | 'blocked' | 'config' | 'signIn' | 'quota';
 
 export type DecisionOpenReason = 'complex' | 'long' | 'unavailable';
 
@@ -75,7 +74,6 @@ export type CompanionDecision = CompanionDecisionBase & (
       errorReason: string | null;
       cause: DecisionProblemCause | null;
       onThisComputer: boolean;
-      own?: boolean;
     }
 );
 
@@ -248,16 +246,15 @@ export function decisionsForSource(
 export interface CompanionDecisionState {
   decisions: readonly CompanionDecision[];
   problems: readonly CompanionProblem[];
-  settling: boolean;
 }
 
-export const EMPTY_DECISION_STATE: CompanionDecisionState = { decisions: [], problems: [], settling: false };
+export const EMPTY_DECISION_STATE: CompanionDecisionState = { decisions: [], problems: [] };
 
 const PROBLEM_REQUEST_ID = 'problem';
 
 function problemFor(
   source: Omit<DecisionSource, 'waiting'>,
-  extra: Partial<Pick<CompanionProblem, 'error' | 'errorReason' | 'cause' | 'own'>>,
+  extra: Partial<Pick<CompanionProblem, 'error' | 'errorReason' | 'cause'>>,
 ): CompanionProblem {
   return {
     key: `${decisionSourceKey(source)}:${PROBLEM_REQUEST_ID}`,
@@ -281,23 +278,20 @@ export interface OwnCompanionProblem {
   sessionId: string;
   deviceId: string | null;
   deviceName: string | null;
-  cause: DecisionProblemCause | null;
+  cause: DecisionProblemCause;
 }
 
 export function withOwnProblems(
-  state: CompanionDecisionState | undefined,
+  state: CompanionDecisionState,
   own: readonly OwnCompanionProblem[],
-): CompanionDecisionState | undefined {
+): CompanionDecisionState {
   if (own.length === 0) return state;
-  const base = state ?? EMPTY_DECISION_STATE;
-  const problems = new Map(base.problems.map((problem) => [problem.key, problem]));
+  const problems = new Map(state.problems.map((problem) => [problem.key, problem]));
   for (const { cause, ...place } of own) {
-    const added = problemFor({ ...place, contentSessionId: place.sessionId, title: '' }, { cause, own: true });
-    const known = problems.get(added.key);
-    if (known) problems.set(added.key, { ...known, cause: known.cause ?? cause });
-    else if (cause || base.problems.length === 0) problems.set(added.key, added);
+    const added = problemFor({ ...place, contentSessionId: place.sessionId, title: '' }, { cause });
+    problems.set(added.key, { ...problems.get(added.key) ?? added, cause });
   }
-  return { ...base, problems: [...problems.values()] };
+  return { ...state, problems: [...problems.values()] };
 }
 
 export function projectCompanionDecisions(
@@ -321,18 +315,8 @@ export function projectCompanionDecisions(
     const content = contentOf(source);
     return problemFor(source, { error: content?.error ?? null, errorReason: content?.errorReason ?? null });
   });
-  if (decisions.size === 0 && problems.length === 0 && !settling) return EMPTY_DECISION_STATE;
-  return { decisions: [...decisions.values()], problems, settling };
-}
-
-export function companionStatusWithDecisions(
-  status: TeammateStatus,
-  state: CompanionDecisionState | undefined,
-): TeammateStatus {
-  if (!state) return status;
-  if (state.decisions.length > 0) return 'awaiting';
-  if (state.problems.length > 0) return 'error';
-  return status === 'awaiting' && state.settling ? 'running' : status;
+  if (decisions.size === 0 && problems.length === 0) return EMPTY_DECISION_STATE;
+  return { decisions: [...decisions.values()], problems };
 }
 
 export interface DecisionSubmission {

@@ -14,10 +14,6 @@ vi.mock('@/lib/makerChatStore', () => ({
     subscribeAll: () => () => {},
     getRunningSnapshot: () => mocks.running,
     ensureInitialMessages: (...args: [string]) => mocks.ensureInitialMessages(...args),
-    subscribePendingInteractions: () => () => {},
-    peekPendingInteractions: () => null,
-    peekQuestionDraft: () => undefined,
-    refreshPendingInteractions: async () => true,
   },
 }));
 
@@ -1793,17 +1789,14 @@ describe('topic replies in the teammate list', () => {
     expect(names((await renderSidebar()).container)).toEqual(['Editor', 'Writer', 'Mate 1']);
   });
 
-  it('shows the waiting line under the row while the row keeps its last message', async () => {
-    mocks.profiles = [bot({ id: 'writer', name: 'Writer', lastMessagePreview: 'Draft is ready' }), bot({ id: 'editor', name: 'Editor' })];
-    mocks.islandActivity = new Map([['writer-chat', { sessionId: 'writer-chat', phase: 'needs-interaction' }]]);
-    const view = await renderSidebar();
-    const waiting = translate('bots.decisions.waiting', { count: 1 });
-    expect(view.container.querySelectorAll('[data-companion-decision-strip]')).toHaveLength(1);
-    expect(screen.getByRole('button', { name: `Writer · ${waiting}` })).toBeTruthy();
-    expect(screen.getByTitle('Writer').closest('button')?.textContent).toContain('Draft is ready');
-    fireEvent.click(screen.getByRole('button', { name: `Writer · ${waiting}` }));
-    expect(screen.getByRole('dialog').querySelectorAll('[data-decision-card]')).toHaveLength(1);
-    expect(mocks.navigate).not.toHaveBeenCalled();
+  it('lights the usual dot while a topic waits for an answer, without adding anything under the row', async () => {
+    mocks.profiles = [withTopics(bot({ id: 'writer', name: 'Writer' }), topic('t1', 0, 300))];
+    const before = (await renderSidebar()).container.querySelectorAll('button').length;
+    cleanup();
+    mocks.islandActivity = new Map([['t1', { sessionId: 't1', phase: 'needs-interaction' }]]);
+    const { container } = await renderSidebar();
+    expect(container.querySelectorAll('[data-teammate-status="awaiting"]')).toHaveLength(1);
+    expect(container.querySelectorAll('button')).toHaveLength(before);
   });
 
   it('keeps the waiting dot next to the count and a running row still counts', async () => {
@@ -2582,7 +2575,7 @@ it('shows only the awaiting count on avatar labels and icon strip summaries unti
     writeTeammatesSectionCollapsed('fixture-owner', false);
     const view = await renderSidebar();
     expect(screen.getByRole('button', {
-      name: `Mate · ${translate('bots.decisions.waiting', { count: 1 })}`,
+      name: `Mate · ${translate('bots.workspace.needsResponse', { count: 1 })}`,
     })).toBeTruthy();
     const stripToggle = screen.getByTestId('bot-icons-active-toggle');
     expect(stripToggle.textContent).toBe(translate('bots.workspace.needsResponse', { count: 1 }));
@@ -3022,8 +3015,7 @@ it('keeps multi-device Cindy and single-device Cindy task-done ack consistent ac
     ];
     view.rerender(<TeammatesSection />);
     await waitFor(() => {
-      const buttons = screen.getAllByRole('button', { name: /Cloud Cindy/ });
-      expect(buttons.filter(button => button.querySelector('[data-teammate-status="done"]'))).toEqual([]);
+      expect(screen.getByRole('button', { name: /Cloud Cindy/ }).querySelector('[data-teammate-status="done"]')).toBeNull();
     });
   } finally {
     nestedSpy.mockRestore();

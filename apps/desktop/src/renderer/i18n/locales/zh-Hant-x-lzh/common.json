@@ -15151,8 +15151,7 @@
       "recovered": "已復原，或已處之",
       "problem": {
         "interrupted": "中道而斷。",
-        "offline": "彼機已離線。",
-        "attention": "有事待君處之，請觀主對話。",
+        "attention": "有事待君處之。",
         "blocked": "事有所阻，待君處之。",
         "config": "配置未全，暫不能行。",
         "signIn": "模型之賬登錄已失，或無其權。",

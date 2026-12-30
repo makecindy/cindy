@@ -15414,8 +15414,7 @@
       "recovered": "Recuperado ou já tratado",
       "problem": {
         "interrupted": "Parou a meio.",
-        "offline": "Esse computador está offline.",
-        "attention": "Algo precisa de si. Veja a conversa principal.",
+        "attention": "Algo precisa de si.",
         "blocked": "Está bloqueado e precisa de si.",
         "config": "A configuração está incompleta.",
         "signIn": "A conta do modelo terminou sessão ou não tem acesso.",

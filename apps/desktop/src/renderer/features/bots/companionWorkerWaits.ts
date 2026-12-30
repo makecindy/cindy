@@ -2,7 +2,6 @@ import {
   listRetainedWorkerProjections,
   subscribeAllWorkerProjections,
 } from '@/features/cc-agent/hooks/workerProjectionStore';
-import { resolveOrcaWorkerTaskAttention } from '@/features/cc-agent/lib/orcaWorkerTaskAttention';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
@@ -13,6 +12,7 @@ import { getCurrentAuthDeviceId, subscribeCurrentAuthDeviceId } from '@/lib/auth
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getSessionAttentionKinds, subscribeSessionAttention } from '@/lib/sessionAttentionStore';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { isLocalSessionWaiting } from './localSessionWaits';
 
 export interface AttentionWorker {
   leadSessionId: string;
@@ -36,13 +36,6 @@ export function subscribeAttentionWorkers(listener: () => void): () => void {
     subscribeCurrentAuthDeviceId(listener),
   ];
   return () => { for (const stop of stops) stop(); };
-}
-
-export function isLocalSessionWaiting(sessionId: string): boolean {
-  return resolveOrcaWorkerTaskAttention(
-    getSessionAttentionKinds().get(sessionId),
-    makerChatStore.getRunningSnapshot().get(sessionId),
-  ) === 'awaiting';
 }
 
 function isWaiting(sessionId: string, deviceId: string | null): boolean {

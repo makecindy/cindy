@@ -9,7 +9,8 @@ import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore, type ChatMessage, type PendingAskUser, type PendingInteractionContent } from '@/lib/makerChatStore';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { useAgentIslandActivitiesFor } from '@/state/agentIslandActivity';
-import { useBotProfiles, type BotProfile, type BotSessionProjection } from './botStore';
+import type { BotFailureReason } from '../../../shared/botFailureReason';
+import { canonicalBotSessionId, useBotProfiles, type BotProfile } from './botStore';
 import { taskCreatorFilterKey } from './cindyDeviceRoster';
 import { useCompanionCloud } from './companionCloudStore';
 import { sessionRunsOn } from './companionDecisionActions';
@@ -26,21 +27,23 @@ import {
 } from './companionDecisionStore';
 import {
   decisionSourceKey,
-  EMPTY_DECISION_STATE,
   hasDecisionContent,
   projectCompanionDecisions,
+  withOwnProblems,
   type CompanionDecisionState,
   type DecisionContentState,
+  type DecisionProblemCause,
   type DecisionSource,
+  type OwnCompanionProblem,
 } from './companionDecisions';
 import {
-  isLocalSessionWaiting,
   listAttentionWorkers,
   subscribeAttentionWorkers,
   type AttentionWorker,
 } from './companionWorkerWaits';
 import type { RemoteBot } from './remoteBotRoster';
-import { localBotActivitySessionIds } from './teammateRosterStatus';
+import { useWaitingSessionIds } from './localSessionWaits';
+import { isActiveCompanionSession, localBotActivitySessionIds } from './teammateRosterStatus';
 import type { BotWorkspaceTasksSummary, SidebarPartnerDescriptor } from './useBotWorkspaceData';
 import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
 
@@ -53,9 +56,8 @@ export interface DecisionSourceInput {
   summary?: NestedSummary;
   workersByLead: ReadonlyMap<string, readonly AttentionWorker[]>;
   waitingSessionIds: ReadonlySet<string>;
+  mainSessionId: string;
 }
-
-const DECISION_SESSION_ROLES = new Set<BotSessionProjection['role']>(['canonical', 'thread', 'delegation']);
 
 function leadKey(sessionId: string, deviceId: string | null): string {
   return `${deviceId ?? ''}:${sessionId}`;
@@ -70,6 +72,25 @@ export function groupWorkersByLead(workers: readonly AttentionWorker[]): Map<str
   return result;
 }
 
+const FAILURE_CAUSES: Partial<Record<BotFailureReason, DecisionProblemCause>> = {
+  agent_blocked: 'blocked',
+  missing_config: 'config',
+  provider_auth_or_access: 'signIn',
+  provider_quota_limit: 'quota',
+};
+
+export function ownCompanionProblem(bot: BotProfile | RemoteBot): OwnCompanionProblem[] {
+  const remote = 'deviceId' in bot;
+  const sessionId = remote ? bot.sessionId : canonicalBotSessionId(bot);
+  if (!bot.needsAttention || !sessionId) return [];
+  return [{
+    sessionId,
+    deviceId: remote ? bot.deviceId : null,
+    deviceName: remote ? bot.deviceName || null : null,
+    cause: (!remote && bot.failureReason && FAILURE_CAUSES[bot.failureReason]) || 'attention',
+  }];
+}
+
 export interface CollectedDecisionSources {
   waiting: DecisionSource[];
   failed: DecisionSource[];
@@ -79,6 +100,7 @@ export function collectDecisionSources(input: DecisionSourceInput): CollectedDec
   const sources = new Map<string, DecisionSource>();
   const failed = new Map<string, DecisionSource>();
   const add = (source: DecisionSource) => {
+    if (!source.waiting && source.contentSessionId === input.mainSessionId) return;
     const target = source.waiting ? sources : failed;
     const key = decisionSourceKey(source);
     if (!target.has(key)) target.set(key, source);
@@ -104,8 +126,7 @@ export function collectDecisionSources(input: DecisionSourceInput): CollectedDec
   for (const bot of input.bots) {
     if (bot.status === 'archived' || bot.status === 'deleting') continue;
     for (const session of bot.sessions) {
-      if (!DECISION_SESSION_ROLES.has(session.role ?? (session.kind === 'chat' ? 'canonical' : undefined))) continue;
-      if (session.status === 'archived' || session.status === 'deleted') continue;
+      if (!isActiveCompanionSession(session)) continue;
       const title = session.role === 'thread' || session.role === 'delegation' ? session.title : '';
       const phase = input.activities.get(session.id)?.phase;
       const waiting = input.waitingSessionIds.has(session.id) || phase === 'needs-interaction';
@@ -142,7 +163,7 @@ export function collectDecisionSources(input: DecisionSourceInput): CollectedDec
   }
 
   for (const bot of input.remoteBots) {
-    if (!bot.online || !bot.sessionId) continue;
+    if ((!bot.online && bot.connectionKnown !== false) || !bot.sessionId) continue;
     const phase = bot.teammateActivity?.phase;
     if (phase === 'needs-interaction' || phase === 'error') {
       add({
@@ -245,34 +266,23 @@ function useAttentionWorkersByLead(): ReadonlyMap<string, readonly AttentionWork
   return useMemo(() => groupWorkersByLead(JSON.parse(snapshot) as AttentionWorker[]), [snapshot]);
 }
 
-function useWaitingSessionIds(sessionIds: readonly string[]): ReadonlySet<string> {
-  const getSnapshot = () => JSON.stringify(sessionIds.filter(isLocalSessionWaiting));
-  const snapshot = useSyncExternalStore(subscribeAttentionWorkers, getSnapshot, getSnapshot);
-  return useMemo(() => new Set(JSON.parse(snapshot) as string[]), [snapshot]);
-}
-
-function groupByKey<T>(items: readonly T[], keyOf: (item: T) => string): Map<string, T[]> {
-  const result = new Map<string, T[]>();
-  for (const item of items) {
-    const key = keyOf(item);
-    const group = result.get(key);
-    if (group) group.push(item);
-    else result.set(key, [item]);
-  }
-  return result;
-}
-
-type RowSources = readonly (readonly [rowKey: string, sources: CollectedDecisionSources])[];
-
 export function useCompanionDecisions(
-  partners: readonly SidebarPartnerDescriptor[],
-  nestedTasksByPartner: ReadonlyMap<string, NestedSummary>,
-): ReadonlyMap<string, CompanionDecisionState> {
+  companion: SidebarPartnerDescriptor['bot'],
+  summary: NestedSummary | undefined,
+  mainSessionId: string,
+): CompanionDecisionState {
   const bots = useBotProfiles();
   const remoteBots = useRemoteBots();
   const cloud = useCompanionCloud();
   const cindyIds = useRemoteCindyIds();
-  const localSessionIds = useMemo(() => localBotActivitySessionIds(bots), [bots]);
+  const [owner] = useState(() => Symbol('companion-decisions'));
+
+  const keyOf = useCallback((bot: { id: string; deviceId?: string; templateId?: string }) =>
+    taskCreatorFilterKey(cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot, cloud), [cindyIds, cloud]);
+  const companionKey = keyOf(companion);
+  const ownBots = useMemo(() => bots.filter((bot) => keyOf(bot) === companionKey), [bots, keyOf, companionKey]);
+  const ownRemoteBots = useMemo(() => remoteBots.filter((bot) => keyOf(bot) === companionKey), [remoteBots, keyOf, companionKey]);
+  const localSessionIds = useMemo(() => localBotActivitySessionIds(ownBots), [ownBots]);
   const activities = useAgentIslandActivitiesFor(localSessionIds);
   const waitingSessionIds = useWaitingSessionIds(localSessionIds);
   const workersByLead = useAttentionWorkersByLead();
@@ -280,28 +290,12 @@ export function useCompanionDecisions(
     subscribeCompanionDecisionStore, getCompanionDecisionRevision, getCompanionDecisionRevision);
   const focusVersion = useSyncExternalStore(subscribeDecisionFocus, getDecisionFocusVersion, getDecisionFocusVersion);
   useRemoteSessionActivityRevision();
-  const [owner] = useState(() => Symbol('companion-decisions'));
 
-  const keyOf = useCallback((bot: { id: string; deviceId?: string; templateId?: string }) =>
-    taskCreatorFilterKey(cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot, cloud), [cindyIds, cloud]);
-  const botsByKey = useMemo(() => groupByKey(bots, keyOf), [bots, keyOf]);
-  const remoteBotsByKey = useMemo(() => groupByKey(remoteBots, keyOf), [remoteBots, keyOf]);
-  const snapshot = JSON.stringify(partners.flatMap((partner) => {
-    const partnerKey = keyOf(partner.bot);
-    const rowSources = collectDecisionSources({
-      bots: botsByKey.get(partnerKey) ?? [],
-      remoteBots: remoteBotsByKey.get(partnerKey) ?? [],
-      activities,
-      summary: nestedTasksByPartner.get(partner.rowKey),
-      workersByLead,
-      waitingSessionIds,
-    });
-    return rowSources.waiting.length + rowSources.failed.length > 0 ? [[partner.rowKey, rowSources]] : [];
+  const snapshot = JSON.stringify(collectDecisionSources({
+    bots: ownBots, remoteBots: ownRemoteBots, activities, summary, workersByLead, waitingSessionIds, mainSessionId,
   }));
-  const rows = useMemo(() => JSON.parse(snapshot) as RowSources, [snapshot]);
-  const sources = useMemo(() => [...new Map(rows.flatMap(([, { waiting }]) => waiting)
-    .map((source) => [decisionSourceKey(source), source])).values()], [rows]);
-  const contentSources = useMemo(() => [...sources, ...rows.flatMap(([, { failed }]) => failed)], [sources, rows]);
+  const { waiting: sources, failed } = useMemo(() => JSON.parse(snapshot) as CollectedDecisionSources, [snapshot]);
+  const contentSources = useMemo(() => [...sources, ...failed], [sources, failed]);
   const contentOf = useDecisionContents(contentSources);
 
   useEffect(() => {
@@ -320,21 +314,19 @@ export function useCompanionDecisions(
     }
   }, [owner, sources, contentOf, focusVersion]);
 
-  const decisions = useMemo(() => {
+  const state = useMemo(() => {
     void storeRevision;
-    const result = new Map<string, CompanionDecisionState>();
-    for (const [rowKey, rowSources] of rows) {
-      const state = projectCompanionDecisions(rowSources.waiting, contentOf, isDecisionSettling, rowSources.failed);
-      if (state !== EMPTY_DECISION_STATE) result.set(rowKey, state);
-    }
-    return result;
-  }, [rows, contentOf, storeRevision]);
+    return withOwnProblems(
+      projectCompanionDecisions(sources, contentOf, isDecisionSettling, failed),
+      [...ownBots, ...ownRemoteBots].flatMap(ownCompanionProblem),
+    );
+  }, [sources, failed, contentOf, storeRevision, ownBots, ownRemoteBots]);
   useEffect(() => {
-    claimDecisionSubmissions(owner, [...decisions.values()].flatMap((state) => state.decisions.map(({ key }) => key)));
-  }, [owner, decisions]);
+    claimDecisionSubmissions(owner, state.decisions.map(({ key }) => key));
+  }, [owner, state]);
   useEffect(() => () => {
     releaseDecisionChecks(owner);
     releaseDecisionSubmissions(owner);
   }, [owner]);
-  return decisions;
+  return state;
 }
