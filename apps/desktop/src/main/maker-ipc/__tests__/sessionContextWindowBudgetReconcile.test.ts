@@ -17,10 +17,6 @@ vi.mock('../../localDb/client/current.js', () => ({
   }),
 }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({ getSessionProvider: () => 'xd' }));
-vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: () => ({ providers: [] }) }));
-vi.mock('../../maker-host/subscriptionPoolCatalog.desktop.js', () => ({
-  getDesktopProviderModelAccessCatalog: () => h.accessCatalog,
-}));
 vi.mock('../runtimeSetModel.js', () => ({ applyRuntimeSetModelChange: h.applyRuntimeSetModelChange }));
 
 import { createSessionContextWindowBudgetReconcile, type SessionContextWindowBudgetReconcilePorts } from '../sessionContextWindowBudgetReconcile.js';
@@ -35,6 +31,7 @@ afterEach(() => {
 
 const reconcileWith = (overrides: Partial<SessionContextWindowBudgetReconcilePorts>) => createSessionContextWindowBudgetReconcile({
   getMakerIfReady: () => ({ getSession: () => ({ model: 'grok-4.6' }) }) as never,
+  getCatalog: () => h.accessCatalog as never,
   readStoredSessionContextWindowBudget: async () => 300_000,
   contextWindowBudgetChangesEffectiveWindow: () => true,
   getPendingCredentialSwitchTarget: () => undefined,

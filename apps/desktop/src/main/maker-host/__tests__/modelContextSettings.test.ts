@@ -5,7 +5,6 @@ const state = vi.hoisted(() => ({
   claudeOAuth: false, codexOAuth: false, gateway: true,
   limits: new Map<string, number>(),
   poolProviders: new Set<string>(),
-  connectedPools: new Set<string>(),
 }));
 vi.mock('../auth-adapters.js', () => ({
   readClaudeApiKey: () => state.gateway ? 'fixture-key' : null,
@@ -24,7 +23,6 @@ vi.mock('../../subscription-accounts/placement.js', () => ({
     Boolean(providerId && state.poolProviders.has(providerId)),
 }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
-  hasConnectedSubscriptionPool: (providerId: string) => state.connectedPools.has(providerId),
   readSubscriptionPoolCodexModels: () => null,
   readSubscriptionPoolClaudeModels: () => null,
 }));
@@ -55,7 +53,6 @@ beforeEach(() => {
   state.gateway = true;
   state.limits.clear();
   state.poolProviders.clear();
-  state.connectedPools.clear();
 });
 
 describe('implicit context settings use the startup source in history protection', () => {
@@ -152,12 +149,20 @@ describe('implicit context settings use the startup source in history protection
     expect(resolveConfiguredContextWindow(catalog, 'codex', null, 'codex/shared-model')).toBe(100_000);
   });
 
-  it('recognizes connected subscription pools when resolving implicit OpenAI and Anthropic defaults', () => {
-    state.gateway = false;
-    state.connectedPools.add('openai');
-    state.connectedPools.add('anthropic');
-    expect(resolveDesktopModelContextProviderId(dualCatalog('codex'), 'codex', null, 'shared-model')).toBe('openai');
-    expect(resolveDesktopModelContextProviderId(dualCatalog('claude-code'), 'claude-code', null, 'shared-model')).toBe('anthropic');
+  it('keeps provider-less Codex dual-provider models on XD without default OAuth while honoring explicit or pool-only routes', () => {
+    const catalog = dualCatalog('codex');
+    catalog.providers.find(provider => provider.id === 'openai')!.models.codex!.push({
+      id: 'gpt-6.3-astra',
+      name: 'GPT-6.3-Astra',
+      contextWindow: 272_000,
+      contextWindowMax: 1_050_000,
+      contextWindowVerified: true,
+      efforts: [],
+      defaultEffort: null,
+    });
+    expect(resolveDesktopModelContextProviderId(catalog, 'codex', null, 'shared-model')).toBe('xd');
+    expect(resolveDesktopModelContextProviderId(catalog, 'codex', 'openai', 'shared-model')).toBe('openai');
+    expect(resolveDesktopModelContextProviderId(catalog, 'codex', null, 'gpt-6.3-astra')).toBe('openai');
   });
 });
 

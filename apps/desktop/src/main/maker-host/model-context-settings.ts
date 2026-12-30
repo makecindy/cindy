@@ -16,12 +16,11 @@ import { hasClaudeNativeLogin } from './claude-native-auth.js';
 import { resolveRouteModelEfforts } from './routeModelEfforts.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
 import { isSubscriptionAccountPoolProvider } from '../subscription-accounts/placement.js';
-import { hasConnectedSubscriptionPool } from '../subscription-accounts/runtime.js';
 
 export const resolveDesktopModelContextProviderId = createModelContextProviderResolver({
   readGatewayKey: readClaudeApiKey,
-  hasClaudeNativeLogin: () => hasClaudeNativeLogin() || hasConnectedSubscriptionPool('anthropic', { includeBoundAccounts: true }),
-  hasCodexOAuthLogin: () => desktopCodexAuthAdapter.hasCodexOAuthLoginReadOnly() || hasConnectedSubscriptionPool('openai', { includeBoundAccounts: true }),
+  hasClaudeNativeLogin,
+  hasCodexOAuthLogin: () => desktopCodexAuthAdapter.hasCodexOAuthLoginReadOnly(),
 });
 
 const desktopContextBudget = createSessionContextBudget({
