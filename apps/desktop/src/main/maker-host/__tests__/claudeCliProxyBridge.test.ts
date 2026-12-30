@@ -149,6 +149,18 @@ describe('cli-proxy-bridge', () => {
     expect(received).toContain('HTTP/1.1 502 Bad Gateway');
   });
 
+  it('returns a fixed timeout reason when the upstream HTTP proxy stalls', async () => {
+    const proxy = http.createServer();
+    proxy.on('connect', (_req, socket) => socket.on('end', () => socket.end()).resume());
+    const port = await listen(proxy);
+    const url = await ensureCliProxyBridge(async () => `http://127.0.0.1:${port}`, {
+      upstreamConnectTimeoutMs: 100,
+    });
+
+    const received = await exchange(bridgePort(url), connectTo('provider.example:443'), '\r\n\r\n');
+    expect(received).toBe('HTTP/1.1 502 Bad Gateway - upstream connection timed out\r\n\r\n');
+  });
+
   it('复用同一个端口;新隧道用最近一次给的解析器', async () => {
     const echoPort = await startEchoServer();
     const first = await startStub({ tunnelToPort: echoPort });

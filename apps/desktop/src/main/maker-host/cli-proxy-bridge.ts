@@ -290,7 +290,9 @@ function connectDirect(host, port) {
       autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS,
     });
     socket.setNoDelay(true);
-    const timer = setTimeout(() => socket.destroy(new Error('connect ' + host + ':' + port + ' timed out')), UPSTREAM_CONNECT_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      socket.destroy(Object.assign(new Error('connect ' + host + ':' + port + ' timed out'), { code: 'ETIMEDOUT' }));
+    }, UPSTREAM_CONNECT_TIMEOUT_MS);
     if (timer.unref) timer.unref();
     socket.once('connect', () => {
       clearTimeout(timer);
@@ -328,7 +330,9 @@ function connectViaHttpProxy(proxy, host, port) {
       if (head.length > 0) socket.unshift(head);
       resolve(socket);
     });
-    req.once('timeout', () => req.destroy(new Error('outbound proxy ' + proxy.url + ' CONNECT ' + authority + ' timed out')));
+    req.once('timeout', () => {
+      req.destroy(Object.assign(new Error('outbound proxy ' + proxy.url + ' CONNECT ' + authority + ' timed out'), { code: 'ETIMEDOUT' }));
+    });
     req.once('error', reject);
     req.end();
   });
@@ -395,6 +399,13 @@ async function openUpstream(host, port) {
   return connectViaHttpProxy(proxy, host, port);
 }
 
+function tunnelFailureStatus(err) {
+  const code = err?.code ?? err?.cause?.code;
+  if (code === 'ETIMEDOUT') return 'Bad Gateway - upstream connection timed out';
+  if (code === 'ECONNREFUSED') return 'Bad Gateway - upstream connection refused';
+  return 'Bad Gateway';
+}
+
 function handleConnect(req, client, head) {
   track(client);
   client.on('error', () => client.destroy());
@@ -428,7 +439,7 @@ function handleConnect(req, client, head) {
         target: formatAuthority(target.host, target.port),
         message: err instanceof Error ? err.message : String(err),
       });
-      if (!client.destroyed) client.end('HTTP/1.1 502 Bad Gateway\\r\\n\\r\\n');
+      if (!client.destroyed) client.end('HTTP/1.1 502 ' + tunnelFailureStatus(err) + '\\r\\n\\r\\n');
     },
   );
 }
