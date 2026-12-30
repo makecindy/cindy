@@ -13,7 +13,14 @@ import {
 } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
-import { GHOST_HARNESS_MODELS_MAX, parseGhostHarnessUsage, routableHarnessUsage, type GhostHarnessAccountStatus, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import {
+  GHOST_HARNESS_MODELS_MAX,
+  parseGhostHarnessUsage,
+  routableHarnessUsage,
+  type GhostHarnessAccountMethod,
+  type GhostHarnessAccountStatus,
+  type GhostHarnessUsage,
+} from '@cindy/plugin-protocol';
 
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -3717,12 +3724,12 @@ async function runLogin(
   loginKey: string,
   accountId: string,
   created: boolean,
-  methodId: string,
+  method: GhostHarnessAccountMethod,
   secret: string | undefined,
   beforeLogin?: () => Promise<boolean | void>,
   afterLogin?: (isCancelled: () => boolean, markCommitted: () => void) => Promise<void>,
   onLoginStart?: () => void,
-  onFailure?: (isCurrentLogin: () => boolean) => Promise<void>,
+  onFailure?: (isCurrentLogin: () => boolean, postLoginStatus?: StatusSnapshot) => Promise<void>,
 ): Promise<boolean> {
   const fullKey = `${ref.engineKey}|${loginKey}`;
   if (state.logins.has(fullKey) || hasActiveLogin(state, ref.engineKey, accountId))
@@ -3731,6 +3738,7 @@ async function runLogin(
   const login: LoginState = { engineKey: ref.engineKey, accountId, dir, created };
   state.logins.set(fullKey, login);
   changed(ref.engineKey);
+  let postLoginStatus: StatusSnapshot | undefined;
   try {
     if (dir) await ensurePluginEngineAccountDir(dir);
     if (await beforeLogin?.() === false) {
@@ -3741,7 +3749,7 @@ async function runLogin(
     if (login.cancelled) throw new Error('login_cancelled');
     login.started = true;
     onLoginStart?.();
-    const result = await loginPluginHarnessAccount(ref.engineKey, dir, methodId, secret);
+    const result = await loginPluginHarnessAccount(ref.engineKey, dir, method.id, secret);
     assertOwner(state);
     if (login.cancelled) throw new Error('login_cancelled');
     if (!result.ok) {
@@ -3755,10 +3763,18 @@ async function runLogin(
         default: throw new Error('login_failed');
       }
     }
-    const confirmed = await readStatus(state, ref, accountId, true);
-    assertOwner(state);
-    if (login.cancelled) throw new Error('login_cancelled');
-    if (confirmed.failed) throw new AccountServiceUnreachableError('plugin-unavailable');
+    const attempts = created && method.kind === 'browser' ? 2 : 1;
+    let confirmed: StatusSnapshot | undefined;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const next = await readStatus(state, ref, accountId, true);
+      postLoginStatus = next;
+      assertOwner(state);
+      if (login.cancelled) throw new Error('login_cancelled');
+      if (next.failed) continue;
+      confirmed = next;
+      break;
+    }
+    if (!confirmed) throw new AccountServiceUnreachableError('plugin-unavailable');
     if (confirmed.status?.state !== 'signed-in') throw new PluginAccountLoginError('confirmation');
     const isCancelled = () => login.cancelled === true || state.logins.get(fullKey) !== login;
     let committed = false;
@@ -3767,15 +3783,15 @@ async function runLogin(
     assertOwner(state);
     if (!committed && isCancelled()) throw new Error('login_cancelled');
     void refreshAccountUsage(state, ref, accountId);
+    return true;
   } catch (error) {
     login.started = false;
-    await onFailure?.(() => state.logins.get(fullKey) === login).catch(() => {});
+    await onFailure?.(() => state.logins.get(fullKey) === login, postLoginStatus).catch(() => {});
     throw error;
   } finally {
     if (state.logins.get(fullKey) === login) state.logins.delete(fullKey);
     changed(ref.engineKey);
   }
-  return true;
 }
 
 async function refreshAccountUsage(state: RuntimeState, ref: PluginEngineProviderRef, accountId: string): Promise<void> {
@@ -3962,7 +3978,7 @@ export async function runPluginEngineAccountCommand(
       };
       let committed = false;
       try {
-        await runLogin(state, ref, command.loginKey, accountId, true, method.id, command.secret, undefined, async (isCancelled, markCommitted) => {
+        await runLogin(state, ref, command.loginKey, accountId, true, method, command.secret, undefined, async (isCancelled, markCommitted) => {
           assertOwner(state);
           if (isCancelled()) throw new Error('login_cancelled');
           const identityPatch = confirmedIdentityPatch(ref.engineKey, state.status.get(accountKey(ref.engineKey, accountId))?.status);
@@ -4012,7 +4028,7 @@ export async function runPluginEngineAccountCommand(
       let createdSuffix = '';
       let committed = false;
       try {
-        await runLogin(state, ref, command.loginKey, accountId, true, method.id, command.secret, undefined, async (isCancelled, markCommitted) => {
+        await runLogin(state, ref, command.loginKey, accountId, true, method, command.secret, undefined, async (isCancelled, markCommitted) => {
           assertOwner(state);
           if (isCancelled()) throw new Error('login_cancelled');
           const identityPatch = confirmedIdentityPatch(ref.engineKey, state.status.get(accountKey(ref.engineKey, accountId))?.status);
@@ -4141,7 +4157,7 @@ export async function runPluginEngineAccountCommand(
         command.loginKey,
         account.id,
         false,
-        method.id,
+        method,
         command.secret,
         async () => {
           if (!verifiableIdentity) {
@@ -4336,14 +4352,17 @@ export async function runPluginEngineAccountCommand(
           if (blockedExposure) throw new Error('target_remote_access_confirmation_required');
         },
         () => { enteredPluginLogin = true; },
-        async (isCurrentLogin) => {
+        async (isCurrentLogin, postLoginStatus) => {
           if (afterLoginReached || !isCurrentLogin()
             || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
-          if (!didPrePause) {
-            if (!verifiableIdentity && enteredPluginLogin) {
-              const confirmedSignedOut = await readStatus(state, ref, account.id, true)
+          const checkSignedOut = () => postLoginStatus
+            ? Promise.resolve(!postLoginStatus.failed && postLoginStatus.status?.state === 'signed-out')
+            : readStatus(state, ref, account.id, true)
                 .then(probe => !probe.failed && probe.status?.state === 'signed-out')
                 .catch(() => false);
+          if (!didPrePause) {
+            if (!verifiableIdentity && enteredPluginLogin) {
+              const confirmedSignedOut = await checkSignedOut();
               if (!confirmedSignedOut && isCurrentLogin()
                 && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
                 await pauseUnconfirmedSlot(isCurrentLogin).catch(() => {});
@@ -4351,9 +4370,7 @@ export async function runPluginEngineAccountCommand(
             }
             return;
           }
-          const safeToRestore = !enteredPluginLogin || await readStatus(state, ref, account.id, true)
-            .then(probe => !probe.failed && probe.status?.state === 'signed-out')
-            .catch(() => false);
+          const safeToRestore = !enteredPluginLogin || await checkSignedOut();
           if (!safeToRestore || !isCurrentLogin()
             || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
           await withPool(state, ref, current => {

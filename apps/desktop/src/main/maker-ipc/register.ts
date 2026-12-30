@@ -2050,6 +2050,7 @@ import {
 } from './channelModelGroupFallback.js';
 import {
   createHandleSetModel,
+  refreshPiModelSettingsUnderLock,
   piModelSelectionUnderLockOptions,
   type ApplySessionRuntimeSelection,
   type PiModelSelectionOptions,
@@ -2155,6 +2156,7 @@ import {
   stampMobileClientOrigin,
   type MainOwnedInputBoundaryStamp,
 } from './mobileClientPromptNote.js';
+import { setTurnInputDeviceReader } from './turnInputDevice.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
 import { readOrcaReportRecord } from './orcaReportRecord.js';
 import {
@@ -27629,6 +27631,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
   agentInputCoordinatorHolder = inputCoordinator;
   setSessionSenderAnchorCandidateReader(liveSenderAnchorCandidates);
+  setTurnInputDeviceReader(sessionId => inputCoordinator.getActiveOwnerInputDevice(sessionId, true));
   setBotInvitationRuntimeReady({
     discardLegacyQueuedWelcome: async (sessionId) =>
       (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
@@ -29842,16 +29845,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   recoverRenamedSessionModelOnSend = createRecoverRenamedSessionModelOnSend({
     agentSwitchPending, getDesktopProviderService, readSessionRuntimeProfiles, handleSetModel,
   });
-  applyPiModelSettingsRefresh = async (sessionId, model, providerId) => {
-    const generation = getSessionRuntimeControlSnapshot(sessionId).generation;
-    const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
-      source: 'agent', sessionLockHeld: true, applyingUserSelectionOnSend: true,
-      expectedGeneration: generation, refreshPiConfiguration: true,
-    });
-    if (result.contextWindowConfirmationRequired) {
-      throw new Error('Pi model settings need a smaller context window; confirm the switch before continuing');
-    }
-  };
+  applyPiModelSettingsRefresh = async (sessionId, model, providerId) =>
+    refreshPiModelSettingsUnderLock(handleSetModel, sessionId, model, providerId);
   healStaleExplicitProviderRouteHolder = async (sessionId, model, providerId) => {
     const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
       source: 'agent', sessionLockHeld: true, applyingUserSelectionOnSend: true,

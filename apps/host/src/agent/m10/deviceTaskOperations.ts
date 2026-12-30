@@ -7,6 +7,7 @@ import { withSessionRouteLock } from '../../../../desktop/src/main/localDb/sessi
 import type { RemoteSubscriptionArchiveProtection } from '../../../../desktop/src/main/device-link/subscriptions.js';
 import {
   ARCHIVE_CANDIDATE_SELECT,
+  IDLE_ARCHIVE_CANDIDATE_SELECT,
   type ArchiveCandidateRow,
   type ArchiveProtection,
 } from '../../../../desktop/src/main/task-management/eligibility.js';
@@ -136,10 +137,10 @@ export function createDeviceTaskOperations(ports: DeviceTaskOperationPorts) {
     },
     list: (afterId) =>
       getDbClient().query<ArchiveCandidateRow>(
-        `${ARCHIVE_CANDIDATE_SELECT} WHERE s.status = 'active' AND s.id > ? ORDER BY s.id LIMIT 128`,
+        `${IDLE_ARCHIVE_CANDIDATE_SELECT} WHERE s.status = 'active' AND s.id > ? ORDER BY s.id LIMIT 128`,
         [afterId],
       ),
-    read,
+    read: (id) => getDbClient().queryOne<ArchiveCandidateRow>(`${IDLE_ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]),
     protection,
     busy: (id) => busy(id) || isProvisionalSession(id),
     waiting: (id) => runtime()?.waiting(id) ?? true,
