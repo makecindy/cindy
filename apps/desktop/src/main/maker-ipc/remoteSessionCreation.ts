@@ -9,6 +9,7 @@ import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import type { SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import type { HandoffWorkingDirValidation } from './handoffWorkingDir.js';
 import { runCancellableHandoffWorktree } from './handoffWorktree.js';
+import { checkWorktreeSparseProfileArg } from '@cindy/maker-shared/worktree-paths';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
 
@@ -117,18 +118,19 @@ export function createRemoteSessionOpener(deps: {
   resolveExecution(options: RemoteSessionCreation): Promise<Execution>;
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
   localOnlyModelGroup?: boolean;
-  prepareWorktree(id: string, directory: string, baseRef?: string, signal?: AbortSignal): Promise<
-    { ok: true; path: string; baseRef?: string; staleBaseReason?: string } | Failure>;
+  prepareWorktree(id: string, directory: string, baseRef?: string, signal?: AbortSignal, sparseProfile?: string): Promise<
+    { ok: true; path: string; baseRef?: string; sparseProfile?: string; staleBaseReason?: string } | Failure>;
   discardWorktree(id: string, path: string, assertOwner: () => void): Promise<unknown>;
-  preflightWorktree?: (directory: string) => Promise<{ ok: true; baseRepo: string } | Failure>;
+  preflightWorktree?: (directory: string, sparseProfile?: string) => Promise<{ ok: true; baseRepo: string } | Failure>;
   beginAsyncWorktree?: (input: {
     sessionId: string;
     baseRepo: string;
     workingDir: string;
     sourceRef?: string;
+    sparseProfile?: string;
     signal?: AbortSignal;
   }) => Promise<
-    | { state: 'ready'; path: string; baseRef?: string; staleBaseReason?: string }
+    | { state: 'ready'; path: string; baseRef?: string; sparseProfile?: string; staleBaseReason?: string }
     | { state: 'failed'; message: string; cancelled?: true }
     | { state: 'provisioning' }
   >;
@@ -159,6 +161,9 @@ export function createRemoteSessionOpener(deps: {
       const checkedBase = checkWorktreeBaseRefArg(input.baseRef, input.useWorktree);
       if (!checkedBase.ok) return { ok: false, errorCode: 'INVALID_ARGS', message: checkedBase.message };
       const baseRef = checkedBase.value;
+      const { sparseProfile } = input;
+      const profileFailure = checkWorktreeSparseProfileArg(sparseProfile, input.useWorktree);
+      if (profileFailure) return profileFailure;
       const project = await deps.resolveProject(input);
       await check();
       if (!project.ok) return project;
@@ -218,6 +223,7 @@ export function createRemoteSessionOpener(deps: {
         await check();
       }
       let worktreePath: string | null = null;
+      let worktreeSparseProfile: string | undefined;
       let worktreeBase: { worktreeBaseRef?: string; worktreeBaseStaleReason?: string } = {};
       let worktreeStatus: 'provisioning' | undefined;
       let persistenceStarted = false;
@@ -230,15 +236,15 @@ export function createRemoteSessionOpener(deps: {
         if (input.useWorktree) {
           if (!workingDir) return { ok: false, errorCode: 'INVALID_ARGS', message: 'use_worktree requires a project or working_dir on the destination.' };
           if (useAsyncWorktree) {
-            const preflight = await deps.preflightWorktree!(workingDir);
+            const preflight = await deps.preflightWorktree!(workingDir, sparseProfile);
             await check();
             if (signal?.aborted) return cancelledFailure();
             if (!preflight.ok) return preflight;
             asyncBaseRepo = preflight.baseRepo;
           } else {
             const prepared = await runCancellableHandoffWorktree(
-              () => signal
-                ? deps.prepareWorktree(id, workingDir!, baseRef, signal)
+              () => signal || sparseProfile
+                ? deps.prepareWorktree(id, workingDir!, baseRef, signal, sparseProfile)
                 : deps.prepareWorktree(id, workingDir!, baseRef),
               signal,
               (late) => deps.discardWorktree(id, late.path, assertOwner),
@@ -248,6 +254,7 @@ export function createRemoteSessionOpener(deps: {
             if (!tree.ok) return baseRef === undefined ? tree
               : { ...tree, message: `Could not create the worktree from base_ref "${baseRef}": ${tree.message}` };
             worktreePath = tree.path;
+            worktreeSparseProfile = tree.sparseProfile;
             worktreeBase = {
               ...(tree.baseRef ? { worktreeBaseRef: tree.baseRef } : {}),
               ...(tree.staleBaseReason ? { worktreeBaseStaleReason: tree.staleBaseReason } : {}),
@@ -310,6 +317,7 @@ export function createRemoteSessionOpener(deps: {
             baseRepo: asyncBaseRepo,
             workingDir: workingDir!,
             ...(baseRef ? { sourceRef: baseRef } : {}),
+            ...(sparseProfile ? { sparseProfile } : {}),
             ...(signal ? { signal } : {}),
           });
           if (outcome.state === 'failed') {
@@ -325,10 +333,12 @@ export function createRemoteSessionOpener(deps: {
           }
           if (outcome.state === 'ready') {
             worktreePath = outcome.path;
+            worktreeSparseProfile = outcome.sparseProfile;
             worktreeBase = { worktreeBaseRef: outcome.baseRef, worktreeBaseStaleReason: outcome.staleBaseReason };
             finalWorkingDir = outcome.path;
           } else {
             worktreeStatus = 'provisioning';
+            worktreeSparseProfile = sparseProfile;
           }
         }
         assertOwner();
@@ -343,6 +353,7 @@ export function createRemoteSessionOpener(deps: {
           effort: (row.effort || null) as RemoteSessionCreated['effort'], fastMode: row.fastMode ?? false,
           projectDir: project.projectDir, workspaceKind: row.workspaceKind ?? (project.projectDir === null ? 'dialogue' : 'project'),
           workingDir: finalWorkingDir, worktreePath, ...worktreeBase,
+          ...(worktreeSparseProfile ? { worktreeSparseProfile } : {}),
           ...(worktreeStatus ? { worktreeStatus } : {}),
           agentDeviceId: row.agentDeviceId ?? null };
       } catch (error) {

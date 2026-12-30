@@ -2118,7 +2118,7 @@ function recoveryFixture() {
     applySessionRuntimeOverrideForStart: vi.fn(), readProviderGroupBinding: vi.fn(),
     readCodexThreadStorageReadOnly: vi.fn(async () => ({ rolloutPath: '/fixture/history' })),
     classifyCodexHistoryOversized: vi.fn(async () => 'healthy'),
-    DEFAULT_MODEL_COMPACTION_PCT: 80, getActiveCatalog: vi.fn(), dbToMakerAgentKind: (x: unknown) => x,
+    DEFAULT_MODEL_COMPACTION_PCT: 80, getActiveCatalog: vi.fn(), getDesktopProviderModelAccessCatalog: vi.fn(), dbToMakerAgentKind: (x: unknown) => x,
     resolveConfiguredContextWindow: vi.fn(), resolveDesktopHandoffWindow: vi.fn(async () => null),
     listMessagesForAgentHandoff: vi.fn(),
     listBotRecallSessionIds: vi.fn(), COMPANION_SESSION_IDS_LIMIT: 10,

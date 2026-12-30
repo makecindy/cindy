@@ -268,6 +268,7 @@ test('a read that straddles an account switch is dropped, and typed errors keep 
 
 test('model-change refusals answer 409 with their code, and a typed code outside the table stays 500', { timeout: TEST_TIMEOUT_MS }, async t => {
   const codes = ['CREDENTIAL_SWITCH_BUSY', 'MODEL_CONTEXT_USAGE_UNKNOWN', 'MODEL_SELECTION_UNAVAILABLE',
+    'MODEL_CONTEXT_LIMIT_SMALLER_WINDOW', 'MODEL_CONTEXT_LIMIT_HIGH_USAGE',
     'MODEL_SWITCH_TASK_RUNNING', 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN', 'MODEL_WINDOW_PREPARATION_IN_PROGRESS',
     'MODEL_WINDOW_PROTECTION_UNAVAILABLE', 'MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'];
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => OWNER, unsupported: OTHERS,

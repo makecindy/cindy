@@ -80,6 +80,7 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
+  forgetAgentNetProviderShareMember,
   waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing, onAgentNetProviderShareRecovered,
   agentNetSharingMediaTarget, agentNetSharingMediaClient, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery,
   registerAgentNetPoolHosts,
@@ -1288,6 +1289,7 @@ it.each([
   { platform: 'darwin', error: { status: 503 } },
   { platform: 'linux', error: { status: 503 } },
   { platform: 'darwin', error: { statusCode: 408 } },
+  { platform: 'darwin', error: { statusCode: 200, code: 'EMPTY_RESPONSE' } },
   { platform: 'darwin', error: { httpStatus: 429 } },
   { platform: 'darwin', error: { status: 429 } },
   { platform: 'darwin', error: { code: 'RATE_LIMITED' } },
@@ -1462,6 +1464,51 @@ it.each([403, 'paused', 'removed'])('applies %s immediately after a transport fa
     stopProviderShareGuest();
     vi.unstubAllGlobals();
   }
+});
+
+it('keeps connected guests through unreadable 200 responses until the last successful list expires', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { share, second, peer, events } = await authorityHostFixture();
+    const list = vi.fn().mockRejectedValue({ statusCode: 200, code: 'EMPTY_RESPONSE' });
+    state.card.mockImplementation(async (path: string) => path.endsWith('/provider-shares') ? list() : unitIdentityCard());
+    await refreshProviderShareHost('unreadable');
+    expect(getProviderShareHostCompleteSnapshot()).toBeNull();
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    expect(events.revoked).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(list).toHaveBeenCalledTimes(2);
+    list.mockResolvedValueOnce({ shares: [share, second] });
+    await refreshProviderShareHost('recovered');
+    expect(getProviderShareHostCompleteSnapshot()).not.toBeNull();
+    await refreshProviderShareHost('unreadable-again');
+    await vi.advanceTimersByTimeAsync(PROVIDER_SHARE_AUTHORITY_GRACE_MS - 1);
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    expect(events.revoked).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    expect(events.revoked).toHaveBeenCalledTimes(2);
+    expect(events.revoked).toHaveBeenCalledWith({ shareId: share.shareId, memberId: 'member-a' }, false);
+    expect(events.revoked).toHaveBeenCalledWith({ shareId: second.shareId, memberId: 'member-b' }, false);
+  } finally { stopProviderShareHost(); vi.useRealTimers(); }
+});
+
+it.each([
+  { statusCode: 401, code: 'EMPTY_RESPONSE' },
+  { statusCode: 403, code: 'EMPTY_RESPONSE' },
+  { statusCode: 204, code: 'EMPTY_RESPONSE' },
+  { statusCode: 200, code: 'PERMISSION_DENIED' },
+])('withdraws retained access immediately on $statusCode $code', async error => {
+  const { peer, events } = await authorityHostFixture();
+  try {
+    state.card.mockRejectedValue({ statusCode: 200, code: 'EMPTY_RESPONSE' });
+    await refreshProviderShareHost('unreadable');
+    expect(events.revoked).not.toHaveBeenCalled();
+    state.card.mockRejectedValue(error);
+    await refreshProviderShareHost('refused');
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    expect(events.revoked).toHaveBeenCalledTimes(2);
+  } finally { stopProviderShareHost(); }
 });
 
 it.each([401, 403])('retains an HTTP408 snapshot only to its deadline and obeys later%s', async status => {
@@ -2127,6 +2174,7 @@ it.each([
   { label: 'network', error: { status: 0 } }, { label: 'gateway', error: { status: 503 } },
   { label: 'limited', error: { status: 429 } },
   { label: 'http-timeout', error: { status: 408, code: 'HTTP_408' } },
+  { label: 'unreadable', error: { statusCode: 200, code: 'EMPTY_RESPONSE' } },
   { label: 'timeout', error: Object.assign(new Error('timeout'), { name: 'TimeoutError' }) },
   { label: 'fetch', error: new TypeError('offline') },
 ])('bounds single-source continuity for a transient failure ($label)', async ({ label, error }) => {
@@ -5000,6 +5048,91 @@ it('keeps a joined guest task listed while its origin list request fails and fal
   expect(pending.authorityIncomplete).toBe(true);
   expect(pending.sharedTasks).toEqual([]);
   expect(pending.pendingGuestPeers).toEqual(new Set([sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId)]));
+});
+
+it('preserves remaining cached invitations after forgetting one declined invitation when the next refresh fails', async () => {
+  const invitedAt = '2026-12-28T00:00:00.000Z';
+  const invA = {
+    shareId: 'share-inv-a',
+    memberId: 'mem-inv-a',
+    providerId: 'anthropic',
+    providerLabel: 'Claude A',
+    hostDeviceId: 'host-a',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Alice', avatarUrl: null, region: 'cn' as const },
+    invitedAt,
+    ownerPaused: false,
+  };
+  const invB = {
+    shareId: 'share-inv-b',
+    memberId: 'mem-inv-b',
+    providerId: 'openai',
+    providerLabel: 'OpenAI B',
+    hostDeviceId: 'host-b',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Bob', avatarUrl: null, region: 'cn' as const },
+    invitedAt,
+    ownerPaused: false,
+  };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  let failLegacy = false;
+  state.card.mockImplementation(async (endpoint: string) => {
+    if (endpoint === '/api/device-link/provider-shares/received') {
+      if (failLegacy) throw Object.assign(new Error('network down'), { status: 503 });
+      return { shares: [], invitations: [invA, invB] };
+    }
+    return { shares: [] };
+  });
+
+  const initial = await providerShareApi.listReceived();
+  expect(initial.invitations?.map((item) => item.memberId)).toEqual(['mem-inv-a', 'mem-inv-b']);
+
+  forgetAgentNetProviderShareMember('mem-inv-a', null);
+  failLegacy = true;
+  const fallback = await providerShareApi.listReceived();
+  expect(fallback.invitations?.map((item) => item.memberId)).toEqual(['mem-inv-b']);
+});
+
+it('omits invitations when offline past the 120s authority grace window and restores authoritative empty lists on reconnect', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const invA = {
+    shareId: 'share-offline-a',
+    memberId: 'mem-offline-a',
+    providerId: 'anthropic',
+    providerLabel: 'Claude A',
+    hostDeviceId: 'host-a',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Alice', avatarUrl: null, region: 'cn' as const },
+    invitedAt: '2026-12-28T00:00:00.000Z',
+    ownerPaused: false,
+  };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  let mode: 'initial' | 'offline' | 'old-server-empty' = 'initial';
+  state.card.mockImplementation(async (endpoint: string) => {
+    if (endpoint === '/api/device-link/provider-shares/received') {
+      if (mode === 'offline') throw Object.assign(new Error('network down'), { status: 503 });
+      if (mode === 'old-server-empty') return { shares: [] };
+      return { shares: [], invitations: [invA] };
+    }
+    return { shares: [] };
+  });
+  try {
+    const initial = await providerShareApi.listReceived();
+    expect(initial.invitations?.map((item) => item.memberId)).toEqual(['mem-offline-a']);
+
+    mode = 'offline';
+    await vi.advanceTimersByTimeAsync(150_000);
+    const expired = await providerShareApi.listReceived();
+    expect(expired.invitations).toBeUndefined();
+
+    mode = 'old-server-empty';
+    const recovered = await providerShareApi.listReceived();
+    expect(recovered.invitations).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe('sharing of a deleted connection across sharing networks', () => {

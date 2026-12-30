@@ -231,6 +231,34 @@ describe('openUrlInSidebarBrowser', () => {
     expect(getBucket('s2').tabs[1].state).not.toHaveProperty('pluginPreview');
   });
 
+  it('focuses a remote preview that already shows the page and enters through a new one-time address otherwise', async () => {
+    const page = 'http://cindy-00112233445566aa.localhost:50001/_studio/?view=single';
+    const wall = page.replace('single', 'wall');
+    const entry = (n: number) => `http://cindy-00112233445566aa.localhost:50001/__cindy/open/${n}`;
+    const preview = (pageUrl: string, reload = false) => ({
+      userInitiated: false,
+      pluginPreview: {
+        instanceId: '_root__taptap-play', slot: 'studio', pageUrl, ...(reload ? { reload: true as const } : {}),
+        ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      },
+    });
+    await openUrlInSidebarBrowser('s1', entry(1), preview(page));
+    const [tab] = getBucket('s1').tabs;
+    expect(tab.state).toMatchObject({ url: entry(1) });
+    await patchTabState('s1', tab.id, (current) => ({ ...(current as object), url: page }));
+
+    await openUrlInSidebarBrowser('s1', entry(2), preview(page));
+    expect(peekBrowserTabNavigation(tab.id)).toBeUndefined();
+    expect(getBucket('s1').tabs[0].state).toMatchObject({ url: page });
+
+    await openUrlInSidebarBrowser('s1', entry(3), preview(page, true));
+    expect(consumeBrowserTabNavigation(tab.id)).toMatchObject({ url: page, reloadIfSame: true });
+
+    await openUrlInSidebarBrowser('s1', entry(4), preview(wall));
+    expect(consumeBrowserTabNavigation(tab.id)).toMatchObject({ url: entry(4), reloadIfSame: false });
+    expect(getBucket('s1').tabs).toHaveLength(1);
+  });
+
   it('protects the optimistic URL during persistence and restores the saved URL if the write fails', async () => {
     let failWrite!: (error: Error) => void;
     const blockedWrite = new Promise<void>((_, reject) => { failWrite = reject; });
