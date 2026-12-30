@@ -284,7 +284,8 @@ function toHostAttachmentInput(
   const category = toDraftAttachmentCategory(file.category);
   if (target.kind === 'remote') {
     if (!shouldPreuploadComposerDraftAttachment(category, file.size)) return null;
-    if (isAvailableOnTarget(file, target.deviceId)) {
+    const held = category === 'image' ? isRemoteMaterializationValid : isAvailableOnTarget;
+    if (held(file, target.deviceId)) {
       return null;
     }
   }

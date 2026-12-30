@@ -2132,7 +2132,7 @@ describe('composerDraftSyncBridge', () => {
     expect(burnedSerialized?.[0]?.remoteMaterializedOnTarget).toBeUndefined();
   });
 
-  it('does not upload an attachment that the other computer already holds', async () => {
+  it('does not upload a file that the other computer already holds but still saves images in its draft', async () => {
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
     const file: AttachedFile = {
@@ -2141,8 +2141,13 @@ describe('composerDraftSyncBridge', () => {
     };
     const added = () => remoteInvoke.mock.calls.flatMap(([, , args]) =>
       (args as ComposerDraftMutation[] | undefined)?.flatMap((mutation) => mutation.op === 'addAttachment' ? [mutation.attachment.id] : []) ?? []);
-    await bridge.syncAttachmentDiff('remote-sess-restored', [file, { ...file, id: 'elsewhere', sourceDeviceId: 'another-computer' }]);
-    await vi.waitFor(() => expect(added()).toEqual(['elsewhere']));
+    const url = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    await bridge.syncAttachmentDiff('remote-sess-restored', [
+      file,
+      { ...file, id: 'elsewhere', sourceDeviceId: 'another-computer' },
+      { ...file, id: 'image-kept-in-draft', path: url, url, ext: '.png', category: 'image', mimeType: 'image/png' },
+    ]);
+    await vi.waitFor(() => expect(added()).toEqual(['elsewhere', 'image-kept-in-draft']));
   });
 
   it('rejects stale hydrate response older than an already applied push revision', async () => {
