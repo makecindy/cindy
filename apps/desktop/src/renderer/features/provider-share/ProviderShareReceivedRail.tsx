@@ -155,6 +155,14 @@ function ProviderShareReceivedRailGroupBody({
   const { t } = useTranslation();
   const source = useProviderShareSource();
   const local = useProviderShareReceived();
+  const requested = useRef(false);
+  useEffect(() => {
+    if (source || requested.current) return;
+    const api = window.electronAPI?.providerShare;
+    if (!api?.command) return;
+    requested.current = true;
+    void api.command({ action: 'received' }).catch(() => undefined);
+  }, [source]);
   const { received: all } = source?.received ?? local;
   const received = hiddenShareIds?.size
     ? all.filter((share) => share.shareId === selectedShareId || !hiddenShareIds.has(share.shareId))
