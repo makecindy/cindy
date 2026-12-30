@@ -968,7 +968,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   }), []);
   const noteSharedTaskPeerOffline = useCallback((client: PeerLinks, deviceId: string, err: unknown) => {
     if (clientRef.current !== client || !isSharedTaskPeer(deviceId)) return;
-    if ((err as { code?: unknown } | null)?.code !== 'DEVICE_OFFLINE') return;
+    const code = (err as { code?: unknown } | null)?.code;
+    if (code === 'NOT_CONNECTED' && sharedTaskOfflinePeersRef.current.delete(deviceId)) bumpAvailabilityVersion();
+    if (code !== 'DEVICE_OFFLINE') return;
     if (!sharedTaskOfflinePeersRef.current.has(deviceId)) {
       sharedTaskOfflinePeersRef.current.add(deviceId);
       bumpAvailabilityVersion();

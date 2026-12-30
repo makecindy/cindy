@@ -237,6 +237,7 @@ function uuidFromBytes(bytes: Uint8Array): string {
 
 export const LINK_OPEN_LOST = 'LINK_OPEN_LOST';
 export const PEER_UNREACHABLE = 'PEER_UNREACHABLE';
+export const REQUEST_NOT_SENT = '(request not sent)';
 
 export interface WsWireEpochCheck {
   buffer: SharedArrayBuffer;
@@ -4372,6 +4373,7 @@ export class DeviceLinkClient {
           || (isSharedTaskPeer(pending.dst) && env.sharedTask === undefined)
           || (isProviderSharePeer(pending.dst) && env.providerShare === undefined))) return true;
         const routeDeviceId = payload.dst ?? pending?.dst;
+        const notSent = unreachable && !!env.id && !!pending && this.isSharedTaskRequestNotSent(env.id, pending);
         const rememberedGeneration = env.id
           ? this.consumeOutboundRouteGeneration(env.id, routeDeviceId)
           : undefined;
@@ -4416,7 +4418,7 @@ export class DeviceLinkClient {
             }
           }
           p.reject(unreachable
-            ? new DeviceLinkError('NOT_CONNECTED', 'peer is listed online but could not be reached yet')
+            ? new DeviceLinkError('NOT_CONNECTED', `peer is listed online but could not be reached yet${notSent ? ` ${REQUEST_NOT_SENT}` : ''}`)
             : new DeviceLinkError(payload.code, payload.message));
           return true;
         }
@@ -6844,6 +6846,22 @@ export class DeviceLinkClient {
       );
     }
     generationRuns.push({ linkGeneration, count: 1 });
+  }
+
+  private isSharedTaskRequestNotSent(id: string, pending: PendingRequest): boolean {
+    if (!isSharedTaskPeer(pending.dst)) return false;
+    if (pending.expectKind === 'link-accept') return true;
+    if (pending.reliableDst) {
+      for (const message of this.peerTransport.get(pending.reliableDst)?.pending.values() ?? []) {
+        if (message.envelope.id === id) return message.totalAttempts === 1;
+      }
+      return false;
+    }
+    let attempts = 0;
+    for (const ledger of [this.settledOutboundRouteGenerationByPeer, this.outboundRouteGenerationByPeer]) {
+      for (const run of ledger.get(pending.dst!)?.get(id) ?? []) attempts += run.count;
+    }
+    return attempts === 1;
   }
 
   private consumeOutboundRouteGeneration(id: string, deviceId?: string): number | undefined {

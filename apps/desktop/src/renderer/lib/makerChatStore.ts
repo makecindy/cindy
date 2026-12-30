@@ -77,7 +77,7 @@ import {
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
-import { PLUGIN_PREVIEW_OPEN_CHANNEL, SESSION_SYNC_CHANNEL, isScopedPeer, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
+import { PLUGIN_PREVIEW_OPEN_CHANNEL, REQUEST_NOT_SENT, SESSION_SYNC_CHANNEL, isScopedPeer, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
 import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import { mergeTruncatedToolPresentation, parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
@@ -1133,6 +1133,7 @@ const REMOTE_CLEAR_RETRY_DELAY_MS = 1_500;
 const DEFINITELY_UNDELIVERED_REMOTE_STEER_MARKERS = [
   'DEVICE_LINK_DEVICE_OFFLINE',
   'DEVICE_UNRESPONSIVE',
+  REQUEST_NOT_SENT,
 ] as const;
 const REMOTE_OPTIMISTIC_DATA_OWNER_BOUNDARY_ERROR_CODE = 'REMOTE_OPTIMISTIC_DATA_OWNER_BOUNDARY';
 const REMOTE_OPTIMISTIC_SESSION_PURGED_ERROR_CODE = 'REMOTE_OPTIMISTIC_SESSION_PURGED';

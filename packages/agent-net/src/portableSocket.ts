@@ -500,7 +500,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     return this.roster.get(deviceId)?.online === true && this.authorized(deviceId);
   }
   private offlineConfirmed(deviceId: string): boolean {
-    if (this.options.client.delegation || this.delegations.has(deviceId) || deviceId.startsWith('guest:')) return true;
+    if (this.options.client.delegation?.kind === 'provider-share' || this.delegations.has(deviceId) || deviceId.startsWith('guest:')) return true;
     return !this.authorized(deviceId) || (this.uplink !== null && this.roster.get(deviceId)?.online !== true);
   }
   private unavailableCode(deviceId: string): string {

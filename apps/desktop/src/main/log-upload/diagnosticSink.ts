@@ -85,7 +85,7 @@ function channelDenialCause(channel: string, message?: string): string {
 const PEER_UNREACHABLE_CAUSE = 'PEER_UNREACHABLE';
 
 function notConnectedCause(message?: string): string {
-  switch (message?.replace(/^\[DEVICE_LINK_NOT_CONNECTED\] /, '')) {
+  switch (message?.replace(/^\[DEVICE_LINK_NOT_CONNECTED\] /, '').replace(/ \(request not sent\)$/, '')) {
     case 'peer is listed online but could not be reached yet': return PEER_UNREACHABLE_CAUSE;
     case 'not connected to relay':
     case 'no active connection':

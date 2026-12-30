@@ -112,11 +112,11 @@ async function invoke(target: string, channel: string, args: unknown[]) {
     if (channel === 'maker:input:get-projection') {
       if (++reads === 1) return first.promise;
       if (reads === 2 && second) return second.promise;
-      if (!reachable()) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+      if (!reachable()) throw new Error(offlineError);
       return projection();
     }
     requests.push([target, args[0], channel, (args[1] as AgentInputQueuedMessage)?.text].join('/'));
-    if (!reachable()) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+    if (!reachable()) throw new Error(offlineError);
     if (channel === 'maker:input:stop' && stopReply) return stopReply.promise;
     if (channel === 'maker:input:enqueue') {
       enqueueForeignPathLogCounts.push(foreignPathLogs().length);
@@ -138,8 +138,11 @@ async function invoke(target: string, channel: string, args: unknown[]) {
   return null;
 }
 
+let offlineError = '';
+
 beforeEach(async () => {
   vi.useFakeTimers();
+  offlineError = '[DEVICE_LINK_DEVICE_OFFLINE] offline';
   dataOwnerTesting.reset();
   setDataOwnerGeneration(owner.dataOwnerId, owner.ownerGeneration);
   sessionId = 'late-query-' + ++serial;
@@ -740,5 +743,25 @@ describe('shared-task peer', () => {
     await peer(true);
     first.reject(timeout());
     await expectDelivered();
+  });
+
+  it.each([
+    ['keeps waiting and sends once when the input never left this computer', ' (request not sent)', ['one', 'two']],
+    ['does not resend on its own when the input may have left this computer', '', []],
+  ] as const)('%s', async (_name, marker, delivered) => {
+    offlineError = `[DEVICE_LINK_NOT_CONNECTED] peer is listed online but could not be reached yet${marker}`;
+    first.resolve(projection());
+    await advance(200);
+    available = false;
+    for (const text of ['one', 'two']) {
+      await act(async () => { await makerChatStore.sendMessage(sessionId, text, 'claude', '', 'default', '/synthetic'); });
+    }
+    await advance(10 * 60_000);
+    expect(host).toEqual([]);
+    const attempts = requests.length;
+    expect(attempts).toBeLessThanOrEqual(30);
+    available = true;
+    await advance(60_000);
+    expect(host.map((row) => row.text)).toEqual(delivered);
   });
 });

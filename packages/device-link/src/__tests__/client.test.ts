@@ -5,7 +5,7 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, LINK_OPEN_LOST, PEER_UNREACHABLE, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
+import { DeviceLinkClient, LINK_OPEN_LOST, PEER_UNREACHABLE, REQUEST_NOT_SENT, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
 import {
   PROTOCOL_VERSION,
   SERVER_CAPABILITY_NOTIFY,
@@ -14622,6 +14622,50 @@ describe('a computer that is listed online but not reached yet', () => {
       await expect(invoke).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
       expect(h.client.isLinkReady('dev-b')).toBe(false);
       expect(states).not.toContain('offline');
+    } finally { h.client.stop(); }
+  });
+
+  it.each([
+    ['a shared task', sharedTaskHostPeer('task', 'dev-b'), true],
+    ['an own computer', 'dev-b', false],
+  ] as const)('says whether opening %s left the request unsent, however often the open was repeated', async (_name, peer, notSent) => {
+    const h = makeHarness();
+    h.client.start(); await tick(); h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+    try {
+      for (const repeated of [false, true]) {
+        const opened = h.client.openLink(peer, {}).catch((error: unknown) => error);
+        const { id, sharedTask } = opens(h).at(-1)!;
+        const fail = (code: string) => h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id,
+          ...(sharedTask ? { sharedTask } : {}), payload: { code, message: 'dialing', dst: 'dev-b' } } as unknown as Envelope);
+        if (repeated) fail(LINK_OPEN_LOST);
+        expect(opens(h).filter(open => open.id === id)).toHaveLength(repeated ? 2 : 1);
+        fail(PEER_UNREACHABLE);
+        const error = await opened as DeviceLinkError;
+        expect(error.code).toBe('NOT_CONNECTED');
+        expect(error.message.includes(REQUEST_NOT_SENT)).toBe(notSent);
+      }
+    } finally { h.client.stop(); }
+  });
+
+  it.each([[false, true], [true, false]] as const)('treats a shared task message as unsent only before it is replayed (replayed: %s)', async (replayed, notSent) => {
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000, requestTimeoutMs: 5_000, transportRetryIntervalMs: 50 } });
+    h.client.start(); await tick(); h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+    const peer = sharedTaskHostPeer('task', 'dev-b');
+    const writes = () => h.current().sent.filter(e => e.kind === 'invoke');
+    try {
+      const opened = h.client.openLink(peer, {});
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[0]!.id, src: 'dev-b', dst: 'dev-self',
+        sharedTask: { sharedTaskId: 'task', source: { role: 'host' }, target: { role: 'guest', memberId: 'member' } },
+        payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'remote-stream' } });
+      await opened;
+      const invoke = h.client.invoke(peer, { channel: 'maker:input:enqueue', args: [] }).catch((error: unknown) => error);
+      expect(writes()).toHaveLength(1);
+      if (replayed) await vi.waitFor(() => { expect(writes().length).toBeGreaterThan(1); });
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id: writes()[0]!.id, sharedTask: writes()[0]!.sharedTask,
+        payload: { code: PEER_UNREACHABLE, message: 'dialing', dst: 'dev-b' } } as unknown as Envelope);
+      const error = await invoke as DeviceLinkError;
+      expect(error.code).toBe('NOT_CONNECTED');
+      expect(error.message.includes(REQUEST_NOT_SENT)).toBe(notSent);
     } finally { h.client.stop(); }
   });
 
