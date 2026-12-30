@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createPrivateNetwork, generateIdentity, verifyCertificate } from '@cindy/agent-net-relay';
+import type { DeviceView } from '@cindy/agent-net-protocol';
+import { createDelegation, createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { AgentNetSocket } from '../portableSocket.js';
 import type { TransportOptions } from '../types.js';
 
@@ -10,7 +11,7 @@ afterEach(() => { vi.useRealTimers(); });
 function makeUplink(extra: { reconnectRequested?: boolean } = {}) {
   let receive: (id: string, data: Uint8Array) => void = () => undefined;
   return Object.assign(new EventEmitter(), {
-    kind: 'agent-net' as const, devices: [], delegations: [], send: vi.fn(), presence: vi.fn(), close: vi.fn(),
+    kind: 'agent-net' as const, devices: [] as DeviceView[], delegations: [], send: vi.fn(), presence: vi.fn(), close: vi.fn(),
     onDatagram(receiver: typeof receive) { receive = receiver; },
     deliver(text: string) { receive('peer', Buffer.from(text)); },
     ...extra,
@@ -18,18 +19,23 @@ function makeUplink(extra: { reconnectRequested?: boolean } = {}) {
 }
 type Uplink = ReturnType<typeof makeUplink>;
 
-async function openSocket(first: Uplink) {
-  const local = generateIdentity('local');
-  const { bootstrap } = createPrivateNetwork('Relay handover', local);
+async function openSocket(first: Uplink, { guest = false } = {}) {
+  const local = generateIdentity('local'), peerIdentity = generateIdentity('peer');
+  const { root, bootstrap } = createPrivateNetwork('Relay handover', local);
+  const peer = (online: boolean): DeviceView => ({ name: 'Peer', online, remoteControlEnabled: online, capabilities: [],
+    certificate: issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: peerIdentity, role: 'member' }) });
+  if (!guest) first.devices = [peer(false)];
+  const delegation = guest ? createDelegation(local, bootstrap.ownerCertificate, { guest: peerIdentity, kind: 'provider-share', resourceId: 'share' }) : undefined;
   const attempts: Array<{ resolve(uplink: Uplink): void; reject(error: Error): void }> = [];
   const connect = vi.fn((_options?: { instance?: string }) =>
     new Promise<Uplink>((resolve, reject) => { attempts.push({ resolve, reject }); }));
   const callbacks = { onRelayConnected: vi.fn(), onRelayClosed: vi.fn(), onRelayReplaced: vi.fn() };
   const received: string[] = [], networkChanged = vi.fn(), closed = vi.fn();
   const opening = AgentNetSocket.openWithBindings({
-    client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local, connect },
+    client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: guest ? peerIdentity : local, connect,
+      ...(delegation ? { delegation } : {}) },
     userId: bootstrap.ownerCertificate.subject, ...callbacks,
-    bindings: { verifyCertificate, createTransport: async (options: TransportOptions) => {
+    bindings: { verifyCertificate, verifyDelegation, createTransport: async (options: TransportOptions) => {
       options.relay!.uplink.onDatagram((_id, data) => { received.push(Buffer.from(data).toString()); });
       return { id: 'local', dial: {}, networkChanged, close: async () => undefined,
         connect: async () => { throw new Error('No peer dial needed'); } };
@@ -40,7 +46,7 @@ async function openSocket(first: Uplink) {
   const socket = await opening;
   socket.on('close', closed);
   socket.send(JSON.stringify({ v: 1, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
-  return { socket, connect, attempts, received, networkChanged, closed, ...callbacks };
+  return { socket, connect, attempts, received, networkChanged, closed, peer, ...callbacks };
 }
 
 it('opens the next relay connection before it retires the announced one', async () => {
@@ -183,4 +189,66 @@ it('spaces switches, follows a notice that arrived with the hello and closes eve
   expect(third.close).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(10_000);
   expect(connect).toHaveBeenCalledTimes(3);
+});
+
+it('lets a session wait for the switch when the announced connection ends before the next one is ready', async () => {
+  const first = makeUplink(), second = makeUplink();
+  const { socket, attempts, peer } = await openSocket(first);
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.canConnectSession('peer')).toBe(false);
+    first.emit('reconnect');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.canConnectSession('peer')).toBe(false);
+    first.emit('close', 1012);
+    expect(socket.canConnectSession('peer')).toBe(true);
+    second.devices = [peer(true)];
+    attempts[1]!.resolve(second);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.supports('peer')).toBe(true);
+    second.devices = [peer(false)];
+    second.emit('directory');
+    expect(socket.canConnectSession('peer')).toBe(false);
+  } finally { socket.close(); }
+});
+
+it.each([
+  [4410, false], [4401, false], [4403, false], [4410, true], [4408, true],
+])('ends the session once when the connection being retired is refused with %i (guest %s)', async (code, guest) => {
+  const first = makeUplink(), second = makeUplink();
+  const { socket, attempts, closed, connect, onRelayClosed, onRelayReplaced } = await openSocket(first, { guest });
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    first.emit('reconnect');
+    await vi.advanceTimersByTimeAsync(0);
+    attempts[1]!.resolve(second);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.relayConnected()).toBe(true);
+    first.emit('close', code, 'access unavailable');
+    second.emit('close', code, 'access unavailable');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(onRelayClosed).toHaveBeenCalledOnce();
+    expect(onRelayClosed.mock.calls[0]!.slice(0, 2)).toEqual([code, 'access unavailable']);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(second.close).toHaveBeenCalled();
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(onRelayReplaced).not.toHaveBeenCalled();
+  } finally { socket.close(); }
+});
+
+it.each([4409, 1012, 1006, 4408])('stays on the next connection when the one being retired ends with %i', async code => {
+  const first = makeUplink(), second = makeUplink();
+  const { socket, attempts, connect, onRelayClosed, onRelayReplaced } = await openSocket(first);
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    first.emit('reconnect');
+    await vi.advanceTimersByTimeAsync(0);
+    attempts[1]!.resolve(second);
+    await vi.advanceTimersByTimeAsync(0);
+    first.emit('close', code);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(socket.relayConnected()).toBe(true);
+    expect(connect).toHaveBeenCalledTimes(2);
+    for (const callback of [onRelayClosed, onRelayReplaced]) expect(callback).not.toHaveBeenCalled();
+  } finally { socket.close(); }
 });

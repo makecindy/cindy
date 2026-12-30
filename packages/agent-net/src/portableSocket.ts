@@ -24,6 +24,7 @@ const RELAY_STABLE_MS = 10_000;
 const RELAY_SWITCH_SPACING_MS = 1_000;
 const RELAY_SWITCH_RETRY_MS = 1_000;
 const RELAY_SWITCH_GRACE_MS = 1_000;
+const RESTART_JITTER_MS = 250;
 const LATE_DIAL_MS = 1_000;
 const EARLY_DATAGRAMS = 32;
 const REMEMBERED_CANDIDATE_DIAL_MS = 350;
@@ -166,7 +167,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private readonly uplinkOptions: UplinkOptions = {
     instance: toBase64Url(Uint8Array.from({ length: 16 }, () => Math.floor(Math.random() * 256))),
   };
-  private switchingFrom: SocketUplink | null = null;
+  private switching: { from: SocketUplink; settled: Promise<void> } | null = null;
   private switchTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly retiredUplinks = new Map<SocketUplink, ReturnType<typeof setTimeout>>();
   private directoryRevision = 0;
@@ -1081,7 +1082,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           }
           this.closeOnIdentityRefusal(message);
         } else {
-          const nextRetryMs = this.roster.size > 0 ? Math.max(this.retryMs, this.replacedReconnectUntil - Date.now()) : 0;
+          const restarting = message === 'AGENT_NET_CLOSED_1012';
+          const nextRetryMs = this.roster.size > 0 || (restarting && this.transport) ? this.reconnectDelay(restarting) : 0;
+          if (restarting && nextRetryMs) this.scheduleReconnect(nextRetryMs);
           this.options.onRelayConnectFailed?.(this.sanitizeRelayError(error), attempt, nextRetryMs);
         }
         throw error;
@@ -1119,16 +1122,20 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     });
     uplink.on('reconnect', () => this.switchUplinkAfter(uplink, connectedAt + RELAY_SWITCH_SPACING_MS - Date.now()));
     uplink.once('close', (code: number, serverReason?: string, localReason?: string) => {
-      if (this.uplink !== uplink || this.closed) return;
-      this.uplink = null;
-      this.lastRelayConnectMs = null;
-      this.clearRecoveryCheck();
-      if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
+      const refused = [4410, 4401, 4403].includes(code) || (!!delegation && code === 4408);
+      if (this.closed || (this.uplink !== uplink && !(refused && this.retiredUplinks.has(uplink)))) return;
+      if (this.uplink === uplink) {
+        this.uplink = null;
+        this.lastRelayConnectMs = null;
+        this.clearRecoveryCheck();
+        if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
+      }
       const closedGrant = delegation ? { id: delegation.id, expiresAt: delegation.expiresAt } : undefined;
       this.options.onRelayClosed?.(code, serverReason, localReason, closedGrant);
       if (delegation && (code === 4401 || code === 4403 || code === 4408)) { this.close(1006); return; }
       if ([4410, 4401, 4403].includes(code)) { this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code); return; }
-      const switching = this.switchingFrom === uplink;
+      const switching = this.switching?.from === uplink ? this.switching : null;
+      if (switching) this.connectingRelay = switching.settled;
       if (code === 4409 && !switching) {
         this.options.onRelayReplaced?.();
         if (this.duplicateIdentityCooldown) {
@@ -1139,32 +1146,39 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       if (code === 1006 && !localReason) this.resendWhenRelayBack = true;
       if (this.ready) this.acknowledgeHello(false);
-      if (!switching) this.scheduleReconnect();
+      if (!switching) this.scheduleReconnect(this.reconnectDelay(code === 1012));
     });
     if (this.localHello && !this.options.client.delegation) uplink.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
     if (this.ready) this.acknowledgeHello(false);
     if (uplink.reconnectRequested) this.switchUplinkAfter(uplink, RELAY_SWITCH_SPACING_MS);
   }
   private switchUplinkAfter(current: SocketUplink, delayMs: number): void {
-    if (this.closed || this.uplink !== current || this.switchingFrom === current) return;
+    if (this.closed || this.uplink !== current || this.switching?.from === current) return;
     clearTimeout(this.switchTimer);
     this.switchTimer = setTimeout(() => { void this.switchUplink(current); }, Math.max(0, delayMs));
     unrefTimer(this.switchTimer);
   }
   private async switchUplink(current: SocketUplink): Promise<void> {
-    if (this.closed || this.uplink !== current || this.switchingFrom === current) return;
+    if (this.closed || this.uplink !== current || this.switching?.from === current) return;
     const generation = ++this.generation, { delegation } = this.options.client, startedAt = performance.now();
-    this.switchingFrom = current;
-    let next: SocketUplink | null = null;
-    try { next = await this.connectUplink(this.options.client, this.uplinkOptions); } catch { next = null; }
-    if (this.switchingFrom === current) this.switchingFrom = null;
-    if (this.closed || generation !== this.generation) { next?.close(); return; }
-    const uninterrupted = this.uplink === current;
-    if (next) {
-      if (uninterrupted) this.retireUplink(current);
-      this.useUplink(next, delegation, startedAt, uninterrupted ? null : ++this.relayConnectAttempts);
-    } else if (uninterrupted) this.switchUplinkAfter(current, RELAY_SWITCH_RETRY_MS);
-    else this.scheduleReconnect();
+    let settle!: () => void;
+    const switching = { from: current, settled: new Promise<void>(resolve => { settle = resolve; }) };
+    this.switching = switching;
+    try {
+      let next: SocketUplink | null = null;
+      try { next = await this.connectUplink(this.options.client, this.uplinkOptions); } catch { next = null; }
+      if (this.switching === switching) this.switching = null;
+      if (this.closed || generation !== this.generation) { next?.close(); return; }
+      const uninterrupted = this.uplink === current;
+      if (next) {
+        if (uninterrupted) this.retireUplink(current);
+        this.useUplink(next, delegation, startedAt, uninterrupted ? null : ++this.relayConnectAttempts);
+      } else if (uninterrupted) this.switchUplinkAfter(current, RELAY_SWITCH_RETRY_MS);
+      else this.scheduleReconnect(this.reconnectDelay(true));
+    } finally {
+      if (this.connectingRelay === switching.settled) this.connectingRelay = null;
+      settle();
+    }
   }
   private retireUplink(uplink: SocketUplink): void {
     const timer = setTimeout(() => { this.retiredUplinks.delete(uplink); uplink.close(); }, RELAY_SWITCH_GRACE_MS);
@@ -1185,13 +1199,17 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       capabilities,
     } });
   }
-  private scheduleReconnect(): void {
+  private reconnectDelay(restarting = false): number {
+    const jitter = restarting ? Math.floor(Math.random() * (RESTART_JITTER_MS + 1)) : 0;
+    return Math.max(this.retryMs - jitter, this.replacedReconnectUntil - Date.now());
+  }
+  private scheduleReconnect(delay = this.reconnectDelay()): void {
     if (this.closed || this.reconnect || this.uplink) return;
     this.reconnect = setTimeout(() => {
       this.reconnect = null;
       if (this.uplink) return;
       void this.connectRelay().catch(() => this.scheduleReconnect());
-    }, Math.max(this.retryMs, this.replacedReconnectUntil - Date.now()));
+    }, delay);
     unrefTimer(this.reconnect); this.retryMs = Math.min(15_000, this.retryMs * 2);
   }
   send(text: string, handoffOnClose = false): void {

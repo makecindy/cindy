@@ -407,6 +407,9 @@
       "moved": "已自 {{from}} 移至 {{to}}",
       "modelChanged": "此处无 {{from}}，改以 {{to}} 续之",
       "anotherComputer": "他机"
+    },
+    "headerChip": {
+      "waiting": "待移至 {{name}}"
     }
   },
   "taskMigration": {
@@ -12269,6 +12272,9 @@
         "keepCurrent": "仍旧域",
         "requireOne": "请至少择一部或一人",
         "tooMany": "{{kind}}至多 {{max}} 项，今有 {{count}} 项，请先删之。",
+        "payloadTooLarge": "所选逾 512 KiB，请删减再试。",
+        "previousPage": "前页",
+        "nextPage": "后页",
         "notFound": "未寻得",
         "ambiguous": "同名者众，请于择器中择之",
         "unresolvedLabel": "未合之名",
@@ -13151,6 +13157,9 @@
           "line": "连接屡断",
           "title": "连接屡断屡续",
           "body": "请先察网络。若久而不愈，则重启 Cindy。"
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 注册未验讫"
         },
         "relay-down": {
           "state": "此机，唯余直连",
@@ -20847,6 +20856,7 @@
       "contextOverflow": "此请已逾模型上下文之限。可另立任务，述其所求，附所需之要。若输入或附件过大，可分次发送。",
       "piContextWindowEstimate": "本机估之，附工具所得，恐逾模型上下文之限，故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
       "piContextWindowBudget": "本机估之，虽节工具所得，此请尚需约 {{estimatedInput, number}} tokens，可纳输入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供输出）。故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
+      "piOllamaContextNearLimit": "上下文恐近其限，本机模型报模板之误。可先压缩上下文再试，或缩小单次工具所出，必要时另立任务，述继续所需。",
       "attachmentAccessDeniedTitle": "Cindy 不能读来源附件，讯未遣出。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
@@ -23945,6 +23955,17 @@
     "max": "至深",
     "ultra": "穷极",
     "persistent": "恒久"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "疾应浅思",
+      "medium": "速与思兼顾",
+      "high": "深思熟虑，宜于繁务",
+      "xhigh": "极意深研，宜于难题",
+      "max": "单 Agent 至深筹思，不自遣 Subagent 并作",
+      "ultra": "自遣 Subagent 并行分治，宜于繁复重务",
+      "persistent": "长时自进重务，不自遣 Subagent"
+    }
   },
   "scheduler": {
     "piModelSelection": {

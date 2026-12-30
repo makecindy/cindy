@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { checkWorktreeSparseProfileArg } from '@cindy/maker-shared/worktree-paths';
+import { resolveWorktreeSparseProfile } from '../worktree/sparseProfiles.js';
 
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import type { WorktreeBaseStaleInfo } from '../../shared/worktreeBaseRefresh.js';
@@ -74,7 +76,7 @@ async function resolvePreferredHandoffSource(
   }
 }
 
-type HandoffBaseRepoFailure = 'git-not-installed' | 'not-git-repo' | 'unregistered-worktree';
+type HandoffBaseRepoFailure = 'git-not-installed' | 'not-git-repo' | 'unregistered-worktree' | 'invalid-sparse-profile';
 
 export type PrepareHandoffWorktreeResult =
   | {
@@ -102,7 +104,7 @@ function isSamePathOrUnder(a: string, b: string): boolean {
   return na === nb || na.startsWith(nb + path.sep);
 }
 
-export async function resolveHandoffBaseRepo(
+async function findHandoffBaseRepo(
   deps: Pick<HandoffWorktreeDeps, 'getForSession' | 'listAll' | 'detectCwd'>,
   dispatcherSessionId: string | undefined,
   workingDir: string,
@@ -134,6 +136,21 @@ export async function resolveHandoffBaseRepo(
     reason: 'unregistered-worktree',
     message: `workingDir 位于一个未登记的 git worktree 内,无法定位 base repo: ${workingDir}`,
   };
+}
+
+export async function resolveHandoffBaseRepo(
+  deps: Parameters<typeof findHandoffBaseRepo>[0],
+  dispatcherSessionId: string | undefined,
+  workingDir: string,
+  sparseProfile?: string,
+) {
+  const result = await findHandoffBaseRepo(deps, dispatcherSessionId, workingDir);
+  if (result.baseRepo !== null && sparseProfile !== undefined) {
+    if (!await resolveWorktreeSparseProfile(result.baseRepo, sparseProfile)) {
+      return { baseRepo: null, reason: 'invalid-sparse-profile', message: 'Unknown or invalid sparse_profile. Check list_worktree_sparse_profiles for this repository.' } as const;
+    }
+  }
+  return result;
 }
 
 export function shouldRecycleHandoffWorktreeOnFailure(sessionCreated: boolean): boolean {
@@ -338,7 +355,7 @@ export async function prepareHandoffWorktree(
   const request = {
     sessionId, baseRepo, name, sourceBranch,
     ...(options?.onDemand ? { onDemand: true as const, agentKind: options.agentKind } : {}),
-    ...(options?.sparseProfile ? { sparseProfile: options.sparseProfile } : {}),
+    ...(options?.sparseProfile !== undefined ? { sparseProfile: options.sparseProfile } : {}),
     ...(staleBase ? { baseStale: staleBase } : {}),
   };
   const resp = createOpts
@@ -373,9 +390,12 @@ export async function prepareTaskWorktree(
     caller: { workingDir: string | null; status: string; source: string | null };
     repoDir?: string;
     baseRef?: string;
+    sparseProfile?: string;
   },
 ): Promise<PrepareTaskWorktreeResult> {
-  const { sessionId, caller, repoDir } = input;
+  const { sessionId, caller, repoDir, sparseProfile } = input;
+  const failure = checkWorktreeSparseProfileArg(sparseProfile, true);
+  if (failure) return failure;
   if (caller.status !== 'active') {
     return { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'Only an active task can create a worktree.' };
   }
@@ -383,9 +403,17 @@ export async function prepareTaskWorktree(
     return { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'Review tasks are read-only.' };
   }
   const existing = deps.getForSession(sessionId);
-  if (existing) return { ok: true, meta: existing, created: false };
+  if (existing && !sparseProfile) return { ok: true, meta: existing, created: false };
   if (repoDir !== undefined && !path.isAbsolute(repoDir)) {
     return { ok: false, errorCode: 'INVALID_ARGS', message: 'repo_dir must be an absolute path.' };
+  }
+  if (existing) {
+    const target = await resolveHandoffBaseRepo(deps, sessionId, repoDir ?? existing.baseRepo, sparseProfile);
+    if (target.baseRepo === null) return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: target.message };
+    if (existing.sparseProfile !== sparseProfile || path.relative(target.baseRepo, existing.baseRepo) !== '') {
+      return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: 'The existing worktree does not match the requested repository and sparse_profile.' };
+    }
+    return { ok: true, meta: existing, created: false };
   }
   let baseRef: string | undefined;
   if (input.baseRef !== undefined) {
@@ -403,7 +431,9 @@ export async function prepareTaskWorktree(
     { ...deps, createId: () => sessionId },
     undefined,
     directory,
-    baseRef ? { sourceRef: baseRef } : undefined,
+    baseRef || sparseProfile
+      ? { ...(baseRef ? { sourceRef: baseRef } : {}), ...(sparseProfile ? { sparseProfile } : {}) }
+      : undefined,
   );
   if (!prepared.ok) {
     return {

@@ -88,6 +88,7 @@ sources:
   - "apps/host/src/agent/wave4/taskWaitingCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/PendingTaskMoveChip.tsx"
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
@@ -302,7 +303,7 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 
 如果桌面端侧栏里有本机文件夹分组，但移动列表里找不到它，打开分组菜单，选 **将此文件夹添加为项目**。选中该文件夹并确认创建后，就能在移动列表中选到它。即使组内任务都已单独置顶，也可以这样添加。
 
-任务正在运行时，Cindy 会先问你怎么移：选 **这一轮结束后再移**，这一轮结束后任务会自动移过去，提示里的 **取消移动** 可以撤回；选 **立即停止并移走**，会先停止这一轮，再移动任务。
+任务正在运行时，Cindy 会先问你怎么移：选 **这一轮结束后再移**，对应对话顶栏会显示待移动标签，点其中的 **×**（**取消移动**）可以撤回，这一轮结束后任务会自动移过去；选 **立即停止并移走**，会先停止这一轮，再移动任务。
 
 ## 在另一台电脑继续任务
 
