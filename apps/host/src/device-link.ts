@@ -36,6 +36,7 @@ import {
   type InputDeliveryProjection,
   REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_LIST_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL,
+  MODEL_FAVORITES_CHANGED,
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, isSharedTaskPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   PLUGIN_SYNC_CHANNEL,
@@ -186,6 +187,7 @@ import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
 import { readAgentSparseProfiles } from '../../desktop/src/main/worktree/agentSparseProfiles.js';
 import { readMobileWorktreeBranches } from '../../desktop/src/main/device-link/mobileWorktreeBranches.js';
 import { createSharedTaskContextUsageGuard } from '../../desktop/src/main/maker-ipc/sharedTaskContextUsage.js';
+import { readRemoteTitle } from '../../desktop/src/main/localDb/remoteTitleCore.ts';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import { explicitPorts } from './agent/explicit-ports.js';
 import { listDir, mkdirP, statPath } from '../../desktop/src/main/fsBrowse/core.js';
@@ -219,6 +221,7 @@ import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
 import { DEVICE_LINK_PUSH, type DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
+import { detectCwdReply } from '../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import type { HostSessionAbort } from './agent/session-stop.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -466,6 +469,8 @@ export interface HostDeviceLinkPorts {
   subscribe(listener: (event: any) => void): () => void;
   availabilityPolicy?: ReturnType<typeof createAvailabilityPolicy>;
   disableShareAvailability(shareId: string): Promise<void>;
+  disableAgentNetPool?(shareId: string): Promise<void | 'retained'>;
+  assertAvailabilityWritable?(): void;
   createWebSocket?: ConstructorParameters<typeof DeviceLinkClient>[0]['createWebSocket'];
   sessionHandoff?: (isSelfDeviceId: (id: string) => boolean) =>
     Omit<Parameters<typeof registerSessionHandoffHandlers>[1], 'validate' | 'captureAccess'> &
@@ -553,7 +558,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const rejoinCommand = deps.unattended ? 'cindy-host unattended remote rejoin' : 'cindy-host remote rejoin';
   const serviceLoginHint = 'Disable the boot service before signing in again. Run cindy-host help unattended for instructions.';
   const loginHint = deps.unattended ? serviceLoginHint : 'Sign in with cindy-host login to register an independent Host device.';
-  const policy = deps.availabilityPolicy ?? createAvailabilityPolicy(deps.disableShareAvailability);
+  const policy = deps.availabilityPolicy ?? createAvailabilityPolicy(deps.disableShareAvailability, {
+    ...(deps.disableAgentNetPool ? { disableAgentNetPool: deps.disableAgentNetPool } : {}),
+    ...(deps.assertAvailabilityWritable ? { assertWritable: deps.assertAvailabilityWritable } : {}),
+  });
   const desktopOwnsSettings = deps.settingsAuthority === 'desktop';
   const settingsStore = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy, preserveUnreadable: desktopOwnsSettings,
     getRemoteControlAccount: deps.getRemoteControlAccount });
@@ -1096,7 +1104,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     try {
       const result = await worktrees.detect(requireString(body.cwd, 'cwd'));
       assertCurrent();
-      return result;
+      return detectCwdReply(result);
     } catch {
       throwIpcError('INTERNAL', 'Worktree directory probe failed');
     }
@@ -1969,7 +1977,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     return result;
   });
-  registry.register('local-db:sessions:patch-meta', async ([id, rawPatch]) => {
+  registry.register('local-db:sessions:patch-meta', async ([id, rawPatch, titleOptions]) => {
     assertCurrent();
     const sessionId = requireString(id, 'id');
     const raw = requireObject(rawPatch, 'patch');
@@ -2030,7 +2038,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (patch.title !== undefined && typeof patch.title !== 'string') {
       throwIpcError('INVALID_PARAMS', 'title must be a string');
     }
-    const update = () => call('/api/sessions/update', { sessionId, patch, ...(deleteTarget ? { deleteTarget } : {}) });
+    const remoteTitle = readRemoteTitle(patch, titleOptions);
+    const update = () => call('/api/sessions/update', { sessionId, patch, ...(deleteTarget ? { deleteTarget } : {}), ...(remoteTitle ? { remoteTitle } : {}) });
     if (patch.status !== 'deleted') return update();
     const caller = getDeviceLinkInvokeContext();
     if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId))
@@ -2640,6 +2649,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     subscriptionAccounts: deps.subscriptionAccounts,
     modelCatalog: deps.modelCatalog,
     modelFavorites: deps.modelFavorites,
+    onModelFavoritesChanged: () => {
+      deps.publish?.({
+        type: 'plugin_push',
+        channel: MODEL_FAVORITES_CHANGED,
+        payload: {},
+        ownerStamp: getActiveDataOwnerPushStamp(),
+      });
+    },
     composerPlugins: deps.composerPlugins,
     pluginList: deps.pluginList,
     answerPluginCall: deps.mcpApps?.answerPluginCall,
@@ -2865,7 +2882,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     } as WebSocket.ClientOptions)),
   };
   const agentNet = deps.agentNet ? createAgentNetNode({ ...deps.agentNet, current,
-    enabled: () => current() && settings.readDeviceLinkSettings().agentNetEnabled === true }) : null;
+    enabled: () => current() && deps.canRegister() && settings.readDeviceLinkSettings().agentNetEnabled === true }) : null;
   if (agentNet) agentNetActive = () => agentNet.active();
   const agentNetSharing = agentNet ? agentNetNodeSharingView(agentNet) : null;
   let canStartOnSession: (peer: string) => boolean = () => false;
@@ -3474,6 +3491,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
           emit(PROJECT_IMPORTS_CHANGED_CHANNEL, event.payload);
         }
+        if (event.channel === PR_REFS_CHANGED_CHANNEL && (event.payload as { pluginTaskPrOnly?: true } | null)?.pluginTaskPrOnly) break;
         if ((event.channel === PR_STATUS_CHANGED_CHANNEL || event.channel === PR_REFS_CHANGED_CHANNEL) && scope.ownerStamp
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
           emit(event.channel, event.payload);
@@ -3844,7 +3862,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     if (!value.remoteControlEnabled || !deps.canRegister()) {
       dispatch.dropAllControllers(client, 'toggle-off');
-      if (!setupWindows.size) client.stop();
+      if (!setupWindows.size) {
+        client.stop();
+        agentNet?.close();
+      }
       releaseAppsInBackground();
     } else {
       client.start();
@@ -4054,10 +4075,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
   }
 
+  const daemonRelayListeners = new Set<() => void>();
   const runtime = {
     relay: {
-      online: () => client.getStatus() === 'online',
-      onChanged: (listener: () => void) => client.onStatusChange(() => listener()),
+      online: () => (delegatedToDaemon ? daemonEdgeStatus?.connected === true : client.getStatus() === 'online'),
+      onChanged: (listener: () => void) => {
+        const offClient = client.onStatusChange(() => listener());
+        daemonRelayListeners.add(listener);
+        return () => {
+          offClient();
+          daemonRelayListeners.delete(listener);
+        };
+      },
     },
     settings: {
       inspectDeviceLinkSettings: settings.inspectDeviceLinkSettings,
@@ -4535,6 +4564,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     sameAccountCapabilities: () => dispatch.sameAccountCapabilities(),
     agentNetSharingNode: () => agentNetSharing,
+    resolveAgentNetPoolMember: async (check: () => void) => {
+      check();
+      assertCurrent();
+      if (!agentNet || closed) return null;
+      const live = agentNet.currentMember();
+      if (live) return live;
+      const resolved = await agentNet.member();
+      check();
+      assertCurrent();
+      return resolved;
+    },
     linkedShareBinding: () => agentNet && current() ? linkedShareBinding : null,
     sameAccountPresence: () => (current() ? sameAccountPresence : null),
     handleDaemonInboundLinkAccepted: (link: Parameters<typeof dispatch.noteDaemonInboundLinkAccepted>[0]) => {
@@ -4614,6 +4654,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         }
       }
     },
+    syncRegistrationState() {
+      sync();
+    },
     setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null }) {
       const previousConnectionIssue = effectiveConnectionIssue();
       const wasConnected = daemonEdgeStatus?.connected === true;
@@ -4633,6 +4676,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       publishHostDeviceLinkStatusChanged();
       publishHostDeviceLinkConnectionIssueIfChanged(previousConnectionIssue);
+      if (wasConnected !== edge.connected) {
+        for (const listener of [...daemonRelayListeners]) {
+          try { listener(); } catch { }
+        }
+      }
     },
     async buildRemoteDaemonEdgeConfig() {
       const renew = daemonEdgeStatus?.issue !== 'device-removed';

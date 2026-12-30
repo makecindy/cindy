@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "Cindy のバックグラウンドサービスに接続できません。このパソコンでサービスを起動してから Cindy を開いてください。",
     "HOST_BUSY": "Cindy のバックグラウンドサービスは起動中または処理中です。少し待ってから再試行し、応答がない場合は下のコードをサポートにお送りください。",
     "HANDOVER_PENDING": "プロファイルの引き継ぎが完了していません。同じか新しいバージョンの Cindy バックグラウンドサービスを起動して再開してください。旧版に戻したり、手動でファイルを削除したりしないでください。",
-    "ROUTINES_WAITING": "一部の仲間の旧ルーティンが自動化にまだ変換されていないため、Cindy はバックグラウンドサービスに切り替わっていません。ルーティンとデータは元のまま残っています。Cindy を開き直して、もう一度お試しください。このメッセージが再び表示される場合は、下記の仲間の名前をサポートチームに送ってください。"
+    "ROUTINES_WAITING": "一部の仲間の旧ルーティンが自動化にまだ変換されていないため、Cindy はバックグラウンドサービスに切り替わっていません。ルーティンとデータは元のまま残っています。Cindy を開き直して、もう一度お試しください。このメッセージが再び表示される場合は、下記の仲間の名前をサポートチームに送ってください。",
+    "WINDOW_DATA_COPY_FAILED": "元のウィンドウデータ（内蔵ブラウザのログイン、画面設定、下書き、ウィンドウ位置など）をコピーできませんでした。元のフォルダのデータはそのまま残っています。再試行するか、コピーせずに Cindy を開くことができます。",
+    "WINDOW_DATA_COPY_RETRY": "再試行",
+    "WINDOW_DATA_COPY_SKIP": "コピーせずに続行",
+    "WINDOW_DATA_COPY_CANCEL": "終了"
   },
   "antigravityVerification": {
     "title": "Google アカウントの確認",
@@ -12347,6 +12351,7 @@
         "server": "サーバーエラーです。後でもう一度お試しください。",
         "network": "接続できません。ネットワークと URL を確認してください。"
       },
+      "headersUnreadable": "保存されたヘッダーをこのデバイスで読み取れません。編集してヘッダーを再入力するか、このサーバーを削除してください。",
       "editAria": "編集",
       "deleteAria": "削除",
       "addCustom": {
@@ -12372,6 +12377,7 @@
         "tokenSaved": "保存済み",
         "tokenHelp": "認証に使用:Claude は Authorization: Bearer ヘッダーとして送信します。Codex は Bearer 認証のみ対応します。",
         "headers": "リクエストヘッダー(任意)",
+        "headersUnreadableHelp": "保存されたヘッダーをこのデバイスで読み取れません。新しいヘッダーを入力して保存すると上書き復元され、空のまま保存すると元の暗号化データが保持されます。",
         "headerNamePlaceholder": "ヘッダー名",
         "headerValuePlaceholder": "値",
         "addHeader": "ヘッダーを追加",
@@ -15266,6 +15272,47 @@
   "bots": {
     "rosterLoadFailed": "仲間一覧を読み込めませんでした",
     "rosterReload": "仲間を再読み込み",
+    "decisions": {
+      "waiting_other": "{{count}} 件があなたの判断待ち",
+      "allDone": "すべて決まりました",
+      "mainChat": "メインチャット",
+      "thisComputer": "このコンピューター",
+      "runsOn": "{{device}}で実行",
+      "recommended": "おすすめ",
+      "condition": "条件を追加できます",
+      "reply": "回答を入力",
+      "send": "送信",
+      "deny": "許可しない",
+      "allowOnce": "今回だけ許可",
+      "visual": "画像を見て選ぶ必要があります。",
+      "failed_other": "{{count}} 件でエラー",
+      "openTask": "タスクを開く",
+      "openMain": "メインチャットを開く",
+      "recovered": "復旧済み、または対応済み",
+      "problem": {
+        "interrupted": "途中で止まりました。",
+        "attention": "対応が必要です。",
+        "blocked": "行き詰まっていて、対応が必要です。",
+        "config": "設定が足りず、まだ作業できません。",
+        "signIn": "モデルのアカウントがサインアウトしているか、権限がありません。",
+        "quota": "モデルの利用枠を使い切りました。"
+      },
+      "openTopic": "元のトピックを見る",
+      "openToChoose": "画像を見て選ぶ",
+      "offline": "そのコンピューターはオフラインです。再接続後に対応してください。",
+      "elsewhere": "別の場所で対応済み",
+      "ended": "すでに終了したため、この回答は使われませんでした",
+      "allowed": "今回だけ許可しました",
+      "denied": "許可しませんでした",
+      "answered": "回答済み：{{answer}}",
+      "unconfirmed": "届いたかまだ確認できていません。元のトピックで結果を確認してください。",
+      "retry": "届きませんでした。もう一度押せます。",
+      "open": {
+        "complex": "元のトピックで対応してください。",
+        "long": "内容が長いため、元のトピックで全文を確認してから決めてください。",
+        "unavailable": "内容を読み込めません。元のトピックで確認してください。"
+      }
+    },
     "avatarStatus": {
       "awaiting": "確認待ち",
       "error": "要確認",
@@ -19512,6 +19559,15 @@
       "progressCheckout": "チェックアウト中",
       "progressRefreshingIndex": "インデックスを更新中"
     },
+    "repositoryTrust": {
+      "title": "この git リポジトリを信頼しますか？",
+      "description": "このフォルダは、別のシステムアカウントが所有する git リポジトリの中にあります。管理者が作成したフォルダや、外付けドライブ、ネットワークドライブ上のフォルダではよくあることです。",
+      "effect": "信頼すると、リポジトリ内の設定によってこのコンピュータでプログラムが実行されることがあります。この選択は git のグローバル設定に保存され、ターミナルやほかのツールもこのリポジトリを信頼するようになります。入手元がわかるリポジトリだけを信頼してください。",
+      "declineHint": "信頼しない場合も、git 機能のない通常のフォルダとして使えます。",
+      "confirm": "リポジトリを信頼",
+      "decline": "信頼しない",
+      "failed": "選択を保存できませんでした。通常のフォルダとして開きます。"
+    },
     "worktree": {
       "detecting": "環境を検出中…",
       "detectFailed": "環境の検出に失敗しました。worktree は現在使用できません",
@@ -19747,6 +19803,7 @@
       "credentialSwitchDeferred": "モデルプロバイダーを切り替えました。現在のタスク終了後に有効になります。",
       "effortRuntimeDirty": "推論強度を更新しています。少し待ってからもう一度送信してください。",
       "steerNotSent": "送信されていません。現在は割り込みできません。下書きは保持されています。",
+      "clearNotDelivered": "クリアされませんでした。もう一度 /clear を実行してください。",
       "credentialSwitchApplied": "モデルプロバイダーの切り替えが有効になりました。",
       "credentialSwitchFailed": "モデルプロバイダーの切り替えに失敗しました。モデルを選び直してください。",
       "credentialSwitchKeptSettings": "切り替えは完了しませんでした。タスクは引き続き元の設定を使用します。",
@@ -21148,6 +21205,7 @@
       "openModelFailed": "モデルを開けませんでした",
       "modelLoading": "3D モデルを読み込み中…",
       "modelLoadFailed": "3D モデルを読み込めませんでした",
+      "modelRemoteOnly": "3D モデルを回転して見られるのは、現在タスクがあるコンピューターだけです。",
       "videoCopied": "動画をコピーしました",
       "copyVideo": "動画をコピー",
       "revealVideo": "動画のフォルダを開く",
@@ -21157,6 +21215,11 @@
       "audioDescriptionCopied": "説明をコピーしました",
       "revealAudio": "音声のフォルダを開く",
       "audioUnavailable": "音声が利用できません",
+      "audioLoading": "音声を読み込み中。クリックでキャンセル",
+      "audioSlow": "通信が遅くなっています。読み込みを続けています…",
+      "audioUnreachable": "タスクがあるコンピューターに接続できません。オンラインになってから再試行してください。",
+      "audioMissing": "この音声ファイルは、タスクがあるコンピューターにもうありません。",
+      "audioLoadFailed": "音声を読み込めませんでした。",
       "audioUntitled": "無題",
       "soundEffectUntitled": "無題の効果音",
       "revealSoundEffect": "効果音のフォルダを開く"
@@ -26490,7 +26553,7 @@
       "title": {
         "permissionDenied": "worktree ディレクトリにアクセスできません",
         "gitCryptLocked": "git-crypt リポジトリがロック解除されていません",
-        "dubiousOwnership": "git リポジトリの所有権が疑わしい",
+        "dubiousOwnership": "この git リポジトリは別のシステムアカウントが所有しています",
         "lfsError": "git-lfs の同期に失敗しました",
         "notAGitRepo": "現在のディレクトリは git リポジトリではありません",
         "gitNotInstalled": "git が検出されません",
@@ -26499,7 +26562,7 @@
       "hint": {
         "permissionDenied": "ディレクトリの権限を確認するか、別の作業ディレクトリで再試行してください。",
         "gitCryptLocked": "ターミナルで `git-crypt unlock` を実行してから再試行してください。",
-        "dubiousOwnership": "safe.directory の自動追加を試みましたが失敗しました。git のグローバル設定を手動で確認してください。",
+        "dubiousOwnership": "リポジトリがあるコンピュータで Cindy を開き、このフォルダを選び直して信頼することを確認してください。",
         "lfsError": "git-lfs がインストールされ、リモートにアクセスできることを確認するか、`git lfs pull` を実行してください。",
         "notAGitRepo": "作業ディレクトリを git リポジトリのルートに切り替えてください。",
         "gitNotInstalled": "git をインストールし、システム PATH に含めてください。",

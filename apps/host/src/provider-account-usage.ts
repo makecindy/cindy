@@ -27,7 +27,7 @@ export async function readHostProviderAccountUsage(
   const current = () => profileCurrent() && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
   if (!current() || !getActiveAppSession().dataOwnerId) return unavailable;
   const pools = new Map<string, Promise<SubscriptionPoolView>>();
-  const readPool = (id: string) => readDefaultSubscriptionPoolView(id, { claudeRead: 'known' });
+  const readPool = (id: string) => readDefaultSubscriptionPoolView(id, { accountRead: 'known' });
   const collected = await collectMenubarInputs({
     nowMs: Date.now(), now: Date.now, onError: recordQuotaFailure,
     listProviders: async () => {

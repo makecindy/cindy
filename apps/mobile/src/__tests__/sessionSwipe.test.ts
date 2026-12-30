@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { endRemoteAccess } from '@cindy/maker-shared/remote-access-scope';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import {
   buildSessionActionMenu,
@@ -230,6 +231,18 @@ describe('createSessionWriteQueue', () => {
     await expect(pA).resolves.toBeNull();
     await expect(pB).resolves.toBe('ok');
     expect(sent).toEqual(['pin', 'unpin']);
+    expect(sendPin).toHaveBeenCalledTimes(1);
+  });
+
+  it('旧笔退避中先被取代、再撤权 → 仍按让位收场,不冒旧失败', async () => {
+    const guard = createLatestWriteGuard();
+    const pin = guard.begin('s1', ['pinnedAt']);
+    const sendPin = vi.fn().mockRejectedValue(Object.assign(new Error('not connected'), { code: 'NOT_CONNECTED' }));
+    const superseded = retryPatchWhileLatest(pin.isLatest, sendPin);
+    await vi.waitFor(() => expect(sendPin).toHaveBeenCalledTimes(1));
+    guard.begin('s1', ['pinnedAt']);
+    endRemoteAccess('device-a');
+    await expect(superseded).resolves.toBeNull();
     expect(sendPin).toHaveBeenCalledTimes(1);
   });
 

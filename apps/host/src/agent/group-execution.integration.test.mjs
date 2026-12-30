@@ -836,7 +836,7 @@ async function outboxFixture(t, afterService, options = {}) {
   });
   let runtime = createRuntime();
   const command = findHostIpcEntry('maker:bot-group:outbox-command');
-  const send = findHostIpcEntry('maker:bot-group:send');
+  const send = findHostIpcEntry(options.pluginCard ? 'maker:bot-group:send:v2' : 'maker:bot-group:send');
   const entries = [findHostIpcEntry('maker:bot-group:outbox'), command, send];
   const proxy = await groupIpcProxy(t, f, entries, Object.fromEntries(entries.map(({ channel }) => [channel,
     (args, ctx) => makerBotGroupOutboxIpcBindings(runtime)[channel](args, ctx)])));
@@ -844,7 +844,8 @@ async function outboxFixture(t, afterService, options = {}) {
   const windowAbort = new AbortController();
   let document = { id: 'window-1', signal: windowAbort.signal };
   const cmd = (action, fields, caller = document) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], caller);
-  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: 'Fixture', mentions: { all: false, botIds: [] },
+  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: options.pluginCard ? '' : 'Fixture', mentions: { all: false, botIds: [] },
+    ...(options.pluginCard ? { pluginCard: options.pluginCard } : {}),
     ...(options.conversationKind ? { conversationKind: options.conversationKind } : {}),
     ...(options.division ? { division: true } : {}) };
   async function submit(input, enqueueOperationId, createdAt, files = []) {
@@ -891,6 +892,16 @@ async function outboxFixture(t, afterService, options = {}) {
     }),
   };
 }
+
+test('outbox delivers a standalone plugin card through the Host proxy and group service', async t => {
+  const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+    data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' };
+  const h = await outboxFixture(t, undefined, { pluginCard });
+  assert.equal((await h.send()).ok, true);
+  const posts = h.f.requests.filter(req => req.method === 'POST' && req.body?.operationId === 'outbox-live-message');
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body.content, [pluginCard]);
+});
 
 test('outbox dispatch uses the real group service and fences the last hop', async t => {
   for (const scenario of ['normal', 'hold', 'hold cycle', 'owner switch', 'lost receipt', 'lost receipt while held']) {

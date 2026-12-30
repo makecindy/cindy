@@ -70,6 +70,17 @@ describe('botGroupWorkDir', () => {
     expect(await misdetected.prepare({ groupId: 'g1', projectDir: project })).toMatchObject({ ok: false });
   });
 
+  it('reports why an untrusted repository cannot be used instead of working in place', async () => {
+    const project = path.join(root, 'site');
+    await mkdir(project);
+    const prepareWorktree = vi.fn(async () => ({ ok: false as const, message: 'confirm on that computer' }));
+    const untrusted = create({
+      detectRepo: async () => ({ gitInstalled: true, isGitRepo: false, dubiousOwnership: true as const }), prepareWorktree,
+    });
+    expect(await untrusted.prepare({ groupId: 'g1', projectDir: project }))
+      .toEqual({ ok: false, message: 'confirm on that computer' });
+  });
+
   it('lists files a step created or changed, skipping dependency folders', async () => {
     const workDir = create();
     const dir = path.join(root, 'work');

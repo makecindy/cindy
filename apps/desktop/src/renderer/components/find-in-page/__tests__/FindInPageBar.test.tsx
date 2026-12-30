@@ -103,6 +103,83 @@ describe('FindInPageBar', () => {
     document.removeEventListener('keydown', previewEscape);
   });
 
+
+  it.each(['previous', 'next', 'close'])(
+    'closes ordinary page search on Escape with the %s button focused',
+    async (button) => {
+      const page = document.createElement('main');
+      page.textContent = 'apple apple';
+      const input = await openFindBar(page);
+      fireEvent.change(input, { target: { value: 'apple' } });
+      const target = screen.getByRole('button', { name: 'findInPage.' + button });
+      target.focus();
+      expect(document.activeElement).toBe(target);
+      fireEvent.keyDown(target, { key: 'Escape' });
+      expect(screen.queryByRole('searchbox')).toBeNull();
+    },
+  );
+
+  it('leaves Escape available to composition, a covering lightbox and targets outside the ordinary bar', async () => {
+    const page = document.createElement('main');
+    page.textContent = 'apple apple';
+    const input = await openFindBar(page);
+    fireEvent.change(input, { target: { value: 'apple' } });
+    const next = screen.getByRole('button', { name: 'findInPage.next' });
+    next.focus();
+    expect(fireEvent.keyDown(next, { key: 'Escape', isComposing: true, keyCode: 229 })).toBe(true);
+    expect(screen.getByRole('searchbox')).toBe(input);
+    expect(fireEvent.keyDown(page, { key: 'Escape' })).toBe(true);
+    expect(screen.getByRole('searchbox')).toBe(input);
+
+    const overlay = document.createElement('section');
+    overlay.dataset.lightboxLayer = '';
+    document.body.append(overlay);
+    expect(fireEvent.keyDown(next, { key: 'Escape' })).toBe(true);
+    expect(screen.getByRole('searchbox')).toBe(input);
+    overlay.remove();
+  });
+
+  it('lets the preview exit fullscreen before closing its search bar', async () => {
+    const page = document.createElement('main');
+    const preview = document.createElement('section');
+    preview.dataset.textLightboxCard = '';
+    preview.dataset.textLightboxSearchHost = '';
+    const content = document.createElement('article');
+    content.dataset.textLightboxSearchRoot = '';
+    content.textContent = 'apple apple';
+    preview.append(content);
+    page.append(preview);
+
+    let fullscreen: Element | null = null;
+    Object.defineProperty(document, 'fullscreenElement', {
+      configurable: true, get: () => fullscreen,
+    });
+    const exitFullscreen = vi.fn(async () => {
+      fullscreen = null;
+      fireEvent(document, new Event('fullscreenchange'));
+    });
+    Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exitFullscreen });
+    try {
+      const input = await openFindBar(page);
+      fireEvent.change(input, { target: { value: 'apple' } });
+      const next = screen.getByRole('button', { name: 'findInPage.next' });
+      next.focus();
+
+      fullscreen = content;
+      fireEvent(document, new Event('fullscreenchange'));
+      fireEvent.keyDown(next, { key: 'Escape' });
+      expect(exitFullscreen).toHaveBeenCalledOnce();
+      expect(screen.getByRole('searchbox')).toBe(input);
+      fireEvent.keyUp(next, { key: 'Escape' });
+      fireEvent.keyDown(next, { key: 'Escape' });
+      expect(screen.queryByRole('searchbox')).toBeNull();
+      expect(exitFullscreen).toHaveBeenCalledOnce();
+    } finally {
+      Reflect.deleteProperty(document, 'fullscreenElement');
+      Reflect.deleteProperty(document, 'exitFullscreen');
+    }
+  });
+
   it('retargets an already open search when a preview opens and clears it on dismissal', async () => {
     const page = document.createElement('main');
     page.textContent = 'background apple';

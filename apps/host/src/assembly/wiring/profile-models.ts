@@ -15,6 +15,8 @@ import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { hostCindyCodexHome, scanHostLocalCli } from '../../agent/local-cli-scan.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { readDefaultSubscriptionPoolUsage } from '../../device-link-usage-plugins.js';
+import { hostOutbound } from '../../outbound.mjs';
+import { createHostProviderMediaSources } from '../provider-media.js';
 import { hostClaudeOAuthPorts } from '../../ipc-bindings/maker-provider-auth.js';
 import { readHostProviderAccountUsage } from '../../provider-account-usage.js';
 import { resolveHostRegion } from '../../profile-path.mjs';
@@ -94,6 +96,11 @@ export function wireProfileModels(ports: ProfileModelsServices) {
       }
     },
     refresh: async () => { await ports.byokProjection?.refreshMedia(); },
+    sources: createHostProviderMediaSources({
+      providerConfig: () => ports.providerConfig,
+      gateway: () => ports.currentGateway(),
+      outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
+    }),
   });
   bindHostPriceProviders(() => ports.agentGraph?.modelContext.getSelectableCatalog().providers);
   return {

@@ -119,7 +119,7 @@ if (scenario === 'open-url') {
   const startup = require(versionEntry);
   boundaries['@cindy/maker-core/handover-gate'] = { isHostProfileAdopted: () => true };
   boundaries['./host-cutover-launch.js'] = { attachAdoptedDesktop: noop, cutoverScope: noop };
-  boundaries['./attachedClientDataCore.js'] = { prepareAttachedClientDataDir: () => null };
+  boundaries['./attachedClientDataCore.js'] = { prepareAttachedClientDataDir: () => null, resolveAttachedClientDataPlan: () => null };
   boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => {
     await new Promise(resolve => setImmediate(resolve));
     events.emit('open-url', { preventDefault: noop }, 'cindy://session/task-1?device=desktop&message=m%202');

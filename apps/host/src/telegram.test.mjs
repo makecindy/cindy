@@ -732,7 +732,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   await until(telegramGroupReply, readTestLog);
   assert.match(telegramGroupReply(), /Telegram history proof/);
   assert.match(telegramGroupReply(), /cindy_telegram_bot/);
-  assert.doesNotMatch(telegramGroupReply(), /cindy_group_history/);
+  assert.match(telegramGroupReply(), /cindy_group_history/);
 
   conflict = true;
   await until(async () => (await cli(['list'])).status.kind === 'conflict');
@@ -834,7 +834,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     const groupCompletion = await finish('official-hook-group-turn');
     assert.equal(groupCompletion.payload.status, 'ok', JSON.stringify(groupCompletion));
     assert.match(groupCompletion.payload.finalText, /Official Telegram history proof/);
-    assert.doesNotMatch(groupCompletion.payload.finalText, /cindy_group_history/);
+    assert.match(groupCompletion.payload.finalText, /cindy_group_history/);
 
     assert.equal((await officialCli('offline')).status, 'disabled');
     assert.equal(isBound(row.id, row), false);
@@ -893,7 +893,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     const firstReply = () => feishuDelivered.find(value => value.includes('Fixture reply for') && value.includes('Lark first'));
     await until(() => firstReply(), readTestLog);
     assert.match(firstReply(), /\[渠道说明\].*oc_feishu_owner/);
-    assert.doesNotMatch(firstReply(), /cindy_feishu_bot/);
+    assert.match(firstReply(), /cindy_feishu_bot/);
     const feishuSessions = opened.db.prepare("SELECT id, working_dir FROM sessions WHERE source = 'feishu'").all();
     assert.equal(feishuSessions.length, 1);
     assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_0000000000000003'));
@@ -934,7 +934,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       value.includes('Fixture reply for') && value.includes('Lark group turn'));
     await until(larkGroupReply, readTestLog);
     assert.match(larkGroupReply(), /Lark history proof/);
-    assert.doesNotMatch(larkGroupReply(), /cindy_group_history|cindy_feishu_bot/);
+    assert.match(larkGroupReply(), /cindy_feishu_bot/);
 
     await shutdownRuntime();
     const connections = feishuConnected;
@@ -1460,9 +1460,15 @@ test('local Telegram management validates, receives, resumes and removes the enc
       t.after(() => session.emit({ type: 'done', data: {} }));
       const current = () => getCurrentDbClientSnapshot() === dbScope;
       const confirmations = createHostConfirmations({ current });
+      let blocked = '';
       const tools = createHostToolService({ profileDir: profile, ownerId, current, confirmations,
         owner: getActiveDataOwnerPushStamp, getGhost: () => null, t: key => key, getSession: maker.getSession,
         hasFeishuConnection: telegram.hasFeishuConnection,
+        imChannels: {
+          holdGeneration: () => queue.profileHoldGeneration(), getInputState: id => queue.taskActionInput(id),
+          isActiveInputAccountScoped: id => queue.isActiveInputAccountScoped(id),
+          isSharedGuestTurnActive: () => blocked === 'guest turn', isSessionSharedTaskActive: () => blocked === 'shared task',
+        },
       });
       t.after(() => { tools.close(); confirmations.close(); });
       const context = { sessionId: session.id, sessionInstanceId: session.instanceId, agentKind: session.agentKind,
@@ -1475,11 +1481,18 @@ test('local Telegram management validates, receives, resumes and removes the enc
       t.after(async () => { await mcp.close(); await instance.close(); });
       await Promise.all([mcp.connect(clientWire), instance.connect(serverWire)]);
       stage = 'creating the card';
-      const result = await mcp.callTool({ name: 'interactive_card', arguments: {
+      const createCard = () => mcp.callTool({ name: 'interactive_card', arguments: {
         op: 'create', operationId: 'create-card', card: { forms: [{ name: 'details', fields: [{ name: 'name', label: 'Name', type: 'input', required: true }] }],
           actions: [{ name: 'save', form: 'details', mode: 'once', label: 'Save' }] },
       } });
-      const frame = feishuFrames.find(f => f.type === 'feishu.card.request' && f.payload.requestId === requestId);
+      const cardFrame = () => feishuFrames.find(f => f.type === 'feishu.card.request' && f.payload.requestId === requestId);
+      for (blocked of ['guest turn', 'shared task']) {
+        assert.equal(JSON.parse((await createCard()).content[0].text).errorCode, 'CARD_SCOPE_UNAVAILABLE', blocked);
+        assert.equal(cardFrame(), undefined);
+      }
+      blocked = '';
+      const result = await createCard();
+      const frame = cardFrame();
       assert.ok(frame, JSON.stringify(result.content));
       assert.deepEqual(JSON.parse(result.content[0].text), { ok: true, data: { cardId: frame.payload.cardId, revision: 1 } });
       stage = 'finishing the card turn';

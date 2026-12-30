@@ -52,7 +52,7 @@ import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/co
 import type { ProviderSecretStore } from '../../../desktop/src/main/secrets/providerSecretStore.js';
 import { createCodexAccountAuth } from '../../../desktop/src/main/maker-host/codex-account-auth.js';
 import { bindHostCodexUsageHolds } from './codexAccountUsageCore.js';
-import { createHostClaudeAccounts } from '../assembly/claude-accounts.js';
+import { createHostSubscriptionAccounts } from '../assembly/subscription-accounts.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { createHostPiGoogleAiUltra } from '../assembly/pi-google-ai-ultra.js';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../desktop/src/shared/piGoogleAiUltra.js';
@@ -74,7 +74,7 @@ export function isProviderProjectionBoundaryError(error: unknown): boolean {
 
 export function createHostCodexAccounts(
   options: { profileDir: string; getCodexBinary?(): string | null; publish?(channel: string, payload: unknown): void },
-  scope: { owner: string; check(): void; closed(): boolean },
+  scope: { owner: string; check(): void; closed(): boolean; loginChanged?(providerId: string): void },
 ) {
   return createCodexAccountAuth({
     getUserDataDir: () => { scope.check(); return options.profileDir; },
@@ -83,7 +83,9 @@ export function createHostCodexAccounts(
       provider.id === id && provider.source === 'user' && provider.auth.native === 'codex'); },
     accountHome: id => { scope.check(); return id === 'openai' ? path.join(options.profileDir, 'codex-home') : undefined; },
     broadcastCodexAccountAuthReady: providerId => {
-      if (!scope.closed() && activeOwnerScopeKey() === scope.owner && !isAppSessionBoundaryPending()) options.publish?.('usage:codex-account-auth-ready', { providerId });
+      if (scope.closed() || activeOwnerScopeKey() !== scope.owner || isAppSessionBoundaryPending()) return;
+      scope.loginChanged?.(providerId);
+      options.publish?.('usage:codex-account-auth-ready', { providerId });
     },
     broadcastCodexAccountAuthStarted: providerId => {
       scope.check(); options.publish?.('usage:codex-account-auth-started', { providerId });
@@ -159,19 +161,28 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     remove: (id, guard) => (id === 'xai' ? builtinStore.remove(id).success : oauthStorage.remove(id, guard)),
   };
   const grok = createHeldGrokLogins({ ...heldLogins, storage: grokStorage });
-  const claudeNative = createClaudeNativeCli({
+  const claudeCli = createClaudeNativeCli({
     binaryPath: () => { check(); return options.getClaudeBinary?.() ?? null; },
     resolveOutboundProxy: resolveHostOutboundProxy,
     readStatus: holdClaudeStatusProbe(readClaudeCliLoginStatusBySpawn, () => options.isProfileHeld?.() === true),
   });
-  const codexAccounts = createHostCodexAccounts(options, { owner, check, closed: () => closed });
-  const claudeAccounts = createHostClaudeAccounts({
+  const claudeNative: typeof claudeCli = { ...claudeCli, async runClaudeCliLogin(...args) {
+    const result = await claudeCli.runClaudeCliLogin(...args);
+    if (result.ok) subscriptionAccounts.loginChanged('anthropic');
+    return result;
+  } };
+  const codexAccounts = createHostCodexAccounts(options, { owner, check, closed: () => closed, loginChanged: id => subscriptionAccounts.loginChanged(id, id !== 'openai') });
+  const subscriptionAccounts = createHostSubscriptionAccounts({
     claude: claudeNative, held: profileHeld, holdGeneration,
+    codexHome: () => path.join(options.profileDir, 'codex-home'),
+    legacyCodexProvider: id => codexAccounts.codexAccountState(id),
+    outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
     assertWritable: () => { check(); refuseWhenHeld(); },
-    changed: () => {
+    remoteInvocationAllowed: id => options.getRemoteProviderInvocationEnabled?.(id) === true,
+    changed: providerId => {
       if (!isCurrent()) return;
-      options.publish?.(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId: 'anthropic' });
-      options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: 'anthropic' });
+      options.publish?.(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId });
+      options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId });
     },
   });
   const piGoogleAiUltra = createHostPiGoogleAiUltra({
@@ -280,7 +291,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     return value === null ? null : parseCustomProviderHeaders(value);
   };
   const readClaudeConnection = async (readOnly: () => boolean): Promise<boolean> => {
-    if (readPool('anthropic')) return claudeAccounts.connected('anthropic') ?? hasClaudeNativeLoginReadOnly();
+    if (readPool('anthropic')) return subscriptionAccounts.connected('anthropic') ?? hasClaudeNativeLoginReadOnly();
     if (readOnly()) return hasClaudeNativeLoginReadOnly();
     if (!isNativeProviderAuthBound('anthropic') && isNativeProviderAuthRevoked('anthropic')) return false;
     await claudeNative.readClaudeCliLoginStatus({ maxAgeMs: 30_000, staleWhileRevalidate: peekClaudeCliLoginStatus() !== null })
@@ -320,14 +331,14 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         },
       };
     },
-    recipeSecretIo: holdRecipeSecrets(oauthStorage, () => options.isProfileHeld?.() === true), codexAccounts, claudeNative, claudeAccounts, cancelLogins,
+    recipeSecretIo: holdRecipeSecrets(oauthStorage, () => options.isProfileHeld?.() === true), codexAccounts, claudeNative, subscriptionAccounts, cancelLogins,
     async publicViewsReadOnly(gatewayConnected = false) {
       return api.publicViews(gatewayConnected, { readOnly: true });
     },
     currentViews: () => api.publicViews(options.gatewayConnected?.() ?? false),
     async close() {
       closed = true;
-      await Promise.all([claudeAccounts.close(), cancelLogins()]);
+      await Promise.all([subscriptionAccounts.close(), cancelLogins()]);
     },
     remoteBridgeToken() {
       const physical = key(REMOTE_MCP_BRIDGE_TOKEN_STORAGE_KEY);
@@ -373,7 +384,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
           log.warn(`provider connection read failed for ${label}`, { error: String(error) }); return fallback;
         }
       };
-      if (!readOnly()) await claudeAccounts.warm();
+      if (!readOnly()) await subscriptionAccounts.warm();
       const service = createProviderService({
         getCatalog: () => piGoogleAiUltra.projectCatalog(getActiveCatalog()),
         projectProvider: provider => {
@@ -388,6 +399,8 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
           xd: () => gatewayConnected,
           anthropic: () => safeReadAsync('anthropic', () => readClaudeConnection(readOnly), false),
           openai: () => safeReadAsync('openai', async () => {
+            const pooled = readPool('openai') ? subscriptionAccounts.connected('openai') : undefined;
+            if (pooled !== undefined) return pooled;
             const state = await readCodexLocalAuthState(path.join(options.profileDir, 'codex-home'));
             const bound = isNativeProviderAuthBound('openai', { repair: !readOnly() });
             return bound && state.authenticated && state.authSource === 'oauth';
@@ -398,8 +411,8 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         genericOAuthConnected: id => safeRead('generic OAuth', () => id === PI_GOOGLE_AI_ULTRA_PROVIDER
           ? piGoogleAiUltra.connected(readOnly()) : oauth.hasGenericOAuthLogin(storedCustomProviderId(id)), false),
         codexAccountConnected: id => safeRead('Codex account', () => codexAccounts.codexAccountState(id).authenticated, false),
-        subscriptionPoolConnected: id => claudeAccounts.connected(id) ?? false,
-        subscriptionReadUnavailable: claudeAccounts.unreadable,
+        subscriptionPoolConnected: id => subscriptionAccounts.connected(id) ?? false,
+        subscriptionReadUnavailable: subscriptionAccounts.unreadable,
         subscriptionAccountConnected: id => safeRead('subscription account', () => getActiveCatalog().providers.find(p => p.id === id)?.auth.native === 'xai'
           && hasGrokLogin(id), false),
         builtinApiKeyConnected: id => safeRead('built-in key', () => isBuiltinApiKeyProviderId(id) && Boolean(builtinStore.get(id)?.trim()), false),
