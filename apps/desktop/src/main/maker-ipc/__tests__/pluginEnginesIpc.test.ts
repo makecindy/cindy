@@ -386,6 +386,33 @@ describe('plugin engines with the settings from Settings → Model providers', (
     ]);
   });
 
+  it('lists the custom provider route alongside the same engine’s subscription catalog', () => {
+    const key = 'antigravity:agy';
+    register([dsh({
+      key, ghostId: 'antigravity', harnessId: 'agy', name: 'Google Gemini',
+      hostModelRouting: { protocols: ['google-generative-ai'] },
+    })]);
+    const provider = {
+      id: 'custom-gemini', name: 'Custom Gemini', source: 'user', connected: true, agents: ['pi'],
+      routing: { pi: { upstream: 'https://fixture.invalid', wireProtocol: 'google-generative-ai', authStrategy: 'api-key-header' } },
+      models: { pi: ['neon', 'hidden'].map(id => ({
+        id, name: id, status: 'active', piApi: 'google-generative-ai', contextWindow: 128000,
+      })) },
+    } as const;
+    const engines = pluginEngineDescriptors();
+    expect(engines.map(engine => engine.providerId)).toEqual([`acp-plugin:${key}`]);
+    expect(pluginEngineDescriptors(undefined, {
+      providers: [{ ...provider, agents: ['pi'] }],
+      visibilityOverride: (_agent, _providerId, modelId) => modelId === 'hidden' ? false : undefined,
+    })).toEqual([
+      ...engines,
+      expect.objectContaining({
+        providerId: `acp-plugin:${key}@custom-gemini`,
+        models: [expect.objectContaining({ id: 'neon' })],
+      }),
+    ]);
+  });
+
   it('keeps the default unavailable when all listed models are turned off', async () => {
     const ipc = register([dsh({ hostModelRouting: { protocols: ['openai-responses'] }, hostModelRoutingDeclared: true })]);
     await ipc.set({ key: KEY, models: { ids: ['deepseek-v4', 'deepseek-lite'], disabled: true } });
