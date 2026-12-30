@@ -12769,6 +12769,212 @@ describe('webhook dispatch when run records cannot be written', () => {
     await expect(h.scheduler.runNow(schedule.id)).rejects.toThrow('database is locked');
   });
 
+  async function dispatchFailure(failure: unknown, stage: 'write' | 'reschedule' | 'delete-run') {
+    const warn = vi.fn();
+    let reschedule = false;
+    const h = makeHarness({
+      logger: { warn },
+      runnerImpl: async () => {
+        reschedule = true;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (stage === 'reschedule' && reschedule) {
+        reschedule = false;
+        throw failure;
+      }
+      if (stage !== 'reschedule' && !expected && patch && 'lastFiredAt' in patch) {
+        throw stage === 'write' ? failure : busy();
+      }
+      return update(id, patch, expected);
+    };
+    if (stage === 'delete-run') vi.spyOn(h.storage, 'deleteRun').mockRejectedValueOnce(failure);
+    const result = await h.scheduler.dispatchEvent(schedule.id, {
+      kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+    });
+    expect(result.deferred).toBe(true);
+    const message = stage === 'write'
+      ? 'webhook run not started, deferred'
+      : stage === 'reschedule'
+        ? 'webhook run deferred, reschedule not saved'
+        : 'webhook run not started, deferred cleanup failed';
+    const calls = warn.mock.calls.filter(([text]) => text === message);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toMatchObject({ scheduleId: schedule.id, runId: result.runId, stage });
+    return (calls[0]![1] as { error: string }).error;
+  }
+
+  it('logs a controlled error chain when a deferred webhook reschedule cannot be written', async () => {
+    const cause = Object.assign(new Error('Authorization: Bearer CHAIN_SECRET_28798'), { code: 'ENOSPC', errno: 28 });
+    const failure = Object.assign(new Error('prompt marker'), { code: 'SQLITE_BUSY', errno: 5, cause });
+    const summary = await dispatchFailure(failure, 'reschedule');
+    expect(summary).toContain('Error(code=SQLITE_BUSY, errno=5)');
+    expect(summary).toContain(' <- Error(code=ENOSPC, errno=28)');
+    expect(summary).not.toContain('CHAIN_SECRET_28798');
+    expect(summary).not.toContain('prompt marker');
+    expect(summary.length).toBeLessThanOrEqual(1024);
+  });
+
+  it('logs controlled chains for a fire record failure and its cleanup failure', async () => {
+    const updateFailure = Object.assign(new Error('database is locked'), {
+      code: 'SQLITE_BUSY',
+      errno: 5,
+      cause: Object.assign(new Error('disk full'), { code: 'ENOSPC', errno: 28 }),
+    });
+    const writeSummary = await dispatchFailure(updateFailure, 'write');
+    expect(writeSummary).toContain('Error(code=SQLITE_BUSY, errno=5)');
+    expect(writeSummary).toContain(' <- Error(code=ENOSPC, errno=28)');
+    const cleanupFailure = Object.assign(new Error('cannot delete'), { code: 'SQLITE_IOERR_DELETE', errno: 10 });
+    const cleanupSummary = await dispatchFailure(cleanupFailure, 'delete-run');
+    expect(cleanupSummary).toContain('Error(code=SQLITE_IOERR_DELETE, errno=10)');
+  });
+
+  it('logs both independent failures once and still returns deferred when cleanup also fails', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const updateFailure = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+    const cleanupFailure = Object.assign(new Error('cannot delete'), { code: 'SQLITE_IOERR_DELETE', errno: 10 });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (!expected && patch && 'lastFiredAt' in patch) throw updateFailure;
+      return update(id, patch, expected);
+    };
+    vi.spyOn(h.storage, 'deleteRun').mockRejectedValueOnce(cleanupFailure);
+    const result = await h.scheduler.dispatchEvent(schedule.id, {
+      kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+    });
+
+    expect(result.deferred).toBe(true);
+    expect(h.storage.runs.size).toBe(1);
+    const writeCalls = warn.mock.calls.filter(([message]) => message === 'webhook run not started, deferred');
+    const cleanupCalls = warn.mock.calls.filter(([message]) => message === 'webhook run not started, deferred cleanup failed');
+    expect(writeCalls).toHaveLength(1);
+    expect(cleanupCalls).toHaveLength(1);
+    expect(writeCalls[0]![1]).toMatchObject({ scheduleId: schedule.id, runId: result.runId, stage: 'write' });
+    expect(cleanupCalls[0]![1]).toMatchObject({ scheduleId: schedule.id, runId: result.runId, stage: 'delete-run' });
+    expect((writeCalls[0]![1] as { error: string }).error).toContain('SQLITE_BUSY');
+    expect((cleanupCalls[0]![1] as { error: string }).error).toContain('SQLITE_IOERR_DELETE');
+  });
+
+  it('keeps the deferred result when reading error fields throws', async () => {
+    const warn = vi.fn();
+    const failure = new Error('marker');
+    Object.defineProperty(failure, 'code', { get() { throw new Error('code getter marker'); } });
+    Object.defineProperty(failure, 'cause', { get() { throw new Error('cause getter marker'); } });
+    let reschedule = false;
+    const h = makeHarness({
+      logger: { warn },
+      runnerImpl: async () => {
+        reschedule = true;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (reschedule) {
+        reschedule = false;
+        throw failure;
+      }
+      return update(id, patch, expected);
+    };
+    const result = await h.scheduler.dispatchEvent(schedule.id, {
+      kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+    });
+
+    expect(result.deferred).toBe(true);
+    const calls = warn.mock.calls.filter(([message]) => message === 'webhook run deferred, reschedule not saved');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toMatchObject({ scheduleId: schedule.id, runId: result.runId, stage: 'reschedule' });
+    const summary = (calls[0]![1] as { error: string }).error;
+    expect(summary).toContain('UNKNOWN');
+    expect(summary).not.toContain('marker');
+  });
+
+  it('never logs raw error text while preserving whitelisted codes', async () => {
+    const cases: Array<{ error: unknown; markers: string[]; visible?: string[] }> = [
+      { error: new Error('提示词：整理测试清单甲'), markers: ['整理测试清单甲'] },
+      { error: new Error('日程标题：周三样例会议'), markers: ['周三样例会议'] },
+      { error: new Error('{"token":"FIELD_EXAMPLE_28798"}'), markers: ['FIELD_EXAMPLE_28798'] },
+      {
+        error: Object.assign(new Error('database is locked', { cause: new Error('Authorization: Bearer TEST_MARKER_28798') }), { code: 'SQLITE_BUSY', errno: 5 }),
+        markers: ['TEST_MARKER_28798'],
+        visible: ['SQLITE_BUSY', 'errno=5'],
+      },
+      { error: new Error('sample text ' + 'SYNTHETICEXAMPLE'.repeat(18)), markers: ['SYNTHETICEXAMPLE'.repeat(3)] },
+      { error: Object.assign(new Error('busy'), { name: 'NameExample28798' }), markers: ['NameExample28798'] },
+      { error: Object.assign(new Error('busy'), { code: 'LABEL_EXAMPLE_28798' }), markers: ['LABEL_EXAMPLE_28798'] },
+      { error: Object.assign(new Error('busy'), { errno: 'ExampleErrno28798' }), markers: ['ExampleErrno28798'] },
+      { error: new Error('open C:\\示例目录\\测试 报告甲.pdf'), markers: ['报告甲.pdf'] },
+      { error: new Error("open '/示例目录/测试 报告丁.pdf'"), markers: ['报告丁.pdf'] },
+      { error: new Error('open C:\\Sample Folder\\工作 资料 己.txt'), markers: ['工作 资料 己.txt'] },
+      { error: new Error('open /Users/Sample User/示例 目录/报告 戊.pdf'), markers: ['报告 戊.pdf'] },
+      { error: '文本样例丙', markers: ['文本样例丙'] },
+    ];
+    for (const sample of cases) {
+      const summary = await dispatchFailure(sample.error, 'write');
+      for (const marker of sample.markers) expect(summary).not.toContain(marker);
+      for (const visible of sample.visible ?? []) expect(summary).toContain(visible);
+      expect(summary.length).toBeLessThanOrEqual(1024);
+    }
+  });
+
+  it('keeps cause chains, records, aggregates, and cycles bounded', async () => {
+    const chain = Object.assign(new Error('outer'), {
+      code: 'SQLITE_BUSY',
+      errno: 5,
+      cause: Object.assign(new Error('middle'), {
+        code: 'EIO',
+        errno: 5,
+        cause: Object.assign(new Error('inner'), { code: 'ENOSPC', errno: 28 }),
+      }),
+    });
+    const chainSummary = await dispatchFailure(chain, 'write');
+    expect(chainSummary).toContain('code=SQLITE_BUSY');
+    expect(chainSummary).toContain('code=EIO');
+    expect(chainSummary).toContain('code=ENOSPC');
+
+    const recordSummary = await dispatchFailure({ code: 'SQLITE_BUSY', errno: 5 }, 'write');
+    expect(recordSummary).toContain('code=SQLITE_BUSY');
+    expect(recordSummary).toContain('errno=5');
+
+    const aggregateSummary = await dispatchFailure(
+      new AggregateError([new Error('{"token":"NESTED_SECRET_28798"}'), Object.assign(new Error('io'), { code: 'EIO' })], 'write failed'),
+      'delete-run',
+    );
+    expect(aggregateSummary).toContain('code=EIO');
+    expect(aggregateSummary).not.toContain('NESTED_SECRET_28798');
+    expect(aggregateSummary.length).toBeLessThanOrEqual(1024);
+
+    const cyclic = Object.assign(new Error('busy'), { code: 'SQLITE_BUSY', cause: null as unknown });
+    cyclic.cause = cyclic;
+    const cyclicSummary = await dispatchFailure(cyclic, 'write');
+    expect(cyclicSummary).toContain('code=SQLITE_BUSY');
+    expect(cyclicSummary.length).toBeLessThanOrEqual(1024);
+
+    let deep: unknown = Object.assign(new Error('level-5'), { code: 'EMFILE' });
+    for (const code of ['EEXIST', 'EBUSY', 'ENOSPC', 'EIO', 'SQLITE_BUSY']) {
+      deep = Object.assign(new Error('outer'), { code, cause: deep });
+    }
+    const deepSummary = await dispatchFailure(deep, 'write');
+    expect(deepSummary).toContain('code=SQLITE_BUSY');
+    expect(deepSummary).not.toContain('EMFILE');
+    expect(deepSummary.length).toBeLessThanOrEqual(1024);
+
+    const many = new AggregateError(
+      Array.from({ length: 12 }, (_, index) => Object.assign(new Error('branch'), { code: index === 0 ? 'EIO' : 'ENOSPC' })),
+      'many branches',
+    );
+    const manySummary = await dispatchFailure(many, 'delete-run');
+    expect(manySummary).toContain('code=EIO');
+    expect((manySummary.match(/code=ENOSPC/g) ?? []).length).toBeLessThanOrEqual(4);
+    expect(manySummary.length).toBeLessThanOrEqual(1024);
+  });
+
   it('leaves the failure of a manual run as it was', async () => {
     const h = makeHarness();
     const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });

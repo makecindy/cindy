@@ -144,6 +144,132 @@ function assertScheduleMutationGuard(expected: ScheduleMutationGuard | undefined
   }
 }
 
+type SafeErrorKind = 'AggregateError' | 'SyntaxError' | 'TypeError' | 'RangeError' | 'ReferenceError' | 'Error' | 'Object' | 'Unknown';
+
+const MAX_SAFE_ERROR_SUMMARY_LENGTH = 1024;
+const MAX_SAFE_ERROR_DEPTH = 4;
+const MAX_SAFE_ERROR_ENTRIES = 8;
+const MAX_SAFE_AGGREGATE_ERRORS = 5;
+const MAX_SAFE_ERRNO = 1_000_000;
+const SAFE_ERROR_CODES = new Set<string>([
+  'ABORT_ERR', 'EACCES', 'EADDRINUSE', 'EADDRNOTAVAIL', 'EAGAIN', 'EAI_AGAIN', 'EBADF', 'EBADMSG', 'EBUSY',
+  'ECANCELED', 'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EDESTADDRREQ', 'EDQUOT', 'EEXIST', 'EFAULT',
+  'EFBIG', 'EHOSTUNREACH', 'EINTR', 'EINVAL', 'EIO', 'EISCONN', 'EISDIR', 'ELOOP', 'EMFILE', 'EMLINK',
+  'EMSGSIZE', 'ENAMETOOLONG', 'ENETUNREACH', 'ENFILE', 'ENOBUFS', 'ENODEV', 'ENOENT', 'ENOMEM', 'ENOSPC',
+  'ENOSYS', 'ENOTCONN', 'ENOTDIR', 'ENOTEMPTY', 'ENOTSOCK', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EPIPE',
+  'EPROTO', 'ERANGE', 'EREMOTEIO', 'EROFS', 'ESHUTDOWN', 'ESTALE', 'ETIMEDOUT', 'EWOULDBLOCK', 'EXDEV',
+  'SQLITE_ABORT', 'SQLITE_ABORT_ROLLBACK', 'SQLITE_AUTH', 'SQLITE_AUTH_USER', 'SQLITE_BUSY',
+  'SQLITE_BUSY_RECOVERY', 'SQLITE_BUSY_SNAPSHOT', 'SQLITE_BUSY_TIMEOUT', 'SQLITE_CANTOPEN',
+  'SQLITE_CANTOPEN_CONVPATH', 'SQLITE_CANTOPEN_DIRTYWAL', 'SQLITE_CANTOPEN_FULLPATH', 'SQLITE_CANTOPEN_ISDIR',
+  'SQLITE_CANTOPEN_NOTEMPDIR', 'SQLITE_CANTOPEN_SYMLINK', 'SQLITE_CONSTRAINT', 'SQLITE_CONSTRAINT_CHECK',
+  'SQLITE_CONSTRAINT_COMMITHOOK', 'SQLITE_CONSTRAINT_DATATYPE', 'SQLITE_CONSTRAINT_FOREIGNKEY',
+  'SQLITE_CONSTRAINT_FUNCTION', 'SQLITE_CONSTRAINT_NOTNULL', 'SQLITE_CONSTRAINT_PINNED',
+  'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_ROWID', 'SQLITE_CONSTRAINT_TRIGGER',
+  'SQLITE_CONSTRAINT_UNIQUE', 'SQLITE_CONSTRAINT_VTAB', 'SQLITE_CORRUPT', 'SQLITE_CORRUPT_INDEX',
+  'SQLITE_CORRUPT_SEQUENCE', 'SQLITE_CORRUPT_VTAB', 'SQLITE_DONE', 'SQLITE_EMPTY', 'SQLITE_ERROR', 'SQLITE_FORMAT',
+  'SQLITE_FULL', 'SQLITE_INTERNAL', 'SQLITE_INTERRUPT', 'SQLITE_IOERR', 'SQLITE_IOERR_ACCESS', 'SQLITE_IOERR_AUTH',
+  'SQLITE_IOERR_BEGIN_ATOMIC', 'SQLITE_IOERR_BLOCKED', 'SQLITE_IOERR_CHECKRESERVEDLOCK', 'SQLITE_IOERR_CLOSE',
+  'SQLITE_IOERR_COMMIT_ATOMIC', 'SQLITE_IOERR_CONVPATH', 'SQLITE_IOERR_CORRUPTFS', 'SQLITE_IOERR_DATA',
+  'SQLITE_IOERR_DELETE', 'SQLITE_IOERR_DELETE_NOENT', 'SQLITE_IOERR_DIR_CLOSE', 'SQLITE_IOERR_DIR_FSYNC',
+  'SQLITE_IOERR_FSTAT', 'SQLITE_IOERR_FSYNC', 'SQLITE_IOERR_GETTEMPPATH', 'SQLITE_IOERR_IN_PAGE',
+  'SQLITE_IOERR_LOCK', 'SQLITE_IOERR_MMAP', 'SQLITE_IOERR_NOMEM', 'SQLITE_IOERR_RDLOCK', 'SQLITE_IOERR_READ',
+  'SQLITE_IOERR_ROLLBACK_ATOMIC', 'SQLITE_IOERR_SEEK', 'SQLITE_IOERR_SHMLOCK', 'SQLITE_IOERR_SHMMAP',
+  'SQLITE_IOERR_SHMSIZE', 'SQLITE_IOERR_SHMOPEN', 'SQLITE_IOERR_SHORT_READ', 'SQLITE_IOERR_TRUNCATE',
+  'SQLITE_IOERR_UNLOCK', 'SQLITE_IOERR_VNODE', 'SQLITE_IOERR_WRITE', 'SQLITE_LOCKED', 'SQLITE_LOCKED_SHAREDCACHE',
+  'SQLITE_LOCKED_VTAB', 'SQLITE_MISMATCH', 'SQLITE_MISUSE', 'SQLITE_NOLFS', 'SQLITE_NOMEM', 'SQLITE_NOTADB',
+  'SQLITE_NOTFOUND', 'SQLITE_NOTICE', 'SQLITE_OK', 'SQLITE_PERM', 'SQLITE_PROTOCOL', 'SQLITE_RANGE',
+  'SQLITE_READONLY', 'SQLITE_READONLY_CANTINIT', 'SQLITE_READONLY_CANTLOCK', 'SQLITE_READONLY_DBMOVED',
+  'SQLITE_READONLY_DIRECTORY', 'SQLITE_READONLY_RECOVERY', 'SQLITE_READONLY_ROLLBACK', 'SQLITE_ROW',
+  'SQLITE_SCHEMA', 'SQLITE_TOOBIG', 'SQLITE_WARNING',
+]);
+
+function isSafeErrorRecord(value: unknown): value is object {
+  return (typeof value === 'object' && value !== null) || typeof value === 'function';
+}
+
+function safeErrorKind(value: unknown): SafeErrorKind {
+  try {
+    if (value instanceof AggregateError) return 'AggregateError';
+    if (value instanceof SyntaxError) return 'SyntaxError';
+    if (value instanceof TypeError) return 'TypeError';
+    if (value instanceof RangeError) return 'RangeError';
+    if (value instanceof ReferenceError) return 'ReferenceError';
+    if (value instanceof Error) return 'Error';
+  } catch {
+    return 'Unknown';
+  }
+  return isSafeErrorRecord(value) ? 'Object' : 'Unknown';
+}
+
+function readSafeErrorField(value: object, field: PropertyKey): unknown {
+  try {
+    return (value as Record<PropertyKey, unknown>)[field];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeErrorCode(value: unknown): string {
+  return typeof value === 'string' && SAFE_ERROR_CODES.has(value) ? value : 'UNKNOWN';
+}
+
+function safeErrorErrno(value: unknown): string {
+  if (typeof value === 'number' && Number.isInteger(value) && Math.abs(value) <= MAX_SAFE_ERRNO) {
+    return value.toFixed(0);
+  }
+  return typeof value === 'string' && SAFE_ERROR_CODES.has(value) ? value : 'UNKNOWN';
+}
+
+function formatSafeErrorSummary(error: unknown): string {
+  const parts: string[] = [];
+  const seen = new WeakSet<object>();
+  const visit = (value: unknown, depth: number): void => {
+    if (parts.length >= MAX_SAFE_ERROR_ENTRIES) return;
+    const kind = safeErrorKind(value);
+    if (depth > MAX_SAFE_ERROR_DEPTH) {
+      parts.push('...');
+      return;
+    }
+    if (isSafeErrorRecord(value)) {
+      if (seen.has(value)) {
+        parts.push('cycle');
+        return;
+      }
+      seen.add(value);
+    }
+    const code = isSafeErrorRecord(value) ? safeErrorCode(readSafeErrorField(value, 'code')) : 'UNKNOWN';
+    const errno = isSafeErrorRecord(value) ? safeErrorErrno(readSafeErrorField(value, 'errno')) : 'UNKNOWN';
+    parts.push(`${kind}(code=${code}, errno=${errno})`);
+    if (!isSafeErrorRecord(value)) return;
+    if (kind === 'AggregateError') {
+      const errors = readSafeErrorField(value, 'errors');
+      if (Array.isArray(errors)) {
+        const count = Math.min(errors.length, MAX_SAFE_AGGREGATE_ERRORS);
+        for (let index = 0; index < count && parts.length < MAX_SAFE_ERROR_ENTRIES; index += 1) {
+          let child: unknown;
+          try {
+            child = errors[index];
+          } catch {
+            child = undefined;
+          }
+          visit(child, depth + 1);
+        }
+      }
+    }
+    const cause = readSafeErrorField(value, 'cause');
+    if (cause !== undefined) visit(cause, depth + 1);
+  };
+  try {
+    visit(error, 0);
+  } catch {
+    return 'Unknown(code=UNKNOWN, errno=UNKNOWN)';
+  }
+  const summary = parts.join(' <- ');
+  return summary.length > MAX_SAFE_ERROR_SUMMARY_LENGTH
+    ? `${summary.slice(0, MAX_SAFE_ERROR_SUMMARY_LENGTH - 3)}...`
+    : summary;
+}
+
 const SCRIPT_CAPABILITY_SET: ReadonlySet<ScriptCapability> = new Set(SCRIPT_CAPABILITIES);
 
 export interface RunNowOptions {
@@ -1818,7 +1944,9 @@ export class Scheduler extends EventEmitter {
         }));
       } catch (error) {
         if (!options?.webhook) throw error;
-        this.logger?.warn?.('webhook run deferred, reschedule not saved', { scheduleId: schedule.id, runId, error: String(error) });
+        this.logger?.warn?.('webhook run deferred, reschedule not saved', {
+          scheduleId: schedule.id, runId, stage: 'reschedule', error: formatSafeErrorSummary(error),
+        });
       }
       if (updated && updated.status === 'active') {
         this.activeSchedules.set(updated.id, updated);
@@ -2455,8 +2583,16 @@ export class Scheduler extends EventEmitter {
         firedSnapshot = await this.storage.update(schedule.id, { lastFiredAt: firedAt });
       } catch (error) {
         if (!options?.webhook) throw error;
-        this.logger?.warn?.('webhook run not started, deferred', { scheduleId: schedule.id, runId, error: String(error) });
-        await this.storage.deleteRun(runId).catch(() => undefined);
+        this.logger?.warn?.('webhook run not started, deferred', {
+          scheduleId: schedule.id, runId, stage: 'write', error: formatSafeErrorSummary(error),
+        });
+        try {
+          await this.storage.deleteRun(runId);
+        } catch (cleanupError) {
+          this.logger?.warn?.('webhook run not started, deferred cleanup failed', {
+            scheduleId: schedule.id, runId, stage: 'delete-run', error: formatSafeErrorSummary(cleanupError),
+          });
+        }
         return { runId, deferred: true };
       }
     }
