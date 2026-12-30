@@ -1742,6 +1742,12 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       await expect(
         h.handleSetModel(h.id, 'gemini-4-pro', AGY, undefined, { effort: 'low', fastMode: false }, { source: 'user' }),
       ).resolves.toMatchObject({ deferred: false, superseded: true });
+
+      h.acceptTaskChoice.mockClear();
+      await expect(
+        h.handleSetModel(h.id, 'gemini-4-neon', AGY, undefined, { effort: 'high', fastMode: false, taskChoice: true }, { source: 'user' }),
+      ).resolves.toMatchObject({ persistedRoute: true, superseded: false });
+      expect(h.acceptTaskChoice).not.toHaveBeenCalled();
     } finally {
       h.cleanup();
     }

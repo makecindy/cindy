@@ -144,7 +144,7 @@ export async function applyScheduledBaselineSelection(input: {
         agentSwitchIntentCanceled: true,
       });
     }
-    if (input.explicitBotSelection && !sameAcpModelOnly) {
+    if (input.explicitBotSelection && !atomicSelection?.taskChoice) {
       await reconcileBotModelRoute.acceptTaskChoice(sessionId, 'user');
       assertRuntimeOwnerCurrent();
     }
