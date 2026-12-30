@@ -766,7 +766,7 @@ it('drops a late refusal for a page that reloaded or a card that stopped', async
   }
 });
 
-it('requires fresh user activation for each ui/message and clears the grant on pause, reload, or timeout', async () => {
+it('gates ui/message on browser userActivation with a single-use async grace window cleared on pause, reload, or timeout', async () => {
   const f = fixture();
   const receive = f.handlers.get('message')!;
   const page = (data: unknown) => receive({ source: f.frame.contentWindow, origin: resourceOrigin, data });
@@ -776,8 +776,9 @@ it('requires fresh user activation for each ui/message and clears the grant on p
   const forwarded = () => f.fetch.mock.calls
     .map(([, input]) => JSON.parse(input.body))
     .filter((input: { op?: string }) => input.op === 'message')
-    .map((input: { message?: { id?: number; method?: string } }) => input.message);
+    .map((input: { message?: { id?: number; method?: string } }) => input.message?.id);
 
+  page({ type: 'cindy:resource-interaction' });
   page(sendMessage(1));
   expect(forwarded()).toEqual([]);
   expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
@@ -787,111 +788,47 @@ it('requires fresh user activation for each ui/message and clears the grant on p
   f.userActivation.isActive = true;
   page({ jsonrpc: '2.0', id: 2, method: 'ui/update-model-context', params: {} });
   f.userActivation.isActive = false;
+  vi.advanceTimersByTime(6_000);
   page(sendMessage(3));
   page(sendMessage(4));
-  expect(forwarded().map(m => m?.id)).toEqual([2, 3]);
+  expect(forwarded()).toEqual([2, 3]);
   expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
     jsonrpc: '2.0', id: 4, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
   }, resourceOrigin);
 
   f.userActivation.isActive = true;
-  page({ type: 'cindy:resource-interaction' });
+  page({ jsonrpc: '2.0', id: 5, method: 'ui/update-model-context', params: {} });
   f.userActivation.isActive = false;
   vi.advanceTimersByTime(10_001);
-  page(sendMessage(5));
-  expect(forwarded().map(m => m?.id)).toEqual([2, 3]);
+  page(sendMessage(6));
+  expect(forwarded()).toEqual([2, 3, 5]);
   expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
-    jsonrpc: '2.0', id: 5, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+    jsonrpc: '2.0', id: 6, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
   }, resourceOrigin);
 
   f.userActivation.isActive = true;
-  page({ type: 'cindy:resource-interaction' });
+  page({ jsonrpc: '2.0', id: 7, method: 'ui/update-model-context', params: {} });
   f.userActivation.isActive = false;
   receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused: true } });
   receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused: false } });
-  page(sendMessage(6));
-  expect(forwarded().map(m => m?.id)).toEqual([2, 3]);
+  page(sendMessage(8));
+  expect(forwarded()).toEqual([2, 3, 5, 7]);
 
   f.userActivation.isActive = true;
-  page({ type: 'cindy:resource-interaction' });
+  page({ jsonrpc: '2.0', id: 9, method: 'ui/update-model-context', params: {} });
   f.userActivation.isActive = false;
-  page({ jsonrpc: '2.0', id: 7, method: 'ui/initialize', params: {} });
+  page({ jsonrpc: '2.0', id: 10, method: 'ui/initialize', params: {} });
   f.pending.at(-1)!(Response.json({}));
   await vi.advanceTimersByTimeAsync(0);
-  page(sendMessage(8));
-  expect(forwarded().map(m => m?.id)).toEqual([2, 3, 7]);
-  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
-    jsonrpc: '2.0', id: 8, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
-  }, resourceOrigin);
-
-  f.userActivation.isActive = true;
-  page({ type: 'cindy:resource-interaction' });
-  page(sendMessage(9));
-  page(sendMessage(10));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(forwarded().map(m => m?.id)).toEqual([2, 3, 7, 9]);
-  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
-    jsonrpc: '2.0', id: 10, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
-  }, resourceOrigin);
-  page({ type: 'cindy:resource-interaction' });
   page(sendMessage(11));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(forwarded().map(m => m?.id)).toEqual([2, 3, 7, 9, 11]);
-  f.userActivation.isActive = false;
-});
-
-it('renews an expired fallback grant on the next user activation without an explicit interaction reporter', () => {
-  const f = fixture();
-  const receive = f.handlers.get('message')!;
-  const page = (data: unknown) => receive({ source: f.frame.contentWindow, origin: resourceOrigin, data });
-  const forwarded = () => f.fetch.mock.calls
-    .map(([, input]) => JSON.parse(input.body))
-    .filter((input: { op?: string }) => input.op === 'message')
-    .map((input: { message?: { id?: number } }) => input.message?.id);
-
-  f.userActivation.isActive = true;
-  page({ jsonrpc: '2.0', id: 1, method: 'ui/update-model-context', params: {} });
-  f.userActivation.isActive = false;
-  vi.advanceTimersByTime(10_001);
-
-  page({ jsonrpc: '2.0', id: 2, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: 'stale' }] } });
-  expect(forwarded()).toEqual([1]);
+  expect(forwarded()).toEqual([2, 3, 5, 7, 9, 10]);
   expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
-    jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+    jsonrpc: '2.0', id: 11, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
   }, resourceOrigin);
 
   f.userActivation.isActive = true;
-  page({ jsonrpc: '2.0', id: 3, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: 'fresh' }] } });
-  expect(forwarded()).toEqual([1, 3]);
-});
-
-it('captures pointerdown and renews expired grants after an earlier explicit interaction', () => {
-  const f = fixture();
-  const receive = f.handlers.get('message')!;
-  const page = (data: unknown) => receive({ source: f.frame.contentWindow, origin: resourceOrigin, data });
-  const forwarded = () => f.fetch.mock.calls
-    .map(([, input]) => JSON.parse(input.body))
-    .filter((input: { op?: string }) => input.op === 'message')
-    .map((input: { message?: { id?: number } }) => input.message?.id);
-
-  const script = parseFragment(MCP_APP_RETENTION_INTERACTION_SCRIPT).childNodes
-    .find((node): node is DefaultTreeAdapterTypes.Element => 'tagName' in node && node.tagName === 'script');
-  if (!script) throw new Error('Missing retention interaction script');
-  const callbacks = new Map<string, (event: { isTrusted: boolean }) => void>();
-  new Script(script.childNodes.filter(defaultTreeAdapter.isTextNode).map(defaultTreeAdapter.getTextNodeContent).join(''))
-    .runInNewContext({
-      addEventListener: (name: string, callback: (event: { isTrusted: boolean }) => void) => callbacks.set(name, callback),
-      parent: { postMessage: (payload: unknown) => page(payload) },
-    });
-
-  f.userActivation.isActive = true;
-  callbacks.get('pointerdown')!({ isTrusted: true });
-  page({ jsonrpc: '2.0', id: 1, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: 'down' }] } });
-  expect(forwarded()).toEqual([1]);
-
-  f.userActivation.isActive = false;
-  vi.advanceTimersByTime(10_001);
-  f.userActivation.isActive = true;
-  page({ jsonrpc: '2.0', id: 2, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: 'after-expiry' }] } });
-  expect(forwarded()).toEqual([1, 2]);
+  page(sendMessage(12));
+  page(sendMessage(13));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(forwarded()).toEqual([2, 3, 5, 7, 9, 10, 12, 13]);
 });

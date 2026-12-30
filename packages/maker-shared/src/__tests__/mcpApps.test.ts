@@ -512,12 +512,12 @@ it('preserves a bounded declared card height through repeated public history pro
   }
 });
 
-it('forwards sandbox interaction at most once per active browser activation window', () => {
+it('gates ui/message in the sandbox wrapper on browser userActivation with a single-use async grace window', () => {
   const html = mcpAppSandboxDocument('bridge-key', 'http://127.0.0.1:5001/resource.html');
   const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
   const handlers = new Map<string, (event: unknown) => void>();
   const frame = { setAttribute: vi.fn(), style: {}, src: '', srcdoc: '', contentWindow: { postMessage: vi.fn() } };
-  const posted: unknown[] = [];
+  const posted: Array<{ key: string; message: { id?: number; method?: string } }> = [];
   const userActivation = { isActive: false };
   let now = 1_000;
   const window = {
@@ -534,33 +534,53 @@ it('forwards sandbox interaction at most once per active browser activation wind
     URL,
   });
   const receive = handlers.get('message')!;
-  const interaction = { jsonrpc: '2.0', method: 'ui/notifications/sandbox-interaction' };
+  const origin = 'http://127.0.0.1:5001';
+  const page = (data: unknown) => receive({ source: frame.contentWindow, origin, data });
+  const send = (id: number) => ({ jsonrpc: '2.0', id, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: `m-${id}` }] } });
   receive({ source: window, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params: {} } });
   posted.length = 0;
 
-  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
+  page({ type: 'cindy:resource-interaction' });
+  page(send(1));
   expect(posted).toEqual([]);
+  expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, origin);
 
   userActivation.isActive = true;
-  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5002', data: { type: 'cindy:resource-interaction' } });
-  receive({ source: {}, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
-  expect(posted).toEqual([]);
-
-  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
-  expect(posted).toEqual([{ key: 'bridge-key', message: interaction }]);
-
-  now += 1_000;
-  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
-  expect(posted).toHaveLength(1);
-
-  now += 4_000;
-  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
-  expect(posted).toHaveLength(2);
-
+  page({ jsonrpc: '2.0', id: 2, method: 'ui/update-model-context', params: {} });
   userActivation.isActive = false;
-  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
+  now += 6_000;
+  page(send(3));
+  page(send(4));
+  expect(posted.map(item => item.message.id)).toEqual([2, 3]);
+  expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 4, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, origin);
+
   userActivation.isActive = true;
-  now += 100;
-  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
-  expect(posted).toHaveLength(3);
+  page({ jsonrpc: '2.0', id: 5, method: 'ui/update-model-context', params: {} });
+  userActivation.isActive = false;
+  now += 10_001;
+  page(send(6));
+  expect(posted.map(item => item.message.id)).toEqual([2, 3, 5]);
+  expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 6, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, origin);
+
+  userActivation.isActive = true;
+  page({ jsonrpc: '2.0', id: 7, method: 'ui/update-model-context', params: {} });
+  userActivation.isActive = false;
+  page({ jsonrpc: '2.0', id: 8, method: 'ui/initialize', params: {} });
+  page(send(9));
+  expect(posted.map(item => item.message.id)).toEqual([2, 3, 5, 7, 8]);
+  expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 9, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, origin);
+
+  userActivation.isActive = true;
+  page(send(10));
+  now += 500;
+  page(send(11));
+  expect(posted.map(item => item.message.id)).toEqual([2, 3, 5, 7, 8, 10, 11]);
 });

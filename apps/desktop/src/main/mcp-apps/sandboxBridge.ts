@@ -5,7 +5,6 @@ export const MCP_APP_RETENTION_INTERACTION_SCRIPT = `<script data-cindy-retentio
  const report=event=>{
   if(event.isTrusted&&!event.repeat)parent.postMessage({type:'cindy:resource-interaction'},'*');
  };
- addEventListener('pointerdown',report,true);
  addEventListener('pointerup',report,true);
  addEventListener('keydown',report,true);
 })();
@@ -28,16 +27,7 @@ let initialToolId,firstToolStartUntil,initialToolActive=false;
 let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling,pollBackoff,resumeVersion=0;
 let pendingVisibleContext,pendingTeardown;
 let closingRetained=false,teardownId,finalSaveId;
-let explicitInteraction=false,messageGrantQuota=0,messageGrantUntil=0;
-const clearMessageGrant=(resetExplicit=false)=>{if(resetExplicit)explicitInteraction=false;messageGrantQuota=0;messageGrantUntil=0;};
-const noteActivation=(explicit=false)=>{
- const active=Boolean(!windowPaused&&navigator.userActivation?.isActive);
- if(!active)return false;
- const now=performance.now();
- if(explicit){explicitInteraction=true;messageGrantQuota=1;messageGrantUntil=now+10000;return true;}
- if((!explicitInteraction&&messageGrantQuota<=0)||now>messageGrantUntil){messageGrantQuota=1;messageGrantUntil=now+10000;}
- return true;
-};
+let messageGrantUntil=-1;
 const toolActivity=active=>{
  if(initialToolActive===active)return;
  initialToolActive=active;
@@ -103,7 +93,7 @@ window.addEventListener('message',event=>{
   }
   if(!closingRetained&&message?.type==='${mcpAppSandboxCommand.windowPaused}' && Object.keys(message).length===2 && typeof message.paused==='boolean'){
    windowPaused=message.paused;hiddenActivityReported=false;
-   if(windowPaused)clearMessageGrant();
+   if(windowPaused)messageGrantUntil=-1;
    if(!windowPaused){
     hiddenContextDelivered=false;
     resumeVersion++;
@@ -132,7 +122,7 @@ window.addEventListener('message',event=>{
   return;
  }
  if(message?.type==='cindy:resource-interaction'){
-  if(noteActivation(true))
+  if(!windowPaused&&navigator.userActivation?.isActive)
    localNotice('${mcpAppSandboxNotice.interaction}');
   return;
  }
@@ -156,9 +146,10 @@ window.addEventListener('message',event=>{
   }
   return;
  }
- noteActivation(false);
+ const userActive=Boolean(navigator.userActivation?.isActive);
+ const now=performance.now();
  if(message.method==='ui/initialize'){
-  clearMessageGrant(true);
+  messageGrantUntil=-1;
  }
  if(message.method==='ui/initialize'&&initialized){
   generation++;pendingVisibleContext=pendingTeardown=undefined;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
@@ -167,12 +158,13 @@ window.addEventListener('message',event=>{
   initializationTimer=setTimeout(()=>{if(generation===current&&!initialized)fail();},45000);
  }
  if(message.method==='ui/message'){
-  if(messageGrantQuota<=0||performance.now()>messageGrantUntil){
-   clearMessageGrant();
+  if(!userActive&&now>messageGrantUntil){
    if('id' in message)frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_USER_ACTION_REQUIRED'}},resourceOrigin);
    return;
   }
-  messageGrantQuota=0;
+  messageGrantUntil=-1;
+ }else if(message.method!=='ui/initialize'&&userActive){
+  messageGrantUntil=now+10000;
  }
  if(message.method==='ui/initialize')localNotice('${mcpAppSandboxNotice.handshakeStarted}');
  if(message.method==='${mcpAppSandboxNotice.initialized}'){initialized=true;clearTimeout(initializationTimer);}

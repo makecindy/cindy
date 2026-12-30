@@ -351,7 +351,7 @@ frame.setAttribute('allow',"camera 'none'; microphone 'none'; geolocation 'none'
 frame.style.cssText='border:0;width:100%;height:100%;display:block';
 let loaded=false;
 let resourceOrigin='null';
-let interactionLockedUntil=0;
+let messageGrantUntil=-1;
 const post=message=>window.ReactNativeWebView?window.ReactNativeWebView.postMessage(JSON.stringify({key:bridgeKey,message})):window.parent.postMessage(message,'*');
 window.addEventListener('keydown',event=>{
  if(event.key==='Escape'&&!event.isComposing&&!event.repeat&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.shiftKey)
@@ -362,20 +362,24 @@ window.addEventListener('message',event=>{
  if(event.source===frame.contentWindow){
   // WindowProxy identity survives navigation; a replacement document gets no bridge.
   if(!loaded||event.origin!==resourceOrigin)return;
-  const userActive=typeof navigator==='object'&&Boolean(navigator.userActivation?.isActive);
-  if(!userActive)interactionLockedUntil=0;
   if(message?.type==='cindy:resource-presented'){
    post({jsonrpc:'2.0',method:'ui/notifications/sandbox-resource-loaded'});return;
   }
-  if(message?.type==='cindy:resource-interaction'){
-   const now=typeof performance==='object'?performance.now():Date.now();
-   if(userActive&&now>=interactionLockedUntil){
-    interactionLockedUntil=now+5000;
-    post({jsonrpc:'2.0',method:'ui/notifications/sandbox-interaction'});
-   }
-   return;
-  }
   if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
+  const hasActivation=typeof navigator==='object'&&Boolean(navigator.userActivation);
+  const userActive=hasActivation&&Boolean(navigator.userActivation.isActive);
+  const now=typeof performance==='object'?performance.now():Date.now();
+  if(message.method==='ui/initialize'){
+   messageGrantUntil=-1;
+  }else if(message.method==='ui/message'){
+   if(hasActivation&&!userActive&&now>messageGrantUntil){
+    if('id' in message)frame.contentWindow?.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_USER_ACTION_REQUIRED'}},resourceOrigin==='null'?'*':resourceOrigin);
+    return;
+   }
+   messageGrantUntil=-1;
+  }else if(userActive){
+   messageGrantUntil=now+10000;
+  }
   post(message);return;
  }
  if(!message||message.jsonrpc!=='2.0'||event.source!==window.parent&&event.source!==window)return;
