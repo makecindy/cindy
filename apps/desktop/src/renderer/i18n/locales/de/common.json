@@ -407,6 +407,9 @@
       "moved": "Von {{from}} nach {{to}} verschoben",
       "modelChanged": "{{from}} ist hier nicht verfügbar, daher geht es mit {{to}} weiter",
       "anotherComputer": "einem anderen Computer"
+    },
+    "headerChip": {
+      "waiting": "Verschiebt nach {{name}}"
     }
   },
   "taskMigration": {

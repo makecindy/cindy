@@ -515,7 +515,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     worktreeCreates.push({ request, options });
     afterWorktreeCommit?.();
     return { ok: true, meta: { sessionId: request.sessionId, path: path.join(profile, 'created-worktree'),
-      sourceBranch: request.sourceBranch } };
+      sourceBranch: request.sourceBranch, sparseProfile: request.sparseProfile } };
   }, discardPrecreatedWorktreeByRecoveryKey: async (...args) => {
     if (!afterWorktreeCommit) return realWorktreeLifecycle.discardPrecreatedWorktreeByRecoveryKey(...args);
     if (afterWorktreeCommit() === 'mismatch') return { status: 'path-mismatch' };
@@ -3061,6 +3061,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
 
       await t.test('creates the task worktree from the requested base and reports what took effect', async () => {
         assert.equal(support.result.ordinaryCreateBaseRef, 1);
+        assert.equal(support.result.ordinaryCreateSparseProfile, 1);
         const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-base-')));
         const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], {
           cwd: repo, stdio: 'ignore', env: { ...process.env,
@@ -3087,8 +3088,43 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           const [stored] = await db.drizzle.select().from(sessions).where(eq(sessions.id, sessionId));
           assert.equal(stored.worktreePath, path.join(profile, 'created-worktree'));
 
+          fs.mkdirSync(path.join(repo, '.cindy'));
+          fs.writeFileSync(path.join(repo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+            default_profile: 'docs', profiles: { docs: { sparse_paths: ['docs/'], lfs_exclude: ['*'] } },
+          }));
+          const list = (includeDetails, baseRepo = repo) => desktop.invoke('host', {
+            channel: 'worktree:list-sparse-profiles', args: [{ baseRepo, ...(includeDetails ? { includeDetails } : {}) }],
+          });
+          assert.deepEqual((await list(false)).result, { defaultProfile: 'docs', profiles: [{ id: 'docs', pathCount: 1 }] });
+          const details = await list(true);
+          assert.deepEqual(details.result?.profiles, [{ id: 'docs', pathCount: 1, sparsePaths: ['docs'], skipLfsSmudge: true }]);
+          const linked = path.join(repo, '.cindy-worktrees', 'linked');
+          git('worktree', 'add', '--detach', linked, 'main');
+          const subdir = path.join(linked, 'docs');
+          fs.mkdirSync(subdir);
+          const registry = path.join(profile, 'worktrees.json');
+          const backup = JSON.stringify({ worktrees: { [sessionId]: { sessionId, baseRepo: repo, path: linked } } });
+          assert.equal(fs.existsSync(registry), false);
+          fs.writeFileSync(registry + '.bak', backup, { flag: 'wx' });
+          try {
+            assert.deepEqual((await list(true, subdir)).result, details.result);
+            assert.equal(fs.existsSync(registry), false);
+            assert.equal(fs.readFileSync(registry + '.bak', 'utf8'), backup);
+          } finally {
+            fs.rmSync(registry + '.bak', { force: true });
+          }
+          const sparse = await send({ deviceId: 'host', sessionId: randomUUID() }, {
+            sender, message: 'Work on documentation',
+            create: async () => ({ permissionMode: 'ask', projectDir: null, workingDir: repo, useWorktree: true,
+              baseRef: 'release/2.x', sparseProfile: details.result.defaultProfile }),
+          });
+          assert.equal(sparse.worktreeSparseProfile, 'docs', JSON.stringify(sparse));
+          assert.equal(worktreeCreates.at(-1).request.sparseProfile, 'docs');
+          assert.equal(worktreeCreates.at(-1).request.sourceBranch, 'release/2.x');
+
           const attempts = worktreeCreates.length;
           for (const create of [
+            { sparseProfile: 'docs' },
             { useWorktree: true, baseRef: '--upload-pack=evil' },
             { baseRef: 'release/2.x' },
           ]) {
