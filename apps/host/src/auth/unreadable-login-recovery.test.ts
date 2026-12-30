@@ -6,7 +6,6 @@ import test, { type TestContext } from 'node:test';
 
 import { accountVaultKey, parseAuthSessionRecord } from '@cindy/auth-client';
 import {
-  configureProjectionBoundaryOwnerCommit,
   readGhostSkillProjectionBoundaryState,
 } from '../../../desktop/src/main/authBoundaryQuarantine.ts';
 import {
@@ -27,7 +26,12 @@ import { recoveryStage } from '../../../desktop/src/main/handoverFailureCore.ts'
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createOwnerBoundaryStop, runOwnerBoundary } from '../agent/owner-boundary.ts';
-import { reconcileHostSkillProjectionOwner, withHostOwnerCommit } from '../agent/skill-projection-owner.ts';
+import {
+  allowSkillProjectionOwnerCommit,
+  reconcileHostSkillProjectionOwner,
+  refuseSkillProjectionOwnerCommit,
+  withHostOwnerCommit,
+} from '../agent/skill-projection-owner.ts';
 import { macCodec } from '../credentials/desktop-key.ts';
 import { projectAdoptedSession } from '../credentials/session.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
@@ -62,9 +66,9 @@ function makeTempProfile(t: TestContext) {
   fs.mkdirSync(appDataDir, { recursive: true });
   configureUserDataDir(dir);
   configureAppDataDir(appDataDir);
-  configureProjectionBoundaryOwnerCommit(() => false);
+  refuseSkillProjectionOwnerCommit();
   t.after(() => {
-    configureProjectionBoundaryOwnerCommit(() => true);
+    allowSkillProjectionOwnerCommit();
     fs.rmSync(dir, { recursive: true, force: true });
   });
   return { dir, appDataDir, safeStorageDir: path.join(dir, 'safe-storage') };
@@ -622,4 +626,30 @@ test('single cloud owner alongside hashed local-v1 owner directory does not repo
   }
   assert.equal(classifyHostStartFailure(startupError), 'HOST_SIGN_IN_UNREADABLE');
   assert.equal((startupError as { hasMultipleAccounts?: boolean })?.hasMultipleAccounts, false);
+});
+
+test('rollback retains original recovery backup when restoring the old ciphertext fails', async (t) => {
+  const { dir, safeStorageDir } = makeTempProfile(t);
+  const oldKey = Buffer.alloc(16, 0x33);
+  const newKey = Buffer.alloc(16, 0x44);
+  await seedEncryptedLogin(dir, oldKey, ['owner-a'], 'owner-a');
+  const realStore = await createCredentialStore({ userDataDir: dir, codec: macCodec(newKey) });
+  const failingRestoreStore = {
+    ...realStore,
+    restoreRawCiphertext(key: string, rawCiphertext: string) {
+      if (key === AUTH_SESSION_KEY) {
+        const err = new Error('no space left on device') as NodeJS.ErrnoException;
+        err.code = 'ENOSPC';
+        throw err;
+      }
+      realStore.restoreRawCiphertext(key, rawCiphertext);
+    },
+  };
+  const { prepareExplicitLoginRecovery } = await import('./unreadable-login-recovery.ts');
+  const handle = prepareExplicitLoginRecovery(failingRestoreStore);
+  assert.equal(listBackups(safeStorageDir, AUTH_SESSION_KEY).length, 1);
+  assert.equal(listBackups(safeStorageDir, AUTH_ACCOUNT_VAULT_KEY).length, 1);
+  handle.rollback();
+  assert.equal(listBackups(safeStorageDir, AUTH_SESSION_KEY).length, 1);
+  assert.deepEqual(listBackups(safeStorageDir, AUTH_ACCOUNT_VAULT_KEY), []);
 });

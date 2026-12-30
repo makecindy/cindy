@@ -278,10 +278,20 @@ export function prepareExplicitLoginRecovery(
       }
     },
     rollback() {
-      try { restoreState(store, AUTH_SESSION_KEY, prevSession); } catch { }
-      try { restoreState(store, AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, prevTombstones); } catch { }
-      try { restoreState(store, AUTH_ACCOUNT_VAULT_KEY, prevVault); } catch { }
+      const restored = new Set<string>();
+      for (const [key, state] of [
+        [AUTH_SESSION_KEY, prevSession],
+        [AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, prevTombstones],
+        [AUTH_ACCOUNT_VAULT_KEY, prevVault],
+      ] as const) {
+        try {
+          restoreState(store, key, state);
+          restored.add(key);
+        } catch {
+        }
+      }
       for (const item of createdBackups) {
+        if (!restored.has(item.key)) continue;
         try { store.removeRawBackup?.(item.backupPath); } catch { }
       }
     },
