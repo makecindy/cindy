@@ -75,6 +75,7 @@ function createDatabase(): Database.Database {
       session_id TEXT NOT NULL,
       client_id TEXT,
       content TEXT,
+      agent_meta TEXT,
       rewind_at INTEGER
     );
     INSERT INTO bot_profiles (id, display_name, status, updated_at) VALUES

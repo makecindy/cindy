@@ -63,11 +63,15 @@ export function HorizontalSwipeTableBlock({ estimatedWidth, children, ...block }
   children: (availableWidth: number) => ReactNode;
 }) {
   const swipeable = useContext(HorizontalSwipeClaimContext) !== null;
-  const [viewportWidth, setViewportWidth] = useState(0);
+  const [measured, setMeasured] = useState({ estimatedWidth, width: 0 });
   const handleScrollLayout = useCallback((event: LayoutChangeEvent) => {
     const { width } = event.nativeEvent.layout;
-    setViewportWidth(current => nextSettledContentWidth(current, width));
-  }, []);
+    setMeasured(current => {
+      const next = nextSettledContentWidth(current.width, width);
+      return next === current.width && current.estimatedWidth === estimatedWidth ? current : { estimatedWidth, width: next };
+    });
+  }, [estimatedWidth]);
+  const viewportWidth = measured.width && measured.width + estimatedWidth - measured.estimatedWidth;
   const availableWidth = swipeable && viewportWidth > 0
     ? Math.min(estimatedWidth, viewportWidth - StyleSheet.hairlineWidth * 2)
     : estimatedWidth;

@@ -51,11 +51,18 @@ export class CaptureRecorder {
     } else this.recorder = null;
   }
 
-  add(at: number): Promise<void> {
+  add(at: number, waitForStart = false): Promise<void> {
     if (this.stopped) return Promise.resolve();
     if (this.inFlight) return Promise.reject(new Error('Recording frame still in flight'));
     if (this.recorder) {
       (this.stream!.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack).requestFrame();
+      if (waitForStart) {
+        const recorder = this.recorder;
+        return new Promise<void>((resolve) => {
+          recorder.onstart = () => resolve();
+          recorder.onstop = () => resolve();
+        });
+      }
       return Promise.resolve();
     }
     const pixels = this.canvas.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, this.canvas.width, this.canvas.height);

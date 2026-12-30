@@ -96,7 +96,7 @@ import type {
   UsageSnapshot,
 } from '../../types/events.js';
 import { isTerminalAgentErrorEvent, isTurnWatchdogLivenessEvent } from '../../types/events.js';
-import type { AuthState, Effort, PermissionMode, UserMessage } from '../../types/common.js';
+import type { AuthState, Effort, PermissionMode, ReasoningDisplay, UserMessage } from '../../types/common.js';
 import type {
   AgentBuiltinCommand,
   ListAgentSkillsOptions,
@@ -337,6 +337,7 @@ import {
   type CodexMcpServerStatusListResponse,
   type PermissionsRequestApprovalParams,
   type PermissionsRequestApprovalResponse,
+  type ReasoningSummary,
   type ServerRequestResolvedNotification,
   type SandboxMode,
   type SandboxPolicy,
@@ -426,6 +427,10 @@ export function clampEffortForCodex(
   if (e === 'minimal' && !CODEX_MINIMAL_EFFORT_MODELS.has(model)) return 'low';
   if (e === 'persistent' && options?.supportsPersistent === false) return 'ultra';
   return e;
+}
+
+export function resolveCodexReasoningSummary(displayReasoning?: ReasoningDisplay): ReasoningSummary {
+  return displayReasoning === 'off' ? 'none' : 'detailed';
 }
 
 function isStoredCodexEffort(value: unknown): value is Effort {
@@ -1272,9 +1277,9 @@ const CODEX_EFFORTS: EffortDescriptor[] = [
   { id: 'medium', displayName: 'Medium', description: 'Balanced reasoning depth' },
   { id: 'high', displayName: 'High', description: 'Deeper reasoning for harder tasks' },
   { id: 'xhigh', displayName: 'Extra High', description: 'Extended reasoning budget' },
-  { id: 'max', displayName: 'Maximum', description: 'Very high reasoning budget (model-dependent)' },
-  { id: 'ultra', displayName: 'Ultra', description: 'Maximum reasoning budget (model-dependent)' },
-  { id: 'persistent', displayName: 'Persistent', description: 'Up to 24h persistent autonomous reasoning (model-dependent)' },
+  { id: 'max', displayName: 'Maximum', description: 'Deepest single-agent reasoning without proactive subagent delegation (model-dependent)' },
+  { id: 'ultra', displayName: 'Ultra', description: 'Maximum reasoning with automatic parallel subagent delegation (model-dependent)' },
+  { id: 'persistent', displayName: 'Persistent', description: 'Long-running autonomous single-agent work without proactive subagent delegation (model-dependent)' },
 ];
 
 const CODEX_PERMISSION_MODES: PermissionModeDescriptor[] = [
@@ -2240,6 +2245,7 @@ export class CodexAgent extends BaseAgent {
     promise: Promise<void> | null;
   }>();
   private hostRetirementResults = new WeakMap<AppServerHost, Promise<void>>();
+  private exitConfirmedHosts = new WeakSet<AppServerHost>();
 
   private codexHome: string | null = null;
 
@@ -3742,6 +3748,10 @@ assertRouteCurrent();
       codexOpenAiWebSocketsEnabled,
       codexSubagentRoutingProfile,
       onRetired: hostRetirementCleanup,
+      onProcessExitConfirmed: () => {
+        this.exitConfirmedHosts.add(host);
+        this.settleLateConfirmedHostExit(key, host);
+      },
       onAuthInvalidated: (reason) => {
         const usesLocalAuth = !remoteHostId && !nativeSubscriptionAccount && localAuthPolicy !== 'isolated';
         this.deps.logger.warn('codex auth invalidated', {
@@ -7076,6 +7086,7 @@ assertRouteCurrent();
             { supportsPersistent: persistentEffortSupported },
           ) ?? 'none',
         } : {}),
+        model_reasoning_summary: resolveCodexReasoningSummary(opts.displayReasoning),
         ...nativeContinuationConfig,
         'features.goals': false,
         ...taskShellEnvConfig,
@@ -14122,7 +14133,7 @@ assertRouteCurrent();
           input: turnInput,
           ...turnWorkspaceConfig,
           effort: currentWireEffort(),
-          summary: 'auto',
+          summary: resolveCodexReasoningSummary(opts.displayReasoning),
           ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
           ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
           ...(collaborationMode ? { collaborationMode } : {}),
@@ -15562,6 +15573,7 @@ assertRouteCurrent();
   ): Promise<boolean> {
     if (opts.remoteHostId) return false;
     const observedHosts = new Set<AppServerHost>();
+    const retriedRetirements = new Set<AppServerHost>();
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const hosts = new Map([...this.hosts].filter(([key]) => key.startsWith('local')));
       const generations = new Map([...this.hostGenerations].filter(([key]) => key.startsWith('local')));
@@ -15579,7 +15591,12 @@ assertRouteCurrent();
       };
       const settleRetirements = async () => {
         for (const [key, entry] of this.retiringHosts) {
-          if (key.startsWith('local')) observedHosts.add(entry.host);
+          if (!key.startsWith('local')) continue;
+          if (!entry.promise && !observedHosts.has(entry.host) && !retriedRetirements.has(entry.host)) {
+            retriedRetirements.add(entry.host);
+            void this.beginHostRetirement(key, entry.host, 'recheck retirement before thread transfer').catch(() => undefined);
+          }
+          observedHosts.add(entry.host);
         }
         await awaitCodexRouteSelection(Promise.all([...observedHosts].map((host) =>
           this.hostRetirementResults.get(host))), this.routeResolutionAbort.signal);
@@ -16150,6 +16167,36 @@ assertRouteCurrent();
     await switchGuard.finalize();
   }
 
+  async disposeAllLocalHosts(reason = 'CodexAgent local runtime stopped'): Promise<void> {
+    const keys = new Set<string>();
+    for (const key of this.hosts.keys()) {
+      if (!key.startsWith('remote:')) keys.add(key);
+    }
+    for (const key of this.hostPromises.keys()) {
+      if (!key.startsWith('remote:')) keys.add(key);
+    }
+    for (const key of this.retiringHosts.keys()) {
+      if (!key.startsWith('remote:')) keys.add(key);
+    }
+    const retirements: Promise<unknown>[] = Array.from(keys, (key) =>
+      this.retireHostKey(key, reason, {
+        failIfActive: false,
+        logPrefix: 'codex local runtime stop',
+      }),
+    );
+    for (const host of Array.from(this.skillDiscoveryHosts)) {
+      retirements.push(
+        host.retire(reason, { throwOnTransportError: true }).finally(() => {
+          this.skillDiscoveryHosts.delete(host);
+        }),
+      );
+    }
+    if (retirements.length > 0) {
+      await Promise.allSettled(retirements);
+    }
+    this.codexHome = null;
+  }
+
   async forceDisposeLocalHostForAuthChange(
     reason = 'CodexAgent local auth changed',
     options: {
@@ -16213,6 +16260,15 @@ assertRouteCurrent();
     });
   }
 
+  private settleLateConfirmedHostExit(key: string, host: AppServerHost): void {
+    const retiring = this.retiringHosts.get(key);
+    if (!retiring || retiring.host !== host || retiring.promise) return;
+    this.exitConfirmedHosts.delete(host);
+    void this.beginHostRetirement(key, host, 'confirmed late app-server exit').then(() => {
+      this.deps.logger.info('codex retiring host exit confirmed; retirement completed', { key });
+    }, () => undefined);
+  }
+
   private beginHostRetirement(key: string, host: AppServerHost, reason: string): Promise<void> {
     this.cancelIdleHostRetirement(key);
     const existing = this.retiringHosts.get(key);
@@ -16222,14 +16278,19 @@ assertRouteCurrent();
       generation: this.hostGenerations.get(key) ?? 0,
       promise: null as Promise<void> | null,
     };
+    this.exitConfirmedHosts.delete(host);
     const promise = Promise.resolve().then(() => host.retire(reason, { throwOnTransportError: true }));
     entry.promise = promise;
     this.hostRetirementResults.set(host, promise);
     this.retiringHosts.set(key, entry);
     void promise.then(() => {
+      this.exitConfirmedHosts.delete(host);
       if (this.retiringHosts.get(key) === entry) this.retiringHosts.delete(key);
     }, () => {
       if (entry.promise === promise) entry.promise = null;
+      if (this.retiringHosts.get(key) === entry && this.exitConfirmedHosts.has(host)) {
+        this.settleLateConfirmedHostExit(key, host);
+      }
     });
     return promise;
   }

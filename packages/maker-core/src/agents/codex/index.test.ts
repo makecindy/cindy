@@ -17,6 +17,7 @@ import {
   isCodexRollbackMethodRemovedError,
   isCodexRollbackUnavailableError,
   isExactNoRolloutThreadResumeError,
+  resolveCodexReasoningSummary,
   resolveCodexUpstreamIdleTimeoutMs,
   toAppServerInput,
 } from './index.js';
@@ -32,7 +33,7 @@ import { AUTO_REVIEW_CONTINUATION_POLICY } from '../shared/continuation-policy.j
 import { assembleSystemPromptSections } from '../shared/system-prompt-sections.js';
 import { readOnlyOmittedAttachmentsNotice } from '../shared/review-read-scope.js';
 import { Method, type CodexErrorInfo, type TurnStartParams } from './app-server/protocol.js';
-import type { Effort } from '../../types/common.js';
+import type { Effort, ReasoningDisplay } from '../../types/common.js';
 import type { AppServerHost, ThreadEventHandlers } from './app-server/host.js';
 import {
   REVIEW_LIVE_DELIVERY,
@@ -99,6 +100,8 @@ const { MockCodexTransport, createdTransports, createdStdioOptions, spawnedChild
     private readonly lineHandlers = new Set<LineHandler>();
     private readonly stderrHandlers = new Set<StderrHandler>();
     private readonly closeHandlers = new Set<CloseHandler>();
+    private readonly exitConfirmedHandlers = new Set<() => void>();
+    private exitConfirmed = false;
     private readonly responseOverrides = new Map<string, {
       result?: unknown;
       error?: { code: number; message: string; data?: unknown };
@@ -258,6 +261,26 @@ const { MockCodexTransport, createdTransports, createdStdioOptions, spawnedChild
     onClose(handler: CloseHandler): () => void {
       this.closeHandlers.add(handler);
       return () => this.closeHandlers.delete(handler);
+    }
+
+    onExitConfirmed(handler: () => void): () => void {
+      if (this.exitConfirmed) {
+        let active = true;
+        queueMicrotask(() => {
+          if (active) handler();
+        });
+        return () => { active = false; };
+      }
+      this.exitConfirmedHandlers.add(handler);
+      return () => this.exitConfirmedHandlers.delete(handler);
+    }
+
+    confirmMockExit(): void {
+      if (this.exitConfirmed) return;
+      this.exitConfirmed = true;
+      const handlers = [...this.exitConfirmedHandlers];
+      this.exitConfirmedHandlers.clear();
+      for (const handler of handlers) handler();
     }
 
     async close(reason = 'MockCodexTransport.close()'): Promise<void> {
@@ -9916,6 +9939,58 @@ describe('CodexAgent send', () => {
     await handle.close();
   });
 
+  it('distinguishes ultra automatic parallel subagent delegation from max and persistent in effort metadata and effort clamping', () => {
+    const agent = new CodexAgent(createDeps());
+    const effortsById = new Map(agent.capabilities.effortLevels.map((level) => [level.id, level]));
+    expect(effortsById.get('ultra')?.description).toMatch(/automatic parallel subagent/i);
+    expect(effortsById.get('max')?.description).toMatch(/without proactive subagent/i);
+    expect(effortsById.get('persistent')?.description).toMatch(/without proactive subagent/i);
+    expect(clampEffortForCodex('gpt-6.3-astra', 'max', { supportsPersistent: true })).toBe('max');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'ultra', { supportsPersistent: true })).toBe('ultra');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: true })).toBe('persistent');
+  });
+
+  it.each([
+    [undefined, 'detailed'],
+    ['summarized', 'detailed'],
+    ['full', 'detailed'],
+    ['off', 'none'],
+  ] as ReadonlyArray<readonly [ReasoningDisplay | undefined, 'detailed' | 'none']>)(
+    'maps displayReasoning=%s to Codex summary=%s in thread/start config and turn/start',
+    async (displayReasoning, expectedSummary) => {
+      expect(resolveCodexReasoningSummary(displayReasoning)).toBe(expectedSummary);
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent);
+      const handle = await agent.startSession({
+        sessionId: `session-reasoning-summary-${displayReasoning ?? 'default'}`,
+        model: 'gpt-6.3-astra',
+        effort: 'max',
+        workingDir: '/repo',
+        ...(displayReasoning !== undefined ? { displayReasoning } : {}),
+      });
+
+      await handle.send({ type: 'user', content: 'hello' });
+
+      expect(host.request).toHaveBeenCalledWith(
+        Method.ThreadStart,
+        expect.objectContaining({
+          config: expect.objectContaining({
+            model_reasoning_summary: expectedSummary,
+          }),
+        }),
+        expect.any(Object),
+      );
+      expect(host.request).toHaveBeenCalledWith(
+        Method.TurnStart,
+        expect.objectContaining({
+          summary: expectedSummary,
+        }),
+        expect.objectContaining({ timeoutMs: expect.any(Number) }),
+      );
+      await handle.close();
+    },
+  );
+
   it('clamps minimal effort set during a session to low before turn/start', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);
@@ -11764,6 +11839,180 @@ describe('CodexAgent MCP thread context hooks', () => {
     await expect(handle.close()).rejects.toThrow('account transport retirement failed');
     MockCodexTransport.closeError = null;
     await agent.dispose();
+  });
+
+  it('settles a failed single-session account host retirement automatically once late process exit is confirmed', async () => {
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-late-exit',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      const closeSpy = vi.spyOn(transport, 'close');
+      MockCodexTransport.closeError = new Error('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+      await expect(handle.close()).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+      expect(internals.retiringHosts.size).toBe(1);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      const unrelatedQuery = {
+        sessionId: 'unrelated-schedule',
+        threadId: 'thread-unrelated',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      };
+      await expect(agent.requiresCodexThreadHostTransfer(unrelatedQuery)).rejects.toThrow('exit was not confirmed after SIGKILL');
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      expect(internals.retiringHosts.size).toBe(1);
+
+      MockCodexTransport.closeError = null;
+      transport.confirmMockExit();
+      await vi.waitFor(() => expect(internals.retiringHosts.size).toBe(0));
+      expect(closeSpy).toHaveBeenCalledTimes(3);
+      expect(createdTransports).toHaveLength(1);
+      await expect(agent.requiresCodexThreadHostTransfer(unrelatedQuery)).resolves.toBe(false);
+    } finally {
+      MockCodexTransport.closeError = null;
+      await agent.dispose();
+    }
+  });
+
+  it('settles retirement when late exit confirmation arrives before the initial retirement rejection settles', async () => {
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-exit-race',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      let closeCalls = 0;
+      const closeSpy = vi.spyOn(transport, 'close').mockImplementation(async () => {
+        closeCalls += 1;
+        if (closeCalls === 1) {
+          transport.confirmMockExit();
+          throw new Error('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+        }
+      });
+
+      await expect(handle.close()).rejects.toThrow('exit was not confirmed after SIGKILL');
+      await vi.waitFor(() => expect(internals.retiringHosts.size).toBe(0));
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      await expect(agent.requiresCodexThreadHostTransfer({
+        sessionId: 'unrelated-after-race',
+        threadId: 'thread-after-race',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      })).resolves.toBe(false);
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('retries an idle failed retirement during requiresCodexThreadHostTransfer even without onExitConfirmed and stays fail-closed until exit succeeds', async () => {
+    MockCodexTransport.onCreate = (transport) => {
+      (transport as { onExitConfirmed?: unknown }).onExitConfirmed = undefined;
+    };
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-no-exit-hook',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      const closeSpy = vi.spyOn(transport, 'close');
+      MockCodexTransport.closeError = new Error('exit not confirmed');
+      await expect(handle.close()).rejects.toThrow('exit not confirmed');
+      expect(internals.retiringHosts.size).toBe(1);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      const query = {
+        sessionId: 'other-session',
+        threadId: 'thread-other',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      };
+      await expect(agent.requiresCodexThreadHostTransfer(query)).rejects.toThrow('exit not confirmed');
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      expect(internals.retiringHosts.size).toBe(1);
+
+      MockCodexTransport.closeError = null;
+      await expect(agent.requiresCodexThreadHostTransfer(query)).resolves.toBe(false);
+      expect(closeSpy).toHaveBeenCalledTimes(3);
+      expect(internals.retiringHosts.size).toBe(0);
+    } finally {
+      MockCodexTransport.onCreate = null;
+      MockCodexTransport.closeError = null;
+      await agent.dispose();
+    }
+  });
+
+  it('does not retry a live-observed writer that fails retirement mid-flight during requiresCodexThreadHostTransfer', async () => {
+    const deps = createDeps({}, {
+      isCodexAccountProvider: (id) => id === 'account-a',
+      resolveCodexLocalAuthPolicy: async () => ({ policy: 'legacy-shared' as const, isCurrent: () => true }),
+    });
+    const agent = new CodexAgent(deps);
+    const internals = agent as unknown as {
+      hosts: Map<string, AppServerHost>;
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+      retireHostKey(key: string, reason: string, opts: { failIfActive: boolean; logPrefix: string }): Promise<void>;
+    };
+    let releaseResolve = () => {};
+    const resolveGate = new Promise<void>((resolve) => { releaseResolve = resolve; });
+    try {
+      const source = await agent.startSession({
+        sessionId: 'live-source',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      await source.close();
+      const host = internals.hosts.get('local')!;
+      const retireSpy = vi.spyOn(host, 'retire').mockRejectedValue(new Error('mid-flight writer exit failed'));
+      let entered = false;
+      const originalResolve = deps.resolveCodexLocalAuthPolicy!;
+      deps.resolveCodexLocalAuthPolicy = async (...args) => {
+        entered = true;
+        await resolveGate;
+        return originalResolve(...args);
+      };
+
+      const decision = agent.requiresCodexThreadHostTransfer({
+        sessionId: 'live-source',
+        threadId: source.id,
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+      });
+      await vi.waitFor(() => expect(entered).toBe(true));
+      await internals.retireHostKey('local', 'mid-flight retire', { failIfActive: false, logPrefix: 'test' });
+      expect(internals.retiringHosts.has('local')).toBe(true);
+      expect(retireSpy).toHaveBeenCalledTimes(1);
+
+      releaseResolve();
+      await expect(decision).rejects.toThrow('mid-flight writer exit failed');
+      expect(retireSpy).toHaveBeenCalledTimes(1);
+
+      retireSpy.mockRestore();
+      await host.retire('cleanup');
+    } finally {
+      releaseResolve();
+      await agent.dispose();
+    }
   });
 
   it('collapses in-flight turn state with a terminal transport error when the local host is force-retired', async () => {
@@ -35202,6 +35451,37 @@ describe('CodexAgent plan mode', () => {
     expect(reviseParams.input).toEqual([{ type: 'text', text: '再加一步测试' }]);
     expect(reviseParams.collaborationMode).toEqual({ mode: 'plan', settings: PLAN_SETTINGS });
     expect(handle.getPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
+  it.each(['timeout', 'User denied', 'wechat_user_denied', 'card send failed: retry'])('still revises the plan when the user writes %s', async (reason) => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-literal-feedback');
+    handle.setInteractionResolver(async () => ({ kind: 'plan_review', behavior: 'deny', reason }));
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. do X');
+    await vi.waitFor(() => expect(turnStartCalls(host)).toHaveLength(2));
+    expect(turnStartCalls(host)[1]![1]).toMatchObject({
+      input: [{ type: 'text', text: reason }], collaborationMode: { mode: 'plan' },
+    });
+    await handle.close();
+  });
+
+  it('ends a dismissed plan without a revision turn and accepts the next message', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-dismissed');
+    handle.setInteractionResolver(async () => ({
+      kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied', dismissed: true,
+    }));
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. do X');
+    await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+    expect(turnStartCalls(host)).toHaveLength(1);
+    await handle.send({ type: 'user', content: 'next message' });
+    await vi.waitFor(() => expect(turnStartCalls(host)).toHaveLength(2));
+    expect(turnStartCalls(host)[1]![1]).toMatchObject({ input: [{ type: 'text', text: 'next message' }] });
     await handle.close();
   });
 

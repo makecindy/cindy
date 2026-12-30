@@ -160,7 +160,7 @@ beforeEach(async () => {
           fileTreeListeners.delete(cb);
         };
       },
-      stat: async () => ({ mtimeMs: 1, size: 15 }),
+      stat: async ({ relPath }: { relPath: string }) => ({ relPath, type: 'file', mtimeMs: 1, size: 15 }),
       readFile,
       cachePut: async () => undefined,
       writeFile,
@@ -185,6 +185,45 @@ afterEach(() => {
 });
 
 describe('FileBodyView + useFileContent save and re-read synchronization', () => {
+  it('recovers an unreadable image on a later change without polling or reopening it', async () => {
+    const relPath = 'gallery/sunrise.png';
+    readFile.mockResolvedValue({ ok: false, code: 'READ_FAILED', message: 'temporarily unavailable' });
+    render(<FileEditorHarness relPath={relPath} />);
+    await screen.findByTitle('temporarily unavailable');
+
+    await act(async () => emitFileChange(WORKDIR_A, relPath));
+    await advance(5_000);
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(screen.getByTitle('temporarily unavailable')).toBeTruthy();
+
+    readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+    await act(async () => emitFileChange(WORKDIR_A, relPath));
+    expect(screen.getByRole('img', { name: 'sunrise.png' })).toBeTruthy();
+    expect(screen.queryByTitle('temporarily unavailable')).toBeNull();
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late image stat after switching from a failed preview to a text file', async () => {
+    const relPath = 'gallery/sunrise.png';
+    const stat = deferred<Awaited<ReturnType<typeof window.electronAPI.fileBrowser.stat>>>();
+    const lookup = vi.spyOn(window.electronAPI.fileBrowser, 'stat').mockReturnValueOnce(stat.promise);
+    readFile.mockResolvedValueOnce({ ok: false, code: 'READ_FAILED', message: 'temporarily unavailable' })
+      .mockResolvedValueOnce({ ok: false, code: 'BINARY_FILE' });
+    const view = render(<FileEditorHarness relPath={relPath} />);
+    try {
+      await screen.findByTitle('temporarily unavailable');
+      await act(async () => emitFileChange(WORKDIR_A, relPath));
+      expect(lookup).toHaveBeenCalledTimes(1);
+      view.rerender(<FileEditorHarness relPath={NOTES_MD} />);
+      await getEditor();
+    } finally {
+      await act(async () => stat.resolve({ relPath, type: 'file', mtimeMs: 1, size: 15 }));
+      lookup.mockRestore();
+    }
+    expect((await getEditor()).state.doc.toString()).toContain('initial');
+    expect(screen.queryByRole('img', { name: 'sunrise.png' })).toBeNull();
+  });
+
   it('keeps newly typed text and dirty flag after an in-flight autosave succeeds, then persists it', async () => {
     const firstSave = deferred<{ ok: true; size: number; mtimeMs: number }>();
     writeFile.mockImplementationOnce(({ workdir, relPath, content }: {

@@ -1,6 +1,6 @@
 import { chatWorkdirKey, MissingChatWorkdirs, type ChatFileStatResult } from '../../shared/chatFileStat';
 import { shouldShowOpenPathError } from '../../shared/openPathResult';
-import { isDangerousAttachmentName } from '../../shared/attachmentSafety';
+import { isRemoteFileOpenBlocked } from '../../shared/remoteFileOpenSafety';
 
 import {
   getDataOwnerGeneration,
@@ -83,13 +83,13 @@ export async function openRemoteChatFile(
   workdir: string,
   absPath: string,
 ): Promise<void> {
-  if (isDangerousAttachmentName(absPath)) {
+  if (isRemoteFileOpenBlocked(absPath)) {
     await downloadRemoteChatEntry(origin, workdir, absPath);
     return;
   }
   const cachePath = await fetchChatFileWithToasts(origin, workdir, absPath);
   if (!cachePath) return;
-  if (isDangerousAttachmentName(cachePath)) {
+  if (isRemoteFileOpenBlocked(cachePath)) {
     await downloadRemoteChatEntry(origin, workdir, absPath);
     return;
   }

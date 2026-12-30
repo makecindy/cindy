@@ -230,6 +230,179 @@ export interface QuietTurnArchiveInput {
   priorArchivedAt?: number | null;
 }
 
+export type OrcaPeerMessageKind = 'request' | 'notice' | 'reply' | 'correction';
+
+export interface OrcaPeerDelivery {
+  peerRole: 'peer';
+  steerState?: 'uncertain';
+  deliveryState?: 'uncertain';
+  reclaimedUnconsumedSteer?: true;
+  reclaimedSteerUuid?: string;
+  steerMessageUuid?: string;
+  steerSessionInstanceId?: string;
+  steerTurnGeneration?: number;
+  messageKind?: OrcaPeerMessageKind;
+  expectsReply?: boolean;
+  replyToMessageId?: string;
+  replyToMessageIds?: readonly string[];
+  correctsMessageId?: string;
+  assignmentId?: string;
+  linkEpoch?: number;
+  teamMessageId?: string;
+  teamMessageRevision?: number;
+}
+
+export function isOrcaPeerDeliveryItem(
+  item: Pick<AgentInputQueuedMessage, 'origin' | 'orcaPeerDelivery' | 'orcaReportDelivery'> | null | undefined,
+): boolean {
+  return item?.origin?.kind === 'orca'
+    && item.orcaPeerDelivery?.peerRole === 'peer'
+    && !item.orcaReportDelivery;
+}
+
+export function isUncertainPeerSteerItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
+): boolean {
+  return item?.orcaPeerDelivery?.steerState === 'uncertain';
+}
+
+export function isUncertainPeerDeliveryItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
+): boolean {
+  return item?.orcaPeerDelivery?.steerState === 'uncertain'
+    || item?.orcaPeerDelivery?.deliveryState === 'uncertain';
+}
+
+export function isUncertainIsolatedQueueItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery' | 'deliveryUncertain'> | null | undefined,
+): boolean {
+  return isUncertainPeerDeliveryItem(item) || item?.deliveryUncertain === true;
+}
+
+export const ORCA_PEER_CLOSURE_NOTICE_PREFIXES = [
+  'orca-peer-noreply:',
+  'orca-peer-archived:',
+  'orca-peer-hotoff:',
+] as const;
+
+export const ORCA_PEER_HOST_NOTICE_PREFIXES = [
+  'orca-peer-void:',
+  'orca-peer-noreply:',
+  'orca-peer-archived:',
+  'orca-peer-hotoff:',
+  'orca-peer-mutual:',
+] as const;
+
+export function isOrcaReviewNoticeClientId(clientId: string | null | undefined): clientId is string {
+  if (typeof clientId !== 'string' || !clientId.startsWith('orca-peer-review:')) return false;
+  const parts = clientId.split(':');
+  if (parts.length !== 4) return false;
+  const reportMessageId = parts[1]?.trim();
+  const correctionId = parts[2]?.trim();
+  const recipient = parts[3];
+  return Boolean(reportMessageId && correctionId && (recipient === 'lead' || recipient === 'reporter'));
+}
+
+export function isOrcaPeerClosureNoticeClientId(clientId: string | null | undefined): clientId is string {
+  if (typeof clientId !== 'string') return false;
+  for (const prefix of ORCA_PEER_CLOSURE_NOTICE_PREFIXES) {
+    if (!clientId.startsWith(prefix)) continue;
+    const rest = clientId.slice(prefix.length).split(':')[0] ?? '';
+    return rest.split(',').some((part) => part.trim().length > 0);
+  }
+  return false;
+}
+
+export function isOrcaPeerHostNoticeClientId(clientId: string | null | undefined): clientId is string {
+  if (typeof clientId !== 'string') return false;
+  const raw: string = clientId;
+  if (isOrcaReviewNoticeClientId(clientId)) return true;
+  if (isOrcaPeerClosureNoticeClientId(clientId)) return true;
+  for (const prefix of ORCA_PEER_HOST_NOTICE_PREFIXES) {
+    if (!raw.startsWith(prefix)) continue;
+    return raw.slice(prefix.length).trim().length > 0;
+  }
+  return false;
+}
+
+type OrcaNoticeLineageItem = Pick<
+  AgentInputQueuedMessage,
+  | 'clientId'
+  | 'origin'
+  | 'orcaPeerDelivery'
+  | 'orcaReportDelivery'
+  | 'originalSyntheticTrigger'
+  | 'retrySourceClientId'
+  | 'supersedesUserClientId'
+  | 'replayOf'
+>;
+
+function resolveOrcaNoticeClientId(
+  item: OrcaNoticeLineageItem | null | undefined,
+  matcher: (clientId: string | null | undefined) => clientId is string,
+): string | null {
+  if (!item || isOrcaPeerDeliveryItem(item) || item.orcaReportDelivery) return null;
+  if (item.originalSyntheticTrigger === 'continue') return null;
+  if (matcher(item.clientId)) {
+    return item.clientId;
+  }
+  if (item.origin?.kind !== 'orca') return null;
+  const candidates = [
+    item.supersedesUserClientId,
+    item.replayOf?.visibleClientId,
+    item.replayOf?.clientId,
+    item.retrySourceClientId,
+  ];
+  for (const candidate of candidates) {
+    if (matcher(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export function resolveOrcaReviewNoticeClientId(
+  item: OrcaNoticeLineageItem | null | undefined,
+): string | null {
+  return resolveOrcaNoticeClientId(item, isOrcaReviewNoticeClientId);
+}
+
+export function resolveOrcaPeerClosureNoticeClientId(
+  item: OrcaNoticeLineageItem | null | undefined,
+): string | null {
+  return resolveOrcaNoticeClientId(item, isOrcaPeerClosureNoticeClientId);
+}
+
+export function resolveOrcaPeerHostNoticeClientId(
+  item: OrcaNoticeLineageItem | null | undefined,
+): string | null {
+  return resolveOrcaNoticeClientId(item, isOrcaPeerHostNoticeClientId);
+}
+
+export function stripUncertainPeerSteerState(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  const peer = item.orcaPeerDelivery;
+  if (!peer) return item;
+  if (
+    peer.steerState === undefined
+    && peer.steerMessageUuid === undefined
+    && peer.steerSessionInstanceId === undefined
+    && peer.steerTurnGeneration === undefined
+  ) {
+    return item;
+  }
+  const {
+    steerState: _steerState,
+    steerMessageUuid: _steerMessageUuid,
+    steerSessionInstanceId: _steerSessionInstanceId,
+    steerTurnGeneration: _steerTurnGeneration,
+    ...rest
+  } = peer;
+  return {
+    ...item,
+    orcaPeerDelivery: { ...rest, peerRole: 'peer' },
+  };
+}
+
 export interface AgentInputQueuedMessage {
   silent?: true;
   quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
@@ -250,6 +423,7 @@ export interface AgentInputQueuedMessage {
   channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
+  deliveryUncertain?: true;
   held?: true;
   mergedDeliveryClientIds?: string[];
   orcaReportDeliveryFence?: true;
@@ -259,6 +433,7 @@ export interface AgentInputQueuedMessage {
     steerUnconfirmed?: true;
     members?: Array<{ clientId: string; workerId: string; senderSessionId: string }>;
   };
+  orcaPeerDelivery?: OrcaPeerDelivery;
   text: string;
   hostAcceptedAtMs?: number;
   readonly originalSyntheticTrigger?: 'continue' | 'generic';
@@ -507,6 +682,13 @@ export function sanitizeQueuedMessageForPersistence(
   if (!item.agentReferences) delete sanitized.agentReferences;
   if (item.trustedSessionReferenceContexts) delete sanitized.trustedSessionReferenceContexts;
   return sanitized;
+}
+
+export function isPriorHeldInput(
+  item: Pick<AgentInputQueuedMessage, 'clientId' | 'held'>,
+  priorHeldClientIds?: ReadonlySet<string>,
+): boolean {
+  return item.held === true && priorHeldClientIds?.has(item.clientId) === true;
 }
 
 export function queueDispatchRow<Row extends { held?: boolean }>(

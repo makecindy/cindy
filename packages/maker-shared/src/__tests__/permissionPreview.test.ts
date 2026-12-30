@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildPermissionReviewPresentation,
   describePermissionAction,
+  formatPermissionPreview,
   permissionAlertOperation,
   permissionPreviewText,
   permissionPreviewTextWithin,
@@ -111,6 +112,32 @@ describe('permission preview', () => {
       changes: [{ path: 'a.ts', kind: { type: 'update' } }, { target: 'b.ts', kind: { type: 'delete' } }],
     }), { maxLength: 1000 });
     expect(text).toBe('共 2 个文件：\n修改 a.ts\n{"target":"b.ts","kind":{"type":"delete"}}');
+  });
+
+  it.each(['patch', 'input'])('keeps every file listed and the %s text shown together', (field) => {
+    const action = describePermissionAction('apply_patch', { ...manyChanges, [field]: '*** unique-patch' });
+    const short = formatPermissionPreview(action, { maxLength: 500, listAllFiles: true });
+    expect(short.text.startsWith(`${listing}\n\n修改 README.md\n`)).toBe(true);
+    expect(short.text).not.toContain('unique-patch');
+    expect(short.hiddenFiles).toBe(0);
+    const whole = formatPermissionPreview(action, { maxLength: Infinity });
+    expect(whole.text.startsWith(listing)).toBe(true);
+    expect(whole.text).toContain('删除 数据库备份.sql\n-select 1');
+    expect(whole.text.endsWith('\n\n*** unique-patch')).toBe(true);
+    expect(short.text.length + short.hiddenCharacters).toBe(whole.text.length);
+    expect(whole.hiddenCharacters).toBe(0);
+  });
+
+  it('shows the patch text next to a single changed file', () => {
+    const action = describePermissionAction('file_change', { changes: [{ path: 'a.ts', kind: 'delete' }], patch: `+one${'x'.repeat(600)}`, cwd: '/repo' });
+    expect(permissionPreviewText(action, { maxLength: Infinity })).toBe(`删除 a.ts\n{"cwd":"/repo"}\n+one${'x'.repeat(600)}`);
+    expect(permissionPreviewText(action, { maxLength: 100 })).toMatch(/^删除 a\.ts\n[^]*还有 \d+ 个字没有显示$/);
+  });
+
+  it('keeps the whole patch in the alert text', () => {
+    const changes = [{ path: 'a.ts', kind: 'update', diff: '+1' }, { path: 'b.ts', kind: 'delete' }];
+    expect(permissionAlertOperation(describePermissionAction('apply_patch', { changes, patch: '+one' })))
+      .toBe('update a.ts\n+1\ndelete b.ts\n+one');
   });
 
   it('leaves short alert text unchanged', () => {

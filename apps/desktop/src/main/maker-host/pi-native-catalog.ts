@@ -4,9 +4,11 @@ import { PI_REASONING_EFFORTS, discoveredVideoModelMaxOutput, resolvePiModelRout
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
 import type { Catalog, ModelCost, PiModelApi, PiReasoningEffort, ProviderRuntimeModelConfig, ProviderWireProtocol } from '@cindy/model-providers';
 import { matchesManagedOllamaFingerprint } from '../../shared/localModelRuntime.js';
+import { reasoningCapability } from '../../shared/modelReasoningOverride.js';
 import { applyQwen38NativeOverlay, shouldApplyQwen38Overlay } from '../local-model-runtime/qwenProfile.js';
 import { hostCredentialEndpointAllowed } from './pi-provider-transport.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
+import type { ModelCatalogOverrides } from './model-plane/localCatalogOverrides.js';
 
 export const PI_PROVIDER_HEADER = 'x-cindy-pi-provider-id';
 
@@ -267,6 +269,7 @@ export function buildPiNativeProvidersFromConfigs(
         wireProtocol?: ProviderWireProtocol;
         requestPath?: string;
         headers?: Record<string, string>;
+        headersState?: 'configured' | 'unknown';
         piCatalogProviderId?: string;
         catalogPresetId?: string;
         models: Array<{
@@ -294,6 +297,7 @@ export function buildPiNativeProvidersFromConfigs(
   bundledModelsByProvider?: PiBundledModelCatalog,
   resolvedCatalog?: Catalog,
   oauthProxyEndpoint?: string,
+  patches?: ModelCatalogOverrides['patches'],
 ): PiNativeProvidersResult {
   const providers: PiNativeProviderSpec[] = [];
   const env: Record<string, string> = {};
@@ -413,6 +417,10 @@ export function buildPiNativeProvidersFromConfigs(
     const providerApi = runtimeApi ?? modelApis[0];
     if (!providerApi) {
       onSkip?.(cfg.id, 'pi protocol not configured for provider default');
+      continue;
+    }
+    if (rt.headersState === 'unknown') {
+      onSkip?.(cfg.id, 'custom headers are unreadable');
       continue;
     }
     const headers =
@@ -688,7 +696,13 @@ export function buildPiNativeProvidersFromConfigs(
           (modelApi === 'openai-completions' || modelApi === 'anthropic-messages')) {
           spec.compat = { ...spec.compat, sendSessionAffinityHeaders: true };
         }
-        if (
+        const budget = resolvedProvider?.source === 'user' && resolved?.userModelConfig
+          ? patches?.[encodeURIComponent(resolvedProvider.id) + ':' + m.id]?.perAgent?.pi?.thinkingTokenBudget
+          : undefined;
+        if (budget !== undefined && modelApi === 'openai-completions' && resolved &&
+            resolved.userModelConfig?.reasoning !== false && reasoningCapability(resolved) !== 'unsupported') {
+          spec.samplingParams = { ...spec.samplingParams, thinking_token_budget: budget };
+        } else if (
           savedRuntime.catalogPresetId === 'vllm' &&
           modelApi === 'openai-completions' &&
           spec.reasoning &&

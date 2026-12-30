@@ -8,6 +8,7 @@ export default {
     default: { about: 'Every step on installed cards (update) and market cards (first install), including failure with retry and the done state.' },
     narrow: { about: 'Two columns at the narrowest card width (about 340px) keep the ring, words and buttons inside each card.', viewport: { width: 740, height: 1100 } },
     'update-all': { about: 'Update-all rows: done, running with a ring, failed with its reason, queued; the batch count.' },
+    'pending-update': { about: 'An installed plugin is finishing work before the downloaded update takes effect.' },
     'market-detail': { about: 'Market detail header replaces the install button with the ring and explains a slow retry.' },
     'market-detail-failed': { about: 'A failed first install keeps the ring with its reason and offers Retry.' },
   },
@@ -40,6 +41,10 @@ export default {
     } else if (ui.case === 'update-all') {
       assert.equal(await rings.count(), 2);
       await page.getByText('Download timed out', { exact: true }).waitFor();
+    } else if (ui.case === 'pending-update') {
+      await page.getByText('v1.3.0', { exact: true }).waitFor();
+      await page.locator('.plugin-detail-hero-facts + p').filter({ hasText: /v1\.4\.0/ }).waitFor();
+      assert.equal(await page.locator('.plugin-detail-primary-action').count(), 0);
     } else if (ui.case === 'market-detail') {
       await page.getByText(await ui.t('downloadProgress.retry.slow'), { exact: true }).waitFor();
       assert.equal(await page.locator('.plugin-detail-primary-action').count(), 0);
