@@ -13,6 +13,7 @@ import {
   useSessionAttentionSnapshot,
 } from '@/lib/sessionAttentionStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { isViewedElsewhere } from '@/lib/reminderViewing';
 import { noteSessionCompletedAway } from '@/lib/strongReminder';
 import {
   clearCompletedSchedulerOwnedRunForNewActivity,
@@ -206,6 +207,11 @@ export function useSessionRunningStatus(
         if (existing !== undefined) clearTimeout(existing);
         const wasActiveAtCompletion = sessionId === activeSessionId;
         const wasViewedInForeground = wasActiveAtCompletion && document.hasFocus();
+        const completedSession = {
+          id: sessionId,
+          deviceLinkDeviceId: getStickySessionDeviceId(sessionId),
+        };
+        const wasViewedElsewhere = isViewedElsewhere(completedSession);
         const timer = setTimeout(() => {
           pendingDoneTimersRef.current.delete(sessionId);
           if (makerChatStore.hasSessionRecoveryPending(sessionId)) return;
@@ -246,11 +252,8 @@ export function useSessionRunningStatus(
             else addSessionAttention(sessionId, 'done');
           }
           if (!wasViewedInForeground && !ownedNow && !hasTerminalError && !isRunning) {
-            if (wasActiveAtCompletion && !stillPending) {
-              noteSessionCompletedAway({
-                id: sessionId,
-                deviceLinkDeviceId: getStickySessionDeviceId(sessionId),
-              });
+            if (wasActiveAtCompletion && !wasViewedElsewhere && !stillPending) {
+              noteSessionCompletedAway(completedSession);
             }
             onSessionDoneRef.current?.(sessionId);
           }

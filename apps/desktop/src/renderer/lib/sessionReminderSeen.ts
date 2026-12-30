@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 
 import {
   getPublishedAutomationScheduleSessionIndex,
@@ -17,6 +17,12 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import type { Session } from './ccAgent.types';
 import { makerChatStore } from './makerChatStore';
+import {
+  announceViewing,
+  isViewedElsewhere,
+  stopViewing,
+  subscribeViewedElsewhere,
+} from './reminderViewing';
 import { subscribeSessionAttention } from './sessionAttentionStore';
 import { sessionsStore } from './sessionsStore';
 import {
@@ -121,6 +127,12 @@ export function markReminderSeen(session: ReminderSession, kind: SessionReminder
   seenChanged();
 }
 
+subscribeViewedElsewhere((viewing) => {
+  if (!viewing?.session) return;
+  clearSessionCompletedAway(viewing.session);
+  if (isSessionReminderKind(viewing.kind)) markReminderSeen(viewing.session, viewing.kind);
+});
+
 export function forgetReminderSeen(session: ReminderSession): void {
   if (seenReminders.delete(sessionRowKey(session))) seenChanged();
 }
@@ -145,13 +157,26 @@ export function useReminderViewed(session: ReminderSession, kind: string, shown:
   const { id, deviceLinkDeviceId } = session;
   const openedDeviceId = useStickyRemoteSessionDeviceId(shown ? id : undefined);
   const opened = shown && (openedDeviceId ?? null) === (deviceLinkDeviceId ?? null);
-  const viewed = useSyncExternalStore(subscribeWindowFocus, () => opened && document.hasFocus());
+  const viewedHere = useSyncExternalStore(
+    subscribeWindowFocus,
+    () => opened && document.hasFocus(),
+  );
+  const viewedElsewhere = useSyncExternalStore(subscribeViewedElsewhere, () =>
+    isViewedElsewhere(session),
+  );
+  const viewed = viewedHere || viewedElsewhere;
+  const [token] = useState(() => Symbol('reminder-viewing'));
   const seen = useRemindersSeen([session], kind);
   useEffect(() => {
     if (enabled && viewed && !seen && isSessionReminderKind(kind)) {
       markReminderSeen({ id, deviceLinkDeviceId }, kind);
     }
   }, [deviceLinkDeviceId, enabled, id, kind, seen, viewed]);
+  useEffect(() => {
+    if (enabled && viewedHere) announceViewing(token, { id, deviceLinkDeviceId }, kind);
+    else stopViewing(token);
+  }, [deviceLinkDeviceId, enabled, id, kind, token, viewedHere]);
+  useEffect(() => () => stopViewing(token), [token]);
   return viewed;
 }
 

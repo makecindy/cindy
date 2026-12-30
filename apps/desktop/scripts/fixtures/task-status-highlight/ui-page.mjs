@@ -208,6 +208,27 @@ export default {
       await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
       assert.equal(await paneStatus('running').count(), 1, 'A local scheduled failure does not mark the remote pane');
       assert.equal(await failedFrame.count(), 0);
+      await page.evaluate(() => {
+        document.hasFocus = () => false;
+        window.dispatchEvent(new Event('blur'));
+        window.__failFixtureTask('idle-b');
+      });
+      const failedRow = page.locator('aside [data-session-id="idle-b"][data-session-reminder]');
+      await failedRow.waitFor();
+      const viewInOtherWindow = (id) => page.evaluate((next) => {
+        window.dispatchEvent(new StorageEvent('storage', {
+          key: 'notifications.reminderViewing',
+          newValue: JSON.stringify({ windowId: 'detached', session: next && { id: next }, kind: next && 'time' }),
+        }));
+      }, id);
+      await viewInOtherWindow('selected');
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.equal(await failedRow.count(), 1, 'Another window showing a different task leaves the reminder');
+      await viewInOtherWindow('idle-b');
+      await failedRow.waitFor({ state: 'detached' });
+      await viewInOtherWindow(null);
+      assert.equal(await tint('idle-b'), 'error');
+      assert.equal(await reminder('idle-b'), null, 'A reminder viewed in another window stays dismissed');
     }
   },
 };

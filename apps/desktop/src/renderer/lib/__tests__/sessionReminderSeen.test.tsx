@@ -75,6 +75,7 @@ import {
   useRemindersSeen,
   useSessionReminderTone,
 } from '../sessionReminderSeen';
+import { REMINDER_VIEWING_STORAGE_KEY } from '../reminderViewing';
 import {
   STRONG_REMINDER_STORAGE_KEY,
   noteSessionCompletedAway,
@@ -89,6 +90,21 @@ function setWindowFocused(next: boolean): void {
   windowFocused = next;
   act(() => {
     window.dispatchEvent(new Event(next ? 'focus' : 'blur'));
+  });
+}
+
+function viewInOtherWindow(
+  session: { id: string; deviceLinkDeviceId?: string } | null,
+  kind: string | null = null,
+  windowId = 'detached',
+): void {
+  act(() => {
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: REMINDER_VIEWING_STORAGE_KEY,
+        newValue: JSON.stringify({ windowId, session, kind }),
+      }),
+    );
   });
 }
 
@@ -140,6 +156,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  viewInOtherWindow(null);
   for (const session of [task, remoteTask, { id: 'other' }]) forgetReminderSeen(session);
   setStrongReminderEnabled(false);
   vi.restoreAllMocks();
@@ -173,6 +190,44 @@ describe('useSessionReminderTone', () => {
     expect(view.container.textContent).toBe('none');
     setWindowFocused(false);
     expect(view.container.textContent).toBe('none');
+  });
+
+  it('dismisses a reminder viewed in another window with the status shown here', () => {
+    setWindowFocused(false);
+    const view = render(<Probe kind="error" focusedPane={false} />);
+    expect(view.container.textContent).toBe('error');
+    viewInOtherWindow(remoteTask, 'time');
+    expect(view.container.textContent).toBe('error');
+    viewInOtherWindow(task, 'time');
+    expect(view.container.textContent).toBe('none');
+    viewInOtherWindow(null);
+    expect(view.container.textContent).toBe('none');
+    setLocalActivity(2, []);
+    expect(view.container.textContent).toBe('error');
+  });
+
+  it('dismisses a completion and an unmounted reminder viewed in another window', () => {
+    setWindowFocused(false);
+    act(() => noteSessionCompletedAway(task));
+    viewInOtherWindow(task, 'awaiting');
+    viewInOtherWindow(null, null, 'closed-earlier');
+    viewInOtherWindow(null);
+    const done = render(<Probe kind="time" focusedPane />);
+    expect(done.container.textContent).toBe('none');
+    const awaiting = render(<Probe kind="awaiting" focusedPane={false} />);
+    expect(awaiting.container.textContent).toBe('none');
+  });
+
+  it('announces the viewed task only while this window has focus', () => {
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    const announced = () =>
+      write.mock.calls
+        .filter(([key]) => key === REMINDER_VIEWING_STORAGE_KEY)
+        .map(([, value]) => JSON.parse(value).session?.id ?? null);
+    render(<Probe kind="error" focusedPane />);
+    setWindowFocused(false);
+    expect(announced()).toEqual(['task', null]);
+    expect(localStorage.getItem(REMINDER_VIEWING_STORAGE_KEY)).toBeNull();
   });
 
   it('keeps a background completion on the device where it happened', () => {
