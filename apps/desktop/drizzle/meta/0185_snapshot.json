@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "029530eb-c98b-4ffe-8ac9-fae75517f884",
+  "id": "507f73b7-0c6f-41fb-95a5-7eaa33a9d84f",
   "prevId": "26efa5d0-1d91-4761-81df-0d4bffd6f1c0",
   "tables": {
     "account_usage_snapshots": {
@@ -2110,13 +2110,6 @@
           "autoincrement": false,
           "default": "'{}'"
         },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "sort_order": {
           "name": "sort_order",
           "type": "integer",
@@ -2800,6 +2793,13 @@
           "name": "ghost_cards_updated_at_idx",
           "columns": [
             "updated_at"
+          ],
+          "isUnique": false
+        },
+        "ghost_cards_session_id_idx": {
+          "name": "ghost_cards_session_id_idx",
+          "columns": [
+            "session_id"
           ],
           "isUnique": false
         }

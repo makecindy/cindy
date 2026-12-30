@@ -17,7 +17,7 @@ import { ShortcutReservationError } from '../app-shortcuts/ShortcutReservationEr
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import type { SetupExecution, SetupWriter } from './setupExecutionCore.js';
 import type { SetupPreviewSkill, SetupSkillWrite } from './setupLocalSkillPortsCore.js';
-import { reconcileSetupSelection } from './setupReconciliationCore.js';
+import { reconcileSetupSelection, settingsValuesForImport } from './setupReconciliationCore.js';
 import { splitSettingsValues } from './plan.js';
 import {
   finalizeSetupTransferStep,
@@ -264,8 +264,10 @@ export async function applySetupPlan(
   for (const item of settings) {
     await run(item.key, async () => {
       const group = deps.settingsGroup(item.id);
-      const values = snapshot.settings.find((candidate) => candidate.id === item.id)?.values;
-      if (!group || !values) return 'skipped';
+      const source = snapshot.settings.find((candidate) => candidate.id === item.id)?.values;
+      if (!group || !source) return 'skipped';
+      const values = settingsValuesForImport(item.id, source);
+      if (!Object.keys(values).length) return 'skipped';
       const readBack = resumedSettings.get(item.key);
       const previous = Object.keys(readBack ?? {});
       const outcome = await effect(item.key, async (...writer) => {

@@ -1875,6 +1875,7 @@ export const ghostCards = sqliteTable(
   },
   (t) => ({
     byUpdatedAt: index('ghost_cards_updated_at_idx').on(t.updatedAt),
+    bySessionId: index('ghost_cards_session_id_idx').on(t.sessionId),
   }),
 );
 

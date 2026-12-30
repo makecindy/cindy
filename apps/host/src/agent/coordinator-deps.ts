@@ -598,6 +598,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     shouldHoldTurnForSleep: () => false,
     onNetworkRecoverableError: ctx.groupRecovery?.onNetworkRecoverableError,
     isScheduledQuotaInput: undefined,
+    isSmartRoutedTurn: undefined,
     onScheduledStartupRejected: (id, item, message) => ctx.scheduleBridge().rejectStartup(id, item, message),
     scheduledModelFallbackAllowed: (id, item) => ctx.scheduleBridge().modelFallbackAllowed(id, item),
     onSchedulerQueueHeadRetryClaim: ctx.groupRecovery?.onSchedulerQueueHeadRetryClaim,
