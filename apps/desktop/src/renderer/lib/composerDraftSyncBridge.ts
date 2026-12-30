@@ -748,6 +748,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }>();
   const queuedLocalTextByKey = new Map<string, Pick<DraftTextWrite, 'textDoc' | 'updatedAt' | 'gestureAt'> & {
     allowDuringIme: boolean;
+    baseRevision: number;
     clearEpoch: number;
     localOwner?: DataOwnerGeneration;
   }>();
@@ -1674,6 +1675,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return finish;
   }
 
+  function advanceQueuedLocalBaseline(key: string, revision: number): void {
+    const queued = queuedLocalTextByKey.get(key);
+    if (queued) queued.baseRevision = Math.max(queued.baseRevision, revision);
+  }
+
   function drainQueuedLocalText(
     localKey: string,
     key: string,
@@ -1701,6 +1707,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     void pushText(localKey, nextLocal.textDoc, {
       allowDuringIme: nextLocal.allowDuringIme,
       minUpdatedAt: nextLocal.updatedAt,
+      localBaseRevision: nextLocal.baseRevision,
       gestureAt: nextLocal.gestureAt ?? nextLocal.updatedAt,
     });
   }
@@ -2774,7 +2781,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const text = { plain: draft?.text ?? '', richKey: JSON.stringify(draft ? docFromDraftRecord(draft) : null) };
     if (!matchesDraftText(dirty, text)) return;
     const dirtyEffectiveAt = dirty.gestureAt ?? dirty.updatedAt;
-    const syncedTextUpdatedAt = Math.max(dirtyEffectiveAt, draft?.updatedAt ?? clearedAt ?? 0);
     rememberSyncedText(
       revKey,
       revision,
@@ -2782,7 +2788,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       text.richKey,
       undefined,
       undefined,
-      syncedTextUpdatedAt,
+      dirtyEffectiveAt,
     );
     if (retireConfirmedRemoteText(key, text)) {
       persistRemoteSnapshot(
@@ -2791,7 +2797,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         target.deviceId,
         target.sessionKey,
         undefined,
-        syncedTextUpdatedAt,
+        dirtyEffectiveAt,
         {
           revision,
           localUpdatedAt: dirty.updatedAt,
@@ -3899,7 +3905,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     captureLocalComposerDraftStaging(key, item.text, item.updatedAt, true)?.();
   }
 
-  function retireImportedLegacyDraft(prefix: string, item: PersistedComposerDraft): void {
+  function retireImportedLegacyDraft(prefix: string, item: PersistedComposerDraft, captured: FailedLocalImport): void {
     const key = prefix + item.sessionId;
     const richKey = JSON.stringify(item.text);
     const isSuperseded = (draft: PersistedComposerDraft | undefined) => Boolean(
@@ -3907,7 +3913,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     );
     retireMarkedReplay(prefix, item);
     if (isSuperseded(failedLocalImports.get(key))) failedLocalImports.delete(key);
-    clearMigratedComposerDraft(key, item.updatedAt, item.text);
+    clearCapturedLegacyDraft(key, captured);
   }
 
   function createMarkedReplayReconciliation(
@@ -4016,10 +4022,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function createLegacyImportReconciliation(
     prefix: string,
     item: PersistedComposerDraft,
-    inFlightImport?: InFlightLocalImport,
+    inFlightImport: InFlightLocalImport,
   ): PendingImportReconciliation {
     const key = prefix + item.sessionId;
     const importEpoch = recoveryClearStateByKey.get(key)?.unconditionalEpoch ?? 0;
+    const retire = () => retireImportedLegacyDraft(prefix, item, inFlightImport.draft);
     const resolveSurvivingLegacy = (): { surviving: PersistedComposerDraft; effective: FailedLocalImport } | undefined => {
       const surviving = readPersistedComposerDrafts(prefix).find(
         (draft) => draft.sessionId === item.sessionId,
@@ -4048,14 +4055,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       ...(item.gestureAt !== undefined ? { gestureAt: item.gestureAt } : {}),
       importEpoch,
       retiresOlderMarkedReplays: true,
-      ...(inFlightImport ? { inFlightImport } : {}),
-      retire: () => retireImportedLegacyDraft(prefix, item),
+      inFlightImport,
+      retire,
       onUnreconciled: (kind) => {
-        if (inFlightImport?.retired) {
-          retireImportedLegacyDraft(prefix, item);
+        if (inFlightImport.retired) {
+          retire();
           return;
         }
-        if (isRecoveryCleared(key, effectiveDraftTime(item), importEpoch)) retireImportedLegacyDraft(prefix, item);
+        if (isRecoveryCleared(key, effectiveDraftTime(item), importEpoch)) retire();
         const resolved = resolveSurvivingLegacy();
         if (!resolved) return;
         if (kind === 'missing-handler') failedLocalImports.set(prefix + item.sessionId, resolved.effective);
@@ -4294,6 +4301,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (restoredHostFallbacks.get(key) === imported) restoredHostFallbacks.delete(key);
     if (pendingLegacySessions.has(sessionId)) return;
     if (failedLocalImports.get(key) === imported) failedLocalImports.delete(key);
+    clearCapturedLegacyDraft(key, imported);
+  }
+
+  function clearCapturedLegacyDraft(key: string, imported: FailedLocalImport): void {
     const persisted = imported.persistedLegacy ?? imported;
     clearMigratedComposerDraft(key, persisted.updatedAt, persisted.text, true);
   }
@@ -4817,6 +4828,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               continue;
             }
             maxRevision = Math.max(maxRevision, setTextRes.revision);
+            if (setTextRes.applied || isExactSetTextNoOpConfirmation(setTextRes, entry.sessionKey, reconciliationWrite, 0)) {
+              advanceQueuedLocalBaseline(key, setTextRes.revision);
+            }
             if (setTextRes.applied) {
               const mergedDraft: ComposerDraftRecord = setTextRes.draft ?? {
                 ...listedDraft,
@@ -5222,11 +5236,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   async function pushText(
     localKey: string,
     latestTextDoc: JSONContent | null,
-    { allowDuringIme = false, minUpdatedAt, gestureAt, baseRevision }: {
+    { allowDuringIme = false, minUpdatedAt, gestureAt, baseRevision: remoteBaseRevision, localBaseRevision }: {
       allowDuringIme?: boolean;
       minUpdatedAt?: number;
       gestureAt?: number;
       baseRevision?: number;
+      localBaseRevision?: number;
     } = {},
   ): Promise<void> {
     const target = resolveTarget(localKey);
@@ -5252,6 +5267,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const richKey = JSON.stringify(textDoc ?? null);
     const realEditAt = gestureAt ?? Date.now();
     const editUpdatedAt = Math.max(realEditAt, minUpdatedAt ?? 0);
+    const baseRevision = target.kind === 'local' ? localBaseRevision : remoteBaseRevision;
     const edit: DraftTextWrite = {
       textDoc,
       plain,
@@ -5427,6 +5443,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           textDoc,
           updatedAt: edit.updatedAt,
           gestureAt: edit.gestureAt,
+          baseRevision: edit.baseRevision ?? lastRevisionByKey.get(revKey) ?? 0,
           allowDuringIme,
           clearEpoch: clearEpochByKey.get(key) ?? 0,
           ...(localOwner ? { localOwner } : {}),
@@ -5488,10 +5505,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           return;
         }
       }
-      let baseRevision =
-        target.kind === 'remote' && edit.baseRevision !== undefined
-          ? edit.baseRevision
-          : lastRevisionByKey.get(revKey);
+      let baseRevision = edit.baseRevision ?? lastRevisionByKey.get(revKey);
       const editAtDispatch = localEdits.get(key) ?? 0;
       const remoteWriteAt = target.kind === 'remote'
         ? Math.max(updatedAt, displayedRecoveryByKey.get(key)?.updatedAt ?? 0)
@@ -5571,6 +5585,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         return;
       }
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
+      if (res.applied || isExactSetTextNoOpConfirmation(res, target.sessionKey, edit, baseRevision)) {
+        advanceQueuedLocalBaseline(key, res.revision);
+      }
       if (res.applied && res.draft) observeLiveHostDraft(revKey, res.revision);
       const confirmedEmpty = !res.draft && plain.trim().length === 0;
       const confirmedText = Boolean(res.draft && recordMatchesText(res.draft, edit));
@@ -6514,6 +6531,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
         if (!res.draft && res.clearedAt !== undefined) recordConsumedHostClear(revKey, res.revision, res.clearedAt);
         if (res.applied) {
+          advanceQueuedLocalBaseline(key, res.revision);
           localClearRevisionByKey.set(
             revKey,
             Math.max(localClearRevisionByKey.get(revKey) ?? 0, res.revision),

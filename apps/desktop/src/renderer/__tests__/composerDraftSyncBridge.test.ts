@@ -10159,6 +10159,46 @@ describe('composerDraftSyncBridge', () => {
     else expect(stored).toMatchObject([{ snapshot: { text: null, dirtyText: true, revision: 2 } }]);
   });
 
+  it('preserves a later window edit below the in-flight legacy import watermark', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'legacy-import-replacement';
+    const key = ownerPrefix + sessionKey;
+    const now = Date.now();
+    const future = now + 60_000;
+    const original = plainTextToComposerDocument('original');
+    const edited = plainTextToComposerDocument('pending edit');
+    const replacement = plainTextToComposerDocument('later window edit');
+    expect(writePersistedComposerDraft(key, original, future, true, { gestureAt: now - 1000 })).toBe(true);
+
+    let knownLocal = false;
+    const bridge = createBridge({ isKnownLocalSession: () => knownLocal, resolveRemoteSessionDeviceId: () => null });
+    localList.mockResolvedValue({ revision: 1, drafts: [], clearedBySessionKey: {} });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError');
+    });
+    try {
+      bridge.stageLocalTextEdit(sessionKey, original);
+      bridge.stageLocalTextEdit(sessionKey, edited);
+    } finally {
+      quota.mockRestore();
+    }
+    activeText.set(sessionKey, edited);
+    localMutate.mockImplementationOnce(async () => {
+      writePersistedComposerDraft(key, replacement, future + 1, true, { gestureAt: Date.now() + 100 });
+      return { applied: true, draft: null, revision: 2 };
+    });
+    knownLocal = true;
+    bridge.resumeLegacyDrafts();
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    expect(localMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ op: 'importLegacy', entries: [expect.objectContaining({ sessionKey, text: 'pending edit' })] }),
+      expect.anything(),
+    );
+    expect(readPersistedComposerDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: replacement }]);
+  });
+
   it.each(['legacy-only-remote', 'replay-only-remote', 'legacy-only-local'] as const)(
     'retains pending legacy or replay edits when browser storage writes fail under quota: %s',
     async (mode) => {
@@ -10986,9 +11026,10 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
-  it.each(['live-edit', 'empty-edit'] as const)(
+  it.each(['live-edit', 'empty-edit', 'peer-wins'] as const)(
     'serializes attachment-only reconciliation with live text writes and advances revision: %s',
     async (mode) => {
+      if (mode === 'peer-wins') Object.assign(window.electronAPI!, { hostClientMode: true });
       setDataOwnerGeneration(ownerId, 1);
       const sessionKey = `serialize-reconcile-live-write-${mode}`;
       const key = ownerPrefix + sessionKey;
@@ -11086,16 +11127,18 @@ describe('composerDraftSyncBridge', () => {
       await bridge.pushText(sessionKey, liveDoc);
       expect(seenSetTextMutations).toHaveLength(1);
 
+      const rejected = mode === 'peer-wins';
+      const winner = rejected ? 'newer peer edit' : 'future legacy body';
       hostDraft = {
         ...hostDraft,
-        text: 'future legacy body',
-        richDoc: legacyDoc as Record<string, unknown>,
-        richDocText: 'future legacy body',
+        text: winner,
+        richDoc: plainTextToComposerDocument(winner) as Record<string, unknown>,
+        richDocText: winner,
         revision: 3,
         updatedAt: futureAt,
       };
       resolveReconcileSetText({
-        applied: true,
+        applied: !rejected,
         revision: 3,
         draft: hostDraft,
       });
@@ -11104,6 +11147,13 @@ describe('composerDraftSyncBridge', () => {
         expect(seenSetTextMutations).toHaveLength(2);
       });
       expect(seenSetTextMutations[1]?.text).toBe(livePlain);
+      if (rejected) {
+        expect(seenSetTextMutations[1]?.baseRevision).toBeLessThan(3);
+        expect(hostDraft.text).toBe(winner);
+        expect(hostDraft.revision).toBe(3);
+        bridge.resetForTest();
+        return;
+      }
       expect(seenSetTextMutations[1]?.baseRevision).toBe(3);
       expect(hostDraft.text).toBe(livePlain);
       expect(hostDraft.revision).toBe(4);
@@ -18512,6 +18562,7 @@ describe('composerDraftSyncBridge', () => {
           ? {
               ...hostDraft,
               attachments: [...hostDraft.attachments, att1],
+              updatedAt: baseNow,
               revision: hostRevision,
             }
           : null;
