@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { getSystemErrorMap } from 'node:util';
@@ -17,11 +19,18 @@ import { throwIpcError } from '../utils/ipcValidate';
 const log = createLogger('device-link:offline-inbox');
 const STORE_FILENAME = 'offline-inbox-intents.json';
 const MAX_STORE_BYTES = 256 * 1024;
+const MAX_CORRUPT_BACKUPS = 3;
+let corruptBackupSerial = 0;
 
 interface StoredOfflineInboxIntents {
   schemaVersion: 1;
   intents: OfflineInboxIntent[];
 }
+
+type StoreRead =
+  | { kind: 'ok'; intents: OfflineInboxIntent[] }
+  | { kind: 'corrupt' }
+  | { kind: 'failed' };
 
 export interface OfflineInboxIntentStore {
   list(): Promise<OfflineInboxIntent[]>;
@@ -43,20 +52,79 @@ export function createOfflineInboxIntentStore(
     return next;
   }
 
-  function readAllSync(filePath: string): OfflineInboxIntent[] {
+  function readStoreSync(filePath: string, lenient: boolean): StoreRead {
     let raw: string | null;
     try {
       raw = readAtomicFileSync(filePath);
     } catch {
-      return [];
+      return lenient ? { kind: 'ok', intents: [] } : { kind: 'failed' };
     }
-    if (!raw || Buffer.byteLength(raw, 'utf8') > MAX_STORE_BYTES) return [];
+    if (!raw) return { kind: 'ok', intents: [] };
     try {
-      const parsed = JSON.parse(raw) as Partial<StoredOfflineInboxIntents>;
-      return normalizeOfflineInboxIntents(parsed?.intents);
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('corrupt offline inbox store');
+      }
+      const intents = (parsed as { intents?: unknown }).intents;
+      if (!Array.isArray(intents)) throw new Error('corrupt offline inbox store');
+      return { kind: 'ok', intents: normalizeOfflineInboxIntents(intents) };
     } catch {
+      return lenient ? { kind: 'ok', intents: [] } : { kind: 'corrupt' };
+    }
+  }
+
+  function throwPersistError(): never {
+    throwIpcError('INTERNAL', 'Failed to persist offline inbox intents');
+  }
+
+  function corruptBackupPrefix(filePath: string): string {
+    return `${path.basename(filePath)}.corrupt-`;
+  }
+
+  function listCorruptBackups(filePath: string): string[] {
+    const dir = path.dirname(filePath);
+    const prefix = corruptBackupPrefix(filePath);
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.startsWith(prefix))
+        .map((entry) => path.join(dir, entry.name))
+        .sort();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        log.warn(`offline inbox intent backup scan failed path=${maskPath(dir)}`);
+      }
       return [];
     }
+  }
+
+  function pruneCorruptBackups(filePath: string): void {
+    const backups = listCorruptBackups(filePath);
+    for (const target of backups.slice(0, Math.max(0, backups.length - MAX_CORRUPT_BACKUPS))) {
+      try {
+        fs.rmSync(target, { force: true });
+      } catch {
+        log.warn(`offline inbox intent backup cleanup failed path=${maskPath(target)}`);
+      }
+    }
+  }
+
+  function backupCorruptFile(filePath: string): void {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const backupPath = `${filePath}.corrupt-${Date.now()}-${String(++corruptBackupSerial).padStart(6, '0')}-${crypto.randomBytes(4).toString('hex')}.bak`;
+      try {
+        fs.copyFileSync(filePath, backupPath, fs.constants.COPYFILE_EXCL);
+        pruneCorruptBackups(filePath);
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') continue;
+        try {
+          fs.rmSync(backupPath, { force: true });
+        } catch {
+        }
+        throw error;
+      }
+    }
+    throw new Error('offline inbox corrupt backup collision');
   }
 
   function writeAllSync(filePath: string, intents: OfflineInboxIntent[]): OfflineInboxIntent[] {
@@ -89,7 +157,10 @@ export function createOfflineInboxIntentStore(
 
   return {
     list(): Promise<OfflineInboxIntent[]> {
-      return enqueue(async () => readAllSync(resolveFilePath()));
+      return enqueue(async () => {
+        const read = readStoreSync(resolveFilePath(), true);
+        return read.kind === 'ok' ? read.intents : [];
+      });
     },
 
     async upsert(raw: unknown): Promise<OfflineInboxIntent[]> {
@@ -99,7 +170,16 @@ export function createOfflineInboxIntentStore(
       }
       return enqueue(async () => {
         const filePath = resolveFilePath();
-        const current = readAllSync(filePath);
+        const read = readStoreSync(filePath, false);
+        if (read.kind === 'failed') throwPersistError();
+        if (read.kind === 'corrupt') {
+          try {
+            backupCorruptFile(filePath);
+          } catch {
+            throwPersistError();
+          }
+        }
+        const current = read.kind === 'ok' ? read.intents : [];
         const key = offlineInboxIntentKey(intent.deviceId, intent.sessionId);
         const filtered = current.filter(
           (item) => offlineInboxIntentKey(item.deviceId, item.sessionId) !== key,
@@ -119,7 +199,10 @@ export function createOfflineInboxIntentStore(
       }
       return enqueue(async () => {
         const filePath = resolveFilePath();
-        const current = readAllSync(filePath);
+        const read = readStoreSync(filePath, false);
+        if (read.kind === 'failed') throwPersistError();
+        if (read.kind === 'corrupt') return [];
+        const current = read.intents;
         const key = offlineInboxIntentKey(trimmedDevice, trimmedSession);
         const next = current.filter(
           (item) => offlineInboxIntentKey(item.deviceId, item.sessionId) !== key,
@@ -136,7 +219,10 @@ export function createOfflineInboxIntentStore(
       }
       return enqueue(async () => {
         const filePath = resolveFilePath();
-        const current = readAllSync(filePath);
+        const read = readStoreSync(filePath, false);
+        if (read.kind === 'failed') throwPersistError();
+        if (read.kind === 'corrupt') return [];
+        const current = read.intents;
         const next = current.filter((item) => item.deviceId !== trimmedDevice);
         if (next.length === current.length) return current;
         return writeAllSync(filePath, next);
@@ -146,10 +232,27 @@ export function createOfflineInboxIntentStore(
     clearAll(): Promise<void> {
       return enqueue(async () => {
         const filePath = resolveFilePath();
-        await Promise.all([
-          fsp.rm(filePath, { force: true }).catch(() => undefined),
-          fsp.rm(`${filePath}.bak`, { force: true }).catch(() => undefined),
-        ]);
+        const prefix = corruptBackupPrefix(filePath);
+        const dir = path.dirname(filePath);
+        const targets = [filePath, `${filePath}.bak`];
+        try {
+          for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+            if (entry.isFile() && entry.name.startsWith(prefix)) {
+              targets.push(path.join(dir, entry.name));
+            }
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+            log.warn(`offline inbox intent cleanup scan failed path=${maskPath(dir)}`);
+          }
+        }
+        await Promise.all(targets.map(async (target) => {
+          try {
+            await fsp.rm(target, { force: true });
+          } catch {
+            log.warn(`offline inbox intent cleanup failed path=${maskPath(target)}`);
+          }
+        }));
       });
     },
   };
