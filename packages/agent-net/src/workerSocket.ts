@@ -5,7 +5,7 @@ import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { delegationVisibleTo, extractDateHeader, type DeviceCertificate, type DeviceView, type Delegation } from '@cindy/agent-net-protocol';
 import { DatagramSendQueue, verifyDelegation } from '@cindy/agent-net-relay';
 import { delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
-import { MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
+import { MAX_CONTROL_BYTES, RELAY_GOAWAY_HEADER, RELAY_GOAWAY_VERSION } from '@cindy/agent-net-protocol';
 import { shortDeviceRef, type WsWireGuard } from '@cindy/device-link';
 import { isWsWireGuardAuthorized } from './portableSocket.js';
 import type { AgentNetSocketOptions } from './socket.js';
@@ -185,6 +185,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   }
 
   private readonly network = new Map<number, WebSocket>();
+  private readonly openingNetwork = new Set<number>();
   private readonly http = new Map<number, AbortController>();
   private readonly known = new Set<string>();
   private directory = new Map<string, DeviceCertificate>();
@@ -586,12 +587,13 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       if (typeof message.localReason === 'string' && /^[A-Z0-9_]{1,80}$/.test(message.localReason)) {
         this.options.log?.warn(`agent-net relay connection was ended by this device (${message.localReason}); reconnecting`);
       }
-      if ((message.localReason === 'AGENT_NET_UPGRADE_401' || message.localReason === 'AGENT_NET_UPGRADE_403')
+      if (message.logical || (message.localReason === 'AGENT_NET_UPGRADE_401' || message.localReason === 'AGENT_NET_UPGRADE_403')
         && (message.code === 4401 || message.code === 4403)) {
         const grant = typeof message.grant?.id === 'string' && message.grant.id.length > 0 && message.grant.id.length <= 128
           && typeof message.grant.expiresAt === 'number' && Number.isFinite(message.grant.expiresAt)
           ? { id: message.grant.id, expiresAt: message.grant.expiresAt } : undefined;
-        this.options.onRelayClosed?.(message.code, undefined, message.localReason, grant);
+        this.options.onRelayClosed?.(message.code, message.serverReason, message.localReason, grant);
+        if (message.logical) this.emit('relay-closed', message.code, message.serverReason);
       }
       return;
     }
@@ -656,7 +658,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         && typeof message.grant.expiresAt === 'number' && Number.isFinite(message.grant.expiresAt)
         ? { id: message.grant.id, expiresAt: message.grant.expiresAt } : undefined;
       const expected = this.client.base.replace(/^http/, 'ws') + this.client.path('/ws');
-      if (message.url !== expected || this.network.size >= 4 || this.network.has(message.id)) { this.dispose(1006); return; }
+      if (message.url !== expected || this.network.size + this.openingNetwork.size >= 4 || this.network.has(message.id) || this.openingNetwork.has(message.id)) { this.dispose(1006); return; }
+      this.openingNetwork.add(message.id);
+      const logical = message.headers?.[RELAY_GOAWAY_HEADER] === RELAY_GOAWAY_VERSION;
       const refusal = this.renewalRefusal;
       if (refusal && (refusal.grantKey === null || (grant !== undefined && `${grant.id}:${grant.expiresAt}` === refusal.grantKey))) {
         refusal.wsIds.add(message.id);
@@ -672,7 +676,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         } else this.refuseExecutor(new Error('DISCONNECT_UNVERIFIED'));
         const discard = () => { ws.on('error', () => {}); ws.terminate(); };
         try { this.options.assertCurrent?.(); } catch { discard(); this.terminate(); return; }
-        if (this.closed) { discard(); return; }
+        if (!this.openingNetwork.delete(message.id) || this.closed) { discard(); return; }
         this.network.set(message.id, ws);
         const relay = (event: string, value?: unknown, binary?: boolean, date?: string | null) => {
           if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event, value, binary, ...(date ? { date } : {}) });
@@ -707,20 +711,23 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
           const current = this.network.get(message.id) === ws;
           if (current) this.network.delete(message.id);
           if (opened) this.relayCounted(-1);
+          const text = reason?.toString() ?? '';
+          const category = ['access unavailable', 'access revoked', 'credential expired', 'network moved', 'service restart', 'heartbeat timeout'].includes(text)
+            ? text : text ? 'other' : 'empty';
           if (!this.closed && current) {
             if ([4401, 4403, 4408, 4410].includes(code) && this.renewalRefusal?.wsIds.has(message.id)) {
               this.renewalRefusal.code = 'AGENT_NET_CLOSED_' + code;
             }
-            const text = reason.toString();
-            const category = ['access unavailable', 'access revoked', 'credential expired', 'network moved', 'service restart', 'heartbeat timeout'].includes(text)
-              ? text : text ? 'other' : 'empty';
             this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code} reason=${category}`);
-            this.options.onRelayClosed?.(code, category, undefined, grant);
-            this.emit('relay-closed', code, category);
+            if (!logical) {
+              this.options.onRelayClosed?.(code, category, undefined, grant);
+              this.emit('relay-closed', code, category);
+            }
           }
-          relay('close', code);
+          if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event: 'close', value: code, category });
         });
       }).catch(() => {
+        this.openingNetwork.delete(message.id);
         this.refuseExecutor(new Error('DISCONNECT_UNVERIFIED'));
         relayClosed();
         if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event: 'error' });
@@ -729,6 +736,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     }
     const ws = this.network.get(message.id);
     if (message.type === 'ws-close') {
+      this.openingNetwork.delete(message.id);
       this.network.delete(message.id);
       if (ws) {
         const validCode = typeof message.code === 'number' && Number.isInteger(message.code)

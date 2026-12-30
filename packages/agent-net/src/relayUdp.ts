@@ -276,7 +276,7 @@ export class RelayUdpPath {
   intercept(datagram: Uint8Array): boolean {
     if (!isUdpRelayPacket(datagram)) return false;
     const credentials = this.credentials;
-    if (!credentials) return true;
+    if (!credentials || credentials !== this.options.credentials()) return true;
     if (datagram[0] === UDP_RELAY_REGISTER_ACK) {
       const ack = verifyUdpRegisterAck(datagram, credentials);
       if (!ack) return true;

@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { SendStream, type SendStreamResetItem } from '@cindy/agent-net-core/node';
 import { createDelegation, createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
-import type { Delegation, DeviceView } from '@cindy/agent-net-protocol';
+import { RelayGoaway, type RelayConnectOptions, type Delegation, type DeviceView } from '@cindy/agent-net-protocol';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
 import { DeviceLinkClient, LINK_OPEN_LOST, providerShareGuestPeer, SERVER_CAPABILITY_NOTIFY } from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
@@ -2917,3 +2917,85 @@ it('rejects replaceClient with AGENT_NET_SOCKET_CLOSED when the socket closes co
   await expect(replacing).rejects.toThrow('AGENT_NET_SOCKET_CLOSED');
   expect(secondUplink.close).toHaveBeenCalled();
 });
+
+it.each(['success', 'failure', 'timeout', 'restart', 'revoked', 'refused', 'shutdown'] as const)(
+  'isolates relay handoff generations on %s', async mode => {
+    vi.useFakeTimers();
+    const identity = generateIdentity('local'), { bootstrap } = createPrivateNetwork('Relay handoff', identity);
+    const make = () => Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const, goaway: new RelayGoaway(), devices: [], delegations: [],
+      send() {}, presence: vi.fn(), onDatagram() {}, close: vi.fn(),
+    });
+    const old = make(), candidate = make(), fallback = make();
+    let resolve!: (link: typeof candidate) => void, reject!: (error: Error) => void;
+    const pending = new Promise<typeof candidate>((ok, fail) => { resolve = ok; reject = fail; });
+    const connect = vi.fn<(_options?: RelayConnectOptions) => Promise<typeof candidate>>()
+      .mockResolvedValueOnce(old).mockReturnValueOnce(pending).mockResolvedValue(fallback);
+    const closed = vi.fn(), replaced = vi.fn(), connected = vi.fn();
+    const socket = await AgentNetSocket.openWithBindings({
+      client: { identity, certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey,
+        base: 'https://relay.example.test', connect },
+      userId: bootstrap.ownerCertificate.subject, onRelayClosed: closed, onRelayReplaced: replaced, onRelayConnected: connected,
+      bindings: { verifyCertificate, createTransport: async () => ({
+        id: 'local', dial: {}, async close() {}, async connect() { throw new Error('UNUSED'); },
+      }) },
+    });
+    try {
+      socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: {
+        deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false,
+      } }));
+      socket.setDuplicateIdentityCooldown(true);
+      old.goaway.receive({ type: 'goaway', graceMs: 1_000 });
+      old.goaway.receive({ type: 'goaway', graceMs: 3_000 });
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(old.close).not.toHaveBeenCalled();
+      const signal = connect.mock.calls[1][0]!.handoff!;
+      expect(signal.aborted).toBe(false);
+      if (mode === 'success') {
+        resolve(candidate);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(candidate.presence).toHaveBeenCalledOnce();
+        old.emit('close', 4409);
+        old.emit('close', 1012);
+        expect(connected).toHaveBeenCalledTimes(1);
+        expect(closed).not.toHaveBeenCalled();
+        expect(socket.relayConnected()).toBe(true);
+        expect(candidate.close).not.toHaveBeenCalled();
+        candidate.emit('close', 1012);
+      } else if (mode === 'failure' || mode === 'timeout') {
+        if (mode === 'failure') reject(new Error('AGENT_NET_UPGRADE_409'));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(signal.aborted).toBe(true);
+        expect(old.close).not.toHaveBeenCalled();
+        expect(socket.relayConnected()).toBe(true);
+        old.emit('close', 1012);
+        if (mode === 'timeout') resolve(candidate);
+      } else if (mode === 'restart') {
+        socket.restartRelay();
+        resolve(candidate);
+      } else {
+        if (mode === 'shutdown') socket.close();
+        if (mode === 'revoked') old.emit('close', 4410, 'access revoked');
+        if (mode === 'refused') reject(new Error('AGENT_NET_CLOSED_4403'));
+        else resolve(candidate);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(signal.aborted).toBe(true);
+        expect(connect).toHaveBeenCalledTimes(2);
+        expect(socket.relayConnected()).toBe(false);
+        expect(closed.mock.calls.map(([code]) => code)).toEqual(mode === 'shutdown' ? [] : [mode === 'revoked' ? 4410 : 4403]);
+        return;
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      expect(replaced).not.toHaveBeenCalled();
+      expect(connect).toHaveBeenCalledTimes(3);
+      expect(closed.mock.calls.map(([code]) => code)).toEqual(mode === 'restart' ? [] : [1012]);
+      expect(socket.relayConnected()).toBe(true);
+      if (mode === 'timeout' || mode === 'restart') expect(candidate.close).toHaveBeenCalledOnce();
+    } finally {
+      socket.close();
+      const count = vi.getTimerCount();
+      vi.useRealTimers();
+      expect(count).toBe(0);
+    }
+  },
+);

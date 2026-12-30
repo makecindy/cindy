@@ -38,7 +38,7 @@ async function fixture(options: Partial<AgentNetSocketOptions> = {}) {
   });
   link.start();
   await link.waitUntilOnline(3000);
-  return { socket, link, client, streams, async dispose() {
+  return { socket, link, client, streams, server, async dispose() {
     link.stop();
     for (const ws of streams) ws.terminate();
     for (const peer of server.clients) peer.terminate();
@@ -127,4 +127,18 @@ it('retains a synchronous WebSocket close exception across a successful terminat
     await physical;
     expect(fault).toHaveBeenCalledOnce();
   } finally { fault.mockRestore(); await f.dispose(); }
+});
+
+it('confirms physical closure when shutdown cancels a handoff before its hello', async () => {
+  const f = await fixture();
+  try {
+    const [old] = f.server.clients;
+    f.server.removeAllListeners('connection');
+    const opening = once(f.server, 'connection');
+    old.send('{"type":"goaway","graceMs":3000}');
+    await opening;
+    expect(f.streams).toHaveLength(2);
+    await f.link.stopAndConfirmDisconnected();
+    expect(f.streams.map(ws => ws.readyState)).toEqual([WebSocket.CLOSED, WebSocket.CLOSED]);
+  } finally { await f.dispose(); }
 });

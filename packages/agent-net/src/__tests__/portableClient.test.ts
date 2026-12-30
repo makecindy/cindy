@@ -1504,3 +1504,37 @@ it.each([
   })).rejects.toMatchObject({ status: is401 ? 401 : 400 });
   expect(attempts).toBe(2);
 });
+
+it('opts in on portable sockets, handles goaway once after hello and cancels a pending candidate', async () => {
+  vi.useFakeTimers();
+  const identity = generateIdentity('portable'), { bootstrap } = createPrivateNetwork('Portable', identity);
+  const sockets: BinarySocket[] = [], headers: Array<Record<string, string>> = [];
+  const api = new PortableAgentNetClient('https://relay.example.test', { identity,
+    sign: async text => signature(identity.signingPrivateKey, text), random: async () => Buffer.alloc(32, 17).toString('base64url') },
+    bootstrap.ownerCertificate, bootstrap.rootPublicKey, { verifyCertificate, assertCurrent() {},
+      sha256: value => createHash('sha256').update(value).digest('base64url'), createWebSocket: (_url, request) => {
+        headers.push(request);
+        const ws: BinarySocket = { readyState: 1, bufferedAmount: 0, binaryType: '', onerror: null, onclose: null, onmessage: null, send() {}, close: vi.fn() };
+        sockets.push(ws);
+        return ws;
+      } });
+  const connected = api.connect({ goaway: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(headers[0]['x-agent-net-relay-goaway']).toBe('1');
+  sockets[0].onmessage!({ data: JSON.stringify({ type: 'hello', deviceId: identity.deviceId, protocolVersion: 2,
+    devices: [], delegations: [], relayProbe: true }) });
+  const live = await connected, goaway = vi.fn();
+  live.goaway!.listen(goaway);
+  sockets[0].onmessage!({ data: '{"type":"goaway","graceMs":600}' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(goaway).toHaveBeenCalledExactlyOnceWith(600);
+  const controller = new AbortController(), candidate = api.connect({ goaway: true, handoff: controller.signal });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(headers[1]['x-agent-net-relay-handoff']).toBe('1');
+  controller.abort();
+  await expect(candidate).rejects.toThrow('AGENT_NET_HANDOFF_CANCELLED');
+  expect(sockets[1].close).toHaveBeenCalledOnce();
+  expect(sockets[0].close).not.toHaveBeenCalled();
+  live.close();
+  expect(vi.getTimerCount()).toBe(0);
+});

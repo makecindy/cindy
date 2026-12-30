@@ -1,7 +1,11 @@
-import type { Delegation, DelegationRequest, DeviceCertificate, DeviceView } from '@cindy/agent-net-protocol';
+import type { RelayConnectOptions, RelayGoaway, Delegation, DelegationRequest, DeviceCertificate, DeviceView } from '@cindy/agent-net-protocol';
 import type { Transport, TransportOptions } from './types.js';
 export interface SocketUplink {
   readonly kind: 'agent-net';
+  readonly goaway?: RelayGoaway;
+  retireUdp?(): void;
+  readonly relayPeers?: ReadonlySet<string>;
+  readonly closedCode?: number;
   readonly devices: DeviceView[];
   readonly notifications?: boolean;
   readonly relayRttMs?: number | null;
@@ -23,7 +27,7 @@ export interface SocketClient {
   readonly certificate: DeviceCertificate;
   readonly identity: { deviceId: string; signingKey: string; transportKey: string };
   readonly delegation?: Delegation;
-  connect(): Promise<SocketUplink>;
+  connect(options?: RelayConnectOptions): Promise<SocketUplink>;
   directory?(signal?: AbortSignal): Promise<DeviceView[]>;
   directorySnapshot?(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }>;
   resetMediaRoutes?(): void;

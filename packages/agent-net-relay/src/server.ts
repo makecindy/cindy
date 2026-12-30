@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import type { Duplex } from 'node:stream';
 import WebSocket, { WebSocketServer, type RawData } from 'ws';
 import {
+  RELAY_HANDOFF_READY, RELAY_GOAWAY_HEADER, RELAY_GOAWAY_VERSION, RELAY_HANDOFF_HEADER, RELAY_GOAWAY_MAX_MS,
   API, AGENT_NET_VERSION, MAX_FRAME_BYTES, MAX_MEDIA_OBJECT_BYTES, MAX_MEDIA_BINARY_CHUNK_BYTES, MAX_GRANT_LIFETIME_MS, MEDIA_NETWORK_QUOTA_BYTES, ID_PATTERN, KEY_PATTERN, notificationKeyPayload, decodeDatagrams, encodeDatagrams,
   type Delegation, type DeviceCertificate, type DeviceView, type JoinRequest, type PushRegistration, type DeviceMetadata,
   sharingOriginsPayload, sharingOriginsPolicyValid, type SharingOrigins, MAX_CONTROL_BYTES,
@@ -87,6 +88,10 @@ export interface RelayHandle {
 }
 interface Principal { networkId: string; deviceId: string; certificate?: DeviceCertificate; delegation?: Delegation; }
 interface Session { principal: Principal; ws: WebSocket; lastPong: number; remoteControlEnabled: boolean; remoteDesktopEnabled?: boolean; capabilities: string[];
+  goaway: boolean;
+  handoffUntil?: number;
+  handoffReady?: boolean;
+  departure?: ReturnType<typeof setTimeout>;
   presenceReported: boolean;
   previouslyAnnouncedOnline?: boolean;
   metadata?: DeviceMetadata; metadataWritten?: boolean;
@@ -233,6 +238,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   }
   if (mode === 'self-hosted' && store.networks().length === 0) throw new Error('SELF_HOSTED_BOOTSTRAP_REQUIRED');
   const sessions = new Map<string, Session>();
+  const departing = new Set<Session>();
   const udpSessions = new Map<string, Session>();
   const peerHashes = new Map<string, Map<string, string>>();
   const cookieSecret = randomBytes(32);
@@ -441,11 +447,51 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         capabilities: online ? session.capabilities : [] };
     });
   }
-  function announce(networkId: string): void {
-    for (const session of sessions.values()) if (session.principal.networkId === networkId && active(session.principal) && session.ws.readyState === WebSocket.OPEN) {
+  function depart(id: string, session: Session, reason: 'network moved' | 'replica leaving', graceMs: number): void {
+    if (session.ws.readyState !== WebSocket.OPEN) return;
+    if (!active(session.principal)) {
+      sessions.delete(id);
+      session.ws.close(expiredCredential(session.principal) ? 4408 : 4410, 'access unavailable');
+      return;
+    }
+    const finish = () => {
+      if (sessions.get(id) !== session) return;
+      sessions.delete(id);
+      session.ws.close(1012, reason);
+    };
+    if (!session.goaway || !ownerOf(session.principal.networkId) || graceMs <= 0) { finish(); return; }
+    if (session.departure) {
+      if (reason === 'replica leaving') {
+        const deadline = setTimeout(finish, graceMs);
+        unrefTimer(deadline);
+        session.ws.once('close', () => clearTimeout(deadline));
+      }
+      return;
+    }
+    departing.add(session);
+    session.departure = setTimeout(finish, graceMs);
+    unrefTimer(session.departure);
+    session.ws.send(JSON.stringify({ type: 'goaway', graceMs }));
+  }
+  function directoryFor(session: Session) {
+    const p = session.principal, devices = roster(p), delegations = delegatedPeers(p);
+    const directory = { devices, delegations, delegationRequests: p.delegation ? [] : sharing?.requestsFor(p.networkId, p.deviceId) ?? [] };
+    if (!session.handoffUntil || performance.now() > session.handoffUntil) return directory;
+    const ids = devices.map(d => d.certificate.deviceId);
+    if (!p.delegation) for (const grant of delegations) ids.push('guest:' + grant.id);
+    const relayPeers = ids.filter(id => {
+      const peer = sessions.get(key(p.networkId, id));
+      return peer && peer.ws.readyState === WebSocket.OPEN && active(peer.principal);
+    });
+    return { ...directory, relayPeers };
+  }
+  function announce(networkId: string, arriving?: Session): void {
+    for (const session of sessions.values()) {
+      if (session.principal.networkId !== networkId || session.ws.readyState !== WebSocket.OPEN) continue;
+      if (arriving && (session === arriving || !session.handoffUntil || performance.now() > session.handoffUntil)) continue;
+      if (!active(session.principal)) continue;
       if (session.ws.bufferedAmount > 1024 * 1024) { session.ws.close(1013, 'slow peer'); continue; }
-      session.ws.send(JSON.stringify({ type: 'directory', devices: roster(session.principal), delegations: delegatedPeers(session.principal),
-        delegationRequests: session.principal.delegation ? [] : sharing?.requestsFor(networkId, session.principal.deviceId) ?? [] }));
+      session.ws.send(JSON.stringify({ type: 'directory', ...directoryFor(session) }));
     }
   }
   function disconnect(networkId: string, deviceId: string, code = 4410): void {
@@ -467,7 +513,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       if (active(session.principal)) { present = true; continue; }
       sessions.delete(id); session.ws.close(expiredCredential(session.principal) ? 4408 : 4410, 'access unavailable');
     }
-    if (present) announce(networkId);
+    if (present && owns(networkId)) announce(networkId);
   }
   function permitted(sender: Principal, targetId: string): boolean {
     const n = peekNetwork(sender.networkId);
@@ -494,7 +540,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   function forwardDatagrams(source: Session, target: Session, datagrams: readonly Uint8Array[], charged = false): void {
     const udp = target.udp;
     let rest = datagrams;
-    if (udpSocket && udp?.address && udp.receiving && now() - udp.registeredAt < UDP_REGISTRATION_TTL_MS
+    if (udpSocket && udp?.address && udp.receiving && !target.handoffReady && now() - udp.registeredAt < UDP_REGISTRATION_TTL_MS
       && udpSocket.getSendQueueSize() < UDP_SEND_QUEUE_LIMIT_BYTES) {
       const viaWebSocket: Uint8Array[] = [];
       let sent = 0;
@@ -1233,7 +1279,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   const server = options.tls ? createHttpsServer(options.tls, onRequest) : createHttpServer(onRequest);
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   server.on('upgrade', (req, socket, head) => {
-    if (closing) { socket.destroy(); return; }
+    if (closing || (draining && req.headers[RELAY_HANDOFF_HEADER] === RELAY_GOAWAY_VERSION)) { socket.destroy(); return; }
     const target = forwardTarget(req);
     if (target) { router!.upgrade(req, socket, head, target); return; }
     const onSocketError = (error: Error) => { upgradeFailed(error); socket.destroy(); };
@@ -1253,6 +1299,12 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     if (pathname !== API + '/ws' && !guest) { socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); return; }
     void authenticate(req, Buffer.alloc(0), guest).then((principal) => {
       if (closing || draining || socket.destroyed || !owns(principal.networkId) || !active(principal)) { socket.destroy(); return; }
+      const goaway = req.headers[RELAY_GOAWAY_HEADER] === RELAY_GOAWAY_VERSION;
+      const handoff = goaway && req.headers[RELAY_HANDOFF_HEADER] === RELAY_GOAWAY_VERSION;
+      if (handoff && sessions.has(key(principal.networkId, principal.deviceId))) {
+        socket.end('HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+        return;
+      }
       wss.handleUpgrade(req, socket, head, (ws) => {
         ws.on('error', () => undefined);
         socket.off('error', onSocketError);
@@ -1263,7 +1315,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         if (replaced?.udp && udpSessions.get(replaced.udp.session.toString('hex')) === replaced) udpSessions.delete(replaced.udp.session.toString('hex'));
         replaced?.ws.close(4409, 'replaced');
         const wantsUdp = udpSocket !== null && req.headers[UDP_RELAY_HEADER] === UDP_RELAY_VERSION && confidentialUpgrade(req);
-        const session: Session = { principal, ws, lastPong: now(), remoteControlEnabled: false, capabilities: [],
+        const session: Session = { principal, ws, goaway, ...(handoff ? { handoffUntil: performance.now() + RELAY_GOAWAY_MAX_MS } : {}),
+          lastPong: now(), remoteControlEnabled: false, capabilities: [],
           presenceReported: false, ...(previouslyAnnouncedOnline ? { previouslyAnnouncedOnline: true } : {}),
           datagrams: new DatagramSendQueue(ws, {
             stalled: (waitedMs, bufferedBytes) => logger.warn({ waitedMs: Math.round(waitedMs), bufferedBytes },
@@ -1282,13 +1335,17 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         ws.on('pong', () => { session.lastPong = now(); });
         let lastProbeReply = -Infinity;
         let probeReplyPending = false;
-        ws.send(JSON.stringify({ type: 'hello', protocolVersion: 2, relayProbe: !principal.delegation, notifications: !!options.notify, networkId: principal.networkId, deviceId: principal.deviceId, devices: roster(principal), delegations: delegatedPeers(principal),
-          delegationRequests: principal.delegation ? [] : sharing?.requestsFor(principal.networkId, principal.deviceId) ?? [],
+        ws.send(JSON.stringify({ type: 'hello', protocolVersion: 2, relayProbe: !principal.delegation, notifications: !!options.notify, networkId: principal.networkId, deviceId: principal.deviceId, ...directoryFor(session),
           ...(session.udp ? { udp: { session: session.udp.session.toString('base64url'), key: session.udp.key.toString('base64url'), probe: true } } : {}) }));
+        if (cluster && (handoff || principal.delegation)) announce(principal.networkId, session);
         ws.on('message', (raw: RawData, binary: boolean) => {
           if (sessions.get(id) !== session || !active(principal)) { ws.close(expiredCredential(principal) ? 4408 : 4410, 'access unavailable'); return; }
           const bytes = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
           if (!binary) {
+            if (session.departure && bytes.length === RELAY_HANDOFF_READY.length && bytes.toString() === RELAY_HANDOFF_READY) {
+              session.handoffReady = true;
+              return;
+            }
             if (principal.delegation || bytes.length > 4_096) { ws.close(1008, 'invalid control'); return; }
             try {
               const control = record(JSON.parse(bytes.toString('utf8')));
@@ -1344,9 +1401,12 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           forwardDatagrams(session, target, frame.datagrams);
         });
         ws.on('close', () => {
+          departing.delete(session);
+          clearTimeout(session.departure);
           if (session.udp && udpSessions.get(session.udp.session.toString('hex')) === session) udpSessions.delete(session.udp.session.toString('hex'));
-          if (sessions.get(id) === session) {
-            sessions.delete(id);
+          const current = sessions.get(id) === session;
+          if (current) sessions.delete(id);
+          if (current && owns(principal.networkId)) {
             if (session.presenceReported || session.previouslyAnnouncedOnline) announce(principal.networkId);
             if (!principal.delegation) void store.transaction(state => {
               const device = state.networks[principal.networkId]?.devices[principal.deviceId];
@@ -1440,8 +1500,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         }
         session.ws.close(1001, 'heartbeat timeout');
       } else if (!owns(session.principal.networkId)) {
-        sessions.delete(id);
-        session.ws.close(1012, 'network moved');
+        depart(id, session, 'network moved', RELAY_GOAWAY_MAX_MS);
       } else session.ws.ping();
     }
     const ownedIds = store instanceof ClusterStore ? store.networkIds().filter(owns) : undefined;
@@ -1520,12 +1579,13 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     unsubscribe.push(cluster.backend.onMembers((next) => {
       members = next; owners.clear();
       if (draining) return;
-      for (const [id, session] of sessions) if (!owns(session.principal.networkId)) { sessions.delete(id); session.ws.close(1012, 'network moved'); }
+      for (const [id, session] of sessions) if (!owns(session.principal.networkId)) depart(id, session, 'network moved', RELAY_GOAWAY_MAX_MS);
     }));
     unsubscribe.push(store.onRemoteChange((change) => {
-      const affected = new Set([...change.networks].filter(owns));
+      const live = new Set([...departing].map(session => session.principal.networkId));
+      const affected = new Set([...change.networks].filter(id => owns(id) || live.has(id)));
       if (change.global.has('sharing') || change.global.has('delegationRequests')) {
-        for (const networkId of sharingNetworks(change, store.sharingStorage().read(), store.delegationRequests())) if (owns(networkId)) affected.add(networkId);
+        for (const networkId of sharingNetworks(change, store.sharingStorage().read(), store.delegationRequests())) if (owns(networkId) || live.has(networkId)) affected.add(networkId);
       }
       for (const networkId of affected) refresh(networkId);
     }));
@@ -1541,16 +1601,24 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   async function leaveCluster(): Promise<void> {
     if (!cluster) return;
     draining = true; owners.clear();
-    await Promise.race([cluster.backend.leave(cluster.replicaId).catch(() => logger.warn({}, 'agent-net cluster leave failed')),
-      new Promise<void>((resolve) => { const timer = setTimeout(resolve, 5_000); unrefTimer(timer); })]);
-    const closed = [...sessions.values()].map(session => new Promise<void>((resolve) => {
+    await boundedWait(cluster.backend.leave(cluster.replicaId).catch(() => logger.warn({}, 'agent-net cluster leave failed')), 5_000);
+    const drain = cluster.drainMs ?? 1_000;
+    const started = performance.now();
+    const grace = Math.min(RELAY_GOAWAY_MAX_MS, Math.max(0, drain - 50));
+    const closed = [...sessions].map(([id, session]) => new Promise<void>((resolve) => {
       if (session.ws.readyState === WebSocket.CLOSED) { resolve(); return; }
       session.ws.once('close', () => resolve());
-      session.ws.close(1012, 'replica leaving');
+      depart(id, session, 'replica leaving', grace);
     }));
-    sessions.clear();
-    await Promise.race([Promise.all(closed), new Promise<void>((resolve) => { const timer = setTimeout(resolve, 1_000); unrefTimer(timer); })]);
-    if (cluster.drainMs) await new Promise<void>((resolve) => { const timer = setTimeout(resolve, cluster.drainMs); unrefTimer(timer); });
+    await boundedWait(Promise.all(closed), drain || 1_000);
+    const remaining = (cluster.drainMs ?? 0) - (performance.now() - started);
+    if (remaining > 0) await new Promise<void>(resolve => { const timer = setTimeout(resolve, remaining); unrefTimer(timer); });
+  }
+  async function boundedWait(operation: Promise<unknown>, ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([operation, new Promise<void>(resolve => { timer = setTimeout(resolve, ms); unrefTimer(timer); })]);
+    } finally { clearTimeout(timer); }
   }
   let closeOperation: Promise<void> | undefined;
   return {

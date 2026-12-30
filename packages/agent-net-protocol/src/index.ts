@@ -1,4 +1,40 @@
 export const AGENT_NET_VERSION = 2;
+export const RELAY_GOAWAY_HEADER = 'x-agent-net-relay-goaway';
+export const RELAY_HANDOFF_HEADER = 'x-agent-net-relay-handoff';
+export const RELAY_GOAWAY_VERSION = '1';
+export const RELAY_GOAWAY_MAX_MS = 3_000;
+export const RELAY_HANDOFF_READY = '{"type":"handoff-ready"}';
+export interface RelayConnectOptions { goaway: true; handoff?: AbortSignal }
+export function relayUpgradeHeaders(options?: RelayConnectOptions): Record<string, string> {
+  return options?.goaway ? { [RELAY_GOAWAY_HEADER]: RELAY_GOAWAY_VERSION,
+    ...(options.handoff ? { [RELAY_HANDOFF_HEADER]: RELAY_GOAWAY_VERSION } : {}) } : {};
+}
+function relayGoawayGrace(message: { type: string; graceMs?: unknown }): number {
+  const ms = message.graceMs;
+  if (message.type !== 'goaway' || typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms <= 0 || ms > RELAY_GOAWAY_MAX_MS) {
+    throw new Error('INVALID_CONTROL');
+  }
+  return ms;
+}
+export class RelayGoaway {
+  private grace?: number;
+  private listener?: (graceMs: number) => void;
+  listen(listener: (graceMs: number) => void): void {
+    this.listener = listener;
+    if (this.grace !== undefined) listener(this.grace);
+  }
+  receive(message: { type: string; graceMs?: unknown }): void {
+    const grace = relayGoawayGrace(message);
+    if (this.grace !== undefined) return;
+    this.grace = grace;
+    this.listener?.(grace);
+  }
+}
+export function relayPeerSet(message: { type: string; relayPeers?: unknown }): Set<string> | undefined {
+  if (message.relayPeers === undefined) return;
+  if (!Array.isArray(message.relayPeers) || message.relayPeers.some(id => typeof id !== 'string')) throw new Error('INVALID_CONTROL');
+  return new Set(message.relayPeers);
+}
 export * from './sharingOrigins.js';
 export * from './mediaRoute.js';
 export * from './clockOffset.js';

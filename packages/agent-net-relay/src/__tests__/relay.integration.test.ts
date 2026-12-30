@@ -1183,6 +1183,7 @@ describe('independent V2 relay', () => {
           const updated = await ownerSock.waitForFrame(frame => frame.type === 'directory' && (frame.delegations?.length ?? 0) === 0);
           expect(updated.delegations).toEqual([]);
           expect(txSpy).toHaveBeenCalledTimes(1);
+          await txSpy.mock.results[0].value;
           txSpy.mockRestore();
           await vi.waitFor(async () => {
             const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as {
@@ -1209,10 +1210,13 @@ describe('independent V2 relay', () => {
         });
         await ownerApi.request('POST', '/join-requests/' + req.requestId + '/approve', { certificate: memberCert });
         const memberSock = await openRaw(memberId, memberCert, { autoPong: mode !== 'heartbeat-timeout' });
+        const presenceWrite = vi.spyOn(Store.prototype, 'transaction');
         memberSock.ws.send(JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [] }));
         await ownerSock.waitForFrame(
           frame => frame.type === 'directory' && !!frame.devices?.some(d => d.certificate.deviceId === 'member' && d.online),
         );
+        await presenceWrite.mock.results.at(-1)?.value;
+        presenceWrite.mockRestore();
         await vi.waitFor(async () => {
           const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
           expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(start);
@@ -1533,7 +1537,10 @@ describe('independent V2 relay', () => {
         await published;
         return link;
       };
+      const presenceWrite = vi.spyOn(Store.prototype, 'transaction');
       const firstMember = await connect(memberApi);
+      await presenceWrite.mock.results.at(-1)?.value;
+      presenceWrite.mockRestore();
       await vi.waitFor(async () => {
         const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
         expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(start);
@@ -1598,6 +1605,7 @@ describe('independent V2 relay', () => {
         if (m) staleViews.push(m.online);
       });
       continueDeferred();
+      await Promise.all(txSpy.mock.results.slice(-2).map(result => result.value));
       await vi.waitFor(async () => {
         const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
         expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(reconnectedAt);

@@ -2,6 +2,7 @@ import {
   decodeDatagrams, encodeDatagrams, MAX_CONTROL_BYTES, MAX_FRAME_BYTES, MAX_MEDIA_BINARY_CHUNK_BYTES, requestPayload,
   delegationRequestPolicyValid, type Delegation, type DelegationRequest, type DeviceCertificate, type DeviceView,
   guestRequestPath, delegationVisibleTo, stripTrailingSlashes,
+  RELAY_HANDOFF_READY, RelayGoaway, relayUpgradeHeaders, relayPeerSet, type RelayConnectOptions,
   MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER,
   DIRECT_READ_HEDGE_DELAY_MS, DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS, DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS, DIRECT_UPLOAD_PROBE_CHUNK_BYTES, DIRECT_UPLOAD_PROBE_THRESHOLD_BYTES,
   DirectMediaRouteState, directUploadPrimaryCutoffMs, isSlowDirectUpload, parseDirectMediaGrant, type DirectMediaGrant, type DirectMediaRequest,
@@ -952,8 +953,8 @@ export class PortableAgentNetClient implements SocketClient {
     if (result === refused) throw new PortableAgentNetClientError(403, 'MEDIA_STORAGE_READ_FAILED');
     return result;
   }
-  async connect(): Promise<SocketUplink> {
-    return this.connectWithClockRetry(false);
+  async connect(options?: RelayConnectOptions): Promise<SocketUplink> {
+    return this.connectWithClockRetry(false, options);
   }
   private async probeClockOffsetFromInfo(signedOffset: number): Promise<boolean> {
     const controller = new AbortController();
@@ -975,17 +976,18 @@ export class PortableAgentNetClient implements SocketClient {
       controller.abort();
     }
   }
-  private async connectWithClockRetry(retriedClockSkew: boolean): Promise<SocketUplink> {
+  private async connectWithClockRetry(retriedClockSkew: boolean, options?: RelayConnectOptions): Promise<SocketUplink> {
     const path = this.path('/ws'), signedOffset = this.clockOffsetMs(), header = await this.header('GET', path);
     this.options.assertCurrent();
     const url = this.base.replace(/^http/, 'ws') + path, askUdp = this.options.relayUdpEnabled?.() === true && udpCredentialsAllowed(url);
-    const ws = this.options.createWebSocket(url, { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) });
+    if (options?.handoff?.aborted) throw new Error('AGENT_NET_HANDOFF_CANCELLED');
+    const ws = this.options.createWebSocket(url, { authorization: header, ...relayUpgradeHeaders(options), ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) });
     ws.binaryType = 'arraybuffer';
     const timeoutMs = this.handshakeTimeoutStreak >= SLOW_HANDSHAKE_AFTER_TIMEOUTS
       ? SLOW_HANDSHAKE_TIMEOUT_MS
       : HANDSHAKE_TIMEOUT_MS;
     try {
-      const uplink = await PortableUplink.open(ws, this, askUdp, timeoutMs);
+      const uplink = await PortableUplink.open(ws, this, askUdp, timeoutMs, options);
       this.handshakeTimeoutStreak = 0;
       return uplink;
     } catch (error) {
@@ -1002,7 +1004,7 @@ export class PortableAgentNetClient implements SocketClient {
         }
         if (clockAdjusted) {
           this.options.assertCurrent();
-          return this.connectWithClockRetry(true);
+          return this.connectWithClockRetry(true, options);
         }
       }
       throw error;
@@ -1019,6 +1021,12 @@ const RELAY_KEEPALIVE_INTERVAL_MS = 25_000;
 
 class PortableUplink extends SocketEvents implements SocketUplink {
   readonly kind = 'agent-net';
+  readonly goaway = new RelayGoaway();
+  retireUdp(): void {
+    if (this.udp && this.ws.readyState === 1) this.ws.send(RELAY_HANDOFF_READY);
+  }
+  relayPeers?: Set<string>;
+  closedCode?: number;
   devices: DeviceView[] = [];
   delegations: Delegation[] = [];
   delegationRequests: DelegationRequest[] = [];
@@ -1080,7 +1088,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
   private constructor(private ws: BinarySocket) { super(); }
   private emitClose(code: number): void {
     if (this.closeEmitted) return;
-    this.closeEmitted = true;
+    this.closeEmitted = true; this.closedCode = code;
     this.emit('close', code);
   }
   private clearStall(): void {
@@ -1102,13 +1110,16 @@ class PortableUplink extends SocketEvents implements SocketUplink {
       this.armDeadCheck();
     }, Math.max(50, RELAY_SEND_DEAD_MS - (this.stallSince === null ? 0 : performance.now() - this.stallSince)));
   }
-  static open(ws: BinarySocket, client: PortableAgentNetClient, askUdp = false, handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS): Promise<PortableUplink> {
+  static open(ws: BinarySocket, client: PortableAgentNetClient, askUdp = false, handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS, options?: RelayConnectOptions): Promise<PortableUplink> {
     const uplink = new PortableUplink(ws);
     const openedAt = performance.now();
     return new Promise((resolve, reject) => {
       let established = false, receivedHello = false;
       const timer = setTimeout(() => fail(new Error('AGENT_NET_HANDSHAKE_TIMEOUT')), handshakeTimeoutMs);
+      const signal = options?.handoff;
+      const abort = () => fail(new Error('AGENT_NET_HANDOFF_CANCELLED'));
       const fail = (error: Error) => {
+        signal?.removeEventListener('abort', abort);
         clearTimeout(timer);
         if (!established) reject(error);
         uplink.close();
@@ -1119,7 +1130,9 @@ class PortableUplink extends SocketEvents implements SocketUplink {
         const status = typeof event.message === 'string' ? /\b(401|403)\b/.exec(event.message)?.[1] : undefined;
         fail(new Error(status ? 'AGENT_NET_UPGRADE_' + status : 'AGENT_NET_SOCKET_ERROR'));
       };
+      signal?.addEventListener('abort', abort, { once: true });
       ws.onclose = event => {
+        signal?.removeEventListener('abort', abort);
         clearTimeout(timer); if (!established) reject(new Error('AGENT_NET_CLOSED_' + event.code));
         uplink.clearProbe();
         uplink.clearKeepalive();
@@ -1137,6 +1150,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
           if (typeof event.data === 'string') {
             if (utf8(event.data).length > MAX_CONTROL_BYTES) throw new Error('INVALID_CONTROL');
             const message = JSON.parse(event.data) as { type: string; deviceId: string; protocolVersion?: number; notifications?: boolean; relayProbe?: boolean; devices: DeviceView[]; delegations: Delegation[]; delegationRequests?: DelegationRequest[] };
+            if (options?.goaway && receivedHello && message.type === 'goaway') { uplink.goaway.receive(message); return; }
             if (message.type === 'relay-pong' && receivedHello && uplink.supportsRelayProbe) {
               const now = performance.now();
               uplink.lastInboundAt = now;
@@ -1149,6 +1163,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
             const requests = message.delegationRequests ?? [];
             if (!['hello', 'directory'].includes(message.type) || !Array.isArray(message.devices) || !Array.isArray(message.delegations)
               || !Array.isArray(requests) || !client.trustedDirectory(message.devices, message.delegations, requests)) throw new Error('UNTRUSTED_DIRECTORY');
+            if (options?.handoff) uplink.relayPeers = relayPeerSet(message);
             uplink.devices = message.devices;
             uplink.delegations = message.delegations;
             uplink.delegationRequests = requests;
@@ -1161,6 +1176,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
               uplink.lastInboundAt = performance.now();
               uplink.relayConnectMs = uplink.lastInboundAt - openedAt;
               if (uplink.supportsRelayProbe) uplink.startKeepalive();
+              signal?.removeEventListener('abort', abort);
               receivedHello = true; established = true; clearTimeout(timer); resolve(uplink);
             } else {
               if (!receivedHello) throw new Error('INVALID_HELLO');

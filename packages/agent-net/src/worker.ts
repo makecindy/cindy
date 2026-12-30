@@ -119,7 +119,7 @@ port.on('message', (message) => {
       headers: typeof message.date === 'string' ? { date: message.date } : {},
       resume() {},
     });
-    if (message.event === 'close') { ws.readyState = WebSocket.CLOSED; network.delete(ws.id); ws.emit('close', message.value); }
+    if (message.event === 'close') { ws.readyState = WebSocket.CLOSED; network.delete(ws.id); ws.emit('close', message.value, message.category); }
     return;
   }
   if (message.type === 'rtc-event') {
@@ -146,7 +146,7 @@ port.on('message', (message) => {
       onPathChanged(id, path) { ids.add(id); send({ type: 'path', id, path }); snapshot(); },
       onPeerDial(id, report) { send({ type: 'peer-dial', id, report }); },
       onRelayReplaced() { if (message.reportRelayReplacements) send({ type: 'relay-replaced' }); },
-      onRelayClosed(closeCode, serverReason, localReason, grant) { send({ type: 'relay-closed', code: closeCode, serverReason, localReason, grant }); },
+      onRelayClosed(closeCode, serverReason, localReason, grant) { send({ type: 'relay-closed', logical: true, code: closeCode, serverReason, localReason, grant }); },
       onUdpRebound(reason) { send({ type: 'udp-rebound', reason }); },
       ...(message.tap ? { tap: (data, via) => send({ type: 'tap', data, via }) } : {}),
     }).then((value) => {

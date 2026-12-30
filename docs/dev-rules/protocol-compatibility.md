@@ -8,6 +8,12 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## Agent-Net Relay 滚动迁移
+
+- 普通成员与访客仅在支持双连接的 Socket 上随 Upgrade 发送 `x-agent-net-relay-goaway: 1`。缺失、重复或未知版本仍立即按 1012 断开。旧中转忽略新头，新客户端继续按原退避重连。协议版本仍为 2。
+- 原中转只在已协商的连接发出 `{"type":"goaway","graceMs":3000}`。宽限上限为 3 秒，停机时再受 drain 预算限制。候选连接沿用原地址、路径和身份，重新签名，并追加 `x-agent-net-relay-handoff: 1`。同一副本已有会话时拒绝候选，正常登录保留 4409 语义。
+- 候选的 hello 和 directory 可附带 `relayPeers`，仅列出当前目录和授权范围中已连入的对端，用于错峰迁移期间选择发送连接。新目录仍须验证，授权和撤销检查始终有效。旧连接收到精确的 `{"type":"handoff-ready"}` 后停止 UDP 下行，余下流量走旧 WebSocket，切换完成后释放旧会话并用新凭证注册 UDP。未完成迁移时仍由 1012 兜底。
+
 ## 伙伴会话活动通知
 
 `maker:remote-resources:changed` 可附带 `activity`。桌面端仅在单个伙伴主会话新增消息时发送 `{ kind: 'message', sessionId }`，仅在单个伙伴话题新增消息时发送 `{ kind: 'topic-message' }`，仅更新已读位置时发送 `{ kind: 'read-position' }`。与其他变更合并时省略该字段。旧手机忽略新字段，旧电脑与仅发集合通知的 Host 沿用通用失效流程。中转无需升级。

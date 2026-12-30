@@ -50,24 +50,29 @@ export class AgentNetSocket extends PortableSocket {
     }
   }
 
-  protected override connectUplink(client: SocketClient): Promise<SocketUplink> {
-    if (!this.executorClosed) return client.connect();
+  protected override connectUplink(client: SocketClient, handoff?: AbortSignal): Promise<SocketUplink> {
+    if (!this.executorClosed) return client.connect({ goaway: true, handoff });
     if (!(client instanceof AgentNetClient) || client.connect !== AgentNetClient.prototype.connect) {
       this.rejectClose!(new Error('AGENT_NET_CLOSE_UNVERIFIED'));
-      return client.connect();
+      return client.connect({ goaway: true, handoff });
     }
     let connected!: (opening: Promise<AgentNetUplink>) => void;
     const attempt = new Promise<AgentNetUplink>(resolve => { connected = resolve; });
-    const receipt = attempt.then(uplink => {
-      if (!(uplink instanceof AgentNetUplink) || !uplink.executorClosed) throw new Error('AGENT_NET_CLOSE_UNVERIFIED');
-      return uplink.executorClosed;
+    const physical = new Set<AgentNetUplink>();
+    const receipt = attempt.then(uplink => { physical.add(uplink); }, error => {
+      if (!handoff || !physical.size) throw error;
+    }).then(async () => {
+      await Promise.all([...physical].map(uplink => {
+        if (!(uplink instanceof AgentNetUplink) || !uplink.executorClosed) throw new Error('AGENT_NET_CLOSE_UNVERIFIED');
+        return uplink.executorClosed;
+      }));
     });
     this.relayCloses.add(receipt);
     void receipt.then(() => this.relayCloses.delete(receipt), error => {
       this.relayCloses.delete(receipt);
       this.rejectClose!(error);
     });
-    const opening = client.connect();
+    const opening = client.connect({ goaway: true, handoff, observeHandoff: uplink => physical.add(uplink) });
     connected(opening);
     return opening;
   }

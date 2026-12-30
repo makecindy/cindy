@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import {
   API, MAX_FRAME_BYTES, MAX_CONTROL_BYTES, MAX_MEDIA_BINARY_CHUNK_BYTES, decodeDatagrams, encodeDatagrams, enrollmentPayload, transportModePayload,
   guestRequestPath, delegationVisibleTo, delegationPrincipalMatches, delegationPayload, stripTrailingSlashes,
+  RELAY_HANDOFF_READY, RelayGoaway, relayUpgradeHeaders, relayPeerSet, type RelayConnectOptions,
   MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER,
   DIRECT_READ_HEDGE_DELAY_MS, DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS, DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS, DIRECT_UPLOAD_PROBE_CHUNK_BYTES, DIRECT_UPLOAD_PROBE_THRESHOLD_BYTES,
   DirectMediaRouteState, directUploadPrimaryCutoffMs, isSlowDirectUpload, parseDirectMediaGrant, type DirectMediaGrant, type DirectMediaRequest,
@@ -189,6 +190,9 @@ function parseResponseByteBounds(response: Response): { baseOffset: number; expe
   }
   return undefined;
 }
+interface NodeRelayConnectOptions extends RelayConnectOptions {
+  observeHandoff?(uplink: AgentNetUplink): void;
+}
 export class AgentNetClient {
   readonly base: string;
   private readonly directUploads = new Map<string, { preferAccelerate: boolean }>();
@@ -301,8 +305,8 @@ export class AgentNetClient {
     return !!c && c.issuedAt <= Date.now() + 30_000 && verifyCertificate(this.rootPublicKey, c, c.issuedAt)
       && c.networkId === this.certificate.networkId && c.subject === this.certificate.subject;
   }
-  async connect(): Promise<AgentNetUplink> {
-    return this.connectWithClockRetry(false);
+  async connect(options?: NodeRelayConnectOptions): Promise<AgentNetUplink> {
+    return this.connectWithClockRetry(false, options);
   }
   private async probeClockOffsetFromInfo(signedOffset: number): Promise<boolean> {
     const controller = new AbortController();
@@ -322,7 +326,7 @@ export class AgentNetClient {
       clearTimeout(timer);
     }
   }
-  private async connectWithClockRetry(retriedClockSkew: boolean): Promise<AgentNetUplink> {
+  private async connectWithClockRetry(retriedClockSkew: boolean, options?: NodeRelayConnectOptions): Promise<AgentNetUplink> {
     const path = this.path('/ws');
     const signedOffset = this.clockOffsetMs();
     let sawDateHeader = false;
@@ -341,7 +345,7 @@ export class AgentNetClient {
       }, (headers) => {
         const date = extractDateHeader(headers);
         if (date) this.syncClockOffsetFromDate(date, signedOffset);
-      });
+      }, options, this.delegation ? 'guest:' + this.delegation.id : this.identity.deviceId);
     } catch (error) {
       if (!retriedClockSkew && error instanceof Error && error.message === 'AGENT_NET_UPGRADE_401') {
         let clockAdjusted = this.clockOffsets.hasDiverged(this.base, signedOffset);
@@ -349,7 +353,7 @@ export class AgentNetClient {
           clockAdjusted = await this.probeClockOffsetFromInfo(signedOffset);
         }
         if (clockAdjusted) {
-          return this.connectWithClockRetry(true);
+          return this.connectWithClockRetry(true, options);
         }
       }
       throw error;
@@ -1189,6 +1193,12 @@ export class AgentNetUplink extends EventEmitter {
   readonly kind = 'agent-net' as const;
   sent = 0;
   deviceId = '';
+  readonly goaway = new RelayGoaway();
+  retireUdp(): void {
+    if (this.udp && this.ws.readyState === 1) this.ws.send(RELAY_HANDOFF_READY);
+  }
+  relayPeers?: Set<string>;
+  closedCode?: number;
   devices: DeviceView[] = [];
   notifications = false;
   delegations: Delegation[] = [];
@@ -1223,12 +1233,17 @@ export class AgentNetUplink extends EventEmitter {
     factory?: AgentNetClientTransport['createWebSocket'],
     onUnexpectedResponse?: (statusCode: number | undefined, headers?: Record<string, string | string[] | undefined>) => void,
     onUpgradeResponse?: (headers?: Record<string, string | string[] | undefined>) => void,
+    options?: NodeRelayConnectOptions,
+    expectedDeviceId?: string,
   ): Promise<AgentNetUplink> {
     const askUdp = udpCredentialsAllowed(url);
-    const socketOptions = { headers: { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) },
+    const socketOptions = { headers: { authorization: header, ...relayUpgradeHeaders(options), ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) },
       maxPayload: MAX_CONTROL_BYTES };
+    const signal = options?.handoff;
+    if (signal?.aborted) throw new Error('AGENT_NET_HANDOFF_CANCELLED');
     const ws = factory ? await factory(url, socketOptions) : new WebSocket(url, socketOptions);
     const uplink = new AgentNetUplink(ws);
+    if (signal) options?.observeHandoff?.(uplink);
     return new Promise((resolve, reject) => {
       const terminate = () => {
         try { ws.terminate(); } catch (error) { uplink.rejectClose(error); reject(error); }
@@ -1239,12 +1254,18 @@ export class AgentNetUplink extends EventEmitter {
       let ended: string | undefined;
       const fail = (error: Error) => {
         clearTimeout(timer);
-        uplink.rejectClose(error);
+        if (!signal || established) uplink.rejectClose(error);
         if (!established) reject(error);
         else ended ??= /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'AGENT_NET_UPLINK_FAILED';
         terminate();
       };
+      const abort = () => {
+        clearTimeout(timer);
+        reject(new Error('AGENT_NET_HANDOFF_CANCELLED'));
+        terminate();
+      };
       ws.on('error', fail);
+      signal?.addEventListener('abort', abort, { once: true });
       ws.once('upgrade', (response) => {
         onUpgradeResponse?.(response?.headers as Record<string, string | string[] | undefined> | undefined);
       });
@@ -1254,6 +1275,8 @@ export class AgentNetUplink extends EventEmitter {
         fail(new Error('AGENT_NET_UPGRADE_' + response.statusCode));
       });
       ws.on('close', (code, reason) => {
+        signal?.removeEventListener('abort', abort);
+        uplink.closedCode = code;
         clearTimeout(timer); if (!established) reject(new Error('AGENT_NET_CLOSED_' + code));
         uplink.emit('close', code, reason?.toString() || undefined, ended);
       });
@@ -1272,23 +1295,27 @@ export class AgentNetUplink extends EventEmitter {
         }
         try {
           const message = JSON.parse(bytes.toString('utf8')) as { type: string; deviceId: string; devices: DeviceView[]; delegations?: Delegation[]; delegationRequests?: DelegationRequest[]; protocolVersion?: number; notifications?: boolean };
+          if (options?.goaway && established && message.type === 'goaway') { uplink.goaway.receive(message); return; }
           if (!['hello', 'directory'].includes(message.type) || !Array.isArray(message.devices)) throw new Error('INVALID_CONTROL');
           if (!Array.isArray(message.delegations)) throw new Error('INVALID_CONTROL');
           const requests = message.delegationRequests ?? [];
           if (!Array.isArray(requests)) throw new Error('INVALID_CONTROL');
           verifyDirectory(message.devices, message.delegations, requests);
+          if (options?.handoff) uplink.relayPeers = relayPeerSet(message);
           uplink.devices = message.devices;
           uplink.delegations = message.delegations;
           uplink.delegationRequests = requests;
           if (message.type === 'hello') {
-            if (message.protocolVersion !== 2 || established) throw new Error('INVALID_HELLO');
+            if (message.protocolVersion !== 2 || established || (options?.goaway && message.deviceId !== expectedDeviceId)) throw new Error('INVALID_HELLO');
             uplink.deviceId = message.deviceId;
             uplink.notifications = message.notifications === true;
             uplink.udp = askUdp ? udpCredentials((message as { udp?: unknown }).udp) : null;
+            signal?.removeEventListener('abort', abort);
             established = true; clearTimeout(timer); resolve(uplink);
           } else uplink.emit('directory', message.devices);
         } catch (error) { fail(error instanceof Error ? error : new Error('INVALID_CONTROL')); }
       });
+      if (signal?.aborted) abort();
     });
   }
   send(deviceId: string, datagram: Uint8Array): void {

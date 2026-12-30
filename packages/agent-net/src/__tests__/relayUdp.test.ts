@@ -1801,3 +1801,30 @@ it('suspends relay UDP with progressive backoff after repeated unacked flaps wit
   await vi.advanceTimersByTimeAsync(0);
   expect(path.suspension).toBeNull();
 });
+
+it('stops sending and accepting old UDP datagrams as soon as the relay credentials change', async () => {
+  fakeTimers();
+  const first = { session: Buffer.alloc(8, 1), key: Buffer.alloc(32, 2) };
+  const second = { session: Buffer.alloc(8, 3), key: Buffer.alloc(32, 4) };
+  let active = first;
+  const deliver = vi.fn();
+  const { path, sent } = open(first, { credentials: () => active, deliver });
+  await vi.advanceTimersByTimeAsync(500);
+  const ack = verifyUdpRegister(sent.at(-1)!, first.key)!;
+  path.intercept(encodeUdpRegisterAck(first, ack.counter, true, COOKIE));
+  const down = encodeUdpDown(first.key, udpRelayPeerHash('member'), Buffer.alloc(500, 5));
+  path.intercept(down);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(path.up).toBe(true);
+  active = second;
+  expect(path.send('member', Buffer.alloc(500))).toBe(false);
+  path.intercept(down);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(500);
+  const renewed = verifyUdpRegister(sent.at(-1)!, second.key)!;
+  path.intercept(encodeUdpRegisterAck(second, renewed.counter, true, COOKIE));
+  expect(path.send('member', Buffer.alloc(500))).toBe(true);
+  expect(verifyUdpUp(sent.at(-1)!, second.key)).toBeTruthy();
+  path.close();
+  expect(vi.getTimerCount()).toBe(0);
+});

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import {
-  encodeDatagrams, decodeDatagrams, MAX_FRAME_BYTES, buildAgentNetMediaKey, parseAgentNetMediaKey, isAgentNetMediaReference, agentNetStunServer,
+  RelayGoaway, relayUpgradeHeaders, relayPeerSet, encodeDatagrams, decodeDatagrams, MAX_FRAME_BYTES, buildAgentNetMediaKey, parseAgentNetMediaKey, isAgentNetMediaReference, agentNetStunServer,
   parseDirectMediaGrant, DirectMediaRouteState, directUploadPrimaryCutoffMs, isSlowDirectUpload, DIRECT_ACCELERATE_PREFERENCE_TTL_MS,
   sharingAccountPayload, sharingIdentityPayload, providerShareMembershipsValid, MAX_PROVIDER_SHARE_MEMBERSHIPS,
 } from '../index.js';
@@ -150,4 +150,19 @@ it('honors server preferAccelerate hint without pinning it, suppresses broken ac
   route.reset();
   expect(route.prefersAccelerate(true)).toBe(true);
   expect(route.prefersAccelerate(false)).toBe(false);
+});
+
+it('negotiates only explicit relay migrations and remembers one bounded goaway before listener attachment', () => {
+  expect(relayUpgradeHeaders()).toEqual({});
+  expect(relayUpgradeHeaders({ goaway: true })).toEqual({ 'x-agent-net-relay-goaway': '1' });
+  expect(relayUpgradeHeaders({ goaway: true, handoff: new AbortController().signal })).toEqual({
+    'x-agent-net-relay-goaway': '1', 'x-agent-net-relay-handoff': '1',
+  });
+  const goaway = new RelayGoaway(), seen: number[] = [];
+  for (const graceMs of [0, -1, 0.5, '100', 3001, null, undefined]) expect(() => goaway.receive({ type: 'goaway', graceMs })).toThrow('INVALID_CONTROL');
+  goaway.receive({ type: 'goaway', graceMs: 600 });
+  goaway.listen(ms => seen.push(ms));
+  goaway.receive({ type: 'goaway', graceMs: 2000 });
+  expect(seen).toEqual([600]);
+  expect(() => relayPeerSet({ type: 'hello', relayPeers: [null] })).toThrow('INVALID_CONTROL');
 });

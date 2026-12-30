@@ -113,6 +113,7 @@ function createChannelSendGuard(guard: WsWireGuard, replacement: Uint8Array | nu
 export class AgentNetSocket extends SocketEvents implements WsLike {
   private transport!: Transport;
   private uplink: SocketUplink | null = null;
+  private handoff?: { controller: AbortController; timer: ReturnType<typeof setTimeout>; previous: SocketUplink };
   private receiveDatagram: ((id: string, data: Uint8Array) => void) | null = null;
   private early: { id: string; data: Uint8Array }[] | null = [];
   private roster = new Map<string, DeviceView>();
@@ -216,9 +217,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     try {
       socket.transport = await options.bindings.createTransport({
         relay: { deviceId: options.client.identity.deviceId, uplink: {
-          kind: 'agent-net', send: (id, data) => { if (socket.authorized(id)) socket.uplink?.send(id, data); },
+          kind: 'agent-net', send: (id, data) => { if (socket.authorized(id)) socket.relayFor(id)?.send(id, data); },
           onDatagram: (receive) => { socket.receiveDatagram = receive; }, close: () => undefined,
-        }, udpCredentials: () => socket.uplink?.udp ?? null },
+        }, udpCredentials: () => socket.retiringRelay() ? null : socket.uplink?.udp ?? null },
         admit: (key) => socket.deviceForKey(key) !== undefined,
         admissionVersion: () => socket.directoryRevision,
         relayIdOf: (key) => socket.deviceForKey(key),
@@ -238,7 +239,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         await relayDone;
         throw relayError ?? new Error('AGENT_NET_SOCKET_CLOSED');
       }
-      socket.uplink?.onDatagram((id, data) => socket.receive(id, data));
       const early = socket.early ?? []; socket.early = null;
       for (const { id, data } of early) socket.receiveDatagram?.(id, data);
       const dial = socket.transport.dial as { udp?: { port: number } };
@@ -385,7 +385,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   get deviceId(): string { return this.options.client.identity.deviceId; }
   async refreshDirectory(): Promise<void> {
     const client = this.options.client, revision = this.directoryRevision, generation = this.generation;
-    if (this.closed || !this.uplink || this.refreshingDirectory || (!client.directorySnapshot && !client.directory)) return;
+    if (this.closed || !this.uplink || this.handoff || this.refreshingDirectory || (!client.directorySnapshot && !client.directory)) return;
     if (client.delegation && client.delegation.expiresAt <= Date.now()) {
       this.close(1006);
       return;
@@ -408,6 +408,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       || next.identity.deviceId !== previous.identity.deviceId || next.identity.signingKey !== previous.identity.signingKey
       || next.identity.transportKey !== previous.identity.transportKey) throw new Error('AGENT_NET_IDENTITY_CHANGED');
     this.options.client = next;
+    this.cancelHandoff();
     const old = this.uplink; this.uplink = null; this.lastRelayConnectMs = null; this.clearRecoveryCheck(); old?.close();
     if (this.ready) this.acknowledgeHello(false);
     if (this.reconnect) { clearTimeout(this.reconnect); this.reconnect = null; }
@@ -961,6 +962,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.retryMs = 500;
     this.options.client.resetMediaRoutes?.();
     this.transport?.networkChanged?.(options);
+    this.cancelHandoff();
     const old = this.uplink;
     if (old) {
       this.uplink = null; this.lastRelayConnectMs = null; this.clearRecoveryCheck(); old.close();
@@ -993,6 +995,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   }
   restartRelay(): void {
     if (this.closed) return;
+    this.cancelHandoff();
     const old = this.uplink;
     if (old) { this.uplink = null; this.lastRelayConnectMs = null; this.clearRecoveryCheck(); old.close(); if (this.ready) this.acknowledgeHello(false); }
     if (this.reconnect) { clearTimeout(this.reconnect); this.reconnect = null; }
@@ -1028,12 +1031,58 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (/^[A-Z][A-Z0-9_]{2,80}$/.test(message)) return message;
     return 'RELAY_CONNECT_FAILED';
   }
-  protected connectUplink(client: SocketClient): Promise<SocketUplink> { return client.connect(); }
+  private retiringRelay(): SocketUplink | undefined {
+    const old = this.handoff?.previous;
+    return old !== this.uplink ? old : undefined;
+  }
+  private relayFor(id: string): SocketUplink | null {
+    const old = this.retiringRelay();
+    return old && this.uplink?.relayPeers && !this.uplink.relayPeers.has(id) ? old : this.uplink;
+  }
+  private cancelHandoff(): void {
+    const handoff = this.handoff;
+    if (!handoff) return;
+    this.handoff = undefined;
+    clearTimeout(handoff.timer);
+    handoff.controller.abort();
+    if (handoff.previous !== this.uplink) handoff.previous.close();
+  }
+  private finishHandoff(): void {
+    const retired = this.retiringRelay();
+    this.cancelHandoff();
+    if (retired && this.uplink && !this.closed) this.applyRelayDirectory(this.uplink);
+  }
+  private beginHandoff(previous: SocketUplink, graceMs: number): void {
+    if (this.closed || this.uplink !== previous || this.handoff?.previous === previous) return;
+    this.cancelHandoff();
+    const controller = new AbortController();
+    const timer = setTimeout(() => this.finishHandoff(), Math.max(1, graceMs - Math.min(100, graceMs / 10)));
+    unrefTimer(timer);
+    this.handoff = { controller, timer, previous };
+    void this.connectRelay(controller.signal).catch(() => {
+      if (this.handoff?.controller === controller) this.cancelHandoff();
+    });
+  }
+  private applyRelayDirectory(uplink: SocketUplink): void {
+    const old = this.retiringRelay();
+    const devices = !old ? uplink.devices : uplink.devices.map(view => {
+      const prior = this.roster.get(view.certificate.deviceId);
+      if (view.online || !prior?.online || prior.certificate.signingKey !== view.certificate.signingKey
+        || prior.certificate.transportKey !== view.certificate.transportKey) return view;
+      return { ...view, online: true, remoteControlEnabled: prior.remoteControlEnabled,
+        remoteDesktopEnabled: prior.remoteDesktopEnabled, capabilities: prior.capabilities, busy: prior.busy };
+    });
+    this.updateDirectory(devices, true, uplink.delegations ?? []);
+    this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
+  }
+  protected connectUplink(client: SocketClient, handoff?: AbortSignal): Promise<SocketUplink> {
+    return client.connect({ goaway: true, handoff });
+  }
   protected observeShutdown(_transport: Promise<void>, _dials: Iterable<Promise<void>>): void {}
-  private async connectRelay(): Promise<void> {
+  private async connectRelay(handoff?: AbortSignal): Promise<void> {
     if (this.closed) return;
     const generation = ++this.generation;
-    const attempt = ++this.relayConnectAttempts;
+    const attempt = handoff ? 1 : ++this.relayConnectAttempts;
     let finishConnecting!: () => void;
     const pending = new Promise<void>((resolve) => { finishConnecting = resolve; });
     this.connectingRelay = pending;
@@ -1045,16 +1094,23 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         this.close(1006);
         throw new Error('AGENT_NET_DELEGATION_EXPIRED');
       }
-      try { uplink = await this.connectUplink(this.options.client); }
-      catch (error) {
-        if (this.closed || generation !== this.generation) return;
+      try {
+        uplink = await this.connectUplink(this.options.client, handoff);
+        if (uplink.closedCode !== undefined) throw new Error('AGENT_NET_CLOSED_' + uplink.closedCode);
+      } catch (error) {
+        if (this.closed || generation !== this.generation || handoff?.aborted) return;
         const message = error instanceof Error ? error.message : '';
-        const guestClosed = delegation ? /^AGENT_NET_CLOSED_(4401|4403|4408|4410)$/.exec(message) : null;
-        if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message) || guestClosed) {
+        const authClose = /^AGENT_NET_CLOSED_(4401|4403|4408|4410)$/.exec(message);
+        if (authClose && !delegation) {
+          this.options.onRelayClosed?.(Number(authClose[1]), undefined, message);
+          this.closeOnIdentityRefusal(message);
+          throw error;
+        }
+        if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message) || authClose) {
           this.options.onRelayConnectFailed?.(message, attempt, 0);
           if (delegation) {
             const closedGrant = { id: delegation.id, expiresAt: delegation.expiresAt };
-            const closeCode = guestClosed ? Number(guestClosed[1]) : (message.endsWith('403') ? 4403 : 4401);
+            const closeCode = authClose ? Number(authClose[1]) : (message.endsWith('403') ? 4403 : 4401);
             this.options.onRelayClosed?.(closeCode, undefined, message, closedGrant);
             this.close(closeCode === 4410 ? 4410 : 1006);
             throw error;
@@ -1071,36 +1127,44 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             throw new Error('AGENT_NET_UPGRADE_UNCONFIRMED', { cause: error });
           }
           this.closeOnIdentityRefusal(message);
-        } else {
+        } else if (!handoff) {
           const nextRetryMs = this.roster.size > 0 ? Math.max(this.retryMs, this.replacedReconnectUntil - Date.now()) : 0;
           this.options.onRelayConnectFailed?.(this.sanitizeRelayError(error), attempt, nextRetryMs);
         }
         throw error;
       }
-      if (this.closed || generation !== this.generation) { uplink.close(); return; }
+      if (this.closed || generation !== this.generation || handoff?.aborted) { uplink.close(); return; }
+      if (handoff && delegation && delegation.expiresAt <= Date.now()) { uplink.close(); this.close(1006); return; }
       this.openingRelay = null;
+      if (handoff) {
+        try { this.uplink?.retireUdp?.(); } catch { }
+      }
       this.uplink = uplink;
       this.clearRecoveryCheck();
       this.lastRelayConnectMs = Math.max(0, Math.round(performance.now() - connectStartedAt));
-      this.abandonLongDials();
-      this.initialDialFailures.clear();
-      this.pendingInitialRetryPeers.clear();
+      if (!handoff) {
+        this.abandonLongDials();
+        this.initialDialFailures.clear();
+        this.pendingInitialRetryPeers.clear();
+      }
       this.relayConnectAttempts = 0;
       this.replacedReconnectUntil = 0;
       const connectedAt = Date.now();
-      this.options.onRelayConnected?.(attempt);
+      if (!handoff) this.options.onRelayConnected?.(attempt);
       if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.({ resetWebRtcBackoff: false }); }
-      this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
-      this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
-      this.recoverPeerPaths();
-      uplink.onDatagram((id, data) => { if (this.uplink === uplink) this.receive(id, data); });
+      this.applyRelayDirectory(uplink);
+      if (!handoff) this.recoverPeerPaths();
+      uplink.onDatagram((id, data) => {
+        if (this.uplink === uplink || (this.retiringRelay() === uplink && this.authorized(id))) this.receive(id, data);
+      });
       uplink.on('directory', () => {
         if (this.closed || this.uplink !== uplink) return;
-        this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
-        this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
+        this.applyRelayDirectory(uplink);
       });
       uplink.once('close', (code: number, serverReason?: string, localReason?: string) => {
+        if (this.retiringRelay() === uplink) { this.finishHandoff(); return; }
         if (this.uplink !== uplink || this.closed) return;
+        this.cancelHandoff();
         this.uplink = null;
         this.lastRelayConnectMs = null;
         this.clearRecoveryCheck();
@@ -1123,6 +1187,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       });
       if (this.localHello && !this.options.client.delegation) uplink.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
       if (this.ready) this.acknowledgeHello(false);
+      uplink.goaway?.listen(graceMs => this.beginHandoff(uplink, graceMs));
     } finally {
       if (this.connectingRelay === pending) this.connectingRelay = null;
       finishConnecting();
@@ -1702,6 +1767,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private closeWithCode(code: number | Promise<number>): void {
     if (this.closed) return;
     this.closed = true; this.generation++;
+    this.cancelHandoff();
     this.clearRecoveryCheck();
     clearTimeout(this.openTimer);
     for (const timer of this.drainingChannels.values()) clearTimeout(timer);

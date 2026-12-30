@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { generateKeyPairSync, randomBytes, createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { createSocket } from 'node:dgram';
+import { encodeUdpRegister, encodeUdpUp, udpRelayPeerHash, verifyUdpDown, verifyUdpRegisterAck } from '../udpRelay.js';
 import { API, MAX_CONTROL_BYTES, sharingIdentityPayload, type DelegationRequest, type DeviceCertificate } from '@cindy/agent-net-protocol';
 import { AppError } from '@cindy/device-link-sharing/errors';
 import { startAgentNetRelay, MAX_ACTIVE_GRANTS_PER_HOST, type RelayHandle, type RelayOptions } from '../server.js';
@@ -30,7 +32,7 @@ afterEach(async () => {
 });
 const NETWORK = 'account:owner-account';
 
-async function replicaSet(extra: Partial<RelayOptions> = {}) {
+async function replicaSet(extra: Partial<RelayOptions> = {}, drainMs = 0) {
   const base = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-cluster-'));
   cleanups.push(async () => {
     if (!path.resolve(base).startsWith(path.join(tmpdir(), 'cindy-agent-net-cluster-'))) throw new Error('UNSAFE_TEST_CLEANUP');
@@ -52,7 +54,7 @@ async function replicaSet(extra: Partial<RelayOptions> = {}) {
           const c = certificates[String(req.headers['x-test-device'])];
           return { certificate: c, rootPublicKey, networkId: c.networkId, name: 'Account network', deviceName: c.deviceId };
         },
-        cluster: { backend, replicaId, secret, drainMs: 0 }, ...extra });
+        cluster: { backend, replicaId, secret, drainMs }, ...extra });
       replicas.set(replicaId, relay);
       cleanups.push(async () => { for (const uplink of uplinks) uplink.close(); await relay.close(); });
       return relay;
@@ -349,6 +351,138 @@ describe('replicated official relay', () => {
     expect((await fetch(home.url + signedPath, { headers: { authorization: header } })).status).toBe(200);
     const replay = await fetch(entry.url + signedPath, { headers: { authorization: header } });
     expect(replay.status).toBe(401); expect(await replay.json()).toMatchObject({ error: { code: 'REQUEST_REPLAYED' } });
+  });
+
+  it.each([undefined, '0', '2', '1, 1'])('preserves immediate 1012 without exact opt-in (%s)', async value => {
+    const set = await replicaSet();
+    const entry = await set.start('entry');
+    await set.enroll(entry, 'owner');
+    const owner = set.client(entry, 'owner');
+    const frames: string[] = [];
+    owner.transport.createWebSocket = (url, options) => {
+      const ws = new WebSocket(url, { ...options, headers: { ...options.headers, ...(value ? { 'x-agent-net-relay-goaway': value } : {}) } });
+      ws.on('message', data => frames.push(JSON.parse(data.toString()).type));
+      return ws;
+    };
+    const old = await owner.connect();
+    set.uplinks.push(old);
+    const closed = once(old, 'close');
+    await set.start(set.joinerTakingOver('next'));
+    expect(await closed).toEqual([1012, 'network moved', undefined]);
+    expect(frames).toEqual(['hello']);
+  });
+
+  it('rejects a handoff collision without replacing the live session or recycling its UDP key', async () => {
+    const set = await replicaSet({ udpPort: 0 });
+    const entry = await set.start('entry');
+    await set.enroll(entry, 'owner'); await set.enroll(entry, 'member');
+    const owner = set.client(entry, 'owner');
+    const live = await owner.connect({ goaway: true }), peer = await set.client(entry, 'member').connect({ goaway: true });
+    set.uplinks.push(live, peer);
+    const closed = vi.fn();
+    live.once('close', closed);
+    const candidate = { goaway: true, handoff: new AbortController().signal } as const;
+    await expect(owner.connect(candidate)).rejects.toThrow('AGENT_NET_UPGRADE_409');
+    await exchange(live, peer);
+    expect(closed).not.toHaveBeenCalled();
+    const moved = new Promise<number>(resolve => live.goaway.listen(resolve));
+    await set.start(set.joinerTakingOver('next'));
+    expect(await moved).toBe(3_000);
+    await exchange(live, peer);
+    const next = await owner.connect(candidate);
+    set.uplinks.push(next);
+    expect(next.udp).toBeTruthy();
+    expect(next.udp?.session).not.toEqual(live.udp?.session);
+    expect(closed).not.toHaveBeenCalled();
+    live.close();
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledExactlyOnceWith(1000, 'client_close', undefined));
+    expect(next.closedCode).toBeUndefined();
+  });
+
+  it('hands UDP delivery to the new owner and fences old credentials while the WebSockets overlap', async () => {
+    const set = await replicaSet({ udpPort: 0 });
+    const entry = await set.start('entry');
+    await set.enroll(entry, 'owner'); await set.enroll(entry, 'member');
+    const owner = set.client(entry, 'owner'), member = set.client(entry, 'member');
+    const first = await owner.connect({ goaway: true }), second = await member.connect({ goaway: true });
+    set.uplinks.push(first, second);
+    const socket = createSocket('udp4');
+    cleanups.push(() => { socket.close(); });
+    const send = (relay: RelayHandle, packet: Buffer) => socket.send(packet, relay.udpAddress!.port, '127.0.0.1');
+    const register = async (relay: RelayHandle, link: AgentNetUplink) => {
+      const credentials = link.udp!;
+      const challenge = once(socket, 'message');
+      send(relay, encodeUdpRegister(credentials, 1n, true));
+      const cookie = verifyUdpRegisterAck((await challenge)[0], credentials)!.cookie;
+      const proof = once(socket, 'message');
+      send(relay, encodeUdpRegister(credentials, 2n, true, cookie));
+      expect(verifyUdpRegisterAck((await proof)[0], credentials)?.proven).toBe(true);
+    };
+    await register(entry, second);
+    const moved = new Promise<number>(resolve => second.goaway.listen(resolve));
+    const next = await set.start(set.joinerTakingOver('next'));
+    await moved;
+    const packet = randomBytes(600), hash = udpRelayPeerHash('member');
+    const before = once(socket, 'message');
+    send(entry, encodeUdpUp(first.udp!, 1n, hash, packet));
+    expect(verifyUdpDown((await before)[0], second.udp!.key)?.datagram).toEqual(packet);
+    const candidate = { goaway: true, handoff: new AbortController().signal } as const;
+    const a = await owner.connect(candidate), b = await member.connect(candidate);
+    set.uplinks.push(a, b);
+    second.retireUdp();
+    const barrier = nextPacket(first);
+    second.send('owner', packet);
+    await barrier;
+    const tail = nextPacket(second);
+    first.send('member', packet);
+    expect(await tail).toEqual(['owner', packet]);
+    await register(next, b);
+    const after = once(socket, 'message');
+    send(next, encodeUdpUp(first.udp!, 2n, hash, randomBytes(600)));
+    send(next, encodeUdpUp(a.udp!, 1n, hash, packet));
+    const [data] = await after;
+    expect(verifyUdpDown(data, b.udp!.key)?.datagram).toEqual(packet);
+    expect(verifyUdpDown(data, second.udp!.key)).toBeNull();
+  });
+
+  it('bounds a stalled handoff within the drain budget and lets the old pair exchange until 1012', async () => {
+    const set = await replicaSet({}, 650);
+    const entry = await set.start('entry');
+    await set.enroll(entry, 'owner'); await set.enroll(entry, 'member');
+    const home = await set.start(set.joinerTakingOver('leaving'));
+    const x = await set.client(entry, 'owner').connect({ goaway: true });
+    const y = await set.client(entry, 'member').connect({ goaway: true });
+    set.uplinks.push(x, y);
+    const moved = new Promise<number>(resolve => x.goaway.listen(resolve));
+    const closed = once(x, 'close');
+    const done = home.close();
+    expect(await moved).toBe(600);
+    await exchange(x, y);
+    expect(await closed).toEqual([1012, 'replica leaving', undefined]);
+    await done;
+  });
+
+  it('revokes both generations of a guest during a move without granting any extra directory access', async () => {
+    const set = await replicaSet();
+    const entry = await set.start('entry');
+    await set.enroll(entry, 'owner'); await set.enroll(entry, 'member');
+    const host = set.client(entry, 'owner'), visitor = generateIdentity('guest');
+    const delegation = createDelegation(set.identities.owner, set.certificates.owner,
+      { guest: visitor, kind: 'provider-share', resourceId: 'resource' });
+    await host.request('POST', '/grants', { delegation });
+    const guest = new AgentNetClient(entry.url, visitor, set.certificates.owner, set.rootPublicKey, delegation);
+    const old = await guest.connect({ goaway: true });
+    set.uplinks.push(old);
+    const moved = new Promise<number>(resolve => old.goaway.listen(resolve));
+    await set.start(set.joinerTakingOver('next'));
+    await moved;
+    const fresh = await guest.connect({ goaway: true, handoff: new AbortController().signal });
+    set.uplinks.push(fresh);
+    expect(fresh.devices.map(view => view.certificate.deviceId)).toEqual(['owner']);
+    const closed = [once(old, 'close'), once(fresh, 'close')];
+    await host.request('DELETE', '/grants/' + delegation.id);
+    expect((await Promise.all(closed)).map(([code]) => code)).toEqual([4410, 4410]);
+    await expect(guest.connect({ goaway: true })).rejects.toThrow('AGENT_NET_UPGRADE_401');
   });
 
   it('keeps an account working while replicas join and leave, without losing state, attachments or replay history', async () => {
