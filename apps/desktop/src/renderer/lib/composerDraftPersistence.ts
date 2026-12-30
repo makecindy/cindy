@@ -578,7 +578,9 @@ export function writePersistedRemoteComposerDraft(
   ownerScopedKey: string,
   snapshot: PersistedRemoteComposerDraftSnapshot,
   preserveExistingOnFailure = false,
-  guard?: { revision: number; localUpdatedAt: number } | { replaceSnapshot: PersistedSupersededRemoteSnapshot },
+  guard?:
+    | { revision: number; localUpdatedAt: number; localEffectiveAt?: number; expectedText?: JSONContent | null }
+    | { replaceSnapshot: PersistedSupersededRemoteSnapshot },
 ): boolean {
   const store = storage();
   if (!store) return false;
@@ -612,10 +614,36 @@ export function writePersistedRemoteComposerDraft(
               (snapshot.pendingClear?.gestureAt ?? snapshot.pendingClear?.clearedAt) &&
             currentRemovedAttachmentIds.length === nextRemovedAttachmentIds.length &&
             currentRemovedAttachmentIds.every((id, index) => id === nextRemovedAttachmentIds[index]);
+          const confirmedEffectiveAt = confirmation.localEffectiveAt ?? confirmation.localUpdatedAt;
+          const currentDirtyEffectiveAt = current.gestureAt ?? current.textUpdatedAt ?? current.updatedAt;
+          const currentDirtyNewer = Boolean(
+            current.dirtyText &&
+            (current.updatedAt > confirmation.localUpdatedAt ||
+              (current.updatedAt === confirmation.localUpdatedAt &&
+                (currentDirtyEffectiveAt > confirmedEffectiveAt ||
+                  (currentDirtyEffectiveAt === confirmedEffectiveAt &&
+                    confirmation.expectedText !== undefined &&
+                    JSON.stringify(current.text ?? null) !== JSON.stringify(confirmation.expectedText ?? null)))) ||
+              (currentDirtyEffectiveAt < current.updatedAt &&
+                confirmedEffectiveAt < confirmation.localUpdatedAt &&
+                currentDirtyEffectiveAt > confirmedEffectiveAt)),
+          );
+          const currentClearEffectiveAt = current.pendingClear
+            ? (current.pendingClear.gestureAt ?? current.pendingClear.clearedAt)
+            : undefined;
+          const currentClearNewer = Boolean(
+            current.pendingClear &&
+            (current.pendingClear.clearedAt > confirmation.localUpdatedAt ||
+              (current.pendingClear.clearedAt === confirmation.localUpdatedAt &&
+                currentClearEffectiveAt! > confirmedEffectiveAt) ||
+              (currentClearEffectiveAt! < current.pendingClear.clearedAt &&
+                confirmedEffectiveAt < confirmation.localUpdatedAt &&
+                currentClearEffectiveAt! > confirmedEffectiveAt)),
+          );
           if (
             current.revision > confirmation.revision ||
-            ((current.dirtyText && current.updatedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent) ||
-            ((current.pendingClear && current.pendingClear.clearedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent)
+            (currentDirtyNewer && !sameSnapshotIntent) ||
+            (currentClearNewer && !sameSnapshotIntent)
           ) {
             return false;
           }
