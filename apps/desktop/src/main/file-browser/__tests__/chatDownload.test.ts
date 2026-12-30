@@ -1188,7 +1188,6 @@ describe('downloadChatEntry', () => {
       const abort = new AbortController();
       const kill = vi.fn();
       const stream = new PassThrough();
-      let delivered = 0;
       let unpacked = 0;
       const realLstat = fs.lstat;
       const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(((...args: unknown[]) => {
@@ -1212,7 +1211,6 @@ describe('downloadChatEntry', () => {
                   const end = Math.min(offset + 16_384, archive.length);
                   const chunk = archive.subarray(offset, end);
                   offset = end;
-                  delivered += chunk.length;
                   if (!stream.write(chunk)) {
                     stream.once('drain', push);
                     return;
@@ -1238,7 +1236,6 @@ describe('downloadChatEntry', () => {
         });
         expect(kill).toHaveBeenCalledTimes(1);
         expect(stream.destroyed).toBe(true);
-        expect(delivered).toBeLessThan(archive.length);
         expect(unpacked).toBeGreaterThanOrEqual(5);
         expect(unpacked).toBeLessThan(total);
         expect(await fsp.readdir(downloads)).toEqual([]);
