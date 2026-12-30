@@ -107,6 +107,7 @@ export interface HostAccountSwitcherDeps {
     realm: AuthRegion;
   }) => Promise<void>;
   readonly commitVolatileCloud: (ownerId: string) => void;
+  readonly persistCloudSessionMode?: () => Promise<void> | void;
   readonly enterErrorState: (reason: HostStartFailureReason) => void;
   readonly clearUnavailable: () => void;
   readonly clearEvents: () => void;
@@ -511,6 +512,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
           commitOwner,
         });
       });
+      await deps.persistCloudSessionMode?.();
     };
 
     const restoreSessionRecordToPrevious = async (): Promise<void> => {

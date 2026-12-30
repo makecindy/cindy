@@ -150,9 +150,10 @@ import { createHostAccountSwitcher } from './auth/account-switch.ts';
 import { createHostLoginFlow } from './auth/login-flow.ts';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
 import {
-  hasLocalModeTransition, isHostOwnerReady, isHostRuntimeLivenessOpen, LOCAL_PROFILE_DATA_OWNER_ID, readsLocalStartup,
+  hasLocalModeTransition, isHostOwnerReady, isHostRuntimeLivenessOpen, LOCAL_PROFILE_DATA_OWNER_ID, persistHostSessionMode, readsLocalStartup,
   verifyPersistedCloudOwner,
 } from './auth/local-mode.ts';
+import { adoptHostLocalProfileForCloudOwner } from './auth/local-profile-adoption.ts';
 import { createLocalModeCutover } from './agent/m8/localModeCutover.ts';
 import { getOrCreateHostDeviceId } from './auth/device-identity.mjs';
 import { createHostSharedGlobalSkills } from './agent/shared-global-skills.js';
@@ -160,7 +161,7 @@ import { createHostAgentSkillList } from './agent/agent-skills.js';
 import { resolveRuntimeDeviceId } from '../../desktop/src/main/deviceId.js';
 import os from 'node:os';
 import path from 'node:path';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import fsPromises, { readFile } from 'node:fs/promises';
 import { withRehydrateCloseSuppressed } from '../../desktop/src/main/maker-host/rehydrateCloseSuppression.js';
 import { getManagedWorktreeBasePath } from '../../desktop/src/shared/managedWorktreePaths.js';
@@ -1219,7 +1220,7 @@ let authRefreshFlight: Promise<boolean> | null = null;
 let authRefreshEpoch = 0;
 const authRefreshBackoff = new AuthRefreshBackoff();
 async function refreshAuthSession(options?: { serverRejectedToken?: boolean }): Promise<boolean> {
-  if (authClosed) return false;
+  if (authClosed || getActiveAppSession().mode === 'local') return false;
   const epoch = authRefreshEpoch;
   if (options?.serverRejectedToken && authRefreshBackoff.serverRejectedToken(epoch))
     armAuthRefreshTimer(epoch, authRefreshBackoff.runtimeRemaining(epoch));
@@ -1265,10 +1266,11 @@ function armAuthRefreshTimer(epoch: number, delay: number): void {
   refreshTimer.unref();
 }
 async function performAuthRefresh(): Promise<boolean> {
+  if (authClosed || getActiveAppSession().mode === 'local') return false;
   const epoch = authRefreshEpoch;
   try {
     const user = await resolveAccountUser(runtime.owner, epoch);
-    if (authClosed || epoch !== authRefreshEpoch) return false;
+    if (authClosed || epoch !== authRefreshEpoch || getActiveAppSession().mode === 'local') return false;
     if (user) {
       if (adoptAccountRead(user, account.realm ?? resolveHostRegion())) {
         eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
@@ -1280,7 +1282,7 @@ async function performAuthRefresh(): Promise<boolean> {
     deferAuthRefresh(epoch, null);
     return false;
   } catch (error) {
-    if (authClosed || epoch !== authRefreshEpoch) return false;
+    if (authClosed || epoch !== authRefreshEpoch || getActiveAppSession().mode === 'local') return false;
     if (isDefinitiveRefreshError(error) || error instanceof HostSessionMissingError || error instanceof HostCrossRegionPersonalAccountError) {
       void invalidateHostSession('account-unavailable').catch(error => {
         console.warn('[host] expired-account cleanup failed:', error instanceof Error ? error.message : 'cleanup failed');
@@ -1656,13 +1658,48 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (!localOwner) configureHostOwner({ userDataDir: dataDir, ownerId });
   else if (getActiveAppSession().dataOwnerId !== ownerId) configureHostOwner({ userDataDir: dataDir, ownerId, mode: 'local' });
   observeSkillProjectionBoundary(ownerId);
-  const openDb = () => openHostOwnerDatabase(ownerId);
   const { realm } = account;
   const generation = getActiveDataOwnerPushStamp().ownerGeneration;
+  const initialHoldGeneration = inputQueue.profileHoldGeneration();
   const current = () => !shuttingDown && (localOwner
     ? getActiveAppSession().mode === 'local'
     : !authClosed && account.authenticated && account.realm === realm && accountUser?.id === ownerId)
     && !isAppSessionBoundaryPending() && getActiveDataOwnerPushStamp().ownerGeneration === generation;
+  if (!localOwner) {
+    const assertAdoptionWritable = () => {
+      if (shuttingDown || authClosed || isAppSessionBoundaryPending()) {
+        throw new OwnerDatabaseError('DB_INIT_FAILED', 'host owner session changed during local profile adoption');
+      }
+      if (inputQueue.isHeldForDesktop() || inputQueue.profileHoldGeneration() !== initialHoldGeneration) {
+        throw new HostProfileInUseError('profile held by desktop during local profile adoption');
+      }
+      if (getActiveDataOwnerPushStamp().ownerGeneration !== generation) {
+        throw new OwnerDatabaseError('DB_INIT_FAILED', 'host owner generation changed during local profile adoption');
+      }
+      if (profileOccupancy.admission) {
+        profileOccupancy.admission.assertCurrent();
+        if (realpathSync.native(dataDir) !== profileOccupancy.admission.profile) {
+          throw new HostProfileInUseError('profile admission mismatch during local profile adoption');
+        }
+      }
+    };
+    const adoption = await adoptHostLocalProfileForCloudOwner({
+      userDataDir: dataDir,
+      ownerId,
+      assertWritable: assertAdoptionWritable,
+    });
+    if (adoption.status === 'failed') {
+      hostLog.warn('local profile adoption failed; blocking cloud database open', {
+        ownerId,
+        error: adoption.error,
+      });
+      throw new OwnerDatabaseError('DB_INIT_FAILED', `local profile database adoption failed: ${adoption.error}`);
+    }
+    if (adoption.status === 'adopted') {
+      hostLog.info('local profile database adopted for cloud owner', { ownerId });
+    }
+  }
+  const openDb = () => openHostOwnerDatabase(ownerId);
   const opened = !startupSettled && (realm || localOwner) && current()
     ? await migrationProgress.open({
       owner: ownerId,
@@ -5860,6 +5897,17 @@ const accountSwitcher = createHostAccountSwitcher({
     scheduleAuthRefresh();
   },
   commitVolatileCloud: (ownerId) => commitVolatileAppSession('cloud', ownerId, true),
+  persistCloudSessionMode: () => persistHostSessionMode(
+    resolveHostDataDir(),
+    localAdmission,
+    'cloud',
+    () => {
+      if (shuttingDown || inputQueue.isHeldForDesktop()) {
+        throw new HostProfileInUseError('profile held by desktop');
+      }
+      assertHostIpcWritable();
+    },
+  ),
   enterErrorState: (reason) => {
     authClosed = true;
     cloudGuestCommands.stop();
@@ -7312,7 +7360,7 @@ server.listen(PORT, '127.0.0.1', async () => {
       throw new Error('Unable to adopt the signed-in Host account');
     }
     await ensureRuntime(owner);
-    if (resolved.mode === 'local') return;
+    if (resolved.mode === 'local') { authClosed = true; return; }
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
