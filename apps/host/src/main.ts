@@ -5940,6 +5940,23 @@ const startCloudRuntimeServices = (options?: { readonly linuxCommands?: boolean;
   }
 };
 
+const restoreAwaitingGuestAdoption = async (
+  ownerId: string,
+  saved: { readonly user: typeof accountUser; readonly token: string | null; readonly deviceId: string | null; readonly realm: typeof account.realm },
+): Promise<void> => {
+  if (runtime.state === 'blocked' || runtime.state === 'ready') return;
+  const eligible = account.authenticated && accountUser?.id === ownerId && !authClosed && !shuttingDown;
+  await disposeOwnerRuntime().catch(() => hostLog.warn('Deferred cloud runtime cleanup deferred'));
+  if (!eligible || authClosed || shuttingDown) return;
+  accountUser = saved.user;
+  currentSessionToken = saved.token;
+  currentDeviceId = saved.deviceId;
+  account = { authenticated: true, realm: saved.realm };
+  runtime.state = 'awaiting-guest-adoption';
+  runtime.owner = ownerId;
+  runtime.storage = 'unopened';
+};
+
 const hostGuestAdoption = createHostGuestAdoptionCoordinator({
   getUserDataDir: resolveHostDataDir,
   isUnattended: () => Boolean(unattended),
@@ -5960,19 +5977,7 @@ const hostGuestAdoption = createHostGuestAdoptionCoordinator({
     try {
       await ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true });
     } catch (error) {
-      if (runtime.state !== 'blocked' && runtime.state !== 'ready') {
-        const eligible = account.authenticated && accountUser?.id === ownerId && !authClosed && !shuttingDown;
-        await disposeOwnerRuntime().catch(() => hostLog.warn('Deferred cloud runtime cleanup deferred'));
-        if (eligible && !authClosed && !shuttingDown) {
-          accountUser = saved.user;
-          currentSessionToken = saved.token;
-          currentDeviceId = saved.deviceId;
-          account = { authenticated: true, realm: saved.realm };
-          runtime.state = 'awaiting-guest-adoption';
-          runtime.owner = ownerId;
-          runtime.storage = 'unopened';
-        }
-      }
+      await restoreAwaitingGuestAdoption(ownerId, saved);
       throw error;
     }
     startCloudRuntimeServices({ linuxCommands: true, recoverSkills: true });
@@ -6013,7 +6018,12 @@ const hostGuestAdoption = createHostGuestAdoptionCoordinator({
       runAdoption: () => runAdoption(() => assertHostAdoptionWritable(ownerId, true)),
       keepClosed: result => result.kind === 'publication-recovery-failed',
       reopenRuntime: async () => {
-        await ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true });
+        try {
+          await ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true });
+        } catch (error) {
+          await restoreAwaitingGuestAdoption(ownerId, saved);
+          throw error;
+        }
         startCloudRuntimeServices({ linuxCommands: true });
       },
       onReopened: () => {
