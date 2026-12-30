@@ -24,7 +24,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia, taskLink} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { codexEffortDescription, filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia, taskLink} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -5180,12 +5180,37 @@ test('queue move refreshes a stale neighbour and still surfaces unrelated precon
   await assert.rejects(ws.taskActions().moveQueue('a','down'),{code:'PRECONDITION_FAILED'});
 });
 
+test('quota wait keeps host resume time, only cancels on request and cannot overwrite a later error',async t=>{
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#quota-wait');
+  const ws=new Workspace(()=>{});ws.session={id:'account'};ws.ready=true;
+  ws.show({account:'account',device:'desk',task:'t',linked:true});
+  const resumeAt=Date.now()+300000;
+  const wait=()=>ws.push('maker:input:projection',{error:'limit',usageLimitWait:{resumeAt}});
+  wait();
+  assert.equal(ws.state.taskError.resumeAt,resumeAt);
+  ws.invoke=async(ch,args)=>{assert.equal(ch,'maker:input:cancel-usage-limit-wait');assert.deepEqual(args,['t']);return {error:'limit'};};
+  await ws.cancelUsageLimitWait();
+  assert.equal(ws.state.taskError.resumeAt,undefined);
+  assert.equal(ws.state.taskError.rawError,'limit');
+  await assert.rejects(ws.cancelUsageLimitWait());
+  wait();
+  let reply;
+  ws.invoke=()=>new Promise(resolve=>{reply=resolve;});
+  const pending=ws.cancelUsageLimitWait();
+  ws.push('maker:input:projection',{error:'new error',usageLimitWait:{resumeAt:Infinity}});
+  reply({error:'old error'});
+  await pending;
+  assert.equal(ws.state.taskError.rawError,'new error');
+  assert.equal(ws.state.taskError.resumeAt,undefined);
+});
+
 test('preserve queued attachments and the composer draft while respecting host locks and late projections',async t => {
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#queue-controls');
   const ws=new Workspace(()=>{});ws.session={id:'account'};ws.taskRow={id:'t',workingDir:'/project'};
   ws.show({account:'account',device:'h',task:'t',taskTools:true,linked:true,draft:'keep',agent:'codex'});
-  const file={id:'image',name:'x.png'},item={clientId:'q',text:'before',files:[file],
+  const file={id:'image',name:'x.png',category:'image',path:'/host/local/x.png',url:'cindy-media://blobs/x.png'},item={clientId:'q',text:'before',files:[file],
     persistedContent:JSON.stringify({text:'before',images:[file]}),chatMessage:{content:'before',images:[file]}};
   let queue=[item], locked=[], update, resolveRead;
   const projection=()=>({pendingQueue:queue,queueEditLocks:locked});
@@ -5203,6 +5228,48 @@ test('preserve queued attachments and the composer draft while respecting host l
   await actions.saveQueue('q','after');
   assert.equal(ws.state.queue[0].title,'after');assert.equal(ws.state.draft,'keep');
   assert.deepEqual(update.files,[file]);assert.deepEqual(JSON.parse(update.persistedContent).images,[file]);assert.deepEqual(locked,[]);
+  const added={id:'uploaded',category:'file',name:'report.pdf',path:'sample.pdf',size:42};
+  ws.native={pickFile:async()=>['file'],uploadFile:async()=>added};
+  await actions.editQueue('q');
+  assert.equal(actions.queueFiles()[0].title,'x.png');
+  actions.changeQueueFile(0);
+  await assert.rejects(actions.saveQueue('q',''));
+  await actions.addQueueFiles('file');
+  await actions.endQueueEdit();
+  assert.deepEqual(queue[0].files,[file]);
+  assert.deepEqual(locked,[]);
+  await actions.editQueue('q');
+  await actions.addQueueFiles('file');
+  await actions.saveQueue('q','after');
+  assert.equal(update.chatMessage.images[0].url,file.url);
+  assert.equal(JSON.parse(update.persistedContent).images[0].url,file.url);
+  assert.equal(update.files[0].path,file.path);
+  await actions.editQueue('q');
+  actions.changeQueueFile(0);
+  await actions.saveQueue('q','');
+  assert.deepEqual(update.files,[added]);
+  assert.deepEqual(update.chatMessage.images,[]);
+  assert.equal(JSON.parse(update.persistedContent).files[0].path,'sample.pdf');
+  assert.equal(update.chatMessage.files[0].name,'report.pdf');
+  assert.equal(ws.state.draft,'keep');
+  await actions.editQueue('q');
+  actions.changeQueueFile(0);
+  const invoke=ws.invoke;
+  ws.invoke=async (channel,args)=>{
+    if (channel==='maker:input:update-content') throw Object.assign(new Error('unsupported'),{code:'CHANNEL_NOT_ALLOWED'});
+    return invoke(channel,args);
+  };
+  await assert.rejects(actions.saveQueue('q','text only'), /unsupported/);
+  assert.deepEqual(queue[0].files,[added]);
+  await actions.endQueueEdit();
+  await actions.editQueue('q');
+  let finish;
+  ws.native.pickFile=()=>new Promise(resolve=>{finish=resolve;});
+  const picking=actions.addQueueFiles('file');
+  await actions.endQueueEdit();
+  finish(['file']);
+  await assert.rejects(picking);
+  assert.deepEqual(locked,[]);
   ws.invoke=()=>new Promise(resolve=>{resolveRead=resolve;});
   const refreshing=actions.refreshQueue();
   ws.push('maker:input:projection',{pendingQueue:[{...item,text:'[UI_ACTION_TRIGGER] hidden'}]});
@@ -12403,4 +12470,18 @@ test('new task refreshes displayed default permission on engine switches unless 
     assert.equal(app.state.agent, 'codex');
     assert.equal(app.state.permission, 'ask');
   }
+});
+
+test('codexEffortDescription distinguishes ultra parallel Subagents from max and persistent on Harmony', async () => {
+  globalThis.harmonyPorts ??= {};
+  const { codexEffortDescription } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#codex-effort-desc'
+  );
+  const gpt63 = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+  assert.match(codexEffortDescription('codex', gpt63, 'ultra', 'zh-CN'), /自动拆分 Subagent/);
+  assert.match(codexEffortDescription('codex', gpt63, 'max', 'zh-CN'), /不主动拆分 Subagent/);
+  assert.match(codexEffortDescription('codex', gpt63, 'persistent', 'zh-CN'), /不主动拆分 Subagent/);
+  assert.match(codexEffortDescription('codex', gpt63, 'ultra', 'en'), /parallel Subagents/);
+  assert.equal(codexEffortDescription('claude-code', ['low', 'medium', 'high', 'max'], 'max', 'zh-CN'), '');
+  assert.equal(codexEffortDescription('codex', ['low', 'medium', 'high', 'xhigh', 'max'], 'max', 'zh-CN'), '');
 });

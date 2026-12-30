@@ -1113,4 +1113,55 @@ describe('durable chat history', () => {
     expect(restored.messages.find(message => message.id === secondReply.id)?.reactions)
       .toEqual([{ emoji: '🔥', count: 3, me: true }]);
   });
+
+  it('skips catch-up /changes when metadataDirty and knownHead is not ahead of cached cursor, hydrates reactions, and falls back if snapshot advanced', async () => {
+    const f = fixture();
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => 'gen-known-head',
+      coalesceWrites: true,
+    });
+    await cache.snapshot('room');
+    f.api.mockClear();
+
+    cache.invalidate('room', true);
+    f.api.mockResolvedValueOnce({
+      room: { id: 'room', kind: 'group', name: 'Renamed' },
+      messages: [f.message('10')],
+      reactions: [{ message_id: '10', emoji: '👍', count: 1, me: true }],
+      reads: [{ thread_key: 'main', read_seq: '10' }],
+      cursor: '10',
+    });
+    const refreshed = await cache.snapshot('room', '10');
+    expect(refreshed.room).toMatchObject({ id: 'room', name: 'Renamed' });
+    expect(refreshed.messages[0]?.reactions).toEqual([{ emoji: '👍', count: 1, me: true }]);
+    expect(f.api.mock.calls.map(([route]) => route)).toEqual(['/conversations/room/snapshot']);
+
+    f.api.mockClear();
+    cache.invalidate('room', true);
+    f.api.mockImplementation(async (route: string) => {
+      if (route === '/conversations/room/snapshot') {
+        return {
+          room: { id: 'room', kind: 'group', name: 'Advanced' },
+          messages: [f.message('11'), f.message('10')],
+          reads: [{ thread_key: 'main', read_seq: '10' }],
+          cursor: '11',
+        };
+      }
+      if (route.startsWith('/changes?')) {
+        return {
+          cursor: '11',
+          head: '11',
+          changes: [{ cursor: '11', type: 'message.created', data: { message: f.message('11') } }],
+          hasMore: false,
+        };
+      }
+      throw new Error(`unexpected ${route}`);
+    });
+    const caughtUp = await cache.snapshot('room', '10');
+    expect(caughtUp.cursor).toBe('11');
+    expect(f.api.mock.calls.some(([route]) => String(route).startsWith('/changes?scope=conversation:room'))).toBe(true);
+  });
 });
