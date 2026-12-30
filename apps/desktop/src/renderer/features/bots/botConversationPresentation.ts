@@ -156,14 +156,14 @@ export function simplifyBotRenderItems(
     const userBoundary = item.type === 'message' && item.message.role === 'user';
     if (!userBoundary && previousEnd !== null && start !== null
       && start - previousEnd > HISTORY_GAP_SPLIT_MS) {
-      result.push(...projectWindow(window, tailReplyIds, keepHiddenBoundaries));
+      for (const row of projectWindow(window, tailReplyIds, keepHiddenBoundaries)) result.push(row);
       window = [];
     }
     window.push(item);
     if (userBoundary) previousEnd = end ?? previousEnd;
     else if (end !== null) previousEnd = previousEnd === null ? end : Math.max(previousEnd, end);
   }
-  result.push(...projectWindow(window, tailReplyIds, keepHiddenBoundaries));
+  for (const row of projectWindow(window, tailReplyIds, keepHiddenBoundaries)) result.push(row);
   const attached = new Set(result.flatMap(item => item.type === 'message'
     && item.message.role === 'assistant' && item.message.turnCompleted === true && item.message.content.trim()
     ? (item.message.botTaskResults ?? []).map(botTaskResultKey) : []));
@@ -262,11 +262,11 @@ function liftRepliesFromWorkGroup(
       const starts = pending.map(itemSpanStartMs).filter((ms): ms is number => ms !== null);
       const ends = pending.map(itemSpanEndMs).filter((ms): ms is number => ms !== null);
       const start = chunk === 0
-        ? group.startedAtMs ?? (starts.length ? Math.min(...starts) : null)
-        : previousReplyEnd ?? (starts.length ? Math.min(...starts) : null);
+        ? group.startedAtMs ?? (starts.length ? starts.reduce((a, b) => Math.min(a, b)) : null)
+        : previousReplyEnd ?? (starts.length ? starts.reduce((a, b) => Math.min(a, b)) : null);
       const end = nextReply
         ? renderItemStartMs(nextReply)
-        : groupEnd ?? (ends.length ? Math.max(...ends) : null);
+        : groupEnd ?? (ends.length ? ends.reduce((a, b) => Math.max(a, b)) : null);
       const durationMs = start !== null && end !== null && end >= start ? end - start : undefined;
       out.push({
         type: 'work_group',
