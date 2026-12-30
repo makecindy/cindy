@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as skillAdmission from '../botSkillMigrationAdmission';
+import { cachedBotSkillRuntime, disposeBotSkillRuntimeCache } from '../botSkillRuntimeCache';
 
 import {
   BOT_PROFILE_TEXT_MAX_BYTES,
@@ -147,6 +148,25 @@ describe('伙伴的家', () => {
     await fs.symlink(target, path.join(home, 'workspace'), process.platform === 'win32' ? 'junction' : 'dir');
     await removeBotProfileFolder(root, 'bot-a');
     expect(await fs.readFile(path.join(target, 'keep.txt'), 'utf8')).toBe('user-work');
+  });
+
+  it('releases active skill watchers inside the deleted bot home without touching sibling bots', async () => {
+    const dirA = path.join(botProfileDir(root, 'bot-a'), 'workspace', '.agents');
+    const dirB = path.join(botProfileDir(root, 'bot-a-1'), 'workspace', '.agents');
+    await fs.mkdir(path.join(dirA, 'skills'), { recursive: true });
+    await fs.mkdir(path.join(dirB, 'skills'), { recursive: true });
+    const buildA = vi.fn(async () => ({ pluginRoot: dirA, skills: [] }));
+    const buildB = vi.fn(async () => ({ pluginRoot: dirB, skills: [] }));
+    try {
+      await cachedBotSkillRuntime(dirA, buildA);
+      await cachedBotSkillRuntime(dirB, buildB);
+      await removeBotProfileFolder(root, 'bot-a');
+      await expect(fs.lstat(botProfileDir(root, 'bot-a'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await cachedBotSkillRuntime(dirB, buildB);
+      expect(buildB).toHaveBeenCalledTimes(1);
+    } finally {
+      await disposeBotSkillRuntimeCache();
+    }
   });
 });
 

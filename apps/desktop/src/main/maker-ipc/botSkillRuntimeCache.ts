@@ -204,9 +204,14 @@ async function checkSkillLinks(entry: Entry, state: SkillDirectories) {
 
 export async function cachedBotSkillRuntime(root: string, build: () => Promise<Projection>, kind: 'runtime' | 'query' = 'runtime', activeShelf = 'skills'): Promise<Projection> {
   root = path.resolve(root);
+  const releaseStart = releaseSequence;
+  if (await isUnderReleasingDir(root)) return structuredClone(await build());
   const key = kind === 'runtime' ? root : `${root}\0query`;
   const shelves = kind === 'runtime' ? [activeShelf] : [activeShelf, 'disabled-skills'];
   const stamp = await sourceStamp(root, shelves);
+  if (await isReleasedFor(root, releaseStart)) {
+    return structuredClone(await build());
+  }
   let entry = entries.get(key);
   if (!entry) {
     entry = { revision: 0, loadedRevision: -1, stamp: '', watchers: [] };
@@ -239,7 +244,16 @@ export async function cachedBotSkillRuntime(root: string, build: () => Promise<P
   const previous = writers.get(key);
   const loading = (async () => {
     await previous?.catch(() => undefined);
-    if (!current.watchers.length && entries.get(key) === current) await watchSkillSource(current, root, shelves);
+    if (!current.watchers.length && entries.get(key) === current) {
+      if (await isReleasedFor(root, releaseStart)) {
+        discard(key, current);
+      } else if (entries.get(key) === current) {
+        await watchSkillSource(current, root, shelves);
+        if (entries.get(key) !== current || await isReleasedFor(root, releaseStart)) {
+          discard(key, current);
+        }
+      }
+    }
     let value: Projection;
     let revision: number;
     do {
@@ -258,5 +272,96 @@ export async function cachedBotSkillRuntime(root: string, build: () => Promise<P
   finally {
     if (writers.get(key) === loading) writers.delete(key);
     current.loading = undefined;
+  }
+}
+
+type ReleaseScope = { raw: string; canonical: string };
+const activeReleases = new Set<ReleaseScope>();
+const recentReleases: Array<{ sequence: number; scope: ReleaseScope }> = [];
+let releaseSequence = 0;
+
+function normalizeForCompare(target: string): string {
+  const resolved = path.resolve(target);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+async function canonicalizeForCompare(target: string): Promise<string> {
+  let current = path.resolve(target);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = await fs.realpath(current);
+      const full = tail.length ? path.join(real, ...tail.reverse()) : real;
+      return process.platform === 'win32' ? full.toLowerCase() : full;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return normalizeForCompare(target);
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+async function captureReleaseScope(dir: string): Promise<ReleaseScope> {
+  return { raw: normalizeForCompare(dir), canonical: await canonicalizeForCompare(dir) };
+}
+
+function isSameOrInside(candidate: string, base: string): boolean {
+  const rel = path.relative(base, candidate);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+async function matchesReleaseScope(root: string, scope: ReleaseScope): Promise<boolean> {
+  const raw = normalizeForCompare(root);
+  if (isSameOrInside(raw, scope.raw)) return true;
+  return isSameOrInside(await canonicalizeForCompare(root), scope.canonical);
+}
+
+async function isUnderReleasingDir(root: string): Promise<boolean> {
+  for (const scope of activeReleases) {
+    if (await matchesReleaseScope(root, scope)) return true;
+  }
+  return false;
+}
+
+async function wasReleasedSince(root: string, since: number): Promise<boolean> {
+  if (since === releaseSequence) return false;
+  for (const item of recentReleases) {
+    if (item.sequence > since && await matchesReleaseScope(root, item.scope)) return true;
+  }
+  return false;
+}
+
+async function isReleasedFor(root: string, since: number): Promise<boolean> {
+  return await isUnderReleasingDir(root) || await wasReleasedSince(root, since);
+}
+
+function entryRootPath(key: string): string {
+  return key.endsWith('\0query') ? key.slice(0, -6) : key;
+}
+
+async function releaseEntriesForScope(scope: ReleaseScope): Promise<void> {
+  releaseSequence += 1;
+  recentReleases.push({ sequence: releaseSequence, scope });
+  if (recentReleases.length > MAX_CACHED_ROOTS) recentReleases.splice(0, recentReleases.length - MAX_CACHED_ROOTS);
+  const closures: Promise<boolean>[] = [];
+  for (const [key, entry] of [...entries]) {
+    if (!(await matchesReleaseScope(entryRootPath(key), scope))) continue;
+    if (entries.get(key) !== entry) continue;
+    for (const watcher of openWatchers(entry)) closures.push(waitForWatcherClose(watcher));
+    discard(key, entry);
+  }
+  const closed = await Promise.all(closures);
+  if (closed.includes(false)) log.warn('Timed out waiting for companion Skill watchers to close');
+}
+
+export async function withBotSkillRuntimeReleased<T>(dir: string, work: () => Promise<T>): Promise<T> {
+  const scope = await captureReleaseScope(dir);
+  activeReleases.add(scope);
+  try {
+    await releaseEntriesForScope(scope);
+    return await work();
+  } finally {
+    activeReleases.delete(scope);
   }
 }

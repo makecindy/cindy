@@ -13,6 +13,7 @@ import { readBuddyWorkspaceRootForOwner } from '../buddy-workspace-settings.js';
 import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { BOT_SKILL_SLOTS, botSkillSlot, isBotSkillTouched, logBotSkillMigrationConflict } from './botSkillMigrationState.js';
+import { withBotSkillRuntimeReleased } from './botSkillRuntimeCache.js';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
 import { BotSkillMigrationAdmissionError, captureBotSkillMigrationAdmission, type BotSkillMigrationAdmission } from './botSkillMigrationAdmission.js';
 
@@ -306,15 +307,21 @@ export async function removeBotProfileFolder(
   assertWritable?: () => void,
 ): Promise<void> {
   assertWritable?.();
-  await fs.rm(botProfileDir(userDataDir, botId), { recursive: true, force: true });
+  const profileDir = botProfileDir(userDataDir, botId);
+  await withBotSkillRuntimeReleased(profileDir, async () => {
+    assertWritable?.();
+    await fs.rm(profileDir, { recursive: true, force: true });
+  });
   if (!legacyUserDataDir || path.resolve(userDataDir) === path.resolve(legacyUserDataDir)) return;
   for (const legacyDir of [
     botProfileDir(legacyUserDataDir, botId),
     path.join(legacyUserDataDir, 'bot-skills', botDirName(botId)),
   ]) {
     if (await legacyOwnerClaimMatches(legacyDir, userDataDir)) {
-      assertWritable?.();
-      await fs.rm(legacyDir, { recursive: true, force: true });
+      await withBotSkillRuntimeReleased(legacyDir, async () => {
+        assertWritable?.();
+        await fs.rm(legacyDir, { recursive: true, force: true });
+      });
     }
   }
 }
