@@ -41,6 +41,16 @@ describe('create_task_worktree compensation', () => {
     h.prepare.mockResolvedValue({ ok: true, created: true, meta });
   });
 
+  it('keeps conflicting concurrent profile requests separate and reports the bound profile', async () => {
+    h.rows = [{ workingDir: '/repo', status: 'active', source: null }];
+    h.prepare.mockResolvedValueOnce({ ok: true, created: false, meta: { ...meta, sparseProfile: 'docs' } });
+    const create = createTaskWorktreeHost();
+    const first = create({ callerSessionId: 's1', sparseProfile: 'docs' });
+    await expect(create({ callerSessionId: 's1', sparseProfile: 'other' })).resolves.toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    await expect(first).resolves.toMatchObject({ ok: true, sparseProfile: 'docs', created: false });
+    expect(h.prepare).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ sparseProfile: 'docs' }));
+  });
+
   it('publishes the worktree while the task is still active', async () => {
     h.rows = [{ workingDir: '/repo', status: 'active', source: null }, { status: 'active', source: null }];
     h.prepare.mockResolvedValueOnce({ ok: true, created: true, meta, staleBaseReason: 'stale-remote-ref' });

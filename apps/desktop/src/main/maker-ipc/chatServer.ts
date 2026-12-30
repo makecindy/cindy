@@ -84,7 +84,7 @@ import {
   buildBotGroupThreadShareCard, botGroupThreadShareOperationId, readBotGroupThreadShareCard,
   type BotGroupThreadSummary, type BotGroupThreadUnread,
   type BotGroupDetail, type BotGroupSpeaker, type BotGroupPlanView, type BotGroupFailure, type BotGroupMessageView, type BotGroupAttachment, type ChatServerApi,
-  readBotGroupQuote,
+  isBotGroupPluginCard, readBotGroupQuote,
   botGroupMessageSummaryText, botGroupOwnWords, readBotGroupCapabilityNotice, readBotGroupAssistantNotice,
   isBotGroupAssistantWaitPrivate, isBotGroupAssistantDeviceWait, type BotGroupAssistantDeviceWait,
 } from '../../shared/botGroupChat.js';
@@ -3957,8 +3957,9 @@ function createChatServer(
     assistantSessions: () => executionPorts.assistantSessionStore().read(),
     taskCards: () => executionPorts.taskCardStore().read(),
   });
-  const pendingSends = new Map<string, ReturnType<BotGroupChatService['sendMessage']>>();
-  const sendReceipts = new Map<string, Awaited<ReturnType<BotGroupChatService['sendMessage']>>>();
+  type SendAttempt = ReturnType<BotGroupChatService['sendMessage']>;
+  const pendingSends = new Map<string, { card: string | undefined; result: SendAttempt }>();
+  const sendReceipts = new Map<string, { card: string | undefined; result: Awaited<SendAttempt> }>();
   return {
     chatServer,
     agentTools,
@@ -4078,21 +4079,21 @@ function createChatServer(
       if (!current()) return Promise.resolve(chatGroupFailure(new Error('OWNER_CHANGED')));
       const identity = z.object({ conversationKind: z.literal('direct').optional(), groupId: id, clientId: z.string().min(1).max(200), text: z.string(),
         mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()) }), division: z.boolean().optional(),
-        quote: z.object({ messageId: z.string() }).optional() }).safeParse(input);
+        quote: z.object({ messageId: z.string() }).optional(), pluginCard: z.custom(isBotGroupPluginCard).optional() }).safeParse(input);
       if (!identity.success) return sendMessage(input, origin);
-      const key = createHash('sha256').update(JSON.stringify([identity.data, origin?.controllerDeviceId ?? null])).digest('hex');
-      const receipt = sendReceipts.get(key);
-      if (receipt) return Promise.resolve(receipt);
-      const pending = pendingSends.get(key);
-      if (pending) return pending;
+      const { pluginCard, ...message } = identity.data;
+      const key = createHash('sha256').update(JSON.stringify([message, origin?.controllerDeviceId ?? null])).digest('hex');
+      const card = pluginCard ? createHash('sha256').update(JSON.stringify(pluginCard)).digest('hex') : undefined;
+      const previous = sendReceipts.get(key) ?? pendingSends.get(key);
+      if (previous) return Promise.resolve(previous.card === card ? previous.result : chatGroupFailure(new Error('INVALID_INPUT')));
       const attempt = sendMessage(input, origin).then(result => {
         if (result.ok && current()) {
-          sendReceipts.set(key, result);
+          sendReceipts.set(key, { card, result });
           if (sendReceipts.size > 128) sendReceipts.delete(sendReceipts.keys().next().value!);
         }
         return result;
       }).finally(() => pendingSends.delete(key));
-      pendingSends.set(key, attempt);
+      pendingSends.set(key, { card, result: attempt });
       return attempt;
     },
     updateGroup: input => safe(() => cloudRooms.updateGroup(input)),

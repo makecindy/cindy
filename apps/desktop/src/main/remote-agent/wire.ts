@@ -84,6 +84,7 @@ export interface RemoteAgentWireWorkspace {
   shell: string;
   osVersion?: string;
   homeDir?: string;
+  homeDirRealPath?: string;
   isGitRepo: boolean;
 }
 
@@ -374,6 +375,7 @@ function decodeWorkspace(value: unknown): RemoteAgentWireWorkspace {
     shell: optString(value.shell, 256) ?? 'bash',
     ...(optString(value.osVersion, 256) ? { osVersion: optString(value.osVersion, 256) } : {}),
     ...(optString(value.homeDir, 4096) ? { homeDir: optString(value.homeDir, 4096) } : {}),
+    ...(optString(value.homeDirRealPath, 4096) ? { homeDirRealPath: optString(value.homeDirRealPath, 4096) } : {}),
     isGitRepo: value.isGitRepo === true,
   };
 }
@@ -781,6 +783,20 @@ function sanitizeWireAutoReviewUserIntent(value: unknown): AutoReviewUserIntent 
   });
 }
 
+type TurnPermissionImChannel = Extract<TurnPermissionOrigin, { kind: 'im' }>['channel'];
+
+const TURN_PERMISSION_IM_CHANNELS: Record<TurnPermissionImChannel, true> = {
+  feishu: true,
+  discord: true,
+  slack: true,
+  wechat: true,
+  telegram: true,
+  dingtalk: true,
+  wecom: true,
+  imessage: true,
+  cindy: true,
+};
+
 function decodeOrigin(value: unknown): TurnPermissionOrigin | undefined {
   if (!isRecord(value) || typeof value.kind !== 'string') return undefined;
   switch (value.kind) {
@@ -790,8 +806,9 @@ function decodeOrigin(value: unknown): TurnPermissionOrigin | undefined {
     case 'hook':
       return typeof value.source === 'string' ? { kind: 'hook', source: value.source } : undefined;
     case 'im': {
-      const channels = ['feishu', 'discord', 'slack', 'wechat', 'telegram', 'dingtalk', 'wecom', 'imessage'] as const;
-      const channel = channels.find((item) => item === value.channel);
+      const channel = typeof value.channel === 'string' && Object.hasOwn(TURN_PERMISSION_IM_CHANNELS, value.channel)
+        ? (value.channel as TurnPermissionImChannel)
+        : undefined;
       return channel ? prune({ kind: 'im' as const, channel, taskId: optString(value.taskId, 256) }) : undefined;
     }
     default:

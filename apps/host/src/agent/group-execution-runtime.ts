@@ -95,7 +95,7 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
       assertCurrent();
       return prepared.ok ? { ok: true, sessionId: prepared.sessionId, workingDir: prepared.meta.path, branch: prepared.meta.branch } : prepared;
     },
-    git: async (args, cwd) => (await gitExec(args, cwd, { timeoutMs: 10_000 })).stdout,
+    git: async (args, cwd) => (await gitExec(args, cwd, { timeoutMs: 10_000, repairSafeDirectory: false })).stdout,
     async trashItem() { throw new Error('CLOUD_GROUP_FOLDER_TRASH_UNAVAILABLE'); },
   });
   const readTask = async (id: string) => {

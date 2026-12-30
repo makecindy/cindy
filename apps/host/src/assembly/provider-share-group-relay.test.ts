@@ -445,7 +445,7 @@ test('reset time is scoped to the current model and device', () => {
   const { relay, state, ports } = fixture(peer);
   ports.readResetAt = () => 31000;
   assert.equal(relay.noteRunFailure('p', member, { usageLimit: true }, 'opus'), true);
-  assert.deepEqual(state.cooling, [['p', peer.key, 31000, 'opus']]);
+  assert.deepEqual(state.cooling, [['p', peer.key, 31000, 'opus', 'usage-limit']]);
 });
 
 test('a replaced peer cannot be cooled by an old failure', () => {

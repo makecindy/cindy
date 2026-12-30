@@ -308,10 +308,6 @@ test('provider catalog contracts preserve legacy results and negotiate image dis
   const document = new AbortController();
   t.after(() => document.abort());
   const paths = [];
-  const client = createHostIpcProxy({ ...f.proxyOptions, fetch: async (url, init) => {
-    paths.push(decodeURIComponent(new URL(url).pathname));
-    return fetch(url, init);
-  } });
   const requests = [];
   t.mock.method(hostOutbound, 'outboundFetch', async (address, options, check) => {
     check();
@@ -327,7 +323,17 @@ test('provider catalog contracts preserve legacy results and negotiate image dis
     if (modality === 'speech') return Response.json({ data: [row('voice', ['speech'])] });
     return Response.json({ data: [row('chat', ['text']), row('mixed', ['text'])] });
   });
-  for (const extended of [false, true]) {
+  for (const version of [1, 2, 3]) {
+    const extended = version >= 2;
+    const client = createHostIpcProxy({ ...f.proxyOptions, fetch: async (url, init) => {
+      const pathname = decodeURIComponent(new URL(url).pathname);
+      paths.push(pathname);
+      const response = await fetch(url, init);
+      if (version !== 2 || pathname !== '/control/ipc-manifest') return response;
+      const manifest = await response.json();
+      manifest.entries = manifest.entries.filter(entry => entry.channel !== detect + ':v3' && entry.channel !== list + ':v3');
+      return Response.json(manifest);
+    } });
     for (const baseUrl of ['https://ordinary.test/v1', 'https://openrouter.ai/api/v1']) {
       const official = new URL(baseUrl).hostname === 'openrouter.ai';
       for (const channel of [detect, list]) {
@@ -335,9 +341,9 @@ test('provider catalog contracts preserve legacy results and negotiate image dis
         const spec = { baseUrl, agent: 'pi', authMethod: 'apiKey', ...(channel === detect && { requestId: 'probe' }) };
         const args = [spec];
         const result = extended
-          ? await client.invoke(entries.find(entry => entry.channel === channel), args, { id: 'current-catalog', signal: document.signal })
+          ? await client.invoke(entries.find(entry => entry.channel === channel), args, { id: 'catalog-v' + version, signal: document.signal })
           : await legacyWindow.run(channel, args);
-        if (extended) assert.ok(paths.includes('/api/ipc/' + channel + ':v2'), paths.join(', '));
+        if (extended) assert.ok(paths.includes('/api/ipc/' + channel + ':v' + version), paths.join(', '));
         const catalog = channel === detect ? result.catalog : result;
         assert.equal(catalog.ok, true);
         const expectedComplete = extended ? true : channel === list ? !official : undefined;
@@ -401,7 +407,8 @@ test('native provider documents isolate draft tickets, outbound probes and commi
   assert.deepEqual(f.pushes[0].ownerStamp, f.owner);
   const cases = [[scan, []], [edit, [id, changes]], [preview, [id]], [cancel, [id]], [probe, [connection]],
     [probe + ':v2', [{ ...connection, savedProviderId: 'fixture' }]],
-    [list, [spec]], [list + ':v2', [spec]], [detect, [detection]], [detect + ':v2', [detection]],
+    [list, [spec]], [list + ':v2', [spec]], [list + ':v3', [spec]],
+    [detect, [detection]], [detect + ':v2', [detection]], [detect + ':v3', [detection]],
     [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands, ...quotaCommands];
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
