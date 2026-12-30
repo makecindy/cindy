@@ -1159,6 +1159,65 @@ describe('InputHandoffSession', () => {
     expect(finished[0]).toMatchObject({ status: 'succeeded' });
   });
 
+  it('presses top-level Send instead of an offscreen nested AXWebArea Confirm and keeps controlAreas private', async () => {
+    const chrome = { pid: 20, app: 'Google Chrome', bundleId: 'com.google.Chrome' };
+    const acts: Array<{ kind: string; ref?: string; value?: string }> = [];
+    let sent = false;
+    let touchedIframe = false;
+    const n = (ref: string, role: string, extra: Record<string, unknown> = {}) =>
+      ({ ref, role, depth: 1, fp: `${role}|${(extra.title as string) ?? ref}`, enabled: true, ...extra });
+    const driver: HandoffDriver = {
+      permission: async () => 'granted',
+      requestPermission: async () => undefined,
+      windows: async () => ({
+        frontmost: 20,
+        apps: [{ ...chrome, windows: [{ index: 0, title: 'Contact', frame: [0, 0, 1200, 900], focused: true, minimized: false }] }],
+      }),
+      snapshot: async () => ({
+        ...chrome,
+        frontmost: true,
+        window: { index: 0, title: 'Contact', frame: [0, 0, 1200, 900] },
+        nodes: sent
+          ? [
+              n('0', 'AXWebArea', { url: 'https://example.test/sent', frame: [0, 60, 1200, 840] }),
+              n('0.1', 'AXStaticText', { value: 'Sent', frame: [100, 120, 200, 24] }),
+            ]
+          : [
+              n('0', 'AXWebArea', { url: 'https://example.test/contact', frame: [0, 60, 1200, 840] }),
+              n('0.1', 'AXTextField', { title: 'Email', frame: [100, 100, 300, 30] }),
+              n('0.2', 'AXTextArea', { title: 'Message', frame: [100, 150, 300, 60] }),
+              n('0.3', 'AXButton', { title: 'Send', frame: [100, 230, 140, 36] }),
+              n('0.4', 'AXWebArea', { url: 'https://example.test/otp', depth: 2, frame: [0, 2000, 600, 300] }),
+              n('0.4.1', 'AXTextField', { title: 'Verification code', depth: 3, frame: [100, 2020, 300, 30] }),
+              n('0.4.2', 'AXButton', { title: 'Confirm', depth: 3, frame: [100, 2070, 140, 36] }),
+            ],
+      }),
+      commandLine: async () => '',
+      act: async (request) => {
+        acts.push({ kind: request.kind, ref: request.ref, value: request.value });
+        if (request.kind === 'press' && request.ref === '0.3') sent = true;
+        if (request.ref.startsWith('0.4.')) touchedIframe = true;
+        return { ok: true };
+      },
+    };
+    const { session, latest, finished } = harness(driver, { target: { app: 'Google Chrome', windowTitle: 'Contact' } });
+    await session.start();
+    const step = latest();
+    expect(Object.keys(step)).not.toContain('controlAreas');
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts.map((control) => control.label)).toEqual(['Email', 'Message']);
+    await session.submit({
+      expectedRevision: step.revision,
+      values: { [texts[0].id]: 'user@example.test', [texts[1].id]: 'hello' },
+      action: { kind: 'submit' },
+    });
+    expect(acts.map((act) => [act.kind, act.ref])).toEqual([['text', '0.1'], ['text', '0.2'], ['press', '0.3']]);
+    expect(touchedIframe).toBe(false);
+    expect(sent).toBe(true);
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(finished[0]).toMatchObject({ status: 'succeeded' });
+  });
+
   it('rejects stale or foreign submissions', async () => {
     const { session, latest } = harness(fakeDesktop().driver);
     await session.start();
