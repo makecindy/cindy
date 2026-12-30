@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, type Ref } from 'react';
-import { StyleSheet, type ScrollViewInstance, type ScrollViewProps, type ViewInstance } from 'react-native';
+import { AppState, StyleSheet, type ScrollViewInstance, type ScrollViewProps, type ViewInstance } from 'react-native';
 import Reanimated, {
   measure, runOnJS, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useEvent, useScrollOffset,
   useSharedValue,
@@ -66,6 +66,10 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
     dragEvents.registerForEvents(tag);
     return () => dragEvents.unregisterFromEvents(tag);
   }), [dragEvents, scrollRef]);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', () => { dragging.value = false; });
+    return () => subscription.remove();
+  }, [dragging]);
 
   const releaseList = useCallback(() => {
     'worklet';

@@ -24,7 +24,7 @@ import {
 } from '@/session/expandedBlockMemory';
 import type { MobileMessageItem, MobileMessageRenderItem } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
-import { spacing } from '@/theme/tokens';
+import { lineHeight, spacing } from '@/theme/tokens';
 
 function makeMessageItem(
   key: string,
@@ -855,6 +855,7 @@ function productionHarness(options: {
     keyboardCoverRef: ref(0),
     measureSpaceBelowMessages: vi.fn(),
     spacing,
+    lineHeight,
     requestAnimationFrame: scheduleFrame,
     cancelAnimationFrame: vi.fn(),
     listData: listDataRef.current,
@@ -1133,14 +1134,26 @@ function productionHarness(options: {
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index: 1, viewPosition: 0 }));
     });
 
-    it('stays at the question when the keyboard opens over a reply that already stopped there', () => {
+    it('moves from the question to the reply when the keyboard would hide all of it', () => {
       const sizes = new Map([['u1', 320], ['a1', 300]]);
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, sizes });
+      h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', 'Answer')];
+      h.callbacks.handleContentSize(400, 1400);
+      expect(h.anchoredTurnTopTargetIndexRef.current).toBe(0);
+      h.coveredHeight.current = 300;
+      h.callbacks.handleMessageListLayout({ nativeEvent: { layout: { height: 500 } } });
+      expect([h.anchoredTurnTopKeyRef.current, h.anchoredTurnTopTargetIndexRef.current]).toEqual(['a1', 1]);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 1, viewPosition: 0 }));
+    });
+
+    it('stays at the question when the keyboard opens and the reply still shows below it', () => {
+      const sizes = new Map([['u1', 210], ['a1', 400]]);
       const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, sizes });
       h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', 'Answer')];
       h.callbacks.handleContentSize(400, 1400);
       h.coveredHeight.current = 300;
       h.callbacks.handleMessageListLayout({ nativeEvent: { layout: { height: 500 } } });
-      sizes.set('a1', 340);
+      sizes.set('a1', 440);
       h.callbacks.handleContentSize(400, 1440);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index: 0, viewPosition: 0 }));

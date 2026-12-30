@@ -20,12 +20,17 @@ const native = vi.hoisted(() => ({
   frames: [] as Array<() => void>,
   command: null as number | null,
   touch: null as ((event: { eventName: string }) => void) | null,
+  appState: null as (() => void) | null,
 }));
 const viewport = () => native.window - native.margin;
 const content = () => Math.max(viewport(), native.rows);
 const clamp = (y: number) => Math.max(0, Math.min(y, content() - viewport()));
 
 vi.mock('react-native', () => ({
+  AppState: { addEventListener: (_event: string, run: () => void) => {
+    native.appState = run;
+    return { remove: () => { native.appState = null; } };
+  } },
   StyleSheet: { create: <T,>(value: T) => value, flatten: (value: unknown) => Object.assign({}, ...[value].flat(3)) },
 }));
 vi.mock('react-native-reanimated', async () => {
@@ -292,10 +297,20 @@ it.each([['arrives', 500], ['is lost', 550]])('follows a finger that starts drag
   expect([native.margin, native.lift, lastRow()]).toEqual([300, 0, last]);
 });
 
+it('takes over again after the phone was locked in the middle of a drag', () => {
+  native.offset = 1200;
+  touch('BeginDrag');
+  native.appState!();
+  openKeyboard();
+  expect([native.margin, native.offset, native.lift, lastRow()]).toEqual([300, 1500, 0, 500]);
+  act(() => root.unmount());
+  expect(native.appState).toBeNull();
+});
+
 it('waits for a list that is still moving when the keyboard stops', () => {
   native.offset = 1200;
-  setKeyboard(200);
   touch('BeginDrag');
+  setKeyboard(200);
   setKeyboard(300, true);
   takeOver();
   scrollNative(1000);

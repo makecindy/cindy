@@ -3210,13 +3210,16 @@ export function MessageRenderer(incomingProps: {
       anchoredTurnTopKeyRef.current === reply.key && typeof anchoredTurnTopTargetIndexRef !== 'undefined'
         ? anchoredTurnTopTargetIndexRef.current
         : null;
-    const questionFits = (readableViewportHeightPx: number) => questionLead !== null
-      && shouldAnchorTurnToQuestion({ leadHeightPx: questionLead.leadHeightPx, readableViewportHeightPx });
+    const questionFits = (readableViewportHeightPx: number, minVisibleReplyOpeningPx?: number) => questionLead !== null
+      && shouldAnchorTurnToQuestion({
+        leadHeightPx: questionLead.leadHeightPx, readableViewportHeightPx, minVisibleReplyOpeningPx,
+      });
     const questionFitsScreen = questionFits(unobscuredViewportHeight);
     const useQuestionAnchor =
       questionLead !== null
       && (questionFits(unobscuredViewportHeight - keyboardCover)
-        || (questionFitsScreen && currentAnchoredTargetIndex === questionLead.questionIndex));
+        || (questionFitsScreen && currentAnchoredTargetIndex === questionLead.questionIndex
+          && questionFits(unobscuredViewportHeight - keyboardCover, lineHeight.bodyLarge)));
     const targetAnchorIndex = useQuestionAnchor ? questionLead.questionIndex : reply.index;
     const anchorLeadHeightPx = questionLead !== null && questionFitsScreen ? questionLead.leadHeightPx : 0;
     const measuredReplyHeightPx = measureMobileTurnReplySpanHeightPx(currentItems, reply.index, listState);
