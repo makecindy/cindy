@@ -38,7 +38,7 @@ import {
   PreviewScrim,
   LoadingPreview,
 } from './PreviewChrome';
-import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
+import { DropdownMenuCheckboxItem, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
@@ -266,6 +266,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     setShowSource(csvTargetLine !== null);
   }, [filePath, csvTargetLine]);
   const showingCsvTable = isCsv && !showSource;
+  const showingSourceEditor = (renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource;
   const csvTable = useMemo(() => {
     if (!showingCsvTable || loadState.phase !== 'ready') return null;
     return parseDelimitedPreview(loadState.content, {
@@ -757,16 +758,18 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                   )}
                 </DropdownMenuItem>
               ) : null}
-              <DropdownMenuItem onClick={() => setWordWrap((value) => !value)}>
-                <WrapText className="mr-2 h-4 w-4" />
-                {t('attachmentPreview.wrap')}
-                {wordWrap ? ' ✓' : ''}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setLineNumbers((value) => !value)}>
-                <ListOrdered className="mr-2 h-4 w-4" />
-                {t('attachmentPreview.lineNumbers')}
-                {lineNumbers ? ' ✓' : ''}
-              </DropdownMenuItem>
+              {showingSourceEditor && (
+                <>
+                  <DropdownMenuCheckboxItem checked={wordWrap} onCheckedChange={setWordWrap}>
+                    <WrapText className="mr-2 h-4 w-4" />
+                    {t('attachmentPreview.wrap')}
+                  </DropdownMenuCheckboxItem>
+                  <DropdownMenuCheckboxItem checked={lineNumbers} onCheckedChange={setLineNumbers}>
+                    <ListOrdered className="mr-2 h-4 w-4" />
+                    {t('attachmentPreview.lineNumbers')}
+                  </DropdownMenuCheckboxItem>
+                </>
+              )}
               <DropdownMenuItem onClick={copyPath}>
               {t('chat.lightbox.clickToCopyPath')}
             </DropdownMenuItem>
@@ -927,7 +930,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
         {contentReady &&
           loadState.phase === 'ready' &&
-          ((renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource) && (
+          showingSourceEditor && (
             <PlaintextEditor
               key={filePath}
               ref={editorRef}
