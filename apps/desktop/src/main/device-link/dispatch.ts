@@ -6,9 +6,12 @@ import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPack
 import { createHash } from 'node:crypto';
 import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
 import {
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
   orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
-  parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
-  TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, type ForegroundHostTaskActivity,
+  parseSessionDeletionStatusRequest, projectComposerDraftChangedEventForRemote,
+  SESSION_DELETE_STATUS_CHANNEL,
+  TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT,
+  type ComposerDraftChangedEvent, type ForegroundHostTaskActivity,
 } from '@cindy/device-link';
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import type { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
@@ -3344,6 +3347,16 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   }
   if (channel === MAKER_PUSH.INTERACTION_DISMISSED) {
     remotePayload = projectInteractionDismissedForRemote(remotePayload);
+  }
+  if (
+    channel === COMPOSER_DRAFT_CHANGED_CHANNEL &&
+    remotePayload &&
+    typeof remotePayload === 'object' &&
+    'draft' in remotePayload
+  ) {
+    remotePayload = projectComposerDraftChangedEventForRemote(
+      remotePayload as ComposerDraftChangedEvent,
+    );
   }
   const sharedTaskTopic = sharedTaskMetadataTopic(channel, remotePayload);
   const listMessage = isListMessagePush(channel, remotePayload);

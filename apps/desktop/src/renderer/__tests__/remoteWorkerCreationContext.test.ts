@@ -64,7 +64,7 @@ describe('remote Orca Worker creation context', () => {
       'if (sshCodexSourceUnsupported && enforceConnectedSourceGate && !canAttemptBaselineRecovery) {',
     );
     const sendPreflightEnd = chatInput.indexOf(
-      'const commentScreenshots = commentsForSend.map((c) => c.screenshot);',
+      'const commentScreenshots = commentsForSend\n          .filter(hasBrowserCommentScreenshot)\n          .map((c) => c.screenshot);',
       sendPreflightStart,
     );
     expect(sendPreflightStart).toBeGreaterThan(-1);

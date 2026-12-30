@@ -23,7 +23,7 @@ import { resolveRemoteContextWindow } from '../../../shared/sessionContextWindow
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget';
 import { useNavigate } from 'react-router-dom';
 import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
-import { Folder, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
+import { Folder, ImageIcon, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
@@ -128,6 +128,7 @@ import type {
 import {
   commentPreviewTag,
   formatBrowserCommentsForSend,
+  hasBrowserCommentScreenshot,
   removeBrowserCommentAndRepairChains,
   type BrowserCommentDraftItem,
 } from '@/lib/browserComments';
@@ -5814,7 +5815,9 @@ export function ChatInput({
           }
         }
 
-        const commentScreenshots = commentsForSend.map((c) => c.screenshot);
+        const commentScreenshots = commentsForSend
+          .filter(hasBrowserCommentScreenshot)
+          .map((c) => c.screenshot);
         const filesToSend =
           attachmentsForSend.length > 0 || commentScreenshots.length > 0
             ? [...attachmentsForSend, ...commentScreenshots]
@@ -9630,13 +9633,26 @@ export function ChatInput({
                   >
                     {browserComments.map((item) => (
                       <div key={item.id} className="flex min-w-0 items-start gap-2">
-                        <img
-                          src={item.screenshot.url}
-                          alt=""
-                          className="h-9 w-14 shrink-0 rounded-lg border object-cover"
-                          style={{ borderColor: 'var(--border-default)' }}
-                          draggable={false}
-                        />
+                        {item.screenshot.url ? (
+                          <img
+                            src={item.screenshot.url}
+                            alt=""
+                            className="h-9 w-14 shrink-0 rounded-lg border object-cover"
+                            style={{ borderColor: 'var(--border-default)' }}
+                            draggable={false}
+                          />
+                        ) : (
+                          <span
+                            className="flex h-9 w-14 shrink-0 items-center justify-center rounded-lg border"
+                            style={{
+                              borderColor: 'var(--border-default)',
+                              backgroundColor: 'var(--surface-chip)',
+                              color: 'var(--text-tertiary)',
+                            }}
+                          >
+                            <ImageIcon className="h-4 w-4" aria-hidden />
+                          </span>
+                        )}
                         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                           <span className="flex items-center gap-1.5">
                             <span
