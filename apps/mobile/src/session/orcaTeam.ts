@@ -400,10 +400,11 @@ export async function enableOrcaTeam(
     return { workerSessionId: typeof result?.workerSessionId === 'string' ? result.workerSessionId : null };
   } catch (error) {
     const alreadyExists = formatRemoteError(error).includes('ALREADY_EXISTS');
-    if (!alreadyExists && !isAmbiguousTimeout(error)) throw error;
+    if (!alreadyExists && !isOrcaDispatchOutcomeUnconfirmed(error)) throw error;
     const committed = await probeCommittedWorker(maker, leadSessionId, () => true);
     if (committed) return { workerSessionId: committed.sessionId };
-    throw error;
+    if (alreadyExists || isAmbiguousTimeout(error)) throw error;
+    throw new Error('[ORCA_ACTION_UNCONFIRMED] team start could not be confirmed', { cause: error });
   }
 }
 
@@ -427,14 +428,14 @@ export async function createOrcaWorker(
       });
       return typeof result?.workerSessionId === 'string' ? result.workerSessionId : null;
     } catch (error) {
-      if (!isAmbiguousTimeout(error)) throw error;
+      if (!isOrcaDispatchOutcomeUnconfirmed(error)) throw error;
       const committed = await probeCommittedWorker(
         maker,
         leadSessionId,
         (worker) => worker.label?.toLowerCase() === label,
       );
       if (committed) return committed.sessionId;
-      throw new Error('[ORCA_CREATE_UNCONFIRMED] worker creation timed out and could not be confirmed');
+      throw new Error('[ORCA_CREATE_UNCONFIRMED] worker creation could not be confirmed', { cause: error });
     }
   };
   const allocated = existingWorkers
