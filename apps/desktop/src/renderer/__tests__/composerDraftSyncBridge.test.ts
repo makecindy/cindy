@@ -16121,6 +16121,186 @@ describe('composerDraftSyncBridge', () => {
   );
 
   it.each([
+    'edited-pending-replay-applied',
+    'edited-pending-replay-error',
+    'persisted-marked-replay-applied',
+    'legacy-import-applied',
+    'edited-pending-replay-cleared-before-list',
+  ] as const)(
+    'skips cleared recovery entries during remote handoff when ownership switches mid-reconciliation: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `reconcile-cleared-before-remote-handoff-${mode}`;
+      const now = Date.now();
+      const initialDoc = plainTextToComposerDocument('initial pending replay');
+      const editedDoc = plainTextToComposerDocument('edited pending replay to clear');
+      const isEditedReplay =
+        mode === 'edited-pending-replay-applied' ||
+        mode === 'edited-pending-replay-error' ||
+        mode === 'edited-pending-replay-cleared-before-list';
+      const isLegacy = mode === 'legacy-import-applied';
+
+      if (isLegacy) {
+        expect(writePersistedComposerDraft(ownerPrefix + sessionKey, editedDoc, now + 60_000)).toBe(true);
+      } else {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
+          v: 1,
+          text: isEditedReplay ? initialDoc : editedDoc,
+          updatedAt: isEditedReplay ? now + 100 : now + 60_000,
+          missingHostHandler: true,
+        })).toBe(true);
+      }
+
+      const file = { ...hostImage(), id: 'cleared-handoff-file' };
+      const attachmentOnlyDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: '',
+        attachments: [file],
+        revision: 2,
+        updatedAt: now,
+      };
+      let localHostRevision = 2;
+      let listMode: 'empty' | 'attachment-only' = isEditedReplay ? 'empty' : 'attachment-only';
+      const secondListStarted = Promise.withResolvers<void>();
+      const releaseSecondList = Promise.withResolvers<void>();
+      const setTextStarted = Promise.withResolvers<void>();
+      const releaseSetText = Promise.withResolvers<void>();
+      const remoteMutations: ComposerDraftMutation[] = [];
+      const remoteHostState: { draft: ComposerDraftRecord | null; revision: number } = {
+        draft: null,
+        revision: 0,
+      };
+
+      localList.mockImplementation(async () => {
+        if (mode === 'edited-pending-replay-cleared-before-list' && listMode === 'attachment-only') {
+          secondListStarted.resolve();
+          await releaseSecondList.promise;
+        }
+        return {
+          revision: localHostRevision,
+          drafts: listMode === 'attachment-only' ? [attachmentOnlyDraft] : [],
+          clearedBySessionKey: {},
+        };
+      });
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') {
+          return { applied: false, draft: null, revision: localHostRevision };
+        }
+        if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+          if (listMode === 'empty') {
+            throw new Error("No handler registered for 'composer-draft:mutate'");
+          }
+          setTextStarted.resolve();
+          await releaseSetText.promise;
+          if (mode === 'edited-pending-replay-error') {
+            throw new Error('local host reconcile write failed');
+          }
+          localHostRevision += 1;
+          return {
+            applied: true,
+            revision: localHostRevision,
+            draft: {
+              ...attachmentOnlyDraft,
+              text: mutation.text,
+              ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+              revision: localHostRevision,
+              updatedAt: Math.max(attachmentOnlyDraft.updatedAt, mutation.updatedAt ?? now),
+            },
+          };
+        }
+        return { applied: true, draft: null, revision: localHostRevision };
+      });
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+          const mutation = args[0] as ComposerDraftMutation;
+          remoteMutations.push(mutation);
+          if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+            remoteHostState.revision += 1;
+            remoteHostState.draft = {
+              sessionKey,
+              text: mutation.text,
+              ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+              attachments: remoteHostState.draft?.attachments ?? [],
+              revision: remoteHostState.revision,
+              updatedAt: mutation.updatedAt ?? now + 200,
+            };
+            return { applied: true, revision: remoteHostState.revision, draft: remoteHostState.draft };
+          }
+        }
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return { sessionKey, revision: remoteHostState.revision, draft: remoteHostState.draft };
+        }
+        return { applied: true, revision: remoteHostState.revision, draft: remoteHostState.draft };
+      });
+
+      let knownLocal = !isEditedReplay;
+      let resolvedRemoteDevice: string | null = null;
+      const bridge = createBridge({
+        isKnownLocalSession: (sid: string) => sid === sessionKey && knownLocal && resolvedRemoteDevice === null,
+        resolveRemoteSessionDeviceId: (sid: string) => (sid === sessionKey ? resolvedRemoteDevice : null),
+      });
+
+      if (isEditedReplay) {
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+        expect(activeText.get(sessionKey)).toEqual(initialDoc);
+        activeText.set(sessionKey, editedDoc);
+        await bridge.pushText(sessionKey, editedDoc, { minUpdatedAt: now + 200 });
+        listMode = 'attachment-only';
+        knownLocal = true;
+        bridge.resumeLegacyDrafts();
+        if (mode === 'edited-pending-replay-cleared-before-list') {
+          await secondListStarted.promise;
+        } else {
+          await setTextStarted.promise;
+        }
+      } else {
+        const hydrating = bridge.hydrateOwner(ownerId, ownerPrefix);
+        await setTextStarted.promise;
+        activeText.set(sessionKey, null);
+        const clearing = bridge.pushClear(sessionKey, 'manual');
+        knownLocal = false;
+        resolvedRemoteDevice = 'mac-mini';
+        releaseSetText.resolve();
+        await Promise.all([hydrating, clearing]);
+      }
+
+      if (isEditedReplay) {
+        activeText.set(sessionKey, null);
+        const clearing = bridge.pushClear(sessionKey, 'manual');
+        knownLocal = false;
+        resolvedRemoteDevice = 'mac-mini';
+        if (mode === 'edited-pending-replay-cleared-before-list') {
+          releaseSecondList.resolve();
+        } else {
+          releaseSetText.resolve();
+        }
+        await clearing;
+      }
+
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await bridge.markRemoteDeviceReconnected('mac-mini');
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      expect(activeText.get(sessionKey) ?? null).toBeNull();
+      expect(remoteHostState.draft).toBeNull();
+      expect(remoteMutations.filter((mutation) => mutation.op === 'setText')).toEqual([]);
+      expect(
+        readPersistedRemoteComposerDrafts(ownerPrefix).filter((entry) => entry.localKey === sessionKey),
+      ).toEqual([]);
+      expect(
+        readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey),
+      ).toEqual([]);
+      if (isLegacy) {
+        expect(
+          readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey),
+        ).toEqual([]);
+      }
+      bridge.resetForTest();
+    },
+  );
+
+  it.each([
     ['stale-text', 'text', false],
     ['stale-clear', 'clear', false],
     ['newer-text-control', 'text', true],

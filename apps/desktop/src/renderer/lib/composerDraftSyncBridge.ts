@@ -4363,6 +4363,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const unreconciledEntries = () => [...remainingReconciliations, ...staleRevisionReconciliations];
     let needsRemoteResume = false;
     const handoffReconciliationToRemote = (entry: PendingImportReconciliation) => {
+      const key = prefix + entry.sessionId;
+      if (
+        entry.inFlightImport?.retired ||
+        isRecoveryCleared(key, effectiveDraftTime(entry), entry.importEpoch)
+      ) {
+        entry.retire();
+        return;
+      }
       if (entry.onRemoteHandoff) {
         entry.onRemoteHandoff();
         needsRemoteResume = true;
