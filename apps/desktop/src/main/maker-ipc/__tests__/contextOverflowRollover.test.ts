@@ -500,11 +500,17 @@ describe('createContextOverflowRollover', () => {
       { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
     ], 'cc');
     const callerAbort = new AbortController();
-    deps.commitRebuild.mockImplementationOnce(async (_id, _handoff, _meta, _signal, beforeCommit) => {
+    const commitRebuild = vi.fn(async (
+      _id: string,
+      _handoff: string,
+      _meta: unknown,
+      _signal?: AbortSignal,
+      beforeCommit?: () => void,
+    ) => {
       beforeCommit?.();
       callerAbort.abort(new Error('caller cancelled during commit'));
     });
-    const rebuilt = await createContextOverflowRollover(deps).prepareUnhealthySession(
+    const rebuilt = await createContextOverflowRollover({ ...deps, commitRebuild }).prepareUnhealthySession(
       's',
       undefined,
       true,
@@ -513,7 +519,7 @@ describe('createContextOverflowRollover', () => {
       { signal: callerAbort.signal },
     );
     expect(rebuilt).toBe(true);
-    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+    expect(commitRebuild).toHaveBeenCalledOnce();
     expect(deps.setPendingHandoff).toHaveBeenCalledOnce();
   });
 
