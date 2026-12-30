@@ -1738,14 +1738,18 @@ test('links where Cindy keeps accounts, databases, settings and plugin files are
       linkAt(join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'), other, directoryLinkType);
     }],
     ['plugin skill that climbs out through another link', ({ owner, outside }) => {
-      const jump = join(owner, 'bots', 'bot-a', 'workspace', 'jump');
       const far = join(outside, 'a', 'b', 'c', 'd');
-      mkdirSync(far, { recursive: true });
-      mkdirSync(join(outside, 'cindy-brain', 'helper'), { recursive: true });
-      mkdirSync(join(owner, 'cindy-brain', 'helper'), { recursive: true });
-      linkAt(jump, far, directoryLinkType);
-      linkAt(join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'),
-        jump + '/../../../../cindy-brain/helper', directoryLinkType);
+      const skill = join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide');
+      for (const folder of [far, join(outside, 'cindy-brain', 'helper'), join(owner, 'cindy-brain', 'helper')])
+        mkdirSync(folder, { recursive: true });
+      linkAt(join(owner, 'bots', 'bot-a', 'workspace', 'jump'), far, directoryLinkType);
+      linkAt(skill, '../../../bots/bot-a/workspace/jump/../../../../cindy-brain/helper', 'dir');
+      assert.deepEqual(readlinkSync(skill).split(/[\\/]/).slice(-6), ['..', '..', '..', '..', 'cindy-brain', 'helper']);
+    }],
+    ['plugin skill that reaches outside through a companion folder', ({ owner, outside }) => {
+      const jump = join(owner, 'bots', 'bot-a', 'workspace', 'jump');
+      linkAt(jump, outside, directoryLinkType);
+      linkAt(join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'), jump, directoryLinkType);
     }],
     ['missing plugin skill outside the profile', ({ owner, outside }) =>
       linkAt(join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'), join(outside, 'gone'), directoryLinkType)],
@@ -1760,6 +1764,19 @@ test('links where Cindy keeps accounts, databases, settings and plugin files are
     await prepare(paths);
     await assert.rejects(sharedProfileFingerprint(paths.profile), handoverUnverified, label);
   }
+});
+
+test('a plugin skill may not reach outside through a second link among the plugin files', async t => {
+  const { profile, owner, outside } = linkProfile(t);
+  const skill = join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide');
+  const plugin = join(owner, 'cindy-brain', 'helper');
+  mkdirSync(plugin, { recursive: true });
+  linkAt(skill, plugin, directoryLinkType);
+  const read = () => readProfileLink(profile, skill, lstatSync(skill, { bigint: true }), 'plugin-skill');
+  await read();
+  rmSync(plugin, { recursive: true });
+  linkAt(plugin, outside, directoryLinkType);
+  await assert.rejects(read(), handoverUnverified);
 });
 
 test('a link replaced after it was listed is refused', async t => {
