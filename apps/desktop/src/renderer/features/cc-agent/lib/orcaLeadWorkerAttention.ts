@@ -23,6 +23,7 @@ import {
 } from '@/lib/sessionAttentionStore';
 import {
   getAllWorkerProjectionVersion,
+  getWorkerProjectionSnapshot,
   listRetainedWorkerProjections,
   subscribeAllWorkerProjections,
 } from '../hooks/workerProjectionStore';
@@ -301,9 +302,9 @@ export function listOrcaLeadWorkerSignals(leadId: string, leadDeviceId?: string 
   const statuses = makerChatStore.getRunningSnapshot();
   const signals = new Set<string>();
   const localIds = new Set<string>();
-  const snapshot = listRetainedWorkerProjections().find(([id]) => id === leadId)?.[1];
-  const projected = !snapshot?.leadDeviceId || snapshot.leadDeviceId === leadDeviceId;
-  for (const worker of projected ? (snapshot?.workers ?? []) : []) {
+  const snapshot = getWorkerProjectionSnapshot(leadId);
+  const projected = !snapshot.leadDeviceId || snapshot.leadDeviceId === leadDeviceId;
+  for (const worker of projected ? snapshot.workers : []) {
     const { sessionId, executionDevice } = worker;
     if (isLocalOrcaWorkerTask(worker, leadId)) {
       localIds.add(sessionId);

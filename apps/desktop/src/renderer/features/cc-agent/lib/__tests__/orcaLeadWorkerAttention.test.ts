@@ -12,6 +12,7 @@ import { sidebarPriorityContext } from '../sidebarPriorityContext';
 const projection = vi.hoisted(() => ({
   version: 0,
   retained: [] as Array<readonly [string, WorkersSnapshot]>,
+  cached: new Map<string, WorkersSnapshot>(),
   listeners: new Set<() => void>(),
 }));
 
@@ -48,6 +49,7 @@ vi.mock('@/lib/makerTransport', () => ({
 vi.mock('../../hooks/workerProjectionStore', () => ({
   getAllWorkerProjectionVersion: () => projection.version,
   listRetainedWorkerProjections: () => projection.retained,
+  getWorkerProjectionSnapshot: (leadId: string) => projection.cached.get(leadId) ?? { workers: [] },
   subscribeAllWorkerProjections: (listener: () => void) => {
     projection.listeners.add(listener);
     return () => projection.listeners.delete(listener);
@@ -104,6 +106,7 @@ function snapshot(...workerSessionIds: string[]): WorkersSnapshot {
 
 function setProjections(entries: Array<readonly [string, WorkersSnapshot]>): void {
   projection.retained = entries;
+  for (const [leadId, current] of entries) projection.cached.set(leadId, current);
   projection.version += 1;
   for (const listener of projection.listeners) listener();
 }
@@ -115,6 +118,7 @@ function kinds(entries: Array<[string, AttentionKind]>): Map<string, AttentionKi
 afterEach(() => {
   clearSessionAttentionMany([...getSessionAttentionKinds().keys()], { intent: 'explicit' });
   setProjections([]);
+  projection.cached.clear();
   chat.statuses = new Map();
 });
 
@@ -212,6 +216,16 @@ describe('listOrcaLeadWorkerSignals', () => {
     expect(listOrcaLeadWorkerSignals('lead')).toEqual([
       'failed:error', 'asking:ask:1', 'asking:ask:2', 'proxy:question',
     ]);
+  });
+
+  it('keeps listing an unresolved failure while no view holds the worker list', () => {
+    addSessionAttention('failed', 'error');
+    setProjections([['lead', snapshot('failed')]]);
+    setProjections([]);
+    expect(getOrcaLeadWorkerAttention().has('lead')).toBe(false);
+    expect(listOrcaLeadWorkerSignals('lead')).toEqual(['failed:error']);
+    clearSessionAttentionMany(['failed'], { intent: 'explicit' });
+    expect(listOrcaLeadWorkerSignals('lead')).toEqual([]);
   });
 });
 
