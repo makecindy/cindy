@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentDeps, StartSessionOptions } from '../../base-agent.js';
 import { Session } from '../../../session.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type AuthAdapter } from '../../../interfaces/auth-adapter.js';
-import type { AgentEvent } from '../../../types/events.js';
+import type { AgentEvent, RewindFilesResult } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 import type { ModelDescriptor } from '../../../types/capabilities.js';
 import type { Effort } from '../../../types/common.js';
@@ -166,7 +166,7 @@ function createFakeQuery(stream = createControlledStream()) {
     close: vi.fn(() => {
       closed = true;
     }),
-    rewindFiles: vi.fn(async () => ({
+    rewindFiles: vi.fn(async (): Promise<RewindFilesResult> => ({
       canRewind: true,
       filesChanged: [],
       insertions: 0,

@@ -203,7 +203,6 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
       const linked = find({ kind: 'exec', command: cmd });
       expect(linked.map((item) => item.resolvedPath)).toEqual([outside]);
       expect(reviewAction({ kind: 'exec', command: cmd, linkedReads: linked }, [work], {
-        cwd: work,
         platform: process.platform,
       })).toBe('prompt-each-time');
       expect(command("find readme.txt -exec echo $'a\\n.env' \\; ; cat $'memo.txt'")).toEqual([outside]);
