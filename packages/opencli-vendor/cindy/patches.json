@@ -4468,6 +4468,16 @@
     "after": "        if (best.market === MARKET_HK) {\n            // [2]=open [4]=high [5]=low [6]=price [7]=change [8]=change% [11]=turnover [12]=volume\n            return [{ Symbol: best.symbol, Name: f[1], Price: f[6], Change: f[7], ChangePercent: f[8] + '%', Open: f[2], High: f[4], Low: f[5], Volume: f[12], MarketCap: '' }];\n        }\n        // MARKET_US: [1]=price [2]=change% [4]=change [5]=open [6]=high [7]=low [8]=52wH [9]=52wL [10]=volume [12]=mktcap\n        return [{ Symbol: best.symbol.toUpperCase(), Name: f[0], Price: f[1], Change: f[4], ChangePercent: f[2] + '%', Open: f[5], High: f[6], Low: f[7], Volume: f[10], MarketCap: fmtMktCap(f[12]) }];"
   },
   {
+    "file": "clis/endoflife/product.js",
+    "before": "            const eol = normaliseDateOrFlag(c?.eol);",
+    "after": "            const rawEol = c?.eol;\n            let eol = null;"
+  },
+  {
+    "file": "clis/endoflife/product.js",
+    "before": "            if (eol === 'ongoing') eolStatus = 'ongoing';\n            else if (typeof eol === 'string' && eol >= today) eolStatus = 'active';\n            else if (typeof eol === 'string') eolStatus = 'eol';",
+    "after": "            if (rawEol === true) {\n                eol = 'ended';\n                eolStatus = 'eol';\n            } else if (rawEol === false) {\n                eolStatus = 'ongoing';\n            } else if (typeof rawEol === 'string') {\n                const trimmed = rawEol.trim();\n                if (trimmed) {\n                    eol = trimmed;\n                    eolStatus = trimmed >= today ? 'active' : 'eol';\n                }\n            }"
+  },
+  {
     "file": "clis/twitter/reply.js",
     "before": "import { parseTweetUrl, unwrapBrowserResult } from './shared.js';",
     "after": "import { buildTwitterArticleScopeSource, parseTweetUrl, unwrapBrowserResult } from './shared.js';"

@@ -37,6 +37,7 @@ import {
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 import type { SidebarPartnerDescriptor } from './useBotWorkspaceData';
 import { useCompanionNestedTasks } from './useCompanionNestedTasks';
+import { useWaitingSessionIds } from './localSessionWaits';
 import { acknowledgePartnerTaskDone, usePartnerTaskDoneAckMap } from './partnerTaskDoneAckStore';
 import { resetBotGlanceToOverview, useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import {
@@ -666,6 +667,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
 
   const teammateActivitySessionIds = useMemo(() => localBotActivitySessionIds(allBots), [allBots]);
   const islandActivity = useAgentIslandActivitiesFor(teammateActivitySessionIds);
+  const waitingSessionIds = useWaitingSessionIds(teammateActivitySessionIds);
   const voiceActiveIds = useCompanionVoiceActiveIds();
   const typingActiveIds = useCompanionTypingActiveIds();
   const botRunningActivity = (bot: BotProfile) => {
@@ -706,7 +708,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     devices ?? [], unreadByBotId, t('bots.devicePicker.local'));
   const statusForBot = (bot: BotProfile | (typeof remoteBots)[number]) => 'deviceId' in bot
     ? remoteTeammateStatus(bot, isRemoteBotUnread(bot), isCloudCompanionRemote(cloud, bot))
-    : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0);
+    : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0, waitingSessionIds);
   const avatarActivityForBot = (bot: BotProfile | (typeof remoteBots)[number]): CompanionAvatarActivity | null =>
     'deviceId' in bot ? null : localCompanionAvatarProps(bot, islandActivity);
   const avatarPropsForBot = (bot: BotProfile | (typeof remoteBots)[number], cat: TeammateCatProps = {}) => ({
