@@ -334,6 +334,13 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - `seq` 按发送计数：Claude Code 未经发送自行唤醒的轮次沿用上一次发送的 `seq`，客户端对它按原规则识别轮次开始。
 - 旧宿主不发送该字段，事件按原规则处理；旧客户端忽略未知字段。手机端已接入；桌面端作为远程控制端暂未使用该字段。不新增通道、往返或中转帧。
 
+## Agent-Net 中转连接先连后断
+
+- 客户端建立中转 WebSocket 时在升级请求追加可选头 `x-agent-net-instance`：每个 `AgentNetSocket` 实例随机生成的 16 字节 base64url，重连时不变。它声明客户端认识控制帧 `{"type":"reconnect"}`，也让服务端识别同一客户端的前后两条连接；不是凭据，不写日志。
+- 官方中转副本退出前向带此头的连接发送 `reconnect`。客户端保留当前连接，另建一条，收到新 `hello` 后切换；旧连接再接收 1 秒在途数据报后关闭。切换不触发 `onRelayClosed`、`onRelayReplaced`、`onRelayConnected`，也不重置端到端会话。两次切换至少间隔 1 秒，建连失败时在旧连接仍可用期间每秒重试。
+- 切换中旧连接先断开时按普通断线上报，正在建立的连接即作为重连；此时的 `4409` 来自尚不支持并存的服务端，不计为身份冲突。`4401`、`4403`、`4408`、`4410` 的处理不变。
+- 旧客户端不带此头，服务端不会向其发送 `reconnect`（旧客户端会把未知控制帧当作协议错误），仍以 `1012` 重连。旧服务端和自建中转忽略此头，新客户端行为不变。两端可按任意顺序发布。
+
 ## Agent-Net 媒体直传加速备选路线
 
 - `media-direct-v1` 的直传签发响应（创建 `POST /api/agent-net/media` 返回 `{ id, chunkBytes, transfer?, preferAccelerate? }`、上传 `POST /api/agent-net/media/:id/upload` 返回 `{ request, accelerate?, preferAccelerate? }`，下载 `GET /api/agent-net/media/:id` 带 `x-agent-net-media-transfer: direct-v1` 返回 `{ transfer, size, request, accelerate?, preferAccelerate? }`）追加可选 append-only 字段 `accelerate?: DirectMediaRequest`（结构与 `request` 同源，由服务端用 OSS 传输加速域名独立签名）与 `preferAccelerate?: true`（服务端按客户端出口 IP 国家与 OSS 桶区域是否跨区给出的初始路由提示，仅在具备加速通道且跨区时返回，不参与鉴权、限流或计费）。

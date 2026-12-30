@@ -1,6 +1,6 @@
 import { SocketEvents } from './socketEvents.js';
-import { concatBytes, decodeUtf8, keyHex, utf8 } from './portableBytes.js';
-import type { PeerDialReport, PeerRule, PortableSocketOptions, SocketClient, SocketDiscovery, SocketUplink } from './socketPorts.js';
+import { concatBytes, decodeUtf8, keyHex, toBase64Url, utf8 } from './portableBytes.js';
+import type { PeerDialReport, PeerRule, PortableSocketOptions, SocketClient, SocketDiscovery, SocketUplink, UplinkOptions } from './socketPorts.js';
 import {
   CONTROL_KINDS, MAX_FRAME_BYTES, PROTOCOL_VERSION, ROUTED_KINDS, SERVER_CAPABILITY_NOTIFY,
   SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY,
@@ -21,6 +21,9 @@ const REDIAL_TAKEOVER_MS = 10_000;
 const REDIAL_FIRST_MS = 1_000;
 const REDIAL_MAX_MS = 30_000;
 const RELAY_STABLE_MS = 10_000;
+const RELAY_SWITCH_SPACING_MS = 1_000;
+const RELAY_SWITCH_RETRY_MS = 1_000;
+const RELAY_SWITCH_GRACE_MS = 1_000;
 const LATE_DIAL_MS = 1_000;
 const EARLY_DATAGRAMS = 32;
 const REMEMBERED_CANDIDATE_DIAL_MS = 350;
@@ -160,6 +163,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private readonly peerPathPreferences = new Map<string, PathPreference>();
   private openingRelay: Promise<void> | null = null;
   private connectingRelay: Promise<void> | null = null;
+  private readonly uplinkOptions: UplinkOptions = {
+    instance: toBase64Url(Uint8Array.from({ length: 16 }, () => Math.floor(Math.random() * 256))),
+  };
+  private switchingFrom: SocketUplink | null = null;
+  private switchTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly retiredUplinks = new Map<SocketUplink, ReturnType<typeof setTimeout>>();
   private directoryRevision = 0;
   private directoryRefresh: ReturnType<typeof setInterval> | undefined;
   private refreshingDirectory = false;
@@ -1028,7 +1037,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (/^[A-Z][A-Z0-9_]{2,80}$/.test(message)) return message;
     return 'RELAY_CONNECT_FAILED';
   }
-  protected connectUplink(client: SocketClient): Promise<SocketUplink> { return client.connect(); }
+  protected connectUplink(client: SocketClient, options: UplinkOptions): Promise<SocketUplink> { return client.connect(options); }
   protected observeShutdown(_transport: Promise<void>, _dials: Iterable<Promise<void>>): void {}
   private async connectRelay(): Promise<void> {
     if (this.closed) return;
@@ -1045,7 +1054,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         this.close(1006);
         throw new Error('AGENT_NET_DELEGATION_EXPIRED');
       }
-      try { uplink = await this.connectUplink(this.options.client); }
+      try { uplink = await this.connectUplink(this.options.client, this.uplinkOptions); }
       catch (error) {
         if (this.closed || generation !== this.generation) return;
         const message = error instanceof Error ? error.message : '';
@@ -1079,54 +1088,88 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       if (this.closed || generation !== this.generation) { uplink.close(); return; }
       this.openingRelay = null;
-      this.uplink = uplink;
-      this.clearRecoveryCheck();
-      this.lastRelayConnectMs = Math.max(0, Math.round(performance.now() - connectStartedAt));
-      this.abandonLongDials();
-      this.initialDialFailures.clear();
-      this.pendingInitialRetryPeers.clear();
-      this.relayConnectAttempts = 0;
-      this.replacedReconnectUntil = 0;
-      const connectedAt = Date.now();
-      this.options.onRelayConnected?.(attempt);
-      if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.({ resetWebRtcBackoff: false }); }
-      this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
-      this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
-      this.recoverPeerPaths();
-      uplink.onDatagram((id, data) => { if (this.uplink === uplink) this.receive(id, data); });
-      uplink.on('directory', () => {
-        if (this.closed || this.uplink !== uplink) return;
-        this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
-        this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
-      });
-      uplink.once('close', (code: number, serverReason?: string, localReason?: string) => {
-        if (this.uplink !== uplink || this.closed) return;
-        this.uplink = null;
-        this.lastRelayConnectMs = null;
-        this.clearRecoveryCheck();
-        if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
-        const closedGrant = delegation ? { id: delegation.id, expiresAt: delegation.expiresAt } : undefined;
-        this.options.onRelayClosed?.(code, serverReason, localReason, closedGrant);
-        if (delegation && (code === 4401 || code === 4403 || code === 4408)) { this.close(1006); return; }
-        if ([4410, 4401, 4403].includes(code)) { this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code); return; }
-        if (code === 4409) {
-          this.options.onRelayReplaced?.();
-          if (this.duplicateIdentityCooldown) {
-            if (Date.now() - connectedAt >= 5 * 60_000) this.replacementStreak = 0;
-            const floor = computeDuplicateIdentityCooldownMs({ streak: ++this.replacementStreak, baseMs: 5_000, maxMs: 60_000 });
-            this.replacedReconnectUntil = Date.now() + Math.round(floor * (0.7 + Math.random() * 0.3));
-          }
-        }
-        if (code === 1006 && !localReason) this.resendWhenRelayBack = true;
-        if (this.ready) this.acknowledgeHello(false);
-        this.scheduleReconnect();
-      });
-      if (this.localHello && !this.options.client.delegation) uplink.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
-      if (this.ready) this.acknowledgeHello(false);
+      this.useUplink(uplink, delegation, connectStartedAt, attempt);
     } finally {
       if (this.connectingRelay === pending) this.connectingRelay = null;
       finishConnecting();
     }
+  }
+  private useUplink(uplink: SocketUplink, delegation: Delegation | undefined, startedAt: number, reconnectAttempt: number | null): void {
+    this.uplink = uplink;
+    this.clearRecoveryCheck();
+    this.lastRelayConnectMs = Math.max(0, Math.round(performance.now() - startedAt));
+    if (reconnectAttempt !== null) {
+      this.abandonLongDials();
+      this.initialDialFailures.clear();
+      this.pendingInitialRetryPeers.clear();
+    }
+    this.relayConnectAttempts = 0;
+    this.replacedReconnectUntil = 0;
+    const connectedAt = Date.now();
+    if (reconnectAttempt !== null) this.options.onRelayConnected?.(reconnectAttempt);
+    if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.({ resetWebRtcBackoff: false }); }
+    this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
+    this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
+    this.recoverPeerPaths();
+    uplink.onDatagram((id, data) => { if (this.uplink === uplink || this.retiredUplinks.has(uplink)) this.receive(id, data); });
+    uplink.on('directory', () => {
+      if (this.closed || this.uplink !== uplink) return;
+      this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
+      this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
+    });
+    uplink.on('reconnect', () => this.switchUplinkAfter(uplink, connectedAt + RELAY_SWITCH_SPACING_MS - Date.now()));
+    uplink.once('close', (code: number, serverReason?: string, localReason?: string) => {
+      if (this.uplink !== uplink || this.closed) return;
+      this.uplink = null;
+      this.lastRelayConnectMs = null;
+      this.clearRecoveryCheck();
+      if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
+      const closedGrant = delegation ? { id: delegation.id, expiresAt: delegation.expiresAt } : undefined;
+      this.options.onRelayClosed?.(code, serverReason, localReason, closedGrant);
+      if (delegation && (code === 4401 || code === 4403 || code === 4408)) { this.close(1006); return; }
+      if ([4410, 4401, 4403].includes(code)) { this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code); return; }
+      const switching = this.switchingFrom === uplink;
+      if (code === 4409 && !switching) {
+        this.options.onRelayReplaced?.();
+        if (this.duplicateIdentityCooldown) {
+          if (Date.now() - connectedAt >= 5 * 60_000) this.replacementStreak = 0;
+          const floor = computeDuplicateIdentityCooldownMs({ streak: ++this.replacementStreak, baseMs: 5_000, maxMs: 60_000 });
+          this.replacedReconnectUntil = Date.now() + Math.round(floor * (0.7 + Math.random() * 0.3));
+        }
+      }
+      if (code === 1006 && !localReason) this.resendWhenRelayBack = true;
+      if (this.ready) this.acknowledgeHello(false);
+      if (!switching) this.scheduleReconnect();
+    });
+    if (this.localHello && !this.options.client.delegation) uplink.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
+    if (this.ready) this.acknowledgeHello(false);
+    if (uplink.reconnectRequested) this.switchUplinkAfter(uplink, RELAY_SWITCH_SPACING_MS);
+  }
+  private switchUplinkAfter(current: SocketUplink, delayMs: number): void {
+    if (this.closed || this.uplink !== current || this.switchingFrom === current) return;
+    clearTimeout(this.switchTimer);
+    this.switchTimer = setTimeout(() => { void this.switchUplink(current); }, Math.max(0, delayMs));
+    unrefTimer(this.switchTimer);
+  }
+  private async switchUplink(current: SocketUplink): Promise<void> {
+    if (this.closed || this.uplink !== current || this.switchingFrom === current) return;
+    const generation = ++this.generation, { delegation } = this.options.client, startedAt = performance.now();
+    this.switchingFrom = current;
+    let next: SocketUplink | null = null;
+    try { next = await this.connectUplink(this.options.client, this.uplinkOptions); } catch { next = null; }
+    if (this.switchingFrom === current) this.switchingFrom = null;
+    if (this.closed || generation !== this.generation) { next?.close(); return; }
+    const uninterrupted = this.uplink === current;
+    if (next) {
+      if (uninterrupted) this.retireUplink(current);
+      this.useUplink(next, delegation, startedAt, uninterrupted ? null : ++this.relayConnectAttempts);
+    } else if (uninterrupted) this.switchUplinkAfter(current, RELAY_SWITCH_RETRY_MS);
+    else this.scheduleReconnect();
+  }
+  private retireUplink(uplink: SocketUplink): void {
+    const timer = setTimeout(() => { this.retiredUplinks.delete(uplink); uplink.close(); }, RELAY_SWITCH_GRACE_MS);
+    unrefTimer(timer);
+    this.retiredUplinks.set(uplink, timer);
   }
   private lastAckCapabilitiesKey: string | null = null;
   private acknowledgeHello(force = true): void {
@@ -1712,6 +1755,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (this.directoryRefresh) clearInterval(this.directoryRefresh); this.directoryRefresh = undefined;
     if (this.reconnect) clearTimeout(this.reconnect);
     this.reconnect = null; this.relayConnectAttempts = 0; this.lastRelayConnectMs = null; this.uplink?.close(); this.uplink = null;
+    clearTimeout(this.switchTimer);
+    for (const [uplink, timer] of this.retiredUplinks) { clearTimeout(timer); uplink.close(); }
+    this.retiredUplinks.clear();
     for (const peer of this.peers.values()) { if (peer.presenceWait) clearTimeout(peer.presenceWait); peer.channel.close(); }
     this.peers.clear(); this.drainingChannels.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.initialDialFailures.clear(); this.pendingInitialRetryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear();
     const transportClosed = this.transport?.close() ?? Promise.resolve();
