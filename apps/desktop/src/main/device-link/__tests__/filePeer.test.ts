@@ -1250,6 +1250,38 @@ describe('authorized file peer source', () => {
     }
   });
 
+  it.each([
+    ['this attachment', true],
+    ['another file', false],
+  ] as const)('after %s is missing, direct transfer stays available: %s', async (_label, isSource) => {
+    const peer = `missing-source-${isSource}`;
+    const ticket = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => ({
+      ok: true,
+      result: (args[0] as { action: string }).action === 'caps'
+        ? { version: 1, streaming: true, attachments: true }
+        : { connection: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', sdp: 'v=0' },
+    }));
+    const lastOp = () => mock.commands.filter(c => c.action === 'invoke')
+      .map(c => JSON.parse(c.payload).args[0].request.op as string).at(-1);
+    mock.commandReply.mockImplementation(action => action === 'invoke'
+      ? JSON.stringify({ ok: true, result: lastOp() === 'begin' ? { ticket } : {} })
+      : 'v=0');
+    expect(await tryUploadPeerAttachment(peer, Buffer.from('hello'), undefined, invoke)).toContain(ticket);
+    const offers = mock.sent.filter(action => action === 'offer').length;
+    const gone = path.join(directory, 'gone.pdf');
+    const openSource = isSource ? undefined : vi.spyOn(fsPromises, 'open').mockRejectedValueOnce(
+      Object.assign(new Error('missing'), { code: 'ENOENT', syscall: 'open', path: path.join(directory, 'another-file') }));
+    try {
+      expect(await tryUploadPeerAttachment(peer, gone, undefined, invoke)).toBeNull();
+    } finally {
+      openSource?.mockRestore();
+    }
+    const next = await tryUploadPeerAttachment(peer, file, undefined, invoke);
+    expect(next).toEqual(isSource ? expect.stringContaining(ticket) : null);
+    expect(mock.sent.filter(action => action === 'offer')).toHaveLength(offers);
+  });
+
   it.each(['network', 'other-file'] as const)('retains fallback for %s permission failures', async kind => {
     const denial = Object.assign(new Error('permission denied'), kind === 'network'
       ? { code: 'EACCES', syscall: 'connect' }

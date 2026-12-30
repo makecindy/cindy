@@ -154,7 +154,7 @@ async function uploadAttachment(
       if (isSourceFileAccessError(error, file)) {
         throw createSourceFileAccessError();
       }
-      if (isSourceFileMissingError(error, file)) throw createSourceFileMissingError(error, originalName);
+      if (isSourceFileMissingError(error, file)) throw createSourceFileMissingError(originalName);
       throw error;
     }
   };

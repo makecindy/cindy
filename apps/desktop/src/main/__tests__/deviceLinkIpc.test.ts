@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { createProviderGroupDirectory } from '../provider-group/directory';
@@ -1945,8 +1946,9 @@ describe('device-link controller handlers', () => {
       expect(error).toMatchObject({
         code: 'ATTACHMENT_SOURCE_UNAVAILABLE',
         message: '[ATTACHMENT_SOURCE_UNAVAILABLE] gone.pdf',
-        cause: { code: 'ENOENT', path: file },
       });
+      expect(inspect(error, { depth: null, showHidden: true }).replace((error as Error).stack!, '')).not.toContain(root);
+      expect((error as Error).stack).not.toContain(root);
       expect(invoke).not.toHaveBeenCalled();
     } finally {
       await rm(root, { recursive: true, force: true });

@@ -530,7 +530,10 @@ import {
   parseUserContent,
   stringifyUserContent,
 } from '@/lib/imageRef';
+import { splitGhostDirective } from '@/cindy-brain/ghostCommand';
+import { parseChatQuoteSegments } from '@/lib/chatQuotes';
 import * as composerDraftStore from '@/lib/composerDraftStore';
+import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
 import {
   clearIssueConfirmDraft,
   clearIssueConfirmDraftsForSession,
@@ -13412,11 +13415,13 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
     try {
       const onFailure =
         record.onRemoteOptimisticFailure ??
-        (isAnnotationBurnInError(error)
+        (isAnnotationBurnInError(error) || isUnreadableAttachmentError(error)
           ? createRecoveredRemoteOptimisticFailureHandler(
               sessionId,
-              record.queued.text,
+              splitGhostDirective(record.queued.text)?.body ?? record.queued.text,
               record.recoveryFiles ?? record.queued.chatMessage.retryFiles,
+              undefined,
+              { quotesEncoded: record.queued.chatMessage.quotesEncoded === true },
             )
           : undefined);
       onFailure?.(clientId, error);
@@ -13546,6 +13551,7 @@ export function createRecoveredRemoteOptimisticFailureHandler(
   onAfterRestore?: () => void,
   options?: {
     builtInSkillIntent?: composerDraftStore.RemoteOptimisticDraftFragment['builtInSkillIntent'];
+    quotesEncoded?: boolean;
   },
 ): (clientId: string, error?: unknown) => void {
   return (clientId: string, error?: unknown) => {
@@ -13555,8 +13561,9 @@ export function createRecoveredRemoteOptimisticFailureHandler(
     ) {
       return;
     }
-    const text =
-      content.trim().length > 0
+    const text = options?.quotesEncoded
+      ? quoteSegmentsToComposerDocument(parseChatQuoteSegments(content))
+      : content.trim().length > 0
         ? composerDraftStore.plainTextToTiptapDoc(content)
         : null;
     const attachments = files ? [...files] : [];

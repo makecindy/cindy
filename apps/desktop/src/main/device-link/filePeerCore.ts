@@ -54,7 +54,12 @@ import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from
 import { captureFilePeerScope, invalidateFilePeerScopes } from './filePeerScope';
 import { createLogger } from '../logger.js';
 import { readFileBytes, readFileVersion } from './fileVersion';
-import { createSourceFileAccessError, isSourceFileAccessError, withSourceFileHandleContext } from './sourceFileError';
+import {
+  createSourceFileAccessError,
+  isSourceFileAccessError,
+  isSourceFileMissingError,
+  withSourceFileHandleContext,
+} from './sourceFileError';
 import {
   ensureCompatMp4,
   isWebmVideoSource,
@@ -1863,6 +1868,7 @@ async function tryUploadPeerAttachment(
       if (signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       if (access) throw error;
       if (isSourceFileAccessError(error, source)) throw createSourceFileAccessError();
+      if (isSourceFileMissingError(error, source)) return null;
       cooldown.fail(coolKey);
       const failed = outgoing.get(peer);
       if (failed) stopConnection(failed.id, 'upload-failed');

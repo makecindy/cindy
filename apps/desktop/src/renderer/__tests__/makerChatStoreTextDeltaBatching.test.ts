@@ -8445,6 +8445,54 @@ describe('makerChatStore text delta batching', () => {
     expect(projectionRequests).toBe(1);
   });
 
+  it('explains a missing original and returns a steer to the composer', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+      sessionId: SESSION_ID,
+      status: 'running',
+      tokenUsage: 0,
+      contextTokens: 0,
+      contextWindow: 0,
+      isRunning: true,
+    });
+    const failure = '[ATTACHMENT_SOURCE_UNAVAILABLE] gone.pdf';
+    const channels: string[] = [];
+    let queued: AgentInputQueuedMessage | undefined;
+    const onRemoteOptimisticFailure = vi.fn();
+    deviceLinkInvoke.mockImplementation(async (_deviceId, channel, args) => {
+      channels.push(channel);
+      if (channel === 'maker:input:steer') {
+        queued = args[1] as AgentInputQueuedMessage;
+        throw new Error(failure);
+      }
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      throw new Error(`unexpected remote channel: ${channel}`);
+    });
+
+    await expect(
+      makerChatStore.steerMessage(
+        SESSION_ID,
+        'steer with a deleted file',
+        MODEL,
+        EFFORT,
+        PERMISSION_MODE,
+        WORKING_DIR,
+        [{ id: 'gone', name: 'gone.pdf', path: '/gone.pdf', ext: '.pdf', size: 1, category: 'pdf', mimeType: 'application/pdf' }],
+        undefined,
+        { onRemoteOptimisticFailure },
+      ),
+    ).resolves.toBe(true);
+    await flushPromises();
+
+    expect(queued?.text).toBe('steer with a deleted file');
+    expect(channels.slice(channels.indexOf('maker:input:steer'))).toEqual(['maker:input:steer']);
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toContain(failure);
+    expect(onRemoteOptimisticFailure).toHaveBeenCalledExactlyOnceWith(
+      queued?.clientId, expect.objectContaining({ message: failure }));
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages).toHaveLength(0);
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toHaveLength(0);
+  });
+
   it('does not re-enqueue a steer when clear supersedes its preparation', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {

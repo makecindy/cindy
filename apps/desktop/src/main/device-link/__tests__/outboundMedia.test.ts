@@ -1062,7 +1062,7 @@ describe('rewriteOutboundMedia — 有界并发、单飞去重与权限弹窗串
 
     await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
     missingGate.resolve();
-    await expect(pending).rejects.toMatchObject({ code: 'ATTACHMENT_SOURCE_UNAVAILABLE', cause: missingError });
+    await expect(pending).rejects.toMatchObject({ code: 'ATTACHMENT_SOURCE_UNAVAILABLE', cause: { code: 'ENOENT' } });
     expect(removeRemote).toHaveBeenCalledWith('cindy/device-link/u/ok.bin');
 
     dialog.resolve(null);
