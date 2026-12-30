@@ -590,6 +590,10 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
     }
   }
 
+  function stagedFileKey(file: string): string {
+    return path.normalize(file).toLowerCase();
+  }
+
   function reapStagedFiles(fallback?: HostPluginRuntime): void {
     const pendingByRuntime = new Map<HostPluginRuntime, ReadonlySet<string> | null>();
     for (const [file, fileRuntime] of [...stagedFiles]) {
@@ -600,14 +604,15 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
           if (!ports.pendingAttachmentPaths) {
             pendingByRuntime.set(runtime, new Set());
           } else {
-            pendingByRuntime.set(runtime, ports.pendingAttachmentPaths(runtime) ?? null);
+            const paths = ports.pendingAttachmentPaths(runtime);
+            pendingByRuntime.set(runtime, paths === null ? null : new Set([...paths].map(stagedFileKey)));
           }
         } catch {
           pendingByRuntime.set(runtime, null);
         }
       }
       const pending = pendingByRuntime.get(runtime);
-      if (pending === null || pending?.has(file)) continue;
+      if (pending === null || pending?.has(stagedFileKey(file))) continue;
       stagedFiles.delete(file);
       void fs.rm(file, { force: true }).catch(() => undefined);
     }

@@ -128,7 +128,7 @@ test('disposal scans pending references once per runtime for all staged files', 
   const kept = await picker.stage('session-1', Buffer.from('a'), '.txt', runtime);
   await picker.stage('session-1', Buffer.from('b'), '.txt', runtime);
   await picker.stage('session-1', Buffer.from('c'), '.txt', runtime);
-  pending.add(kept);
+  pending.add(kept.toUpperCase());
   picker.dispose();
   assert.equal(scans, 1);
   assert.equal(await readFile(kept, 'utf8'), 'a');
