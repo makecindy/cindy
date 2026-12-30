@@ -238,7 +238,7 @@ describe('assert-codex-proxy-e2e script', () => {
       .toThrow(/send_to_lead/);
   });
 
-  it('accepts linked response continuations without a local sentinel copy', () => {
+  it('rejects linked response continuations without a local sentinel copy', () => {
     const bodyDump = path.join(tempDir, 'bodies.ndjson');
     writeAgentLog([
       {
@@ -304,8 +304,8 @@ describe('assert-codex-proxy-e2e script', () => {
       'utf8',
     );
 
-    expect(runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
-      .toContain('bodies=2');
+    expect(() => runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
+      .toThrow(/Sentinel occurrence count for .*thread=thread-1.*: 0, expected exactly 1/);
   });
 
   it('rejects zero-copy linked bodies when the expected sentinel is absent', () => {
@@ -346,12 +346,12 @@ describe('assert-codex-proxy-e2e script', () => {
       '--thread', 'thread-1',
       '--expect', 'thread-1:EXPECTED_PROMPT',
       '--body-dump', bodyDump,
-    ])).toThrow(/thread-1 has no transformed body dump record containing its sentinel/);
+    ])).toThrow(/Sentinel occurrence count for .*: 0, expected exactly 1/);
     expect(() => runScript([
       '--thread', 'thread-1',
       '--sentinel', 'EXPECTED_PROMPT',
       '--body-dump', bodyDump,
-    ])).toThrow(/No transformed body dump record contains sentinel "EXPECTED_PROMPT"/);
+    ])).toThrow(/Sentinel occurrence count for .*: 0, expected exactly 1/);
   });
 
   it('requires an appended injection event for every expected thread', () => {
@@ -460,7 +460,7 @@ describe('assert-codex-proxy-e2e script', () => {
     );
 
     expect(() => runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
-      .toThrow(/Sentinel occurrence count for .*: 2, expected 1/);
+      .toThrow(/Sentinel occurrence count for .*: 2, expected exactly 1/);
   });
 
   it('checks per-thread sentinels from a transformed body dump directory', () => {
