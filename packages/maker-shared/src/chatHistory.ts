@@ -494,7 +494,7 @@ export function createChatHistory(input: {
     await save(room, state, key);
     return ids;
   }
-  async function ensure(room: string, force = false): Promise<ChatHistoryState> {
+  async function ensure(room: string, force = false, knownHead?: string): Promise<ChatHistoryState> {
     let state = states.get(room) ?? await restore(room);
     assertCurrent();
     if (!state) return bootstrap(room);
@@ -506,6 +506,21 @@ export function createChatHistory(input: {
     const epoch = connection;
     dirty.delete(room);
     try {
+      if (state.metadataDirty && knownHead !== undefined && isCursor(knownHead) && BigInt(knownHead) <= BigInt(state.cursor)) {
+        const rawSnapshot = await input.api<ChatHistorySnapshot>(`/conversations/${room}/snapshot`);
+        if (!isCursor(rawSnapshot.cursor) || rawSnapshot.room.id !== room || !Array.isArray(rawSnapshot.messages)) throw new Error('CHAT_RESPONSE_INVALID');
+        if (BigInt(rawSnapshot.cursor) < BigInt(state.cursor)) return bootstrap(room);
+        if (BigInt(rawSnapshot.cursor) === BigInt(state.cursor)) {
+          const snapshot = hydrateSnapshotReactions(rawSnapshot);
+          for (const message of snapshot.messages) merge(room, state, message);
+          state.snapshot = { ...snapshot, cursor: state.cursor, messages: snapshot.messages.map(m => state!.messages[m.id]!) };
+          state.metadataDirty = false;
+          await save(room, state);
+          committed(room, () => { if (metadataDirty.get(room) === invalidation) metadataDirty.delete(room); });
+          if (epoch === connection) { checked.set(room, Date.now()); metadataConnection.set(room, epoch); }
+          return state;
+        }
+      }
       const catchUpLimit = Math.max(1, input.maxCatchUpPages ?? 20);
       for (let page = 0; page < catchUpLimit; page++) {
         const batch = await input.api<ChatHistoryBatch>(`/changes?scope=conversation:${room}&after=${state.cursor}&limit=100`);
@@ -735,8 +750,8 @@ export function createChatHistory(input: {
       return new Map(wanted.map(id => [id, found.has(id)
         ? { message: found.get(id)! } : { error: failed.get(id) ?? new Error('CHAT_RESPONSE_INVALID') }]));
     }),
-    snapshot: <S extends ChatHistorySnapshot>(room: string): Promise<S & { cacheGeneration: string }> => serial(room, async () => {
-      const state = await ensure(room);
+    snapshot: <S extends ChatHistorySnapshot>(room: string, knownHead?: string): Promise<S & { cacheGeneration: string }> => serial(room, async () => {
+      const state = await ensure(room, false, knownHead);
       return snapshotView<S>(state);
     }),
     thread: <S extends ChatHistorySnapshot, M extends ChatHistoryMessage>(

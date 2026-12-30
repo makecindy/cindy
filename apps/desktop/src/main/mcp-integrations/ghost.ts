@@ -154,7 +154,7 @@ import { invalidManualArgument, lookupManual, searchManuals } from '../cindy-bra
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 
 import {
-  FORGE_GUIDE, FORGE_PAGE_MANUAL, packGhostDir, prepareForgePackage, scaffoldGhostDir,
+  loadForgeGuide, packGhostDir, prepareForgePackage, scaffoldGhostDir,
   type ForgePackOptions, type ForgePackResult, type ForgePreparedResult,
 } from '../cindy-brain/forge.js';
 import { describeForgeAuthoring } from '../cindy-brain/forgeAuthoringReview.js';
@@ -189,6 +189,8 @@ import {
 import { connectGithubSignInResult } from '../git-context/githubConnection.js';
 import { canUseGithubHostCredentials } from '../cindy-brain/GhostManager.js';
 
+import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { createLogger } from '../logger.js';
 
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -1007,12 +1009,13 @@ async function requestMediaPathRevealConfirm(params: {
   if (params.sessionInstanceId && params.getLiveSessionGrantState) {
     try {
       const live = params.getLiveSessionGrantState(params.sessionId, params.sessionInstanceId);
-      isCurrent = live?.isCurrent;
+      if (!live) return denied;
+      isCurrent = live.isCurrent;
       if (expired()) return denied;
-      if (live?.permissionMode === 'bypassPermissions' && !live.remoteHostId) {
+      if (live.permissionMode === 'bypassPermissions' && !live.remoteHostId) {
         return { ok: true, isCurrent };
       }
-      if (live?.permissionMode === 'auto' && live.reviewAction) {
+      if (live.permissionMode === 'auto' && live.reviewAction) {
         if (live.autoReviewOwner === 'native' && !live.remoteHostId && live.isCurrent?.() === true && isCurrent?.() === true) {
           log.debug('ghost media: native reviewer owns path reveal');
           return { ok: true, isCurrent };
@@ -1040,8 +1043,8 @@ async function requestMediaPathRevealConfirm(params: {
   }
   let size: number;
   try {
-    const stat = fs.statSync(params.absPath);
-    if (!stat.isFile()) throw new Error('not a file');
+    const stat = fs.lstatSync(params.absPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('not a file');
     size = stat.size;
   } catch {
     return {
@@ -2774,12 +2777,53 @@ function getCindyGhostsMcpDeps(
           }, hostDeps.getLiveSessionGrantState),
         });
       }
+      if (request.action === 'resolve_local_path') {
+        if (!sessionId) {
+          return {
+            ok: false,
+            errorCode: 'LOCAL_PATH_REVEAL_CONFIRM_UNAVAILABLE',
+            message: '当前调用没有会话语境，无法让用户确认是否把本机路径返回给 Agent',
+          };
+        }
+        const sessionInstanceId = sessionContext?.sessionInstanceId ?? null;
+        if (sessionInstanceId && hostDeps.getLiveSessionGrantState) {
+          try {
+            const live = hostDeps.getLiveSessionGrantState(sessionId, sessionInstanceId);
+            if (!live || live.isCurrent?.() === false) {
+              return {
+                ok: false,
+                errorCode: 'LOCAL_PATH_REVEAL_DENIED',
+                message: 'Task or Plan permissions changed; retry with the current scope.',
+              };
+            }
+          } catch {
+          }
+        }
+      }
       const downloadContext = (request.action === 'request' || request.action === 'poll' || (request.action === 'prepare' && request.sourceInvocationId)) && sessionId && sessionContext?.sessionInstanceId
         ? hostDeps.createMediaDownloadContext?.(sessionId, sessionContext.sessionInstanceId)
         : undefined;
+      const channelScope = request.action === 'resolve_local_path' && sessionId
+        ? readChannelToolScope({ sessionId, sessionInstanceId: sessionContext?.sessionInstanceId })
+        : null;
+      const resolveOptions = request.action === 'resolve_local_path' && sessionId
+        && (
+          isSessionSharedTaskActive(sessionId)
+          || isSharedGuestTurnActive(sessionId)
+          || channelScope?.requesterIsOwner === false
+        )
+        ? { restrictedToSessionId: sessionId }
+        : undefined;
       let result: Record<string, unknown>;
       try {
-        result = await requireService('callCindyMedia')(request, downloadContext, sessionId);
+        result = await requireService('callCindyMedia')(
+          request,
+          downloadContext,
+          sessionId,
+          undefined,
+          undefined,
+          resolveOptions,
+        );
       } finally {
         downloadContext?.dispose?.();
       }
@@ -3656,10 +3700,10 @@ function getCindyGhostsMcpDeps(
       return savedFiles.length && !callSessionContext?.remoteHostId && !handoffExpired() ? { ...base, xdt_saved_files: savedFiles } : base;
     },
     async forgeGuide(): Promise<string> {
-      return FORGE_GUIDE;
+      return (await loadForgeGuide()).FORGE_GUIDE;
     },
     async forgePageManual(): Promise<string> {
-      return FORGE_PAGE_MANUAL;
+      return (await loadForgeGuide()).FORGE_PAGE_MANUAL;
     },
     async forgeScaffold(request): Promise<CindyForgeScaffoldResult> {
       return withForgeOwnerLease(async () => {

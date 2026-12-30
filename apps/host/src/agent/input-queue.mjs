@@ -624,6 +624,7 @@ export function createInputQueue(deps) {
     let rollover = null;
     const productTurn = createHostProductTurn({ getBoundSession: id => executor.boundSession(id),
       getOrcaTeam: () => deps.getOrca?.()?.team,
+      isPeerCollabEnabled: () => deps.getOrca?.()?.peerCollabHub?.isEnabled() === true,
       touchActivity: deps.touchSessionActivity, log });
     const modelGroupInputs = new WeakMap();
     const sshInputs = new WeakMap();
@@ -770,6 +771,9 @@ export function createInputQueue(deps) {
       },
       onGroupRecoveryFailed: finishGroupInput,
       groupCardsActive: deps.groupCardsActive,
+      captureDeliveredTurn: (id, opts) => coordinator.getActiveTurnDeliveredInputs(id, opts),
+      getActiveTurnDeliveredInputs: (id, opts) => coordinator.getActiveTurnDeliveredInputs(id, opts),
+      capturePendingSilentHandoff: (id, meta) => coordinator.capturePendingSilentHandoff(id, meta),
       handTerminal: (id, type, error, signals, meta) => coordinator.onTurnEvent(id, type, error, signals, meta),
       staleTerminals: { isFencedStaleTerminal: (id, meta) => coordinator.isFencedStaleTerminal(id, meta) },
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),

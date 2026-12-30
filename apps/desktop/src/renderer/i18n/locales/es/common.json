@@ -412,6 +412,9 @@
       "moved": "Movida de {{from}} a {{to}}",
       "modelChanged": "{{from}} no está disponible aquí, así que continúa con {{to}}",
       "anotherComputer": "otra computadora"
+    },
+    "headerChip": {
+      "waiting": "Se moverá a {{name}}"
     }
   },
   "taskMigration": {
@@ -1822,6 +1825,8 @@
     "PRECONDITION_FAILED": "Esta acción no está disponible en el estado actual. Inténtalo de nuevo.",
     "PROVIDER_GROUP_CHANGED": "El grupo de equipos cambió en otro lugar, por lo que esta acción no se aplicó. Revisa la configuración más reciente y vuelve a intentarlo.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "No se cambió el modelo. Cindy no puede medir el contexto utilizado ni confirmar si cabe en el modelo de destino. Mantén el modelo actual o inicia una nueva tarea.",
+    "MODEL_CONTEXT_LIMIT_SMALLER_WINDOW": "No se guardó. Una tarea con este modelo está cerca del nuevo límite de contexto o lo supera. Compacta el contexto de esa tarea y vuelve a intentarlo.",
+    "MODEL_CONTEXT_LIMIT_HIGH_USAGE": "No se guardó. Una tarea con este modelo ya usa casi toda la ventana de contexto. Compacta el contexto de esa tarea y vuelve a intentarlo.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo no cambiado: Cindy no puede verificar la ventana de contexto del modelo actual. Si es un modelo personalizado, revisa su configuración de ventana. Si no se puede cambiar, mantén el modelo actual o inicia una nueva tarea.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo no cambiado: Cindy no puede verificar la ventana de contexto del modelo de destino. Si es un modelo personalizado, en la computadora donde está configurada la conexión, ve a “Configuración → Proveedores”, selecciona su conexión, abre “Configuración avanzada” del modelo e introduce su ventana real en “Límite de contexto”. Después, vuelve a seleccionar el modelo. Si no se puede cambiar, elige otro modelo o inicia una nueva tarea.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo no cambiado: esta tarea remota no puede preparar de forma segura su contexto para la ventana más pequeña. Mantén el modelo actual o elige el modelo de destino en una nueva tarea.",
@@ -5181,6 +5186,7 @@
         "errors": {
           "nameRequired": "El nombre para mostrar es obligatorio",
           "runtimeRequired": "Configura al menos un runtime (su URL base y sus modelos)",
+          "noAuthLoopbackOnly": "Sin autenticación solo se admiten direcciones de bucle local. Para un servicio de la LAN, configura el reenvío de puertos local e introduce la dirección local (p. ej., http://127.0.0.1:11434).",
           "baseUrlInvalid": "La URL base debe ser una dirección http(s) válida",
           "contextWindowInvalid": "La ventana de contexto debe ser un número entero positivo válido (se permiten separadores entre grupos de dígitos)",
           "requestPathInvalid": "Empieza la ruta de solicitud exacta con una sola /. No uses fragmentos ni segmentos de ruta . y ..; codifica con porcentajes los espacios y los caracteres no seguros.",
@@ -5244,7 +5250,7 @@
           "apiKey": "Clave API",
           "oauth": "Cuenta de suscripción",
           "none": "Sin autenticación",
-          "noneHelp": "Para servidores proxy locales o autohospedados de confianza. Cindy elimina las credenciales de suscripción y los encabezados de cuenta de CLI antes de reenviar solicitudes.",
+          "noneHelp": "Sin autenticación solo se admiten direcciones de bucle local. Cindy elimina las credenciales de suscripción y los encabezados de cuenta de CLI antes de reenviar solicitudes.",
           "oauthHelp": "Para proveedores que admiten el inicio de sesión con OAuth. Elige el flujo de navegador o de código de dispositivo y, después de guardar, inicia sesión desde la lista de proveedores. Las credenciales permanecen en este dispositivo.",
           "flowLabel": "Flujo OAuth",
           "flow": {
@@ -10837,7 +10843,7 @@
         },
         "emptyFiltered": "No hay complementos que coincidan",
         "useAria": "Usar {{name}}",
-        "usePanelAction": "Usar",
+        "usePanelAction": "Abrir panel",
         "chatAction": "Conversación",
         "chatAria": "Chatear con {{name}}",
         "manageAction": "Administrar",
@@ -11664,6 +11670,8 @@
         "readmeTitle": "Acerca de",
         "useAction": "Usar complemento",
         "chatAction": "Conversación",
+        "openPanelAction": "Abrir panel",
+        "closePanelAction": "Cerrar panel",
         "enabledLabel": "Activado",
         "disabledLabel": "Desactivado",
         "useDisabled": "Activa este complemento antes de usarlo",
@@ -12302,6 +12310,7 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Hay otra versión en revisión. Consulta o cancela esa revisión primero.",
           "PLUGIN_PENDING_DELIST_EXISTS": "Hay una solicitud de retirada en revisión para este complemento. Espera a que finalice antes de enviar una nueva versión.",
           "CONTRIBUTION_PACKAGE_CHANGED": "El complemento instalado cambió después de mostrar el resumen. Actualiza y revísalo de nuevo.",
+          "CONTRIBUTION_UPLOAD_UNCONFIRMED": "No se pudo confirmar la subida del paquete del plugin. Vuelve a enviar el plugin para reintentar la subida.",
           "CONTRIBUTION_RESULT_UNCONFIRMED": "El resultado de este envío aún no se ha confirmado. Comprueba en tus envíos si ya entró en revisión o vuelve a intentarlo más tarde.",
           "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Otra versión de este complemento todavía tiene un envío sin confirmar. Espera a que termine o comprueba su estado antes de enviar una versión nueva.",
           "PLUGIN_DISABLED_BY_ADMIN": "Retirado por un administrador. Solo un administrador puede volver a publicarlo.",
@@ -21183,6 +21192,7 @@
       "contextOverflow": "Esta solicitud supera el límite de contexto del modelo. Crea una tarea con tu objetivo y los datos necesarios para continuar. Si el texto o los archivos adjuntos son grandes, envíalos por partes.",
       "piContextWindowEstimate": "Según la estimación local, incluir los resultados de las herramientas podría superar el límite de contexto del modelo. Por eso, esta solicitud no se envió al modelo. Compacta el contexto y vuelve a intentarlo o crea una tarea con menos contenido.",
       "piContextWindowBudget": "Tras acortar los resultados de las herramientas, la comprobación local estima que esta solicitud requiere {{estimatedInput, number}} tokens. Hay {{availableInput, number}} tokens disponibles para la entrada ({{contextWindow, number}} en total, con {{outputReserve, number}} reservados para la salida). La solicitud no se envió al modelo. Compacta el contexto y vuelve a intentarlo o crea una tarea con menos contenido.",
+      "piOllamaContextNearLimit": "Es posible que el contexto esté cerca del límite de ejecución del modelo y el modelo local devolvió un error de plantilla. Compacta el contexto y vuelve a intentarlo, reduce el tamaño de un resultado de herramienta o crea una tarea nueva con los datos necesarios para continuar.",
       "attachmentAccessDeniedTitle": "Cindy no puede leer el archivo adjunto original; el mensaje no se envió.",
       "attachmentSourceUnavailableNamed": "El archivo adjunto «{{name}}» ya no está disponible",
       "attachmentSourceUnavailable": "Hay un archivo adjunto que ya no está disponible",
@@ -22240,6 +22250,7 @@
       "REMOTE_AGENT_EXPIRED": "Esta tarea ya finalizó en la computadora que ejecuta el Agent. Envía tu mensaje nuevamente.",
       "REMOTE_AGENT_NOT_FOUND": "Esta tarea ya finalizó en la computadora que ejecuta el Agent. Envía tu mensaje nuevamente.",
       "REMOTE_AGENT_BUSY": "Se están ejecutando demasiadas tareas en la otra computadora. Termina algunas y vuelve a intentarlo.",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "Se iniciaron demasiadas tareas compartidas en poco tiempo. Inténtalo más tarde. Puedes seguir usando las tareas existentes.",
       "REMOTE_AGENT_UNSUPPORTED": "Este Agent no está disponible en la otra computadora. Instálalo o inicia sesión allí, o elige otro Agent.",
       "REMOTE_AGENT_INVALID": "Se produjo un error al comunicarse con la computadora que ejecuta el Agent. Vuelve a intentarlo; si sigue ocurriendo, actualiza Cindy en ambas computadoras.",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "El motor del complemento no ha podido restaurar la conversación anterior. Tus mensajes se conservan. Elige otro motor o inicia una tarea nueva.",
