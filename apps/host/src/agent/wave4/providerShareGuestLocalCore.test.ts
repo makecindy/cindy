@@ -141,6 +141,7 @@ test('the guest request actions are assembled but no production module loads the
       "import type { HostProviderShareCommand, wireHostShares } from './provider-share-command.js';",
       "import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';",
     ],
+    [path.join('assembly', 'provider-share-deletion.ts')]: ["import type { HostProviderShareCommand } from './provider-share-command.js';"],
     [path.join('assembly', 'provider-share-session-hooks.ts')]: [
       "import type { HostProviderShareCommand, HostProviderShareCommandDeps } from './provider-share-command.js';",
       "import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';",

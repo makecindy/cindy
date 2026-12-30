@@ -46,6 +46,10 @@
       }
     }
   },
+  "silentTurns": {
+    "title_one": "{{count}} kolaborasi latar belakang ditangani",
+    "title_other": "{{count}} kolaborasi latar belakang ditangani"
+  },
   "imageDelivery": {
     "stored": "Gambar sudah dikirim",
     "failed": "Pengiriman gambar gagal. Coba lagi untuk mengirim ulang gambar yang sudah ada.",

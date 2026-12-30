@@ -64,6 +64,14 @@ export interface NetworkRecoveryErrorSignals extends InterruptedTurnErrorSignals
 const REMOTE_DEVICE_UNREACHABLE_RE =
   /\[REMOTE_AGENT_(?:DEVICE_)?UNREACHABLE\]|\[REMOTE_AGENT_UNAVAILABLE\]|computer that would run the agent is not reachable|computer running this agent is unreachable|remote device.{0,40}(?:offline|unreachable)/i;
 
+const SHARED_PROVIDER_UNAVAILABLE_RE = /\[REMOTE_AGENT_SHARE_UNAVAILABLE\]/;
+const SHARED_PROVIDER_NOT_ALLOWED_RE = /\[REMOTE_AGENT_PROVIDER_NOT_ALLOWED\]/;
+
+export function isSharedProviderUnavailableMessage(message: string | null | undefined): boolean {
+  return typeof message === 'string'
+    && SHARED_PROVIDER_UNAVAILABLE_RE.test(message) && !SHARED_PROVIDER_NOT_ALLOWED_RE.test(message);
+}
+
 const HARD_LOCAL_OFFLINE_RE =
   /outbound proxy\b[^\n]{0,120}\bunreachable|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|ERR_INTERNET_DISCONNECTED|ERR_PROXY_CONNECTION_FAILED|ERR_CONNECTION_REFUSED|ERR_NAME_NOT_RESOLVED|network is unreachable/i;
 
@@ -126,6 +134,7 @@ export function classifyNetworkRecoveryReason(
     reason === 'remote_agent_closed' ||
     reason === REMOTE_RUN_ENDED_REASON ||
     REMOTE_DEVICE_UNREACHABLE_RE.test(message) ||
+    (signals.waitForSharedProvider === true && isSharedProviderUnavailableMessage(message)) ||
     ((code === 'LAZY_CREATE_FAILED' ||
       code === 'REHYDRATE_FAILED' ||
       reason === 'LAZY_CREATE_FAILED' ||
@@ -232,6 +241,7 @@ export interface NetworkRecoveryAutoResumeDeps {
   probeConnectivity(): Promise<boolean>;
   isRemoteDeviceReachable?(agentDeviceId: string): boolean;
   remoteDeviceProbe?: {
+    isRequired?(sessionId: string, token: number): boolean;
     authorizationEpoch(sessionId: string, token: number, peer: string): number | null;
     probe(peer: string): Promise<boolean>;
   };
@@ -612,7 +622,9 @@ export class NetworkRecoveryAutoResume {
     };
     const peer = wait.agentDeviceId ? this.resolveRemoteDevicePeer(wait.agentDeviceId) : null;
     if (!peer) return observe('directory-unavailable');
-    if ((!wait.needsFreshPeerProbe || !this.deps.remoteDeviceProbe)
+    const probeRequired = wait.needsFreshPeerProbe
+      || this.deps.remoteDeviceProbe?.isRequired?.(sessionId, wait.token) === true;
+    if ((!probeRequired || !this.deps.remoteDeviceProbe)
       && this.deps.isRemoteDeviceReachable?.(peer) === true) return observe('ready');
     const probe = this.deps.remoteDeviceProbe;
     if (!probe) return observe('target-unreachable');

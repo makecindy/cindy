@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as scrollModel from '@/session/messageScroll';
+import { mobileRowIndexForItemKey } from '@/session/companionSilentTurns';
 import { MOBILE_FOCUS_SETTLE_MAX_MS, stepMobileFocusSettle } from '@/session/messageHistoryAnchor';
 import { createMobileTailFollower } from '@/session/messageTailFollower';
 import {
@@ -880,6 +881,8 @@ function productionHarness(options: {
     historyTouchStartYRef,
     historyTouchTriggeredRef,
     userScrollForOlderRef,
+    openedRowHoldsHistoryRef: ref(false),
+    foldedAwayRef: ref(false),
     lastAutoLoadEarlierKeyRef,
     programmaticScrollGenerationRef,
     programmaticScrollTimerRef,
@@ -919,6 +922,7 @@ function productionHarness(options: {
     initialAnchorDoneRef,
     initialRevealAnimationRef: ref(null),
     initialRevealProgress: { setValue: vi.fn() },
+    setSilentTurnsRevealedAtRef: { current: vi.fn() }, mobileRowIndexForItemKey,
     setListRevealed: vi.fn(),
     tailFollowerRef,
     listRef: mockListRef,
@@ -941,6 +945,8 @@ function productionHarness(options: {
     mobileDebugLog: vi.fn(),
     sampleScrollDebug: () => false,
     useCallback: (cb: any) => cb,
+    useStableCallback: (cb: any) => cb,
+    usePositionBoundHandler: (_position: unknown, run: any) => (event: unknown) => run(event, true),
     processViewport: {
       inspecting: ref(false),
       scroll: vi.fn(() => false),

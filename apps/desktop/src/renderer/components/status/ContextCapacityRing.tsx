@@ -36,6 +36,7 @@ interface ContextCapacityRingProps {
   isRunning?: boolean;
   visible?: boolean;
   sessionId?: string;
+  useSavedTaskRoute?: boolean;
   providerId?: string | null;
   contextTokens: number;
   model: string;
@@ -96,6 +97,7 @@ export function ContextCapacityRing(props: ContextCapacityRingProps) {
       <ContextWindowBudgetChip
         visible={visible}
         sessionId={sessionId}
+        useSavedTaskRoute={props.useSavedTaskRoute}
         contextTokens={contextTokens}
         model={model}
         providerId={providerId}
