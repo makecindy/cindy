@@ -2,6 +2,7 @@ import { usePreviewFocusReturn } from './PreviewChrome';
 
 import { saveImageAs } from './DownloadImageMenuItem';
 import { useImageClipboard } from './useImageClipboard';
+import { ImageQrMenuItems, useImageContextMenu } from './ImageQrMenuItems';
 import {
   canOpenMediaInSidebar,
   MediaSidebarAction,
@@ -445,7 +446,7 @@ function ImageLightboxContent({
   const isClosingRef = useRef(false);
   const isSendingToChatRef = useRef(false);
   const [isSendingToChat, setIsSendingToChat] = useState(false);
-  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const { menuPos, openMenu, closeMenu } = useImageContextMenu(currentSrc, currentLoad);
   const lastMenuCloseAt = useRef(0);
 
   const [scale, setScale] = useState(1);
@@ -664,11 +665,12 @@ function ImageLightboxContent({
       return;
     }
     resetViewport();
+    closeMenu();
     setIsAnnotating(false);
     drawingPointerIdRef.current = null;
     editor.reset(editableItemStrokes(galleryItems[index], failedAnnotationSourcesRef.current));
     setNaturalSize(null);
-  }, [index, resetViewport]);
+  }, [closeMenu, index, resetViewport]);
 
   useEffect(() => {
     const overlay = overlayRef.current;
@@ -1164,7 +1166,7 @@ function ImageLightboxContent({
     isImageBytesReachable(currentSrc);
 
   async function handleRevealInFolder(): Promise<void> {
-    setMenuPos(null);
+    closeMenu();
     try {
       const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
       if (actionSrc === undefined) return;
@@ -1176,7 +1178,7 @@ function ImageLightboxContent({
   }
 
   async function handleRevealRemote(): Promise<void> {
-    setMenuPos(null);
+    closeMenu();
     if (!sidebarTargetSessionId || !remoteWorkdirRelPath) return;
     try {
       await openFileInSidebarFileBrowser(sidebarTargetSessionId, remoteWorkdirRelPath);
@@ -1186,7 +1188,7 @@ function ImageLightboxContent({
   }
 
   async function handleOpenInBrowser(): Promise<void> {
-    setMenuPos(null);
+    closeMenu();
     try {
       await window.electronAPI.openExternal(currentSrc);
     } catch {
@@ -1195,12 +1197,12 @@ function ImageLightboxContent({
   }
 
   async function handleCopyImage(): Promise<void> {
-    setMenuPos(null);
+    closeMenu();
     await copyImage(visibleMarks());
   }
 
   async function handleOpenWithApp(): Promise<void> {
-    setMenuPos(null);
+    closeMenu();
     try {
       const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
       if (actionSrc === undefined) return;
@@ -1211,7 +1213,7 @@ function ImageLightboxContent({
   }
 
   async function handleSaveAs(): Promise<void> {
-    setMenuPos(null);
+    closeMenu();
     try {
       let saveUrl = resolveActionSrc ? await resolveActionSrc() : currentSrc;
       if (saveUrl === undefined) return;
@@ -1234,7 +1236,7 @@ function ImageLightboxContent({
     isSendingToChatRef.current = true;
     setIsSendingToChat(true);
     let sent = false;
-    setMenuPos(null);
+    closeMenu();
     try {
       const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
       if (actionSrc === undefined) return;
@@ -1529,10 +1531,7 @@ function ImageLightboxContent({
             });
           }}
           onContextMenu={(e) => {
-            if (!hasAnyAction || isAnnotating) return;
-            e.preventDefault();
-            e.stopPropagation();
-            setMenuPos({ x: e.clientX, y: e.clientY });
+            if (!isAnnotating) void openMenu(e, hasAnyAction, resolveActionSrc);
           }}
           onError={() => {
             const sourceUrl = currentItem.annotationSourceUrl;
@@ -1556,12 +1555,12 @@ function ImageLightboxContent({
           />
         ) : null}
       </div>
-      {hasAnyAction ? (
+      {hasAnyAction || menuPos ? (
         <DropdownMenu
           open={menuPos !== null}
           onOpenChange={(open) => {
             if (!open) {
-              setMenuPos(null);
+              closeMenu();
               lastMenuCloseAt.current = performance.now();
             }
           }}
@@ -1587,7 +1586,7 @@ function ImageLightboxContent({
               <DropdownMenuItem
                 onClick={() => {
                   setIsAnnotating(true);
-                  setMenuPos(null);
+                  closeMenu();
                 }}
               >
                 <Pen className="mr-2 h-4 w-4" />
@@ -1636,6 +1635,7 @@ function ImageLightboxContent({
                 {t('chat.media.sendToChat')}
               </DropdownMenuItem>
             ) : null}
+            {menuPos?.qr && <ImageQrMenuItems qr={menuPos.qr} />}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}

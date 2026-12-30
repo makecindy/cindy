@@ -3,6 +3,8 @@ import { pdfService, pdfViewManager, PdfView } from '@kit.PDFKit';
 import { MediaInfo, PreviewAsset } from '../services/workspace';
 import { fileVisual } from '../services/messageAttachments';
 import { originalAsset, shortText, useOriginal } from '../services/attachmentFiles';
+import { cachedImageQr, imageQrCopyLabel, imageQrOpenLabel, ImageQrResult } from '../services/imageQr';
+import { copyImageQr, ImageQrMenu, openImageQr } from '../services/imageQrMenu';
 import { AnnotationInk, PreparedAsset, preparePicture } from '../services/imageAnnotation';
 import { PillAction } from './Controls';
 
@@ -13,6 +15,10 @@ export class PreviewBack {
 @Component
 export struct AttachmentPreviewPage {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
+  @StorageProp('interfaceLocale') private locale: string = 'zh-CN';
+  qrOwner: () => string = () => '';
+  private qrMenu: ImageQrMenu = new ImageQrMenu(() => this.qrOwner());
+  @State private qr: ImageQrResult | undefined = undefined;
   @Prop file: MediaInfo = { name: '' };
   @Prop @Watch('sourceChanged') source: string = '';
   @Prop thumbnail: string = '';
@@ -67,6 +73,7 @@ export struct AttachmentPreviewPage {
     this.sourceChanged();
   }
   private release(): void {
+    this.qrMenu.cancel(); this.qr = undefined;
     this.readRevision++; this.stopRead?.(); this.stopRead = undefined;
     this.pdf?.releaseDocument(); this.pdf = undefined;
     this.contentAsset?.dispose?.(); this.contentAsset = undefined; this.text = undefined; this.docError = false; this.reading = false;
@@ -76,6 +83,7 @@ export struct AttachmentPreviewPage {
 
   private sourceChanged(): void {
     this.release();
+    if (this.imageFile() && this.source) this.qr = cachedImageQr(this.source, this.qrOwner()) ?? undefined;
     const revision = this.readRevision;
     Promise.resolve().then(() => { if (this.alive && this.readRevision === revision) this.readDocument(revision); });
   }
@@ -230,6 +238,21 @@ export struct AttachmentPreviewPage {
       }).onError(() => { if (this.source === uri) { this.broken = uri; this.chrome = true; } })
   }
 
+  private inspectMenuQr(): void {
+    if (!this.imageFile() || this.annotating || this.qr?.owner === this.qrOwner()) return;
+    const source = this.source;
+    this.qrMenu.inspect(this.getUIContext(), this.file, source,
+      () => this.alive && !this.annotating && this.source === source && this.broken !== source,
+      (qr: ImageQrResult) => { this.qr = qr; });
+  }
+
+  private handleLongPressQr(): void {
+    const source = this.source;
+    this.qrMenu.show(this.getUIContext(), this.file, source, this.locale,
+      () => this.alive && !this.annotating && this.source === source && this.broken !== source,
+      (qr: ImageQrResult) => { this.qr = qr; });
+  }
+
   @Builder
   imagePage() {
     Stack() {
@@ -248,6 +271,7 @@ export struct AttachmentPreviewPage {
               if (Math.abs(e.offsetX) > 48 && Math.abs(e.offsetX) > 1.2 * Math.abs(e.offsetY)) this.move(e.offsetX < 0 ? 1 : -1);
               else if (e.offsetY > 90 && e.offsetY > 1.2 * Math.abs(e.offsetX)) this.close();
             })),
+        LongPressGesture({ repeat: false }).onAction(() => this.handleLongPressQr()),
         TapGesture({ count: 2 }).onAction((e: GestureEvent) => {
           const finger = e.fingerList[0];
           if (this.zoom !== 1 || !finger) this.resetScale();
@@ -288,10 +312,18 @@ export struct AttachmentPreviewPage {
         .onClick(() => this.useFile('save'))
       MenuItem({ content: $r('app.string.message_share') }).enabled(!!this.source && !this.exporting)
         .onClick(() => this.useFile('share'))
+      if (this.qr && this.qr.owner === this.qrOwner() && !this.annotating && this.broken !== this.source) {
+        if (this.qr.openLink) {
+          MenuItem({ content: imageQrOpenLabel(this.locale, this.qr) })
+            .onClick(() => { if (this.qr) openImageQr(this.getUIContext(), this.locale, this.qr, this.qrOwner); })
+        }
+        MenuItem({ content: imageQrCopyLabel(this.locale, this.qr) })
+          .onClick(() => { if (this.qr) copyImageQr(this.getUIContext(), this.locale, this.qr, this.qrOwner); })
+      }
       if (!this.imageFile()) {
         MenuItem({ content: $r('app.string.open_file') }).enabled(!!this.source && !this.exporting).onClick(() => this.useFile('open'))
       }
-    }
+    }.onAppear(() => this.inspectMenuQr())
   }
 
   @Builder

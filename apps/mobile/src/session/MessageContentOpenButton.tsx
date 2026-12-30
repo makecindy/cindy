@@ -1,5 +1,6 @@
 import { useContext, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useTriggerMessageLongPress } from './botGroupMessageGestureContext';
 import { MessageContentLongPressContext } from './messageContentLongPress';
 
 export function MessageContentOpenButton({
@@ -9,6 +10,7 @@ export function MessageContentOpenButton({
   disabled = false,
   presentationOnly = false,
   onPress,
+  onLongPress: onLongPressProp,
   style,
   testID,
 }: {
@@ -18,11 +20,14 @@ export function MessageContentOpenButton({
   disabled?: boolean;
   presentationOnly?: boolean;
   onPress?: () => void;
+  onLongPress?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }) {
-  const interactionDisabled = busy || disabled || !onPress;
-  const onLongPress = useContext(MessageContentLongPressContext);
+  const contextLongPress = useContext(MessageContentLongPressContext);
+  const triggerMessageLongPress = useTriggerMessageLongPress();
+  const onLongPress = onLongPressProp ?? contextLongPress ?? triggerMessageLongPress ?? undefined;
+  const interactionDisabled = busy || disabled || (!onPress && !onLongPress);
   if (presentationOnly) return (
       <View style={style} testID={testID}>{children}</View>
     );

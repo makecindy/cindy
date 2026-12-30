@@ -717,6 +717,14 @@ struct Index {
     this.loadPreview(file, '', thumbnail);
   }
 
+  private async loadQrOriginal(file: MediaInfo): Promise<MediaInfo | undefined> {
+    if (!file.path) return undefined;
+    const local = this.workspace.localPreview(file.id || file.path);
+    if (local) return { name: file.name, mimeType: file.mimeType, url: local };
+    const original = await this.workspace.previewMedia(file.path, prefersInline(file));
+    return { name: file.name, mimeType: original.mimeType ?? file.mimeType, url: original.uri, size: original.size ?? file.size };
+  }
+
   private async loadPreview(file: MediaInfo, local: string = '', thumbnail: string = ''): Promise<void> {
     const revision = ++this.previewGeneration;
     const room = this.view.cloudCompanion;
@@ -1347,6 +1355,7 @@ struct Index {
       Text(this.headerTitle()).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).width('100%')
       ForEach(items,(row:Item) => {
         HistoryMessage({item:row,cards:this.workspace.answerCards(),linked:this.view.linked,sizes:this.attachmentSizes,
+          qrOwner: () => this.workspace.imageQrOwner(), loadOriginal: (file: MediaInfo) => this.loadQrOriginal(file),
           loadImage:(f:MediaInfo,visible:() => boolean,refresh:boolean) => this.workspace.thumbnail(f,visible,refresh)})
       },(row:Item) => row.id)
     }.width(360).padding(16).backgroundColor($r('app.color.canvas'))
@@ -1406,6 +1415,7 @@ struct Index {
                   else this.getUIContext().getPromptAction().showToast({ message: $r('app.string.room_quote_outside') });
                 }, files: !!this.view.taskDirectory, openLink: (url: string) => this.run(() => this.openTaskLink(url)),
               sizes: this.attachmentSizes,
+              qrOwner: () => this.workspace.imageQrOwner(), loadOriginal: (file: MediaInfo) => this.loadQrOriginal(file),
               loadImage: (file: MediaInfo, visible: () => boolean, refresh: boolean) => this.workspace.thumbnail(file, visible, refresh),
               preview: (file: MediaInfo, thumbnail: string) => this.openMessagePreview(item, file, thumbnail) })
               }.layoutWeight(1)
@@ -4023,7 +4033,7 @@ struct Index {
     } else if (page === 'preview') {
       NavDestination() {
         if (this.selectedFile) {
-          AttachmentPreviewPage({ file: this.selectedFile, source: this.previewSource, thumbnail: this.previewThumbnail,
+          AttachmentPreviewPage({ qrOwner: () => this.workspace.imageQrOwner(), file: this.selectedFile, source: this.previewSource, thumbnail: this.previewThumbnail,
             generation: this.previewGeneration, loading: this.previewLoading, close: () => this.closePreview(),
             backHandler:this.previewBack, fromDraft:!this.selectedFile.messageId,
             resolveOriginal:async (path:string):Promise<string> => (await this.workspace.previewMedia(path,true)).uri,

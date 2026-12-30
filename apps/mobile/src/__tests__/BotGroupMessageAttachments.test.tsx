@@ -7,11 +7,17 @@ import { openBrowserAsync } from 'expo-web-browser';
 import { shareAsync } from 'expo-sharing';
 import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
 import { chatMessageAttachments, type ChatMessage } from '@/chat/chatServerClient';
-import { Alert, Platform } from 'react-native';
+import { Alert, Linking, Platform } from 'react-native';
+import type { SheetModalProps } from '@/session/SheetModal';
+import { setStringAsync } from 'expo-clipboard';
+import { i18n } from '@/i18n';
+import { clearImageQrScanCache, setMobileImageQrTestDeps } from '@/session/imageQrScanner';
 import { motionDuration } from '@/theme/tokens';
 
 vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
+  useAnimatedStyle: (get: () => unknown) => get(),
+  useSharedValue: (value: number) => ({ value }),
 }));
 
 vi.mock('@/platform/gestureHandler', () => {
@@ -87,12 +93,13 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios', select: (s: any) => s.ios ?? s.default },
     StyleSheet: { create: (s: any) => s, flatten: (s: any) => s, hairlineWidth: 1 },
     Easing: { linear: (n: number) => n, bezier: () => (n: number) => n },
-    AccessibilityInfo: {}, Alert: { alert: vi.fn() }, Linking: {}, StatusBar: {}, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+    AccessibilityInfo: {}, Alert: { alert: vi.fn() }, Linking: { openURL: vi.fn(async () => true) }, StatusBar: {}, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
     Dimensions: { get: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }), addEventListener: () => ({ remove() {} }) },
     useWindowDimensions: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }),
   };
 });
 vi.mock('lucide-react-native', () => ({
+  createLucideIcon: () => () => null,
   Mail: () => null, CalendarDays: () => null, Folder: () => null, ChartColumn: () => null, Info: () => null, Clock: () => null, MapPin: () => null, Coffee: () => null, Users: () => null, Star: () => null,
   Image: () => null, ImageOff: () => null, Database: () => null, FileArchive: () => null, FileAudio: () => null, FileChartColumn: () => null,
   FileCode: () => null, FileImage: () => null, FileSpreadsheet: () => null, FileText: () => null, FileVideo: () => null,
@@ -138,7 +145,11 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: () => ({}), useSessionPluginResource: () => ({ title: 'Art' }) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: vi.fn() }));
 const motion = vi.hoisted(() => ({ reduced: true }));
-vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => motion.reduced }));
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
+vi.mock('@/session/BlurBackdrop', () => ({ BlurBackdrop: () => null }));
+vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: () => null }));
+vi.mock('expo-glass-effect', () => ({ GlassView: () => null }));
+vi.mock('@/hooks/useReduceMotion', () => ({ getCachedReduceMotionEnabled: () => true, useReduceMotionEnabled: () => motion.reduced }));
 vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: () => [false, vi.fn()] }));
 vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showActionMenu: vi.fn(), usesNativePullDownMenu: () => false, usesSystemActionMenu: () => false }));
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
@@ -202,6 +213,7 @@ import { buildFilePayload, buildMediaPayload } from '@/session/messagePayload';
 import { ChatFilePathContext } from '@/session/chatFilePathContext';
 import { MessageLoadingImage } from '@/session/MessageLoadingImage';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
+import { BotGroupPressableMessage } from '@/session/BotGroupMessageGestures';
 import { MessageContentLongPressContext } from '@/session/messageContentLongPress';
 import { HorizontalSwipeClaimContext } from '@/session/horizontalSwipeClaim';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
@@ -344,6 +356,100 @@ it('lets resolved audio/webm MIME refine WebM file previews in modals and attach
   await act(async () => root!.render(page.renderDocument()));
   expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/page-voice.webm');
   expect(host.querySelector('[data-testid="nativeVideoPlayer"]')).toBeNull();
+});
+
+describe('chat image QR actions', () => {
+  afterEach(() => {
+    setMobileImageQrTestDeps(null);
+    clearImageQrScanCache();
+    qrSheet.onClosed = undefined;
+    vi.mocked(Linking.openURL).mockClear();
+    vi.mocked(setStringAsync).mockClear();
+  });
+
+  async function longPressImage(payloads: string[]) {
+    const scanUrl = vi.fn().mockResolvedValue(payloads);
+    setMobileImageQrTestDeps({ supported: () => true, scanUrl });
+    const openMenu = vi.fn();
+    host = document.createElement('div');
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(BotGroupPressableMessage, { onLongPress: openMenu, children:
+      createElement(AttachmentStrip, {
+        attachments: [{ kind: 'image', name: 'code.png', uri: thumbnailUrl, previewable: true }],
+        messageKey: 'qr-message', align: 'left', layout: buildMessageContentLayout({ screenWidth: 402 }),
+        usePreviewState: useState, onOpen: vi.fn(),
+      }),
+    })));
+    const find = (id: string) => host!.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const longPress = () => act(async () => {
+      find('message.mediaPreviewButton')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    });
+    expect(scanUrl).not.toHaveBeenCalled();
+    await longPress();
+    expect(scanUrl).toHaveBeenCalledWith(thumbnailUrl);
+    const finishDismissal = () => act(async () => {
+      expect(find('imageQr.actions.sheet')).toBeNull();
+      qrSheet.onClosed!();
+    });
+    return { find, longPress, openMenu, scanUrl, finishDismissal };
+  }
+
+  it.each([
+    ['https://cindy.app/welcome', 'open', 'cindy.app'],
+    ['weixin://dl/business/?t=xyz', 'openApp', 'weixin'],
+  ] as const)('opens and copies %s only after dismissing the action sheet', async (url, key, site) => {
+    const { find, longPress, openMenu, scanUrl, finishDismissal } = await longPressImage([url]);
+    expect(find('imageQr.actions.sheet')).not.toBeNull();
+    expect(find('imageQr.actions.open')?.textContent).toBe(i18n.t(`interaction.inputHandoff.qr.${key}`, { site }));
+    expect(find('imageQr.actions.copy')?.textContent).toBe(i18n.t('interaction.inputHandoff.qr.copyLink'));
+    act(() => find('imageQr.actions.open')!.click());
+    expect(Linking.openURL).not.toHaveBeenCalled();
+    await finishDismissal();
+    expect(Linking.openURL).toHaveBeenCalledWith(url);
+    await longPress();
+    act(() => find('imageQr.actions.copy')!.click());
+    expect(setStringAsync).not.toHaveBeenCalled();
+    await finishDismissal();
+    expect(setStringAsync).toHaveBeenCalledWith(url);
+    expect(scanUrl).toHaveBeenCalledTimes(1);
+    expect(openMenu).not.toHaveBeenCalled();
+  });
+
+  it.each(['plain text', 'javascript:alert(1)'])('only offers copying %s as text', async (text) => {
+    const { find, openMenu, finishDismissal } = await longPressImage([text]);
+    expect(find('imageQr.actions.open')).toBeNull();
+    expect(find('imageQr.actions.copy')?.textContent).toBe(i18n.t('interaction.inputHandoff.qr.copyText'));
+    act(() => find('imageQr.actions.copy')!.click());
+    await finishDismissal();
+    expect(setStringAsync).toHaveBeenCalledWith(text);
+    expect(Linking.openURL).not.toHaveBeenCalled();
+    expect(openMenu).not.toHaveBeenCalled();
+  });
+
+  it('dismisses an open code and rejects a pending action on account change', async () => {
+    const { find, longPress } = await longPressImage(['https://example.test/qr']);
+    try {
+      act(() => setMobileAuthOwner('next'));
+      expect(find('imageQr.actions.sheet')).toBeNull();
+      await longPress();
+      act(() => find('imageQr.actions.open')!.click());
+      const closed = qrSheet.onClosed!;
+      act(() => setMobileAuthOwner('other'));
+      await act(async () => closed());
+      expect(Linking.openURL).not.toHaveBeenCalled();
+    } finally {
+      act(() => setMobileAuthOwner(null));
+    }
+  });
+
+  it('falls back to the message long press menu on first and cached misses', async () => {
+    const { find, longPress, openMenu, scanUrl } = await longPressImage([]);
+    expect(openMenu).toHaveBeenCalledTimes(1);
+    await longPress();
+    expect(openMenu).toHaveBeenCalledTimes(2);
+    expect(scanUrl).toHaveBeenCalledTimes(1);
+    expect(find('imageQr.actions.sheet')).toBeNull();
+  });
 });
 
 describe('group image attachments outside LegendList (#5278)', () => {
@@ -516,6 +622,27 @@ describe('direct-server group image previews', () => {
     })));
     return host;
   };
+
+  it.each([true, false])('loads the original only on a long-pressed thumbnail miss (hit: %s)', async (hit) => {
+    const resolve = vi.fn(async (_id: string, _signal?: AbortSignal, options?: { thumbnail?: boolean }) =>
+      options?.thumbnail ? thumbnail : original);
+    const scanUrl = vi.fn(async (uri: string) => hit || uri === original.url ? ['https://example.test/qr'] : []);
+    setMobileImageQrTestDeps({ supported: () => true, scanUrl });
+    try {
+      const view = await renderServer(resolve, 'qr-' + hit);
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(scanUrl).not.toHaveBeenCalled();
+      await act(async () => {
+        view.querySelector('[data-testid="message.mediaPreviewButton"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      });
+      expect(scanUrl.mock.calls.map(([uri]) => uri)).toEqual(hit ? [thumbnail.url] : [thumbnail.url, original.url]);
+      expect(resolve).toHaveBeenCalledTimes(hit ? 1 : 2);
+      expect(view.querySelector('[data-testid="imageQr.actions.sheet"]')).not.toBeNull();
+    } finally {
+      setMobileImageQrTestDeps(null);
+      clearImageQrScanCache();
+    }
+  });
 
   it('replaces a thumbnail that fails to render with the original instead of leaving a broken preview', async () => {
     const resolveServerMedia = vi.fn(async (_id: string, _signal?: AbortSignal, options?: { thumbnail?: boolean }) => options?.thumbnail ? thumbnail : original);
@@ -904,7 +1031,15 @@ describe('group attachments the computer has not fetched yet', () => {
 
 vi.mock('expo-file-system', () => ({ File: class {} }));
 vi.mock('expo-sharing', () => ({ shareAsync: vi.fn() }));
-vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
+const qrSheet = vi.hoisted(() => ({ onClosed: undefined as SheetModalProps['onClosed'] }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
+vi.mock('@/session/SheetModal', () => ({
+  SheetModal: ({ visible, children, onClosed, backdropTestID }: SheetModalProps) => {
+    if (backdropTestID !== 'imageQr.actions.backdrop') return null;
+    qrSheet.onClosed = onClosed;
+    return visible ? children : null;
+  },
+}));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 

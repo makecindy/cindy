@@ -693,6 +693,14 @@ function ServerAttachments({
                     : undefined,
                 ),
               )}
+              resolveImageQrOriginal={run.attachments.some(item => previews[item.id]?.thumbnail)
+                ? async (index, signal) => {
+                    const item = run.attachments[index];
+                    if (!item?.url || !previews[item.id]?.thumbnail || localAttachmentIds.has(item.id)) return item?.url ?? null;
+                    const original = await resolveFile(item.id, signal);
+                    return (await localFile(item.id, original, signal)).url;
+                  }
+                : undefined}
               imageReloadKeys={run.attachments.map(
                 (item) => previewVersions[item.id] ?? 0,
               )}

@@ -284,6 +284,8 @@ export struct RoomConversation {
       if (row.role !== 'user') { this.quoted(row) }
       if (row.media?.length) {
         MessageAttachments({ row: row, room: true, sizes: this.sizes, linked: this.connected,
+          qrOwner: () => this.workspace!.imageQrOwner(),
+          loadOriginal: (file: MediaInfo) => this.workspace!.roomFile(row.id, file.id || file.path || ''),
           identify: !this.buddy.host, load: (f: MediaInfo, visible: () => boolean, refresh: boolean) => this.workspace!.roomThumbnail(row.id, f.id || f.path || '', visible, refresh),
           open: (f: MediaInfo, thumbnail: string) => this.preview(row, f, thumbnail) })
       }

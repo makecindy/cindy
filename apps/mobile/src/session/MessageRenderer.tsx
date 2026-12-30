@@ -49,6 +49,16 @@ import { RichContentRuntime } from './richContentRuntime';
 import { measuredMessageRowVisible, MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
+import { MessageContentLongPressContext } from './messageContentLongPress';
+import { useTriggerMessageLongPress } from './botGroupMessageGestureContext';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import type { ImageQrResolution } from '@cindy/maker-shared/image-qr-code';
+import { ImageQrActionSheet } from './ImageQrActionSheet';
+import {
+  isMobileImageQrScanAvailableSync,
+  peekCachedMobileImageQr,
+  scanMobileImageQr,
+} from './imageQrScanner';
 import { AudioAttachmentCard } from './AudioAttachmentCard';
 import { CompanionLearningFooter } from './CompanionLearningFooter';
 import { MemoryReadsFooter } from './MemoryReadsFooter';
@@ -9756,24 +9766,139 @@ function renderInline(
       }
       const size = mobileMarkdownInlineImageSize(inline);
       return (
-        <Text
+        <MarkdownDirectInlineImage
           key={`image:${index}:${inline.url}`}
+          inline={inline}
           onPress={onPress}
-          testID="message.markdownInlineImage"
-        >
-          <View style={size}>
-            <MessageLoadingImage
-              accessibilityLabel={inline.alt || i18n.t('message.renderer.imageFallbackTitle')}
-              contentFit="cover"
-              recyclingKey={inline.url}
-              source={{ uri: inline.url }}
-              style={[styles.markdownInlineImage, size]}
-            />
-          </View>
-        </Text>
+          size={size}
+          styles={styles}
+        />
       );
     }
   }
+}
+
+function useChatImageQrLongPress({
+  enabled,
+  candidates,
+  cacheIdentity,
+  diskCacheKey,
+  resolveOriginal,
+}: {
+  enabled: boolean;
+  candidates: readonly (string | null | undefined)[];
+  cacheIdentity?: string;
+  diskCacheKey?: string;
+  resolveOriginal?: (signal: AbortSignal) => Promise<string | null | undefined>;
+}) {
+  const triggerMessageLongPress = useTriggerMessageLongPress();
+  const fallbackLongPress = useContext(MessageContentLongPressContext) ?? triggerMessageLongPress ?? undefined;
+  const [detectedQr, setDetectedQr] = useState<ImageQrResolution | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const unsubscribe = subscribeMobileAuthOwner(() => {
+      abortRef.current?.abort();
+      setDetectedQr(null);
+      setSheetOpen(false);
+    });
+    return () => {
+      unsubscribe();
+      abortRef.current?.abort();
+    };
+  }, [enabled, cacheIdentity]);
+  const handleLongPress = useCallback(() => {
+    if (!enabled || !isMobileImageQrScanAvailableSync()) {
+      fallbackLongPress?.();
+      return;
+    }
+    const owner = getMobileAuthOwner();
+    if (owner.switching) return;
+    const accountScope = `${owner.accountKey}:${owner.generation}`;
+    const cached = peekCachedMobileImageQr({
+      candidates,
+      cacheIdentity,
+      diskCacheKey,
+      accountScope,
+    });
+    if (cached !== undefined) {
+      if (cached) {
+        setDetectedQr(cached);
+        setSheetOpen(true);
+      } else {
+        fallbackLongPress?.();
+      }
+      return;
+    }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    void scanMobileImageQr({
+      candidates,
+      cacheIdentity,
+      diskCacheKey,
+      accountScope,
+      signal: controller.signal,
+      resolveOriginal: resolveOriginal ? () => resolveOriginal(controller.signal) : undefined,
+    }).then((found) => {
+      if (controller.signal.aborted || !isMobileAuthOwnerCurrent(owner)) return;
+      if (found) {
+        setDetectedQr(found);
+        setSheetOpen(true);
+      } else {
+        fallbackLongPress?.();
+      }
+    });
+  }, [cacheIdentity, candidates, diskCacheKey, enabled, fallbackLongPress, resolveOriginal]);
+  const closeSheet = useCallback(() => setSheetOpen(false), []);
+  const sheet = detectedQr ? (
+    <ImageQrActionSheet
+      nativePresentation
+      qr={detectedQr}
+      visible={sheetOpen}
+      onClose={closeSheet}
+    />
+  ) : null;
+  return { onLongPress: enabled ? handleLongPress : fallbackLongPress, sheet };
+}
+
+function MarkdownDirectInlineImage({
+  inline,
+  onPress,
+  size,
+  styles,
+}: {
+  inline: Extract<MobileMarkdownInline, { type: 'image' }>;
+  onPress?: () => void;
+  size: { width: number; height: number };
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const qrLongPress = useChatImageQrLongPress({
+    enabled: true,
+    candidates: [inline.url],
+    cacheIdentity: inline.url,
+  });
+  return (
+    <>
+      <Text
+        onLongPress={qrLongPress.onLongPress}
+        onPress={onPress}
+        testID="message.markdownInlineImage"
+      >
+        <View style={size}>
+          <MessageLoadingImage
+            accessibilityLabel={inline.alt || i18n.t('message.renderer.imageFallbackTitle')}
+            contentFit="cover"
+            recyclingKey={inline.url}
+            source={{ uri: inline.url }}
+            style={[styles.markdownInlineImage, size]}
+          />
+        </View>
+      </Text>
+      {qrLongPress.sheet}
+    </>
+  );
 }
 
 function MarkdownSessionLinkSpan({
@@ -9846,6 +9971,7 @@ export function AttachmentStrip({
   onOpenFile,
   onOpenImage,
   onImageError,
+  resolveImageQrOriginal,
   imageReloadKeys,
   onResolveRemoteMedia,
   usePreviewState = useRecyclingState,
@@ -9861,6 +9987,7 @@ export function AttachmentStrip({
   onOpenFile?: (index: number) => void;
   onOpenImage?: (index: number) => void;
   onImageError?: (index: number) => void;
+  resolveImageQrOriginal?: (index: number, signal: AbortSignal) => Promise<string | null>;
   imageReloadKeys?: readonly number[];
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
   usePreviewState?: MediaPreviewStateHook;
@@ -9889,6 +10016,7 @@ export function AttachmentStrip({
         : onOpen ? () => onOpen(buildAttachmentPayload(applySentAttachmentThumbOverlay(item))) : undefined}
       onResolveRemoteMedia={onResolveRemoteMedia}
       onImageError={onImageError ? () => onImageError(index) : undefined}
+      resolveImageQrOriginal={resolveImageQrOriginal ? (signal) => resolveImageQrOriginal(index, signal) : undefined}
       variant="attachment"
       tileHeight={tileHeight}
       usePreviewState={usePreviewState}
@@ -10104,6 +10232,7 @@ function MediaPreview({
   insetAudio,
   onResolveRemoteMedia,
   onImageError,
+  resolveImageQrOriginal,
   variant = 'card',
   presentationOnly = false,
   localPreview,
@@ -10119,6 +10248,7 @@ function MediaPreview({
   insetAudio?: boolean;
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
   onImageError?: () => void;
+  resolveImageQrOriginal?: (signal: AbortSignal) => Promise<string | null>;
   variant?: 'card' | 'attachment';
   presentationOnly?: boolean;
   localPreview?: SentMessageImagePreview;
@@ -10219,6 +10349,30 @@ function MediaPreview({
     ? t(mediaLoadFailureKey(resolveState.status === 'error' ? resolveState.error : undefined, 'thumbnail'))
     : preview.detail;
   const thumbUri = phase.kind === 'direct' ? media.url : phase.kind === 'resolved' ? phase.uri : null;
+  const qrCandidates = useMemo(
+    () => [localPreview?.uri, localUri, thumbUri, media.previewable ? media.url : null],
+    [localPreview?.uri, localUri, media.previewable, media.url, thumbUri],
+  );
+  const resolveQrOriginal = useMemo(
+    () =>
+      onResolveRemoteMedia && media.kind === 'image' && !presentationOnly
+        ? async (sig?: AbortSignal) => {
+            const resolved = await onResolveRemoteMedia(
+              { kind: 'image', url: media.url, previewable: media.previewable },
+              { front: true, signal: sig },
+            );
+            return resolved.previewable ? resolved.url : null;
+          }
+        : undefined,
+    [media.kind, media.previewable, media.url, onResolveRemoteMedia, presentationOnly],
+  );
+  const imageQr = useChatImageQrLongPress({
+    enabled: media.kind === 'image' && !presentationOnly && !thumbnail,
+    candidates: qrCandidates,
+    cacheIdentity: media.cacheKey ?? media.url,
+    diskCacheKey: media.cacheKey,
+    resolveOriginal: resolveImageQrOriginal ?? resolveQrOriginal,
+  });
 
   const handleImageError = useCallback(() => {
     if (media.previewable) {
@@ -10295,15 +10449,18 @@ function MediaPreview({
 
   if (localUri) {
     return (
-      <MessageContentOpenButton presentationOnly={presentationOnly}
-        accessibilityLabel={`${preview.actionLabel} ${preview.title}`} onPress={onOpen}
-        style={styles.attachmentImageWrap} testID="message.mediaPreviewButton">
-        <PendingAttachmentImage key={localPreview?.uri ?? localUri} layout={layout} tileHeight={tileHeight}
-          uri={localUri} sourceUri={localPreview?.uri ?? localUri}
-          usePreviewState={usePreviewState}
-          onSize={setIntrinsicSize}
-          onError={() => setFailedLocalUris((failed) => failed.includes(localUri) ? failed : [...failed, localUri])} />
-      </MessageContentOpenButton>
+      <>
+        <MessageContentOpenButton presentationOnly={presentationOnly}
+          accessibilityLabel={`${preview.actionLabel} ${preview.title}`} onPress={onOpen} onLongPress={imageQr.onLongPress}
+          style={styles.attachmentImageWrap} testID="message.mediaPreviewButton">
+          <PendingAttachmentImage key={localPreview?.uri ?? localUri} layout={layout} tileHeight={tileHeight}
+            uri={localUri} sourceUri={localPreview?.uri ?? localUri}
+            usePreviewState={usePreviewState}
+            onSize={setIntrinsicSize}
+            onError={() => setFailedLocalUris((failed) => failed.includes(localUri) ? failed : [...failed, localUri])} />
+        </MessageContentOpenButton>
+        {imageQr.sheet}
+      </>
     );
   }
 
@@ -10315,38 +10472,42 @@ function MediaPreview({
       layout.attachmentImageMaxHeight,
     );
     return (
-      <MessageContentOpenButton
-        presentationOnly={presentationOnly}
-        accessibilityLabel={`${preview.actionLabel} ${preview.title}`}
-        onPress={onOpen}
-        style={styles.attachmentImageWrap}
-        testID="message.mediaPreviewButton"
-      >
-        <AttachmentImageFrame tile={tile}>
-          {phase.kind === 'fallback' ? (
-            <View
-              style={[styles.attachmentImagePending, styles.attachmentImageFallback, displaySize]}
-              testID="message.mediaThumbFallback"
-            >
-              <Text style={styles.mediaKind}>{preview.meta[0] ?? payloadMediaKindLabel(media.kind)}</Text>
-              <Text style={styles.mediaHint} numberOfLines={2}>{fallbackDetail}</Text>
-            </View>
-          ) : thumbUri ? (
-            <MessageLoadingImage
-              contentFit={tile?.contentFit ?? (frames ? 'scale-down' : 'contain')}
-              contentPosition={tile?.contentPosition}
-              recyclingKey={media.cacheKey ?? thumbUri}
-              source={media.cacheKey ? { uri: thumbUri, cacheKey: media.cacheKey } : { uri: thumbUri }}
-              onLoad={handleImageLoad}
-              onError={handleImageError}
-              squareCorners={!!tile}
-              style={tile?.image ?? displaySize}
-            />
-          ) : (
-            <MessageImagePlaceholder style={displaySize} />
-          )}
-        </AttachmentImageFrame>
-      </MessageContentOpenButton>
+      <>
+        <MessageContentOpenButton
+          presentationOnly={presentationOnly}
+          accessibilityLabel={`${preview.actionLabel} ${preview.title}`}
+          onPress={onOpen}
+          onLongPress={imageQr.onLongPress}
+          style={styles.attachmentImageWrap}
+          testID="message.mediaPreviewButton"
+        >
+          <AttachmentImageFrame tile={tile}>
+            {phase.kind === 'fallback' ? (
+              <View
+                style={[styles.attachmentImagePending, styles.attachmentImageFallback, displaySize]}
+                testID="message.mediaThumbFallback"
+              >
+                <Text style={styles.mediaKind}>{preview.meta[0] ?? payloadMediaKindLabel(media.kind)}</Text>
+                <Text style={styles.mediaHint} numberOfLines={2}>{fallbackDetail}</Text>
+              </View>
+            ) : thumbUri ? (
+              <MessageLoadingImage
+                contentFit={tile?.contentFit ?? (frames ? 'scale-down' : 'contain')}
+                contentPosition={tile?.contentPosition}
+                recyclingKey={media.cacheKey ?? thumbUri}
+                source={media.cacheKey ? { uri: thumbUri, cacheKey: media.cacheKey } : { uri: thumbUri }}
+                onLoad={handleImageLoad}
+                onError={handleImageError}
+                squareCorners={!!tile}
+                style={tile?.image ?? displaySize}
+              />
+            ) : (
+              <MessageImagePlaceholder style={displaySize} />
+            )}
+          </AttachmentImageFrame>
+        </MessageContentOpenButton>
+        {imageQr.sheet}
+      </>
     );
   }
 
@@ -10355,36 +10516,40 @@ function MediaPreview({
     const uri = thumbUri;
     const frameSize = { height: layout.imagePreviewHeight, width: layout.imagePreviewWidth };
     return (
-      <MessageContentOpenButton
-      presentationOnly={presentationOnly}
-        accessibilityLabel={`${preview.actionLabel} ${preview.title}`}
-        onPress={onOpen}
-        style={[
-          styles.imagePreviewWrap,
-          { width: layout.imagePreviewWidth },
-        ]}
-        testID="message.mediaPreviewButton"
-      >
-        {uri ? (
-          <MessageLoadingImage
-            contentFit="cover"
-            recyclingKey={media.cacheKey ?? uri}
-            source={media.cacheKey ? { uri, cacheKey: media.cacheKey } : { uri }}
-            onError={handleImageError}
-            style={[styles.imagePreview, frameSize]}
-          />
-        ) : phase.kind === 'resolving' ? (
-          <MessageImagePlaceholder style={[styles.imagePreview, frameSize]} />
-        ) : (
-          <View
-            style={[styles.imagePreview, styles.imagePreviewFallback, frameSize]}
-            testID="message.mediaThumbFallback"
-          >
-            <Text style={styles.mediaKind}>{preview.meta[0] ?? payloadMediaKindLabel(media.kind)}</Text>
-            <Text style={styles.mediaHint} numberOfLines={2}>{fallbackDetail}</Text>
-          </View>
-        )}
-      </MessageContentOpenButton>
+      <>
+        <MessageContentOpenButton
+          presentationOnly={presentationOnly}
+          accessibilityLabel={`${preview.actionLabel} ${preview.title}`}
+          onPress={onOpen}
+          onLongPress={imageQr.onLongPress}
+          style={[
+            styles.imagePreviewWrap,
+            { width: layout.imagePreviewWidth },
+          ]}
+          testID="message.mediaPreviewButton"
+        >
+          {uri ? (
+            <MessageLoadingImage
+              contentFit="cover"
+              recyclingKey={media.cacheKey ?? uri}
+              source={media.cacheKey ? { uri, cacheKey: media.cacheKey } : { uri }}
+              onError={handleImageError}
+              style={[styles.imagePreview, frameSize]}
+            />
+          ) : phase.kind === 'resolving' ? (
+            <MessageImagePlaceholder style={[styles.imagePreview, frameSize]} />
+          ) : (
+            <View
+              style={[styles.imagePreview, styles.imagePreviewFallback, frameSize]}
+              testID="message.mediaThumbFallback"
+            >
+              <Text style={styles.mediaKind}>{preview.meta[0] ?? payloadMediaKindLabel(media.kind)}</Text>
+              <Text style={styles.mediaHint} numberOfLines={2}>{fallbackDetail}</Text>
+            </View>
+          )}
+        </MessageContentOpenButton>
+        {imageQr.sheet}
+      </>
     );
   }
 

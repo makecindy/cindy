@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { DeviceLinkError } from '@cindy/device-link';
 import { act, type ReactNode } from "react";
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { clearImageQrScanCache, setMobileImageQrTestDeps } from '@/session/imageQrScanner';
 import { Platform } from 'react-native';
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,6 +52,8 @@ const runtime = vi.hoisted(() => ({
   insets: { top: 40, bottom: 20, left: 0, right: 0 },
   gesture: null as GestureNode | null,
   alerts: [] as Array<[string, string, Array<{ text: string; style?: string; onPress?: () => void }>]>,
+  openURL: vi.fn(async () => true),
+  setStringAsync: vi.fn(async () => true),
   savePreviewImage: vi.fn(),
   scrollToOffset: vi.fn(),
   renderPageIndex: 0,
@@ -67,9 +71,13 @@ vi.mock('@/platform/chrome', () => ({
 }));
 vi.mock('@/session/savePreviewImage', () => ({ savePreviewImage: runtime.savePreviewImage }));
 vi.mock("@/session/SheetModal", () => ({
-  SheetModal: ({ visible, children }: any) => (visible ? children : null),
+  SheetModal: (props: import('@/session/SheetModal').SheetModalProps) => {
+    if (props.backdropTestID) runtime.nodes.set(props.backdropTestID, props);
+    return props.visible ? props.children : null;
+  },
 }));
 
+vi.mock('expo-clipboard', () => ({ setStringAsync: runtime.setStringAsync }));
 vi.mock("expo-router", () => ({
   useNavigation: () => ({ setOptions: () => undefined }),
 }));
@@ -85,6 +93,8 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => runtime.insets,
 }));
 vi.mock("lucide-react-native", () => ({
+  Copy: () => null,
+  ExternalLink: () => null,
   Download: () => null,
   MessageSquarePlus: () => null,
   Pen: () => null,
@@ -120,6 +130,8 @@ vi.mock("react-native", async () => {
     Text: view("Text"),
     ActivityIndicator: view("ActivityIndicator"),
     StatusBar: () => null,
+    Linking: { openURL: runtime.openURL },
+    ToastAndroid: { SHORT: 0, show: vi.fn() },
     Alert: { alert: (...args: any[]) => runtime.alerts.push(args as any) },
     Image: view("Image"),
     Platform: { get OS() { return "android"; } },
@@ -190,6 +202,7 @@ vi.mock("@/platform/gestureHandler", async () => {
       return children;
     },
     Gesture: {
+      LongPress: () => make("LongPress"),
       Pan: () => make("Pan"),
       Pinch: () => make("Pinch"),
       Tap: () => make("Tap"),
@@ -1618,6 +1631,140 @@ function visual() {
 const press = (id: string) =>
   act(() => runtime.nodes.get(id).onPress({ stopPropagation: vi.fn() }));
 const doubleTapAtCorner = () => fire(doubleTap(), "onEnd", { x: 330, y: 650 });
+
+describe('lightbox image QR actions', () => {
+  afterEach(() => {
+    setMobileImageQrTestDeps(null);
+    clearImageQrScanCache();
+    runtime.openURL.mockClear();
+    runtime.setStringAsync.mockClear();
+  });
+
+  it('retries after the remote original was temporarily unavailable', async () => {
+    const url = 'image.png';
+    const image = { key: 'opaque', title: url, url, payload: { kind: 'media', media: { kind: 'image', url, previewable: false } } } as ImageLightboxProps['images'][number];
+    const resolve = vi.fn().mockRejectedValue(new Error('offline'));
+    const scanUrl = vi.fn().mockResolvedValue(['https://example.test/scanned']);
+    setMobileImageQrTestDeps({ supported: () => true, scanUrl });
+    await act(async () => { mount({ images: [image], initialUrl: url, onResolveRemoteMedia: resolve, resolveOpaqueSource: true }); });
+    const longPress = () => act(async () => gestures().find(g => g.kind === 'LongPress')!.handlers.onStart());
+    await longPress();
+    expect(isMounted('imageQr.actions.sheet')).toBe(false);
+    resolve.mockResolvedValue({ url: 'file:///original', previewable: true, mimeType: 'image/png' });
+    await longPress();
+    expect(scanUrl).toHaveBeenCalledWith('file:///original');
+    expect(isMounted('imageQr.actions.sheet')).toBe(true);
+  });
+
+  it('does not treat a preview miss as final while waiting for the original image', async () => {
+    const url = 'https://example.test/full.png';
+    const previewUri = 'file:///thumbnail';
+    const image = {
+      key: 'pending', title: 'image', url, previewUri,
+      payload: { kind: 'media', media: { kind: 'image', url, previewable: false } },
+    } as ImageLightboxProps['images'][number];
+    const scanUrl = vi.fn().mockResolvedValueOnce([]).mockResolvedValue(['https://example.test/scanned']);
+    setMobileImageQrTestDeps({ supported: () => true, scanUrl, getDiskCachePath: async () => null });
+    const { props, render } = mount({ images: [image], initialUrl: url });
+    const longPress = () => act(async () => gestures().find(g => g.kind === 'LongPress')!.handlers.onStart());
+    await longPress();
+    expect(scanUrl).toHaveBeenCalledWith(previewUri);
+    expect(isMounted('imageQr.actions.sheet')).toBe(false);
+    props.images = [{ ...image, payload: { kind: 'media', media: { kind: 'image', url, previewable: true } } } as ImageLightboxProps['images'][number]];
+    render();
+    await longPress();
+    expect(scanUrl).toHaveBeenLastCalledWith(url);
+    expect(isMounted('imageQr.actions.sheet')).toBe(true);
+  });
+
+  it('closes the previous sheet and reads the replacement image in the same gallery slot', async () => {
+    const image = (url: string) => ({
+      key: 'same-slot', title: 'image', url,
+      payload: { kind: 'media', media: { kind: 'image', url, previewable: true } },
+    } as ImageLightboxProps['images'][number]);
+    const first = image('file:///cache/a.png');
+    const second = image('file:///cache/b.png');
+    const scanUrl = vi.fn().mockResolvedValueOnce(['https://first.test']).mockResolvedValueOnce(['https://second.test']);
+    setMobileImageQrTestDeps({ supported: () => true, scanUrl });
+    const { props, render } = mount({ images: [first], initialUrl: first.url });
+    const longPress = () => act(async () => gestures().find(g => g.kind === 'LongPress')!.handlers.onStart());
+    await longPress();
+    expect(isMounted('imageQr.actions.sheet')).toBe(true);
+    props.images = [second];
+    render();
+    expect(isMounted('imageQr.actions.sheet')).toBe(false);
+    await longPress();
+    press('imageQr.actions.open');
+    await act(async () => runtime.nodes.get('imageQr.actions.backdrop').onClosed());
+    expect(runtime.openURL).toHaveBeenCalledExactlyOnceWith('https://second.test');
+    expect(scanUrl.mock.calls).toEqual([[first.url], [second.url]]);
+  });
+
+  it('ignores a pending scan when the preview changes within one opaque gallery slot', async () => {
+    const url = 'screenshot:123.png';
+    const image = (previewUri: string) => ({
+      key: 'same-slot', title: url, url, previewUri,
+      payload: { kind: 'media', media: { kind: 'image', url, previewable: false } },
+    } as ImageLightboxProps['images'][number]);
+    const pending = Promise.withResolvers<string[]>();
+    const scanUrl = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(['new code']);
+    setMobileImageQrTestDeps({ supported: () => true, scanUrl });
+    const { props, render } = mount({ images: [image('file:///a')], initialUrl: url, resolveOpaqueSource: true });
+    const longPress = () => act(async () => gestures().find(g => g.kind === 'LongPress')!.handlers.onStart());
+    await longPress();
+    props.images = [image('file:///b')];
+    render();
+    await act(async () => pending.resolve(['old code']));
+    expect(isMounted('imageQr.actions.sheet')).toBe(false);
+    await longPress();
+    expect(isMounted('imageQr.actions.sheet')).toBe(true);
+    expect(scanUrl.mock.calls).toEqual([['file:///a'], ['file:///b']]);
+  });
+
+  it('clears the menu and ignores late scans across account switches', async () => {
+    const pending = Promise.withResolvers<string[]>();
+    const scanUrl = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(['new code']);
+    setMobileImageQrTestDeps({ supported: () => true, scanUrl });
+    mount();
+    const longPress = () => act(async () => gestures().find(g => g.kind === 'LongPress')!.handlers.onStart());
+    try {
+      await longPress();
+      act(() => setMobileAuthOwner('next'));
+      await act(async () => pending.resolve(['https://example.test/stale']));
+      expect(isMounted('imageQr.actions.sheet')).toBe(false);
+      await longPress();
+      expect(isMounted('imageQr.actions.sheet')).toBe(true);
+      act(() => setMobileAuthOwner('last'));
+      expect(isMounted('imageQr.actions.sheet')).toBe(false);
+      await longPress();
+      expect(scanUrl).toHaveBeenCalledTimes(3);
+    } finally {
+      act(() => setMobileAuthOwner(null));
+    }
+  });
+
+  it.each(['open', 'copy'])('waits for sheet dismissal to %s a web QR link after long press', async (action) => {
+    const url = 'https://cindy.app/welcome';
+    const scanUrl = vi.fn().mockResolvedValue([url]);
+    setMobileImageQrTestDeps({ supported: () => true, scanUrl });
+    const { props } = mount();
+    expect(scanUrl).not.toHaveBeenCalled();
+    const longPress = gestures().find((gesture) => gesture.kind === 'LongPress')!;
+    expect(longPress.options.enabled).toBe(true);
+    await act(async () => longPress.handlers.onStart());
+    expect(scanUrl).toHaveBeenCalledWith(props.initialUrl);
+    expect(isMounted('imageQr.actions.sheet')).toBe(true);
+    expect(isMounted('imageQr.actions.open')).toBe(true);
+    expect(isMounted('imageQr.actions.copy')).toBe(true);
+    press(`imageQr.actions.${action}`);
+    expect(isMounted('imageQr.actions.sheet')).toBe(false);
+    expect(runtime.openURL).not.toHaveBeenCalled();
+    expect(runtime.setStringAsync).not.toHaveBeenCalled();
+    await act(async () => runtime.nodes.get('imageQr.actions.backdrop').onClosed());
+    expect(action === 'open' ? runtime.openURL : runtime.setStringAsync).toHaveBeenCalledWith(url);
+    expect(action === 'open' ? runtime.setStringAsync : runtime.openURL).not.toHaveBeenCalled();
+  });
+});
 
 describe("image viewer gesture lifecycle", () => {
   it.each(["before", "after"])(

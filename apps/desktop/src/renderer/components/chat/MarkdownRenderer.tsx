@@ -155,6 +155,7 @@ import { ImageLightbox } from './ImageLightbox';
 import { MediaSidebarAction } from './MediaSidebarAction';
 import { splitQuestionReferences } from '@cindy/maker-shared/interaction';
 import { useImageClipboard } from './useImageClipboard';
+import { ImageQrMenuItems, useImageContextMenu } from './ImageQrMenuItems';
 import { ImageHoverPreview } from './ImageHoverPreview';
 import { ImageMissingPlaceholder } from './ImageMissingPlaceholder';
 import { ChatVideoView } from './ChatVideoView';
@@ -777,7 +778,7 @@ function LightboxImage({
   const onError = isRemoteSrc ? remoteRetry.onLoadError : localFailure.onError;
   const canRetry = isRemoteSrc ? (!streaming && remoteRetry.errored) : localFailure.canRetry;
   const retry = isRemoteSrc ? remoteRetry.retry : localFailure.retry;
-  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const { menuPos, openMenu, closeMenu } = useImageContextMenu(src ?? '');
 
   const { canCopy, canReveal: canRevealInFolder, copyImage, revealImage } = useImageClipboard(src ?? '');
   const showMenu = canCopy || canRevealInFolder;
@@ -808,12 +809,12 @@ function LightboxImage({
   const zoomLabel = alt || t('chat.media.clickToZoom');
 
   async function handleRevealInFolder(): Promise<void> {
-    setMenuPos(null);
+    closeMenu();
     await revealImage();
   }
 
   async function handleCopyImage(): Promise<void> {
-    setMenuPos(null);
+    closeMenu();
     await copyImage();
   }
 
@@ -838,10 +839,7 @@ function LightboxImage({
           if (src) onZoom(src);
         }}
         onContextMenu={(e) => {
-          if (!showMenu) return;
-          e.preventDefault();
-          e.stopPropagation();
-          setMenuPos({ x: e.clientX, y: e.clientY });
+          if (src) void openMenu(e, showMenu);
         }}
       >
         <ChatLoadingImage
@@ -856,17 +854,17 @@ function LightboxImage({
           {...props}
         />
       </button>
-      {showMenu ? (
+      {src && (showMenu || menuPos) ? (
         <DropdownMenu
           open={menuPos !== null}
           onOpenChange={(open) => {
-            if (!open) setMenuPos(null);
+            if (!open) closeMenu();
           }}
         >
           <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
-            {src && <DownloadImageMenuItem src={src} />}
-            {src && <MediaSidebarAction menuItem kind="image" src={src} filename={alt} sessionId={sessionId} />}
+            {showMenu && <DownloadImageMenuItem src={src} />}
+            {showMenu && <MediaSidebarAction menuItem kind="image" src={src} filename={alt} sessionId={sessionId} />}
             {canCopy && (
               <DropdownMenuItem onClick={handleCopyImage}>
                 <Copy className="mr-2 h-4 w-4" />
@@ -879,6 +877,7 @@ function LightboxImage({
                 {t('chat.media.revealImage')}
               </DropdownMenuItem>
             )}
+            {menuPos?.qr && <ImageQrMenuItems qr={menuPos.qr} />}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}

@@ -7,6 +7,9 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useTriggerMessageLongPress } from '@/session/botGroupMessageGestureContext';
+import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { MessageContentLongPressContext } from '@/session/messageContentLongPress';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { MessageListItemInViewportContext } from '@/session/messageListVisibility';
 import { MessageHistoryPositioning, useMessageHistoryPositioning } from '@/session/messageHistoryActivity';
@@ -31,7 +34,7 @@ vi.mock('@/theme', () => ({ motionDuration: { fast: 120 }, radius: { container: 
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const names = new Set(['PendingAttachmentImage', 'MediaPreview', 'rememberAttachmentIntrinsicSize', 'AttachmentStrip']);
+const names = new Set(['useChatImageQrLongPress', 'PendingAttachmentImage', 'MediaPreview', 'rememberAttachmentIntrinsicSize', 'AttachmentStrip']);
 const pendingSource = ts.createSourceFile('pending.tsx', readFileSync(resolve(process.cwd(), 'src/session/PendingSendBubble.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const hookCode = pendingSource.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'useThumbCellUri')!.getText(pendingSource);
 const componentCode = source.statements.filter((node) => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? '')).map((node) => node.getText(source).replace(/^export /, '')).join('\n') + '\n' + hookCode;
@@ -60,6 +63,7 @@ function fixture(historyFrames: Map<string, unknown> | null = null) {
     useThemedStyles: () => ({}), makeStyles: () => ({}),
     useRecyclingState: React.useState, useState: React.useState, useLayoutEffect: React.useLayoutEffect,
     useEffect: React.useEffect, useRef: React.useRef, useCallback: React.useCallback,
+    useMemo: React.useMemo, MessageContentLongPressContext, useTriggerMessageLongPress, subscribeMobileAuthOwner,
     useContext: React.useContext, MessageHeavyContentVisibilityContext: React.createContext(true),
     MessageListItemInViewportContext, useMessageHistoryPositioning,
     HistoryImageFramesContext: React.createContext(historyFrames),

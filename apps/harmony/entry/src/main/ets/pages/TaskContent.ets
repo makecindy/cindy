@@ -337,6 +337,8 @@ export struct HistoryMessage {
   private lastItemId: string = '';
   openLink: (url: string) => void = () => {};
   sizes?: AttachmentSizes;
+  qrOwner: () => string = () => '';
+  loadOriginal?: (file: MediaInfo) => Promise<MediaInfo | undefined>;
   loadImage: (file: MediaInfo, visible: () => boolean, refresh: boolean) => Promise<string> = async () => '';
   preview: (file: MediaInfo, thumbnail: string) => void = () => {};
 
@@ -369,7 +371,8 @@ export struct HistoryMessage {
   @Builder
   media() {
     if (this.item.media?.length) {
-      MessageAttachments({ row: this.item, linked: this.linked, sizes: this.sizes, load: this.loadImage, open: this.preview })
+      MessageAttachments({ row: this.item, linked: this.linked, sizes: this.sizes, load: this.loadImage,
+        loadOriginal: this.loadOriginal, qrOwner: this.qrOwner, open: this.preview })
     }
   }
 
@@ -510,7 +513,8 @@ export struct HistoryMessage {
         this.media()
         if (this.item.messageText || !this.item.media?.length) {
           MessageBody({ value: this.item.messageText ?? this.item.title, cards:this.cards,messageKey:this.item.clientId || this.item.id,
-            files: this.files, openLink: this.openLink, linked:this.linked, images:{load:this.loadImage, open:this.preview} })
+            files: this.files, openLink: this.openLink, linked:this.linked, images:{load:this.loadImage, open:this.preview,
+              qrOwner:this.qrOwner, loadOriginal:this.loadOriginal} })
         }
       }.alignItems(HorizontalAlign.Start).width('100%')
     } else if (this.item.role === 'error') {

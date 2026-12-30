@@ -278,6 +278,7 @@ export class Workspace {
   addFile(kind: string, prepared?: PreparedPicture): Promise<boolean | undefined>;
   cachedThumbnail(path: string): string;
   thumbnail(file: MediaInfo, visible: () => boolean, refresh?: boolean): Promise<string>;
+  imageQrOwner(): string;
   localPreview(id: string): string;
   previewMedia(path: string, preferInline?: boolean): Promise<TaskMediaSource>;
   previewUrl(path: string, preferInline?: boolean): Promise<string>;

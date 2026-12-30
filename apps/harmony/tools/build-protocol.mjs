@@ -56,7 +56,8 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de',
     JSON.parse(readFileSync(resolve(directory, 'providerShare.json'), 'utf8')).manage.link;
   const providerShare = { manage: { link: { unusedTitle, revoke, revoked, createdAt, expired, expiresIn, expiresInHours, expiresInHoursMinutes } } };
   const giftCard = JSON.parse(readFileSync(resolve(directory, 'giftCard.json'), 'utf8'));
-  managementMessages[locale] = { providerShare, copy: message.svg.copy, clearLocalLogs: settings.localLogs.clear, muteNotifications, unmuteNotifications, muteNotificationsHint, mutedBadge, status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
+  const qr = JSON.parse(readFileSync(resolve(directory, 'interaction.json'), 'utf8')).inputHandoff.qr;
+  managementMessages[locale] = { providerShare, qr, copy: message.svg.copy, clearLocalLogs: settings.localLogs.clear, muteNotifications, unmuteNotifications, muteNotificationsHint, mutedBadge, status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
     mcp: connectionSettings.mcp, voice: connectionSettings.voice, callSettings: message.voiceCall.settings, relay,
@@ -175,6 +176,7 @@ const bundle = await build({
       export { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY } from './apps/mobile/src/i18n/agentActionVerbKeys.ts';
       export { agentActionRow as englishTool } from './apps/mobile/src/i18n/locales/en/chat.json';
       export { normalizeAnnotationPoint, shouldAppendAnnotationPoint, drawAnnotationStrokes, summarizeAnnotationRegions, ANNOTATION_STROKE_COLOR } from './packages/maker-shared/src/imageAnnotation.ts';
+      export { resolveImageQrCode, selectFirstValidImageQrCode } from './packages/maker-shared/src/imageQrCode.ts';
       export { splitRichAnswer, RichAnswerStream, RichInteractionMemory, RichSubmissionController, richResolvedValues, richLabel, richAction, richSendText, richOptions, richRange, richChart, richLinePlot, richVector, richMediaSource, richTableColumns, richTableRows, richDisplay, richSafeUrl, richOpenTarget, richRepeat, richRepeatScope, richCallPreview, richCallOptions, RichCallController, RICH_ANSWER_CALL_CHANNEL, richMarkTools, richMarks, richMarksValue, richNextMarkId } from './packages/maker-shared/src/richAnswer.ts';
       export { groupWorkRuns, isDeliveryProseText, isSteerUserRow, formatDuration } from './packages/maker-shared/src/messageRender.ts';
       export { findMessageTodoInsertions, isAgentPlanToolName, isPlanUserBoundary, applyCodexPlanSnapshotOnDone } from './packages/maker-shared/src/messageRender.ts';

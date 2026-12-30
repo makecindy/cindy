@@ -25,6 +25,7 @@ export struct AnswerImage {
           ForEach([this.node.imageFile], (source: AnswerImageFile) => {
             MessageAttachment({ file: this.file(source), linked: this.linked,
               answerFrame: answerImageFrame(this.screenWidth, this.columnWidth, this.node.imageStyle),
+              qrOwner: this.actions!.qrOwner, loadOriginal: this.actions!.loadOriginal,
               load: this.actions!.load, open: this.actions!.open })
           }, (source: AnswerImageFile) => source.path)
         }

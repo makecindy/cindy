@@ -24,6 +24,7 @@ import { ImageLightbox } from './ImageLightbox';
 import { MediaSidebarAction } from './MediaSidebarAction';
 import type { GalleryOccurrence } from './ImageGalleryContext';
 import { useImageClipboard } from './useImageClipboard';
+import { ImageQrMenuItems, useImageContextMenu } from './ImageQrMenuItems';
 import { ModelLightbox } from './ModelLightbox';
 import { ImageMissingPlaceholder } from './ImageMissingPlaceholder';
 import { ChatLoadingImage } from './ChatLoadingImage';
@@ -148,7 +149,7 @@ export function ChatImageView({
   }
   const loadable = isLoadableImageSource(displaySrc);
   const imageStatus = !loadable ? 'unavailable' : remote ? (errored ? 'unavailable' : null) : localFailure.status;
-  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const { menuPos, openMenu, closeMenu } = useImageContextMenu(modelFile ? '' : displaySrc, displaySrc);
   const [modelPending, setModelPending] = useState<'open' | 'reveal' | null>(null);
 
   const { canCopy, canReveal: canRevealInFolder, copyImage, revealImage } = useImageClipboard(displaySrc, resolveImage);
@@ -187,12 +188,12 @@ export function ChatImageView({
   const showMenu = modelFile !== undefined || canCopy || canRevealInFolder;
 
   async function handleCopyImage(): Promise<void> {
-    setMenuPos(null);
+    closeMenu();
     await copyImage();
   }
 
   async function handleRevealInFolder(): Promise<void> {
-    setMenuPos(null);
+    closeMenu();
     await revealImage();
   }
 
@@ -217,7 +218,7 @@ export function ChatImageView({
       );
     } finally {
       setModelPending(null);
-      setMenuPos(null);
+      closeMenu();
     }
   }
 
@@ -275,12 +276,7 @@ export function ChatImageView({
               void resolveImage().then(resolved => setLightboxOpen({ kind: next, src: resolved }), () => undefined);
             } else setLightboxOpen({ kind: next });
           }}
-          onContextMenu={(e) => {
-            if (!showMenu) return;
-            e.preventDefault();
-            e.stopPropagation();
-            setMenuPos({ x: e.clientX, y: e.clientY });
-          }}
+          onContextMenu={(e) => void openMenu(e, showMenu, resolveImage)}
           onError={remote ? onLoadError : () => {
             localFailure.onError();
             if (!recoverImage || recoveryAttempted.current) return;
@@ -303,24 +299,24 @@ export function ChatImageView({
           </span>
         )}
       </span>
-      {showMenu ? (
+      {(showMenu || menuPos) && (
         <DropdownMenu
           open={menuPos !== null}
           onOpenChange={(open) => {
             if (!open && modelPending) return;
-            if (!open) setMenuPos(null);
+            if (!open) closeMenu();
           }}
         >
           <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
-            <DownloadImageMenuItem src={displaySrc} resolveSrc={resolveImage} />
+            {showMenu && <DownloadImageMenuItem src={displaySrc} resolveSrc={resolveImage} />}
             {modelFile ? (
               <>
                 {opensModelViewer(modelFile) &&
                   (previewPreference === 'sidebar' ? (
                     <DropdownMenuItem
                       onSelect={() => {
-                        setMenuPos(null);
+                        closeMenu();
                         setLightboxOpen({ kind: 'model', forceModal: true });
                       }}
                     >
@@ -361,10 +357,10 @@ export function ChatImageView({
               </>
             ) : (
               <>
-                {previewPreference === 'sidebar' ? (
+                {showMenu && (previewPreference === 'sidebar' ? (
                   <DropdownMenuItem
                     onSelect={() => {
-                      setMenuPos(null);
+                      closeMenu();
                       if (resolveImage) {
                         void resolveImage().then(
                           (resolved) => setLightboxOpen({ kind: 'image', src: resolved, forceModal: true }),
@@ -378,7 +374,7 @@ export function ChatImageView({
                   </DropdownMenuItem>
                 ) : (
                   <MediaSidebarAction menuItem kind="image" src={displaySrc} filename={filename} sessionId={sessionId} resolveSrc={resolveImage} />
-                )}
+                ))}
                 {canCopy && (
                   <DropdownMenuItem onClick={handleCopyImage}>
                     <Copy className="mr-2 h-4 w-4" />
@@ -391,11 +387,12 @@ export function ChatImageView({
                     {t('chat.media.revealImage')}
                   </DropdownMenuItem>
                 )}
+                {menuPos?.qr && <ImageQrMenuItems qr={menuPos.qr} />}
               </>
             )}
           </DropdownMenuContent>
         </DropdownMenu>
-      ) : null}
+      )}
       {lightboxOpen?.kind === 'image' &&
         (annotationSourceUrl && annotationStrokes?.length && displaySrc === src ? (
           <ImageLightbox

@@ -3,7 +3,7 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-linux",
-  "documentNamespace": "https://cindy.app/spdx/desktop-linux/097a88769f325795ff255103aae545fbd6a2a0c5c255a21332ab35594aeb2b10",
+  "documentNamespace": "https://cindy.app/spdx/desktop-linux/a54d00ee28ea3bdf627b1efa3a01cd8c3ba0fd037dc84f738cf79521d93ed1b4",
   "creationInfo": {
     "created": "2026-12-30T04:35:39Z",
     "creators": [
@@ -43,8 +43,8 @@
     },
     {
       "name": "Cindy agent-net WebAssembly core",
-      "SPDXID": "SPDXRef-Package-47b40d3c58d11567",
-      "versionInfo": "sha256:e8997e2d977de0c23e925b65d08644528933a295ef768be2060d5ef50443c8fb",
+      "SPDXID": "SPDXRef-Package-2a18db7b28913cee",
+      "versionInfo": "sha256:53227109f4490baa1a43b05f991653f644c56c73b77dd07abd3f6d9571147b8a",
       "downloadLocation": "https://github.com/makecindy/cindy/tree/main/packages/agent-net-core",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -14484,6 +14484,23 @@
       ]
     },
     {
+      "name": "jsqr",
+      "SPDXID": "SPDXRef-Package-84c930c6c5612ba1",
+      "versionInfo": "1.4.0",
+      "downloadLocation": "https://github.com/cozmo/jsQR",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/jsqr@1.4.0"
+        }
+      ]
+    },
+    {
       "name": "jszip",
       "SPDXID": "SPDXRef-Package-774f8445bcfda07d",
       "versionInfo": "3.10.1",
@@ -20640,7 +20657,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-47b40d3c58d11567"
+      "relatedSpdxElement": "SPDXRef-Package-2a18db7b28913cee"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -24931,6 +24948,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-e06579cb886e9455"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-84c930c6c5612ba1"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

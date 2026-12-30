@@ -3944,6 +3944,10 @@ export class Workspace {
       this.markComposerDraft(key);
     }
   }
+  imageQrOwner() {
+    const room = this.state.cloudCompanion;
+    return JSON.stringify([this.session?.id, this.authEpoch, this.state.device, this.version, room?.key, room?.host]);
+  }
   localPreview(id) {
     return this.localMedia.get(id) || this.recentImages.get(id) || '';
   }

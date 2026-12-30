@@ -8,6 +8,8 @@ export interface RichCell {key:string; label:string; value:string; input?:string
 export interface AnswerMark {id:string; type:string; x:number; y:number; w?:number; h?:number; x2?:number; y2?:number; points?:number[][]; note?:string}
 export interface AnswerImageFile extends MediaInfo { path:string; previewPath?:string }
 export interface AnswerImageActions {
+  qrOwner: () => string;
+  loadOriginal?: (file: MediaInfo) => Promise<MediaInfo | undefined>;
   load:(file:MediaInfo, visible:()=>boolean, refresh:boolean)=>Promise<string>;
   open:(file:MediaInfo, thumbnail:string)=>void;
 }

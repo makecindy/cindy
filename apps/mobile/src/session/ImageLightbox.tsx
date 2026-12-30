@@ -68,6 +68,16 @@ import {
   type ResolveRemoteMediaFn,
 } from '@/session/remoteMedia';
 import { retainProtectedRemoteMediaFile } from '@/session/remoteMediaDiskCache';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import type { ImageQrResolution } from '@cindy/maker-shared/image-qr-code';
+import { ImageQrActionSheet } from '@/session/ImageQrActionSheet';
+import {
+  formatMobileImageQrCopyLabel,
+  formatMobileImageQrOpenLabel,
+  performMobileImageQrCopy,
+  performMobileImageQrOpen,
+  scanMobileImageQrResult,
+} from '@/session/imageQrScanner';
 import {
   bakeLightboxOrigin,
   canShareLightboxImage,
@@ -693,6 +703,83 @@ export const ImageLightbox = memo(function ImageLightbox({
     && (!activeUri || canShareLightboxImage(activeUri));
   const shareEnabled = shareVisible && activeActionsReady;
 
+  const [qrMap, setQrMap] = useState<Record<string, ImageQrResolution | null>>({});
+  const [qrSheetOpen, setQrSheetOpen] = useState(false);
+  const qrAbortRef = useRef<AbortController | null>(null);
+  const activePreviewUri = activeImage ? previewUriFor(activeImage) : null;
+  const qrOwner = getMobileAuthOwner();
+  const activeQrKey = useMemo(() =>
+    [activePageKey, activePageUrl, activeUri, activePreviewUri, activeMedia?.cacheKey].join('\0'),
+    [activePageKey, activePageUrl, activeUri, activePreviewUri, activeMedia?.cacheKey]);
+  const activeQr = activeImage && !activeIsVideo ? (qrMap[activeQrKey] ?? null) : null;
+
+  useLayoutEffect(() => {
+    setQrSheetOpen(false);
+    qrAbortRef.current?.abort();
+    qrAbortRef.current = null;
+  }, [activeQrKey, isAnnotating]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeMobileAuthOwner(() => {
+      qrAbortRef.current?.abort();
+      setQrMap({});
+      setQrSheetOpen(false);
+    });
+    return () => {
+      unsubscribe();
+      qrAbortRef.current?.abort();
+    };
+  }, []);
+
+  const detectActiveImageQr = useCallback(async (openSheetOnFound: boolean) => {
+    if (!activeImage || activeIsVideo || isAnnotating || qrOwner.switching || !isMobileAuthOwnerCurrent(qrOwner)) return;
+    const existing = qrMap[activeQrKey];
+    if (existing !== undefined) {
+      if (existing && openSheetOnFound) setQrSheetOpen(true);
+      return;
+    }
+    const candidates = [activeUri, activePreviewUri];
+    const media = activeImage.payload.media;
+    if (!candidates.some(Boolean) && !onResolveRemoteMedia) return;
+    qrAbortRef.current?.abort();
+    const controller = new AbortController();
+    qrAbortRef.current = controller;
+    const { resolution: found, attempted } = await scanMobileImageQrResult({
+      candidates,
+      diskCacheKey: media.cacheKey,
+      accountScope: `${qrOwner.accountKey}:${qrOwner.generation}`,
+      signal: controller.signal,
+      resolveOriginal: !activeUri
+        ? async (sig) => {
+            if (!onResolveRemoteMedia) return null;
+            const resolved = await onResolveRemoteMedia(
+              { kind: 'image', url: media.url, previewable: media.previewable },
+              { front: true, signal: sig },
+            );
+            return resolved.previewable ? resolved.url : null;
+          }
+        : undefined,
+    });
+    if (controller.signal.aborted || !attempted || !isMobileAuthOwnerCurrent(qrOwner)) return;
+    setQrMap((prev) => ({ ...prev, [activeQrKey]: found }));
+    if (found && openSheetOnFound) setQrSheetOpen(true);
+  }, [activeImage, activeIsVideo, activePreviewUri, activeQrKey, activeUri, isAnnotating, onResolveRemoteMedia, qrMap, qrOwner]);
+
+  const handleLongPressPage = useCallback(() => {
+    void detectActiveImageQr(true);
+  }, [detectActiveImageQr]);
+
+  const handleHeaderMenuOpenChange = useCallback((open: boolean) => {
+    if (activeIsVideo) {
+      videoChrome.onMenuOpenChange(open);
+      return;
+    }
+    if (open) void detectActiveImageQr(false);
+  }, [activeIsVideo, detectActiveImageQr, videoChrome]);
+
+  const activeQrOpenLabel = activeQr ? formatMobileImageQrOpenLabel(activeQr, t) : null;
+  const activeQrCopyLabel = activeQr ? formatMobileImageQrCopyLabel(activeQr, t) : null;
+
   const handleShare = useCallback(() => {
     if (!activeImage || !activeUri || !activeActionsReady || !onShareImage || sharingRef.current || submittingRef.current) return;
     const state = resolveMap[activeImage.url];
@@ -963,6 +1050,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               imageOpen={index === activeIndex && index === initialIndex ? imageOpen : undefined}
               onImageError={handleImageLoadError}
               onImageLoaded={handleImageLoaded}
+              onLongPress={handleLongPressPage}
               onNaturalSize={handleNaturalSize}
               onRequestClose={handleRequestClose}
               onRetry={handleRetryPage}
@@ -1009,7 +1097,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               </PreviewGlassGroup>
             ) : null}
             sheetMenu={Platform.OS === "android"}
-            onMenuOpenChange={activeIsVideo ? videoChrome.onMenuOpenChange : undefined}
+            onMenuOpenChange={handleHeaderMenuOpenChange}
             name={
               activeImage?.title ||
               previewSourceName(
@@ -1026,6 +1114,24 @@ export const ImageLightbox = memo(function ImageLightbox({
             closeDisabled={annotationSubmitting}
             closeTestID="message.imageLightboxCloseButton"
             actions={[
+              ...(activeQr && activeQrOpenLabel
+                ? [
+                    {
+                      key: "qr.open",
+                      label: activeQrOpenLabel,
+                      onPress: () => { if (isMobileAuthOwnerCurrent(qrOwner)) performMobileImageQrOpen(activeQr, t); },
+                    },
+                  ]
+                : []),
+              ...(activeQr && activeQrCopyLabel
+                ? [
+                    {
+                      key: "qr.copy",
+                      label: activeQrCopyLabel,
+                      onPress: () => { if (isMobileAuthOwnerCurrent(qrOwner)) performMobileImageQrCopy(activeQr, t); },
+                    },
+                  ]
+                : []),
               ...(activeIsSmallerVideo && activeImage
                 ? [
                     {
@@ -1188,6 +1294,11 @@ export const ImageLightbox = memo(function ImageLightbox({
             )}
         </PreviewFooter>
         ) : null}
+        <ImageQrActionSheet
+          qr={activeQr}
+          visible={qrSheetOpen && !!activeQr && !isAnnotating}
+          onClose={() => setQrSheetOpen(false)}
+        />
       </GestureHandlerRootView>
     </PreviewNavigationContext.Provider>
   );
@@ -1226,6 +1337,7 @@ const LightboxPage = memo(function LightboxPage({
   imageOpen,
   onImageError,
   onImageLoaded,
+  onLongPress,
   onNaturalSize,
   onRequestClose,
   onRetry,
@@ -1262,6 +1374,7 @@ const LightboxPage = memo(function LightboxPage({
   imageOpen?: MessageImageOpen;
   onImageError?: (image: MobileMessageGalleryImage) => void;
   onImageLoaded(image: MobileMessageGalleryImage, media?: MobileResolvedRemoteMedia): void;
+  onLongPress?: () => void;
   onNaturalSize(imageKey: string, size: { width: number; height: number }): void;
   onRequestClose(): void;
   onRetry(image: MobileMessageGalleryImage): void;
@@ -1786,6 +1899,16 @@ const LightboxPage = memo(function LightboxPage({
         if (success) runOnJS(onToggleChrome)();
       });
 
+    const longPress = typeof Gesture.LongPress === 'function' && onLongPress
+      ? Gesture.LongPress()
+          .enabled(!annotating && !interactionDisabled)
+          .minDuration(380)
+          .maxDistance(LIGHTBOX_TAP_MAX_DISTANCE)
+          .onStart(() => {
+            if (!pinchBusy.value && !panBusy.value) runOnJS(onLongPress)();
+          })
+      : null;
+
     const panDraw = Gesture.Pan()
       .enabled(annotating && !interactionDisabled)
       .maxPointers(1)
@@ -1801,7 +1924,7 @@ const LightboxPage = memo(function LightboxPage({
       });
 
     return Gesture.Simultaneous(
-      Gesture.Exclusive(doubleTap, singleTap),
+      longPress ? Gesture.Exclusive(longPress, doubleTap, singleTap) : Gesture.Exclusive(doubleTap, singleTap),
       pinch,
       panZoomed,
       panDismiss,
@@ -1813,6 +1936,7 @@ const LightboxPage = memo(function LightboxPage({
     interactionDisabled,
     width,
     height,
+    onLongPress,
     onRequestClose,
     reportZoomed,
     onDrawPoint,

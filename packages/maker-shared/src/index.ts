@@ -78,6 +78,7 @@ export * from './prReadSupport.js';
 export * from './githubRead.js';
 export * from './prDetails.js';
 export * from './externalLink.js';
+export * from './imageQrCode.js';
 export * from './taskTags';
 
 export * from './workingStatus.js';

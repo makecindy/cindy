@@ -1,4 +1,5 @@
 import { MediaInfo, Row as Item } from '../services/workspace';
+import { ImageQrMenu } from '../services/imageQrMenu';
 import { AttachmentSizes, ImageFrame, fileVisual, messageAttachments } from '../services/messageAttachments';
 
 function fileGlyph(file: MediaInfo): Resource {
@@ -19,6 +20,8 @@ function fileGlyph(file: MediaInfo): Resource {
 @Component
 export struct MessageAttachment {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
+  @StorageProp('interfaceLocale') private locale: string = 'zh-CN';
+  private qrMenu: ImageQrMenu = new ImageQrMenu(() => this.qrOwner());
   @Prop file: MediaInfo = { name: '' };
   @Prop alignEnd: boolean = false;
   @Prop answerFrame?: ImageFrame;
@@ -34,6 +37,8 @@ export struct MessageAttachment {
   private loading: boolean = false;
   private retried: boolean = false;
   private revision: number = 0;
+  qrOwner: () => string = () => '';
+  loadOriginal?: (file: MediaInfo) => Promise<MediaInfo | undefined>;
   load: (file: MediaInfo, visible: () => boolean, refresh: boolean) => Promise<string> = async () => '';
   open: (file: MediaInfo, thumbnail: string) => void = () => {};
 
@@ -41,9 +46,16 @@ export struct MessageAttachment {
     const frame = this.sizes?.get(this.file);
     this.naturalWidth = frame?.width || 0; this.naturalHeight = frame?.height || 0;
   }
-  aboutToDisappear(): void { this.visible = false; this.loading = false; this.identified = false; this.revision++; }
+  aboutToDisappear(): void { this.qrMenu.cancel(); this.visible = false; this.loading = false; this.identified = false; this.revision++; }
+
+  private handleLongPressQr(): void {
+    const source = this.source;
+    this.qrMenu.show(this.getUIContext(), this.file, source, this.locale, () => this.visible && this.source === source,
+      undefined, this.loadOriginal);
+  }
 
   private linkChanged(): void {
+    this.qrMenu.cancel();
     this.revision++; this.loading = false; this.retried = false; this.identified = false;
     if (this.linked && this.visible) this.loadVisible();
   }
@@ -121,10 +133,12 @@ export struct MessageAttachment {
         .constraintSize({ maxWidth: '100%' }).aspectRatio(this.answerFrame ? this.answerFrame.width / this.answerFrame.height :
           this.naturalWidth && this.naturalHeight ? this.naturalWidth / this.naturalHeight : 280 / 180)
         .padding(0).borderRadius(12).clip(true).backgroundColor(this.source ? Color.Transparent : $r('app.color.chip'))
-        .accessibilityText($r('app.string.preview_image_named', this.file.name)).onClick(() => this.open(this.file, this.source))
+        .accessibilityText($r('app.string.preview_image_named', this.file.name))
+        .onClick(() => { this.qrMenu.cancel(); this.open(this.file, this.source); })
+        .priorityGesture(LongPressGesture({ repeat: false }).onAction(() => this.handleLongPressQr()))
         .onVisibleAreaChange([0, 0.01], (visible: boolean, ratio: number) => {
           this.visible = visible && ratio > 0;
-          if (this.visible) this.loadVisible();
+          if (this.visible) this.loadVisible(); else this.qrMenu.cancel();
         })
     } else {
       Column({ space: 4 }) {
@@ -156,13 +170,16 @@ export struct MessageAttachments {
   @Prop linked: boolean = false;
   @Prop identify: boolean = false;
   sizes?: AttachmentSizes;
+  qrOwner: () => string = () => '';
+  loadOriginal?: (file: MediaInfo) => Promise<MediaInfo | undefined>;
   load: (file: MediaInfo, visible: () => boolean, refresh: boolean) => Promise<string> = async () => '';
   open: (file: MediaInfo, thumbnail: string) => void = () => {};
   @State compact: boolean = false;
   build() {
     Column({ space: this.compact ? 6 : 8 }) {
       ForEach(messageAttachments(this.row, this.room), (file: MediaInfo) => {
-        MessageAttachment({ file: file, alignEnd: this.row.role === 'user', linked: this.linked, identify: this.identify, sizes: this.sizes, load: this.load, open: this.open })
+        MessageAttachment({ file: file, alignEnd: this.row.role === 'user', linked: this.linked, identify: this.identify, sizes: this.sizes,
+          qrOwner: this.qrOwner, loadOriginal: this.loadOriginal, load: this.load, open: this.open })
       }, (f: MediaInfo) => JSON.stringify([f.slot, f.id || f.path, f.name, f.image, f.state, f.desktopOnly]))
     }.width('100%').alignItems(this.row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
       .onAreaChange((_old: Area, area: Area) => { this.compact = Number(area.width) <= 312; })

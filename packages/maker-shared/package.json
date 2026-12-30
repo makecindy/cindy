@@ -81,6 +81,7 @@
     "./task-dispatch-outcome": "./src/taskDispatchOutcome.ts",
     "./image-annotation": "./src/imageAnnotation.ts",
     "./image-annotation-marks": "./src/imageAnnotationMarks.ts",
+    "./image-qr-code": "./src/imageQrCode.ts",
     "./upload-image-resize": "./src/uploadImageResize.ts",
     "./interaction": "./src/interaction.ts",
     "./permission-suggestion-scope": "./src/permissionSuggestionScope.ts",
