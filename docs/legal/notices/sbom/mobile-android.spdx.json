@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/f93cf4129770dbf8991db65377cd65971e844d091981b85c8c3ca1a61d116e50",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/93a023b72b5a8c941cacebc0566536b8dc830c8bcd49bbaecf5fe5c15b3975f0",
   "creationInfo": {
-    "created": "2026-12-28T13:44:36Z",
+    "created": "2026-12-29T10:41:26Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -9786,8 +9786,8 @@
     },
     {
       "name": "ua-parser-js",
-      "SPDXID": "SPDXRef-Package-f49709538bdf0866",
-      "versionInfo": "1.0.41",
+      "SPDXID": "SPDXRef-Package-53b4814b56dbf086",
+      "versionInfo": "1.0.42",
       "downloadLocation": "https://github.com/faisalman/ua-parser-js",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -9797,7 +9797,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ua-parser-js@1.0.41"
+          "referenceLocator": "pkg:npm/ua-parser-js@1.0.42"
         }
       ]
     },
@@ -13296,7 +13296,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-f49709538bdf0866"
+      "relatedSpdxElement": "SPDXRef-Package-53b4814b56dbf086"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
