@@ -1588,6 +1588,9 @@ describe('busy ACP session runtime deferral and settlement', () => {
       supersedePendingCredentialSwitch: vi.fn(),
       log,
     } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const acceptTaskChoice = vi.fn(async () => {});
+    const reconcileThreadBeforeAxis = vi.fn(async () => {});
+    const rememberTaskEffort = vi.fn(async () => {});
     const handleSetModel = createHandleSetModel(() => ({
       maker: {
         getSession: () => options.remote && !options.remote.live ? undefined : live,
@@ -1620,7 +1623,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       updateScheduledPreference: vi.fn(async () => true),
       broadcastSessionPatched: vi.fn(),
       broadcastSessionRuntimeProjection: vi.fn(async () => {}),
-      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+      reconcileBotModelRoute: { acceptTaskChoice, reconcileThreadBeforeAxis, rememberTaskEffort },
     } as unknown as SessionRuntimeSelectionPorts));
     const applySessionRuntimeSelection: Parameters<typeof createSessionControlRuntimeWriter>[0]['applySessionRuntimeSelection'] =
       (sessionId, model, providerId, selection, internalOptions) =>
@@ -1681,6 +1684,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       switchDeps,
       writer,
       log,
+      acceptTaskChoice, reconcileThreadBeforeAxis, rememberTaskEffort,
       applySelection: (model: string, selection: { effort: 'high'; fastMode: FastMode; taskChoice?: true }, source: 'user' | 'fallback' = 'user') =>
         handleSetModel(id, model, options.providerId, undefined, selection, source === 'user' ? { source } : { source, fastExplicit: false }),
       setBusy: (busy: boolean) => { inTurn = busy; },
@@ -1762,6 +1766,23 @@ describe('busy ACP session runtime deferral and settlement', () => {
     expect(f.setModel.mock.calls.map(([model]) => model)).toEqual(['model-b', 'model-a']);
     expect(f.persistSessionFields).not.toHaveBeenCalled();
     expect(f.row).toMatchObject({ model: 'model-a', fastMode: false });
+  });
+
+  it('keeps a projected ACP effort change attached but saves a real model pick', async () => {
+    const f = setupBusyAcp({ providerId: 'acp-plugin:example:engine', initialModel: 'model-a' });
+    f.setBusy(false);
+    f.row.source = 'bot';
+    f.reconcileThreadBeforeAxis.mockImplementationOnce(async () => {
+      f.row.model = f.live.model = 'model-b';
+    });
+    await f.applySelection('model-b', { effort: 'high', fastMode: false, taskChoice: true });
+    expect(f.acceptTaskChoice).not.toHaveBeenCalledWith(f.id, 'user');
+    expect(f.reconcileThreadBeforeAxis).toHaveBeenCalledWith(f.id);
+    expect(f.rememberTaskEffort).toHaveBeenCalledWith(f.id, 'high');
+    expect(f.row).toMatchObject({ model: 'model-b', effort: 'high' });
+    await f.applySelection('model-c', { effort: 'high', fastMode: false });
+    expect(f.acceptTaskChoice).toHaveBeenCalledWith(f.id, 'user');
+    expect(f.reconcileThreadBeforeAxis).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the saved speed when a phone changes only the thinking level', async () => {

@@ -768,6 +768,12 @@ it('refreshes the open private topic from its own projection and rejects late ro
     expect(makerChatStore.getSnapshot(row.id)).toMatchObject({ sessionProviderId: 'selected-member', fastMode: true });
     await act(async () => late.resolve({ ...row, providerId: 'obsolete' }));
     expect(makerChatStore.getSnapshot(row.id)).toMatchObject({ sessionProviderId: 'selected-member', fastMode: true });
+    const finishing = Promise.withResolvers<Session>();
+    get.mockReturnValueOnce(finishing.promise).mockResolvedValueOnce({ ...projected, providerId: 'after-turn' });
+    await patch('root', { model: 'during-turn' });
+    await patch(row.id, { lastTurnEndedAt: Date.now() });
+    await act(async () => finishing.resolve({ ...row, providerId: 'before-turn-end' }));
+    expect(makerChatStore.getSnapshot(row.id).sessionProviderId).toBe('after-turn');
     const beforePick = Promise.withResolvers<Session>();
     get.mockReturnValueOnce(beforePick.promise);
     await patch('root', { model: 'root-d' });

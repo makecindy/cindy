@@ -160,7 +160,8 @@ export interface SessionRuntimeSelectionPorts {
   rehydrateColdPiRuntimeForWindowVerification: ReturnType<typeof createColdPiRehydrationForWindowVerification>;
   updateScheduledPreference: (sessionId: string, patch: ScheduledModelPreferencePatch | null, expectedBaseline?: string | null, repicked?: boolean) => Promise<unknown>;
   updateRouteEffort?: (sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>;
-  reconcileBotModelRoute: Pick<ReturnType<typeof createBotModelRouteReconciler>, 'acceptTaskChoice'>;
+  reconcileBotModelRoute: Pick<ReturnType<typeof createBotModelRouteReconciler>, 'acceptTaskChoice'>
+    & Partial<Pick<ReturnType<typeof createBotModelRouteReconciler>, 'reconcileThreadBeforeAxis' | 'rememberTaskEffort'>>;
   log: Logger;
   localModelWindowSwitchErrorCode: (code: IpcErrorCode) => IpcErrorCode;
   wakeSessionInputAfterCredentialSwitch: (sessionId: string) => void;
@@ -392,6 +393,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       await assertReviewSettingsUnlocked(sessionId, true);
       if (supersededByOwnerBoundary()) {
         return { deferred: false, superseded: true };
+      }
+      if (atomicSelection?.taskChoice && internalOptions.source === 'user' && !internalOptions.configStaged
+        && !internalOptions.runtimeSource && !agentSwitchPending.get(sessionId)
+        && (providerId == null || acpHarnessKeyFromProviderId(providerId))) {
+        await reconcileBotModelRoute.reconcileThreadBeforeAxis?.(sessionId);
+        assertRuntimeOwnerCurrent();
       }
       const [runtimeStatus] = await getDbClient()
         .drizzle.select({
@@ -668,9 +675,15 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         if (userSelection) {
           await updateScheduledPreference(sessionId, null);
-          await reconcileBotModelRoute.acceptTaskChoice(sessionId, explicitBotSelection && !sameAcpModelOnly ? 'user' : undefined);
+          await reconcileBotModelRoute.acceptTaskChoice(sessionId, explicitBotSelection && !atomicSelection?.taskChoice ? 'user' : undefined);
           if (sameAcpModelOnly) {
-            if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
+            if (effort) {
+              markModelGroupSessionTaskEffort(sessionId, effort);
+              if (runtimeStatus.source === 'bot') {
+                assertRuntimeOwnerCurrent();
+                await reconcileBotModelRoute.rememberTaskEffort?.(sessionId, effort);
+              }
+            }
           } else if (!internalOptions.preserveModelGroupBinding) {
             unbindModelGroupSession(sessionId);
             if (await agentSwitchPending.clearDeferredRoute?.(sessionId)) {

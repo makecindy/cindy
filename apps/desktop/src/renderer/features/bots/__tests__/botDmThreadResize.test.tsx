@@ -203,11 +203,19 @@ describe('private topic read positions', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     view.rerender({ root: 'chat', ready: true });
     expect(refresh).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      send({ sessionId: 'thread-1', patch: { lastTurnEndedAt: 100 } });
+    });
+    expect(refresh).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      send({ sessionId: 'thread-1', patch: { lastTurnEndedAt: 200 } });
+    });
+    expect(refresh).toHaveBeenCalledTimes(3);
     view.rerender({ root: 'chat', ready: false });
     send({ sessionId: 'chat', patch: { agentDeviceId: 'new-device' } });
     setDataOwnerGeneration('other-owner');
     view.rerender({ root: 'chat', ready: true });
-    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenCalledTimes(3);
     view.unmount();
     expect(listeners.size).toBe(0);
   });
