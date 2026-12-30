@@ -1587,6 +1587,34 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
       html: '<div>卡片</div>',
       height: 180,
       text: '润色版',
+      rewriteBy: { ghostId: 'h1', ghostName: '意识h1' },
+    });
+  });
+
+  it('先渲染再改写也保留卡片和最后一次改写的来源', async () => {
+    const { gw, sent, running } = makeGateway({ listGhosts: () => OUT_GHOSTS });
+    running.add('h1').add('h2');
+    const result = gw.screenAssistantMessage({ sessionId: 's1', text: '原文' });
+    gw.handleVerdict('h1', {
+      type: 'event-verdict',
+      hookId: (sent[0].payload as { hookId: string }).hookId,
+      action: 'render',
+      html: '<div>图表</div>',
+    });
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    gw.handleVerdict('h2', {
+      type: 'event-verdict',
+      hookId: (sent[1].payload as { hookId: string }).hookId,
+      action: 'rewrite',
+      text: '最终正文',
+    });
+    expect(await result).toEqual({
+      action: 'render',
+      ghostId: 'h1',
+      ghostName: '意识h1',
+      html: '<div>图表</div>',
+      text: '最终正文',
+      rewriteBy: { ghostId: 'h2', ghostName: '意识h2' },
     });
   });
 

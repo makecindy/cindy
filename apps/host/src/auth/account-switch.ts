@@ -107,6 +107,7 @@ export interface HostAccountSwitcherDeps {
     realm: AuthRegion;
   }) => Promise<void>;
   readonly commitVolatileCloud: (ownerId: string) => void;
+  readonly persistCloudSessionMode?: () => Promise<void> | void;
   readonly enterErrorState: (reason: HostStartFailureReason) => void;
   readonly clearUnavailable: () => void;
   readonly clearEvents: () => void;
@@ -614,6 +615,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       deps.commitVolatileCloud(nextOwnerId);
       try {
         await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
+        await deps.persistCloudSessionMode?.();
       } catch (error) {
         try { await deps.disposeRuntime(); } catch { }
         await restoreSessionRecordToPrevious();
@@ -691,6 +693,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       if (commitPhase?.kind === 'committed-next') {
         try {
           await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
+          await deps.persistCloudSessionMode?.();
           deps.clearUnavailable();
           outcome = { kind: 'success' };
         } catch (openError) {

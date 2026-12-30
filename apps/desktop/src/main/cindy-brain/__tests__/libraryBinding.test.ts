@@ -56,6 +56,61 @@ describe('LibraryBindingStore', () => {
     await expect(store.getBinding('_ns__acme__hello', { strict: true })).rejects.toThrow();
   }
 
+  async function seedPluginA() {
+    const store = new LibraryBindingStore(deps);
+    expect((await store.setBinding('plugin-a', candidate)).ok).toBe(true);
+    return { store, contents: await fs.promises.readFile(bindingFile, 'utf8') };
+  }
+
+  it.each([
+    ['setBinding', (store: LibraryBindingStore) => store.setBinding('plugin-b', candidate)],
+    ['removeBinding', (store: LibraryBindingStore) => store.removeBinding('plugin-b')],
+    ['markLibraryReady', (store: LibraryBindingStore) => store.markLibraryReady('plugin-a')],
+  ] as const)('rejects %s on an unparseable binding file and leaves it untouched', async (_name, write) => {
+    const { store } = await seedPluginA();
+    await fs.promises.writeFile(bindingFile, '{corrupt');
+
+    const outcome = await write(store).then(() => 'resolved', () => 'rejected');
+
+    expect({ outcome, bytes: await fs.promises.readFile(bindingFile, 'utf8') })
+      .toEqual({ outcome: 'rejected', bytes: '{corrupt' });
+    expect(await store.resolveLibraryRoot('plugin-a')).toEqual({
+      kind: 'default', root: path.join(defaultRootBase, 'plugin-a'),
+    });
+  });
+
+  it.each(['newer version', 'array bindings', 'incomplete record'] as const)(
+    'refuses to overwrite a binding file with %s', async (shape) => {
+      const { store, contents } = await seedPluginA();
+      const data = JSON.parse(contents);
+      if (shape === 'newer version') data.version = 2;
+      if (shape === 'array bindings') data.bindings = [];
+      if (shape === 'incomplete record') delete data.bindings['plugin-a'].generation;
+      const stored = JSON.stringify(data);
+      await fs.promises.writeFile(bindingFile, stored);
+
+      await expect(store.setBinding('plugin-b', candidate)).rejects.toThrow();
+      expect(await fs.promises.readFile(bindingFile, 'utf8')).toBe(stored);
+    },
+  );
+
+  it.each(['EACCES', 'EIO'])('keeps other bindings when a write hits %s while reading', async (code) => {
+    const { store, contents } = await seedPluginA();
+    const readFile = fs.promises.readFile.bind(fs.promises);
+    const failure = vi.spyOn(fs.promises, 'readFile').mockImplementation(async (...args) => {
+      if (args[0] === bindingFile) throw Object.assign(new Error(code), { code });
+      return readFile(...args);
+    });
+
+    await expect(store.setBinding('plugin-b', candidate)).rejects.toThrow();
+    failure.mockRestore();
+    expect(await fs.promises.readFile(bindingFile, 'utf8')).toBe(contents);
+
+    expect((await store.setBinding('plugin-b', candidate)).ok).toBe(true);
+    expect(Object.keys(JSON.parse(await fs.promises.readFile(bindingFile, 'utf8')).bindings).sort())
+      .toEqual(['plugin-a', 'plugin-b']);
+  });
+
   it.each(['EACCES', 'EIO', 'malformed JSON', 'invalid schema', 'invalid bindings'] as const)(
     'fails custom library archive on %s and preserves the readable source for retry', async (failure) => {
       const { store, record, contents } = await createArchiveSource();

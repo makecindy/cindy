@@ -46,6 +46,10 @@
       }
     }
   },
+  "silentTurns": {
+    "title_one": "已理後台協作 {{count}} 輪",
+    "title_other": "已理後台協作 {{count}} 輪"
+  },
   "imageDelivery": {
     "stored": "圖已交付",
     "failed": "圖交付未成，可再試傳輸已有之圖。",

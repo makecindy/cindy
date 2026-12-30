@@ -18,6 +18,7 @@ import { FileServiceRpcError, WorkdirWatchManager } from '@cindy/remote-file-ser
 import type { FsRpcMethods } from '@cindy/remote-file-service/protocol';
 
 import { createLogger } from '../logger.js';
+import { isSameOrInside } from '../git-snapshot/pathContainment.js';
 import {
   checkRemoteWorkingDir,
   remoteWorkingDirRejectionToIpcError,
@@ -370,7 +371,7 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
         }
         const realAbs = await fsp.realpath(absDir);
         const realRoot = await fsp.realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
+        if (!isSameOrInside(realRoot, realAbs)) {
           return bad(`path escapes workdir: ${relPath}`);
         }
         if (!isDirectoryArchiveAllowed(realAbs)) {
