@@ -1685,8 +1685,9 @@ export function buildPiSettingsJsonContent(
   const budget = workingContextWindow && workingContextWindow > 0
     ? Math.min(workingContextWindow, effectiveContextWindow) : effectiveContextWindow;
   const nativeReserve = Math.min(PI_NATIVE_DEFAULT_RESERVE_TOKENS, Math.ceil(budget * 0.1));
+  const nativeReserveTakesQuarterOrMore = PI_NATIVE_DEFAULT_RESERVE_TOKENS >= budget / 4;
   const reserveTokens = piCompactionPct === undefined
-    ? budget === effectiveContextWindow && effectiveContextWindow > PI_NATIVE_DEFAULT_RESERVE_TOKENS
+    ? budget === effectiveContextWindow && !nativeReserveTakesQuarterOrMore
       ? undefined
       : Math.max(1, effectiveContextWindow - Math.max(1, budget - nativeReserve))
     : Math.max(1, Math.ceil(effectiveContextWindow - budget * (piCompactionPct / 100)));
