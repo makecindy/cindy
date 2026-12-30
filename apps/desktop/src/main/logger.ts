@@ -379,12 +379,25 @@ export function initLogger(opts?: InitOptions): void {
   }
 
   const fallback = createLogger('console');
+  const OVERFLOW_WARNING = /^\(node:\d+\)\s+(?:\[\w+\]\s+)?TimeoutOverflowWarning:/;
+  let nextOverflowWarningAt = 0;
+  let suppressedOverflows = 0;
   const NODE_PROC_WARNING_PREFIX = /^\(node:\d+\)\s/;
   console.log = (...args: unknown[]) => fallback.info(...args);
   console.info = (...args: unknown[]) => fallback.info(...args);
   console.warn = (...args: unknown[]) => fallback.warn(...args);
   console.error = (...args: unknown[]) => {
     if (typeof args[0] === 'string' && NODE_PROC_WARNING_PREFIX.test(args[0])) {
+      if (OVERFLOW_WARNING.test(args[0])) {
+        const now = performance.now();
+        if (now < nextOverflowWarningAt) {
+          suppressedOverflows++;
+          return;
+        }
+        nextOverflowWarningAt = now + 60_000;
+        if (suppressedOverflows) args.push(`suppressed=${suppressedOverflows}`);
+        suppressedOverflows = 0;
+      }
       fallback.warn(...args);
       return;
     }

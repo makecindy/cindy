@@ -423,9 +423,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
   return p;
 }
 
-export interface UseDeviceProvidersResult {
-  providers: ProviderView[];
-  modelVisibilityOverrides?: Record<string, boolean>;
+export interface UseDeviceProvidersResult extends Pick<DeviceProvidersPayload, 'providers' | 'providerContinuity' | 'modelVisibilityOverrides'> {
   loading: boolean;
   error: string | null;
   unsupported: boolean;
@@ -484,6 +482,7 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
       setOwnerDeviceId(deviceId);
       setPayload({
         providers: event.providers,
+        ...(event.providerContinuity ? { providerContinuity: event.providerContinuity } : {}),
         ...(event.modelVisibilityOverrides !== undefined
           ? { modelVisibilityOverrides: event.modelVisibilityOverrides }
           : {}),
@@ -545,6 +544,7 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
 
   return {
     providers: selectedPayload.providers,
+    ...(selectedPayload.providerContinuity ? { providerContinuity: selectedPayload.providerContinuity } : {}),
     ...(selectedPayload.modelVisibilityOverrides !== undefined
       ? { modelVisibilityOverrides: selectedPayload.modelVisibilityOverrides }
       : {}),

@@ -12,7 +12,7 @@ export default {
       data: { mode: 'large-code' },
     },
     'oversized-list': {
-      about: 'Reply with >10,000 list items degrades to chunked plain text without building list DOM',
+      about: 'Reply with >10,000 list items and mixed line endings degrades to chunked plain text without building list DOM',
       data: { mode: 'oversized-list' },
     },
   },
@@ -25,12 +25,16 @@ export default {
         return {
           liCount: document.querySelectorAll('li').length,
           chunkCount: root ? root.querySelectorAll(':scope > div').length : 0,
+          firstLines: root?.firstElementChild?.textContent?.split('\n').length,
+          secondChunk: root?.children[1]?.textContent?.slice(0, 60) ?? '',
           firstText: root?.firstElementChild?.textContent?.slice(0, 60) ?? '',
         };
       });
       assert.equal(metrics.liCount, 0);
       assert.equal(metrics.chunkCount, Math.ceil(10_050 / 200));
       assert.ok(metrics.firstText.includes('sample_item_1'));
+      assert.equal(metrics.firstLines, 200);
+      assert.ok(metrics.secondChunk.startsWith('- sample_item_201:'));
       return;
     }
 

@@ -125,7 +125,9 @@ export class ScheduleNotifier implements Notifier {
   private notifyDesktop(schedule: Schedule, run: ScheduleRun): void {
     const body = run.status === 'failed'
       ? this.runtime.formatFailureNotificationBody?.(run)
-      : run.groupNeedsConfirmation ? imText('scheduler.groupRunPending') : undefined;
+      : run.groupNeedsConfirmation
+        ? imText('scheduler.groupRunPending')
+        : run.status === 'success' ? run.errorMsg : undefined;
     this.runtime.showSessionNotification({
       sessionId: run.sessionId ?? '',
       title: schedule.name,
