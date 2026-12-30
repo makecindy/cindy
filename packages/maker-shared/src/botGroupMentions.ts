@@ -54,9 +54,26 @@ function lastBotGroupMentionMarkerIndex(text: string): number {
   return Math.max(text.lastIndexOf('@'), text.lastIndexOf('＠'));
 }
 
-function markdownLinkLabelRanges(input: string): Array<[number, number]> {
+export function markdownLinkLabelRanges(input: string): Array<[number, number]> {
   if (!input.includes('[')) return [];
-  const ranges: Array<[number, number]> = [];
+  const closeByOpen = new Int32Array(input.length);
+  closeByOpen.fill(-1);
+  const parens: number[] = [];
+  for (let i = 0; i < input.length; i += 1) {
+    const char = input[i];
+    if (char === '\\') {
+      i += 1;
+      continue;
+    }
+    if (char === '(') {
+      parens.push(i);
+    } else if (char === ')') {
+      const open = parens.pop();
+      if (open !== undefined) closeByOpen[open] = i;
+    }
+  }
+  const endByStart = new Int32Array(input.length);
+  endByStart.fill(-1);
   const openBrackets: number[] = [];
   let i = 0;
   while (i < input.length) {
@@ -80,21 +97,10 @@ function markdownLinkLabelRanges(input: string): Array<[number, number]> {
     if (input[i] === ']') {
       const openBracket = openBrackets.pop();
       if (openBracket !== undefined && input[i + 1] === '(') {
-        let depth = 0;
-        let closeParen = i + 2;
-        for (; closeParen < input.length; closeParen += 1) {
-          if (input[closeParen] === '\\') {
-            closeParen += 1;
-            continue;
-          }
-          if (input[closeParen] === '(') depth += 1;
-          else if (input[closeParen] === ')') {
-            if (depth === 0) break;
-            depth -= 1;
-          }
-        }
-        if (closeParen < input.length) {
-          ranges.push([openBracket + 1, i]);
+        const closeParen = closeByOpen[i + 1]!;
+        if (closeParen >= 0) {
+          const start = openBracket + 1;
+          if (i > endByStart[start]!) endByStart[start] = i;
           i = closeParen + 1;
           continue;
         }
@@ -102,18 +108,18 @@ function markdownLinkLabelRanges(input: string): Array<[number, number]> {
     }
     i += 1;
   }
-  if (ranges.length <= 1) return ranges;
-  ranges.sort(([startA, endA], [startB, endB]) => startA - startB || endA - endB);
-  const merged: Array<[number, number]> = [];
-  for (const [start, end] of ranges) {
-    const last = merged[merged.length - 1];
+  const ranges: Array<[number, number]> = [];
+  for (let start = 0; start < input.length; start += 1) {
+    const end = endByStart[start]!;
+    if (end < 0) continue;
+    const last = ranges[ranges.length - 1];
     if (last && start <= last[1]) {
       if (end > last[1]) last[1] = end;
     } else {
-      merged.push([start, end]);
+      ranges.push([start, end]);
     }
   }
-  return merged;
+  return ranges;
 }
 
 function isMentionSuppressedInLinkLabel(ranges: readonly [number, number][], index: number): boolean {
